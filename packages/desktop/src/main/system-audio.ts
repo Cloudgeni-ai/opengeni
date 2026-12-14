@@ -24,6 +24,18 @@ import { onPageLeft } from "./page-left";
 const BATCHES_PER_SECOND = 10;
 const START_TIMEOUT_MS = 10_000;
 const STOP_GRACE_MS = 3_000;
+/**
+ * A batch louder than this (RMS, about -60 dBFS) is sound: someone in the
+ * call. Silence, and a call whose others are muted or gone, stay below it.
+ */
+export const SOUND_RMS = 0.001;
+/**
+ * Seconds of sound, short pauses included, before it counts as someone
+ * heard: a notification's chime or a message ping is shorter.
+ */
+export const HEARD_SECONDS = 3;
+/** A pause longer than this (seconds) ends a stretch of sound. */
+const PAUSE_SECONDS = 1;
 
 export interface SystemAudioTarget {
   readonly id: number;
@@ -53,6 +65,8 @@ export interface SystemAudioOptions {
   spawnProcess?: typeof spawn;
   /** How long the helper may take to start when nobody is being asked; for tests. */
   startTimeoutMs?: number;
+  /** The clock, for when sound was last heard. */
+  now?: () => number;
 }
 
 /** Whether this OS version can record other apps' audio. */
@@ -104,6 +118,13 @@ interface Capture {
   pendingBytes: number;
   stopping: boolean;
   ended: boolean;
+  /** When audio started flowing, or null before. */
+  flowingAt: number | null;
+  /** When someone was last heard (a stretch of sound long enough), or null for never. */
+  heardAt: number | null;
+  /** Seconds of the stretch of sound going on, and of quiet since its last sound. */
+  sound: number;
+  pause: number;
 }
 
 export class SystemAudioCaptures {
@@ -124,6 +145,21 @@ export class SystemAudioCaptures {
       this.options.platform ?? process.platform,
       this.options.osRelease ?? release(),
     );
+  }
+
+  /**
+   * Since when every capture going on has been silent: when sound was last
+   * heard in any, or since it started without any. Null when none is going
+   * on, so silence can't be told.
+   */
+  quietSince(): number | null {
+    let since: number | null = null;
+    for (const capture of this.captures.values()) {
+      if (capture.stopping || capture.flowingAt === null) continue;
+      const quiet = capture.heardAt ?? capture.flowingAt;
+      since = since === null ? quiet : Math.max(since, quiet);
+    }
+    return since;
   }
 
   /**
@@ -159,6 +195,10 @@ export class SystemAudioCaptures {
       pendingBytes: 0,
       stopping: false,
       ended: false,
+      flowingAt: null,
+      heardAt: null,
+      sound: 0,
+      pause: Number.POSITIVE_INFINITY,
     };
     this.captures.set(capture.id, capture);
     return new Promise((resolve, reject) => {
@@ -202,6 +242,7 @@ export class SystemAudioCaptures {
           }
           if (event.event === "started" && typeof event.sampleRate === "number") {
             capture.sampleRate = event.sampleRate;
+            capture.flowingAt = this.now();
             if (capture.pendingBytes > 0) this.flush(capture);
             settle(null);
           } else if (event.event === "awaiting_permission") {
@@ -270,9 +311,14 @@ export class SystemAudioCaptures {
     const joined = Buffer.concat(capture.pending, capture.pendingBytes);
     // A fresh, aligned buffer: the page gets its own copy either way.
     const samples = new Float32Array(whole / 4);
+    let energy = 0;
     for (let index = 0; index < samples.length; index += 1) {
-      samples[index] = joined.readFloatLE(index * 4);
+      const sample = joined.readFloatLE(index * 4);
+      samples[index] = sample;
+      energy += sample * sample;
     }
+    if (samples.length > 0)
+      this.listen(capture, Math.sqrt(energy / samples.length), samples.length);
     const rest = joined.subarray(whole);
     capture.pending = rest.length > 0 ? [Buffer.from(rest)] : [];
     capture.pendingBytes = rest.length;
@@ -289,6 +335,23 @@ export class SystemAudioCaptures {
     if (!capture.target.isDestroyed()) {
       capture.target.send(this.channels.ended, capture.id, error);
     }
+  }
+
+  /** Count a batch's sound towards someone being heard. */
+  private listen(capture: Capture, rms: number, length: number): void {
+    const seconds = length / (capture.sampleRate || 1);
+    if (rms <= SOUND_RMS) {
+      capture.pause += seconds;
+      return;
+    }
+    capture.sound =
+      capture.pause > PAUSE_SECONDS ? seconds : capture.sound + capture.pause + seconds;
+    capture.pause = 0;
+    if (capture.sound >= HEARD_SECONDS) capture.heardAt = this.now();
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
   }
 }
 

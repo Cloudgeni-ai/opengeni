@@ -617,6 +617,10 @@ async function grantAppRoleIfSchemaExists(
     "create_additional_managed_organization(text,text,text,text,uuid)",
     "create_managed_organization(text,text,text,uuid)",
     "assert_organization_shared_workspace_administrator(uuid,uuid,text)",
+    // A workspace's own Who has access page (list who can be added, add,
+    // change a role): migrate-then-provision installations need these too.
+    "assert_workspace_member_management_candidate(uuid,uuid,text,text)",
+    "list_workspace_member_management_candidates(uuid,uuid,text)",
     "open_organization_shared_workspace_administration_capability(uuid,uuid,text)",
     "close_organization_shared_workspace_administration_capability(uuid)",
     "create_organization_shared_workspace(uuid,text,text,text,text,uuid)",

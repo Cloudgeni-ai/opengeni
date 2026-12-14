@@ -495,6 +495,61 @@ function processGroupExists(pid: number): boolean {
   }
 }
 
+export type ProcessGroupMember = {
+  pid: number;
+  ppid: number;
+  state: string;
+  elapsed: string;
+  command: string;
+};
+
+/**
+ * The program, plus its first argument only when that is a subcommand word
+ * (letters, at most three hyphenated parts) or a script path
+ * ("docker-compose compose", "bun scripts/x.ts"). Like the rest of the
+ * profile, never the full command line, which may carry credentials; a word
+ * with digits is left out because short tokens and passwords often have them.
+ */
+export function describeLeftoverCommand(args: string): string {
+  const [program = "", first] = args.trim().split(/\s+/);
+  const name = program.slice(program.lastIndexOf("/") + 1).slice(0, 64) || "?";
+  const named =
+    first !== undefined &&
+    (/^[a-z]{1,16}(?:-[a-z]{1,16}){0,2}$/.test(first) ||
+      /^[\w./-]{1,120}\.(?:[cm]?[jt]sx?|sh|py)$/.test(first));
+  return named ? `${name} ${first}` : name;
+}
+
+/**
+ * Members of process group `pgid` from `ps -A -o pid=,pgid=,ppid=,stat=,etime=,args=`
+ * output, each command reduced by describeLeftoverCommand.
+ */
+export function parseProcessGroupMembers(output: string, pgid: number): ProcessGroupMember[] {
+  const members: ProcessGroupMember[] = [];
+  for (const line of output.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (!match || Number(match[2]) !== pgid) continue;
+    members.push({
+      pid: Number(match[1]),
+      ppid: Number(match[3]),
+      state: match[4] as string,
+      elapsed: match[5] as string,
+      command: describeLeftoverCommand(match[6] as string),
+    });
+  }
+  return members;
+}
+
+/** Best effort: who is still in the group, for the leak diagnostic only. */
+function processGroupMembers(pgid: number): ProcessGroupMember[] | null {
+  const listed = spawnSync("ps", ["-A", "-o", "pid=,pgid=,ppid=,stat=,etime=,args="], {
+    encoding: "utf8",
+    timeout: 2_000,
+  });
+  if (listed.error || listed.status !== 0) return null;
+  return parseProcessGroupMembers(listed.stdout, pgid);
+}
+
 async function waitForProcessGroupExit(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (processGroupExists(pid) && Date.now() < deadline) await Bun.sleep(25);
@@ -685,6 +740,7 @@ async function main(): Promise<void> {
   let processGroupObservedAfterLeaderExit = false;
   let processGroupSettledNaturally: boolean | null = null;
   let processGroupLeakDetected = false;
+  let processGroupLeftovers: ProcessGroupMember[] | null = null;
   let processGroupSettled = true;
   if (useProcessGroup && runningChild.pid) {
     processGroupObservedAfterLeaderExit = processGroupExists(runningChild.pid);
@@ -700,6 +756,21 @@ async function main(): Promise<void> {
       );
       if (!processGroupSettledNaturally) {
         processGroupLeakDetected = true;
+        // Name what outlived the command before stopping it, so the failure
+        // says which process to fix rather than only that one lingered.
+        processGroupLeftovers = processGroupMembers(runningChild.pid);
+        process.stderr.write(
+          `[profile] ${name}: the command exited but its process group was still running ${naturalSettleMs} ms later; stopping it and failing with exit 70. Still running:\n${
+            processGroupLeftovers === null
+              ? "  (ps unavailable)\n"
+              : processGroupLeftovers
+                  .map(
+                    (member) =>
+                      `  pid ${member.pid} (parent ${member.ppid}, state ${member.state}, running ${member.elapsed}): ${member.command}\n`,
+                  )
+                  .join("") || "  (no member listed; it exited while being listed)\n"
+          }`,
+        );
         try {
           live?.emit("signal", {
             forwardedSignal,
@@ -779,6 +850,7 @@ async function main(): Promise<void> {
     processGroupNaturalSettleMs: naturalSettleMs,
     processGroupSettledNaturally,
     processGroupLeakDetected,
+    processGroupLeftovers,
     processGroupSettled,
     startedAt: startedAt.toISOString(),
     completedAt: new Date().toISOString(),

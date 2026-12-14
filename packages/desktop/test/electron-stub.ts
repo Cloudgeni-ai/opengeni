@@ -51,6 +51,10 @@ export class FakeBrowserWindow extends EventEmitter {
     return Promise.resolve();
   }
   setAlwaysOnTop(): void {}
+  contentProtected = false;
+  setContentProtection(on: boolean): void {
+    this.contentProtected = on;
+  }
   setVisibleOnAllWorkspaces(): void {}
   isDestroyed(): boolean {
     return this.destroyed;
