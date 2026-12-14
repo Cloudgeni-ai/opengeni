@@ -192,7 +192,8 @@ RUN timeout --kill-after=10 180 bun install --frozen-lockfile || { \
       status=$?; \
       for attempt in 1 2; do \
         case "$status" in \
-          124|137) echo "bun install did not finish within 180 seconds; retrying with a fresh cache" >&2 ;; \
+          124) echo "bun install did not finish within 180 seconds; retrying with a fresh cache" >&2 ;; \
+          137) echo "bun install was killed (180-second limit or out of memory); retrying with a fresh cache" >&2 ;; \
           *) echo "bun install exited with status $status; retrying with a fresh cache" >&2 ;; \
         esac; \
         sleep "$((attempt * 5))" || exit "$?"; \

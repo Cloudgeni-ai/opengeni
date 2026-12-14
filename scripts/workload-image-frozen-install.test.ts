@@ -22,7 +22,7 @@ for (let index = runIndex; sourceLines[index]!.endsWith("\\"); index += 1) {
 // and sleep are replaced; timeout, mktemp and shell control flow remain real.
 const installRecipe = runLines.join("\n");
 const retryNotice =
-  /^bun install (exited with status \d+|did not finish within 180 seconds); retrying with a fresh cache$/;
+  /^bun install (exited with status \d+|did not finish within 180 seconds|was killed \(180-second limit or out of memory\)); retrying with a fresh cache$/;
 const finalNotice = /^bun install failed 3 times; last status \d+$/;
 // Install statuses that hang instead of exiting, as the install has under
 // ARM64 emulation; the second one also ignores SIGTERM.
@@ -59,8 +59,8 @@ if (command === 'bun') {
   trace.sleeps.push(process.argv.slice(2));
   status = Number(process.env.OPENGENI_INSTALL_TEST_SLEEP_STATUS);
 }
-await Bun.write(path, JSON.stringify(trace));
 if (status === ${stalledIgnoringTerm}) process.on("SIGTERM", () => {});
+await Bun.write(path, JSON.stringify(trace));
 if (status === ${stalled} || status === ${stalledIgnoringTerm}) await Bun.sleep(600_000);
 process.exit(status);
 `;
@@ -157,7 +157,7 @@ describe.skipIf(!hasTimeout)("workload source-base frozen install recovery", () 
     expect(exitCode).toBe(0);
     expect(trace.installs).toHaveLength(2);
     expect(notices).toEqual([
-      "bun install did not finish within 180 seconds; retrying with a fresh cache",
+      "bun install was killed (180-second limit or out of memory); retrying with a fresh cache",
     ]);
   });
 
