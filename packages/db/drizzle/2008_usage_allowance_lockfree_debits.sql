@@ -53,7 +53,9 @@
 --   still uncommitted: that fold stops before the first row that did not
 --   see the first edit and leaves it, and the rows after it, to the next
 --   lock holder after the commit, so they too count no earlier than the
---   commit. A read replays with the same bound, taking now for an edit no
+--   commit. It reads that first row and the rows it takes in one statement,
+--   so a row committing meanwhile is never taken past a cutoff that missed
+--   it. A read replays with the same bound, taking now for an edit no
 --   lock holder has seen yet (its own included, which is folded later
 --   still), as a fold now would. Only rows that raced an edit move, and only
 --   to the next lock holder after its commit: maintenance visits a workspace
@@ -113,7 +115,10 @@
 --   workspace's rosters.
 -- * Policy edits (set, clear, member, grant), video refunds and maintenance
 --   fold the workspace first, under the lock they already take, then run as
---   before. A refund therefore always finds its debit's allocation.
+--   before. A refund therefore finds its debit's allocation, or, if the
+--   debit is still queued because the refund's own transaction edited
+--   earlier, cancels the queued debit: it has not counted, so the counters
+--   and grants end as a debit counted and then refunded leaves them.
 -- * maintain_usage_allowances first folds the workspaces with the oldest
 --   queued rows (try-lock, skipping a busy workspace), then maintains as
 --   before, so notifications follow the folded counters. The worker calls it
@@ -505,7 +510,7 @@ DECLARE
   r_id bigint[]; r_kind text[]; r_amount bigint[]; r_human text[]; r_settled timestamptz[];
   r_txat timestamptz[]; r_ledger uuid[]; r_video uuid[]; r_revision bigint[];
   r_edit xid8[]; f_edit xid8; f_seen timestamptz;
-  own xid8; stop_id bigint;
+  own xid8;
   k_key text[]; k_inc bigint[]; k_grant bigint[]; k_alloc jsonb[]; k_counted boolean[];
   g_op text[]; g_remaining bigint[]; g_expires timestamptz[]; g_used bigint[];
   saved opengeni_private.workspace_usage_allowances%%ROWTYPE;
@@ -543,13 +548,11 @@ BEGIN
   -- second refund or edit in one transaction): a row that did not see it
   -- raced it and counts after its commit, which nothing bounds yet. The fold
   -- stops before the first such row; the first lock holder after the commit
-  -- stamps the edit and folds the rest.
+  -- stamps the edit and folds the rest. The cutoff and the rows are read in
+  -- one statement, so in one snapshot: a row that commits meanwhile is in
+  -- neither or in both, never taken with a cutoff that missed it.
   own := (SELECT state.edit_xid FROM opengeni_private.usage_allowance_fold_state state
     WHERE state.workspace_id=p_workspace AND state.edit_xid=pg_current_xact_id_if_assigned());
-  IF own IS NOT NULL THEN
-    stop_id := (SELECT min(q.id) FROM opengeni_private.usage_allowance_pending q
-      WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema AND q.edit_xid IS DISTINCT FROM own);
-  END IF;
   SELECT array_agg(q.id ORDER BY q.id),array_agg(q.kind ORDER BY q.id),array_agg(q.amount ORDER BY q.id),
       array_agg(q.human_subject_id ORDER BY q.id),array_agg(q.settled_at ORDER BY q.id),
       array_agg(q.transaction_at ORDER BY q.id),array_agg(q.ledger_id ORDER BY q.id),
@@ -557,7 +560,10 @@ BEGIN
       array_agg(q.edit_xid ORDER BY q.id)
     INTO r_id,r_kind,r_amount,r_human,r_settled,r_txat,r_ledger,r_video,r_revision,r_edit
   FROM (SELECT * FROM opengeni_private.usage_allowance_pending
-    WHERE workspace_id=p_workspace AND data_schema=v_data_schema AND (stop_id IS NULL OR id<stop_id)
+    WHERE workspace_id=p_workspace AND data_schema=v_data_schema
+      AND (own IS NULL OR id<coalesce((SELECT min(unseen.id) FROM opengeni_private.usage_allowance_pending unseen
+        WHERE unseen.workspace_id=p_workspace AND unseen.data_schema=v_data_schema
+          AND unseen.edit_xid IS DISTINCT FROM own),9223372036854775807))
     ORDER BY id LIMIT p_limit) q;
   n := coalesce(array_length(r_id,1),0);
   IF n=0 THEN RETURN 0; END IF;
@@ -1480,6 +1486,8 @@ DECLARE
   cfg jsonb;
   grant_expiry timestamptz;
   snapshot_boundary timestamptz;
+  queued_id bigint;
+  queued_amount bigint;
 BEGIN
   IF NEW.workspace_id IS NULL OR NEW.type<>'video_generation_refund'
     OR NEW.source_type IS DISTINCT FROM 'video_generation_operation' OR NEW.amount_micros<=0
@@ -1575,6 +1583,26 @@ BEGIN
       -- count no earlier than its commit (fold_usage_allowance_pending).
       UPDATE opengeni_private.usage_allowance_fold_state SET edit_xid=pg_current_xact_id(),edit_seen_at=NULL
         WHERE workspace_id=NEW.workspace_id;
+    END IF;
+  ELSE
+    -- The debit is still queued: this transaction's own earlier edit left it
+    -- for after the commit (fold_usage_allowance_pending), so it has not
+    -- counted. The refund cancels it: without the row, the counters and
+    -- grants end as a debit counted and then refunded leaves them.
+    SELECT q.id,q.amount INTO queued_id,queued_amount
+      FROM opengeni_private.usage_allowance_pending q
+      JOIN credit_ledger_entries queued_debit ON queued_debit.id=q.ledger_id
+      WHERE q.workspace_id=NEW.workspace_id AND q.data_schema=TG_TABLE_SCHEMA
+        AND q.video_operation_id::text=NEW.source_id
+        AND queued_debit.account_id=NEW.account_id AND queued_debit.workspace_id=NEW.workspace_id
+        AND queued_debit.type='video_generation_debit'
+        AND queued_debit.source_type='video_generation_operation' AND queued_debit.source_id=NEW.source_id
+        AND queued_debit.idempotency_key='credit:video_generation_debit:'||NEW.source_id;
+    IF FOUND THEN
+      IF queued_amount IS DISTINCT FROM NEW.amount_micros THEN
+        RAISE EXCEPTION 'Video allowance refund does not match its original debit' USING ERRCODE='23514';
+      END IF;
+      DELETE FROM opengeni_private.usage_allowance_pending WHERE id=queued_id;
     END IF;
   END IF;
   -- No receipt means a pre-recording debit. Never fabricate allocations from

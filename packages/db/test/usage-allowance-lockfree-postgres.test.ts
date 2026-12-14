@@ -5,6 +5,7 @@ import {
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
+import postgres from "postgres";
 import {
   applyCreditLedgerEntry,
   bootstrapWorkspace,
@@ -1500,6 +1501,155 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
         folded: expected,
       });
     }
+  });
+
+  test("usage committing while a second edit of one transaction reads the queue is never folded by that edit", async () => {
+    // The second edit's fold reads the first queued row that missed the
+    // transaction's own first edit, and the rows it takes. Usage committing
+    // between those two reads must not be taken. A queue of dead rows makes
+    // the reads long, and another connection holding the second refund's
+    // ledger key (without triggers) holds that refund just before its fold,
+    // so the usage commits while the fold is reading.
+    const scope = await fixture(1);
+    const expiresAt = new Date(Date.now() + 8_000);
+    await grantWorkspaceCredits(app.db, {
+      ...scope,
+      operationId: "expiring",
+      credits: 100,
+      expiresAt: expiresAt.toISOString(),
+    });
+    const videos = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const [index, operationId] of videos.entries()) {
+      await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+          source_type,source_id,idempotency_key)
+        values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${index === 0 ? -50 : -10},
+          'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
+    }
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const refund = async (tx: AppDb, index: number) =>
+      await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+          source_type,source_id,idempotency_key)
+        values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${index === 0 ? 50 : 10},
+          'video_generation_operation',${videos[index]!},${`credit:video_generation_refund:${videos[index]!}`})`);
+    const side = postgres(shared.adminUrl, { max: 3, onnotice: () => undefined });
+    try {
+      const firstEdit = Promise.withResolvers<{ pid: number }>();
+      const go = Promise.withResolvers<void>();
+      const secondEdit = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const edits = withRlsContext(app.db, scope, async (tx) => {
+        await refund(tx, 0);
+        const rows = await tx.execute(sql`select pg_backend_pid() as pid`);
+        firstEdit.resolve((rows as unknown as Array<{ pid: number }>)[0]!);
+        await go.promise;
+        await refund(tx, 1);
+        secondEdit.resolve();
+        await release.promise;
+      });
+      edits.catch((error: unknown) => {
+        firstEdit.reject(error);
+        secondEdit.reject(error);
+      });
+      const edit = await firstEdit.promise;
+      // Dead rows the fold's reads walk: deleted after the transaction
+      // began, so no reader may skip them yet.
+      const [span] = await shared.admin`with added as (
+          insert into opengeni_private.usage_allowance_pending
+            (data_schema,account_id,workspace_id,kind,amount,settled_at,transaction_at)
+          select 'public',${scope.accountId},${scope.workspaceId},'debit',1,now(),now()
+          from generate_series(1, 300000) returning id)
+        select min(id)::text as low, max(id)::text as high from added`;
+      await shared.admin`delete from opengeni_private.usage_allowance_pending
+        where workspace_id=${scope.workspaceId} and id between ${span!.low} and ${span!.high}`;
+      const usageCommitted = Promise.withResolvers<void>();
+      const commitUsage = Promise.withResolvers<void>();
+      const usage = side.begin(async (tx) => {
+        await tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
+          ${scope.subjectId},60,'public')`;
+        usageCommitted.resolve();
+        await commitUsage.promise;
+      });
+      usage.catch(usageCommitted.reject);
+      await usageCommitted.promise;
+      const holdRelease = Promise.withResolvers<void>();
+      const holding = Promise.withResolvers<void>();
+      const holder = side
+        .begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+              source_type,source_id,idempotency_key)
+            values (${scope.accountId},${scope.workspaceId},'video_generation_refund',10,
+              'video_generation_operation',${videos[1]!},${`credit:video_generation_refund:${videos[1]!}`})`;
+          holding.resolve();
+          await holdRelease.promise;
+          throw new Error("release");
+        })
+        .catch(() => undefined);
+      await holding.promise;
+      go.resolve();
+      for (;;) {
+        const [state] =
+          await side`select wait_event_type from pg_stat_activity where pid=${edit.pid}`;
+        if (state?.wait_event_type === "Lock") break;
+        await Bun.sleep(2);
+      }
+      holdRelease.resolve();
+      await holder;
+      await Bun.sleep(40);
+      commitUsage.resolve();
+      await usage;
+      await secondEdit.promise;
+      await until(expiresAt);
+      release.resolve();
+      await edits;
+    } finally {
+      await side.end();
+    }
+    const expected = { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 };
+    const read = await rawUsage(scope);
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect({ read, folded: await rawUsage(scope) }).toMatchObject({
+      read: expected,
+      folded: expected,
+    });
+  });
+
+  test("a refund of a debit still queued behind its own transaction's earlier edit cancels it", async () => {
+    const scope = await fixture(1_000);
+    const operationId = crypto.randomUUID();
+    const granted = Promise.withResolvers<void>();
+    const queued = Promise.withResolvers<void>();
+    const edits = withRlsContext(app.db, scope, async (tx) => {
+      await grantWorkspaceCredits(tx, { ...scope, operationId: "first-edit", credits: 10 });
+      granted.resolve();
+      await queued.promise;
+      // The fold before this refund leaves the debit queued: it did not see
+      // the grant.
+      await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,
+          amount_micros,source_type,source_id,idempotency_key)
+        values (${scope.accountId},${scope.workspaceId},'video_generation_refund',30,
+          'video_generation_operation',${operationId},${`credit:video_generation_refund:${operationId}`})`);
+    });
+    edits.catch(granted.reject);
+    await granted.promise;
+    await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+        source_type,source_id,idempotency_key)
+      values (${scope.accountId},${scope.workspaceId},'video_generation_debit',-30,
+        'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
+    queued.resolve();
+    await edits;
+    const expected = { used: 0, includedUsed: 0, grantsUsed: 0, grantsRemaining: 10 };
+    const read = await rawUsage(scope);
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect({
+      read,
+      folded: await rawUsage(scope),
+      queued: await pendingRows(scope.workspaceId),
+    }).toMatchObject({
+      read: expected,
+      folded: expected,
+      queued: 0,
+    });
   });
 
   test("usage that settles while an edit is open across a period end counts in the new period", async () => {
