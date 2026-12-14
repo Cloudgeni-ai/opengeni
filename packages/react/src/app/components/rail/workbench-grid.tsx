@@ -296,12 +296,18 @@ export function WorkbenchDropZone({
     const onDragOver = (event: DragEvent) => {
       if (!pageDrag && dragCarriesWorkbenchItem(event.dataTransfer)) keepAlive();
     };
+    // This window's own drag is over (it ends only where it started): a
+    // later pane drag from another window is never mistaken for it.
+    const onDragEnd = () => {
+      draggedPane.current = null;
+      reset();
+    };
     // Reset once the drop has been handled: a capture listener would
     // re-render (and remove the cover) before the cover's own drop handler.
     window.addEventListener("dragstart", onDragStart, true);
     window.addEventListener("dragenter", onDragEnter, true);
     window.addEventListener("dragover", onDragOver, true);
-    window.addEventListener("dragend", reset);
+    window.addEventListener("dragend", onDragEnd);
     window.addEventListener("drop", reset);
     window.addEventListener("blur", reset);
     return () => {
@@ -309,7 +315,7 @@ export function WorkbenchDropZone({
       window.removeEventListener("dragstart", onDragStart, true);
       window.removeEventListener("dragenter", onDragEnter, true);
       window.removeEventListener("dragover", onDragOver, true);
-      window.removeEventListener("dragend", reset);
+      window.removeEventListener("dragend", onDragEnd);
       window.removeEventListener("drop", reset);
       window.removeEventListener("blur", reset);
     };

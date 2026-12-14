@@ -212,6 +212,20 @@ test("another window's pane header moves nothing here", async () => {
   expect(view.preview()).toBeNull();
   await view.drop({ x: 750, y: 20 }, foreign);
   expect(calls).toEqual([]);
+  // Nor after this window's own page header was dragged and that drag ended.
+  const header = document.createElement("header");
+  header.setAttribute("data-pane-drag", PAGE_PANE_ID);
+  document.body.append(header);
+  await view.start(foreign, header);
+  await act(async () => {
+    header.dispatchEvent(new Event("dragend", { bubbles: true }));
+  });
+  await view.start(foreign);
+  await view.over({ x: 750, y: 20 }, foreign);
+  expect(view.preview()).toBeNull();
+  await view.drop({ x: 750, y: 20 }, foreign);
+  expect(calls).toEqual([]);
+  header.remove();
   await view.unmount();
 });
 
