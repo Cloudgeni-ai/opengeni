@@ -2123,6 +2123,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolRouterInHistory: toolRuntime.toolRouterInHistory,
             toolRouterExpected: toolRuntime.toolRouterExpected,
             firstRequestToolsRevision: toolRuntime.firstRequestToolsRevision,
+            repositorySkillReader: toolRuntime.repositorySkillReader,
             videoGenerationAcceptancesByCallId,
             activeSandboxBackend,
             groupBoxBackend,

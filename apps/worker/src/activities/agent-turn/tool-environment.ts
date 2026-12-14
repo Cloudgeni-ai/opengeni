@@ -51,6 +51,7 @@ import {
   settleSessionRepositoryCleanup,
   sessionHasToolRouterHistory,
   settleSessionFirstRequestToolsRevision,
+  readSessionPromptEpoch,
   recordNangoUsageEvent,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
@@ -133,12 +134,18 @@ import { ToolResultStore } from "./tool-result-store";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { promptToolAvailabilityForTurn } from "./prompt-tool-availability";
 import { turnToolRouterExpected } from "./tool-router-expectation";
+import {
+  holdsBackGitHubRestTools,
+  promptEpochToolNames,
+  repositorySkillReaderMode,
+} from "./epoch-tool-holdbacks";
 import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { decisionModelProcessingResidency, videoGenerationRoute } from "./side-feature-gates";
 import {
   connectionCardNotice,
   bundledSkillSelectionForAgentConfig,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  promptEpochModelKey,
   resolveAgentToolFamilies,
   TOOL_RESULT_READ_TOOL_NAME,
   toolResultReaderInEveryRequest,
@@ -727,34 +734,51 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     resolveCredential,
     onAuthNeeded: publishToolAuthNeeded,
   });
-  const githubRestMcp = await buildGitHubRestMcpForTurn({
-    db,
-    settings: runSettings,
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    attemptId: input.attemptId,
-    turn,
-    resources: mergeResourceRefs(session.resources, turn.resources).filter(
-      (resource) => retainsOptionalRepository?.(resource) ?? true,
-    ),
-    tools: turnTools,
-    resolveCredential,
-    warn: (message, attributes) => observability.warn(message, attributes),
-    // A pull request the chat opens shows in its Linked panel.
-    onPullRequestCreated: async (pullRequest) => {
-      await addSessionLink(
-        { db, bus },
-        {
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          url: pullRequest.url,
-          title: pullRequest.title,
-          addedBy: "automatic",
-        },
-      );
-    },
+  // The tools the chat's current prompt epoch sends (null: none yet, this
+  // turn's first request starts one). Tools it began without stay out of the
+  // request's tool list or behind search (epoch-tool-holdbacks.ts).
+  const epochToolNames = promptEpochToolNames(
+    await readSessionPromptEpoch(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      modelKey: promptEpochModelKey(turnExecutionPolicy),
+    }).catch(() => null),
+  );
+  const githubRestHeldBack = holdsBackGitHubRestTools({
+    configuredAgent: Boolean(session.agent),
+    epochToolNames,
   });
+  const githubRestMcp = githubRestHeldBack
+    ? { settings: runSettings, tools: turnTools, localMcpServers: [], connectorBindings: [] }
+    : await buildGitHubRestMcpForTurn({
+        db,
+        settings: runSettings,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        attemptId: input.attemptId,
+        turn,
+        resources: mergeResourceRefs(session.resources, turn.resources).filter(
+          (resource) => retainsOptionalRepository?.(resource) ?? true,
+        ),
+        tools: turnTools,
+        resolveCredential,
+        warn: (message, attributes) => observability.warn(message, attributes),
+        // A pull request the chat opens shows in its Linked panel.
+        onPullRequestCreated: async (pullRequest) => {
+          await addSessionLink(
+            { db, bus },
+            {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              url: pullRequest.url,
+              title: pullRequest.title,
+              addedBy: "automatic",
+            },
+          );
+        },
+      });
   const localMcpServers = [...apiIntegrationMcpServers, ...githubRestMcp.localMcpServers];
   // Apps authorization is the exact core designation resolved at claim.
   const codexAppsAuth = codexAppsCoreConnectionId
@@ -1504,6 +1528,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     toolRouterExpected &&
     routerInstallable &&
     (lazyToolTransport !== undefined || (Boolean(session.agent) && toolRouterInHistory));
+  const repositorySkillReader = repositorySkillReaderMode({ epochToolNames, searchRouterPresent });
   const readerAllowed = attemptToolFamilies.allowsFunctionTool(TOOL_RESULT_READ_TOOL_NAME);
   const toolResultReader: StoredToolResultReaders["reader"] = !readerAllowed
     ? "none"
@@ -1896,6 +1921,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     toolRouterInHistory,
     toolRouterExpected,
     firstRequestToolsRevision,
+    repositorySkillReader,
     skillCatalog,
   };
 }

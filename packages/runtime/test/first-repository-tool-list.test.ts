@@ -1,8 +1,8 @@
 // Regression (December 2026): a chat's first repository (picked, named in a
 // message, or attached by the agent) added `repository_skill_read` to the
-// request's tools, so that request missed the provider's prompt cache. From
-// first-request tools revision 3 a sandbox chat lists the reader from its
-// first request, so the tool list is the same before and after.
+// request's tools mid-chat, so that request missed the provider's prompt
+// cache. A chat whose prompt epoch began without the reader now keeps its
+// tool list: the reader is searchable, or left out with no search that turn.
 import { describe, expect, test } from "bun:test";
 import { Manifest } from "@openai/agents/sandbox";
 import {
@@ -11,7 +11,8 @@ import {
   type ResourceRef,
 } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
-import { buildOpenGeniAgent } from "../src/index";
+import { buildOpenGeniAgent, type RepositorySkillReaderMode } from "../src/index";
+import { renderRepositorySkillsIndex } from "../src/workspace-skills";
 
 const REPOSITORY: ResourceRef = { kind: "repository", uri: "https://github.com/acme/app" };
 const agentConfig: ResolvedAgentConfig = {
@@ -29,15 +30,13 @@ type ToolLike = { type: string; name: string; description?: string; parameters?:
 type CapabilityLike = {
   bind: (session: unknown) => CapabilityLike;
   tools?: () => ToolLike[];
-  instructions?: () => Promise<string | null>;
 };
 
-function capabilities(resources: ResourceRef[], firstRequestToolsRevision: number) {
+function toolNames(resources: ResourceRef[], reader?: RepositorySkillReaderMode): string[] {
   const agent = buildOpenGeniAgent(settings, resources, {
     agentConfig,
-    ...(firstRequestToolsRevision > 0 ? { firstRequestToolsRevision } : {}),
+    ...(reader ? { repositorySkillReader: reader } : {}),
   }) as unknown as { capabilities: CapabilityLike[] };
-  // Bound as a run binds them, to a box that fails anything it is asked.
   const refuse = () => {
     throw new Error("touched the sandbox");
   };
@@ -49,57 +48,55 @@ function capabilities(resources: ResourceRef[], firstRequestToolsRevision: numbe
     listDir: refuse,
     readFile: refuse,
   };
-  return agent.capabilities.map((capability) => capability.bind(session));
-}
-
-/** Every capability tool's definition, in request order. */
-function definitions(resources: ResourceRef[], revision: number): string[] {
-  return capabilities(resources, revision)
+  return agent.capabilities
+    .map((capability) => capability.bind(session))
     .flatMap((capability) => capability.tools?.() ?? [])
-    .map((tool) =>
-      JSON.stringify({
-        type: tool.type,
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters,
-      }),
-    );
+    .map((tool) => tool.name);
 }
 
-function reader(resources: ResourceRef[], revision: number) {
-  for (const capability of capabilities(resources, revision)) {
-    const tool = capability.tools?.().find((entry) => entry.name === "repository_skill_read");
-    if (tool) return { capability, tool };
-  }
-  return null;
-}
+const discovery = {
+  skills: [
+    {
+      name: "deploy",
+      description: "Deploy the app",
+      path: ".agents/skills/deploy/SKILL.md",
+      source: ".agents/skills",
+    },
+  ],
+  warnings: [],
+  unavailable: false,
+};
 
 describe("the chat's first repository and the tool list", () => {
-  test("revision 3 lists the reader before a repository, with the same definition and place", () => {
-    const before = definitions([], 3);
-    const after = definitions([REPOSITORY], 3);
-    expect(before.some((entry) => entry.includes('"repository_skill_read"'))).toBe(true);
-    expect(after).toEqual(before);
+  test("a chat without repositories has no reader", () => {
+    expect(toolNames([])).not.toContain("repository_skill_read");
   });
 
-  test("earlier sessions keep their tool list: the reader comes with the first repository", () => {
-    expect(reader([], 2)).toBeNull();
-    expect(reader([REPOSITORY], 2)).not.toBeNull();
+  test("listed (the epoch starts with the repository, or already has the reader)", () => {
+    expect(toolNames([REPOSITORY])).toContain("repository_skill_read");
   });
 
-  test("without a repository the reader adds no notice and reads nothing", async () => {
-    const found = reader([], 3)!;
-    expect(await found.capability.instructions?.()).toBeNull();
-    // The bound box fails anything it is asked, so a read that touched the
-    // workspace would report that instead.
-    const invoke = (found.tool as unknown as { invoke: (c: unknown, i: string) => unknown }).invoke;
+  test("searchable keeps the definition for tool search to load", () => {
+    // The lazy runtime keeps it out of the request (lazy-tool-transport.test.ts).
+    expect(toolNames([REPOSITORY], "searchable")).toContain("repository_skill_read");
+  });
+
+  test("files (no search this turn) adds no tool: the list is the one before the repository", () => {
+    const before = toolNames([]);
+    expect(toolNames([REPOSITORY], "files")).toEqual(before);
+  });
+
+  test("the index says how to read the skills when the reader is not listed", () => {
+    expect(renderRepositorySkillsIndex(discovery).text).not.toContain("not in this chat");
     expect(
-      String(
-        await invoke(
-          undefined,
-          JSON.stringify({ skill: "repository:.agents/skills/example/SKILL.md" }),
-        ),
-      ),
-    ).toContain("This chat has no repository attached, so it has no repository skills.");
+      renderRepositorySkillsIndex(discovery, { reader: "searchable", genericToolDispatch: true })
+        .text,
+    ).toContain("load it with tool_search, then call it through tool_invoke");
+    const native = renderRepositorySkillsIndex(discovery, { reader: "searchable" }).text;
+    expect(native).toContain("load it with tool_search first");
+    expect(native).not.toContain("tool_invoke");
+    expect(renderRepositorySkillsIndex(discovery, { reader: "files" }).text).toContain(
+      "read each skill's SKILL.md at its path with file tools",
+    );
   });
 });

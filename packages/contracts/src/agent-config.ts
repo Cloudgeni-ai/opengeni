@@ -691,12 +691,8 @@ export type AgentFunctionToolName = keyof typeof AGENT_FUNCTION_TOOL_CAPABILITIE
  * show whole, is in every request (when the agent allows it) instead of
  * behind tool search, so the note on a cut result names a call the model can
  * make at once. Sessions of revision 0 and 1 keep it deferred.
- * From revision 3 `repository_skill_read` is in every request of a sandbox
- * chat, with or without repositories, so the chat's first repository (picked,
- * named in a message or attached by the agent) adds no tool and keeps the
- * prompt cache. Earlier sessions list it only once they have a repository.
  */
-export const CURRENT_FIRST_REQUEST_TOOLS_REVISION = 3;
+export const CURRENT_FIRST_REQUEST_TOOLS_REVISION = 2;
 export const RARELY_USED_RUNTIME_TOOL_NAMES = [
   "list_models",
   "privacy_facts",
@@ -710,11 +706,6 @@ export function rarelyUsedRuntimeToolsSearchable(firstRequestToolsRevision: numb
 /** True when every request of a session of this revision carries `tool_result_read`. */
 export function toolResultReaderInEveryRequest(firstRequestToolsRevision: number): boolean {
   return firstRequestToolsRevision >= 2;
-}
-
-/** True when every request of a sandbox chat of this revision carries `repository_skill_read`. */
-export function repositorySkillReaderInEveryRequest(firstRequestToolsRevision: number): boolean {
-  return firstRequestToolsRevision >= 3;
 }
 
 /** True for a rarely used runtime tool (see RARELY_USED_RUNTIME_TOOL_NAMES). */

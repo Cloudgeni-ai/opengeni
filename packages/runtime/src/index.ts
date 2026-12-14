@@ -310,7 +310,6 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   rarelyUsedRuntimeToolsSearchable,
-  repositorySkillReaderInEveryRequest,
   toolResultReaderInEveryRequest,
   type ResolvedAgentConfig,
   AttemptToolResult,
@@ -850,6 +849,7 @@ import {
 } from "./model-provider";
 import {
   workspaceSkills,
+  type RepositorySkillReaderMode,
   type RepositorySkillsIndex,
   type WorkspaceSkillSearchPath,
 } from "./workspace-skills";
@@ -860,7 +860,7 @@ import {
   type RepositorySkillsContextState,
 } from "./repository-skills-context";
 export { REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES } from "./workspace-skills";
-export type { RepositorySkillsIndex } from "./workspace-skills";
+export type { RepositorySkillReaderMode, RepositorySkillsIndex } from "./workspace-skills";
 export type {
   HistoryWithRepositorySkills,
   PublishRepositorySkills,
@@ -2884,6 +2884,15 @@ export type BuildAgentOptions = {
    * requests.
    */
   firstRequestToolsRevision?: number;
+  /**
+   * How a chat with repositories offers `repository_skill_read`. `listed`
+   * (default) puts it in every request. A chat whose prompt epoch began
+   * without it (its first repository came mid-chat) keeps its tool list:
+   * `searchable` finds it through the turn's tool search, and `files` (no
+   * search this turn) leaves it out, so the index says to read SKILL.md with
+   * file tools. See docs/prompt-epochs.md.
+   */
+  repositorySkillReader?: RepositorySkillReaderMode;
   /** Live authority fence for intrinsic sandbox tools outside the MCP gateway. */
   authorizeAttemptExecution?: () => Promise<void> | void;
   /** Trusted attempt-local wait receipt shared with prepared tools. */
@@ -4696,8 +4705,11 @@ export function buildOpenGeniAgent(
       ...(editableArtifactToolsAvailable ? { editableArtifactToolsAvailable: true } : {}),
       ...(options.videoGeneration ? { videoGenerationAvailable: true } : {}),
       ...repositoryWorkspaceSkillPathsOption(resources),
-      ...(repositorySkillReaderInEveryRequest(options.firstRequestToolsRevision ?? 0)
-        ? { repositorySkillReaderListed: true }
+      ...(options.repositorySkillReader && options.repositorySkillReader !== "listed"
+        ? { repositorySkillReader: options.repositorySkillReader }
+        : {}),
+      ...(lazyToolTransportFor(settings, options) === "generic_dispatch"
+        ? { genericToolDispatch: true }
         : {}),
       ...(options.deferRepositorySkillIndex ? { deferRepositorySkillIndex: true } : {}),
       publishRepositorySkills: async (index) => {
@@ -5015,6 +5027,7 @@ function maybeInstallLazyToolTransport(
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
     rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
     toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
+    options.repositorySkillReader === "searchable",
   );
   const attemptTools = mcpServers.find(
     (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,
@@ -6498,8 +6511,10 @@ function buildAgentCapabilitiesFromComposition(
     videoGenerationAvailable?: boolean;
     workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];
     deferRepositorySkillIndex?: boolean;
-    /** List `repository_skill_read` even before the chat has a repository (revision 3). */
-    repositorySkillReaderListed?: boolean;
+    /** How `repository_skill_read` is offered (BuildAgentOptions.repositorySkillReader). */
+    repositorySkillReader?: RepositorySkillReaderMode;
+    /** Loaded tools are called through tool_invoke (generic routes). */
+    genericToolDispatch?: boolean;
     publishRepositorySkills?: (index: RepositorySkillsIndex | null) => Promise<void>;
     structuredToolTransport?: boolean;
     supportsImageInput?: boolean;
@@ -6609,17 +6624,18 @@ function buildAgentCapabilitiesFromComposition(
       ...(toolCancellation ? {} : { configureTools: withExecOpCorrelation }),
     }),
   ];
-  if (options.workspaceSkillPaths?.length || options.repositorySkillReaderListed) {
-    // Without repositories it has no folders: no notice, no index, and a read
-    // says so without touching the sandbox. The same tool in the same place
-    // either way, so the chat's first repository leaves the tool list as is.
+  if (options.workspaceSkillPaths?.length) {
     caps.push(
       workspaceSkills(
-        options.workspaceSkillPaths ?? [],
+        options.workspaceSkillPaths,
         skillComposition.configuredNames,
         skillComposition.nativeToolNames,
         {
           ...(options.deferRepositorySkillIndex ? { deferred: true } : {}),
+          ...(options.repositorySkillReader && options.repositorySkillReader !== "listed"
+            ? { reader: options.repositorySkillReader }
+            : {}),
+          ...(options.genericToolDispatch ? { genericToolDispatch: true } : {}),
           ...(options.publishRepositorySkills ? { publish: options.publishRepositorySkills } : {}),
         },
       ),
@@ -14387,6 +14403,7 @@ function runScopedRunner(
 export { restoreGenericDispatchHistoryItems } from "./lazy-tool-transport";
 export { isOpeningToolLoadResponse } from "./lazy-tool-transport";
 export { isAlwaysVisibleBaseToolName } from "./lazy-tool-transport";
+export { REPOSITORY_SKILL_READ_TOOL_NAME, TOOL_SEARCH_NAME } from "./lazy-tool-transport";
 export { HARNESS_CONTROL_FIRST_PARTY_TOOLS } from "./codex-tool-search";
 export { connectableIntegrationsNamedIn } from "./lazy-tool-transport";
 export type { LazyToolTransport } from "./lazy-tool-transport";

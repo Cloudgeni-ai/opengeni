@@ -26,6 +26,7 @@ import {
   modelToolTextBudgetBytes,
   type ModelToolResultStore,
   promptSandboxBackend,
+  type RepositorySkillReaderMode,
   type RepositorySkillsIndex,
   type SandboxFileDownload,
   type TurnSandboxCommandSession,
@@ -209,6 +210,8 @@ export type BuildTurnAgentDeps = {
   toolRouterExpected: boolean;
   /** The session's frozen first-request tools revision (settleSessionFirstRequestToolsRevision). */
   firstRequestToolsRevision: number;
+  /** How `repository_skill_read` is offered, from the chat's prompt epoch (epoch-tool-holdbacks.ts). */
+  repositorySkillReader: RepositorySkillReaderMode;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
@@ -283,6 +286,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     toolRouterInHistory,
     toolRouterExpected,
     firstRequestToolsRevision,
+    repositorySkillReader,
     videoGenerationAcceptancesByCallId,
     activeSandboxBackend,
     groupBoxBackend,
@@ -1051,6 +1055,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(deps.deferRepositorySkillIndex || turn.source === "compaction"
           ? { deferRepositorySkillIndex: true }
           : {}),
+        ...(repositorySkillReader !== "listed" ? { repositorySkillReader } : {}),
         ...(turn.source === "compaction"
           ? { publishRepositorySkills: async () => null }
           : {

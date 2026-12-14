@@ -95,6 +95,14 @@ accept is always the current turn's.
 | Tool set and parameter shapes | Sent as the turn has them: the one remaining change inside an epoch. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. |
 | History projection | The epoch records its revision; see below. |
 
+A few tools that would otherwise first appear mid-epoch are held back instead
+(`apps/worker/src/activities/agent-turn/epoch-tool-holdbacks.ts`), so a chat's
+first repository arriving mid-chat changes no tool: `repository_skill_read`
+stays behind the turn's tool search (or, with no search that turn, is left
+out and the repository Skill index says to read SKILL.md with file tools),
+and in a configured agent's chat whose epoch has neither `tool_search` nor a
+GitHub API tool, the GitHub API tools wait for the next epoch.
+
 ## History projection
 
 How stored history becomes model input is also part of the prefix.

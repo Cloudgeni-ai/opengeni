@@ -1878,6 +1878,77 @@ describe("generic lazy tool dispatch", () => {
     expect(noRouter.runtime.isDeferredFunctionTool("privacy_facts")).toBe(false);
   });
 
+  test("repository_skill_read is searchable when the chat's epoch began without it", async () => {
+    const build = (withReader: boolean, searchable: boolean, routerExpected = true) => {
+      const exec = firstPartyTool("exec_command", "Run a shell command in the sandbox");
+      const skillSave = firstPartyTool("skill_save", "Save workspace Skill file changes");
+      const reader = firstPartyTool("repository_skill_read", "Read live repository Skill files");
+      const agent = new Agent({
+        name: "first-repository",
+        instructions: "Use tools.",
+        model: "scripted",
+        tools: withReader ? [exec, reader, skillSave] : [exec, skillSave],
+      });
+      const runtime = installLazyToolRuntime(
+        agent,
+        "generic_dispatch",
+        new Set(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        routerExpected,
+        undefined,
+        false,
+        false,
+        searchable,
+      );
+      return { agent, runtime };
+    };
+    const requestTools = async (built: ReturnType<typeof build>) => {
+      const visible = await built.agent.getAllTools(undefined as never);
+      const inner = new CapturingModel();
+      const wrapped = await new LazyToolModelProvider(providerFor(inner), built.runtime).getModel(
+        "test",
+      );
+      await wrapped.getResponse(baseRequest(visible.map(serializedFunction)));
+      return JSON.stringify(inner.requests[0]!.tools);
+    };
+
+    // The chat's first repository arrives mid-epoch: the request's tools are
+    // byte for byte the ones before it.
+    const before = await requestTools(build(false, false));
+    const searchable = build(true, true);
+    expect(await requestTools(searchable)).toBe(before);
+    expect(searchable.runtime.isDeferredFunctionTool("repository_skill_read")).toBe(true);
+    const loaded = JSON.parse(
+      (await searchable.runtime.prepareSearch({ query: "", names: ["repository_skill_read"] }))
+        .output,
+    ) as { tools: Array<{ name: string }> };
+    expect(loaded.tools.map((entry) => entry.name)).toEqual(["repository_skill_read"]);
+
+    // Listed (the epoch has it) stays in every request, out of search.
+    const listed = build(true, false);
+    expect(await requestTools(listed)).toContain('"repository_skill_read"');
+    expect(listed.runtime.isDeferredFunctionTool("repository_skill_read")).toBe(false);
+
+    // It never brings the router on its own.
+    expect(build(true, true, false).runtime.isDeferredFunctionTool("repository_skill_read")).toBe(
+      false,
+    );
+  });
+
   test("tool_result_read is searchable for earlier sessions and listed for revision 2", async () => {
     const build = (toolResultReaderListed: boolean) => {
       const exec = firstPartyTool("exec_command", "Run a shell command in the sandbox");

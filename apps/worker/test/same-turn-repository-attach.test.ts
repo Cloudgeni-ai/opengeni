@@ -3,6 +3,7 @@ import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildManifest, buildOpenGeniAgent } from "@opengeni/runtime";
 import { createSameTurnRepositoryAttach } from "../src/activities/agent-turn/same-turn-repository-attach";
+import { turnGitCredentialResources } from "../src/activities/agent-turn/run-credentials";
 
 const environment = { HOME: "/workspace" };
 const resource = {
@@ -255,5 +256,45 @@ describe("same-turn repository attach", () => {
     const other = mcpText(apiResult);
     expect(await call(other, "opengeni__github_repositories_list")).toBe(other);
     expect(minted).toEqual([]);
+  });
+});
+
+// Regression (round-2 cache review): the attached repository joined the
+// attempt's credential list before its mint, so a failed mint left it there
+// and every later renewal asked for it too, failing for the turn's own
+// repositories when the app doesn't cover it.
+describe("the attempt's Git credential repositories", () => {
+  const own = {
+    kind: "repository",
+    uri: "https://github.com/acme/own.git",
+    ref: "main",
+  } as const;
+  const approved = {
+    kind: "repository",
+    uri: "https://github.com/acme/approved.git",
+    ref: "main",
+  } as const;
+  const uris = (resources: readonly { uri?: string }[]) => resources.map((r) => r.uri);
+
+  test("a failed mint leaves renewals covering only the turn's own repositories", async () => {
+    const targets = turnGitCredentialResources([own]);
+    const asked: string[][] = [];
+    await expect(
+      targets.mintWith(approved, async (resources) => {
+        asked.push(uris(resources) as string[]);
+        throw new Error("the app does not cover acme/approved");
+      }),
+    ).rejects.toThrow("does not cover");
+    expect(await targets.mintWith(approved, async () => undefined)).toBeUndefined();
+    expect(asked).toEqual([[own.uri, approved.uri]]);
+    // What the next renewal mints for.
+    expect(uris(targets.current())).toEqual([own.uri]);
+  });
+
+  test("a successful mint keeps the repository for later renewals, once", async () => {
+    const targets = turnGitCredentialResources([own]);
+    expect(await targets.mintWith(approved, async () => "minted")).toBe("minted");
+    expect(await targets.mintWith(approved, async () => "again")).toBe("again");
+    expect(uris(targets.current())).toEqual([own.uri, approved.uri]);
   });
 });

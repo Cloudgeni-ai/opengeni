@@ -143,6 +143,8 @@ function toolNameWords(name: string): string {
     .filter((word) => word && word !== "mcp" && !/^[0-9a-f]{6,}$/i.test(word))
     .join(" ");
 }
+/** The repository Skill reader; searchable in a chat whose epoch began without it. */
+export const REPOSITORY_SKILL_READ_TOOL_NAME = "repository_skill_read";
 /**
  * Base runtime tools that stay in the first request on every transport. These
  * have no MCP connection to prepare, so "eager" here means schema visibility
@@ -1000,6 +1002,7 @@ export class LazyToolRuntime {
   private routerWasExposed: boolean;
   /** `list_models` and `privacy_facts` are searchable rather than in every request. */
   private readonly rarelyUsedToolsSearchable: boolean;
+  private readonly repositorySkillReaderSearchable: boolean;
   /** Whether a search this turn already named the person's connected accounts. */
   private connectedAccountsNamed = false;
   /**
@@ -1070,9 +1073,19 @@ export class LazyToolRuntime {
      * searchable, as earlier sessions' tool lists never carried it.
      */
     private readonly toolResultReaderListed = false,
+    /**
+     * `repository_skill_read` is found through search instead of being in
+     * every request: the chat's prompt epoch began without it (its first
+     * repository came mid-chat), so listing it would change the tool list.
+     * Only while the host expects the router for other tools, like the
+     * rarely used tools, so it never brings the router on its own.
+     */
+    repositorySkillReaderSearchable = false,
   ) {
     this.routerWasExposed = routerInHistory;
     this.rarelyUsedToolsSearchable = searchableRarelyUsedTools && pendingPreparationDefers;
+    this.repositorySkillReaderSearchable =
+      repositorySkillReaderSearchable && pendingPreparationDefers;
     this.controlTools =
       transport !== "generic_dispatch"
         ? [this.buildNativeSearchTool(), this.buildListTool()]
@@ -1324,7 +1337,11 @@ export class LazyToolRuntime {
     for (const tool of tools) {
       if (!isFunctionTool(tool)) continue;
       functionTools.set(tool.name, tool);
-      if (ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(tool.name)) continue;
+      if (
+        ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(tool.name) &&
+        !(this.repositorySkillReaderSearchable && tool.name === REPOSITORY_SKILL_READ_TOOL_NAME)
+      )
+        continue;
       if (!this.rarelyUsedToolsSearchable && isRarelyUsedRuntimeToolName(tool.name)) continue;
       if (this.toolResultReaderListed && tool.name === TOOL_RESULT_READ_TOOL_NAME) continue;
       if (this.preparationIndependentToolNames.has(tool.name)) continue;
@@ -3015,6 +3032,7 @@ export function installLazyToolRuntime(
   connectCardRequest?: ConnectCardRequest,
   searchableRarelyUsedTools = false,
   toolResultReaderListed = false,
+  repositorySkillReaderSearchable = false,
 ): LazyToolRuntime {
   const runtime = new LazyToolRuntime(
     transport,
@@ -3038,6 +3056,7 @@ export function installLazyToolRuntime(
     connectCardRequest,
     searchableRarelyUsedTools,
     toolResultReaderListed,
+    repositorySkillReaderSearchable,
   );
   installLazyToolRuntimeOnAgent(agent, runtime);
   return runtime;
