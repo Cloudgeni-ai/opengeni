@@ -1420,6 +1420,43 @@ test("Continue without access its plan counted on clears the plan and asks the c
   expect((server.state.choice as { updates: unknown }).updates).toBeNull();
 });
 
+test("Continue without clears a plan the chat saved a moment before, and saves before telling the chat", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const order: string[] = [];
+  const sent: string[] = [];
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        githubStatus: { status: "bound" },
+        workspaceCapabilityCatalog: [slackItem(false)],
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async (text) => {
+          order.push(`send:${server.state.plan === null ? "no plan" : "plan"}`);
+          sent.push(text);
+          return null;
+        }}
+      />
+    </AgentsTestHost>,
+  );
+  // No plan shows; the chat saves one that counts on Slack just before the click.
+  server.state.plan = "Post the weekly summary to #eng.";
+  server.state.revision += 1;
+  const connect = container.querySelector<HTMLElement>("[data-agent-setup-connect]")!;
+  await act(async () => button(connect, "Continue without Slack").click());
+  await flush();
+  await flush();
+  expect(server.state.plan).toBeNull();
+  expect((server.state.choice as { updates: unknown }).updates).toBeNull();
+  // The chat hears of it after the save, and is asked for a plan that fits.
+  expect(order).toEqual(["send:no plan"]);
+  expect(sent).toEqual(["Continue without Slack. Update its plan to fit."]);
+});
+
 const ANOTHER_EVENT = {
   when: { kind: "event", key: "other" },
   tools: [],
@@ -1780,6 +1817,63 @@ test("a choice changed after a refused Turn on starts the trigger step again", a
   expect(webhookUrl(dialog)).toBe(url);
   expect(dialog.textContent).not.toContain("Signing secret");
   expect(count("createEventSource")).toBe(1);
+});
+
+test("a trigger step names the revision it opened at, so a choice changed in another view isn't paired with its picks", async () => {
+  const { client, server, count, open } = await renderFirstAlert();
+  const opened = server.state.revision;
+  const dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  // Another tab switches it to a schedule, plan unchanged; this view reads that on focus.
+  server.state.choice = {
+    ...(server.state.choice as object),
+    when: WEEKLY.when,
+  };
+  server.state.revision += 1;
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flush();
+  await flush();
+  // The step is still open with its picks; its Turn on names the revision it opened at.
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  const activations = client.calls.filter((entry) => entry[0] === "activateAgentSetup");
+  expect(activations).toHaveLength(1);
+  expect((activations[0]![3] as { expectedRevision: number }).expectedRevision).toBe(opened);
+  // Refused: nothing is added, and the step closes for the updated review.
+  expect(server.state.agentAdded).toBe(false);
+  expect(server.state.triggerAdded).toBe(false);
+  expect(document.querySelector("[role='dialog']")).toBeNull();
+  expect(count("createEventSource")).toBe(1);
+});
+
+test("Create webhook uses one another tab made since the step opened, without its secret", async () => {
+  const { client, server, count, open, webhookUrl } = await renderFirstAlert();
+  const dialog = await open();
+  expect(button(dialog, "Create webhook")).toBeTruthy();
+  // Another tab creates the webhook first.
+  const other = (await client.createEventSource(WORKSPACE_ID, {
+    kind: "webhook",
+    name: "",
+  })) as { source: { id: string; webhookUrl: string } };
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  expect(count("createEventSource")).toBe(1);
+  expect(webhookUrl(dialog)).toBe(other.source.webhookUrl);
+  expect(dialog.textContent).not.toContain("Signing secret");
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  const activation = client.calls.find((call) => call[0] === "activateAgentSetup")!;
+  expect((activation[3] as { trigger: unknown }).trigger).toMatchObject({
+    events: { triggers: [expect.objectContaining({ sourceId: other.source.id })] },
+  });
+  expect(server.state.triggerAdded).toBe(true);
 });
 
 test("an alert setup with a webhook already in the workspace shows its URL before Turn on", async () => {
@@ -3093,7 +3187,8 @@ test("taking access away clears a plan that may count on it and asks the chat fo
     expect(sent[0]).not.toContain("Update its plan");
     container.remove();
   }
-  // Without a plan, a repository taken away just saves.
+  // Without a plan, a repository taken away saves without a word to the
+  // chat, and still clears any plan the chat may have saved meanwhile.
   {
     const choice = { ...WEEKLY, repositories: [repository] };
     const { container, sent, updates } = await reviewWithPlan(choice, null);
@@ -3101,8 +3196,7 @@ test("taking access away clears a plan that may count on it and asks the chat fo
       container.querySelector<HTMLElement>("[aria-label='Remove acme/web']")!.click(),
     );
     await flush();
-    expect(updates()).toHaveLength(1);
-    expect("plan" in updates()[0]!).toBe(false);
+    expect(updates()).toEqual([expect.objectContaining({ plan: null })]);
     expect(sent).toEqual([]);
     container.remove();
   }

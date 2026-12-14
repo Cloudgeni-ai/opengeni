@@ -331,12 +331,12 @@ function AgentTriggerDialogBody({
   const [chat, setChat] = useState<AgentTriggerChat>(AGENT_TRIGGER_NEW_CHAT);
   const [chatIssue, setChatIssue] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
-  // Opened again after it was kept closed: what went wrong then was
-  // reported, and a webhook's signing secret was shown once already.
+  // Kept closed: a webhook's signing secret, shown once, isn't kept, only its
+  // source and URL. Opened again: what went wrong before was reported.
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setWebhook((shown) => (shown?.secret ? { sourceId: shown.sourceId, url: shown.url } : shown));
+    if (open) setError(null);
+    else
+      setWebhook((shown) => (shown?.secret ? { sourceId: shown.sourceId, url: shown.url } : shown));
   }, [open]);
   // A pasted webhook's secret: typed here, read once on save, never kept in
   // state or shown again. The field is uncontrolled, so the value isn't
@@ -507,19 +507,33 @@ function AgentTriggerDialogBody({
       // Only on this press: the webhook is added to the workspace and its
       // URL and secret show; the agent and its trigger wait for Turn on.
       try {
-        const created = await addSourceHere(missingChoice);
-        setWebhook({
-          sourceId: created.source.id,
-          url: created.source.webhookUrl ?? "",
-          secret: created.signingSecret,
-        });
+        // One made since this opened (another tab or view) is used, with its
+        // URL; its secret was shown where it was made.
+        const listed = await client.listEventSources(workspaceId).catch(() => null);
+        const existing = listed?.find((source) => eventSourceFitsTemplate(missing, source));
+        let source: EventSource;
+        if (existing) {
+          source = existing;
+          setAdded((current) =>
+            current.some((entry) => entry.id === existing.id) ? current : [...current, existing],
+          );
+          setWebhook({ sourceId: existing.id, url: existing.webhookUrl ?? "" });
+        } else {
+          const created = await addSourceHere(missingChoice);
+          source = created.source;
+          setWebhook({
+            sourceId: created.source.id,
+            url: created.source.webhookUrl ?? "",
+            secret: created.signingSecret,
+          });
+        }
         setDraft((current) => ({
           ...current,
           events: {
             ...current.events,
             triggers: current.events.triggers.map((trigger) =>
               !trigger.sourceId && trigger.templateSource?.kind === missing.kind
-                ? { ...trigger, sourceId: created.source.id }
+                ? { ...trigger, sourceId: source.id }
                 : trigger,
             ),
           },

@@ -1104,9 +1104,10 @@ should do" box, then the Ready-made cards). Code:
   turns nothing on until the next press. A review save refused only because
   the chat saved a plan meanwhile (same choice, newer revision) is retried once
   at that revision; any other conflict is shown. A change that removes access
-  (a tool, a repository, Slack updates or an older scope) also clears the saved
-  plan and tells the chat to update it, so Turn on never applies a plan written
-  for access the agent no longer has. There is no Focus: a `scope` saved by an older
+  (a tool, a repository, Slack updates, an older scope, or **Continue
+  without …**) also clears the saved plan, even one the chat saved a moment
+  before, and once saved tells the chat to update it, so Turn on never applies
+  a plan written for access the agent no longer has. There is no Focus: a `scope` saved by an older
   setup is kept, shown with the plan as "It looks at: …" with **Remove**,
   told to the chat (its plan keeps to it) and still written as "What to look
   at" at Turn on unless removed first.
@@ -1129,15 +1130,17 @@ should do" box, then the Ready-made cards). Code:
   the setup; no Chat choice, since each run starts a new chat with the
   agent), and nothing is added until that dialog's last button, **Turn
   on**, sends the trigger with activate at the revision and plan the review
-  showed, so the agent and its trigger are added together and a setup adds at
+  showed when the step opened (a change from another view meanwhile is
+  refused, never paired with its picks), so the agent and its trigger are added together and a setup adds at
   most one trigger. Closing the dialog adds nothing and keeps the review. A
   webhook the suggestion still needs (Incident's alerts) is created in the
   dialog, only when **Create webhook** is pressed, which then shows its URL and
   signing secret; it stays in the workspace's sources even if the setup is
   never turned on, and the step says so, and opening the step again uses it
-  rather than creating another. A chosen webhook (made before, or already in
+  rather than creating another; **Create webhook** first checks for one made
+  since the step opened (another tab) and uses it. A chosen webhook (made before, or already in
   the workspace) shows its URL above its source; its signing secret shows
-  only once, when it is created. A refusal before anything
+  only once, when it is created, and isn't kept while the step is closed. A refusal before anything
   is added (a plan saved since, a stale revision) returns to the review, which
   says why; when only the plan changed and the choice is the same, the next
   **Set up its trigger** reopens the step with its picks kept, approving the
