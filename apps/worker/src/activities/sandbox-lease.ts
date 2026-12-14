@@ -85,6 +85,7 @@ import {
   recordRecoveredModalProviderCreate,
   markWarmBillingStopCutoff,
   listMeterableWarmLeases,
+  listAsleepMeteredWarmLeaseGroups,
   countInteractionOnlyWarmLeasesByIdle,
   listSandboxViewerForceDrainWorkspaceIds,
   markSandboxCheckpointArtifactDeletePending,
@@ -4342,7 +4343,13 @@ async function accrueWarmTick(
   for (const lease of leases) {
     workspaceIds.add(lease.workspaceId);
   }
-  await forEachWithConcurrency(leases, SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, async (lease) => {
+  // A sleeping box has nothing to meter until it wakes, yet each accrual
+  // locks its lease row and commits. Staging held thousands of sleeping
+  // boxes, so this pass committed hundreds of empty transactions a second.
+  // One read per workspace finds them; a failed read meters as before.
+  const asleep = await asleepMeteredWarmLeases(db, observability, leases);
+  const due = leases.filter((lease) => !asleep.has(`${lease.workspaceId}:${lease.sandboxGroupId}`));
+  await forEachWithConcurrency(due, SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, async (lease) => {
     try {
       const rate =
         settings.sandboxWarmBillingMode === "usage_only"
@@ -4372,6 +4379,44 @@ async function accrueWarmTick(
     }
   });
   return { accrued, workspaceIds, leases, leasesRead: true };
+}
+
+/** `workspaceId:sandboxGroupId` of listed leases whose box sleeps, already metered. */
+async function asleepMeteredWarmLeases(
+  db: ActivityServices["db"],
+  observability: ActivityServices["observability"],
+  leases: readonly MeterableWarmLease[],
+): Promise<Set<string>> {
+  const byWorkspace = new Map<string, { accountId: string; sandboxGroupIds: string[] }>();
+  for (const lease of leases) {
+    const entry = byWorkspace.get(lease.workspaceId) ?? {
+      accountId: lease.accountId,
+      sandboxGroupIds: [],
+    };
+    entry.sandboxGroupIds.push(lease.sandboxGroupId);
+    byWorkspace.set(lease.workspaceId, entry);
+  }
+  const asleep = new Set<string>();
+  await forEachWithConcurrency(
+    [...byWorkspace],
+    SANDBOX_MAINTENANCE_ITEM_CONCURRENCY,
+    async ([workspaceId, entry]) => {
+      try {
+        const groups = await listAsleepMeteredWarmLeaseGroups(db, {
+          accountId: entry.accountId,
+          workspaceId,
+          sandboxGroupIds: entry.sandboxGroupIds,
+        });
+        for (const group of groups) asleep.add(`${workspaceId}:${group}`);
+      } catch (error) {
+        observability.warn("sandbox reaper: asleep warm-lease read failed", {
+          workspaceId,
+          error: errorMessage(error),
+        });
+      }
+    },
+  );
+  return asleep;
 }
 
 /**
