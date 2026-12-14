@@ -48,11 +48,14 @@ function stalled(): number {
   return server.port as number;
 }
 
+const waitCommand =
+  'if wait_for_stack_readiness; then echo "result=ready"; else echo "result=failed status=$failed_process_status"; fi';
+
 async function waitForReadiness(
   ports: Record<PortVariable, number>,
   env: Record<string, string> = {},
   processesRunning: boolean | string = true,
-  command = 'if wait_for_stack_readiness; then echo "result=ready"; else echo "result=failed status=$failed_process_status"; fi',
+  command = waitCommand,
 ) {
   const liveness =
     typeof processesRunning === "string"
@@ -126,7 +129,17 @@ describe("development stack supervision", () => {
       OPENGENI_ARTIFACT_OUTBOX_HTTP_PORT: serve(ok),
       OPENGENI_WEB_PORT: serve(ok),
     };
-    const result = await waitForReadiness(ports, { OPENGENI_DEV_READINESS_TIMEOUT_SECONDS: "1" });
+    // This diagnostic needs a complete last round. Unset Bash's ticking SECONDS
+    // so only the sleep between rounds advances time, never a real HTTP probe.
+    const result = await waitForReadiness(
+      ports,
+      { OPENGENI_DEV_READINESS_TIMEOUT_SECONDS: "1" },
+      true,
+      `unset SECONDS
+SECONDS=0
+sleep() { SECONDS=$((SECONDS + 1)); }
+${waitCommand}`,
+    );
     expect(result.stdout).toContain("result=failed status=1");
     expect(result.stderr).toContain(
       "Opengeni dev stack did not become ready within 1 seconds. Not ready:",
