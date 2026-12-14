@@ -192,7 +192,6 @@ describe("agent setup records", () => {
       "\u0007",
       "\u001b[2J",
       "\u007f",
-      "\r",
       "\u0085",
       "\u200b",
       "\u202e",
@@ -209,6 +208,8 @@ describe("agent setup records", () => {
       "\u200c\u200c",
       "\u200d\u200c",
       "\u00ad",
+      "\u{e0080}",
+      "\ufff0",
     ];
     for (const control of hidden) {
       expect(
@@ -223,9 +224,23 @@ describe("agent setup records", () => {
       "Café, naïve — 日本語 ✅ ❤\ufe0f ✔\ufe0e",
     );
     // A joiner or non-joiner at a time is ordinary text: Persian, joined emoji.
-    for (const text of ["می\u200cخواهم", "👨\u200d👩\u200d👧", "❤\ufe0f\u200d🔥"]) {
+    // A character newer than this server's Unicode data stays.
+    for (const text of [
+      "می\u200cخواهم",
+      "👨\u200d👩\u200d👧",
+      "❤\ufe0f\u200d🔥",
+      "New \u{1faea}",
+    ]) {
       expect(read(text)).toBe(text);
     }
+    // Windows and old Mac line breaks become `\n`.
+    expect(UpdateAgentSetupRequest.parse({ expectedRevision: 2, plan: "a\r\nb\rc" }).plan).toBe(
+      "a\nb\nc",
+    );
+    expect(ActivateAgentSetupRequest.parse({ expectedRevision: 2, plan: "a\r\nb" }).plan).toBe(
+      "a\nb",
+    );
+    expect(read("a\r\nb")).toBe("a\nb");
     // The refusal names the character, so the chat can fix it.
     expect(
       UpdateAgentSetupRequest.safeParse({ expectedRevision: 2, plan: "Label\u202e first." }).error

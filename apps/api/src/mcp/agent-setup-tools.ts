@@ -54,6 +54,8 @@ export function registerAgentSetupTools(input: {
       inputSchema: {
         plan: z
           .string()
+          // Windows and old Mac line breaks as `\n`, as the setup's own saves do.
+          .overwrite((text) => text.replace(/\r\n?/g, "\n"))
           .trim()
           .max(AGENT_SETUP_PLAN_MAX_LENGTH)
           .superRefine((text, ctx) => {

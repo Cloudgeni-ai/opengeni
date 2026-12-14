@@ -45,14 +45,21 @@ export const AGENT_SETUP_DESCRIBE_MAX_LENGTH = 2_000;
 export const AGENT_SETUP_PLAN_MAX_LENGTH = 1_000;
 /**
  * What a plan may not hold, so the person sees it exactly as the agent will
- * read it: control, format (zero-width, bidi, tag), private-use, unassigned
- * or lone surrogate characters, line separators and variation selectors,
- * which could carry hidden text. `\n` line breaks and tabs stay, and so do
- * one joiner or non-joiner (Persian, joined emoji) and one text or emoji
- * style selector at a time; runs of them don't.
+ * read it: control, format (zero-width, bidi, tag), private-use or lone
+ * surrogate characters, line separators, variation selectors and the
+ * unassigned ranges a browser renders as nothing, which could carry hidden
+ * text. `\n` line breaks and tabs stay, and so do one joiner or non-joiner
+ * (Persian, joined emoji) and one text or emoji style selector at a time;
+ * runs of them don't. Other characters newer than this server's Unicode data
+ * stay too.
  */
 const AGENT_SETUP_PLAN_HIDDEN =
-  /[\u180B-\u180F\uFE00-\uFE0D\u{E0100}-\u{E01EF}]|[\uFE0E\uFE0F]{2}|[\u200C\u200D]{2}|[\u200C\u200D\uFE0E\uFE0F]{3}|(?![\n\t\u200C\u200D])[\p{C}\p{Zl}\p{Zp}]/u;
+  /[\u180B-\u180F\u2065\uFE00-\uFE0D\uFFF0-\uFFF8\u{E0000}-\u{E0FFF}]|[\uFE0E\uFE0F]{2}|[\u200C\u200D]{2}|[\u200C\u200D\uFE0E\uFE0F]{3}|(?![\n\t\u200C\u200D])[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/u;
+
+/** Windows and old Mac line breaks as `\n`, so a plan reads the same everywhere. */
+function planLineBreaks(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
 
 /** Why a plan isn't plain text, naming the first character refused; null when it is. */
 export function agentSetupPlanTextIssue(plan: string): string | null {
@@ -67,6 +74,7 @@ export function agentSetupPlanTextIssue(plan: string): string | null {
 const agentSetupPlanText = () =>
   z
     .string()
+    .overwrite(planLineBreaks)
     .trim()
     .max(AGENT_SETUP_PLAN_MAX_LENGTH)
     .superRefine((plan, ctx) => {
@@ -242,7 +250,7 @@ function counter(value: unknown): number {
 /** A plan as stored: trimmed, within its limit, null when empty or not plain text. */
 function agentSetupPlanOf(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const plan = value.trim().slice(0, AGENT_SETUP_PLAN_MAX_LENGTH).trim();
+  const plan = planLineBreaks(value).trim().slice(0, AGENT_SETUP_PLAN_MAX_LENGTH).trim();
   return plan && agentSetupPlanTextIssue(plan) === null ? plan : null;
 }
 
