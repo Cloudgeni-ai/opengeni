@@ -254,7 +254,7 @@ test("a reload after an unclear send failure offers Continue with the same reque
   await act(async () => after.root.unmount());
 });
 
-test("a continuation that was already tried is kept however long the outage lasts", async () => {
+test("another checkout, or any wait, never erases a continuation that was already tried", async () => {
   const attempt = await chatCheckout(sessionId, true);
   sendMessage.mockImplementationOnce(async () => {
     throw new Error("offline");
@@ -263,13 +263,19 @@ test("a continuation that was already tried is kept however long the outage last
   const first = await render();
   await act(async () => first.root.unmount());
   document.body.replaceChildren();
-  // The page loads again long after the press.
-  const kept = JSON.parse(window.sessionStorage.getItem("opengeni:card-continue")!);
-  window.sessionStorage.setItem(
-    "opengeni:card-continue",
-    JSON.stringify({ ...kept, at: kept.at - 24 * 60 * 60_000 }),
-  );
+
+  // Billing's Add a card, then another chat's, one of which could not start.
+  await startCardVerification(client!, accountId);
+  createBillingCardVerificationSession.mockImplementationOnce(async () => {
+    throw new Error("no checkout");
+  });
+  await startCardVerification(client!, accountId, {
+    continueSessionId: "44444444-4444-4444-8444-444444444444",
+  }).catch(() => undefined);
+  await chatCheckout("44444444-4444-4444-8444-444444444444", true);
+
   const { host, root } = await render();
+  expect(sendMessage).toHaveBeenCalledTimes(1);
   const button = host.querySelector("button");
   expect(button?.textContent).toBe("Continue");
   await act(async () => button?.click());
@@ -278,6 +284,10 @@ test("a continuation that was already tried is kept however long the outage last
     sessionId,
     { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: attempt },
   ]);
+  // The other chat's own checkout is still its own to continue.
+  expect(window.sessionStorage.getItem("opengeni:card-continue")).toContain(
+    "44444444-4444-4444-8444-444444444444",
+  );
   await act(async () => root.unmount());
 });
 

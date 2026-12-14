@@ -71,14 +71,7 @@ export async function startCardVerification(
   const attempt = crypto.randomUUID();
   writeCardContinue(
     options.continueSessionId
-      ? {
-          sessionId: options.continueSessionId,
-          attempt,
-          at: Date.now(),
-          confirmed: false,
-          tried: false,
-          request: null,
-        }
+      ? { sessionId: options.continueSessionId, attempt, at: Date.now(), confirmed: false }
       : null,
   );
   try {
@@ -118,18 +111,10 @@ export function readCardVerificationReturn(query: URLSearchParams): CardVerifica
 
 // The chat that continues once its own card checkout returns verified. One
 // press at a time: `attempt` is that press, and only its confirmed return
-// lets the chat continue. `tried` and `request` keep a message the chat's row
-// sent until the server takes it, so a reload offers the same request again.
+// lets the chat continue. Any later press replaces it.
 const CONTINUE_KEY = "opengeni:card-continue";
 const CONTINUE_FRESH_MS = 30 * 60_000;
-type CardContinue = {
-  sessionId: string;
-  attempt: string;
-  at: number;
-  confirmed: boolean;
-  tried: boolean;
-  request: unknown;
-};
+type CardContinue = { sessionId: string; attempt: string; at: number; confirmed: boolean };
 
 function readCardContinue(): CardContinue | null {
   try {
@@ -149,8 +134,6 @@ function readCardContinue(): CardContinue | null {
       attempt: stored.attempt,
       at: stored.at,
       confirmed: stored.confirmed === true,
-      tried: stored.tried === true,
-      request: stored.request ?? null,
     };
   } catch {
     return null;
@@ -159,31 +142,45 @@ function readCardContinue(): CardContinue | null {
 
 function writeCardContinue(value: CardContinue | null): void {
   try {
-    if (!value) return window.sessionStorage.removeItem(CONTINUE_KEY);
-    let stored: string;
-    try {
-      stored = JSON.stringify(value);
-    } catch {
-      // A request that cannot be kept is built again on the next try.
-      stored = JSON.stringify({ ...value, request: null });
-    }
-    window.sessionStorage.setItem(CONTINUE_KEY, stored);
+    if (value) window.sessionStorage.setItem(CONTINUE_KEY, JSON.stringify(value));
+    else window.sessionStorage.removeItem(CONTINUE_KEY);
   } catch {
     // Storage may be unavailable; the chat then continues by hand.
   }
 }
 
 /**
- * This chat's own checkout, once it returned verified. One nobody acted on
- * lapses half an hour after the press, so an old checkout never surprises a
- * chat much later. One whose message was already offered or tried stays, with
- * its request, until the server takes that message.
+ * This chat's own checkout, once it returned verified and while nobody acted
+ * on it. It lapses half an hour after the press, so an old checkout never
+ * surprises a chat much later.
  */
 function confirmedCardContinue(sessionId: string): CardContinue | null {
   const pending = readCardContinue();
   if (!pending || pending.sessionId !== sessionId || !pending.confirmed) return null;
-  if (pending.tried || Date.now() - pending.at < CONTINUE_FRESH_MS) return pending;
+  if (Date.now() - pending.at < CONTINUE_FRESH_MS) return pending;
   writeCardContinue(null);
+  return null;
+}
+
+// A message a chat's row already offered or tried, kept apart from the
+// checkout marker under its own chat and press. No other checkout touches
+// it and it does not lapse: only the server taking that message clears it.
+const HELD_PREFIX = "opengeni:card-continue-held:";
+
+function heldCardContinue(sessionId: string): { attempt: string; request: unknown } | null {
+  try {
+    const prefix = `${HELD_PREFIX}${sessionId}:`;
+    for (let index = 0; index < window.sessionStorage.length; index += 1) {
+      const key = window.sessionStorage.key(index);
+      if (!key?.startsWith(prefix)) continue;
+      const stored = JSON.parse(window.sessionStorage.getItem(key) ?? "null") as {
+        request?: unknown;
+      } | null;
+      return { attempt: key.slice(prefix.length), request: stored?.request ?? null };
+    }
+  } catch {
+    // Unreadable: nothing is held.
+  }
   return null;
 }
 
@@ -205,35 +202,57 @@ export function settleCardContinue(attempt: string | null, verified: boolean): v
  * already started continuing.
  */
 export function takeCardContinue(sessionId: string): string | null {
+  if (heldCardContinue(sessionId)) return null;
   const pending = confirmedCardContinue(sessionId);
-  if (!pending || pending.tried) return null;
+  if (!pending) return null;
   writeCardContinue(null);
   return pending.attempt;
 }
 
 /**
- * What the chat's row continues with, kept until `finishCardContinue`: the
- * press, whether a message was already tried, and that message when its
- * outcome is unknown. Null when this chat's own checkout has not returned
- * verified.
+ * What the chat's row continues with: the press, whether a message was
+ * already offered or tried, and that message when its outcome is unknown. A
+ * tried one comes first and stays until `finishCardContinue`. Null when this
+ * chat's own checkout has not returned verified.
  */
 export function pendingCardContinue(
   sessionId: string,
 ): { attempt: string; tried: boolean; request: unknown } | null {
+  const held = heldCardContinue(sessionId);
+  if (held) return { ...held, tried: true };
   const pending = confirmedCardContinue(sessionId);
-  return pending
-    ? { attempt: pending.attempt, tried: pending.tried, request: pending.request }
-    : null;
+  return pending ? { attempt: pending.attempt, tried: false, request: null } : null;
 }
 
-/** The row started continuing: keep the request it sends (null: build it again). */
-export function holdCardContinue(sessionId: string, request: unknown): void {
-  const pending = confirmedCardContinue(sessionId);
-  if (pending) writeCardContinue({ ...pending, tried: true, request: request ?? null });
+/**
+ * The row offered or started continuing under this press: keep the request
+ * it sends (null: build it again) until `finishCardContinue`.
+ */
+export function holdCardContinue(sessionId: string, attempt: string, request: unknown): void {
+  try {
+    let stored: string;
+    try {
+      stored = JSON.stringify({ request: request ?? null });
+    } catch {
+      // A request that cannot be kept is built again on the next try.
+      stored = JSON.stringify({ request: null });
+    }
+    window.sessionStorage.setItem(`${HELD_PREFIX}${sessionId}:${attempt}`, stored);
+  } catch {
+    // Storage may be unavailable; the chat then continues by hand.
+  }
+  // The checkout has done its part.
+  if (readCardContinue()?.attempt === attempt) writeCardContinue(null);
 }
 
-/** The server took the row's message: nothing is left to continue. */
-export function finishCardContinue(sessionId: string): void {
+/** The server took the row's message for this press: nothing is left to continue. */
+export function finishCardContinue(sessionId: string, attempt: string): void {
+  try {
+    window.sessionStorage.removeItem(`${HELD_PREFIX}${sessionId}:${attempt}`);
+  } catch {
+    // Nothing was kept.
+  }
+  // A second checkout from the same chat has nothing more to continue.
   if (readCardContinue()?.sessionId === sessionId) writeCardContinue(null);
 }
 

@@ -571,7 +571,8 @@ turn's banner, which retries the turn only after the checkout started from
 its own chat returns verified. Once the card is there and the turn is still
 failed (the chat was paused, or the card came from Billing), the banner
 offers Retry in place of Add a card. The message the chat sends is kept in
-the tab until the server takes it, however long that takes, so after a
+the tab, apart from the checkout marker, until the server takes it: however
+long that takes and whatever other card checkout starts meanwhile, after a
 failed send or a reload the chat offers Continue with that same request
 instead of losing it or sending a second one. A verified checkout nobody
 acted on lapses half an hour after the press. A host that shows no purchase prompts only says the sandbox is

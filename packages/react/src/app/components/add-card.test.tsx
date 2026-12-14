@@ -221,7 +221,7 @@ test("a card added from the dialog a refused chat opened continues that chat", a
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
   const kept = JSON.parse(window.sessionStorage.getItem("opengeni:card-continue") ?? "null");
-  expect(kept).toMatchObject({ sessionId: chat, confirmed: false, tried: false });
+  expect(kept).toMatchObject({ sessionId: chat, confirmed: false });
   await act(async () => root.unmount());
 });
 

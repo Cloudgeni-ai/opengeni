@@ -93,25 +93,22 @@ export function SessionCardRequiredRow(props: {
   const sending = useRef(false);
   const sendContinue = useCallback(async () => {
     if (!client || sending.current) return;
+    const attempt = (eventId.current ??= crypto.randomUUID());
     const chat = sendContext?.() ?? { blocked: null, awaitingHuman: false, extras: {} };
     if (chat.blocked) {
-      holdCardContinue(sessionId, request.current);
+      holdCardContinue(sessionId, attempt, request.current);
       setSendError(chat.blocked);
       setContinuing("offer");
       return;
     }
-    request.current ??= {
-      text: CARD_ADDED_MESSAGE,
-      ...chat.extras,
-      clientEventId: eventId.current ?? crypto.randomUUID(),
-    };
-    holdCardContinue(sessionId, request.current);
+    request.current ??= { text: CARD_ADDED_MESSAGE, ...chat.extras, clientEventId: attempt };
+    holdCardContinue(sessionId, attempt, request.current);
     sending.current = true;
     setContinuing("sending");
     setSendError(null);
     try {
       await client.sendMessage(workspaceId, sessionId, request.current);
-      finishCardContinue(sessionId);
+      finishCardContinue(sessionId, attempt);
       setContinuing("sent");
     } catch (failure) {
       // A definite refusal took nothing, so the next try carries what a Send
@@ -119,7 +116,7 @@ export function SessionCardRequiredRow(props: {
       // request as it was sent.
       if (failure instanceof OpenGeniApiError && !failure.outcomeUnknown) {
         request.current = null;
-        holdCardContinue(sessionId, null);
+        holdCardContinue(sessionId, attempt, null);
       }
       setSendError(userErrorText(failure, "Try again."));
       setContinuing("offer");
@@ -149,7 +146,7 @@ export function SessionCardRequiredRow(props: {
     }
     // A chat waiting on the person's answer is not replaced by this message.
     if (sendContext?.().awaitingHuman) {
-      holdCardContinue(sessionId, null);
+      holdCardContinue(sessionId, pending.attempt, null);
       setContinuing("offer");
       return;
     }
