@@ -22,7 +22,7 @@ import {
 } from "../src/testing";
 import { nudgeScheduledTaskFire } from "../src/schedules/index";
 
-// Migration 2014 on PostgreSQL with the production posture: a NOSUPERUSER
+// Migration 2015 on PostgreSQL with the production posture: a NOSUPERUSER
 // NOBYPASSRLS migration owner, FORCE RLS and the restricted runtime role.
 // Nothing here grants the runtime anything beyond what the migrations and
 // provisioning give it.
@@ -106,7 +106,7 @@ async function save(of: ScheduledTask, patch: Partial<ScheduledTaskOrchestration
   });
 }
 
-describe("migration 2014", () => {
+describe("migration 2015", () => {
   test("both tables force row security, the claims table holds ids only and no definer exists", async () => {
     if (!shared || !client) return;
     const tables = await shared.admin<{ name: string; rls: boolean; force: boolean }[]>`

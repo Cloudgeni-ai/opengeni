@@ -23,7 +23,7 @@ import {
 } from "./jobs";
 
 /**
- * Per-workspace engine selection (migration 2015, docs/postgres-orchestrator.md
+ * Per-workspace engine selection (migration 2016, docs/postgres-orchestrator.md
  * §3.1): while the deployment default is Temporal, a workspace listed with
  * engine 'postgres' runs on the Postgres engine.
  */
@@ -252,7 +252,7 @@ const forgetStale = (process: OrchestratorProcess) =>
 
 /**
  * Register this process (its routing calls this while its Postgres engine
- * runs). Before migration 2016 is applied there is nothing to register.
+ * runs). Before migration 2017 is applied there is nothing to register.
  */
 export async function registerOrchestratorProcess(
   db: Database,
@@ -286,7 +286,7 @@ export async function deregisterOrchestratorProcess(
  * Whether `process` is the oldest live control process running the engine,
  * the one that reports deployment-wide gauges. Sticky: a newer process never
  * takes over from a live one. False while the process is not registered (its
- * registration failed); true for every process before migration 2016.
+ * registration failed); true for every process before migration 2017.
  */
 export async function orchestratorProcessLeads(
   db: Database,
@@ -404,7 +404,7 @@ export type OrchestratorEngineActivationState = {
 /**
  * What a Temporal-only process checks every 30 s, in one statement: it
  * registers (engine not running) and reads whether the cutover marker exists
- * and which workspaces are listed. Before migrations 2015 and 2016 are
+ * and which workspaces are listed. Before migrations 2016 and 2017 are
  * applied, or while the runtime role lacks their grants (42501, between a
  * migration and role provisioning), it falls back to one statement per table
  * and says through `warn` which one it cannot read: a table is named only
@@ -460,7 +460,7 @@ export async function orchestratorEngineActivation(
       try {
         await db.execute(sql`${register(input.process)} select 1`);
       } catch (error) {
-        fallBack(error, "the process registry (migration 2016)");
+        fallBack(error, "the process registry (migration 2017)");
       }
     }
     // Throws when the marker is the table it cannot read.
@@ -476,7 +476,7 @@ export async function orchestratorEngineActivation(
         held_ids: row?.held_ids ?? null,
       });
     } catch (error) {
-      fallBack(error, "the workspace list (migration 2015)");
+      fallBack(error, "the workspace list (migration 2016)");
       return { marker, workspaceIds: [], heldWorkspaceIds: [] };
     }
   };

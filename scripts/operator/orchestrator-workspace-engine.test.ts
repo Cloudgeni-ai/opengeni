@@ -305,7 +305,7 @@ describe("orchestrator-workspace-engine", () => {
     const missing = run(["status"], "og_ws_script_missing");
     expect(missing.code).toBe(1);
     expect(missing.stderr.trim()).toBe(
-      "orchestrator_workspace_engines is missing: run this release's migrations (2015 and 2016) first.",
+      "orchestrator_workspace_engines is missing: run this release's migrations (2016 and 2017) first.",
     );
   }, 60_000);
 

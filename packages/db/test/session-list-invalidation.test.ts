@@ -389,7 +389,7 @@ test("while a pump drains, list writes commit without NOTIFY and N writes become
   try {
     await waitFor(() => received.some((event) => event.type === "connected"));
     await waitFor(async () => {
-      // Before migration 2017 there is nothing to register in.
+      // Before migration 2018 there is nothing to register in.
       const [table] = await shared.admin<{ missing: boolean }[]>`
         select to_regclass('session_list_hint_pumps') is null as missing`;
       if (table!.missing) return true;
