@@ -201,4 +201,33 @@ describe("tool result follow-up", () => {
     expect(seen).toEqual(Array(3).fill("opengeni__github_repository_attach"));
     expect((await agent.getAllTools(new RunContext()))[0]).toBe(listed);
   });
+
+  test("replaces the result of an approved call resumed from the open suffix", async () => {
+    const attach = tool({
+      name: "opengeni__github_repository_attach",
+      description: "Attach.",
+      parameters: z.object({ repository: z.string() }),
+      execute: async () => "next turn",
+    });
+    const settings = testSettings({ sandboxBackend: "modal", webSearchEnabled: false });
+    const seen: string[] = [];
+    const agent = api.buildOpenGeniAgent(settings, [], {
+      model: new ScriptedModel([]),
+      sandboxEnvironment: environment,
+      toolResultFollowUp: async ({ toolName, output }: { toolName: string; output: unknown }) => {
+        seen.push(toolName);
+        return output === "next turn" ? "this turn" : output;
+      },
+    } as never);
+    agent.tools.push(attach as never);
+    const argumentsJson = JSON.stringify({ repository: "acme/api" });
+    const output = await runtime.invokePreparedAgentTool({
+      agent,
+      toolName: "opengeni__github_repository_attach",
+      argumentsJson,
+      callId: "call_attach",
+    });
+    expect(output).toBe("this turn");
+    expect(seen).toEqual(["opengeni__github_repository_attach"]);
+  });
 });

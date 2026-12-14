@@ -12,6 +12,9 @@ import {
   resultItemForOpenSuffixMember,
 } from "../src/activities/open-suffix-resume";
 import { interruptedToolCallResult, type OpenSuffixPendingToolCall } from "@opengeni/db";
+import { buildOpenGeniAgent } from "@opengeni/runtime";
+import { ScriptedModel } from "@opengeni/testing/scripted-model";
+import { testSettings } from "@opengeni/testing/settings";
 
 describe("open suffix resume helpers", () => {
   test("promotes reasoning, call, and result as one paired history suffix", () => {
@@ -171,6 +174,70 @@ describe("open suffix resume helpers", () => {
       humanInputResume: null,
     });
     expect(outcome).toEqual({ open: true });
+  });
+
+  test("an approved call that tool_invoke dispatched gets the agent's result follow-up", async () => {
+    // A same-turn repository attach approved mid-chat on a generic route: the
+    // stored call names the loaded tool and keeps the model's tool_invoke
+    // call in its dispatch marker.
+    const attach = tool({
+      name: "opengeni__github_repository_attach",
+      description: "Attach.",
+      parameters: z.object({ repository: z.string() }),
+      execute: async () => "from the next turn",
+    });
+    const seen: string[] = [];
+    const agent = buildOpenGeniAgent(
+      testSettings({ sandboxBackend: "modal", webSearchEnabled: false }),
+      [],
+      {
+        model: new ScriptedModel([]),
+        sandboxEnvironment: { HOME: "/workspace" },
+        toolResultFollowUp: async ({ toolName, output }) => {
+          seen.push(toolName);
+          return output === "from the next turn" ? "cloned; git push works in this turn" : output;
+        },
+      },
+    );
+    agent.tools.push(attach as never);
+    const callArguments = JSON.stringify({ repository: "acme/api" });
+    const row = {
+      callId: "call_attach",
+      callType: "function_call",
+      callItem: {
+        type: "function_call",
+        callId: "call_attach",
+        name: "opengeni__github_repository_attach",
+        arguments: callArguments,
+        providerData: {
+          "opengeni.lazy_dispatch.v1": {
+            version: 1,
+            arguments: JSON.stringify({
+              name: "opengeni__github_repository_attach",
+              arguments: { repository: "acme/api" },
+            }),
+          },
+        },
+      },
+      interruptionKind: "approval",
+      tiedReasoningItems: [],
+      resultItem: null,
+      modelToolOutputTruncationTokens: null,
+    } satisfies OpenSuffixPendingToolCall;
+    const outcome = await resultItemForOpenSuffixMember({
+      agent,
+      row,
+      trigger: {
+        type: "user.approvalDecision",
+        payload: { approvalId: "call_attach", decision: "approve" },
+      },
+      humanInputResume: null,
+    });
+    expect(seen).toEqual(["opengeni__github_repository_attach"]);
+    expect(outcome).toMatchObject({
+      eventOutput: "cloned; git push works in this turn",
+      resultItem: { output: { type: "text", text: "cloned; git push works in this turn" } },
+    });
   });
 
   test("detects a durable call/result pair and ignores a result-only history", () => {

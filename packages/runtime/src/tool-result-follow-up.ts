@@ -57,6 +57,16 @@ type FollowedAgent = {
 const agentFollowUps = new WeakMap<object, ToolResultFollowUp>();
 
 /**
+ * The tool with the agent's installed follow-up, or the tool unchanged. For
+ * calls run outside `getAllTools`, such as an approved call resumed from the
+ * open suffix, so they get the same result as a call run in the turn.
+ */
+export function agentToolResultFollowingTool<T extends Tool<any>>(agent: object, tool: T): T {
+  const followUp = agentFollowUps.get(agent);
+  return followUp ? followedUpTool(tool, followUp) : tool;
+}
+
+/**
  * Pass every function tool result of the agent (listed, found by tool search
  * or run through tool_invoke) through `followUp`. Clones get it too.
  */
