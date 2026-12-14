@@ -1448,6 +1448,13 @@ and its resolver also applies to `Markdown` rendered by a custom
 subtree. An unresolved target renders as text marked unavailable, never as a
 broken link, and the Site tool row hides its Open action.
 
+In React, `resolveLink` also receives `file` targets for sent attachments.
+An image keeps its thumbnail and opens in the lightbox by default, even if
+your resolver handles files. To open it beside the conversation instead,
+return `{ open: () => showFile(target.fileId), openImageAttachments: true }`
+for a `file` target. This also works with `href`. Resolve during render and
+open only in the callback. Images still in the composer are unaffected.
+
 #### Interactive answers
 
 When an agent offers concrete options to choose from, the bundled `visualize`

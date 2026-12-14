@@ -355,7 +355,8 @@ export type MessageTimelineProps = {
    * unavailable text instead of a console link that 404s inside the host.
    * Applies to the default message renderer and to any `Markdown` a custom
    * `renderMessageText` renders. `SessionConversation` supplies file and
-   * sandbox downloads by default.
+   * sandbox downloads by default. For sent images, set `openImageAttachments: true`
+   * on the file resolution to use it instead of the lightbox.
    */
   resolveLink?: OpenGeniLinkResolver | undefined;
   /**
