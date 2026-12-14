@@ -962,6 +962,13 @@ RUN set -eux; \
 RUN git config --system user.name "Opengeni Agent" \
     && git config --system user.email agent@opengeni.invalid
 
+# The same github.com credential helper as the sandbox image (see
+# docker/sandbox.Dockerfile): Git says why it has no access to a repository
+# the chat doesn't have instead of failing on a prompt nobody can answer.
+COPY --chmod=0755 docker/opengeni-git-credential-missing /usr/local/bin/opengeni-git-credential-missing
+RUN git config --system credential.https://github.com.helper /usr/local/bin/opengeni-git-credential-missing \
+    && sh -n /usr/local/bin/opengeni-git-credential-missing
+
 # The image leaves /workspace empty: the desktop startup script writes HOME's
 # files, and a cold restore swaps every /workspace entry for the archive's.
 RUN if [ -d /workspace ] && [ -n "$(ls -A /workspace)" ]; then \

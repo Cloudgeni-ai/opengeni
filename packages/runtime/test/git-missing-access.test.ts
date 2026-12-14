@@ -102,18 +102,20 @@ function chatWithRepository() {
 }
 
 describe("Git without access to a github.com repository", () => {
-  test("the image installs the helper where the chat's own helper looks for it", () => {
+  test("both images install the helper where the chat's own helper looks for it", () => {
     expect(spawnSync("sh", ["-n", IMAGE_HELPER]).status).toBe(0);
-    const dockerfile = readFileSync(
-      join(import.meta.dir, "../../../docker/sandbox.Dockerfile"),
-      "utf8",
-    );
-    expect(dockerfile).toContain(
-      `COPY --chmod=0755 docker/opengeni-git-credential-missing ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER}`,
-    );
-    expect(dockerfile).toContain(
-      `git config --system credential.https://github.com.helper ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER}`,
-    );
+    for (const image of ["sandbox", "desktop"]) {
+      const dockerfile = readFileSync(
+        join(import.meta.dir, `../../../docker/${image}.Dockerfile`),
+        "utf8",
+      );
+      expect(dockerfile).toContain(
+        `COPY --chmod=0755 docker/opengeni-git-credential-missing ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER}`,
+      );
+      expect(dockerfile).toContain(
+        `git config --system credential.https://github.com.helper ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER}`,
+      );
+    }
   });
 
   test("a chat without repositories says the repository isn't attached and stops asking", () => {
