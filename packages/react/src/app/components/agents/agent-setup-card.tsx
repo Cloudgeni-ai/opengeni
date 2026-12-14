@@ -9,10 +9,12 @@
  * workspace's default identities. Everything else is one + away, grouped by
  * the kind of data the job reads, then other tools. A chosen tool that isn't
  * connected connects right here, and the page keeps the choices while the
- * person signs in. What should it post? Only for a reviewer. Where should it
- * report? In Opengeni, and Slack if they like. Where events don't run, it
- * says so instead of quietly running when asked. The same card opens again
- * from the chat's review with the choices kept.
+ * person signs in. What should it post? Only for a reviewer. It always
+ * reports in Opengeni, so the only reporting choice is one switch, Also post
+ * to Slack, whose channel shows while it's on. Each editor closes again with
+ * Done, keeping what changed. Where events don't run, it says so instead of
+ * quietly running when asked. The same card opens again from the chat's
+ * review with the choices kept.
  */
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 import { PencilIcon } from "lucide-react";
@@ -84,7 +86,24 @@ interface SourceGroup {
   matched: string[];
 }
 
-/** One question: its heading, the choice in one sentence, and a pencil that opens its editor. */
+/** Closes an open editor, keeping what changed in it. */
+function DoneButton({ label, onDone }: { label: string; onDone: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="pointer-coarse:h-11"
+      aria-label={label}
+      data-setup-done=""
+      onClick={onDone}
+    >
+      Done
+    </Button>
+  );
+}
+
+/** One question: its heading, the choice in one sentence, a pencil that opens its editor and Done that closes it. */
 function Question({
   id,
   title,
@@ -92,6 +111,7 @@ function Question({
   changeLabel,
   editing,
   onEdit,
+  onDone,
   children,
   ...props
 }: {
@@ -101,6 +121,7 @@ function Question({
   changeLabel: string;
   editing: boolean;
   onEdit: () => void;
+  onDone: () => void;
   children?: ReactNode;
 } & Record<`data-${string}`, string>) {
   return (
@@ -116,7 +137,9 @@ function Question({
             </p>
           )}
         </div>
-        {editing ? null : (
+        {editing ? (
+          <DoneButton label={`Done: ${title}`} onDone={onDone} />
+        ) : (
           <IconButton label={changeLabel} data-setup-change="" onClick={onEdit}>
             <PencilIcon />
           </IconButton>
@@ -182,7 +205,6 @@ export function AgentSetupCard({
 }) {
   const headingId = useId();
   const postsId = useId();
-  const reportsId = useId();
   const [kind, setKind] = useState<Kind>(
     initial.when.kind === "event" && !eventsEnabled ? "manual" : initial.when.kind,
   );
@@ -195,7 +217,6 @@ export function AgentSetupCard({
   // One sentence until Change opens the editor.
   const [editingWhen, setEditingWhen] = useState(false);
   const [editingPosts, setEditingPosts] = useState(false);
-  const [editingReports, setEditingReports] = useState(false);
   const [posts, setPosts] = useState<AgentSetupPosts | null>(initial.posts ?? postsDefault);
   const [chosen, setChosen] = useState<string[]>(initial.tools);
 
@@ -344,9 +365,6 @@ export function AgentSetupCard({
   const blocked =
     runsOnItsOwn && updatesOn && !updatesChannel ? "Name the Slack channel for updates." : null;
   const slack = toolOf(AGENT_SETUP_SLACK);
-  const reportsSentence = updatesChannel
-    ? `In Opengeni and ${updatesChannel} in Slack`
-    : "In Opengeni";
   const choice: AgentSetupChoice = {
     when,
     tools: ordered,
@@ -409,8 +427,9 @@ export function AgentSetupCard({
     );
   };
   const repositoriesRow = chosen.includes(AGENT_SETUP_GITHUB) ? (
-    // Repositories belong to GitHub: right under its row, on its text column.
-    <li className="col-span-full min-w-0 pb-2.5 pl-9" data-setup-repositories="">
+    // Repositories belong to GitHub: right under its row, on its text column,
+    // with no hairline between them.
+    <li className="col-span-full min-w-0 pr-3 pb-2.5 pl-9 before:hidden" data-setup-repositories="">
       {toolOf(AGENT_SETUP_GITHUB).connected ? (
         <AgentRepositoryPicker value={repositories} onChange={setRepositories} />
       ) : (
@@ -442,7 +461,9 @@ export function AgentSetupCard({
               </p>
             )}
           </div>
-          {editingWhen ? null : (
+          {editingWhen ? (
+            <DoneButton label="Done: When should it run?" onDone={() => setEditingWhen(false)} />
+          ) : (
             <IconButton
               label="Change when it runs"
               data-setup-when-change=""
@@ -579,6 +600,7 @@ export function AgentSetupCard({
           changeLabel="Change what it posts"
           editing={editingPosts}
           onEdit={() => setEditingPosts(true)}
+          onDone={() => setEditingPosts(false)}
           data-setup-posts=""
         >
           {editingPosts ? (
@@ -606,42 +628,36 @@ export function AgentSetupCard({
         </Question>
       ) : null}
       {runsOnItsOwn ? (
-        <Question
-          id={reportsId}
-          title="Where should it report?"
-          summary={reportsSentence}
-          changeLabel="Change where it reports"
-          editing={editingReports}
-          onEdit={() => setEditingReports(true)}
+        // It always reports in Opengeni: the one choice is whether Slack hears too.
+        <div
+          className="flex flex-col gap-1 border-t border-border px-4 pt-2 pb-3"
           data-setup-updates=""
         >
-          {editingReports ? (
-            <div className="flex flex-col gap-2">
-              <RowList label="Where it reports" flush>
-                <ListRow
-                  leading={<ToolLogo tool={{ ...slack, name: "Slack" }} />}
-                  title="Also post to Slack"
-                  description="Each run always reports in its chat."
-                  status={
-                    !updatesOn ? undefined : slack.connected ? (
-                      <StatusBadge variant="dot" tone="success">
-                        Connected
-                      </StatusBadge>
-                    ) : (
-                      connectStatus({ ...slack, name: "Slack" })
-                    )
-                  }
-                  control={
-                    <Switch
-                      size="sm"
-                      aria-label="Also post to Slack"
-                      checked={updatesOn}
-                      onCheckedChange={setUpdatesOn}
-                    />
-                  }
+          <RowList label="Slack updates" flush>
+            <ListRow
+              leading={<ToolLogo tool={{ ...slack, name: "Slack" }} />}
+              title="Also post to Slack"
+              status={
+                !updatesOn ? undefined : slack.connected ? (
+                  <StatusBadge variant="dot" tone="success">
+                    Connected
+                  </StatusBadge>
+                ) : (
+                  connectStatus({ ...slack, name: "Slack" })
+                )
+              }
+              control={
+                <Switch
+                  size="sm"
+                  aria-label="Also post to Slack"
+                  checked={updatesOn}
+                  onCheckedChange={setUpdatesOn}
+                  data-setup-updates-switch=""
                 />
-              </RowList>
-              {updatesOn ? (
+              }
+            />
+            {updatesOn ? (
+              <li className="col-span-full min-w-0 pr-3 pb-1 pl-9 before:hidden">
                 <Input
                   aria-label="Slack channel"
                   value={channel}
@@ -651,10 +667,10 @@ export function AgentSetupCard({
                   className="h-8 w-full sm:w-64 pointer-coarse:h-11"
                   data-setup-updates-channel=""
                 />
-              ) : null}
-            </div>
-          ) : null}
-        </Question>
+              </li>
+            ) : null}
+          </RowList>
+        </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-4 py-3">
         {blocked ? (

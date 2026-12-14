@@ -39,6 +39,7 @@ import { Input } from "../../../ui/input";
 import { CloudMark } from "../../../ui/cloud-marks";
 import { LogoTile } from "../../../ui/logo-tile";
 import { StatusBadge } from "../../../ui/status-badge";
+import { Switch } from "../../../ui/switch";
 import { useAppContext } from "../../app-context";
 import { t } from "../../lib/console-text";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
@@ -221,11 +222,10 @@ export function agentSetupWithout(choice: AgentSetupChoice, dropped: readonly st
   } satisfies AgentSetupChoice;
 }
 
+/** How people reach it, or where it also posts; empty when there's nothing to add. */
 function runsDetail(choice: AgentSetupChoice): string {
   if (choice.when.kind === "manual") return "Ask in its chat, or mention it in any chat.";
-  return choice.updates
-    ? `Each run reports in its chat and posts to ${choice.updates.channel} in Slack.`
-    : "Each run reports in its chat.";
+  return choice.updates ? `Also posts to ${choice.updates.channel} in Slack.` : "";
 }
 
 function whenDetail(choice: AgentSetupChoice, events: readonly AgentSetupEvent[]): string {
@@ -233,9 +233,10 @@ function whenDetail(choice: AgentSetupChoice, events: readonly AgentSetupEvent[]
   if (choice.when.kind === "event") {
     const key = choice.when.key;
     const event = events.find((entry) => entry.key === key);
-    return event?.suggestion
-      ? `${reports} You confirm the event's details when you turn it on.`
-      : `${reports} You pick its source, event and filters when you turn it on.`;
+    const confirm = event?.suggestion
+      ? "You confirm the event's details when you turn it on."
+      : "You pick its source, event and filters when you turn it on.";
+    return [reports, confirm].filter(Boolean).join(" ");
   }
   return reports;
 }
@@ -622,8 +623,14 @@ function AgentSetupReviewBody({
   const [focusOpen, setFocusOpen] = useState(false);
   const [focusDraft, setFocusDraft] = useState(choice.scope ?? "");
   const focusCancelled = useRef(false);
+  const focusClosing = useRef(false);
   // What turning it on did, in this view; null when it was found already added.
   const [outcome, setOutcome] = useState<"on" | "no_trigger" | null>(null);
+  // A new schedule can also run once right away, only when the person asks.
+  const [runNow, setRunNow] = useState(false);
+  const [firstRun, setFirstRun] = useState<"started" | "failed" | null>(null);
+  // Set for the whole of one Turn on, so a second press before it renders starts nothing.
+  const turning = useRef(false);
   const [pendingTrigger, setPendingTrigger] = useState<{
     agent: Agent;
     suggestion: AgentTemplateTrigger | null;
@@ -698,7 +705,17 @@ function AgentSetupReviewBody({
     const addTrigger = shownOutcome === "no_trigger" && choice.when.kind === "event" && canAdd;
     const detail =
       shownOutcome === "on"
-        ? `${agentSetupWhenSentence(choice.when, agentEvents)}. ${runsDetail(choice)}`
+        ? [
+            `${agentSetupWhenSentence(choice.when, agentEvents)}.`,
+            runsDetail(choice),
+            firstRun === "started"
+              ? "Its first run has started."
+              : firstRun === "failed"
+                ? "Its first run didn't start; run it from its page."
+                : "",
+          ]
+            .filter(Boolean)
+            .join(" ")
         : shownOutcome === "no_trigger"
           ? addTrigger
             ? "Its trigger isn't on yet."
@@ -834,7 +851,8 @@ function AgentSetupReviewBody({
 
   const turnOn = async () => {
     const setupAgentId = setup?.agentId;
-    if (busy || !setup || !setupAgentId) return;
+    if (busy || turning.current || !setup || !setupAgentId) return;
+    turning.current = true;
     setBusy(true);
     try {
       // A change still saving (a field left by this very click) goes first;
@@ -934,10 +952,26 @@ function AgentSetupReviewBody({
         return;
       }
       onSetup(activated.setup);
+      const taskId = activated.setup.triggerTaskId;
+      if (when.kind === "schedule" && runNow && taskId) {
+        // Asked for: one run now, once (the same id never starts a second).
+        try {
+          await client.triggerScheduledTask(workspaceId, taskId, {
+            triggerId: `agent-setup-first-run:${session.id}`,
+          });
+          setFirstRun("started");
+        } catch (error) {
+          setFirstRun("failed");
+          toast.error(`${name} is on, but its first run didn't start`, {
+            description: userErrorText(error),
+          });
+        }
+      }
       await finish("on");
     } catch (error) {
       toast.error(`Couldn't turn on ${name}`, { description: userErrorText(error) });
     } finally {
+      turning.current = false;
       setBusy(false);
     }
   };
@@ -945,7 +979,12 @@ function AgentSetupReviewBody({
   const usesGitHub = choice.tools.includes(AGENT_SETUP_GITHUB);
   const slack = toolOf(AGENT_SETUP_SLACK);
   const saveFocus = () => {
-    setFocusOpen(false);
+    // Enter and Escape close the field. Leaving it by pointer keeps it open,
+    // so nothing moves under a press (on Turn on, say) before it lands.
+    if (focusClosing.current) {
+      focusClosing.current = false;
+      setFocusOpen(false);
+    }
     if (focusCancelled.current) {
       focusCancelled.current = false;
       setFocusDraft(choice.scope ?? "");
@@ -994,9 +1033,11 @@ function AgentSetupReviewBody({
               <p className="m-0 text-sm text-fg" data-review-when="">
                 {agentSetupWhenSentence(choice.when, agentEvents)}
               </p>
-              <p className="m-0 text-xs leading-[18px] text-fg-muted">
-                {whenDetail(choice, agentEvents)}
-              </p>
+              {whenDetail(choice, agentEvents) ? (
+                <p className="m-0 text-xs leading-[18px] text-fg-muted">
+                  {whenDetail(choice, agentEvents)}
+                </p>
+              ) : null}
             </div>
           </div>
         </div>
@@ -1072,61 +1113,62 @@ function AgentSetupReviewBody({
             </div>
           </div>
         ) : null}
-        {choice.tools.length > 0 ? (
-          <div className="border-t border-border px-4 pt-3 pb-3" data-review-focus="">
-            <div className="flex min-w-0 items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <h3 className="m-0 text-xs font-medium text-fg-muted">
-                  {focusOpen ? (
-                    <label htmlFor={`agent-setup-focus-${session.id}`}>Focus</label>
-                  ) : (
-                    "Focus"
-                  )}
-                </h3>
-                {focusOpen ? null : (
-                  <p
-                    className={`m-0 pt-1 text-sm ${choice.scope ? "text-fg" : "text-fg-muted"}`}
-                    data-review-focus-summary=""
-                  >
-                    {choice.scope ?? "Everything it can reach"}
-                  </p>
+        <div className="border-t border-border px-4 pt-3 pb-3" data-review-focus="">
+          <div className="flex min-w-0 items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <h3 className="m-0 text-xs font-medium text-fg-muted">
+                {focusOpen ? (
+                  <label htmlFor={`agent-setup-focus-${session.id}`}>Focus</label>
+                ) : (
+                  "Focus"
                 )}
-              </div>
+              </h3>
               {focusOpen ? null : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="pointer-coarse:h-11"
-                  data-review-focus-edit=""
-                  onClick={() => {
-                    setFocusDraft(choice.scope ?? "");
-                    setFocusOpen(true);
-                  }}
+                <p
+                  className={`m-0 pt-1 text-sm ${choice.scope ? "text-fg" : "text-fg-muted"}`}
+                  data-review-focus-summary=""
                 >
-                  {choice.scope ? "Edit" : "Add focus"}
-                </Button>
+                  {choice.scope ?? "Everything it can reach"}
+                </p>
               )}
             </div>
-            {focusOpen ? (
-              <Input
-                id={`agent-setup-focus-${session.id}`}
-                className="mt-2"
-                autoFocus
-                value={focusDraft}
-                placeholder="Projects, services or areas to look at first"
-                maxLength={500}
-                onChange={(event) => setFocusDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  // Leaving the field saves it (once); Escape leaves it unchanged.
-                  if (event.key === "Escape") focusCancelled.current = true;
-                  if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+            {focusOpen ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="pointer-coarse:h-11"
+                data-review-focus-edit=""
+                onClick={() => {
+                  setFocusDraft(choice.scope ?? "");
+                  setFocusOpen(true);
                 }}
-                onBlur={saveFocus}
-              />
-            ) : null}
+              >
+                {choice.scope ? "Edit" : "Add focus"}
+              </Button>
+            )}
           </div>
-        ) : null}
+          {focusOpen ? (
+            <Input
+              id={`agent-setup-focus-${session.id}`}
+              className="mt-2"
+              autoFocus
+              value={focusDraft}
+              placeholder="Projects, services or areas to look at first"
+              maxLength={500}
+              onChange={(event) => setFocusDraft(event.target.value)}
+              onKeyDown={(event) => {
+                // Leaving the field saves it (once); Escape leaves it unchanged.
+                if (event.key === "Escape") focusCancelled.current = true;
+                if (event.key === "Enter" || event.key === "Escape") {
+                  focusClosing.current = true;
+                  event.currentTarget.blur();
+                }
+              }}
+              onBlur={saveFocus}
+            />
+          ) : null}
+        </div>
         {guardrails.length > 0 ? (
           <div className="border-t border-border px-4 pt-3 pb-2">
             <h3 className="m-0 text-xs font-medium text-fg-muted">Approvals</h3>
@@ -1183,6 +1225,25 @@ function AgentSetupReviewBody({
           </div>
         ) : null}
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-4 py-3">
+          {canAdd && choice.when.kind === "schedule" ? (
+            // Its schedule's first run otherwise waits for the next time it's due.
+            <div className="mr-auto flex min-w-0 items-center gap-2">
+              <Switch
+                size="sm"
+                id={`agent-setup-run-now-${session.id}`}
+                checked={runNow}
+                disabled={busy}
+                onCheckedChange={setRunNow}
+                data-turn-on-run-now=""
+              />
+              <label
+                htmlFor={`agent-setup-run-now-${session.id}`}
+                className="text-xs text-fg-muted"
+              >
+                Also run it now
+              </label>
+            </div>
+          ) : null}
           {canAdd ? (
             <Button
               type="button"
@@ -1192,7 +1253,7 @@ function AgentSetupReviewBody({
               disabled={busy || !setup || (nameIssue !== null && !nameDraft.trim())}
               onClick={() => void turnOn()}
             >
-              {busy ? "Turning on…" : "Turn on"}
+              {busy ? "Turning on…" : runNow ? "Turn on and run now" : "Turn on"}
             </Button>
           ) : (
             <p className="m-0 mr-auto text-xs text-fg-muted">

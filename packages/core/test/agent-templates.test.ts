@@ -283,7 +283,7 @@ describe("ready-made agents", () => {
     expect(scanner?.instructions).toContain('"PR reviewer" agent');
   });
 
-  test("Incident responder listens for alerts and Slack reports and hands fixes to Bug fixer", () => {
+  test("Incident responder listens for alerts and Slack reports and opens the fix itself, never merging", () => {
     const responder = agentTemplateByKey("incident-responder");
     const triggers = responder?.suggestedTriggers.flatMap((suggestion) => suggestion.triggers);
     expect(triggers?.map((trigger) => trigger.source)).toEqual([
@@ -294,7 +294,17 @@ describe("ready-made agents", () => {
     expect(triggers?.[1]?.conditions).toEqual([
       { field: "data.in_thread", op: "equals", value: false },
     ]);
-    expect(responder?.instructions).toContain('"Bug fixer" agent');
+    expect(responder?.instructions).not.toContain('"Bug fixer" agent');
+    expect(responder?.instructions).toContain("open a pull request");
+    expect(responder?.instructions).toContain("don't call it fixed before a person merges it");
+    // It can push and open pull requests on what it's given, never merge them.
+    expect(responder?.toolPermissions).toEqual([
+      { connector: "github.com", tool: "merge_pull_request", permission: "block" },
+      { connector: "github.com", tool: "pull_request_merge", permission: "block" },
+    ]);
+    expect(
+      responder?.setup?.connections.find((connection) => connection.provider === "github.com")?.why,
+    ).toBe("Finds the cause and opens a PR with the fix.");
   });
 
   test("Dependency updater opens one pull request a week for PR reviewer", () => {

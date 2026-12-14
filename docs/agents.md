@@ -923,7 +923,7 @@ Opengeni's own GitHub tools) and suggested triggers:
 | Bug fixer | Reproduces and fixes a bug in a pull request | PR reviewer | An issue is labelled `bug` |
 | PR reviewer | Reviews pull requests with the bundled `code-review` Skill, and again after new commits | None | A pull request opens, is ready for review, is reopened or gets new commits, one run per pull request after 120 quiet seconds; someone on the team mentions it on a pull request (one click) |
 | CVE scanner | Checks lockfiles and container images against known advisories (GitHub advisories, or osv-scanner or trivy in its sandbox), ranks by reachability and severity, fixes safe upgrades in one pull request, reports the rest | PR reviewer | Every Monday at 08:00; a pull request opens or is ready for review |
-| Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the likely cause and a mitigation | Bug fixer | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
+| Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the cause and a mitigation, and opens a pull request with the fix when the cause is in code it can reach | | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |
 | Product analyst | Reads product analytics in PostHog and writes a short weekly report of what changed and why | None | Every Monday at 09:00 |
 | Optimizer | Finds the cost, performance and CI improvements worth making, opens pull requests for safe ones and proposes the rest | None | Every Monday at 09:00 |
@@ -991,9 +991,12 @@ without either it is **New agent**: a composer-like "Describe what the agent
 should do" box, then the Ready-made cards). Code:
 `packages/react/src/app/components/agents/agent-setup-*.ts(x)`.
 
-- The card asks only what it has access to, when it runs and where it
-  reports (and, for PR reviewer, what it posts), each a one-line summary
-  with a pencil that opens its editor. It asks nothing about scope or
+- The card asks only what it has access to and when it runs (and, for PR
+  reviewer, what it posts), each a one-line summary with a pencil that opens
+  its editor and **Done** that closes it again, keeping what changed. It
+  always reports in Opengeni; the one reporting choice is an inline **Also
+  post to Slack** switch, whose channel (and Connect) shows only while it's
+  on. It asks nothing about scope or
   priorities: a ready-made agent is a job, and its template decides what it
   does and looks at. **When should it
   run?** is one sentence for its first suggested trigger ("When a pull
@@ -1044,8 +1047,6 @@ should do" box, then the Ready-made cards). Code:
   re-review, cover only what it posts; with a limit and nothing open at that
   level the verdict is "No findings at this level", and it doesn't approve
   while a finding it left out is still open.
-- **Where should it report?** When it runs on its own: **In Opengeni** by
-  default, or also to a Slack channel (**Also post to Slack**).
 - **Continue** starts an ordinary chat (`context.startSession`, the
   workspace's model, shown with its payment source) whose first message is the
   choices in words, with session `instructions` that say what to do with them
@@ -1086,13 +1087,20 @@ should do" box, then the Ready-made cards). Code:
   **Repositories it looks at** when it uses GitHub, **What it posts** for PR
   reviewer, **Focus** (closed, "Everything it can reach", until **Add focus**;
   saved as `scope` when the field is left, kept through Change, and written
-  as "What to look at" at Turn on; only for a chat with tools), its
+  as "What to look at" at Turn on; for every chat, also one that went on
+  without its tools; leaving the field by pointer keeps it open, so nothing
+  moves under a press on Turn on, while Enter and Escape close it), its
   template's **Approvals** for the tools it uses
   (Allow / Ask first / Block, from `setup.wontDoWithoutAsking`, kept per
   guardrail), and **Turn on**. Each change there is saved on the server.
   A view's saves run one after another, each on the revision its last save
   returned; **Turn on** waits for a change still saving (a field left by that
   click) and turns nothing on if it couldn't be saved.
+  For a schedule, **Also run it now** (off by default) turns the button into
+  **Turn on and run now**: once the agent and its schedule are on, it calls
+  `triggerScheduledTask` on that schedule with the fixed `triggerId`
+  `agent-setup-first-run:<chat id>`, so a retry starts no second run, and
+  says whether the first run started. Nothing else runs at Turn on.
   **Change** reopens the card with the choices kept, saves them, then sends
   "Changed: …" to the chat. **Turn on** calls `activateAgentSetup`: the server
   adds the agent once for the chat (`editAccess: everyone`,
@@ -1390,8 +1398,8 @@ can hand work to its owner's other Only me agents (the child is bound with
 the child (see Can use above).
 A name two agents share is refused with `agent_name_ambiguous` and their ids;
 an unknown one with `agent_not_found`. Delegated chats keep the nested agent
-depth limit. Triage hands bugs to "Bug fixer", which asks "PR reviewer"; Incident responder hands
-fixes to "Bug fixer", and CVE scanner and Dependency updater ask "PR reviewer".
+depth limit. Triage hands bugs to "Bug fixer", which asks "PR reviewer"; Incident responder fixes
+code causes itself, and CVE scanner and Dependency updater ask "PR reviewer".
 
 ### Follow-ups
 

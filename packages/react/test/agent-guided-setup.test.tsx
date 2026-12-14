@@ -470,17 +470,21 @@ test("setup asks when it runs in one sentence and what it has access to, with mo
   }
   expect(card.querySelector("[data-setup-no-tools]")).not.toBeNull();
   expect(card.textContent).not.toMatch(/paste/iu);
-  // Where should it report? In Opengeni, until Change adds Slack.
-  expect(card.querySelector("[data-setup-updates] [data-setup-summary]")?.textContent).toBe(
-    "In Opengeni",
-  );
-  expect(card.querySelector("[data-setup-updates] [role='switch']")).toBeNull();
+  // Reporting is one switch: it always reports in Opengeni, Slack is the extra.
+  const updates = card.querySelector<HTMLElement>("[data-setup-updates]")!;
+  expect(updates.querySelector("h3")).toBeNull();
+  // Its logo (a letter here, with no image) and the one switch, nothing else.
+  expect(updates.textContent?.endsWith("Also post to Slack")).toBe(true);
+  expect(updates.querySelectorAll("[role='switch']")).toHaveLength(1);
+  expect(card.textContent).not.toMatch(/Where should it report|In Opengeni|reports in its chat/u);
+  expect(updates.querySelector("[role='switch']")?.getAttribute("aria-checked")).toBe("false");
   expect(card.querySelector("[data-setup-updates-channel]")).toBeNull();
   // Only a reviewer is asked what it posts.
   expect(card.querySelector("[data-setup-posts]")).toBeNull();
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
-  // Its repositories sit right under GitHub's row.
+  // Its repositories sit right under GitHub's row, with no hairline between.
   const repositories = card.querySelector<HTMLElement>("[data-setup-repositories]")!;
+  expect(repositories.className).toContain("before:hidden");
   expect(
     repositories.previousElementSibling?.querySelector("[data-setup-tool='github.com']"),
   ).not.toBeNull();
@@ -688,7 +692,7 @@ test("tool search puts names that start with the search first", () => {
   expect(model.rankToolMatches(options, "")).toBe(options);
 });
 
-test("it reports in Opengeni; Change adds Slack, which needs a channel before Continue", async () => {
+test("Also post to Slack shows its channel only while on, and needs one before Continue", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const starts: AgentSetupStart[] = [];
   const container = await render(
@@ -704,15 +708,14 @@ test("it reports in Opengeni; Change adds Slack, which needs a channel before Co
     </AgentsTestHost>,
   );
   const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
-  expect(card.querySelector("[data-setup-updates] h3")?.textContent).toBe(
-    "Where should it report?",
-  );
-  await act(async () =>
-    card.querySelector<HTMLElement>("[aria-label='Change where it reports']")!.click(),
-  );
-  await act(async () =>
-    card.querySelector<HTMLElement>("[data-setup-updates] [role='switch']")!.click(),
-  );
+  const toggle = () => card.querySelector<HTMLElement>("[data-setup-updates] [role='switch']")!;
+  // On shows the channel; off folds it away and asks for nothing.
+  await act(async () => toggle().click());
+  expect(card.querySelector("[data-setup-updates-channel]")).not.toBeNull();
+  await act(async () => toggle().click());
+  expect(card.querySelector("[data-setup-updates-channel]")).toBeNull();
+  expect(button(card, "Continue").disabled).toBe(false);
+  await act(async () => toggle().click());
   expect(card.querySelector("[data-setup-updates-channel]")).not.toBeNull();
   expect(button(card, "Continue").disabled).toBe(true);
   expect(card.textContent).toContain("Name the Slack channel for updates.");
@@ -722,6 +725,48 @@ test("it reports in Opengeni; Change adds Slack, which needs a channel before Co
   await act(async () => button(card, "Continue").click());
   await flush();
   expect(starts[0]?.text).toContain("Send updates to #ops in Slack.");
+});
+
+test("each editor closes again with Done, keeping what changed", async () => {
+  const client = fakeAgentsClient([], { templates: [reviewer] });
+  const container = await render(
+    <AgentsTestHost context={setupContext(client)}>
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="pr-reviewer"
+        startChat={async () => true}
+      />
+    </AgentsTestHost>,
+  );
+  const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  // When should it run? Change, pick Schedule, Done: the sentence says so.
+  const before = card.querySelector("[data-setup-when-summary]")?.textContent;
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change when it runs']")!.click(),
+  );
+  expect(card.querySelector("[data-setup-when-summary]")).toBeNull();
+  await act(async () => button(card, "Schedule").click());
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Done: When should it run?']")!.click(),
+  );
+  expect(card.querySelector("[data-setup-when]")).toBeNull();
+  const after = card.querySelector("[data-setup-when-summary]")?.textContent;
+  expect(after).toBeTruthy();
+  expect(after).not.toBe(before);
+  expect(card.querySelector("[aria-label='Change when it runs']")).not.toBeNull();
+  // What should it post? The same: open, pick, Done.
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change what it posts']")!.click(),
+  );
+  await act(async () =>
+    card.querySelectorAll<HTMLElement>("[data-setup-posts] [role='radio']")[2]!.click(),
+  );
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Done: What should it post?']")!.click(),
+  );
+  expect(card.querySelector("[data-setup-posts] [data-setup-summary]")?.textContent).toBe(
+    model.agentSetupPostsSentence("all"),
+  );
 });
 
 // --- New session's suggestions -------------------------------------------------
@@ -1054,6 +1099,9 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
   expect(request.trigger.schedule.type).toBe("calendar");
   expect(JSON.stringify(request.trigger)).not.toContain("in Slack");
   expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
+  // It runs only when due: nothing was started now.
+  expect(client.calls.some((call) => call[0] === "triggerScheduledTask")).toBe(false);
+  expect(container.textContent).not.toMatch(/reports in its chat|first run/u);
   expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
     "Optimizer is on.",
   );
@@ -1217,9 +1265,10 @@ test("Change reopens setup with the choices kept, saves them, then tells the cha
   expect(
     card.querySelector<HTMLElement>("[data-setup-tool='github.com']")?.getAttribute("aria-checked"),
   ).toBe("true");
-  expect(card.querySelector("[data-setup-updates] [data-setup-summary]")?.textContent).toBe(
-    "In Opengeni and #eng in Slack",
-  );
+  expect(
+    card.querySelector("[data-setup-updates] [role='switch']")?.getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(card.querySelector<HTMLInputElement>("[data-setup-updates-channel]")?.value).toBe("#eng");
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
   await act(async () => button(card, "Continue").click());
   await flush();
@@ -1675,7 +1724,7 @@ test("after the first look the review offers a focus, closed until asked, saved 
   expect(edit().textContent).toBe("Edit");
 });
 
-test("a chat without tools has no first look, so its review offers no focus", async () => {
+test("a chat without tools (or that went on without them) still offers a focus in its review", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const none = { ...WEEKLY, tools: [] };
   withSetupServer(client, none);
@@ -1689,7 +1738,74 @@ test("a chat without tools has no first look, so its review offers no focus", as
     </AgentsTestHost>,
   );
   expect(container.querySelector("[data-agent-setup-review]")).not.toBeNull();
-  expect(container.querySelector("[data-review-focus]")).toBeNull();
+  expect(container.querySelector("[data-review-focus-edit]")?.textContent).toBe("Add focus");
+});
+
+/** A weekly setup's review, with Turn on's run-now trigger answering as `outcome`. */
+async function runNowReview(choice: unknown, outcome: "started" | "failed" = "started") {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, choice);
+  const fake = client as typeof client & Record<string, unknown>;
+  fake.triggerScheduledTask = async (...args: unknown[]) => {
+    client.calls.push(["triggerScheduledTask", ...args]);
+    if (outcome === "failed") throw setupError(403, "forbidden", "Not allowed to run it.");
+    return { id: args[1] };
+  };
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(choice)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  const runs = () => client.calls.filter((call) => call[0] === "triggerScheduledTask");
+  return { client, server, container, panel, runs };
+}
+
+test("a new schedule runs once now only when asked: Also run it now, then Turn on and run now", async () => {
+  const { container, panel, runs, server } = await runNowReview(WEEKLY);
+  const runNow = panel.querySelector<HTMLElement>("[data-turn-on-run-now]")!;
+  expect(runNow.getAttribute("aria-checked")).toBe("false");
+  expect(panel.textContent).toContain("Also run it now");
+  await act(async () => runNow.click());
+  const turnOn = panel.querySelector<HTMLButtonElement>("[data-turn-on]")!;
+  expect(turnOn.textContent).toBe("Turn on and run now");
+  // A second press while it works starts nothing more.
+  await act(async () => {
+    turnOn.click();
+    turnOn.click();
+  });
+  await flush();
+  expect(server.state.agentAdded).toBe(true);
+  expect(runs()).toHaveLength(1);
+  // Its schedule's own task, once, under an id that never starts a second run.
+  expect(runs()[0]![2]).toBe(server.state.triggerTaskId);
+  expect(runs()[0]![3]).toEqual({ triggerId: `agent-setup-first-run:${SESSION_ID}` });
+  expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
+    "Its first run has started.",
+  );
+});
+
+test("a first run that doesn't start leaves it on and says so, without claiming a run", async () => {
+  const { container, panel, runs, server } = await runNowReview(WEEKLY, "failed");
+  await act(async () => panel.querySelector<HTMLElement>("[data-turn-on-run-now]")!.click());
+  await act(async () => panel.querySelector<HTMLElement>("[data-turn-on]")!.click());
+  await flush();
+  expect(server.state.agentAdded).toBe(true);
+  expect(runs()).toHaveLength(1);
+  const done = container.querySelector("[data-agent-setup-done]")?.textContent ?? "";
+  expect(done).toContain("Optimizer is on.");
+  expect(done).toContain("Its first run didn't start; run it from its page.");
+  expect(done).not.toContain("has started");
+});
+
+test("only a schedule offers a run now: an agent run when asked doesn't", async () => {
+  const { panel } = await runNowReview({ ...WEEKLY, when: { kind: "manual" } });
+  expect(panel.querySelector("[data-turn-on-run-now]")).toBeNull();
+  expect(panel.querySelector("[data-turn-on]")?.textContent).toBe("Turn on");
 });
 
 /** A review whose next save waits until `release`, or fails with `fail`. */
@@ -1725,8 +1841,15 @@ async function focusThenTurnOn(outcome: "saved" | "failed") {
   const input = focus.querySelector<HTMLInputElement>("input")!;
   await act(async () => setInputValue(input, "Payments API"));
   // Pressing Turn on first leaves the field (its save starts), then clicks.
+  const turnOn = button(panel, "Turn on");
+  const before = focus.innerHTML;
   await act(async () => input.blur());
-  await act(async () => button(panel, "Turn on").click());
+  // Leaving by pointer keeps the field as it is, so Turn on hasn't moved
+  // between the press and its release.
+  expect(focus.innerHTML).toBe(before);
+  expect(focus.querySelector("input")).toBe(input);
+  expect(button(panel, "Turn on")).toBe(turnOn);
+  await act(async () => turnOn.click());
   await flush();
   const activations = () => client.calls.filter((call) => call[0] === "activateAgentSetup");
   // Nothing is turned on while the change is still saving.

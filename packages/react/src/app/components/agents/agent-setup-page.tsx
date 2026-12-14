@@ -457,7 +457,7 @@ function AgentSetupSubject({
         ) : null}
         <p className="m-0 text-sm leading-6 text-fg-muted">
           {template
-            ? "Pick when it runs, what it can use and where it reports. A chat then takes a first look, and you turn it on after reviewing it."
+            ? "Pick when it runs and what it can use. A chat then takes a first look, and you turn it on after reviewing it."
             : "Choose when it runs and the tools to start with. A chat drafts the agent with you, and saves it once you confirm."}
         </p>
         {tools === null ? (

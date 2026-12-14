@@ -1,0 +1,187 @@
+// A ready-made agent's guided setup in a browser: the production card and
+// the setup chat's review, with an in-memory client. Nothing reaches a server.
+// `?view=card|review`, `&template=<key>`, `&theme=light|dark`,
+// `&save=<ms>|fail` (how a review save answers), `&tools=none`,
+// `&when=manual`, `&events=off` (a server without event triggers).
+// `window.__setupCalls` lists the client calls.
+import { createRoot } from "react-dom/client";
+import { OpenGeniApiError } from "@opengeni/sdk";
+import { TooltipProvider } from "@opengeni/react/ui/tooltip";
+import { AgentSetupPage } from "@opengeni/react/app/components/agents/agent-setup-page";
+import AgentSetupReview from "@opengeni/react/app/components/agents/agent-setup-review";
+import {
+  AgentsTestHost,
+  WORKSPACE_ID,
+  appContext,
+  fakeAgentsClient,
+  makeAgent,
+} from "../../../packages/react/test/agents-test-kit";
+import optimizer from "../../../packages/core/src/agent-templates/optimizer.agent.json";
+import prReviewer from "../../../packages/core/src/agent-templates/pr-reviewer.agent.json";
+import incidentResponder from "../../../packages/core/src/agent-templates/incident-responder.agent.json";
+import "../src/styles.css";
+
+const params = new URLSearchParams(location.search);
+const view = params.get("view") ?? "card";
+const templateKey = params.get("template") ?? "optimizer";
+const theme = params.get("theme") === "dark" ? "dark" : "light";
+document.documentElement.classList.toggle("dark", theme === "dark");
+document.documentElement.dataset.ogTheme = theme;
+const save = params.get("save") ?? "0";
+const SESSION_ID = "77777777-7777-4777-8777-777777777777";
+const templates = [prReviewer, optimizer, incidentResponder];
+const template = templates.find((entry) => entry.key === templateKey) ?? optimizer;
+
+const client = fakeAgentsClient([], { templates });
+(window as unknown as { __setupCalls: unknown[] }).__setupCalls = client.calls;
+
+const choice = {
+  when:
+    params.get("when") === "manual"
+      ? { kind: "manual" }
+      : {
+          kind: "schedule",
+          cadence: {
+            rule: { frequency: "weekly", days: ["mon"], time: "09:00" },
+            timeZone: "Europe/Oslo",
+          },
+        },
+  tools: params.get("tools") === "none" ? [] : ["github.com"],
+  updates: null,
+  repositories: [],
+  scope: null,
+  approvals: [],
+  posts: null,
+};
+
+// The server's setup for this chat: a revision each save checks, one agent.
+const state = {
+  choice: choice as unknown,
+  revision: 1,
+  agentAdded: false,
+  taskId: null as string | null,
+};
+const setupView = () => ({
+  sessionId: SESSION_ID,
+  templateKey: template.key,
+  describe: null,
+  choice: state.choice,
+  revision: state.revision,
+  agentId: "agent-of-setup",
+  active: state.agentAdded,
+  agentAdded: state.agentAdded,
+  triggerAdded: state.taskId !== null,
+  triggerTaskId: state.taskId,
+});
+const fake = client as typeof client & Record<string, unknown>;
+fake.getAgentSetup = async () => setupView();
+fake.updateAgentSetup = async (
+  _workspaceId: string,
+  _id: string,
+  request: { expectedRevision: number; choice: unknown },
+) => {
+  client.calls.push(["updateAgentSetup", request]);
+  await new Promise((resolve) => setTimeout(resolve, save === "fail" ? 600 : Number(save)));
+  if (save === "fail") {
+    throw new OpenGeniApiError(
+      503,
+      JSON.stringify({ error: { code: "unavailable", message: "The server is busy." } }),
+    );
+  }
+  if (request.expectedRevision !== state.revision) {
+    throw new OpenGeniApiError(
+      409,
+      JSON.stringify({
+        error: {
+          code: "conflict",
+          message: "The setup changed.",
+          details: { code: "agent_setup_revision_conflict" },
+        },
+      }),
+    );
+  }
+  state.choice = request.choice;
+  state.revision += 1;
+  return setupView();
+};
+fake.activateAgentSetup = async (
+  _workspaceId: string,
+  _id: string,
+  request: { expectedRevision: number; trigger: unknown },
+) => {
+  client.calls.push(["activateAgentSetup", request]);
+  state.agentAdded = true;
+  if (request.trigger) state.taskId = "task-of-setup";
+  return {
+    setup: setupView(),
+    agent: makeAgent({ id: "agent-of-setup" as never, name: template.name }),
+    agentCreated: true,
+    trigger: state.taskId ? { id: state.taskId } : null,
+    triggerCreated: state.taskId !== null,
+    triggerError: null,
+  };
+};
+fake.triggerScheduledTask = async (_workspaceId: string, id: string, options: unknown) => {
+  client.calls.push(["triggerScheduledTask", id, options]);
+  return { id };
+};
+
+const context = appContext(client, {
+  accessContext: {
+    subjectId: "user-me",
+    subjectLabel: "Maja",
+    workspaceGrants: [
+      {
+        workspaceId: WORKSPACE_ID,
+        subjectId: "user-me",
+        permissions: ["sessions:read", "sessions:create", "scheduled_tasks:manage"],
+      },
+    ],
+    accountGrants: [],
+  },
+  workspaceMcpCatalogReady: true,
+  workspaceCapabilityCatalog: [],
+  githubStatus: { status: "bound" },
+  clientConfig: { eventTriggers: { enabled: params.get("events") !== "off" } },
+});
+
+const session = {
+  id: SESSION_ID,
+  workspaceId: WORKSPACE_ID,
+  status: "idle",
+  metadata: { agentSetup: { v: 1, templateKey: template.key, choice } },
+  createdBy: { kind: "subject", subjectId: "user-me" },
+  createdAt: "2026-12-14T09:00:00.000Z",
+} as never;
+
+function Screen() {
+  if (view === "review") {
+    return (
+      <div className="mx-auto w-full max-w-[720px] px-4 py-6">
+        <AgentSetupReview
+          session={session}
+          events={[{ type: "turn.completed" } as never]}
+          onSend={async () => null}
+        />
+      </div>
+    );
+  }
+  return (
+    <AgentSetupPage
+      workspaceId={WORKSPACE_ID}
+      templateKey={template.key}
+      startChat={async () => true}
+      footer="Uses GPT-6.3 Astra · ChatGPT plan"
+    />
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <TooltipProvider>
+    <AgentsTestHost context={context}>
+      <div className="flex min-h-dvh min-w-0 flex-col bg-bg text-fg">
+        <Screen />
+      </div>
+    </AgentsTestHost>
+  </TooltipProvider>,
+);
