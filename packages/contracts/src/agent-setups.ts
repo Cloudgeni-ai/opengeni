@@ -100,6 +100,11 @@ export const AGENT_SETUP_ERROR_CODES = [
   "agent_setup_agent_removed",
   /** The choice makes more Can use rules than an agent keeps. */
   "agent_setup_too_many_rules",
+  /**
+   * Another Turn on of this setup is still adding its trigger. Retryable:
+   * read the setup again, or turn it on again, in a moment.
+   */
+  "agent_setup_trigger_busy",
 ] as const;
 export type AgentSetupErrorCode = (typeof AGENT_SETUP_ERROR_CODES)[number];
 

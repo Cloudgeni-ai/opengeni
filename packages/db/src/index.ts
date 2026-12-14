@@ -83549,8 +83549,8 @@ export async function updateSessionAgentSetupWithEvent(
 
 /** Another Turn on of the same setup still held its trigger lock after the wait. */
 export class AgentSetupTriggerBusyError extends Error {
-  constructor(cause: unknown) {
-    super("Another Turn on of this setup is still adding its trigger", { cause });
+  constructor() {
+    super("Another Turn on of this setup is still adding its trigger");
     this.name = "AgentSetupTriggerBusyError";
   }
 }
@@ -83558,28 +83558,36 @@ export class AgentSetupTriggerBusyError extends Error {
 /**
  * Runs `work` while a guided setup chat's trigger lock is held, so one Turn on
  * at a time adds the setup's trigger and notes the outcome. Another Turn on
- * waits (up to 30 seconds, then AgentSetupTriggerBusyError) instead of
- * reading a trigger whose schedule another one is still registering and may
- * yet undo. The lock is held on its own idle transaction; `work` uses its own
- * connections and never this lock, so it can't wait on itself.
+ * waits for it instead of reading a trigger whose schedule the other is still
+ * registering and may yet undo. It waits holding no connection: it tries the
+ * lock every `pollMs` and gives up with AgentSetupTriggerBusyError after
+ * `waitMs`, so waiters can't fill the pool the holder needs. The lock is held
+ * on its own idle transaction; `work` uses its own connections and never
+ * this lock, so it can't wait on itself.
  */
 export async function withSessionAgentSetupTriggerLock<T>(
   db: Database,
   sessionId: string,
   work: () => Promise<T>,
+  options: { waitMs?: number; pollMs?: number } = {},
 ): Promise<T> {
-  return await db.transaction(async (tx) => {
-    try {
-      await tx.execute(sql`select set_config('lock_timeout', '30s', true)`);
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`agent-setup-trigger:${sessionId}`}, 0))`,
+  const deadline = Date.now() + (options.waitMs ?? 20_000);
+  const pollMs = options.pollMs ?? 250;
+  for (;;) {
+    const result = await db.transaction(async (tx) => {
+      const [lock] = await rawRows<{ acquired: boolean }>(
+        tx,
+        sql`select pg_try_advisory_xact_lock(hashtextextended(
+          ${`agent-setup-trigger:${sessionId}`}, 0
+        )) as acquired`,
       );
-    } catch (error) {
-      if (nestedPostgresSqlState(error) === "55P03") throw new AgentSetupTriggerBusyError(error);
-      throw error;
-    }
-    return await work();
-  });
+      if (!lock?.acquired) return { acquired: false as const };
+      return { acquired: true as const, value: await work() };
+    });
+    if (result.acquired) return result.value;
+    if (Date.now() + pollMs > deadline) throw new AgentSetupTriggerBusyError();
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
 }
 
 /** Read-only admission at a locked paused-to-active transition. */
