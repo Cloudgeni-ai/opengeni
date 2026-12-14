@@ -73,6 +73,14 @@ import {
 /** Initial send-credit window (bytes) when the caller does not size it. Matches
  *  the wire default OpStart advertises (~4 MiB). */
 export const OP_STREAM_DEFAULT_WINDOW_BYTES = 4 * 1024 * 1024;
+/** Decoded output (UTF-16 code units) a read of a known op holds before it
+ *  stores the batch through its capture. No credit is granted while a batch
+ *  is being stored, so the runner pauses and the read holds about one batch
+ *  plus one window, however much output the runner retained. */
+export const OP_STREAM_CAPTURE_BATCH_UNITS = 2 * 1024 * 1024;
+/** What one decoded frame costs beyond its text, in UTF-16 units, so a flood
+ *  of tiny frames reaches the batch bound by memory, not only by characters. */
+const OP_STREAM_FRAME_OVERHEAD_UNITS = 64;
 /** Cumulative-ack repetition cadence while an op is live (ruling M1: acks are
  *  best-effort and healed by repetition). */
 export const OP_STREAM_ACK_INTERVAL_MS = 5_000;
@@ -154,6 +162,8 @@ export interface OpStreamExecClientDeps {
   /** Control-op round-trip timeout for OpStart/OpQuery/OpAttach (the SHORT
    *  control budget, not the exec deadline). */
   controlTimeoutMs: number;
+  /** See `OP_STREAM_CAPTURE_BATCH_UNITS`; overridable for tests. */
+  captureBatchUnits?: number;
   /** The retry clock (sleep + jitter), injected for deterministic tests. */
   retryClock: SelfhostedRetryClock;
   ackIntervalMs?: number;
@@ -561,6 +571,11 @@ export class OpStreamExecClient {
           ...(options.untilCaughtUp ? { untilCaughtUp: true } : {}),
         });
       } catch (error) {
+        // A batch may still be writing; the read ends only once it is not.
+        // Tear down first so its completion grants no credit and fires no
+        // deferred heal for a read that has already failed.
+        consumer.teardown();
+        await consumer.settleCapture();
         // The runner's own terminal record: the op was cancelled before it
         // ever began on this connection, so there is no output to read.
         if (error instanceof OpTombstonedError) {
@@ -793,6 +808,15 @@ class OpConsumer {
     stderr: [],
   };
   private readonly outputFrames: OpStreamOutputFrame[] = [];
+  /** Decoded frames are kept only when a capture can receive them. */
+  private keepOutputFrames = false;
+  /** UTF-16 code units in `outputFrames`. */
+  private pendingOutputUnits = 0;
+  /** A read of a known op stores its output in batches as it reads. */
+  private captureSink: ((frames: OpStreamOutputFrame[]) => Promise<void>) | undefined;
+  /** The batch being stored; no credit is granted until it is. */
+  private capturing: Promise<void> | undefined;
+  private captureFailure: { error: unknown } | undefined;
   private readonly outputDecoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
   private readonly hashes = { stdout: blake3.create(), stderr: blake3.create() };
   private readonly totals = { stdout: 0n, stderr: 0n };
@@ -912,6 +936,51 @@ class OpConsumer {
   private get startUnansweredMs(): number {
     return this.deps.startUnansweredMs ?? OP_START_UNANSWERED_MS;
   }
+  private get captureBatchUnits(): number {
+    return Math.max(1, this.deps.captureBatchUnits ?? OP_STREAM_CAPTURE_BATCH_UNITS);
+  }
+
+  /** Store the frames read so far through the read's capture. Credit resumes
+   *  only once they are stored, so output waits in the runner's retention
+   *  rather than in this process. */
+  private startCapture(): void {
+    const sink = this.captureSink;
+    if (!sink || this.capturing || this.captureFailure || this.outputFrames.length === 0) return;
+    const frames = this.outputFrames.splice(0);
+    this.pendingOutputUnits = 0;
+    this.capturing = sink(frames).then(
+      () => {
+        this.capturing = undefined;
+        // Storing was the wait, not silence from the runner.
+        this.lastFrameAt = Date.now();
+        if (this.torn) return;
+        if (this.attachHealRequested && !this.attachInFlight) {
+          this.attachHealRequested = false;
+          this.requestAttachHeal();
+        }
+        this.maybeGrantCredit();
+      },
+      (error: unknown) => {
+        this.capturing = undefined;
+        this.captureFailure ??= { error };
+        this.settleReject?.(error);
+      },
+    );
+  }
+
+  /** The frames not yet captured, after any batch being stored is stored. */
+  private async takeOutputFrames(): Promise<OpStreamOutputFrame[]> {
+    while (this.capturing) await this.capturing;
+    if (this.captureFailure) throw this.captureFailure.error;
+    this.pendingOutputUnits = 0;
+    return this.outputFrames.splice(0);
+  }
+
+  /** Wait for a batch still being stored, so a failed read returns only once
+   *  nothing of it is still writing. Its failure is the read's, not this. */
+  async settleCapture(): Promise<void> {
+    while (this.capturing) await this.capturing;
+  }
 
   teardown(): void {
     this.torn = true;
@@ -937,6 +1006,11 @@ class OpConsumer {
     | Extract<OpStreamExecResult, { status: "running" }>
   > {
     this.captureOnly = exec === null;
+    this.keepOutputFrames = yieldOptions?.captureOutput !== undefined;
+    // A read of a known op owns its output from the first frame, so it stores
+    // it in bounded batches as it reads. A new command's output can be stored
+    // only once the command is adopted, so it is kept until then.
+    this.captureSink = exec === null ? yieldOptions?.captureOutput : undefined;
     // Reading a known op: it may exist, so no failure proves it never started.
     if (exec === null) this.startMaybeDelivered = true;
     // Arm the settle promise FIRST: frames can start applying the moment the
@@ -1079,7 +1153,7 @@ class OpConsumer {
             if (this.captureOnly) this.teardown();
             await this.sendDetach();
             const partial = this.snapshotOutput();
-            await yieldOptions.captureOutput?.(this.outputFrames.splice(0));
+            await yieldOptions.captureOutput?.(await this.takeOutputFrames());
             return {
               status: "running",
               opId: this.opId,
@@ -1109,7 +1183,9 @@ class OpConsumer {
       throw runnerFailureToControlError(exit);
     }
     const { stdout, stderr } = this.assembleAndVerify(exit);
-    if (adopted || exec === null) await yieldOptions?.captureOutput?.(this.outputFrames.splice(0));
+    if (adopted || exec === null) {
+      await yieldOptions?.captureOutput?.(await this.takeOutputFrames());
+    }
     const outcome: OpStreamExecOutcome = {
       terminalExit: exit,
       ...(exit.failureCode
@@ -1450,7 +1526,9 @@ class OpConsumer {
     if (this.torn) {
       return;
     }
-    if (this.attachInFlight) {
+    // An attach grants a fresh window, so one requested while a batch is
+    // being stored waits for the batch like any other credit.
+    if (this.attachInFlight || this.capturing) {
       this.attachHealRequested = true;
       return;
     }
@@ -1547,8 +1625,13 @@ class OpConsumer {
           } else {
             this.chunks[channel].push(body.data.bytes);
           }
-          const chunk = this.outputDecoders[channel].decode(body.data.bytes, { stream: true });
-          if (chunk) this.outputFrames.push({ sequence: frame.seq, stream: channel, chunk });
+          if (this.keepOutputFrames) {
+            const chunk = this.outputDecoders[channel].decode(body.data.bytes, { stream: true });
+            if (chunk) {
+              this.outputFrames.push({ sequence: frame.seq, stream: channel, chunk });
+              this.pendingOutputUnits += chunk.length + OP_STREAM_FRAME_OVERHEAD_UNITS;
+            }
+          }
         }
         this.receivedPayloadBytes += BigInt(body.data.bytes.byteLength);
         break;
@@ -1558,9 +1641,11 @@ class OpConsumer {
         void this.sendAck();
         break;
       case "exit":
-        for (const stream of ["stdout", "stderr"] as const) {
-          const chunk = this.outputDecoders[stream].decode();
-          if (chunk) this.outputFrames.push({ sequence: frame.seq, stream, chunk });
+        if (this.keepOutputFrames) {
+          for (const stream of ["stdout", "stderr"] as const) {
+            const chunk = this.outputDecoders[stream].decode();
+            if (chunk) this.outputFrames.push({ sequence: frame.seq, stream, chunk });
+          }
         }
         this.exit = body.exit;
         this.exitSeq = BigInt(frame.seq);
@@ -1584,6 +1669,15 @@ class OpConsumer {
    *  child for up to the ack interval each window; grant as soon as half the
    *  window has been consumed since the last grant. */
   private maybeGrantCredit(): void {
+    if (this.captureSink) {
+      // No credit while a batch is being stored (or after storing failed);
+      // the batch's completion grants it.
+      if (this.capturing || this.captureFailure) return;
+      if (this.pendingOutputUnits >= this.captureBatchUnits) {
+        this.startCapture();
+        return;
+      }
+    }
     if (this.receivedPayloadBytes - this.creditAtLastAck >= BigInt(this.windowBytes) / 2n) {
       void this.sendAck();
     }
@@ -1593,7 +1687,8 @@ class OpConsumer {
    *  runner retains every frame for a possible successor consumer; the credit
    *  is an absolute replacement sized to keep ~one window of live headroom). */
   private async sendAck(): Promise<void> {
-    if (this.torn) {
+    // Holding credit while a batch is stored is the read's backpressure.
+    if (this.torn || this.capturing || this.captureFailure) {
       return;
     }
     this.creditAtLastAck = this.receivedPayloadBytes;
@@ -1650,7 +1745,9 @@ class OpConsumer {
             reject(agentErrorToControlError(timeoutAgentError()));
             return;
           }
-          if (Date.now() - this.lastFrameAt >= this.silenceTimeoutMs) {
+          // A read storing a batch withholds credit, so the runner is quiet
+          // because of us; that is not silence to probe.
+          if (!this.capturing && Date.now() - this.lastFrameAt >= this.silenceTimeoutMs) {
             await this.probeSilence(reject);
           }
         } catch (error) {

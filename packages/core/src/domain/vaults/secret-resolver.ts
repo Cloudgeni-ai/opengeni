@@ -775,7 +775,9 @@ export function createSecretResolver(
     for (const entry of chosen) {
       if (entry.candidate.source === "opengeni") continue;
       const groupKey = `${entry.candidate.vaultId}|${entry.candidate.itemId}`;
-      providerGroups.set(groupKey, [...(providerGroups.get(groupKey) ?? []), entry]);
+      const group = providerGroups.get(groupKey);
+      if (group) group.push(entry);
+      else providerGroups.set(groupKey, [entry]);
     }
     for (const group of providerGroups.values()) {
       const first = group[0]!.candidate;

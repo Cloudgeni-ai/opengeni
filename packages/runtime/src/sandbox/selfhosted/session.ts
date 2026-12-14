@@ -668,6 +668,15 @@ export interface SelfhostedSessionState {
   agentId: string;
 }
 
+/** Output observed for a foreground command an earlier attempt left running,
+ *  and the last frame sequence kept per stream. */
+type RetainedOpStreamOutput = {
+  stdout: string[];
+  stderr: string[];
+  applied: { stdout: bigint; stderr: bigint };
+  completed?: RemoteOperationObservation;
+};
+
 /**
  * A live selfhosted session — the structural `SandboxSessionLike` surface over a
  * `ControlRpc`. Mirrors Modal's session shape so Channel-A and viewer surfaces
@@ -700,10 +709,7 @@ export class SelfhostedSession {
    *  ends at once, and no later admission of it, after a start that reached
    *  no agent, is made. */
   private readonly commandsStopping = new Map<string, AbortController>();
-  private readonly inFlightOpStreamOutput = new Map<
-    string,
-    { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation }
-  >();
+  private readonly inFlightOpStreamOutput = new Map<string, RetainedOpStreamOutput>();
   private readonly ownedCommandReaders = new Map<string, () => Promise<void>>();
   private readonly commandRefreshes = new Map<string, Promise<void>>();
 
@@ -1572,13 +1578,10 @@ export class SelfhostedSession {
     // The start reached no agent before its connection was replaced: it
     // never ran.
     let notDispatched = false;
-    const retainedOutput: {
-      stdout: string[];
-      stderr: string[];
-      completed?: RemoteOperationObservation;
-    } = {
+    const retainedOutput: RetainedOpStreamOutput = {
       stdout: [],
       stderr: [],
+      applied: { stdout: 0n, stderr: 0n },
     };
     this.inFlightOpStreamClients.set(opId, client);
     this.inFlightOpStreamOutput.set(opId, retainedOutput);
@@ -2071,12 +2074,23 @@ export class SelfhostedSession {
   private async observeExecCommandWithClient(
     opId: string,
     client: OpStreamExecClient,
-    output: { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation },
+    output: RetainedOpStreamOutput,
   ): Promise<RemoteOperationObservation> {
     if (output.completed?.status === "completed") return output.completed;
+    // Batches arrive while the read runs; keep them only once it succeeds, so
+    // a rejected read (for example a digest mismatch) leaves nothing behind.
+    const staged: OpStreamOutputFrame[] = [];
     const observed = await client.readExisting(opId, 250, async (frames) => {
-      for (const frame of frames) output[frame.stream].push(frame.chunk);
+      for (const frame of frames) staged.push(frame);
     });
+    // A read after an earlier successful one may replay from the start, so
+    // each stream keeps a frame only once, by its sequence.
+    for (const frame of staged) {
+      const sequence = BigInt(frame.sequence);
+      if (sequence <= output.applied[frame.stream]) continue;
+      output.applied[frame.stream] = sequence;
+      output[frame.stream].push(frame.chunk);
+    }
     if (observed.status === "running") {
       return {
         status: "running",

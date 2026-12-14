@@ -1868,7 +1868,9 @@ export async function classifyConnectedCommandOps(
       enrollmentId: input.enrollmentId,
       connectionInstanceId: input.connectionInstanceId,
     };
-    classified.set(row.opId, [...(classified.get(row.opId) ?? []), entry]);
+    const group = classified.get(row.opId);
+    if (group) group.push(entry);
+    else classified.set(row.opId, [entry]);
   }
   return classified;
 }

@@ -1455,6 +1455,18 @@ spec:
             value: '{{ "{{ printf `%.0f` $value }}" }} terminated (30 min)'
             user_impact: 'No user impact; sandboxes were leaking and have been cleaned up.'
             next_step: 'No action if rare; if it keeps firing, investigate why sandboxes lose their lease.'
+        - alert: OpenGeniSandboxOrphanSweepAnswerTooLarge
+          # The last failure's time, not a counter: a counter's first sample on
+          # a fresh or restarted worker is already 1, which increase() misses.
+          expr: time() - max(max_over_time(opengeni_sandbox_orphan_sweep_last_failure_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},reason="response_too_large"}[30m])) < 1800
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The compute sandbox list is larger than the worker will read, so the orphan sweep is not running.'
+            headline: 'Compute orphan sweep stopped: sandbox list too large'
+            value: 'last failed {{ "{{ $value | humanizeDuration }}" }} ago'
+            user_impact: 'No immediate user impact; abandoned compute sandboxes are not being cleaned up and keep costing money.'
+            next_step: 'Reduce the number of compute sandboxes or page the compute control sandbox list.'
         - alert: OpenGeniSandboxRotationOverdue
           expr: opengeni:sandbox_rotation_backlog:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},kind="overdue"} > 0
           for: 10m

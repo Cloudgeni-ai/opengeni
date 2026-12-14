@@ -201,7 +201,11 @@ export async function getBillingCreditDailySpend(
           )
         : null;
     const byDay = new Map<string, SpendRow[]>();
-    for (const row of days) byDay.set(row.day, [...(byDay.get(row.day) ?? []), row]);
+    for (const row of days) {
+      const group = byDay.get(row.day);
+      if (group) group.push(row);
+      else byDay.set(row.day, [row]);
+    }
     return BillingCreditDailySpend.parse({
       accountId: input.accountId,
       from: query.from,

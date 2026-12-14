@@ -109,6 +109,7 @@ installer publishes the code again.
 4. Inside, a setup module (evaluated before the app's modules) routes
    `console` and the global `fetch` to the request being served; a wrapper
    builds `env` for the request (`viewer`, `app`, `trigger`, `runId`,
+   `syncRunId` only for [syncs](app-sync.md) to deduplicate retries,
    `tools`, `data`, `fetch`) and answers with the logs so far at the
    deadline. These in-isolate limits are advisory, since the app's code runs
    in the same isolate: the gateway and the API read the result bounded.

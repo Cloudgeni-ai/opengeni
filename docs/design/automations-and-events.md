@@ -93,8 +93,9 @@ MCP source the trigger also holds the subscription arguments the server's
      run. Without it the run starts about 3 seconds after the first event, as
      before. The storm guard counts each run started this way; groups past
      the hour's allowance wait in the inbox. The PR reviewer's ready-made
-     trigger uses both (120 seconds), so it reviews each pull request again
-     once its pushes settle. The automation form offers both under Advanced.
+     trigger uses both (30 seconds), so it reviews each pull request again
+     soon after a push, and pushes made during a review become its next run.
+     The automation form offers both under Advanced.
    - *Overlap* keeps its existing meaning, because an event run is an ordinary
      occurrence: a run into an existing chat with `skip` needs that chat to be
      idle, and otherwise its update waits in the chat for the current turn;
