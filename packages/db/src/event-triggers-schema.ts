@@ -391,6 +391,7 @@ export const githubWebhookDeliveryStates = pgTable(
     latestAt: timestamp("latest_at", { withTimezone: true }).notNull(),
     latestStatus: integer("latest_status").notNull(),
     settled: boolean("settled").notNull().default(false),
+    awaitingFirstAttempt: boolean("awaiting_first_attempt").notNull().default(false),
     redeliveries: integer("redeliveries").notNull().default(0),
     refusals: integer("refusals").notNull().default(0),
     lastRequestedAt: timestamp("last_requested_at", { withTimezone: true }),

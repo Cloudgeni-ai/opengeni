@@ -376,7 +376,8 @@ has.
     most two minutes, and the next pass continues a minute later. A page
     that fails loses nothing read before it, and the pass still asks for
     the redeliveries due. A saved position GitHub refuses is kept until
-    three passes in a row failed on it, since a 422 can mean throttling.
+    GitHub refused it on three passes in a row, since a 422 can mean
+    throttling.
     A delivery's wait is one minute after the latest attempt, doubling with
     each redelivery asked for, and it is asked for again only once a
     finished scan has read past the last request. At most 40 per pass,
@@ -391,13 +392,16 @@ has.
     delivery up (at three) only when GitHub takes a later request of the
     pass; two refusals in a row stop the pass. A delivery GitHub no longer
     has (404 or 410) is given up at once. A failed redelivery that someone
-    else asked for, of a delivery whose first attempt succeeded, is not
-    repeated. A failed
+    else asked for waits until the scan reads the delivery's first
+    attempt, so one whose first attempt succeeded is not repeated (on the
+    first scan, one whose first attempt is before the range read is). A
+    failed
     pass logs its step (`dependency`), the error kind and HTTP status, and
     keeps the step and message in the row's `last_error`. Only the
     deployment's own App, and only
     while it sends its webhooks here (while it sends them elsewhere, what
-    was pending is dropped and the next scan starts then); a host that provides the App
+    was pending is dropped and later scans never read back before then); a
+    host that provides the App
     (`githubAppApi`) owns its redelivery. A delivery that fails for one of
     its workspaces still reaches the others and then answers 5xx, so that
     workspace gets it again.

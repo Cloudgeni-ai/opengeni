@@ -17,9 +17,10 @@
 -- 2. github_webhook_delivery_states keeps, per delivery that failed or was
 --    redelivered, what the attempts read so far say: the latest attempt and
 --    its status, whether one succeeded, the redeliveries asked for and how
---    many passes GitHub refused to redeliver it. A delivery whose only
---    attempt succeeded gets no row. Rows go once GitHub no longer keeps the
---    attempts.
+--    many passes GitHub refused to redeliver it, and whether it is still
+--    awaiting its first attempt (seen only through redeliveries, so not yet
+--    asked for). A delivery whose only attempt succeeded gets no row. Rows
+--    go once GitHub no longer keeps the attempts.
 --
 -- Deployment-wide like github_webhook_reconciliations: only the App's id,
 -- delivery ids, attempt ids, HTTP statuses and timestamps, no workspace data
@@ -52,6 +53,7 @@ CREATE TABLE github_webhook_delivery_states (
   latest_at timestamptz NOT NULL,
   latest_status integer NOT NULL,
   settled boolean NOT NULL DEFAULT false,
+  awaiting_first_attempt boolean NOT NULL DEFAULT false,
   redeliveries integer NOT NULL DEFAULT 0,
   refusals integer NOT NULL DEFAULT 0,
   last_requested_at timestamptz,

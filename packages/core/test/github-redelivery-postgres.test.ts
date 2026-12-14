@@ -283,26 +283,69 @@ describe("GitHub webhook reconciler", () => {
       await expect(pass(github)).rejects.toThrow("webhook_config: GitHub answered 502");
     }
     github.port.getWebhookUrl = getWebhookUrl;
-    // GitHub refuses the saved cursor; the cursors it hands out after a fresh start work.
-    let refusing = true;
+    // GitHub refuses the saved cursor, with a server error between; the
+    // cursors it hands out after a fresh start work.
+    const answers = [422, 502, 422, 422];
+    let restarted = false;
     github.hooks.failList = (_call, cursor) => {
-      if (cursor === null) refusing = false;
-      return refusing && cursor === stale ? new FakeGitHubError(422) : null;
+      if (cursor === null) restarted = true;
+      if (restarted || cursor !== stale) return null;
+      return new FakeGitHubError(answers.shift() ?? 422);
     };
-    // Once or twice may be GitHub throttling: the pass fails and the cursor stays.
-    for (let round = 0; round < 2; round += 1) {
-      await expect(pass(github)).rejects.toThrow("list_deliveries: GitHub answered 422");
+    // Refusals may be GitHub throttling: the pass fails and the cursor stays,
+    // and a pass failing otherwise ends the run of refusals.
+    for (const status of [...answers]) {
+      await expect(pass(github)).rejects.toThrow(`list_deliveries: GitHub answered ${status}`);
       const failed = await reconciliation(github);
       expect(failed.scan_cursor).toBe(stale);
-      expect(failed.last_error).toBe("list_deliveries: GitHub answered 422");
+      expect(failed.last_error).toBe(`list_deliveries: GitHub answered ${status}`);
     }
-    expect(github.listCalls.slice(2)).toEqual([stale, stale]);
-    // The third pass in a row starts over from the newest page and finishes.
+    expect(github.listCalls.slice(2)).toEqual([stale, stale, stale, stale]);
+    // The third refusal in a row starts over from the newest page and finishes.
     expect(await pass(github)).toMatchObject({ ran: true, caughtUp: true });
-    const calls = github.listCalls.slice(4);
+    const calls = github.listCalls.slice(6);
     expect(calls[0]).toBe(stale);
     expect(calls[1]).toBeNull();
     expect((await reconciliation(github)).last_error).toBeNull();
+  });
+
+  test("on the first scan, a failed redelivery isn't asked for again before the scan reads its first attempt", async () => {
+    const github = busyApp(2);
+    // Someone asked GitHub to deliver an event again that had arrived: the
+    // redelivery failed, but its first attempt, a page further, succeeded.
+    const original = github.attempts[50]!;
+    github.add(original.guid, 10 * MINUTE, 502, true);
+    github.hooks.failList = (call) =>
+      call === 2 ? new DOMException("The operation timed out.", "TimeoutError") : null;
+    await expect(pass(github)).rejects.toThrow("list_deliveries: The operation timed out.");
+    expect(github.redeliverCalls).toEqual([]);
+    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 0 });
+    expect(github.redeliverCalls).toEqual([]);
+  });
+
+  test("a failed delivery and its failed redelivery on different pages: the newest attempt decides", async () => {
+    const github = fakeGitHub();
+    github.add("earlier", 30 * MINUTE, 200);
+    expect(await pass(github)).toMatchObject({ caughtUp: true });
+    github.advance(10 * MINUTE);
+    // After that scan: a delivery fails, many succeed, then someone's
+    // redelivery of it fails too, a page newer than its first attempt.
+    const first = github.add("failing", 4 * MINUTE, 502);
+    for (let index = 0; index < 120; index += 1) {
+      github.add(crypto.randomUUID(), 3 * MINUTE, 200);
+    }
+    const redelivery = github.add("failing", 30_000, 502, true);
+    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 1 });
+    expect(github.listCalls.length).toBe(3);
+    const [state] = await shared!.admin<{ latest: number }[]>`
+      select latest_attempt_id::int as latest from github_webhook_delivery_states
+      where app_id = ${github.port.appId} and guid = 'failing'`;
+    expect(state!.latest).toBe(redelivery.id);
+    expect(first.id).toBeLessThan(redelivery.id);
+    // Its wait counts from the newest attempt.
+    github.advance(2 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 1 });
+    expect(github.redeliverCalls).toEqual([redelivery.id]);
   });
 
   test("a pass that lost its lease to another replica saves nothing more", async () => {
@@ -506,10 +549,13 @@ describe("GitHub webhook reconciler", () => {
       examined: 0,
     });
     expect(github.listCalls.length).toBe(listed);
-    // Pointed here later: only what came after is looked at.
+    // Pointed here later: only what came after is looked at, also by the
+    // passes after a quiet one.
     github.port.getWebhookUrl = async () => RECEIVER;
-    github.advance(10 * MINUTE);
-    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    for (let round = 0; round < 3; round += 1) {
+      github.advance(5 * MINUTE);
+      expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    }
     expect(github.redeliverCalls).toEqual([pending.id]);
   });
 
@@ -547,7 +593,8 @@ describe("GitHub webhook reconciler", () => {
     ];
     const states = async (appId: string) =>
       await shared!.admin`select guid, first_at, latest_attempt_id::int as latest, latest_status,
-        settled from github_webhook_delivery_states where app_id = ${appId} order by guid`;
+        settled, awaiting_first_attempt as awaiting
+        from github_webhook_delivery_states where app_id = ${appId} order by guid`;
     const fold = async (pages: (typeof attempts)[]) => {
       const appId = `app-${crypto.randomUUID().slice(0, 8)}`;
       const claim = await claimGitHubWebhookReconciliation(client.db, appId, 60_000);
@@ -571,13 +618,14 @@ describe("GitHub webhook reconciler", () => {
     expect(await fold([attempts, attempts.slice(1), attempts])).toEqual(together);
 
     // A first attempt that succeeded, then a failed redelivery someone asked
-    // for: settled whichever scan reads which.
+    // for: settled, or awaiting a first attempt it won't get, whichever scan
+    // reads which.
     const redelivered = [
       { id: 5, guid: "c", deliveredAt: at(6), statusCode: 200, redelivery: false },
       { id: 6, guid: "c", deliveredAt: at(5), statusCode: 502, redelivery: true },
     ];
-    const unsettled = (rows: { guid: string; settled: boolean }[]) =>
-      rows.filter((row) => !row.settled).map((row) => row.guid);
+    const unsettled = (rows: { guid: string; settled: boolean; awaiting: boolean }[]) =>
+      rows.filter((row) => !row.settled && !row.awaiting).map((row) => row.guid);
     expect(unsettled(await fold([[redelivered[0]!], [redelivered[1]!]]))).toEqual([]);
     expect(unsettled(await fold([[redelivered[1]!], [redelivered[0]!]]))).toEqual([]);
   });

@@ -9,10 +9,11 @@ import { rawRows, type Database } from "./database";
 //
 // Migration 2009. A pass reads the App's attempts in steps and saves each page
 // as it goes: scanned_through_at is the newest attempt a finished scan
-// covered, scan_cursor and scan_top_at where the scan in progress continues
-// and the newest attempt it started from. github_webhook_delivery_states
-// keeps, per delivery that failed or was redelivered, what its attempts read
-// so far say. settled_before is still written for the previous release.
+// covered (never moved back), scan_cursor and scan_top_at where the scan in
+// progress continues and the newest attempt it started from.
+// github_webhook_delivery_states keeps, per delivery that failed or was
+// redelivered, what its attempts read so far say. settled_before is still
+// written for the previous release.
 
 export type GitHubWebhookReconciliationClaim = {
   generation: number;
@@ -22,7 +23,7 @@ export type GitHubWebhookReconciliationClaim = {
   scannedThroughAt: Date | null;
   /** The scan in progress: where it continues and the newest attempt it started from. */
   scan: { cursor: string; topAt: Date } | null;
-  /** Passes in a row that failed since a page was last saved. */
+  /** Passes in a row on which GitHub refused the saved cursor. */
   scanFailures: number;
 };
 
@@ -107,11 +108,14 @@ const RETRYABLE_STATUS_SQL = sql.raw("(latest_status in (0, 408, 429) or latest_
  * id) decides. A delivery whose page shows only its first attempt and that
  * attempt settled it needs no row; other deliveries get one.
  *
- * Once a scan has finished, a failed delivery seen only through redelivery
- * attempts and without a row had a first attempt that succeeded (a failed
- * one, within the scanned range, has a row): someone asked GitHub to
- * deliver it again. It gets no row then, so it isn't repeated. Before that,
- * pages are read newest first and its first attempt is still to come.
+ * A delivery seen so far only through redeliveries is awaiting its first
+ * attempt and isn't asked for: pages are read newest first, so its first
+ * attempt may still come, and it may have succeeded (someone asked GitHub to
+ * deliver it again). Seeing the first attempt ends the wait. When the App's
+ * first scan finishes, the deliveries still waiting had their first attempt
+ * before the range it read, and are asked for like the others. After that,
+ * one still waiting had a first attempt that settled it (a failed one, within
+ * the range read, has a row), so it stays waiting.
  */
 export async function saveGitHubWebhookScanPage(
   db: Database,
@@ -164,42 +168,17 @@ export async function saveGitHubWebhookScanPage(
       current.latest_status = attempt.statusCode;
     }
   }
-  const kept: Fold[] = [];
-  const redeliveredOnly: Fold[] = [];
+  const kept: Array<Fold & { awaiting_first_attempt: boolean }> = [];
   const settledOnly: string[] = [];
   for (const fold of folds.values()) {
     const unsettled = !fold.settled && githubWebhookAttemptRetryable(fold.latest_status);
-    if (unsettled && !fold.original) redeliveredOnly.push(fold);
-    else if (fold.keep || unsettled) kept.push(fold);
+    if (fold.keep || unsettled) kept.push({ ...fold, awaiting_first_attempt: !fold.original });
     else if (fold.settled) settledOnly.push(fold.guid);
   }
   const position = input.position;
   const cursor = position.kind === "continue" ? position.cursor : null;
   const topAt = position.kind === "continue" ? position.topAt.toISOString() : null;
   const through = position.kind === "finished" ? position.through.toISOString() : null;
-  const upsert = async (tx: Database, folded: Fold[], existingOnly: boolean) => {
-    if (folded.length === 0) return;
-    await tx.execute(
-      sql`insert into github_webhook_delivery_states as state
-          (app_id, guid, first_at, latest_attempt_id, latest_at, latest_status, settled)
-        select ${appId}, page.guid, page.first_at, page.latest_attempt_id, page.latest_at,
-          page.latest_status, page.settled
-        from jsonb_to_recordset(${JSON.stringify(folded)}::jsonb) as page(
-          guid text, first_at timestamptz, latest_attempt_id bigint, latest_at timestamptz,
-          latest_status integer, settled boolean)
-        where not ${existingOnly} or exists (select 1 from github_webhook_delivery_states known
-          where known.app_id = ${appId} and known.guid = page.guid)
-        on conflict (app_id, guid) do update set
-          first_at = least(state.first_at, excluded.first_at),
-          settled = state.settled or excluded.settled,
-          latest_attempt_id = greatest(state.latest_attempt_id, excluded.latest_attempt_id),
-          latest_at = case when excluded.latest_attempt_id > state.latest_attempt_id
-            then excluded.latest_at else state.latest_at end,
-          latest_status = case when excluded.latest_attempt_id > state.latest_attempt_id
-            then excluded.latest_status else state.latest_status end,
-          updated_at = now()`,
-    );
-  };
   return await db.transaction(async (tx) => {
     // Whether a scan had finished before this page (this page may finish one).
     const [before] = await rawRows<{ scanned: boolean }>(
@@ -212,7 +191,7 @@ export async function saveGitHubWebhookScanPage(
       sql`update github_webhook_reconciliations
         set scan_cursor = ${cursor},
           scan_top_at = ${topAt}::timestamptz,
-          scanned_through_at = coalesce(${through}::timestamptz, scanned_through_at),
+          scanned_through_at = greatest(scanned_through_at, ${through}::timestamptz),
           scan_failures = 0,
           updated_at = now()
         where app_id = ${appId} and claim_generation = ${generation}
@@ -220,8 +199,29 @@ export async function saveGitHubWebhookScanPage(
         returning app_id`,
     );
     if (owned.length === 0) return false;
-    await upsert(tx, kept, false);
-    await upsert(tx, redeliveredOnly, before?.scanned === true);
+    if (kept.length > 0) {
+      await tx.execute(
+        sql`insert into github_webhook_delivery_states as state
+            (app_id, guid, first_at, latest_attempt_id, latest_at, latest_status, settled,
+              awaiting_first_attempt)
+          select ${appId}, page.guid, page.first_at, page.latest_attempt_id, page.latest_at,
+            page.latest_status, page.settled, page.awaiting_first_attempt
+          from jsonb_to_recordset(${JSON.stringify(kept)}::jsonb) as page(
+            guid text, first_at timestamptz, latest_attempt_id bigint, latest_at timestamptz,
+            latest_status integer, settled boolean, awaiting_first_attempt boolean)
+          on conflict (app_id, guid) do update set
+            first_at = least(state.first_at, excluded.first_at),
+            settled = state.settled or excluded.settled,
+            awaiting_first_attempt = state.awaiting_first_attempt
+              and excluded.awaiting_first_attempt,
+            latest_attempt_id = greatest(state.latest_attempt_id, excluded.latest_attempt_id),
+            latest_at = case when excluded.latest_attempt_id > state.latest_attempt_id
+              then excluded.latest_at else state.latest_at end,
+            latest_status = case when excluded.latest_attempt_id > state.latest_attempt_id
+              then excluded.latest_status else state.latest_status end,
+            updated_at = now()`,
+      );
+    }
     if (settledOnly.length > 0) {
       // A delivery seen before only through a later redelivery: its first
       // attempt settled it after all.
@@ -231,6 +231,15 @@ export async function saveGitHubWebhookScanPage(
           where app_id = ${appId} and not settled
             and guid in (select value from jsonb_array_elements_text(
               ${JSON.stringify(settledOnly)}::jsonb))`,
+      );
+    }
+    if (through !== null && before?.scanned !== true) {
+      // The App's first scan finished: deliveries still awaiting their first
+      // attempt had it before the range read.
+      await tx.execute(
+        sql`update github_webhook_delivery_states
+          set awaiting_first_attempt = false, updated_at = now()
+          where app_id = ${appId} and awaiting_first_attempt`,
       );
     }
     return true;
@@ -249,7 +258,8 @@ export type GitHubWebhookDueRedelivery = { guid: string; attemptId: number };
  * at least `listingDelayMs` after the request), so a redelivery that worked
  * is not asked for again while a long scan is still on older pages.
  * Deliveries never asked for come first, oldest first, then the ones asked
- * for longest ago, so one GitHub keeps refusing goes to the back.
+ * for longest ago, so one GitHub keeps refusing goes to the back. Deliveries
+ * awaiting their first attempt are left out.
  */
 export async function listDueGitHubWebhookRedeliveries(
   db: Database,
@@ -266,6 +276,7 @@ export async function listDueGitHubWebhookRedeliveries(
       left join github_webhook_reconciliations reconciliation
         on reconciliation.app_id = state.app_id
       where state.app_id = ${appId} and not state.settled and ${RETRYABLE_STATUS_SQL}
+        and not state.awaiting_first_attempt
         and state.latest_at >= ${input.keptSince.toISOString()}::timestamptz
         and greatest(state.latest_at, coalesce(state.last_requested_at, state.latest_at))
           + make_interval(secs => 60 * power(2, least(state.redeliveries, 20))::double precision)
@@ -325,8 +336,8 @@ export async function recordGitHubWebhookRedelivery(
 }
 
 /**
- * The unsettled deliveries GitHub still keeps: how many, and when the oldest
- * one's first attempt was.
+ * The unsettled deliveries GitHub still keeps, other than those awaiting
+ * their first attempt: how many, and when the oldest one's first attempt was.
  */
 export async function summarizeUnsettledGitHubWebhookDeliveries(
   db: Database,
@@ -341,6 +352,7 @@ export async function summarizeUnsettledGitHubWebhookDeliveries(
     sql`select count(*) as count, min(first_at) as oldest
       from github_webhook_delivery_states
       where app_id = ${appId} and not settled and ${RETRYABLE_STATUS_SQL}
+        and not awaiting_first_attempt
         and latest_at >= ${keptSince.toISOString()}::timestamptz`,
   );
   return {
@@ -402,8 +414,7 @@ export async function finishGitHubWebhookReconciliation(
           scan_cursor = case when ${restart}::timestamptz is null then scan_cursor end,
           scan_top_at = case when ${restart}::timestamptz is null then scan_top_at end,
           last_success_at = case when ${success} then now() else last_success_at end,
-          scan_failures = case when ${success} then 0
-            when ${cursorRefused} then scan_failures + 1 else scan_failures end,
+          scan_failures = case when ${cursorRefused} then scan_failures + 1 else 0 end,
           last_error = ${error},
           updated_at = now()
         where app_id = ${appId} and claim_generation = ${generation}
