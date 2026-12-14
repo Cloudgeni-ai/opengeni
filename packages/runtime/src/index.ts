@@ -34,6 +34,19 @@ export {
 } from "./command-completion-delivery";
 import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
 import {
+  createToolFailureLoopGuard,
+  installToolFailureLoopGuard,
+  recordToolResult,
+  toolFailureLoopGuardFor,
+  toolFailureStopMessage,
+} from "./tool-failure-loop-guard";
+export {
+  CONSECUTIVE_TOOL_FAILURE_LIMIT,
+  SAME_TOOL_FAILURE_LIMIT,
+  toolFailureStopMessage,
+  type ToolFailureStop,
+} from "./tool-failure-loop-guard";
+import {
   installToolOutputSecretRedaction,
   redactingAttemptToolDefinitions,
   secretRedactingExecute,
@@ -4196,6 +4209,24 @@ function invalidToolInputOnlyErrorFunction(toolName: string) {
   };
 }
 
+/**
+ * End the turn through the attempt's input-wait gate when its tool calls keep
+ * failing (see tool-failure-loop-guard.ts). Without a gate nothing can end
+ * the turn at a tool boundary, so nothing is installed.
+ */
+function installTurnToolFailureLoopGuard(
+  agent: Agent<any, any>,
+  inputWaitYield: InputWaitYield | undefined,
+): void {
+  if (!inputWaitYield) return;
+  installToolFailureLoopGuard(
+    agent,
+    createToolFailureLoopGuard((stop) => {
+      inputWaitYield.stopTurn(stop, toolFailureStopMessage(stop));
+    }),
+  );
+}
+
 const SkillReadToolInput = z.object({
   skill: z.string().min(1).max(512),
   listFiles: z.boolean().optional(),
@@ -4599,6 +4630,7 @@ export function buildOpenGeniAgent(
       installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
     }
     installRepeatedToolCallGuard(agent);
+    installTurnToolFailureLoopGuard(agent, options.inputWaitYield);
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
     }
@@ -4772,6 +4804,7 @@ export function buildOpenGeniAgent(
     installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
   }
   installRepeatedToolCallGuard(agent);
+  installTurnToolFailureLoopGuard(agent, options.inputWaitYield);
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
   }
@@ -14293,6 +14326,13 @@ function runScopedRunner(
     modelProvider: lazyRuntime
       ? new LazyToolModelProvider(baseProvider, lazyRuntime)
       : new ModelRequestCaptureProvider(baseProvider),
+    // A call to a tool that does not exist is a failed call too. The SDK's
+    // own message is kept.
+    toolErrorFormatter: ({ kind, toolName }) => {
+      const guard = toolFailureLoopGuardFor(agent);
+      if (kind === "tool_not_found" && guard) recordToolResult(guard, toolName, true);
+      return undefined;
+    },
   });
   if (inputWaitYield) {
     runner.on("agent_tool_start", inputWaitYield.beginToolExecution);

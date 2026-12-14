@@ -96449,9 +96449,14 @@ export type ApplySessionTurnSettlementInput = {
   /**
    * Pause an active goal atomically with a recoverable non-failure stop: an
    * allowance stop (default reason `allowance`) or a reached per-task usage
-   * limit (`session_usage_limit`).
+   * limit (`session_usage_limit`), or a turn the harness stopped because its
+   * tool calls kept failing (`continuation_failed`). That pause, like a failed
+   * continuation's, is skipped while directed input is already waiting.
    */
-  allowanceGoalPause?: { rationale: string; reason?: "allowance" | "session_usage_limit" };
+  allowanceGoalPause?: {
+    rationale: string;
+    reason?: "allowance" | "session_usage_limit" | typeof CONTINUATION_FAILED_GOAL_PAUSED_REASON;
+  };
   events: AppendEventInput[];
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
@@ -97781,10 +97786,18 @@ export async function applySessionTurnSettlement(
           }
         }
       }
+      const completedPause =
+        input.allowanceGoalPause && input.turnStatus === "completed"
+          ? {
+              reason: input.allowanceGoalPause.reason ?? "allowance",
+              rationale: input.allowanceGoalPause.rationale,
+            }
+          : null;
       // Directed input already waiting (a person's prompt, an Agent message
       // or Steer) continues the goal: it would have resumed this pause had it
       // arrived after it, so the failure does not pause the goal under it.
-      if (failurePause) {
+      let skipCompletedPause = false;
+      if (failurePause || completedPause?.reason === CONTINUATION_FAILED_GOAL_PAUSED_REASON) {
         const promptWaiting = await runnableQueuedTurnExists(tx as unknown as Database, {
           accountId: session.accountId,
           workspaceId,
@@ -97808,15 +97821,16 @@ export async function applySessionTurnSettlement(
                 ),
               )
               .limit(1);
-        if (agentInputWaiting) failurePause = null;
+        if (agentInputWaiting) {
+          failurePause = null;
+          skipCompletedPause = true;
+        }
       }
-      const goalPause =
-        input.allowanceGoalPause && input.turnStatus === "completed"
-          ? {
-              reason: input.allowanceGoalPause.reason ?? "allowance",
-              rationale: input.allowanceGoalPause.rationale,
-            }
-          : failurePause;
+      const goalPause = completedPause
+        ? skipCompletedPause
+          ? null
+          : completedPause
+        : failurePause;
       let goalPauseEvent: AppendEventInput | null = null;
       if (goalPause) {
         const [pausedGoal] = await tx

@@ -1342,6 +1342,8 @@ that legitimately run for a very long time. Budget/admission policy and
 explicit goal completion or pause bound execution; Opengeni does not infer
 "no progress" from tool/event shape. Do not reintroduce default count- or
 duration-based caps on legitimate run length; fix the pathology instead.
+A turn whose tool calls all fail is such a pathology; see "Failing tool-call
+loops" below. Any successful call resets that stop, so it never caps a working run.
 
 Recoverable conditions preserve context instead of failing the session, so a
 long run survives them. Retryable provider connectivity, 5xx failures, and typed
@@ -5725,6 +5727,38 @@ continues. A changed result restarts the count, so calls whose results change
 are never affected; polling slower than 30 seconds always runs. The notice is
 the call's ordinary tool result, so it is recorded with the turn's other
 results; there is no separate event.
+
+### Failing tool-call loops
+
+A model can also keep calling a tool that fails every time, for example when a
+provider rewrites its tool calls into arguments written for another schema (one
+production turn made 371 failing calls to one tool before ending). The model
+does not recover on its own and every call resends the conversation.
+`installToolFailureLoopGuard` (`packages/runtime/src/tool-failure-loop-guard.ts`)
+wraps the same tools right outside the repeat guard and counts failed calls
+since the last successful one. A failure is structural only: an error result
+(`isError`, an MCP error result, the SDK's thrown-tool error, rejected
+arguments), the repeat guard's notice, a `tool_invoke` that ran nothing
+(counted for the tool it named), or a call to a tool that does not exist. A
+shell command that exits non-zero, a read of a failed command and an approval
+refusal are results, not failures. Any successful call resets every count, so
+retries that succeed, polling and exploration never reach a limit.
+
+At 10 failed calls of one tool, or 20 failed calls in a row across tools, the
+guard ends the turn through the attempt's input-wait gate
+(`InputWaitYield.stopTurn`): the turn ends at that tool boundary and the model
+gets no further request, so it cannot answer over the notice. The limits sit
+above the repeat guard's 8, so an identical call gets that notice first. The
+worker settles the turn as completed with the harness's notice as its final
+answer (`agent.message.completed` with message id `tool_failure_stop:<attemptId>`,
+phase `final_answer`, and the same `turn.completed` output), for example "Opengeni
+stopped this turn because the model kept calling the sandbox file publish tool
+and all 10 calls failed.". On a model the workspace brings itself (its own key
+or provider) the notice adds "Try another model for this chat.". An active goal
+pauses in the same commit with reason `continuation_failed` and the notice as
+rationale, so a continuation does not start the same loop again; directed input
+resumes it as for a failed continuation, and a prompt already waiting skips the
+pause. No event type, field, migration or model-facing text is added.
 
 ## Goals — what makes long runs continue
 

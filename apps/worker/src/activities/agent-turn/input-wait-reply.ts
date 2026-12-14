@@ -108,6 +108,24 @@ export function inputWaitReplyMessage(input: {
   };
 }
 
+/** Message id prefix of the notice a turn the harness stopped ends with. */
+export const TOOL_FAILURE_STOP_MESSAGE_ID = "tool_failure_stop";
+
+/**
+ * The final answer of a turn the harness stopped because the model's tool
+ * calls kept failing: the harness's own notice, one per attempt.
+ */
+export function toolFailureStopReplyMessage(
+  text: string,
+  attemptId: string,
+): { text: string; messageId: string; phase: "final_answer" } {
+  return {
+    text,
+    messageId: `${TOOL_FAILURE_STOP_MESSAGE_ID}:${attemptId}`,
+    phase: "final_answer",
+  };
+}
+
 /**
  * Message id prefix of the agent message carrying a wait's `reply`, followed by
  * the accepting attempt's id. An attempt keeps only its first accepted reply,
