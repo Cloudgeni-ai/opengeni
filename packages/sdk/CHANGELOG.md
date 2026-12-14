@@ -1,5 +1,51 @@
 # @opengeni/sdk
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/connect@6.56.0
+- @opengeni/contracts@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- 4303499: Session list totals read with `scheduledRuns: "group"` add `groups[].foldedChats`: the rows the folded project page lists, with each automation's runs counted once, so a project's count can match its rows. `groups[].chats` is unchanged and still counts each run on its own. `scheduledTaskIdOf` and `scheduledRunsOf` move to `@opengeni/react/session-list-model` so native lists fold runs by the web rail's rule, and the native session row shows how many runs an automation's row stands for. The phone app's chats menu now folds automation runs into one row, as the web rail does.
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/connect@6.55.1
+
+## 6.55.0
+
+### Minor Changes
+
+- 3ecd3f2: Agents can now stop a sub-chat they control: `session_pause` with `stop: true` cancels its work and pauses its goal, and nothing is left waiting for Resume. A paused chat whose turn is held for Resume now reads as paused everywhere, including the archive check, so archiving no longer reports such a sub-chat as running. Session list entries carry a new optional `activity` field, and the SDK exports `sessionActivity()`, the one definition behind it.
+
+### Patch Changes
+
+- c8cc9dc: A workspace still keeps one cloud identity per cloud in this release; several per cloud come in a later release. Settings > Cloud identities offers Add only for a cloud that has no identity yet, and `createWorkspaceCloudIdentity` for a cloud that already has one returns 409.
+- daead38: Session list totals (`includeTotals`) now also say how many active, unpinned top-level chats each project holds, as `groups[].chats`: what that project's page (`channelId`) lists of active chats with the same filters, except that each automation run counts on its own and Site conversations count one by one when `siteConversations` lists them. Archived chats never count. `total` keeps counting sub-agent chats too. Older servers leave `chats` out. The phone app's chats menu uses it to show each project's real count and load the rest of a long project.
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/connect@6.55.0
+
+## 6.54.0
+
+### Minor Changes
+
+- e329042: Workspaces can have more than one cloud identity per cloud, each with a name and one default per cloud. Agents can pick a non-default identity per cloud in Can use (`cloudIdentities`). New SDK functions: `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`, `removeWorkspaceCloudIdentity` and `listAgentCloudIdentities`; `verifyWorkspaceCloudIdentity` takes an optional identity id. Existing routes and the single-identity response fields keep working and act on the default. Sandboxes without the Azure CLI install it on first use when an Azure identity is set, and background commands still running after their turn keep renewed Azure and GCP identity files. New `@opengeni/react/ui/cloud-marks` entry point with the AWS, Azure and Google Cloud logos.
+
+### Patch Changes
+
+- d162fe5: Add pictures to a meeting from the Meetings list while it records, not only from the meeting's own page: the live recorder now has an Add image button, and pasting a screenshot works there too. In a desktop app, a line under the recording controls names the screenshot shortcut, or offers to turn it on, and Meetings settings has its switch. Any app that records meetings with these components now adds shortcut screenshots taken during a meeting to that meeting, also when the app has no chats; the desktop notification then only says where the screenshot went.
+- Updated dependencies [e93f90b]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/connect@6.54.0
+
 ## 6.53.1
 
 ### Patch Changes

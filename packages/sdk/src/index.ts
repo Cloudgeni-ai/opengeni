@@ -2186,4 +2186,9 @@ export type {
   UpdateSessionMcpToolPermissionsRequest,
 } from "./types";
 
-export { sessionListEntry } from "./session-list-entries";
+export {
+  sessionActivity,
+  sessionListEntry,
+  type SessionActivity,
+  type SessionActivityInput,
+} from "./session-list-entries";

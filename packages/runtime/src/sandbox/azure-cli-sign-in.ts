@@ -134,13 +134,27 @@ export function azureCliSignInWrapper(root: string): string {
     '  [ "$opengeni_az_left" -gt 0 ]',
     "}",
     "",
+    // timeout ends the command at the deadline, with KILL 2 seconds after
+    // TERM; what is left of its process group then goes too, and past the
+    // deadline it reports a timeout. The command writes to a file, so a caller
+    // reading its output never waits on a process it started.
     "opengeni_az_bounded() {",
     "  opengeni_az_left || return 124",
+    // Without timeout (installs refuse to start then) it runs unbounded.
     "  if command -v timeout >/dev/null 2>&1; then",
-    '    timeout "$opengeni_az_left" "$@"',
-    "  else",
-    '    "$@"',
+    '    opengeni_az_log="$(mktemp 2>/dev/null)" || opengeni_az_log=/dev/null',
+    '    timeout -k 2 "$opengeni_az_left" "$@" >"$opengeni_az_log" 2>&1 9>&- &',
+    "    opengeni_az_timeout=$!",
+    '    wait "$opengeni_az_timeout"',
+    "    opengeni_az_ran=$?",
+    '    if [ "$opengeni_az_ran" -ne 0 ] && ! opengeni_az_left; then',
+    '      kill -s KILL -- "-$opengeni_az_timeout" 2>/dev/null || :',
+    "      opengeni_az_ran=124",
+    "    fi",
+    '    [ "$opengeni_az_log" = /dev/null ] || { cat "$opengeni_az_log"; rm -f -- "$opengeni_az_log"; }',
+    '    return "$opengeni_az_ran"',
     "  fi",
+    '  "$@" 9>&-',
     "}",
     "",
     // flock where the box has it, otherwise a lock directory. Automatic and
@@ -149,9 +163,12 @@ export function azureCliSignInWrapper(root: string): string {
     "opengeni_az_lock() {",
     "  if command -v flock >/dev/null 2>&1; then",
     '    exec 9>"$1.lock"',
+    "    flock -n 9 && return 0",
+    '    [ -z "${2:-}" ] || printf \'%s\\n\' "$2" >&2',
     '    opengeni_az_left && flock -w "$opengeni_az_left" 9 && return 0',
     "  else",
     '    opengeni_az_lock_dir="$1.lockdir"',
+    "    opengeni_az_lock_said=",
     "    while :; do",
     '      if mkdir "$opengeni_az_lock_dir" 2>/dev/null; then',
     "        trap 'rmdir \"$opengeni_az_lock_dir\" 2>/dev/null || :' EXIT",
@@ -162,6 +179,7 @@ export function azureCliSignInWrapper(root: string): string {
     '        rm -rf -- "$opengeni_az_lock_dir.stale.$$"',
     "        continue",
     "      fi",
+    '      [ -n "$opengeni_az_lock_said" ] || [ -z "${2:-}" ] || { opengeni_az_lock_said=1; printf \'%s\\n\' "$2" >&2; }',
     "      opengeni_az_left || break",
     "      sleep 1",
     "    done",
@@ -200,6 +218,13 @@ export function azureCliSignInWrapper(root: string): string {
     '  IFS="$opengeni_az_ifs"',
     "}",
     "",
+    // It failed within the last minute: repeat why instead of trying again
+    // on every command.
+    "opengeni_az_failed_recently() {",
+    '  [ -n "$(find "$opengeni_az_cache/.install-failed-$opengeni_az_version" -mmin -1 2>/dev/null)" ] || return 1',
+    '  cat "$opengeni_az_cache/.install-failed-$opengeni_az_version" >&2',
+    "}",
+    "",
     "opengeni_az_install_fail() {",
     '  printf \'az: Opengeni could not install the Azure CLI: %s\\nInstall it with: python3 -m pip install azure-cli\\n\' "$1" > "$opengeni_az_cache/.install-failed.$$"',
     '  mv -f "$opengeni_az_cache/.install-failed.$$" "$opengeni_az_cache/.install-failed-$opengeni_az_version"',
@@ -235,6 +260,11 @@ export function azureCliSignInWrapper(root: string): string {
     '  opengeni_az_seconds="${OPENGENI_AZURE_CLI_INSTALL_SECONDS:-180}"',
     '  case "$opengeni_az_seconds" in ""|*[!0-9]*) opengeni_az_seconds=180 ;; esac',
     "  opengeni_az_deadline=$(($(date +%s) + opengeni_az_seconds))",
+    // Its deadline needs timeout (with -k), to end a step and what it started.
+    "  if ! timeout -k 1 5 sh -c : 2>/dev/null; then",
+    "    printf '%s\\n' 'az: The Azure CLI is not installed, and Opengeni needs the timeout command (coreutils) to install it.' 'Install it with: python3 -m pip install azure-cli' >&2",
+    "    return 1",
+    "  fi",
     "  opengeni_az_cache=",
     "  for opengeni_az_candidate in $(opengeni_az_caches); do",
     '    if mkdir -p -- "$opengeni_az_candidate" 2>/dev/null && [ ! -L "$opengeni_az_candidate" ] && [ -O "$opengeni_az_candidate" ] && chmod 0700 "$opengeni_az_candidate" 2>/dev/null; then',
@@ -247,18 +277,16 @@ export function azureCliSignInWrapper(root: string): string {
     "    return 1",
     "  fi",
     "  opengeni_az_stage=",
-    // It failed within the last minute: repeat why instead of trying again
-    // on every command.
-    '  if [ -n "$(find "$opengeni_az_cache/.install-failed-$opengeni_az_version" -mmin -1 2>/dev/null)" ]; then',
-    '    cat "$opengeni_az_cache/.install-failed-$opengeni_az_version" >&2',
-    "    return 1",
-    "  fi",
-    '  printf \'az: The Azure CLI is not installed in this box. Opengeni is installing azure-cli %s from PyPI, once for this box (up to %s seconds).\\n\' "$opengeni_az_version" "$opengeni_az_seconds" >&2',
-    '  if ! opengeni_az_lock "$opengeni_az_cache/.install"; then',
+    "  ! opengeni_az_failed_recently || return 1",
+    "  if ! opengeni_az_lock \"$opengeni_az_cache/.install\" 'az: Another command is installing the Azure CLI for this box. Waiting for it to finish.'; then",
     "    printf '%s\\n' 'az: Another command is still installing the Azure CLI. Run this one again shortly.' >&2",
     "    return 1",
     "  fi",
+    // A command that waited takes what the other one left: the CLI, or why
+    // it failed.
     "  ! opengeni_az_installed || return 0",
+    "  ! opengeni_az_failed_recently || return 1",
+    '  printf \'az: The Azure CLI is not installed in this box. Opengeni is installing azure-cli %s from PyPI, once for this box (up to %s seconds).\\n\' "$opengeni_az_version" "$opengeni_az_seconds" >&2',
     // No other install runs while this one holds the lock: what an
     // interrupted one left goes.
     '  rm -rf -- "$opengeni_az_cache/$opengeni_az_version" "$opengeni_az_cache"/.stage-*',
@@ -282,7 +310,10 @@ export function azureCliSignInWrapper(root: string): string {
     '    chmod 0700 "$opengeni_az_stage/bin/az" || { opengeni_az_install_fail "could not write $opengeni_az_stage/bin/az"; return 1; }',
     // Proves it runs (and compiles what a first command imports), with a
     // throwaway configuration.
-    '  if ! opengeni_az_output="$(opengeni_az_bounded env AZURE_CONFIG_DIR="$opengeni_az_stage/.config" AZURE_CORE_COLLECT_TELEMETRY=false "$opengeni_az_stage/bin/az" version --output none --only-show-errors 2>&1)"; then',
+    '  opengeni_az_output="$(opengeni_az_bounded env AZURE_CONFIG_DIR="$opengeni_az_stage/.config" AZURE_CORE_COLLECT_TELEMETRY=false "$opengeni_az_stage/bin/az" version --output none --only-show-errors 2>&1)"',
+    "  opengeni_az_status=$?",
+    '  [ "$opengeni_az_status" -ne 124 ] || { opengeni_az_install_fail "it did not finish within $opengeni_az_seconds seconds."; return 1; }',
+    '  if [ "$opengeni_az_status" -ne 0 ]; then',
     '    opengeni_az_install_fail "it was installed but does not run: $(printf \'%s\\n\' "$opengeni_az_output" | tail -n 20)"',
     "    return 1",
     "  fi",

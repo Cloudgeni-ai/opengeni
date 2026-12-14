@@ -42,6 +42,11 @@ workspaces, settings and notifications.
   screen checks the account again, which signs it out if its sign-in has ended.
 - **Organizations and workspaces** use the same rules as the web rail
   (`@opengeni/react/organization-model`).
+- **Search chats** checks loaded titles in all accessible workspaces immediately.
+  It remembers up to 50 recently opened named chats per account across restarts,
+  not message previews. Compact server searches start with the current and
+  recently used workspaces, then cover the rest as results arrive. Changing
+  the query cancels both pending and in-flight searches.
 - Administration stays on the web: Settings links to workspace, organization
   and security settings.
 

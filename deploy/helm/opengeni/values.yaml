@@ -2093,8 +2093,9 @@ computeControl:
     # machine went down) this many times in six hours. Upgrades, restarts
     # and planned reboots are not counted.
     agentRestarts: 2
-    # OpenGeniComputeHostRefusingWakes: a host refuses this many wakes as
-    # full in 30 minutes, and is still refusing.
+    # OpenGeniComputeHostRefusingWakes: at least this many refused wake
+    # attempts (including retries) in 30 minutes and one in 10 minutes,
+    # with both conditions holding for 15 minutes.
     refusedWakes: 3
     # 0 or unset means the default for each threshold above, except
     # spareMemoryMib, where 0 or unset turns FleetFull off.

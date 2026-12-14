@@ -4,11 +4,11 @@ import { bootstrapWorkspace, createDb, createSession } from "../../packages/db/s
 import { createSessionListChangeSource } from "../../packages/db/src/session-list-notifications";
 
 // Commit throughput of writes that change what a session list shows, on a
-// real PostgreSQL (migration 2013). Each writer owns one session and commits
+// real PostgreSQL (migration 2014). Each writer owns one session and commits
 // `updated_at = clock_timestamp()` (a listed column, so the list trigger
 // fires) in a loop:
 //   direct    no pump registered: the trigger notifies in the writer's
-//             transaction, as before migration 2013;
+//             transaction, as before migration 2014;
 //   pumped    a notification listener drains (production defaults): the
 //             trigger queues the hint and the pump sends it after commit;
 //   unlisted  the same writers change an unlisted column: no hint at all,
@@ -21,7 +21,7 @@ import { createSessionListChangeSource } from "../../packages/db/src/session-lis
 const writers = Number(process.env.BENCH_WRITERS ?? 32);
 const seconds = Number(process.env.BENCH_SECONDS ?? 8);
 const rounds = Number(process.env.BENCH_ROUNDS ?? 2);
-// A database before migration 2013 (to measure it) runs only direct,unlisted.
+// A database before migration 2014 (to measure it) runs only direct,unlisted.
 const modes = (process.env.BENCH_MODES ?? "direct,pumped,unlisted").split(",") as Array<
   "direct" | "pumped" | "unlisted"
 >;

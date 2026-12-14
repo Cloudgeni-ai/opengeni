@@ -85,9 +85,22 @@ export type PageGraph = Readonly<{
  * (#8834): the visibility mark, the agent read and the composer's model mark
  * add one small shared chunk and about 6 KB raw (2.2 KB gzip) on main's
  * 5.29 MB and 5.58 MB raw then.
+ * The first load and sign-in page were measured again on 13 Dec 2026 (main
+ * plus #8895), when the chat header's controls became 44 px touch boxes on
+ * phones: their touch-only rules add about 2.4 KB of CSS to every page, on
+ * main's 2.35 MB and 2.37 MB raw then.
+ * The first load, sign-in page and Console pages were measured again on
+ * 13 Dec 2026, when update approvals learned to show what changes (#8909).
+ * The changes view's strings join the shared message catalog, and the line
+ * diff's row builder moves into the contracts text diff the Console already
+ * loads, so web and mobile share it; the new shared modules shift the
+ * entry-aware split. Against main then, that adds about 1 KB raw (0.4 KB less
+ * gzip) and one file to the first load and sign-in page, and about 6-7 KB raw
+ * (1.6-1.8 KB gzip) and three small files to each Console page. The Skill
+ * review code itself loads only with a chat.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_350_093, gzip: 626_114, files: 54 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
@@ -105,27 +118,27 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_349_081, gzip: 628_232, files: 60 },
+    measured: { raw: 2_374_357, gzip: 636_008, files: 61 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_735_615, gzip: 758_149, files: 81 },
+    measured: { raw: 2_760_690, gzip: 766_967, files: 85 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_735_242, gzip: 758_041, files: 80 },
+    measured: { raw: 2_760_317, gzip: 766_859, files: 84 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_755_031, gzip: 765_015, files: 82 },
+    measured: { raw: 2_780_685, gzip: 773_959, files: 86 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_776_338, gzip: 772_907, files: 85 },
+    measured: { raw: 2_802_121, gzip: 781_968, files: 89 },
   },
   {
     name: "Console members or usage opened directly",
@@ -134,7 +147,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // inline credit rows (#8603).
     // 10 Dec 2026: main's later pages plus the shared management primitives'
     // quiet icon button and detail-header inline actions (#8729).
-    measured: { raw: 2_910_035, gzip: 820_955, files: 104 },
+    measured: { raw: 2_932_423, gzip: 829_020, files: 108 },
   },
 ];
 

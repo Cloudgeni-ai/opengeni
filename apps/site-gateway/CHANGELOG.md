@@ -1,5 +1,42 @@
 # @opengeni/site-gateway
 
+## 0.3.35
+
+### Patch Changes
+
+- @opengeni/contracts@6.56.0
+- @opengeni/sdk@6.56.0
+
+## 0.3.34
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/sdk@6.55.1
+
+## 0.3.33
+
+### Patch Changes
+
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/contracts@6.55.0
+
+## 0.3.32
+
+### Patch Changes
+
+- Updated dependencies [e93f90b]
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/sdk@6.54.0
+
 ## 0.3.31
 
 ### Patch Changes

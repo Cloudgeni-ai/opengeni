@@ -38,9 +38,6 @@ beforeAll(async () => {
   shared = await acquireSharedTestDatabase("session-cloud-identities");
   if (!shared) throw new Error("Real PostgreSQL is required");
   client = createDb(shared.appUrl);
-  // The release after this one drops the one-identity-per-cloud index; until
-  // then a second identity of a cloud is refused. Test the state after it.
-  await shared.admin`drop index if exists workspace_cloud_identities_workspace_cloud_uq`;
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "test",
     accountExternalId: crypto.randomUUID(),

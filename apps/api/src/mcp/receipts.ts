@@ -159,9 +159,14 @@ export function sessionControlMutationReceipt(input: {
   timestamp: string;
   outcome: "changed" | "unchanged" | "replayed";
   interruptionCount: number;
+  /** Set when session_pause ran as Stop. */
+  stopped?: boolean;
 }): McpMutationReceiptType {
   return mcpMutationReceipt({
     operation: input.operation,
+    ...(input.stopped
+      ? { summary: "Stopped: its work is cancelled and its goal paused; nothing waits for Resume." }
+      : {}),
     committed: true,
     outcome:
       input.outcome === "changed"
@@ -180,7 +185,10 @@ export function sessionControlMutationReceipt(input: {
     idempotency: {
       status: input.outcome === "replayed" ? "replayed" : "applied",
     },
-    facts: { interruptionCount: input.interruptionCount },
+    facts: {
+      interruptionCount: input.interruptionCount,
+      ...(input.stopped ? { stopped: true } : {}),
+    },
     nextAction: { tool: "session_get", arguments: { sessionId: input.sessionId } },
   });
 }

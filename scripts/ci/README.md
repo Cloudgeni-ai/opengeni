@@ -127,3 +127,11 @@ time in a successful Batch unit shard job. Shard logs interleave the output
 of the pool's processes, so `unit-time-profile.ts` matches each closing
 `Ran ... [T]` line to the process that started T before it, not to the
 preceding `##[group]` header. Its header names the refresh command.
+
+Unit shards (`run-unit-shard.ts`) use `unit-shard-profile.gen.json` the same
+way, inside each execution category, with the Bun pin and dependency lock as
+the toolchain fence. A file's weight is its own process time from bun's `Ran`
+line in Batch CI unit shard logs, lower median across the listed runs; a killed
+file has no `Ran` line and is never counted. Each shard log prints
+`[unit-shard] planning:` with the mode in use. Refresh it from recent Batch CI
+runs with `bun scripts/ci/unit-shard-profile.ts <runId>[:<attempt>] ...`.

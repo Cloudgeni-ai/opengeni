@@ -1,7 +1,6 @@
 import { chatParentPageOptions } from "@opengeni/react/chat-search";
 import { sessionDisplayTitle } from "@opengeni/react/session-list-model";
-import type { ChatSession as Session, OpenGeniClient } from "@opengeni/sdk";
-import type { ChatClient } from "@opengeni/sdk";
+import type { ChatClient, OpenGeniClient } from "@opengeni/sdk";
 import { useEffect, useRef, useState } from "react";
 
 import { parentsToRead, type ChatSearchHit } from "./chat-search";
@@ -37,14 +36,12 @@ export function useChatParentTitles(
     for (const [workspaceId, parentIds] of wanted) {
       for (const parentId of parentIds) asked.current.add(parentId);
       client
-        .listSessionPage(workspaceId, chatParentPageOptions(parentIds, signal))
+        .listSessionSummaryPage(workspaceId, chatParentPageOptions(parentIds, signal))
         .then((page) => {
           if (signal.aborted) return;
           // Only the chats asked for: an older server may answer with a plain page.
           const wantedIds = new Set(parentIds);
-          const rows: Session[] = [...page.pinned, ...page.sessions].filter((row) =>
-            wantedIds.has(row.id),
-          );
+          const rows = [...page.pinned, ...page.sessions].filter((row) => wantedIds.has(row.id));
           if (rows.length === 0) return;
           setRead((current) => {
             const next = new Map(current);

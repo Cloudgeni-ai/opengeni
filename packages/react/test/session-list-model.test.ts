@@ -6,6 +6,7 @@ import {
   groupSessionsByProject,
   groupSessionsForRail,
   homeSessionSections,
+  isEffectivelyRunning,
   recentSessionModelPresentation,
   recentSessionStatus,
   recentSessionsForHome,
@@ -212,6 +213,46 @@ describe("session-list-model", () => {
         session("x", { backgroundCommandActivity: {} as Session["backgroundCommandActivity"] }),
       ),
     ).toEqual({ tone: "running", pulse: true });
+  });
+
+  test("a paused chat holding its turn for Resume is not running", () => {
+    const held = session("held", {
+      status: "recovering",
+      effectiveControl: { state: "paused" } as Session["effectiveControl"],
+      activeTurnId: crypto.randomUUID(),
+    } as Partial<Session>);
+    const working = session("working", { status: "running" });
+    expect(isEffectivelyRunning(held)).toBe(false);
+    expect(isEffectivelyRunning(working)).toBe(true);
+    expect(recentSessionStatus(held)).toEqual({ tone: "idle", pulse: false });
+    expect(recentSessionStatus(working)).toEqual({ tone: "running", pulse: true });
+    expect(
+      recentSessionStatus(
+        session("x", {
+          status: "running",
+          effectiveControl: { state: "paused" } as Session["effectiveControl"],
+        }),
+      ),
+    ).toEqual({ tone: "idle", pulse: false });
+    // A paused chat that still needs a person keeps its waiting tone.
+    expect(
+      recentSessionStatus(
+        session("card", {
+          status: "idle",
+          awaitingConnectionSince: "2026-12-13T12:00:00.000Z",
+          effectiveControl: { state: "paused" } as Session["effectiveControl"],
+        } as Partial<Session>),
+      ).tone,
+    ).toBe("waiting");
+    // A connection card waits on the person; it is not running work.
+    expect(
+      isEffectivelyRunning(
+        session("card", {
+          status: "idle",
+          awaitingConnectionSince: "2026-12-13T12:00:00.000Z",
+        } as Partial<Session>),
+      ),
+    ).toBe(false);
   });
 
   test("row metadata: catalog label, codex fallback and repo", () => {

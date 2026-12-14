@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { and, eq } from "drizzle-orm";
 import {
   addSessionSystemUpdate,
+  AgentCommandAuthorityError,
+  appendSessionEvents,
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
@@ -18,7 +20,9 @@ import {
   markSessionAttemptQuiesced,
   mutateSessionControlInTransaction,
   peekSessionWork,
+  requestSessionArchive,
   requestSessionCompaction,
+  SessionArchiveBlockedError,
   SESSION_STOPPED_REASON,
   settleSessionAttemptInterruptions,
   stopSessionWorkstreamInTransaction,
@@ -90,7 +94,7 @@ async function fixture(parentSessionId?: string, existing?: Grant) {
   return { grant, session };
 }
 
-async function send(grant: Grant, sessionId: string, text: string) {
+async function send(grant: Grant, sessionId: string, text: string, surface: "agent" | null = null) {
   const accepted = await withWorkspaceSubjectSessionActivityRls(
     client.db,
     grant.workspaceId,
@@ -109,6 +113,7 @@ async function send(grant: Grant, sessionId: string, text: string) {
           resources: [],
           reasoningEffortFallback: "low",
           source: "user",
+          ...(surface ? { surface } : {}),
         }),
       ),
   );
@@ -780,5 +785,284 @@ describe("a person's Stop", () => {
       activeTurnId: null,
     });
     expect((await claim(grant, session.id)).turn).toBeNull();
+  });
+});
+
+type AgentCaller = {
+  type: "agent_attempt";
+  attemptId: string;
+  sessionId: string;
+  turnId: string;
+  executionGeneration: number;
+};
+
+/** A parent chat whose agent is mid-turn: the caller of session_pause. */
+async function runningAgent(grant: Grant, sessionId: string): Promise<AgentCaller> {
+  const run = await startRun(grant, sessionId, "Delegate the work");
+  return {
+    type: "agent_attempt",
+    attemptId: run.attemptId,
+    sessionId,
+    turnId: run.turn.id,
+    executionGeneration: run.turn.executionGeneration,
+  };
+}
+
+/** session_pause with stop from an agent: as the core command, without a subject. */
+async function agentStop(grant: Grant, sessionId: string, actor: AgentCaller) {
+  return await withWorkspaceSessionActivityRls(client.db, grant.workspaceId, (db) =>
+    db.transaction((tx) =>
+      stopSessionWorkstreamInTransaction(tx as unknown as typeof db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId,
+        actor,
+        operationKey: crypto.randomUUID(),
+      }),
+    ),
+  );
+}
+
+/** A sub-chat the parent agent started; nothing a person typed into it. */
+async function agentStartedChild(grant: Grant, parentSessionId: string) {
+  const { session: child } = await fixture(parentSessionId, grant);
+  const goal = await createSessionGoal(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    sessionId: child.id,
+    text: "Verify the redesign on the real stack",
+    createdBy: "api",
+  });
+  await send(grant, child.id, "Verify the redesign on the real stack", "agent");
+  const claimed = await claim(grant, child.id);
+  if (!claimed.turn) throw new Error(`No turn started in ${child.id}`);
+  return { child, goal, run: { ...claimed, turn: claimed.turn } };
+}
+
+/** Pause the sub-chat mid-turn and let its worker park the turn for Resume. */
+async function pauseAndHold(grant: Grant, sessionId: string, run: Run, by?: AgentCaller) {
+  if (by) await agentPause(grant, sessionId, by);
+  else await pause(grant, sessionId);
+  await finish(grant, sessionId, run);
+}
+
+/** session_pause from an agent, as the core command. */
+async function agentPause(grant: Grant, sessionId: string, actor: AgentCaller) {
+  return await withWorkspaceSessionActivityRls(client.db, grant.workspaceId, (db) =>
+    db.transaction((tx) =>
+      mutateSessionControlInTransaction(tx as unknown as typeof db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId,
+        actor,
+        operationKey: crypto.randomUUID(),
+        action: "pause",
+      }),
+    ),
+  );
+}
+
+async function archive(grant: Grant, sessionId: string) {
+  return await requestSessionArchive(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    sessionId,
+    subjectId: grant.subjectId,
+  });
+}
+
+describe("an agent's Stop", () => {
+  test("ends a sub-chat it started: turn cancelled, goal paused, idle with no active turn", async () => {
+    const { grant, session: parent } = await fixture();
+    const caller = await runningAgent(grant, parent.id);
+    const { child, goal, run } = await agentStartedChild(grant, parent.id);
+
+    const stopped = await agentStop(grant, child.id, caller);
+    expect(stopped.outcome).toBe("changed");
+    expect(stopped.interruptionCount).toBe(1);
+    expect(stopped.control.state).toBe("active");
+    await finish(grant, child.id, run);
+
+    expect(await getSession(client.db, grant.workspaceId, child.id)).toMatchObject({
+      status: "idle",
+      activeTurnId: null,
+    });
+    expect(await getSessionTurn(client.db, grant.workspaceId, run.turn.id)).toMatchObject({
+      status: "cancelled",
+    });
+    expect(await getSessionGoal(client.db, grant.workspaceId, child.id)).toMatchObject({
+      id: goal.id,
+      status: "paused",
+    });
+    expect((await claim(grant, child.id)).turn).toBeNull();
+    // The caller keeps working, and the receipt and audit name its attempt.
+    expect(await getSessionTurn(client.db, grant.workspaceId, caller.turnId)).toMatchObject({
+      status: "running",
+    });
+    const [audit] = await shared.admin<Array<{ subject_id: string; metadata: unknown }>>`
+      select subject_id, metadata from audit_events
+      where workspace_id = ${grant.workspaceId} and action = 'session.control.stop'
+        and target_id = ${child.id}`;
+    expect(audit?.subject_id).toBe(`attempt:${caller.attemptId}`);
+    expect(audit?.metadata).toMatchObject({ callerSessionId: parent.id });
+  });
+
+  test("ends a sub-chat whose turn a Pause holds: nothing stays parked", async () => {
+    const { grant, session: parent } = await fixture();
+    const caller = await runningAgent(grant, parent.id);
+    const { child, run } = await agentStartedChild(grant, parent.id);
+    await pauseAndHold(grant, child.id, run);
+    // Paused and held: idle, with the turn still current for Resume.
+    expect(await getSession(client.db, grant.workspaceId, child.id)).toMatchObject({
+      status: "idle",
+      activeTurnId: run.turn.id,
+    });
+
+    await agentStop(grant, child.id, caller);
+    expect(await getSession(client.db, grant.workspaceId, child.id)).toMatchObject({
+      status: "idle",
+      activeTurnId: null,
+    });
+    expect(await getSessionTurn(client.db, grant.workspaceId, run.turn.id)).toMatchObject({
+      status: "cancelled",
+      cancelReason: SESSION_STOPPED_REASON,
+    });
+    expect((await getSessionGoal(client.db, grant.workspaceId, child.id))?.status).toBe("paused");
+    // Stopped work holds nothing, so its parent archives without asking.
+    const archived = await archive(grant, parent.id);
+    expect(archived?.sessionIds.sort()).toEqual([parent.id, child.id].sort());
+  });
+
+  test("withdraws the connection cards of a sub-chat it stops", async () => {
+    const { grant, session: parent } = await fixture();
+    const caller = await runningAgent(grant, parent.id);
+    const { session: child } = await fixture(parent.id, grant);
+    for (const key of ["connection-card:00000000000000aa", "connection-card:00000000000000bb"])
+      await appendSessionEvents(client.db, grant.workspaceId, child.id, [
+        { type: "session.notification.posted", payload: { key, title: "Connect Mail" } },
+      ]);
+    expect(
+      (await getSession(client.db, grant.workspaceId, child.id))?.awaitingConnectionSince,
+    ).toBeDefined();
+
+    await agentStop(grant, child.id, caller);
+    const after = await getSession(client.db, grant.workspaceId, child.id);
+    expect(after?.awaitingConnectionSince).toBeUndefined();
+    expect(after?.status).toBe("idle");
+    const open = await shared.admin<Array<{ status: string }>>`
+      select status from opengeni_private.inbox_items
+      where session_id = ${child.id}::uuid and kind = 'notification' and status = 'open'`;
+    expect(open.length).toBe(0);
+  });
+
+  test("a caller that no longer owns its turn cannot stop anything", async () => {
+    const { grant, session: parent } = await fixture();
+    const caller = await runningAgent(grant, parent.id);
+    const { child } = await agentStartedChild(grant, parent.id);
+    const error = await agentStop(grant, child.id, {
+      ...caller,
+      executionGeneration: caller.executionGeneration + 1,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AgentCommandAuthorityError);
+    expect(await getSession(client.db, grant.workspaceId, child.id)).toMatchObject({
+      status: "running",
+    });
+    expect(await stopMarkers(grant, child.id)).toHaveLength(0);
+  });
+});
+
+describe("archiving with a paused sub-chat", () => {
+  test("a sub-chat its agent paused, turn held, asks as paused, not running", async () => {
+    const { grant, session: parent } = await fixture();
+    const caller = await runningAgent(grant, parent.id);
+    const { child, run } = await agentStartedChild(grant, parent.id);
+    await pauseAndHold(grant, child.id, run, caller);
+
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ sessionId: child.id, reason: "paused" }),
+    ]);
+    const archived = await requestSessionArchive(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: parent.id,
+      subjectId: grant.subjectId,
+      confirmActiveSubChats: [child.id],
+    });
+    expect(archived?.sessionIds.sort()).toEqual([parent.id, child.id].sort());
+  });
+
+  test("work a person paused and holds asks first, as paused", async () => {
+    const { grant, session: parent } = await fixture();
+    const { child, run } = await agentStartedChild(grant, parent.id);
+    await pauseAndHold(grant, child.id, run);
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SessionArchiveBlockedError);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ kind: "active_sub_chat", sessionId: child.id, reason: "paused" }),
+    ]);
+  });
+
+  test("a goal a person paused between turns asks first, as paused", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: child } = await fixture(parent.id, grant);
+    await createSessionGoal(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.id,
+      text: "Keep the build green",
+      createdBy: "api",
+    });
+    await pause(grant, child.id);
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ sessionId: child.id, reason: "paused" }),
+    ]);
+  });
+
+  test("a running sub-chat still asks for confirmation", async () => {
+    const { grant, session: parent } = await fixture();
+    const { child } = await agentStartedChild(grant, parent.id);
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SessionArchiveBlockedError);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ kind: "active_sub_chat", sessionId: child.id, reason: "running" }),
+    ]);
+  });
+
+  test("a sub-chat whose prompt an access block holds asks as blocked, not waiting", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: child } = await fixture(parent.id, grant);
+    await send(grant, child.id, "use my personal key", "agent");
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set status = 'requires_action', admission_block = ${tx.json({
+        reason: "personal_resource_grant_required",
+        sqlState: null,
+        retryPolicy: "explicit_recheck",
+        blockedAt: new Date().toISOString(),
+        attemptId: crypto.randomUUID(),
+        fence: { lastSequence: 1, controlVersion: 1 },
+        previousStatus: "queued",
+      })} where id = ${child.id}`;
+    });
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ sessionId: child.id, reason: "blocked" }),
+    ]);
+  });
+
+  test("a paused sub-chat holding nothing still asks if a person messaged it", async () => {
+    const { grant, session: parent } = await fixture();
+    const caller = await runningAgent(grant, parent.id);
+    const { session: child } = await fixture(parent.id, grant);
+    const run = await startRun(grant, child.id, "Check the build");
+    await stop(grant, child.id);
+    await finish(grant, child.id, run);
+    await agentPause(grant, child.id, caller);
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ sessionId: child.id, reason: "messaged" }),
+    ]);
   });
 });

@@ -1,12 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ChatSession as Session } from "@opengeni/sdk";
-import {
-  cachedLists,
-  rememberLists,
-  rememberSessionRow,
-  subscribeLists,
-  withSessionRow,
-} from "./session-list-cache";
+import { createSessionListCache, withSessionRow } from "./session-list-cache";
 
 const row = (id: string, patch: Partial<Session> = {}) =>
   ({
@@ -40,6 +34,8 @@ test("a chat's fresh row replaces its old one in place, or leads the list when n
 });
 
 test("lists below an open chat follow its row as soon as it changes", () => {
+  const { cachedLists, rememberLists, rememberSessionRow, subscribeLists } =
+    createSessionListCache();
   rememberLists("work", { home: { pinned: [], sessions: [row("older")] } });
   const seen: string[][] = [];
   const stop = subscribeLists("work", (next) =>

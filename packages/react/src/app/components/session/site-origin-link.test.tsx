@@ -14,12 +14,18 @@ mock.module("../../lib/navigation", () => ({
     to,
     params,
     search,
+    className,
   }: {
     children: ReactNode;
     to: string;
     params: Record<string, string>;
     search?: Record<string, string>;
-  }) => <a href={JSON.stringify({ to, params, search: search ?? null })}>{children}</a>,
+    className?: string;
+  }) => (
+    <a href={JSON.stringify({ to, params, search: search ?? null })} className={className}>
+      {children}
+    </a>
+  ),
 }));
 
 let module: typeof import("./site-origin-link");
@@ -70,4 +76,21 @@ test("a session that didn't start in a Site has no link", () => {
       <module.SiteOriginLink session={{ ...session(null), metadata: {} } as Session} />,
     ),
   ).toBe("");
+});
+
+test("in a header row the link is a 44px box on touch; in a sidebar row it stays compact", () => {
+  const linkClass = (markup: string) => {
+    const container = document.createElement("div");
+    container.innerHTML = markup;
+    return container.querySelector("a")!.className;
+  };
+  const header = linkClass(
+    renderToStaticMarkup(<module.SiteOriginLink session={session(null)} touchTarget />),
+  );
+  expect(header).toContain("pointer-coarse:min-h-11");
+  expect(header).toContain("pointer-coarse:min-w-11");
+  const row = linkClass(
+    renderToStaticMarkup(<module.SiteOriginLink session={session(null)} compact />),
+  );
+  expect(row).not.toContain("min-h-11");
 });

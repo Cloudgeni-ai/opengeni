@@ -1,6 +1,7 @@
 import type { WorkspaceTranscriptionPolicy } from "./transcription";
 import type { BillingCreditNotification } from "@opengeni/contracts/billing-credit-notifications";
 import type { SessionUsageLimit } from "@opengeni/contracts/session-usage-limits";
+import type { SessionActivity } from "@opengeni/contracts/session-activity";
 export type {
   SessionUsageLimit,
   SessionUsageLimitHistory,
@@ -2573,6 +2574,12 @@ export type SessionListEntry = Pick<
    * turn; absent from older servers and SDK-projected full pages.
    */
   latestTurn?: SessionListLatestTurn | null | undefined;
+  /**
+   * What the chat is doing (`sessionActivity()` over this row's status,
+   * effectiveControl and waits); a paused chat reads `paused` even while
+   * a turn is held for Resume. Absent from older servers.
+   */
+  activity?: SessionActivity | undefined;
 };
 
 export type SessionListLatestTurn = {
@@ -2593,6 +2600,21 @@ export type SessionListTotals = {
   groups: Array<{
     channelId: string | null;
     total: number;
+    /**
+     * Active, unpinned top-level chats in the group: what its page
+     * (`channelId`) lists of active chats with the same filters, except that
+     * each automation run counts on its own and Site conversations count one
+     * by one when `siteConversations` lists them. Archived chats never count,
+     * whatever the page lists. `total` also counts sub-agent chats. Absent
+     * from older servers.
+     */
+    chats?: number;
+    /**
+     * Only with `scheduledRuns: "group"`: the rows its page lists when it
+     * folds runs, which is `chats` with each automation's runs counted once.
+     * Absent otherwise, and from older servers.
+     */
+    foldedChats?: number;
     attention: number;
     attentionSince: string | null;
     failed: number;

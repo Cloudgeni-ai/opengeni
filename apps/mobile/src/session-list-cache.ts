@@ -1,5 +1,8 @@
 import type { Channel, ChatSession as Session } from "@opengeni/sdk";
 import type { PinnedSessionLists } from "@opengeni/react/session-list-model";
+import type { ProjectChatCounts, SavedProjectPage } from "./project-chats";
+import type { NativePersistenceAdapter } from "@opengeni/react-native";
+import { ChatDirectory } from "./chat-directory";
 
 /**
  * The last session lists a workspace showed, kept for the app's lifetime so
@@ -15,28 +18,92 @@ type Lists = {
   home?: PinnedSessionLists<Session>;
   sessions?: PinnedSessionLists<Session>;
   projects?: Channel[];
+  /** Chats per project in the chats menu; null from a server that doesn't count them. */
+  chatCounts?: ProjectChatCounts | null;
+  /** The chats menu's newest page held every chat. */
+  sessionsComplete?: boolean;
 };
-const lists = new Map<string, Lists>();
-const listeners = new Map<string, Set<(next: Lists) => void>>();
+/** One cache per account. Late reads keep their original cache, even if the
+ * next person belongs to the same workspace. */
+export function createSessionListCache(storage?: NativePersistenceAdapter) {
+  // Consumers first read this after the account's native storage has hydrated.
+  let directory: ChatDirectory | undefined;
+  const chats = () => (directory ??= new ChatDirectory(storage));
+  const lists = new Map<string, Lists>();
+  const listeners = new Map<string, Set<(next: Lists) => void>>();
+  /**
+   * How far the chats menu read each project with Show more (how many chats and
+   * the next cursor, null at its end), so opening it again reads those projects
+   * as far again.
+   */
+  const projectPages = new Map<string, ReadonlyMap<string, SavedProjectPage>>();
 
-export function cachedLists(workspaceId: string | null | undefined): Lists {
-  return (workspaceId && lists.get(workspaceId)) || {};
-}
+  function cachedProjectPages(
+    workspaceId: string | null | undefined,
+  ): ReadonlyMap<string, SavedProjectPage> {
+    return (workspaceId && projectPages.get(workspaceId)) || new Map();
+  }
 
-export function rememberLists(workspaceId: string, patch: Lists): void {
-  const next = { ...lists.get(workspaceId), ...patch };
-  lists.set(workspaceId, next);
-  for (const listener of [...(listeners.get(workspaceId) ?? [])]) listener(next);
-}
+  function rememberProjectPages(
+    workspaceId: string,
+    pages: ReadonlyMap<string, SavedProjectPage>,
+  ): void {
+    projectPages.set(workspaceId, pages);
+  }
 
-/** Follow a workspace's cached lists as they change; returns the unsubscribe. */
-export function subscribeLists(workspaceId: string, listener: (next: Lists) => void): () => void {
-  const set = listeners.get(workspaceId) ?? new Set();
-  set.add(listener);
-  listeners.set(workspaceId, set);
-  return () => {
-    set.delete(listener);
-    if (set.size === 0) listeners.delete(workspaceId);
+  function cachedLists(workspaceId: string | null | undefined): Lists {
+    return (workspaceId && lists.get(workspaceId)) || {};
+  }
+
+  function rememberLists(workspaceId: string, patch: Lists): void {
+    for (const page of [patch.home, patch.sessions]) {
+      if (page) chats().remember([...page.pinned, ...page.sessions]);
+    }
+    const next = { ...lists.get(workspaceId), ...patch };
+    lists.set(workspaceId, next);
+    for (const listener of [...(listeners.get(workspaceId) ?? [])]) listener(next);
+  }
+
+  /** Follow a workspace's cached lists as they change; returns the unsubscribe. */
+  function subscribeLists(workspaceId: string, listener: (next: Lists) => void): () => void {
+    const set = listeners.get(workspaceId) ?? new Set();
+    set.add(listener);
+    listeners.set(workspaceId, set);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) listeners.delete(workspaceId);
+    };
+  }
+
+  /** Update the directory even for a chat outside the loaded pages. */
+  function rememberSessionRow(
+    session: Session,
+    options: { created?: boolean; focused?: boolean } = {},
+  ): void {
+    if (options.focused) chats().visit(session);
+    else chats().remember([session]);
+    const cached = lists.get(session.workspaceId);
+    if (!cached?.home && !cached?.sessions) return;
+    const home = cached.home ? withSessionRow(cached.home, session, options) : undefined;
+    const sessions = cached.sessions
+      ? withSessionRow(cached.sessions, session, options)
+      : undefined;
+    if (home === cached.home && sessions === cached.sessions) return;
+    rememberLists(session.workspaceId, {
+      ...(home ? { home } : {}),
+      ...(sessions ? { sessions } : {}),
+    });
+  }
+  return {
+    get directory() {
+      return chats();
+    },
+    cachedLists,
+    rememberLists,
+    subscribeLists,
+    cachedProjectPages,
+    rememberProjectPages,
+    rememberSessionRow,
   };
 }
 
@@ -61,21 +128,4 @@ export function withSessionRow(
   // Sub-agents live under their parent, not in these lists.
   if (!options.created || session.parentSessionId) return current;
   return { ...current, sessions: [session, ...current.sessions] };
-}
-
-/**
- * Write one session's latest row into every cached list of its workspace;
- * `created` adds a chat the lists can't have yet.
- */
-export function rememberSessionRow(session: Session, options: { created?: boolean } = {}): void {
-  const cached = lists.get(session.workspaceId);
-  if (!cached?.home && !cached?.sessions) return;
-  const home = cached.home ? withSessionRow(cached.home, session, options) : undefined;
-  const sessions = cached.sessions ? withSessionRow(cached.sessions, session, options) : undefined;
-  // Nothing listed changed: no listener needs to re-render.
-  if (home === cached.home && sessions === cached.sessions) return;
-  rememberLists(session.workspaceId, {
-    ...(home ? { home } : {}),
-    ...(sessions ? { sessions } : {}),
-  });
 }

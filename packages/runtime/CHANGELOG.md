@@ -1,5 +1,103 @@
 # @opengeni/runtime
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.56.0
+- @opengeni/capabilities@6.56.0
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/decisions@6.56.0
+- @opengeni/interaction@6.56.0
+- @opengeni/jev@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/sdk@6.56.0
+- @opengeni/tool-gateway@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/sdk@6.55.1
+  - @opengeni/capabilities@6.55.1
+  - @opengeni/codemode@6.55.1
+  - @opengeni/codex@6.55.1
+  - @opengeni/config@6.55.1
+  - @opengeni/decisions@6.55.1
+  - @opengeni/interaction@6.55.1
+  - @opengeni/observability@6.55.1
+  - @opengeni/tool-gateway@6.55.1
+  - @opengeni/vaults@6.55.1
+  - @opengeni/jev@6.55.1
+  - @opengeni/agent-proto@6.55.1
+  - @opengeni/network@6.55.1
+  - @opengeni/xai-subscription@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/contracts@6.55.0
+  - @opengeni/codemode@6.55.0
+  - @opengeni/capabilities@6.55.0
+  - @opengeni/codex@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/decisions@6.55.0
+  - @opengeni/interaction@6.55.0
+  - @opengeni/observability@6.55.0
+  - @opengeni/tool-gateway@6.55.0
+  - @opengeni/vaults@6.55.0
+  - @opengeni/jev@6.55.0
+  - @opengeni/agent-proto@6.55.0
+  - @opengeni/network@6.55.0
+  - @opengeni/xai-subscription@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- 50d660f: Wait for long-running workspace verification commands to finish before checking their digests, rather than treating a partial response as the result.
+- 7dbe138: Browser keepalives no longer wake sleeping compute sandboxes. A running browser still receives its hold, and an actual browser request can still wake its sandbox.
+- f433c7e: Stopping a browser recording by its recording ID alone now works after the chat has switched browsers. A stop without a browser went to the browser the chat used last, so once an agent had acted in another browser after starting the recording, the stop failed with "recording not found" although the recording was still running. When that happens, the stop now asks this chat's other open browsers which one holds the recording, with a read that stops nothing, and stops and saves it there. A stop that names its browser is unchanged.
+- c02efe0: Keep Claude Messages system instructions in the same blocks across worker restarts, releases and compaction checkpoints. A rolling migration adds a nullable split offset to prompt epochs. Existing epochs keep their exact text and adopt a block layout on their first upgraded request.
+- 6f41c83: One MCP server may now use the catalog's whole byte allowance. Its tools/list was trimmed at 4 MiB even when the 16 MiB budget shared by every server in the turn had room. So a large server lost the tail of its tools, by name, on every turn, and connector-permissions discovery refused its catalog outright. The per-server byte ceiling now equals the shared budget, as the per-server count ceiling already did. The shared budget still bounds all servers together, and each definition is still limited to 512 KiB. When the shared budget does trim a server, the model is now told that the connected integrations together list more tools than one turn can hold, instead of being told that this integration does.
+- e329042: Workspaces can have more than one cloud identity per cloud, each with a name and one default per cloud. Agents can pick a non-default identity per cloud in Can use (`cloudIdentities`). New SDK functions: `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`, `removeWorkspaceCloudIdentity` and `listAgentCloudIdentities`; `verifyWorkspaceCloudIdentity` takes an optional identity id. Existing routes and the single-identity response fields keep working and act on the default. Sandboxes without the Azure CLI install it on first use when an Azure identity is set, and background commands still running after their turn keep renewed Azure and GCP identity files. New `@opengeni/react/ui/cloud-marks` entry point with the AWS, Azure and Google Cloud logos.
+- 53a8436: Report tool catalog limits to operators when tools are omitted or discovery is refused. The Helm warning catches a single observed loss, including the first one after startup. Tool selection, permissions and model requests are unchanged.
+- Updated dependencies [cc0e031]
+- Updated dependencies [e93f90b]
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [53a8436]
+  - @opengeni/config@6.54.0
+  - @opengeni/contracts@6.54.0
+  - @opengeni/sdk@6.54.0
+  - @opengeni/observability@6.54.0
+  - @opengeni/tool-gateway@6.54.0
+  - @opengeni/capabilities@6.54.0
+  - @opengeni/codemode@6.54.0
+  - @opengeni/codex@6.54.0
+  - @opengeni/decisions@6.54.0
+  - @opengeni/interaction@6.54.0
+  - @opengeni/vaults@6.54.0
+  - @opengeni/jev@6.54.0
+  - @opengeni/agent-proto@6.54.0
+  - @opengeni/network@6.54.0
+  - @opengeni/xai-subscription@6.54.0
+
 ## 6.53.1
 
 ### Patch Changes

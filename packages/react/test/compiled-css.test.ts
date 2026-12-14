@@ -257,8 +257,10 @@ describe("compiled CSS contract", () => {
     // old limit so any styled fix tripped it: ~600 KB; the shared Inbox count
     // pill for app sidebar badges, with main ~100 bytes under 680 KB: ~680 KB;
     // calm management pages' list header, borderless lists and status lines,
-    // with a batch 10 bytes over 690 KB: ~690 KB).
-    expect(Buffer.byteLength(compiled)).toBeLessThan(700_000);
+    // with a batch 10 bytes over 690 KB: ~690 KB; the header's subscription
+    // account pill moving inside a 44px touch box, its hover, open and focus
+    // states as group variants, with main ~1.9 KB under 700 KB: ~700 KB).
+    expect(Buffer.byteLength(compiled)).toBeLessThan(710_000);
   });
 
   test("never treats a root named inside :not() as scoping a host-page rule", () => {

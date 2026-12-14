@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { LOOSE_MATCH_BELOW, rankLabel } from "./app/lib/actions/rank";
 
-/** Other workspaces whose titles the server searches too, most used first. */
+/** Other workspaces whose titles the server searches in parallel, most used first. */
 export const OTHER_WORKSPACES_SEARCHED = 9;
 /** The server's matches among every chat in this workspace, sub-agent chats included. */
 export const SERVER_SUBAGENT_LIMIT = 10;
@@ -117,7 +117,8 @@ export interface ServerChatSearchState<Row> {
 }
 
 /**
- * The server's chat search, every request side by side. Each request's
+ * The server's chat search, with the current and recently used workspaces
+ * first. Each completed request makes room for another workspace. Each request's
  * matches join as they arrive; a failed one just adds nothing. Pins the
  * server returns obey the search too, so every row is a match. Keep
  * `loadPage` stable (for example with `useCallback`); `onPage` may change
@@ -159,6 +160,9 @@ export function useServerChatSearch<Row>(
         pending -= 1;
         const replace = first;
         first = false;
+        // An empty page between the first and last changes neither results nor
+        // loading. Don't make the menu rank its whole directory again for it.
+        if (!replace && matches.length === 0 && pending > 0) return;
         setState((current) => ({
           query: trimmed,
           matches:
@@ -166,17 +170,28 @@ export function useServerChatSearch<Row>(
           loading: pending > 0,
         }));
       };
-      for (const request of requests) {
-        loadPage(request.workspaceId, chatSearchPageOptions(request, trimmed, controller.signal))
-          .then((page) => {
+      let next = 0;
+      const search = async () => {
+        while (!controller.signal.aborted && next < requests.length) {
+          const request = requests[next++]!;
+          try {
+            const page = await loadPage(
+              request.workspaceId,
+              chatSearchPageOptions(request, trimmed, controller.signal),
+            );
             if (controller.signal.aborted) return;
             const rows = [...(page.pinned ?? []), ...page.sessions];
             onPage.current?.(rows);
             settle(rows.map((row) => ({ row, workspaceId: request.workspaceId })));
-          })
-          // Local results still show; the server search is an addition.
-          .catch(() => settle([]));
-      }
+          } catch {
+            // A failed workspace must not strand the ones behind it.
+            settle([]);
+          }
+        }
+      };
+      // Two reads here (top-level and all chats), then the other workspaces.
+      const parallel = Math.min(requests.length, 2 + OTHER_WORKSPACES_SEARCHED);
+      for (let i = 0; i < parallel; i++) void search();
     }, CHAT_SEARCH_DEBOUNCE_MS);
     return () => {
       clearTimeout(timer);

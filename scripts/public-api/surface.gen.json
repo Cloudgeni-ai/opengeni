@@ -32936,6 +32936,7 @@
         "$.accountId": "string!",
         "$.activeTurnId": "string! null",
         "$.activelyWorking": "boolean!",
+        "$.activity": "enum?=[\"\\\"cancelled\\\"\",\"\\\"failed\\\"\",\"\\\"idle\\\"\",\"\\\"paused\\\"\",\"\\\"waiting\\\"\",\"\\\"working\\\"\"]",
         "$.admissionBlock": "ref(SessionAdmissionBlock)? null",
         "$.agentId": "string? null",
         "$.archiveVersion": "integer!",
@@ -33089,7 +33090,9 @@
         "$.groups[].attention": "integer!",
         "$.groups[].attentionSince": "string! null",
         "$.groups[].channelId": "string! null",
+        "$.groups[].chats": "integer?",
         "$.groups[].failed": "integer!",
+        "$.groups[].foldedChats": "integer?",
         "$.groups[].queued": "integer!",
         "$.groups[].total": "integer!",
         "$.groups[].unread": "integer!",
@@ -42468,6 +42471,9 @@
       "SESSION_REALTIME_MODELS": "value",
       "SESSION_SCOPE_HEADER": "value",
       "SESSION_SEQUENCE_HEADER": "value",
+      "sessionActivity": "value",
+      "SessionActivity": "type",
+      "SessionActivityInput": "type",
       "SessionAdminAccess": "type",
       "SessionAdmissionBlock": "type",
       "SessionApprovalRequest": "type",
@@ -44342,6 +44348,9 @@
       "SessionImportedArchive": "type"
     },
     "@opengeni/sdk/session-list-entries": {
+      "sessionActivity": "value",
+      "SessionActivity": "type",
+      "SessionActivityInput": "type",
       "sessionListEntry": "value"
     },
     "@opengeni/sdk/session-proxy": {
@@ -47196,6 +47205,8 @@
       "recentSessionsWithOpened": "value",
       "relativeTimeLabel": "value",
       "resolveRenameSubmission": "value",
+      "scheduledRunsOf": "value",
+      "scheduledTaskIdOf": "value",
       "SESSION_AUTOMATION_WAIT_LABEL": "value",
       "SESSION_GROUP_LABELS": "value",
       "SESSION_GROUP_ORDER": "value",
@@ -48198,6 +48209,10 @@
       "ResizeHandle": "value",
       "ResizeHandleProps": "type"
     },
+    "@opengeni/react/ui/review-changes": {
+      "ReviewChange": "type",
+      "ReviewChanges": "value"
+    },
     "@opengeni/react/ui/revision-history": {
       "previousContent": "value",
       "Revision": "type",
@@ -48310,6 +48325,14 @@
     },
     "@opengeni/react/ui/skeleton": {
       "Skeleton": "value"
+    },
+    "@opengeni/react/ui/skill-revision-changes": {
+      "readSkillBase": "value",
+      "SkillBaseState": "type",
+      "SkillRevisionChanges": "value",
+      "SkillRevisionContent": "type",
+      "SkillRevisionFiles": "value",
+      "SkillUpdateChanges": "value"
     },
     "@opengeni/react/ui/stat-tile": {
       "sparklinePoints": "value",

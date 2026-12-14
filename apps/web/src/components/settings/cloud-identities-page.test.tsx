@@ -602,6 +602,7 @@ describe("Settings > Cloud identities", () => {
     expect(text).toContain("Default");
     expect(text).toContain("Azure admin");
     expect(list.querySelector('button[aria-label="Add Azure identity"]')).not.toBeNull();
+    expect(list.querySelector('button[aria-label="Add Google Cloud identity"]')).not.toBeNull();
     const row = Array.from(list.querySelectorAll("button")).find((candidate) =>
       candidate.textContent?.includes("Azure admin"),
     );

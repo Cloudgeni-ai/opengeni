@@ -17,7 +17,7 @@ import {
 } from "../src/testing";
 import { provisionRoles } from "@opengeni/db/provision-roles";
 
-// Migration 2009 creates pg-boss's schema for the Postgres orchestrator
+// Migration 2010 creates pg-boss's schema for the Postgres orchestrator
 // (docs/postgres-orchestrator.md §2.3), migrated by the non-superuser owner
 // into a dedicated data schema and used by the restricted runtime role.
 
@@ -29,7 +29,7 @@ let jobs = "";
 beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-job-queue", "og_jq");
   if (!shared) {
-    if (realDatabase) throw new Error("Real PostgreSQL is required for migration 2009");
+    if (realDatabase) throw new Error("Real PostgreSQL is required for migration 2010");
     return;
   }
   jobs = orchestratorJobsSchema(shared.schema);
@@ -57,9 +57,9 @@ async function privileges(role: string) {
   return row;
 }
 
-describe.skipIf(!realDatabase)("2009 orchestrator job queue", () => {
+describe.skipIf(!realDatabase)("2010 orchestrator job queue", () => {
   const migration = () =>
-    Bun.file(new URL("../../db/drizzle/2009_orchestrator_job_queue.sql", import.meta.url)).text();
+    Bun.file(new URL("../../db/drizzle/2010_orchestrator_job_queue.sql", import.meta.url)).text();
 
   test("is a rolling, pinned pg-boss construction plan", async () => {
     const source = await migration();

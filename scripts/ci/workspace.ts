@@ -30,6 +30,8 @@ export const UNIT_TIME_PROFILE = "scripts/ci/unit-time-profile.json";
  * seconds for them, and the profile stays small.
  */
 export const UNIT_TIME_PROFILE_MINIMUM_MILLISECONDS = 10_000;
+/** Measured unit file times for Batch unit shards (unit-shard-profile.ts). */
+export const UNIT_SHARD_PROFILE = "scripts/ci/unit-shard-profile.gen.json";
 const TEST_SOURCE_DIRECTORIES = ["apps", "examples", "packages", "scripts", "test"];
 
 export type ShardWeightResolution = {
@@ -324,6 +326,13 @@ export function unitTimeWeights(
   root = process.cwd(),
   profilePath = join(root, UNIT_TIME_PROFILE),
 ): ShardWeightResolution {
+  return testShardWeights(root, "unit", profilePath, { estimateAdded: false });
+}
+
+export function unitShardWeights(
+  root = process.cwd(),
+  profilePath = join(root, UNIT_SHARD_PROFILE),
+): ShardWeightResolution {
   return testShardWeights(root, "unit", profilePath);
 }
 
@@ -331,6 +340,9 @@ function testShardWeights(
   root: string,
   tier: "integration" | "e2e" | "unit",
   profilePath: string,
+  // False for a profile that lists only some files (UNIT_TIME_PROFILE): a file
+  // it does not list keeps its caller's estimate rather than a size-based one.
+  { estimateAdded = true }: { estimateAdded?: boolean } = {},
 ): ShardWeightResolution {
   try {
     const bytes = readFileSync(profilePath);
@@ -439,9 +451,7 @@ function testShardWeights(
     if (discovered.length > 0 && weights.size === 0) {
       throw new Error(`profile has no entry for any discovered ${tier} test`);
     }
-    // The unit profile lists only slow files; every other unit file keeps
-    // its source estimate rather than a size-based guess.
-    if (added.length > 0 && tier !== "unit") {
+    if (added.length > 0 && estimateAdded) {
       if (millisecondsPerByte.length === 0) {
         throw new Error(`profile has no current entry to estimate new ${tier} tests from`);
       }
@@ -449,14 +459,13 @@ function testShardWeights(
       const median = millisecondsPerByte[Math.floor((millisecondsPerByte.length - 1) / 2)]!;
       for (const path of added) weights.set(path, Math.max(1, Math.round(median * sizeOf(path))));
     }
-    const estimated =
-      tier === "unit"
-        ? changed.length > 0
-          ? `; estimated ${changed.length} changed file(s) from their last timing`
-          : ""
-        : changed.length + added.length > 0
-          ? `; estimated ${changed.length} changed file(s) from their last timing and ${added.length} new file(s) from size`
-          : "";
+    const estimated = !estimateAdded
+      ? changed.length > 0
+        ? `; estimated ${changed.length} changed file(s) from their last timing`
+        : ""
+      : changed.length + added.length > 0
+        ? `; estimated ${changed.length} changed file(s) from their last timing and ${added.length} new file(s) from size`
+        : "";
     const drifted = drift.length > 0 ? `; measured before a ${drift.join(", ")} change` : "";
     return {
       mode: "profile",

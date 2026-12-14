@@ -448,6 +448,77 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     ).rejects.toBeInstanceOf(SessionListAccessError);
   });
 
+  test("project chat counts equal the top-level chats each project's page lists", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const subjectId = "user:project-chat-counts";
+    await grantMember(workspace, subjectId);
+    const channel = await createChannel(db, { ...workspace, name: "Research" });
+    const withSubAgents = await session({
+      ...workspace,
+      message: "project chat with sub-agents",
+      channelId: channel.id,
+    });
+    const subAgent = await session({
+      ...workspace,
+      message: "sub-agent",
+      parentSessionId: withSubAgents.id,
+    });
+    await session({ ...workspace, message: "nested sub-agent", parentSessionId: subAgent.id });
+    await session({ ...workspace, message: "second project chat", channelId: channel.id });
+    await session({ ...workspace, message: "third project chat", channelId: channel.id });
+    const pinned = await session({ ...workspace, message: "pinned chat", channelId: channel.id });
+    const archived = await session({
+      ...workspace,
+      message: "archived chat",
+      channelId: channel.id,
+    });
+    const unfiled = await session({ ...workspace, message: "unfiled chat" });
+    await session({ ...workspace, message: "unfiled sub-agent", parentSessionId: unfiled.id });
+    await session({ ...workspace, message: "second unfiled chat" });
+    await setSessionPin(db, {
+      workspaceId: workspace.workspaceId,
+      subjectId,
+      sessionId: pinned.id,
+      pinned: true,
+    });
+    await archiveChat({ ...workspace, subjectId, sessionId: archived.id, archived: true });
+
+    const root = await listSessionEntriesForSubject(db, workspace.workspaceId, {
+      subjectId,
+      parentSessionId: null,
+      includePinned: false,
+      includeTotals: true,
+      limit: 1,
+    });
+    const group = (channelId: string | null) =>
+      root.totals?.groups.find((each) => each.channelId === channelId);
+    // `total` keeps counting sub-agent chats; `chats` counts the rows alone.
+    expect(group(channel.id)).toMatchObject({ total: 5, chats: 3 });
+    expect(group(null)).toMatchObject({ total: 3, chats: 2 });
+
+    // Each project's own page, read to its end, lists exactly that many chats.
+    const listed = async (channelId: string | null) => {
+      const ids: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await listSessionEntriesForSubject(db, workspace.workspaceId, {
+          subjectId,
+          parentSessionId: null,
+          includePinned: false,
+          channelId,
+          limit: 2,
+          ...(cursor ? { cursor: decodeSessionListCursor(cursor)! } : {}),
+        });
+        ids.push(...page.sessions.map((row) => row.id));
+        cursor = page.nextCursor;
+      } while (cursor);
+      return ids;
+    };
+    expect(await listed(channel.id)).toHaveLength(group(channel.id)!.chats!);
+    expect(await listed(null)).toHaveLength(group(null)!.chats!);
+  });
+
   test("complete metadata exceeds painted-tree caps without hydrating configuration", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
@@ -1172,6 +1243,75 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       control_version = case when id = ${pausedChild.id} then 25 else control_version end
     `);
     expect(await stats(worker.id)).toMatchObject({ queuedDescendants: 1, pausedDescendants: 0 });
+  });
+
+  test("a sub-chat an admission block holds is Stuck, not needs-you, and paused work under Pause", async () => {
+    const { workspace, subjectId } = await siteViewerWorkspace();
+    const root = await session({ ...workspace, message: "manager" });
+    const blocked = await session({
+      ...workspace,
+      message: "use my personal key",
+      parentSessionId: root.id,
+    });
+    const block = JSON.stringify({
+      reason: "personal_resource_grant_required",
+      sqlState: null,
+      retryPolicy: "explicit_recheck",
+      blockedAt: new Date().toISOString(),
+      attemptId: crypto.randomUUID(),
+      fence: { lastSequence: 1, controlVersion: 1 },
+      previousStatus: "queued",
+    });
+    await executeSessionActivity(
+      workspace.workspaceId,
+      sql`update sessions set status = 'requires_action', admission_block = ${block}::jsonb,
+        updated_at = now() where id = ${blocked.id}`,
+    );
+    const stats = () =>
+      withWorkspaceRls(db, workspace.workspaceId, (scoped) =>
+        sessionTreeStatsForSessions(scoped, workspace.workspaceId, [root.id]),
+      ).then((byRoot) => byRoot.get(root.id));
+    const needsYou = async () => {
+      const page = await listSessionEntriesForSubject(db, workspace.workspaceId, {
+        subjectId,
+        parentSessionId: null,
+        includeTotals: true,
+        includePinned: false,
+        needsYouOnly: true,
+        limit: 10,
+      });
+      return {
+        ids: page.sessions.map((row) => row.id),
+        count: page.totals?.needsYouCount,
+        attention: page.totals?.groups.reduce((sum, group) => sum + group.attention, 0),
+      };
+    };
+
+    // The client reads it as Stuck with its own Retry (awaitsPerson).
+    expect(await stats()).toMatchObject({ attentionDescendants: 0, pausedWorkDescendants: 0 });
+    // So the Needs you filter and its totals leave it out too.
+    expect(await needsYou()).toEqual({ ids: [], count: 0, attention: 0 });
+
+    // Under its parent's Pause it is held work, as sessionActivity() reads it.
+    await executeSessionActivity(
+      workspace.workspaceId,
+      sql`update sessions set direct_control_state = 'paused', direct_pause_revision = 10,
+        control_version = 10, updated_at = now() where id = ${root.id}`,
+    );
+    expect(await stats()).toMatchObject({
+      attentionDescendants: 0,
+      pausedDescendants: 1,
+      pausedWorkDescendants: 1,
+    });
+    expect(await needsYou()).toEqual({ ids: [], count: 0, attention: 0 });
+
+    // Without the block, the same open question needs the person.
+    await executeSessionActivity(
+      workspace.workspaceId,
+      sql`update sessions set admission_block = null, updated_at = now() where id = ${blocked.id}`,
+    );
+    expect(await stats()).toMatchObject({ attentionDescendants: 1, pausedWorkDescendants: 0 });
+    expect(await needsYou()).toEqual({ ids: [root.id], count: 1, attention: 1 });
   });
 
   test("bounds deep, wide, and overlapping descendant summaries with explicit lower bounds", async () => {

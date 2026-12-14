@@ -44,6 +44,13 @@ import { SessionAvatar, SessionDescription } from "./bots";
 import { secretValue } from "./secret-value";
 export * from "./session-target";
 export * from "./session-links";
+export {
+  SESSION_ACTIVITIES,
+  sessionActivity,
+  type SessionActivity,
+  type SessionActivityInput,
+} from "./session-activity";
+import { SESSION_ACTIVITIES } from "./session-activity";
 export * from "./github-built-in-tools";
 import { SessionWaitingOn } from "./session-links";
 export * from "./turn-serving-policy";
@@ -18670,6 +18677,21 @@ export const SessionListTotals = /* @__PURE__ */ defineSkillContractSchema(() =>
       z.object({
         channelId: primitives.nullableUuid,
         total: primitives.nonnegativeInteger,
+        /**
+         * Active, unpinned top-level chats in the group: what its page
+         * (`channelId`) lists of active chats with the same filters, except
+         * that each automation run counts on its own and Site conversations
+         * count one by one when `siteConversations` lists them. Archived chats
+         * never count, whatever the page lists. `total` also counts sub-agent
+         * chats. Absent from older servers.
+         */
+        chats: z.number().int().nonnegative().optional(),
+        /**
+         * Only with `scheduledRuns: "group"`: the rows its page lists when it
+         * folds runs, which is `chats` with each automation's runs counted
+         * once. Absent otherwise, and from older servers.
+         */
+        foldedChats: z.number().int().nonnegative().optional(),
         attention: primitives.nonnegativeInteger,
         attentionSince: z.string().datetime().nullable(),
         failed: primitives.nonnegativeInteger,
@@ -18860,6 +18882,13 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
      * rows the SDK projects from full sessions; read turns for those.
      */
     latestTurn: SessionListLatestTurn.nullable().optional(),
+    /**
+     * What the chat is doing, from `sessionActivity()` over this row's
+     * status, effectiveControl and waits: a paused chat reads `paused`
+     * even while a turn is held for Resume. Absent from older servers; a
+     * client that patches those fields live derives it again.
+     */
+    activity: z.enum(SESSION_ACTIVITIES).optional(),
   }),
 );
 export type SessionListEntry = z.infer<typeof SessionListEntry>;

@@ -4,6 +4,7 @@
  */
 import { useEffect, useState } from "react";
 import type { AgentChat, SetupReadiness } from "@opengeni/contracts";
+import { sessionActivity } from "@opengeni/sdk";
 
 import { useAppContext } from "../../app-context";
 import type { AgentReadinessItem, AgentReadinessSummary } from "./agent-status";
@@ -13,8 +14,6 @@ export const AGENT_LIST_READS_MAX = 30;
 
 /** A chat updated this recently may still be running; an older one isn't asked about. */
 const RECENT_MS = 15 * 60 * 1000;
-
-const WORKING = new Set(["queued", "running", "recovering", "waiting_capacity"]);
 
 export function agentReadinessSummary(readiness: SetupReadiness): AgentReadinessSummary {
   return {
@@ -122,7 +121,7 @@ export function useAgentsActivity(
           if (Date.now() - Date.parse(latest.updatedAt) > RECENT_MS) return;
           client.getSession(workspaceId, latest.sessionId).then(
             (session) =>
-              WORKING.has(String((session as { status?: unknown }).status)) &&
+              sessionActivity(session) === "working" &&
               set(agentId, { lastRun: latest.updatedAt, working: true }),
             () => undefined,
           );
