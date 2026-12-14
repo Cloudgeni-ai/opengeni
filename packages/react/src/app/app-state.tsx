@@ -472,10 +472,13 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   // Local changes to the list are logged, so a principal-access refresh whose
   // list was read before them replays them instead of undoing them.
   const [workspaceChanges] = useState(() => createWorkspaceChangeLog());
-  const changeWorkspaces = (change: WorkspaceListChange) => {
-    workspaceChanges.record(change);
-    setWorkspaces(change.apply);
-  };
+  const changeWorkspaces = useCallback(
+    (change: WorkspaceListChange) => {
+      workspaceChanges.record(change);
+      setWorkspaces(change.apply);
+    },
+    [workspaceChanges],
+  );
   const [managedSelfContext, setManagedSelfContext] = useState<ManagedSelfContext | null>(null);
   const [slackLinkContinuationWorkspaceId, setSlackLinkContinuationWorkspaceId] = useState<
     string | null
@@ -1208,6 +1211,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     client,
     managedAuthRequired,
     invalidatePrincipalWorkspaceState,
+    workspaceChanges,
   ]);
 
   // The workspace URL remains authoritative. This browser-local preference is
@@ -1449,7 +1453,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       if (refresh.status === "stale") return;
       changeWorkspaces(workspaceUpdated(refresh.value));
     },
-    [captureWorkspaceInvocation, client, ownsWorkspaceInvocation],
+    [captureWorkspaceInvocation, changeWorkspaces, client, ownsWorkspaceInvocation],
   );
 
   // Settings PATCH deep-merges server-side; upsert the returned workspace so the
