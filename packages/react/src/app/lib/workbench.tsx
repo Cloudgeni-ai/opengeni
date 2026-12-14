@@ -520,8 +520,9 @@ export function canOpenToSide(
 
 /**
  * The item a page address shows: a chat, an app (or its Site view). An app
- * page keeps its own page (`/apps/<id>/reports` with `at` `?tab=2`), so it
- * opens there if it moves into a pane.
+ * keeps its own page (`/apps/<id>/reports` with `at` `?tab=2`, or the Site
+ * view's `page` `/reports?tab=2`; see `routeAtOf`), so it opens there if it
+ * moves into a pane.
  */
 export function routeItemOf(pathname: string, at?: unknown): PaneItem | null {
   const chat = /^\/workspaces\/[^/]+\/sessions\/([^/]+)\/?$/.exec(pathname)?.[1];
@@ -532,8 +533,20 @@ export function routeItemOf(pathname: string, at?: unknown): PaneItem | null {
     return appItem(appPage[1], `/${appPage[2] ?? ""}${rest}`);
   }
   const app = /^\/workspaces\/[^/]+\/(?:apps|sites)\/([^/]+)(?:\/|$)/.exec(pathname)?.[1];
-  if (app && isEntityId(app)) return appItem(app);
+  // The Site view's page is the whole address in the app (checked by appItem).
+  if (app && isEntityId(app)) return appItem(app, at);
   return null;
+}
+
+/**
+ * Where in an app the page's address is, for `routeItemOf`: an app page's
+ * `at` (its rest, `?tab=2`) or the Site view's `page` (`/reports?tab=2`).
+ */
+export function routeAtOf(search: unknown): string | undefined {
+  if (!search || typeof search !== "object") return undefined;
+  const { at, page } = search as Record<string, unknown>;
+  if (typeof at === "string") return at;
+  return typeof page === "string" ? page : undefined;
 }
 
 /**

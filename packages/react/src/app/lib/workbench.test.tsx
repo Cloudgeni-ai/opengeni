@@ -25,6 +25,7 @@ import {
   readStoredWorkbench,
   readWorkbenchDrag,
   rememberSideReturn,
+  routeAtOf,
   routeItemOf,
   takeSideReturn,
   useWorkbench,
@@ -513,6 +514,20 @@ describe("dragging onto the workbench", () => {
       kind: "app",
       appId: APP,
     });
+    // The Site view keeps its page too, checked like any app address.
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/sites/${APP}`, "/reports?tab=2")).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/reports?tab=2",
+    });
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/sites/${APP}`, "//evil.example")).toEqual({
+      kind: "app",
+      appId: APP,
+    });
+    expect(routeAtOf({ at: "?tab=2" })).toBe("?tab=2");
+    expect(routeAtOf({ page: "/reports" })).toBe("/reports");
+    expect(routeAtOf({ page: 3 })).toBeUndefined();
+    expect(routeAtOf(undefined)).toBeUndefined();
     expect(pageCanSplit(`/workspaces/${WORKSPACE}/sessions`)).toBe(true);
     expect(pageCanSplit(`/workspaces/${WORKSPACE}/sites/${APP}`)).toBe(true);
     expect(pageCanSplit(`/workspaces/${WORKSPACE}/settings/general`)).toBe(false);
@@ -765,6 +780,22 @@ describe("the panes follow the page", () => {
     const view = await arrive("me", `/workspaces/${WORKSPACE}/apps/${APP}`);
     // Within the app, from page to page: nothing moves.
     await view.navigate(`/workspaces/${WORKSPACE}/apps/${APP}/reports`, "?tab=2");
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.navigate(chatPath(CHAT_B));
+    expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");
+    expect(leaves(view.workbench().layout)[0]!.item).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/reports?tab=2",
+    });
+    await view.unmount();
+  });
+
+  test("a Site view the page showed at one of its pages keeps that page in the pane it moves to", async () => {
+    store(beside(CHAT_B));
+    const sitePath = `/workspaces/${WORKSPACE}/sites/${APP}`;
+    const view = await arrive("me", sitePath);
+    await view.navigate(sitePath, routeAtOf({ page: "/reports?tab=2" }));
     expect(shape(view.workbench().layout)).toBe("row(P,2b)");
     await view.navigate(chatPath(CHAT_B));
     expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");

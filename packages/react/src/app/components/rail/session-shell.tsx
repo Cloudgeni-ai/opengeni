@@ -61,6 +61,7 @@ import { PaneUiEvents } from "../../lib/pane-ui-events";
 import {
   PAGE_PANE_ID,
   pageCanSplit,
+  routeAtOf,
   routeItemOf,
   useWorkbench,
   useWorkbenchRoute,
@@ -284,13 +285,8 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  // An app page's own rest (`?tab=2`), so an app moved into a pane keeps its page.
-  const appAt = useRouterState({
-    select: (state) => {
-      const at = (state.location.search as Record<string, unknown> | undefined)?.at;
-      return typeof at === "string" ? at : undefined;
-    },
-  });
+  // Where in an app the page is, so an app moved into a pane keeps its page.
+  const appAt = useRouterState({ select: (state) => routeAtOf(state.location.search) });
   const headerInWindowBar = chatHeaderInWindowBar({
     platform: desktopPlatform,
     mobile: rail.isMobile,

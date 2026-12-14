@@ -14,6 +14,7 @@ import { SessionUiFeaturesOff } from "../../lib/session-ui-features";
 import { PaneUiEvents } from "../../lib/pane-ui-events";
 import {
   rememberSideReturn,
+  routeAtOf,
   routeItemOf,
   type PaneItem,
   type Workbench,
@@ -120,12 +121,7 @@ function ChatPane({
   // coming back, what the page showed returns beside it.
   const page = usePage();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const pageAt = useRouterState({
-    select: (state) => {
-      const at = (state.location.search as Record<string, unknown> | undefined)?.at;
-      return typeof at === "string" ? at : undefined;
-    },
-  });
+  const pageAt = useRouterState({ select: (state) => routeAtOf(state.location.search) });
   const pageItem = routeItemOf(pathname, pageAt);
   const pageKey = pageItem ? JSON.stringify(pageItem) : null;
   const panePage = useMemo(

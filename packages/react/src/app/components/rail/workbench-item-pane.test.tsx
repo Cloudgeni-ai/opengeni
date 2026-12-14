@@ -100,8 +100,10 @@ test("an app's own moves in a pane update that pane's page, not the address", as
       />,
     );
   });
-  for (let tries = 0; tries < 50 && !paneLocation; tries++)
+  for (let tries = 0; tries < 50; tries++) {
+    if (paneLocation) break;
     await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  }
   const pane = () =>
     layout.type === "split" ? layout.children.find((child) => child.id === "p1") : null;
   paneLocation!("/admin?tab=users");
