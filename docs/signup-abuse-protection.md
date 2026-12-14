@@ -583,7 +583,10 @@ a connected agent with billing access) may start the setup too: it gets the
 Stripe page to hand to the person, who enters the card there. The person's
 live owner role is checked exactly as for the browser. A caller that names no
 return page is returned to `/billing` with the query the console confirms the
-card from.
+card from; the console then opens the Billing page of the organization that
+query names, not the person's default one. A member whose card status read is
+refused for permission is told to ask the owner instead of being offered Add
+a card.
 
 One Free grant per card and per person: the first organization whose verified
 card reaches Free issuance claims the card's fingerprint and the owner who

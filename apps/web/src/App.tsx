@@ -77,12 +77,14 @@ import {
 } from "@tanstack/react-router";
 import { ProblemPanel } from "@opengeni/react/app/components/common";
 import {
+  CARD_VERIFICATION_RETURN_QUERY,
   COMMON_AGENT_TRIGGER_KEYS,
   type CommonAgentTrigger,
   DESKTOP_APP_RETURN_PATH,
   OAUTH_SIGN_IN_TO_FINISH_PATH,
 } from "@opengeni/contracts";
 import { PASSKEY_STEP_UP_HANDOFF_PATH } from "@opengeni/contracts/managed-sign-in-methods";
+import { billingReturnWorkspaceId } from "@/lib/billing-return";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
 import { thisComputerSearchForOldLink } from "@/lib/this-computer-link";
 import { INSIGHTS_SEARCH_KEYS, type InsightsRawSearch } from "@/lib/insights-search-keys";
@@ -541,13 +543,20 @@ const identityLinkRoute = createRoute({
 // made before they defaulted to the checkout-complete page. This top-level
 // route forwards the shopper onto their default workspace's organization
 // billing (where the balance lives) so the redirect resolves instead of
-// hitting the not-found page.
+// hitting the not-found page. A card verification return names its
+// organization, and opens that organization's Billing instead.
 const billingReturnRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "billing",
-  validateSearch: (search: Record<string, unknown>): { checkout?: CheckoutOutcome } => {
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { checkout?: CheckoutOutcome; cardAccount?: string } => {
     const checkout = parseCheckoutOutcome(search);
-    return checkout ? { checkout } : {};
+    const cardAccount = search[CARD_VERIFICATION_RETURN_QUERY.account];
+    return {
+      ...(checkout ? { checkout } : {}),
+      ...(typeof cardAccount === "string" && cardAccount ? { cardAccount } : {}),
+    };
   },
   component: BillingReturnRoute,
 });
@@ -2429,11 +2438,13 @@ function ComposerChromeGallery() {
 
 function BillingReturnRoute() {
   const context = useAppContext();
-  const { checkout } = billingReturnRoute.useSearch();
-  const workspaceId =
-    context.accessContext.defaultWorkspaceId ??
-    context.workspaces[0]?.id ??
-    context.accessContext.workspaceGrants[0]?.workspaceId;
+  const { checkout, cardAccount } = billingReturnRoute.useSearch();
+  const workspaceId = billingReturnWorkspaceId({
+    defaultWorkspaceId: context.accessContext.defaultWorkspaceId,
+    workspaces: context.workspaces,
+    grantedWorkspaceId: context.accessContext.workspaceGrants[0]?.workspaceId,
+    accountId: cardAccount,
+  });
   if (!workspaceId) {
     return (
       <ProblemPanel

@@ -387,6 +387,41 @@ test("a late answer from an older status read never brings Add a card back", asy
   await act(async () => root.unmount());
 });
 
+test("a member whose status read is refused for permission is told to ask the owner", async () => {
+  // A regular member has no billing access: the read answers 403.
+  getBillingCardVerification.mockImplementation(async () => {
+    throw new OpenGeniApiError(
+      403,
+      JSON.stringify({ error: { code: "forbidden", message: "Missing billing:read" } }),
+      { mutation: false },
+    );
+  });
+  try {
+    const { host, root } = await render();
+    expect(host.textContent).toContain("Add a card to continue");
+    expect(host.textContent).toContain("Ask the organization owner to add a card.");
+    expect(host.querySelector("button")).toBeNull();
+    await act(async () => root.unmount());
+  } finally {
+    getBillingCardVerification.mockImplementation(async () => status);
+  }
+});
+
+test("a status read that failed for another reason still offers Add a card", async () => {
+  getBillingCardVerification.mockImplementation(async () => {
+    throw new Error("offline");
+  });
+  try {
+    const { host, root } = await render();
+    const button = host.querySelector("button");
+    expect(button?.textContent).toBe("Add a card");
+    expect(button?.disabled).toBe(false);
+    await act(async () => root.unmount());
+  } finally {
+    getBillingCardVerification.mockImplementation(async () => status);
+  }
+});
+
 test("someone who cannot write in the chat never sends, and another member asks the owner", async () => {
   await chatCheckout(sessionId, true);
   status = { ...status, canVerify: false };

@@ -2,7 +2,7 @@ import { CreditCardIcon, Loader2Icon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "../../ui/button";
-import { userErrorText } from "../../ui/api-error";
+import { isPermissionDenied, userErrorText } from "../../ui/api-error";
 import { startCardVerification, type CardVerificationClient } from "../lib/card-verification";
 import { toast } from "../lib/toast";
 
@@ -27,9 +27,11 @@ export function AddCardButton(props: {
       .then((status) => {
         if (active) setCanVerify({ accountId, value: status.canVerify });
       })
-      .catch(() => {
-        // Unknown: offer the button; setup refuses a non-owner with a reason.
-        if (active) setCanVerify({ accountId, value: true });
+      .catch((error: unknown) => {
+        // Refused for permission (a member without billing access): only the
+        // owner adds the card. Anything else is unknown: offer the button;
+        // setup refuses a non-owner with a reason.
+        if (active) setCanVerify({ accountId, value: !isPermissionDenied(error) });
       });
     return () => {
       active = false;
