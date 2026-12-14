@@ -11,11 +11,7 @@ import {
   type AccessGrant,
 } from "@opengeni/contracts";
 import { agentSetupAgentId, agentTemplateByKey, type ApiRouteDeps } from "@opengeni/core";
-import {
-  getAgent,
-  getSessionAgentSetupMetadata,
-  updateSessionAgentSetupWithEvent,
-} from "@opengeni/db";
+import { getAgent, sessionToolFacts, updateSessionAgentSetupWithEvent } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import * as z from "zod/v4";
 import { ToolRefusal } from "./tool-refusal";
@@ -38,11 +34,12 @@ export function registerAgentSetupTools(input: {
 }): void {
   const { server, deps, grant, sessionId, authorize, json } = input;
   const where = { workspaceId: grant.workspaceId, sessionId };
+  const scope = { ...where, accountId: grant.accountId };
 
   server.registerTool(
     "agent_setup_plan_save",
     {
-      description: `Save the plan you proposed for the agent this chat sets up, once the person agrees with it. They see it in the setup's review, and Turn on adds it to the agent's Instructions; saving never turns the agent on. Saving again replaces it; null removes it. Plain text, at most ${AGENT_SETUP_PLAN_MAX_LENGTH} characters.`,
+      description: `Save the plan you propose for the agent this chat sets up. The person sees it above the setup's review and approves it with Turn on, which adds it to the agent's Instructions; saving never turns the agent on. Saving again replaces it; null removes it. Plain text, at most ${AGENT_SETUP_PLAN_MAX_LENGTH} characters.`,
       inputSchema: {
         plan: z
           .string()
@@ -59,7 +56,7 @@ export function registerAgentSetupTools(input: {
       const text = plan?.trim() || null;
       // A save by the person in another view meanwhile: read it again and retry.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const record = agentSetupRecordOf(await getSessionAgentSetupMetadata(deps.db, where));
+        const record = agentSetupRecordOf((await sessionToolFacts(deps.db, scope)).agentSetup);
         const template = record?.templateKey ? agentTemplateByKey(record.templateKey) : undefined;
         if (!record || !template) {
           throw new ToolRefusal("This chat isn't a ready-made agent's setup.");

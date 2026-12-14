@@ -41,7 +41,7 @@ export const AGENT_SETUP_TOOLS_MAX = 20;
 export const AGENT_SETUP_APPROVALS_MAX = 50;
 export const AGENT_SETUP_SCOPE_MAX_LENGTH = 500;
 export const AGENT_SETUP_DESCRIBE_MAX_LENGTH = 2_000;
-/** A plan agreed in the setup chat, added to the agent's Instructions at Turn on. */
+/** The plan the setup chat proposes, which the person approves with Turn on. */
 export const AGENT_SETUP_PLAN_MAX_LENGTH = 1_000;
 /** Plain text: line breaks and tabs, no other control characters. */
 export const AGENT_SETUP_PLAN_TEXT = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
@@ -158,7 +158,7 @@ export type AgentSetupRecord = {
   templateKey: string | null;
   describe: string | null;
   choice: AgentSetupChoice;
-  /** The plan agreed in the chat, or null. Turn on adds it to the Instructions. */
+  /** The plan the chat saved, or null. Turn on adds it to the Instructions. */
   plan: string | null;
   revision: number;
   activatedRevision: number | null;
@@ -217,11 +217,11 @@ function counter(value: unknown): number {
   return typeof value === "number" && Number.isSafeInteger(value) ? Math.max(0, value) : 0;
 }
 
-/** A plan as stored: trimmed, within its limit, null when empty or unreadable. */
+/** A plan as stored: trimmed, within its limit, null when empty or not plain text. */
 function agentSetupPlanOf(value: unknown): string | null {
-  return typeof value === "string"
-    ? value.trim().slice(0, AGENT_SETUP_PLAN_MAX_LENGTH).trim() || null
-    : null;
+  if (typeof value !== "string") return null;
+  const plan = value.trim().slice(0, AGENT_SETUP_PLAN_MAX_LENGTH).trim();
+  return plan && AGENT_SETUP_PLAN_TEXT.test(plan) ? plan : null;
 }
 
 /**
@@ -252,7 +252,8 @@ export function agentSetupRecordOf(
     templateKey,
     describe,
     choice,
-    plan: agentSetupPlanOf(record.plan),
+    // Only a ready-made agent's Turn on adds a plan.
+    plan: templateKey ? agentSetupPlanOf(record.plan) : null,
     revision,
     activatedRevision:
       typeof record.activatedRevision === "number" ? counter(record.activatedRevision) : null,
@@ -270,7 +271,7 @@ export const AgentSetup = /* @__PURE__ */ defineSchema(() =>
     templateKey: z.string().nullable(),
     describe: z.string().nullable(),
     choice: AgentSetupChoice,
-    /** The plan agreed in the chat, which Turn on adds to the agent's Instructions; null for none. */
+    /** The plan the chat saved, which Turn on adds to the agent's Instructions; null for none. */
     plan: z.string().nullable().default(null),
     /** Bumped by every saved change; 0 is the choice the chat started with. */
     revision: z.number().int().nonnegative(),
@@ -312,7 +313,7 @@ export const UpdateAgentSetupRequest = /* @__PURE__ */ defineSchema(() =>
        */
       choice: AgentSetupChoice.optional(),
       /**
-       * The plan agreed in the chat, which Turn on adds to the agent's
+       * The plan the chat saved, which Turn on adds to the agent's
        * Instructions (a ready-made setup's only). Left out, the stored plan
        * stays; null or empty clears it.
        */

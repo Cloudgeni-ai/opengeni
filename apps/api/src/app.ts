@@ -163,8 +163,7 @@ import {
   reapManagedAuthIsolatedSessions,
   reapExpiredManagedAuthSessionSets,
   resolveSessionAdminAuthority,
-  sessionStartedByPerson,
-  getSessionAgentSetupMetadata,
+  sessionToolFacts,
   rlsContextForWorkspace,
   SessionRepositoryRemovedError,
   withSubscriptionAccountAdministrators,
@@ -344,7 +343,6 @@ import {
   buildOpenGeniMcpProtocolServer,
   buildOpenGeniMcpServer,
   isOpenGeniMcpProtocolOnlyMessage,
-  mcpMessageNeedsSetupChat,
   mcpMessageNeedsSlackBotAvailability,
   resolveSlackBotToolAvailability,
 } from "./mcp/server";
@@ -2622,12 +2620,14 @@ export function createAppComposition(
           typeof boundSessionId === "string"
             ? { accountId: grant.accountId, workspaceId, sessionId: boundSessionId }
             : null;
-        const [, [mcpDeps, startedByPerson, fullAccess, slackBotAvailable, setupChat]] =
+        const [, [mcpDeps, sessionFacts, fullAccess, slackBotAvailable]] =
           await alongsideAuthorization(authorizeBoundSession(), () =>
             Promise.all([
               resolveWorkspaceMcpRouteDeps(routeDeps, grant),
-              // Fixed for the session's life: a person started it themselves.
-              sessionScope ? sessionStartedByPerson(routeDeps.db, sessionScope) : false,
+              // Fixed for the session's life, read together: a person started
+              // it themselves, and its guided setup (a ready-made agent's setup
+              // chat lists its plan tool).
+              sessionScope ? sessionToolFacts(routeDeps.db, sessionScope) : null,
               // Live, as before: full access lists the tools whatever the selection.
               sessionScope
                 ? resolveSessionAdminAuthority(routeDeps.db, sessionScope).then(
@@ -2639,19 +2639,10 @@ export function createAppComposition(
               mcpRequestNeedsSlackBotAvailability(boundedRequest).then((needed) =>
                 needed ? resolveSlackBotToolAvailability(routeDeps.db, grant) : undefined,
               ),
-              // Fixed for the session's life: a ready-made agent's setup chat.
-              // Read only for a tool listing or its tool's call.
-              sessionScope
-                ? mcpRequestNeedsSetupChat(boundedRequest).then(async (needed) =>
-                    needed
-                      ? readyMadeAgentSetup(
-                          await getSessionAgentSetupMetadata(routeDeps.db, sessionScope),
-                        )
-                      : false,
-                  )
-                : false,
             ]),
           );
+        const startedByPerson = sessionFacts?.startedByPerson ?? false;
+        const setupChat = readyMadeAgentSetup(sessionFacts?.agentSetup ?? null);
         reads.handOffToToolDispatch();
         const mcp = buildOpenGeniMcpServer(mcpDeps, grant, {
           requestOrigin: new URL(c.req.url).origin,
@@ -3527,16 +3518,6 @@ async function mcpRequestNeedsSlackBotAvailability(request: Request): Promise<bo
     return false;
   }
   return (Array.isArray(body) ? body : [body]).some(mcpMessageNeedsSlackBotAvailability);
-}
-
-async function mcpRequestNeedsSetupChat(request: Request): Promise<boolean> {
-  let body: unknown;
-  try {
-    body = await request.clone().json();
-  } catch {
-    return false;
-  }
-  return (Array.isArray(body) ? body : [body]).some(mcpMessageNeedsSetupChat);
 }
 
 async function requireMcpAccessGrantAuthorization(

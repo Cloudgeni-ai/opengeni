@@ -15,8 +15,8 @@ import {
   createAgent,
   createDb,
   createSession,
-  getSessionAgentSetupMetadata,
   getSessionCanUseChain,
+  sessionToolFacts,
   withSessionRlsActorContext,
   type DbClient,
 } from "@opengeni/db";
@@ -806,6 +806,19 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(again.status, JSON.stringify(again.json)).toBe(200);
     expect(again.json.agentCreated).toBe(false);
+    // Once fixed, the plan can't change: a later call (a trigger retried,
+    // another view) needn't name it, and still adds nothing.
+    for (const plan of [undefined, null, "Other."]) {
+      const later = await call(alice, "POST", `${path}/activate`, {
+        expectedRevision: 3,
+        ...(plan === undefined ? {} : { plan }),
+      });
+      expect(later.status, JSON.stringify(later.json)).toBe(200);
+      expect(later.json).toMatchObject({
+        agentCreated: false,
+        setup: { plan: "Close duplicates only." },
+      });
+    }
     // Plain text only.
     expect(
       (await call(alice, "PUT", path, { expectedRevision: 3, plan: "Close\u0000 duplicates." }))
@@ -921,14 +934,12 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       )[0]!.count;
 
     // Which chats list it: a ready-made agent's setup only.
-    const kind = async (sessionId: string, workspaceId = workspace.workspaceId) =>
-      readyMadeAgentSetup(
-        await getSessionAgentSetupMetadata(client.db, { workspaceId, sessionId }),
-      );
+    const kind = async (sessionId: string, scope: Workspace = workspace) =>
+      readyMadeAgentSetup((await sessionToolFacts(client.db, { ...scope, sessionId })).agentSetup);
     expect(await kind(chat)).toBe(true);
     expect(await kind(described)).toBe(false);
     expect(await kind(plainChat.json.id)).toBe(false);
-    expect(await kind(chat, (await freshWorkspace("elsewhere")).workspaceId)).toBe(false);
+    expect(await kind(chat, await freshWorkspace("elsewhere"))).toBe(false);
 
     // Saving changes only the plan, at the next revision, and tells open views.
     const reviewed = (await call(alice, "GET", path)).json.setup;
@@ -981,6 +992,103 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect((await call(alice, "GET", path)).json.setup).toMatchObject({
       revision: 6,
       plan: "Close duplicates, then label.",
+    });
+    // Each sign of on refuses alone: fixed before its agent is added, or an
+    // agent added that the setup hasn't noted yet.
+    const fixedChat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice,
+      revision: 2,
+      activatedRevision: 2,
+    });
+    await expect(tool(fixedChat)("A plan.")).rejects.toThrow("The agent is on");
+    const addedChat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice,
+      agentAdded: true,
+    });
+    await expect(tool(addedChat)("A plan.")).rejects.toThrow("The agent is on");
+    const pendingChat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    await createAgent(client.db, workspace, {
+      id: agentSetupAgentId(pendingChat),
+      visibility: "workspace",
+      ownerSubjectId: null,
+      organizationAccess: "none",
+      editAccess: "everyone",
+      name: "Pending triage",
+      description: "",
+      avatar: null,
+      instructions: "",
+      memoryEnabled: false,
+      templateKey: "triage",
+      origin: "app",
+      sourceSessionId: pendingChat,
+      createdBySubjectId: "user:alice",
+      maxPerWorkspace: 100,
+    });
+    await expect(tool(pendingChat)("A plan.")).rejects.toThrow("The agent is on");
+    for (const sessionId of [fixedChat, addedChat, pendingChat]) {
+      const [row] = await shared.admin<{ plan: unknown }[]>`
+        select metadata -> 'agentSetup' -> 'plan' as plan from sessions where id = ${sessionId}`;
+      expect(row!.plan).toBeNull();
+    }
+
+    // A save by the person between the tool's read and its own: the tool
+    // reads again and saves on top; it never overwrites the newer setup.
+    const racedChat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    const racedPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${racedChat}/agent-setup`;
+    let interleave: (() => Promise<void>) | null = async () => {
+      const put = await call(alice, "PUT", racedPath, {
+        expectedRevision: 0,
+        choice: { ...choice, tools: ["github.com"] },
+      });
+      expect(put.status, JSON.stringify(put.json)).toBe(200);
+    };
+    const racedDeps = {
+      ...deps,
+      db: new Proxy(deps.db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver);
+          if (property !== "transaction" || typeof value !== "function") return value;
+          return async (...args: unknown[]) => {
+            const result = await value.apply(target, args);
+            // Right after the tool's first read of the setup.
+            if (!result || typeof result !== "object" || !("agentSetup" in result)) return result;
+            const run = interleave;
+            interleave = null;
+            if (run) await run();
+            return result;
+          };
+        },
+      }),
+    } as ApiRouteDeps;
+    const racedServer = buildOpenGeniMcpServer(
+      racedDeps,
+      {
+        ...workspace,
+        subjectId: "worker:first-party-mcp",
+        permissions: ["workspace:read", "sessions:create", "sessions:read"],
+        metadata: { delegated: true, sessionId: racedChat, firstPartyMcpTools: [] },
+      },
+      { setupChat: true },
+    ) as unknown as {
+      _registeredTools: Record<
+        string,
+        { handler: (args: unknown, extra: unknown) => Promise<{ content: { text: string }[] }> }
+      >;
+    };
+    const racedSave = JSON.parse(
+      (await racedServer._registeredTools.agent_setup_plan_save!.handler({ plan: "Raced." }, {}))
+        .content[0]!.text,
+    );
+    expect(interleave).toBeNull();
+    expect(racedSave).toEqual({ plan: "Raced.", revision: 2 });
+    expect((await call(alice, "GET", racedPath)).json.setup).toMatchObject({
+      revision: 2,
+      plan: "Raced.",
+      choice: { tools: ["github.com"] },
     });
 
     // Outside a ready-made agent's setup, it refuses.

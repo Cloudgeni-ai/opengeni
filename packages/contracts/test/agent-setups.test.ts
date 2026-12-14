@@ -162,6 +162,12 @@ describe("agent setup records", () => {
     expect(read("p".repeat(AGENT_SETUP_PLAN_MAX_LENGTH + 50))).toHaveLength(
       AGENT_SETUP_PLAN_MAX_LENGTH,
     );
+    // One a save would refuse reads as none: not plain text, or a described setup's.
+    expect(read("Check\u0000 first.")).toBeNull();
+    expect(
+      agentSetupRecordOf({ agentSetup: { v: 1, describe: "An agent", choice, plan: "A plan." } })
+        ?.plan,
+    ).toBeNull();
 
     const plan = UpdateAgentSetupRequest.parse({ expectedRevision: 2, plan: " A plan. " });
     expect(plan).toEqual({ expectedRevision: 2, plan: "A plan." });

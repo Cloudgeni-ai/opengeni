@@ -772,8 +772,8 @@ export type McpServerOptions = {
   slackBotAvailable?: boolean | undefined;
   /**
    * The bound session is a ready-made agent's guided setup chat, resolved by
-   * the route (`readyMadeAgentSetup`) for a tool listing or a setup tool's
-   * call. Only such a chat lists `agent_setup_plan_save`; omitted, it isn't.
+   * the route (`readyMadeAgentSetup`). Only such a chat lists
+   * `agent_setup_plan_save`; omitted, it isn't.
    */
   setupChat?: boolean | undefined;
   /**
@@ -835,20 +835,6 @@ export function mcpMessageNeedsSlackBotAvailability(message: unknown): boolean {
   const name =
     params && typeof params === "object" ? (params as { name?: unknown }).name : undefined;
   return typeof name === "string" && name.startsWith("slack_bot_");
-}
-
-/**
- * Whether one JSON-RPC message's answer depends on the session being a
- * ready-made agent's setup chat: a tool listing, or a call of its tool.
- */
-export function mcpMessageNeedsSetupChat(message: unknown): boolean {
-  if (!message || typeof message !== "object" || Array.isArray(message)) return false;
-  const { method, params } = message as { method?: unknown; params?: unknown };
-  if (method === "tools/list") return true;
-  if (method !== "tools/call") return false;
-  const name =
-    params && typeof params === "object" ? (params as { name?: unknown }).name : undefined;
-  return name === "agent_setup_plan_save";
 }
 
 const ORCHESTRATION_FAILURE_CODE_MAX_LENGTH = 128;

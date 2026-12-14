@@ -29,7 +29,6 @@ import { createAttemptToolEnvironment, generateCodemodeDeclarations } from "@ope
 import {
   buildOpenGeniMcpServer,
   grantMayListSlackBotTools,
-  mcpMessageNeedsSetupChat,
   mcpMessageNeedsSlackBotAvailability,
   resolveSlackBotToolAvailability,
   slackBotFileContentResult,
@@ -2150,21 +2149,6 @@ describe("a ready-made agent's setup chat saves its plan", () => {
     expect(schema.safeParse({ plan: "x".repeat(1_001) }).success).toBe(false);
     expect(schema.safeParse({ plan: "bad\u0000" }).success).toBe(false);
     expect(schema.safeParse({}).success).toBe(false);
-  });
-
-  test("the chat kind is read only for a tool listing or the tool's call", () => {
-    const call = (name: unknown) => ({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name },
-    });
-    expect(mcpMessageNeedsSetupChat({ jsonrpc: "2.0", id: 1, method: "tools/list" })).toBe(true);
-    expect(mcpMessageNeedsSetupChat(call(PLAN_TOOL))).toBe(true);
-    expect(mcpMessageNeedsSetupChat(call("knowledge_search"))).toBe(false);
-    expect(mcpMessageNeedsSetupChat({ jsonrpc: "2.0", method: "initialize" })).toBe(false);
-    for (const malformed of [null, "tools/list", [{ method: "tools/list" }]])
-      expect(mcpMessageNeedsSetupChat(malformed)).toBe(false);
   });
 
   test("a setup chat is one with a ready-made agent's setup", () => {
