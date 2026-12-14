@@ -1,5 +1,11 @@
 # @opengeni/interaction
 
+## 6.56.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.56.1
+
 ## 6.56.0
 
 ### Patch Changes
