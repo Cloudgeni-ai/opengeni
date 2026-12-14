@@ -2033,6 +2033,71 @@ test("an alert setup with a webhook already in the workspace shows its URL befor
   expect(client.calls.filter((call) => call[0] === "createEventSource")).toHaveLength(0);
 });
 
+async function openAlertWith(sources: Record<string, unknown>[]) {
+  const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
+  const client = fakeAgentsClient([], { templates: [incident], eventSources: sources } as never);
+  withSetupServer(client, alert, "incident-responder");
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        ...GITHUB_ON,
+        clientConfig: { eventTriggers: { enabled: true } },
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(alert, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Set up its trigger").click());
+  await flush();
+  await flush();
+  return { client, dialog: document.querySelector<HTMLElement>("[role='dialog']")! };
+}
+
+test("a webhook turned off before the step opens counts as none: Create webhook, not an empty picker", async () => {
+  const { client, dialog } = await openAlertWith([
+    {
+      id: "source-off",
+      name: "Old alerts",
+      kind: "webhook",
+      adapter: "standard",
+      status: "disabled",
+      webhookUrl: "https://hooks.example.com/source-off",
+    },
+  ]);
+  expect(button(dialog, "Create webhook")).toBeTruthy();
+  expect(dialog.textContent).not.toContain("Old alerts");
+  expect(dialog.querySelector("[data-agent-trigger-webhook]")).toBeNull();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  expect(client.calls.filter((call) => call[0] === "createEventSource")).toHaveLength(1);
+  expect(button(dialog, "Turn on")).toBeTruthy();
+});
+
+test("a shared webhook its viewer may only use names who has its secret, with no rotate link", async () => {
+  const hook = {
+    id: "source-shared",
+    name: "Alerts",
+    kind: "webhook",
+    adapter: "standard",
+    status: "active",
+    webhookUrl: "https://hooks.example.com/source-shared",
+  };
+  const shared = await openAlertWith([{ ...hook, viewerAccess: "use" }]);
+  expect(shared.dialog.querySelector("[data-agent-trigger-webhook-page]")).toBeNull();
+  expect(shared.dialog.textContent).toContain("Its owner or a workspace admin has its secret.");
+  await unmount();
+  // One they may change links to its page, where they can rotate it.
+  const own = await openAlertWith([{ ...hook, viewerAccess: "manage" }]);
+  expect(own.dialog.querySelector("[data-agent-trigger-webhook-page]")).not.toBeNull();
+  expect(own.dialog.textContent).not.toContain("Its owner or a workspace admin");
+});
+
 test("a setup's trigger step offers no Chat choice, says each run starts a new chat, and keeps its Note", async () => {
   const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
   const client = fakeAgentsClient([], {

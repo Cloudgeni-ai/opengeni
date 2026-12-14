@@ -1145,7 +1145,9 @@ should do" box, then the Ready-made cards). Code:
   the workspace) shows its URL above its source; its signing secret shows
   only once, when it is created, and isn't kept while the step is closed;
   without it, the URL's hint links to the source's page (in a new tab) to
-  rotate it. A refusal before anything
+  rotate it, for someone who may change it (someone who may only use it reads
+  that its owner or a workspace admin has it). A turned-off webhook counts as
+  none: the step offers **Create webhook** and doesn't list it. A refusal before anything
   is added (a plan saved since, a stale revision) returns to the review, which
   says why; when only the plan changed and the choice is the same, the next
   **Set up its trigger** reopens the step with its picks kept, approving the

@@ -739,6 +739,17 @@ function AgentTriggerDialogBody({
       : chosenWebhook?.webhookUrl
         ? { sourceId: chosenWebhook.id, url: chosenWebhook.webhookUrl }
         : null;
+  // Its secret, when not shown here: a standard webhook's page rotates it for
+  // whoever may change it (one just made has no access level yet and is theirs).
+  const shownSource = shownWebhook
+    ? formSources?.find((source) => source.id === shownWebhook.sourceId)
+    : undefined;
+  const rotate: "page" | "owner" | undefined =
+    shownSource?.adapter !== "standard"
+      ? undefined
+      : shownSource.viewerAccess === "use"
+        ? "owner"
+        : "page";
   // The full form can start at a source the person has (not a stand-in).
   const fullFormSourceId =
     !activeSuggestion &&
@@ -941,7 +952,9 @@ function AgentTriggerDialogBody({
           // An outcome asks for its source only while it has none.
           (!outcomeSuggestion || draft.events.triggers.some((trigger) => !trigger.sourceId)) ? (
           <div className="flex min-w-0 flex-col gap-4">
-            {shownWebhook ? <WebhookCreated workspaceId={workspaceId} {...shownWebhook} /> : null}
+            {shownWebhook ? (
+              <WebhookCreated workspaceId={workspaceId} rotate={rotate} {...shownWebhook} />
+            ) : null}
             <SuggestionSources
               draft={draft}
               sources={formSources}
@@ -953,7 +966,9 @@ function AgentTriggerDialogBody({
           </div>
         ) : outcomeSuggestion && !showEvents ? null : (
           <div className="flex min-w-0 flex-col gap-2">
-            {shownWebhook ? <WebhookCreated workspaceId={workspaceId} {...shownWebhook} /> : null}
+            {shownWebhook ? (
+              <WebhookCreated workspaceId={workspaceId} rotate={rotate} {...shownWebhook} />
+            ) : null}
             {pasted && pickedSource ? (
               <SecretSet
                 name={pasted.secretName}
@@ -1124,26 +1139,32 @@ function refusesIdempotencyKey(error: unknown): boolean {
 
 /**
  * The webhook's URL, and its signing secret, shown once when it is made.
- * Without it (made before, or by another tab), its page can rotate it.
+ * Without it (made before, or by another tab), its page can rotate it for
+ * whoever may change it; someone who may only use it asks who can.
  */
 function WebhookCreated({
   workspaceId,
   sourceId,
   url,
   secret,
+  rotate,
 }: {
   workspaceId: string;
   sourceId: string;
   url: string;
   secret?: string | undefined;
+  /** Without its secret: `page` links to its page, `owner` names who has it. */
+  rotate?: "page" | "owner" | undefined;
 }) {
   return (
     <div data-agent-trigger-webhook="" className="flex min-w-0 flex-col gap-2">
       <Field
         label="Webhook URL"
         hint={
-          secret ? (
+          secret || !rotate ? (
             "Send events here."
+          ) : rotate === "owner" ? (
+            "Send events here. Its owner or a workspace admin has its secret."
           ) : (
             <>
               Send events here. Need its secret? Rotate it on{" "}
@@ -1239,7 +1260,8 @@ function SuggestionSources({
         }
         const fitting = (sources ?? []).filter(
           (source) =>
-            source.id === trigger.sourceId || !wanted || eventSourceFitsTemplate(wanted, source),
+            source.id === trigger.sourceId ||
+            (source.status !== "disabled" && (!wanted || eventSourceFitsTemplate(wanted, source))),
         );
         return (
           <Field

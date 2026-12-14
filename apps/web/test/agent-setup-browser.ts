@@ -629,6 +629,44 @@ try {
           ) && !(await dialog.innerText()).includes("New chat each run"),
           `${what}: the setup's trigger step says each run starts a new chat, with no Chat choice`,
         );
+        check(
+          (await dialog.locator("[data-agent-trigger-webhook-page]").getAttribute("target")) ===
+            "_blank",
+          `${what}: a webhook they may change links to its page to rotate its secret`,
+        );
+        await page.context().close();
+
+        // One they may only use: who has its secret, never a Rotate they can't reach.
+        page = await open(
+          `view=review&template=incident-responder&when=alerts&webhook=shared&theme=${theme}`,
+          width,
+        );
+        dialog = page.locator("[role='dialog']");
+        await page.locator("[data-turn-on]").click();
+        await dialog.getByRole("button", { name: "Turn on", exact: true }).waitFor();
+        await shot(page, "shared");
+        check(
+          (await dialog.locator("[data-agent-trigger-webhook-page]").count()) === 0 &&
+            (await dialog.innerText()).includes("Its owner or a workspace admin has its secret."),
+          `${what}: a webhook they may only use names who has its secret, with no rotate link`,
+        );
+        await page.context().close();
+
+        // One turned off before the step opens counts as none: Create webhook.
+        page = await open(
+          `view=review&template=incident-responder&when=alerts&webhook=off&theme=${theme}`,
+          width,
+        );
+        dialog = page.locator("[role='dialog']");
+        await page.locator("[data-turn-on]").click();
+        await dialog.getByRole("button", { name: "Create webhook", exact: true }).waitFor();
+        await shot(page, "off");
+        check(
+          (await dialog.locator("[data-agent-trigger-webhook]").count()) === 0 &&
+            !(await dialog.innerText()).includes("hooks.example.com/source-hook") &&
+            (await calls(page, "createEventSource")) === 0,
+          `${what}: a webhook turned off before the step opens counts as none`,
+        );
         await page.context().close();
       }
     }
