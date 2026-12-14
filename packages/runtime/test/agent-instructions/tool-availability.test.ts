@@ -23,7 +23,7 @@ import {
   KNOWLEDGE_GUIDANCE,
   knowledgeGuidance,
 } from "../../src/agent-instructions/modules/knowledge";
-import { ATTACH_NAMED_REPOSITORY_GUIDANCE } from "../../src/agent-instructions/modules/sandbox";
+import { attachNamedRepositoryGuidance } from "../../src/agent-instructions/modules/sandbox";
 import { ALL_RESOURCES } from "./prompt-sentences";
 
 /** Every first-party tool a modular prompt clause names. */
@@ -250,7 +250,10 @@ describe("modular prompt: tool-specific clauses", () => {
   });
 
   test("a managed sandbox is told to attach a named GitHub repository; a Connected Machine alone is not", () => {
-    const render = (resources: Partial<typeof ALL_RESOURCES>) =>
+    const render = (
+      resources: Partial<typeof ALL_RESOURCES>,
+      toolAvailability?: AgentPromptToolAvailability,
+    ) =>
       composeModularAgentInstructions({
         capabilities: allAgentCapabilities(),
         renderer: "opengeni",
@@ -259,11 +262,28 @@ describe("modular prompt: tool-specific clauses", () => {
         // bullet is for, where the repositories module renders nothing.
         resources: { ...ALL_RESOURCES, repositories: false, gitCredentials: false, ...resources },
         codemode: undefined,
+        ...(toolAvailability ? { toolAvailability } : {}),
       }).composed;
-    expect(render({ connectedMachine: false })).toContain(ATTACH_NAMED_REPOSITORY_GUIDANCE);
-    expect(render({ connectedMachine: false })).not.toContain("# Repositories and Git");
+    const managed = render({ connectedMachine: false });
+    expect(managed).toContain(attachNamedRepositoryGuidance(true));
+    expect(managed).toContain("Load both with `tool_search`");
+    expect(managed).not.toContain("# Repositories and Git");
+    // The system prompt follows the chat's home backend, so the bullet stays
+    // after a move onto a Connected Machine. It names the managed sandbox, and
+    // the workspace layout there says such guidance does not apply.
+    expect(attachNamedRepositoryGuidance(true)).toStartWith("In a managed sandbox, ");
+    expect(attachNamedRepositoryGuidance(false)).toStartWith("In a managed sandbox, ");
     // A Connected Machine owns its own checkouts.
     expect(render({ managedSandbox: false })).not.toContain("github_repository_attach");
+    // No search router: the two tools are attached directly, and no clause
+    // sends the agent through a tool it does not have.
+    const withoutSearch = render(
+      { connectedMachine: false },
+      { unavailable: [], toolSearchAbsent: true },
+    );
+    expect(withoutSearch).toContain(attachNamedRepositoryGuidance(false));
+    expect(withoutSearch).toContain("ask to attach it with `github_repository_attach`");
+    expect(names(withoutSearch, "tool_search")).toBe(false);
   });
 
   test("absent goal tools keep goal ownership and a truthful completion rule", () => {

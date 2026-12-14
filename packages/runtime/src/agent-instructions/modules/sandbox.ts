@@ -3,6 +3,7 @@ import {
   bullets,
   hasSandbox,
   sentences,
+  toolSearchAvailable,
   toolsAvailable,
   type AgentPromptContext,
   type AgentPromptModule,
@@ -19,9 +20,20 @@ export const APPLY_PATCH_THEN_GUIDANCE =
  * GitHub app's access, and the repositories guidance then applies. Rendered
  * only with workspace connectors, while both tools may exist; a Connected
  * Machine owns its own checkouts.
+ *
+ * The text names the managed sandbox because the system prompt follows the
+ * chat's home backend: after a move onto a Connected Machine the bullet is
+ * still here, and the workspace layout there says that guidance about managed
+ * sandboxes does not apply (`workspaceFilesystemLayout`).
  */
-export const ATTACH_NAMED_REPOSITORY_GUIDANCE =
-  "When the person asks you to change a GitHub repository that is not mounted in this chat, load `github_repositories_list` and `github_repository_attach` with `tool_search` and ask to attach it before working on it; a copy you clone yourself usually has no credentials to push. If it cannot be attached, clone it and say the changes are not pushed.";
+export function attachNamedRepositoryGuidance(toolSearch: boolean): string {
+  return sentences(
+    "In a managed sandbox, when the person asks you to change a GitHub repository that is not mounted in this chat, ask to attach it with `github_repository_attach` before working on it (`github_repositories_list` shows what can be attached); a copy you clone yourself usually has no credentials to push.",
+    // Only a session with the search router has deferred tools to load.
+    toolSearch && "Load both with `tool_search` if they are not in context.",
+    "If it cannot be attached, clone it and say the changes are not pushed.",
+  );
+}
 
 function workspacePathRule(context: AgentPromptContext): string {
   const { managedSandbox, connectedMachine } = context.resources;
@@ -68,7 +80,7 @@ export const sandboxModule: AgentPromptModule = {
         context.resources.managedSandbox &&
           context.capabilities.workspaceConnectors &&
           toolsAvailable(context, ["github_repositories_list", "github_repository_attach"]) &&
-          ATTACH_NAMED_REPOSITORY_GUIDANCE,
+          attachNamedRepositoryGuidance(toolSearchAvailable(context)),
         "Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; they make the output noisy for the user.",
         "Exercise caution when escaping text for exec_command calls - backticks and `$()` passed to shell command input will still execute. DO NOT use escape sequences that risk accidental exposure of sensitive data in tool call outputs.",
         "When declaring env vars or script variables, always avoid common system options. Never repurpose `$HOME` or `$home`. Instead, use a task-specific variable name.",
