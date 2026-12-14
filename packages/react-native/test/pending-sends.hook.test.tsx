@@ -1,12 +1,23 @@
 import { expect, test } from "bun:test";
 import { act, useState } from "react";
-import { OpenGeniApiError, type ChatClient, type SessionEvent } from "@opengeni/sdk";
+import {
+  OpenGeniApiError,
+  type ChatClient,
+  type FileAsset,
+  type SendMessageInput,
+  type SessionEvent,
+  type SubmitComposerDraftRequest,
+} from "@opengeni/sdk";
 import { useComposer, type ComposerControllerState } from "@opengeni/react/session";
-import { flush, registerDom, renderComponent } from "../../react/test/render-hook";
-import { fakeClient, WORKSPACE_ID } from "../../react/test/fake-client";
+import { actRun, flush, registerDom, renderComponent } from "../../react/test/render-hook";
+import { fakeClient, fakeTurn, WORKSPACE_ID } from "../../react/test/fake-client";
 import type { OpenGeniReactNativeAdapters } from "../src/adapters";
 import { OpenGeniReactNativeProvider } from "../src/environment";
 import { OpenGeniNativePendingSends, useNativeOpenChat } from "../src/pending-sends";
+import {
+  useOpenGeniNativeSession,
+  type OpenGeniNativeSessionClient,
+} from "../src/use-native-session";
 
 /*
  * Messages written without a connection are sent by the app once it is
@@ -90,6 +101,227 @@ function server() {
   });
   return { state, client };
 }
+
+async function openNative(
+  composerOptions: Parameters<typeof useOpenGeniNativeSession>[0]["composerOptions"],
+) {
+  const storage = new Map<string, string>();
+  const sessionId = crypto.randomUUID();
+  const { state, client } = server();
+  const requests: SubmitComposerDraftRequest[] = [];
+  const submit = client.submitComposerDraft;
+  client.submitComposerDraft = async (workspace, session, request) => {
+    requests.push(request);
+    return submit(workspace, session, request);
+  };
+  client.getSession = async () => ({ id: sessionId, status: "idle" }) as never;
+  client.getQueue = async () => ({ items: [], pendingInputs: [] }) as never;
+  client.listHumanInputRequests = async () => [];
+  client.findGoal = async () => null;
+  client.getSessionLineage = async () => ({ ancestors: [], children: [], truncated: false });
+  client.streamEvents = async function* (_workspace, _session, options) {
+    await new Promise<void>((resolve) =>
+      options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    yield* [];
+  };
+  client.steerMessage = async (workspace, session, input) => ({
+    accepted: await client.sendMessage(workspace, session, input),
+    turn: fakeTurn({ sessionId }),
+    routing: "accepted_for_steering",
+    replay: false,
+    interruptionCount: 0,
+    receipt: {} as never,
+  });
+  let current!: ReturnType<typeof useOpenGeniNativeSession>;
+  function Probe() {
+    current = useOpenGeniNativeSession({
+      client: client as unknown as OpenGeniNativeSessionClient<ChatClient>,
+      workspaceId: WORKSPACE_ID,
+      sessionId,
+      composerOptions,
+      readThrough: null,
+      offlineSendQueue: true,
+    });
+    return null;
+  }
+  const view = await renderComponent(
+    <OpenGeniReactNativeProvider adapters={adapters(storage)}>
+      <Probe />
+    </OpenGeniReactNativeProvider>,
+  );
+  await flush(10);
+  return { ...view, chat: () => current, requests, client, state, storage };
+}
+
+test("identical sends before a render bind the selection to the right local operation", async () => {
+  const submitted: SendMessageInput[] = [];
+  let selection: string | undefined;
+  const view = await openNative({
+    sendExtras: () => (selection ? { modelContext: selection } : {}),
+    onSubmitted: (_text, input) => {
+      submitted.push(input);
+      selection = undefined;
+    },
+  });
+  try {
+    view.state.online = false;
+    await actRun(async () => {
+      const { composer } = view.chat();
+      const first = composer.send("Explain this");
+      selection = "second record";
+      const second = composer.send("Explain this");
+      expect(view.requests).toHaveLength(0);
+      expect(submitted.map((input) => input.text)).toEqual(["Explain this", "Explain this"]);
+      expect(submitted.map((input) => input.modelContext)).toEqual([undefined, "second record"]);
+      expect(selection).toBeUndefined();
+      selection = "another record";
+      expect(await Promise.all([first, second])).toEqual([true, true]);
+    });
+    await flush(2_000);
+    expect(view.state.accepted).toHaveLength(0);
+    expect(view.requests.length).toBeGreaterThan(0);
+    expect(submitted[0]!.clientEventId).toBeTruthy();
+    expect(submitted[1]!.clientEventId).toBeTruthy();
+    expect(submitted[1]!.clientEventId).not.toBe(submitted[0]!.clientEventId);
+    for (const request of view.requests) {
+      expect(request.clientEventId).toBe(submitted[0]!.clientEventId);
+      expect(request.modelContext).toBeUndefined();
+    }
+    const attempts = view.requests.length;
+    view.state.online = true;
+    await flush(10_000);
+    expect(view.state.accepted).toHaveLength(2);
+    expect(submitted).toHaveLength(2);
+    expect(selection).toBe("another record");
+    expect(
+      view.requests
+        .slice(attempts)
+        .map(({ clientEventId, modelContext }) => [clientEventId, modelContext]),
+    ).toEqual([
+      [submitted[0]!.clientEventId, undefined],
+      [submitted[1]!.clientEventId, "second record"],
+    ]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("blocked uploads keep the selection; Queue merges files and Steer reports its own input", async () => {
+  const submitted: SendMessageInput[] = [];
+  const hostFile = { kind: "file" as const, fileId: crypto.randomUUID() };
+  const photo = {
+    id: crypto.randomUUID(),
+    filename: "photo.jpg",
+    contentType: "image/jpeg",
+  } as FileAsset;
+  const reported: unknown[] = [];
+  const originalReport = globalThis.reportError;
+  const observerError = new Error("observer failed");
+  let selection = "selected record";
+  const view = await openNative({
+    sendExtras: () => (selection ? { modelContext: selection, resources: [hostFile] } : {}),
+    onSubmitted: (_text, input) => {
+      submitted.push(input);
+      selection = "";
+      if (submitted.length === 1) throw observerError;
+      return Promise.reject(observerError);
+    },
+  });
+  try {
+    globalThis.reportError = (error) => void reported.push(error);
+    let finishUpload!: (file: FileAsset) => void;
+    view.client.uploadFile = () =>
+      new Promise((resolve) => {
+        finishUpload = resolve;
+      });
+    let adding!: Promise<void>;
+    await actRun(() => {
+      adding = view.chat().attachments.addFiles([
+        {
+          id: "upload",
+          uri: "file:///photo.jpg",
+          name: "photo.jpg",
+          contentType: "image/jpeg",
+          sizeBytes: 3,
+          kind: "image",
+        },
+      ]);
+    });
+    expect(view.chat().attachments.hasUnresolved).toBe(true);
+    expect(await actRun(() => view.chat().composer.send())).toBe(false);
+    expect(await actRun(() => view.chat().composer.steer("Wait"))).toBe(false);
+    expect(submitted).toHaveLength(0);
+    await actRun(async () => {
+      finishUpload(photo);
+      await adding;
+    });
+    expect(await actRun(() => view.chat().composer.sendToQueue!())).toBe(true);
+    expect(view.chat().attachments.readyResources).toEqual([]);
+    await flush(50);
+    selection = "next record";
+    expect(await actRun(() => view.chat().composer.steer("Change direction"))).toBe(true);
+    expect(submitted).toHaveLength(2);
+    expect(reported).toEqual([observerError, observerError]);
+    expect(view.state.accepted).toHaveLength(2);
+    expect(view.requests[0]).toMatchObject({
+      clientEventId: submitted[0]!.clientEventId,
+      delivery: "send",
+      modelContext: "selected record",
+      resources: [hostFile, { kind: "file", fileId: photo.id }],
+    });
+    expect(view.requests[1]).toMatchObject({
+      clientEventId: submitted[1]!.clientEventId,
+      delivery: "steer",
+      modelContext: "next record",
+      resources: [hostFile],
+    });
+  } finally {
+    globalThis.reportError = originalReport;
+    await view.unmount();
+  }
+});
+
+test("a native send with an unknown outcome keeps its ID and context after restart", async () => {
+  const submitted: SendMessageInput[] = [];
+  const view = await openNative({
+    sendExtras: { modelContext: "original record" },
+    onSubmitted: (_text, input) => void submitted.push(input),
+  });
+  try {
+    view.state.online = false;
+    expect(await actRun(() => view.chat().composer.send("Explain this"))).toBe(true);
+    await flush(2_000);
+    expect(view.chat().composer.optimisticMessages![0]?.waiting).toBe("connection");
+    expect(view.requests.length).toBeGreaterThan(0);
+    expect(submitted).toHaveLength(1);
+  } finally {
+    await view.unmount();
+  }
+  // The native provider restores the browser primitives after child cleanup.
+  await flush(10);
+  const attempts = view.requests.length;
+  view.state.online = true;
+  const restarted = await renderComponent(
+    <OpenGeniReactNativeProvider adapters={adapters(view.storage)}>
+      <OpenGeniNativePendingSends client={view.client as unknown as ChatClient} />
+    </OpenGeniReactNativeProvider>,
+  );
+  try {
+    await flush(10_000);
+    expect(view.state.accepted).toHaveLength(1);
+    expect(view.requests).toHaveLength(attempts + 1);
+    for (const request of view.requests) {
+      expect(request).toMatchObject({
+        clientEventId: submitted[0]!.clientEventId,
+        modelContext: "original record",
+      });
+    }
+    expect(submitted).toHaveLength(1);
+  } finally {
+    await restarted.unmount();
+  }
+});
 
 function Chat({
   client,

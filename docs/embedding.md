@@ -806,6 +806,11 @@ date or time in `modelContext`. Initial
 later delegation or finalized transcript entry instead. Values are trimmed,
 non-empty, and capped at 32768 characters.
 
+For the stock React Native composer, pass `composerOptions.sendExtras` to
+`useOpenGeniNativeSession` and use `composerOptions.onSubmitted` to associate
+the captured context with its local `clientEventId` before delivery. See the
+[native selection example](../packages/react-native/README.md#attach-the-current-selection-to-a-message).
+
 ## Ports
 
 ### Identity Resolver Chain

@@ -98,6 +98,36 @@ screen readers. The default is no mark.
 />
 ```
 
+### Attach the current selection to a message
+
+Use `composerOptions` on `useOpenGeniNativeSession` to capture a selection at
+Send, even when two messages have identical text or delivery is delayed.
+
+```tsx
+const controller = useOpenGeniNativeSession({
+  client,
+  workspaceId,
+  sessionId,
+  composerOptions: {
+    sendExtras: () => ({ modelContext: selectionRef.current }),
+    onSubmitted: (_text, { clientEventId, modelContext }) => {
+      if (clientEventId && modelContext) rememberSelection(clientEventId, modelContext);
+      selectionRef.current = undefined;
+    },
+  },
+});
+```
+
+Here `selectionRef.current` holds a short string or `undefined`. Keep the
+getter pure and synchronous: it can also run during render. `onSubmitted`
+runs synchronously for a fresh Send, Queue or Steer, not for a blocked send
+or a retry of the same operation. It reports local submission, not server
+acceptance. Treat the input as read-only. Ready native files are added to any
+host resources; unresolved uploads still block submission.
+
+`modelContext` goes to the model as part of this user message and is retained
+with it, including in the offline queue. It is not a secret or an instruction.
+
 ### Sending without a connection
 
 Pass `offlineSendQueue: true` to `useOpenGeniNativeSession` to keep messages

@@ -27,6 +27,7 @@ import {
   type SessionReadClientLike,
   type TimelineGroup,
   type TimelineItem,
+  type UseComposerOptions,
   type UseSessionResult,
   type UseSessionLineageResult,
 } from "@opengeni/react/session";
@@ -138,6 +139,12 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
   sessionId: string;
   mcpApprovalPolicyServerId?: string;
   /**
+   * Add per-message context and observe the exact local submission before
+   * delivery. A sendExtras getter must be pure: the composer also reads it
+   * during render. Native uploads still block sending and contribute files.
+   */
+  composerOptions?: Pick<UseComposerOptions, "sendExtras" | "onSubmitted"> | undefined;
+  /**
    * What an ordinary Send does while the agent is working: `queue` (default)
    * runs it after the current turn; `steer` has the agent read it within
    * seconds (a reply still being written stops; running tools are not cut off).
@@ -202,6 +209,8 @@ export function useOpenGeniNativeSession(
     files: environment.adapters.files,
     crypto: environment.adapters.crypto,
   });
+  const host = input.composerOptions;
+  const files = nativeComposerAttachmentCallbacks(attachments);
   const composer = useComposer(input.sessionId, {
     client: input.client,
     workspaceId: input.workspaceId,
@@ -219,9 +228,19 @@ export function useOpenGeniNativeSession(
       }),
     busySend: input.busySend,
     offerQueue: input.offerQueue,
-    sendExtras: () => ({ resources: attachments.readyResources }),
+    sendExtras: () => {
+      const extras = typeof host?.sendExtras === "function" ? host.sendExtras() : host?.sendExtras;
+      return {
+        ...extras,
+        resources: [...(extras?.resources ?? []), ...attachments.readyResources],
+      };
+    },
     sendBlocked: () => attachments.hasUnresolved,
-    ...nativeComposerAttachmentCallbacks(attachments),
+    onSubmitted: (text, message) => {
+      files.onSubmitted(text, message);
+      return host?.onSubmitted?.(text, message);
+    },
+    onSent: files.onSent,
     offlineSendQueue: input.offlineSendQueue === true,
   });
   useNativeOpenChat(input.workspaceId, input.sessionId);
