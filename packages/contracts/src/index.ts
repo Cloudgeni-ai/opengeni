@@ -7619,6 +7619,8 @@ export type GitHubAppApiPort = {
     installationId: number;
     repositoryId: number;
     candidates: readonly string[];
+    /** Aborted when the caller stops waiting (a message send's time limit). */
+    signal?: AbortSignal | undefined;
   }) => Promise<string | null>;
   /**
    * Where the App sends its webhooks (null when it has no webhook URL) and the

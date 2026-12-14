@@ -2821,6 +2821,7 @@ function SessionChatPane(props: {
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
 }) {
   const chatPaneNavigate = useNavigate();
+  const showMessageRepositories = useSessionUiFeature("messageRepositories");
   const findEvents = useUiEventTarget("document");
   // Beside another chat, the page's key events reach this chat only while
   // it is the pane the person works in (lib/ui-events.tsx).
@@ -5162,6 +5163,7 @@ function SessionChatPane(props: {
                           <MessageTimeline
                             resolveLink={resolveLink}
                             followOwnSend={props.followOwnSend}
+                            showMessageRepositories={showMessageRepositories}
                             artifactScope={{
                               client: context.client,
                               workspaceId: props.session.workspaceId,

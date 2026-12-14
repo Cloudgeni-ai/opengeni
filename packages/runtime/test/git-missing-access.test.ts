@@ -35,6 +35,12 @@ type Box = ReturnType<typeof box>;
 /** `git credential fill` as git push asks, with no terminal (as in a sandbox command). */
 function fill(target: Box, path: string, env: Record<string, string | undefined> = {}) {
   const environment = isolatedGitEnvironment({ HOME: target.home, ...env });
+  // Run the real git, never a Git wrapper of the sandbox running this test,
+  // which would point the credential variables at that sandbox's own files.
+  environment.PATH = (environment.PATH ?? "")
+    .split(":")
+    .filter((entry) => !entry.endsWith("/.opengeni/bin"))
+    .join(":");
   if (env.GIT_CONFIG_SYSTEM) {
     delete environment.GIT_CONFIG_NOSYSTEM;
     environment.GIT_CONFIG_SYSTEM = env.GIT_CONFIG_SYSTEM;
@@ -102,6 +108,38 @@ function chatWithRepository() {
 }
 
 describe("Git without access to a github.com repository", () => {
+  // Regression (round-2 review): a box whose environment still names the old
+  // ~/.opengeni/git-token, with the token in the relocated credential
+  // directory, stopped Git at the image's system-level helper before the
+  // chat's askpass (which reads the relocated file) could answer.
+  test("a box that still names the old token path lets the chat's askpass answer", () => {
+    const { target, env } = chatWithRepository();
+    expect(readFileSync(join(target.credentials, "git-token"), "utf8")).toBe("ghs-attached");
+    // Only the image's system-level helper, reading this box's relocated
+    // credential directory; no chat helper list.
+    const helper = join(target.root, "opengeni-git-credential-missing");
+    writeFileSync(
+      helper,
+      readFileSync(IMAGE_HELPER, "utf8").replaceAll(
+        SANDBOX_PLATFORM_CREDENTIALS_DIR,
+        target.credentials,
+      ),
+      { mode: 0o755 },
+    );
+    const system = join(target.root, "system.gitconfig");
+    writeFileSync(system, `[credential "https://github.com"]\n\thelper = ${helper}\n`);
+    writeFileSync(join(target.home, ".gitconfig"), "");
+    const legacyEnvironment = {
+      ...env,
+      GIT_CONFIG_SYSTEM: system,
+      OPENGENI_GIT_TOKEN_FILE: join(target.home, ".opengeni", "git-token"),
+    };
+    const result = fill(target, "acme/other.git", legacyEnvironment);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("password=ghs-attached\n");
+    expect(result.stderr).not.toContain("so Git has no access");
+  });
+
   test("both images install the helper where the chat's own helper looks for it", () => {
     expect(spawnSync("sh", ["-n", IMAGE_HELPER]).status).toBe(0);
     for (const image of ["sandbox", "desktop"]) {

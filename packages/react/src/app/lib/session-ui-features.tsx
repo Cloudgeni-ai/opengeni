@@ -50,6 +50,11 @@ export type SessionUiFeatures = Readonly<{
    * the model, machine, Find and status, and the panel has a tab strip.
    */
   workbench: boolean;
+  /**
+   * A chip above each of the person's messages for every repository that
+   * message attached to the chat (picked in the composer or named in its text).
+   */
+  messageRepositories: boolean;
 }>;
 
 export type SessionUiPreset = "app" | "companion" | "embed";
@@ -66,6 +71,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: true,
     addCredits: true,
     workbench: true,
+    messageRepositories: true,
   },
   /**
    * First-party side panes (the Excel add-in): everything but admin access,
@@ -81,6 +87,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: true,
     addCredits: false,
     workbench: true,
+    messageRepositories: true,
   },
   /**
    * A customer product page (the default): the chat list, chats and composer,
@@ -98,6 +105,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: false,
     addCredits: true,
     workbench: false,
+    messageRepositories: false,
   },
 };
 

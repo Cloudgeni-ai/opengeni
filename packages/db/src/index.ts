@@ -51476,11 +51476,34 @@ export async function countLatestTurnsWithMessagePrefix(
     excludeTurnId: string;
     messageIdPrefix: string;
     limit: number;
+    /**
+     * Count only turns that finished after the session's goal was last set or
+     * resumed, so turns from before the current goal (or before a person
+     * resumed it) never count toward pausing it.
+     */
+    sinceGoalActivated?: boolean;
   },
 ): Promise<number> {
   const limit = Math.max(0, Math.floor(input.limit));
   if (limit === 0) return 0;
   return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    let finishedAfter: Date | null = null;
+    if (input.sinceGoalActivated) {
+      const [activation] = await scopedDb
+        .select({ createdAt: schema.sessionEvents.createdAt })
+        .from(schema.sessionEvents)
+        .where(
+          and(
+            eq(schema.sessionEvents.workspaceId, input.workspaceId),
+            eq(schema.sessionEvents.sessionId, input.sessionId),
+            inArray(schema.sessionEvents.type, ["goal.set", "goal.resumed"]),
+          ),
+        )
+        .orderBy(desc(schema.sessionEvents.sequence))
+        .limit(1);
+      // A goal with no activation on record (older rows): count every turn.
+      finishedAfter = activation?.createdAt ?? null;
+    }
     const turns = await scopedDb
       .select({ id: schema.sessionTurns.id })
       .from(schema.sessionTurns)
@@ -51490,6 +51513,7 @@ export async function countLatestTurnsWithMessagePrefix(
           eq(schema.sessionTurns.sessionId, input.sessionId),
           ne(schema.sessionTurns.id, input.excludeTurnId),
           sql`${schema.sessionTurns.finishedAt} is not null`,
+          ...(finishedAfter === null ? [] : [gt(schema.sessionTurns.finishedAt, finishedAfter)]),
         ),
       )
       .orderBy(

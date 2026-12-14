@@ -198,9 +198,16 @@ describe("repositories a message names", () => {
     expect((await together).map((r) => r.ref)).toEqual(["feature/signup", "feature/signup"]);
 
     // A lookup that never answers: the abort ends the wait, and an unresolved
-    // branch link attaches nothing.
+    // branch link attaches nothing. The lookup gets the same signal, so its
+    // GitHub requests stop too.
+    const lookupSignals: Array<AbortSignal | undefined> = [];
     const never = {
-      githubAppApi: { findRepositoryBranch: () => new Promise(() => {}) },
+      githubAppApi: {
+        findRepositoryBranch: (input: { signal?: AbortSignal }) => {
+          lookupSignals.push(input.signal);
+          return new Promise(() => {});
+        },
+      },
     } as unknown as ApiRouteDeps;
     const abort = new AbortController();
     const pending = selectMessageNamedRepositories(
@@ -212,5 +219,7 @@ describe("repositories a message names", () => {
     );
     abort.abort();
     expect(await pending).toEqual([]);
+    expect(lookupSignals.length).toBeGreaterThan(0);
+    expect(lookupSignals.every((signal) => signal?.aborted === true)).toBe(true);
   });
 });

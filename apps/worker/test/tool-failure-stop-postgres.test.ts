@@ -9,6 +9,7 @@ import {
   getSessionTurn,
   initializeSessionStartAtomically,
   listSessionEvents,
+  setSessionGoalStatusWithEvent,
   withSessionRlsActorContext,
 } from "@opengeni/db";
 import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
@@ -203,7 +204,19 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
       );
       return await attempt();
     };
-    return { ...(await attempt()), retry: attempt, next };
+    // A person pauses the goal and resumes it.
+    const pauseAndResumeGoal = async () => {
+      await setSessionGoalStatusWithEvent(client.db, workspaceId, session.id, {
+        status: "paused",
+        pausedReason: "user_pause",
+        event: { type: "goal.paused", actor: "api", reason: "user_pause" },
+      });
+      await setSessionGoalStatusWithEvent(client.db, workspaceId, session.id, {
+        status: "active",
+        event: { type: "goal.resumed", actor: "api" },
+      });
+    };
+    return { ...(await attempt()), retry: attempt, next, pauseAndResumeGoal };
   }
 
   const failed = () => ({
@@ -266,7 +279,12 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
     expect(actual.goal?.status).toBe("active");
     let latest = actual;
     for (let turn = 1; turn < turns; turn += 1) {
-      latest = { ...(await actual.next()), retry: actual.retry, next: actual.next };
+      latest = {
+        ...(await actual.next()),
+        retry: actual.retry,
+        next: actual.next,
+        pauseAndResumeGoal: actual.pauseAndResumeGoal,
+      };
       expect(latest.turn?.status).toBe("completed");
       expect(latest.result.turnId).not.toBe(actual.result.turnId);
       expect(latest.goal?.status).toBe(turn === turns - 1 ? "paused" : "active");
@@ -297,6 +315,24 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
     const stopped = await actual.next();
     expect(stopped.turn?.status).toBe("completed");
     expect(stopped.model.calls).toBe(3 * SAME_TOOL_FAILURE_LIMIT + 1);
+    expect(stopped.goal?.status).toBe("active");
+  }, 120_000);
+
+  // Regression (round-2 review): turns stopped before the goal was last
+  // resumed counted toward pausing it, so it paused on its first stop after.
+  test("stopped turns before the goal was resumed don't count toward pausing it", async () => {
+    const turns = TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS;
+    const actual = await run(
+      Array.from({ length: turns }, (_, turn) => publishSteps(SAME_TOOL_FAILURE_LIMIT, `r${turn}-`))
+        .flat()
+        .concat([{ error: new Error("a stopped turn must never request another model step") }]),
+      failed,
+    );
+    for (let turn = 1; turn < turns - 1; turn += 1) await actual.next();
+    await actual.pauseAndResumeGoal();
+    const stopped = await actual.next();
+    expect(stopped.turn?.status).toBe("completed");
+    expect(stopped.model.calls).toBe(turns * SAME_TOOL_FAILURE_LIMIT);
     expect(stopped.goal?.status).toBe("active");
   }, 120_000);
 

@@ -1198,7 +1198,13 @@ const GITHUB_BRANCH_CANDIDATE_LIMIT = 10;
  */
 export async function findGitHubAppRepositoryBranch(
   settings: Settings,
-  input: { installationId: number; repositoryId: number; candidates: readonly string[] },
+  input: {
+    installationId: number;
+    repositoryId: number;
+    candidates: readonly string[];
+    /** Stops the lookup's GitHub requests (each also has its own timeout). */
+    signal?: AbortSignal | undefined;
+  },
 ): Promise<string | null> {
   const candidates = [...new Set(input.candidates)];
   if (
@@ -1214,6 +1220,7 @@ export async function findGitHubAppRepositoryBranch(
   ) {
     throw new GitHubAppApiError("GitHub branch lookup requires bounded exact repository input");
   }
+  if (input.signal?.aborted) throw new GitHubAppApiError("GitHub branch lookup was stopped");
   const minted = await createGitHubAppInstallationTokenWithSigningSettings(settings, {
     installationId: input.installationId,
     repositoryIds: [input.repositoryId],
@@ -1225,6 +1232,7 @@ export async function findGitHubAppRepositoryBranch(
       new URL(`${githubApiBase}/repositories/${input.repositoryId}`),
       minted.token,
       "GitHub repository branch identity",
+      input.signal,
     ),
     "GitHub repository branch identity response",
   );
@@ -1250,7 +1258,7 @@ export async function findGitHubAppRepositoryBranch(
         response = await fetch(new URL(`${base}/${path}`), {
           headers: githubHeaders(minted.token),
           redirect: "manual",
-          signal: AbortSignal.timeout(githubRepositoryBranchesTimeoutMs),
+          signal: githubRepositoryBranchesSignal(input.signal),
         });
       } catch {
         throw new GitHubAppApiError("GitHub repository branch request failed");
@@ -2062,13 +2070,14 @@ async function githubRepositoryBranchesFetch(
   url: URL,
   token: string,
   label: string,
+  signal?: AbortSignal,
 ): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(url, {
       headers: githubHeaders(token),
       redirect: "manual",
-      signal: AbortSignal.timeout(githubRepositoryBranchesTimeoutMs),
+      signal: githubRepositoryBranchesSignal(signal),
     });
   } catch {
     throw new GitHubAppApiError(`${label} request failed`);
@@ -2077,6 +2086,12 @@ async function githubRepositoryBranchesFetch(
     throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
   }
   return response;
+}
+
+/** The branch requests' own timeout, ended early by the caller's signal. */
+function githubRepositoryBranchesSignal(signal: AbortSignal | undefined): AbortSignal {
+  const timeout = AbortSignal.timeout(githubRepositoryBranchesTimeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
 async function githubResponseJsonBounded(response: Response, label: string): Promise<unknown> {

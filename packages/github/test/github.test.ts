@@ -1012,6 +1012,60 @@ describe("GitHub App installation repository lookup", () => {
     }
   });
 
+  // Regression (round-2 review): a send that stopped waiting left up to 20
+  // branch lookups running against GitHub.
+  test("the caller's signal stops the branch lookups' GitHub requests", async () => {
+    const originalFetch = globalThis.fetch;
+    const branchSignals: AbortSignal[] = [];
+    const abort = new AbortController();
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith("/app/installations/123/access_tokens")) {
+        return Response.json(
+          { token: "ghs_branch", expires_at: "2026-09-01T13:00:00Z" },
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/repositories/456")) {
+        return Response.json({ id: 456, full_name: "acme/app", default_branch: "main" });
+      }
+      // A branch request that only ends when its signal does.
+      const signal = init?.signal;
+      if (!signal) throw new Error("branch request without a signal");
+      branchSignals.push(signal);
+      if (branchSignals.length === 2) abort.abort();
+      return await new Promise<Response>((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }) as typeof fetch;
+    try {
+      await expect(
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates: ["release", "release/2026"],
+          signal: abort.signal,
+        }),
+      ).rejects.toThrow("GitHub repository branch request failed");
+      expect(branchSignals).toHaveLength(2);
+      expect(branchSignals.every((signal) => signal.aborted)).toBe(true);
+      // Already stopped: no GitHub request at all.
+      const before = branchSignals.length;
+      await expect(
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates: ["release"],
+          signal: abort.signal,
+        }),
+      ).rejects.toThrow("stopped");
+      expect(branchSignals).toHaveLength(before);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("bounds branch-provider error bodies before surfacing a stable failure", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL) => {

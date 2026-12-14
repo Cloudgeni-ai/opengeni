@@ -2,6 +2,7 @@
 "@opengeni/contracts": patch
 "@opengeni/core": patch
 "@opengeni/github": patch
+"@opengeni/react": patch
 ---
 
 Attach the GitHub repositories a person's message names (a github.com URL or `owner/repo`) to the chat for that turn, when the workspace's GitHub App covers them. The person naming a repository is their consent, so no approval card is shown. A repository the app doesn't cover, or an ambiguous name, attaches nothing.
@@ -11,3 +12,4 @@ Attach the GitHub repositories a person's message names (a github.com URL or `ow
 - A repository removed from the chat earlier is not attached again by being named.
 - A `/tree/` link's branch is looked up by name (so a branch on any page is found), in parallel with other links. A link whose branch can't be found, or whose lookup is still running when the 5-second send limit is reached, attaches nothing rather than another branch.
 - `GitHubAppApiPort` gains an optional `findRepositoryBranch`, and `@opengeni/github` exports `findGitHubAppRepositoryBranch`.
+- `@opengeni/react`: the web app shows a chip above each of the person's messages for the repositories that message attached. Embeds are unchanged by default: the `messageRepositories` session UI feature is off in the `embed` preset, and `MessageTimeline` and `SessionConversation` show chips only with `showMessageRepositories`.

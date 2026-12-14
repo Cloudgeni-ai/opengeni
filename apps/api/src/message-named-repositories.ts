@@ -43,7 +43,9 @@ async function treeLinkRef(
   if (signal?.aborted) return null;
   const segments = tree.split("/").slice(0, TREE_LINK_BRANCH_SEGMENTS);
   const candidates = segments.map((_, index) => segments.slice(0, index + 1).join("/"));
-  const lookup = findWorkspaceGitHubRepositoryBranch(deps, repository, candidates).catch(
+  // The signal also stops the lookup's GitHub requests, so none keeps running
+  // after the send stops waiting.
+  const lookup = findWorkspaceGitHubRepositoryBranch(deps, repository, candidates, signal).catch(
     () => null,
   );
   return signal

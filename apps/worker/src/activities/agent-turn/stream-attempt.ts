@@ -3158,6 +3158,7 @@ export async function runTurnStreamAttempt(
         excludeTurnId: activeTurnId,
         messageIdPrefix: TOOL_FAILURE_STOP_MESSAGE_ID,
         limit: TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS - 1,
+        sinceGoalActivated: true,
       }).catch(() => 0)) >=
         TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS - 1;
     const inputWaitYielded =

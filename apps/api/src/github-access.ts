@@ -729,11 +729,13 @@ export async function findWorkspaceGitHubRepositoryBranch(
   deps: ApiRouteDeps,
   repository: Pick<GitHubRepository, "id" | "installationId">,
   candidates: readonly string[],
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const input = {
     installationId: repository.installationId,
     repositoryId: repository.id,
     candidates,
+    ...(signal ? { signal } : {}),
   };
   const found = deps.githubAppApi?.findRepositoryBranch
     ? await deps.githubAppApi.findRepositoryBranch(input)

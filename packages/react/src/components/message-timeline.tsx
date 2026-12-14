@@ -398,6 +398,12 @@ export type MessageTimelineProps = {
    * without disabling live following or Jump to latest.
    */
   followOwnSend?: boolean | undefined;
+  /**
+   * Show, above each of the person's messages, a chip for every repository
+   * that message attached to the chat (picked in the composer or named in
+   * its text). Off by default; the Opengeni app turns it on.
+   */
+  showMessageRepositories?: boolean | undefined;
   /** Capture a same-row text selection into the host's canonical composer draft. */
   onAnnotate?: ((annotation: DraftTimelineAnnotation) => void) | undefined;
   /**
@@ -542,6 +548,9 @@ const LIVE_NOTE_RESERVE_MS = 700;
 const LiveNoteFoldContext = createContext<((workId: string, open: boolean) => void) | null>(null);
 /** False when the host hides agent signals: turn rows then show only their status. */
 const AgentSignalsContext = createContext(true);
+
+/** Whether user messages show the repositories they attached (`showMessageRepositories`). */
+const MessageRepositoriesVisibleContext = createContext(false);
 /** The newest agent reply keeps its actions shown on touch; older ones fold them. */
 const LatestAgentMessageContext = createContext<string | null>(null);
 /** Turns whose steps are not all loaded, for `TurnSummaryContext.unloadedSteps`. */
@@ -761,6 +770,7 @@ export function MessageTimeline({
   agentSignals: agentSignalsProp,
   autoFollow = true,
   followOwnSend = true,
+  showMessageRepositories = false,
   onAnnotate,
   questionNavMinViewportHeight = 0,
   floatingControls = false,
@@ -3312,9 +3322,11 @@ export function MessageTimeline({
             <AgentSignalsContext.Provider value={agentSignals}>
               <LatestAgentMessageContext.Provider value={latestAgentMessageId}>
                 <UnloadedStepTurnsContext.Provider value={unloadedStepTurns}>
-                  <TimelineSkillTitlesProvider value={skillTitles}>
-                    {timeline}
-                  </TimelineSkillTitlesProvider>
+                  <MessageRepositoriesVisibleContext.Provider value={showMessageRepositories}>
+                    <TimelineSkillTitlesProvider value={skillTitles}>
+                      {timeline}
+                    </TimelineSkillTitlesProvider>
+                  </MessageRepositoriesVisibleContext.Provider>
                 </UnloadedStepTurnsContext.Provider>
               </LatestAgentMessageContext.Provider>
             </AgentSignalsContext.Provider>
@@ -4788,6 +4800,7 @@ function attachedRepositoryName(uri: string): string {
  */
 function MessageRepositories({ resources }: { resources: readonly ResourceRef[] }) {
   const t = useOpenGeniText();
+  const visible = useContext(MessageRepositoriesVisibleContext);
   // One chip per repository, however often the message carries it.
   const names = [
     ...new Set(
@@ -4796,7 +4809,7 @@ function MessageRepositories({ resources }: { resources: readonly ResourceRef[] 
       ),
     ),
   ];
-  if (names.length === 0) return null;
+  if (!visible || names.length === 0) return null;
   return (
     <ul
       data-og-message-repositories=""
