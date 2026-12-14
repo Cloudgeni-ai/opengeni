@@ -100,18 +100,29 @@
 --   carry later keys, so a steady stream of short ones never holds a
 --   boundary back; one long settlement holds back only its own workspace's
 --   boundaries until it commits. Debits, reads, other workspaces and edits
---   are not held behind it.
+--   are not held behind it, except that a refund waiting for it holds its
+--   account's ledger writes for the wait (below).
 --   Edits and refunds (which hold the lock and so cannot stop short) first
 --   wait, polling and before taking the lock, for the settlements open when
 --   they start, as they waited for those writers' lock before, so those
 --   count before the edit; a settlement opened after it started and still
 --   queued when it folds counts no earlier than the edit's commit, as one
---   that waited for its lock did. The wait is
+--   that waited for its lock did, and so does one that starts during the
+--   wait. The wait is
 --   capped at 500 ms: a settlement already open for longer when an edit
 --   starts counts at the edit's commit, and only if a grant expiry or a
 --   period end falls between its settlement and that commit does that
 --   differ from waiting (it then loses the expiring credit or counts in the
 --   new period).
+--   A refund waits inside its ledger insert, where its transaction already
+--   holds the account's credit lock (1576: the app takes it before the
+--   insert, and expire_refunded_plan_credit fires first). So for up to
+--   500 ms every ledger write of that account, in any of its workspaces,
+--   waits behind the refund. If the open settlement's own transaction then
+--   writes to that account's ledger, the two wait on each other until the
+--   cap releases the refund. Main's refund waited for the writer's allowance
+--   lock under the same credit lock with no cap. Edits take no credit lock
+--   before they wait, so they hold no ledger writes.
 -- * Readers stay exact against committed debits without the lock. usage and
 --   check (usage_allowance_read) add the unfolded rows in the same snapshot:
 --   the amount to used and to its member, and the included/grant split in
@@ -181,6 +192,9 @@
 --   for the next pass. A pass folds at most 50,000
 --   rows, picks one oldest row per queued workspace (so a busy or failing
 --   workspace cannot hide the others) and counts folded workspaces as work.
+--   A workspace whose fold applies nothing (it stopped at a boundary a
+--   settlement still open may precede) counts as busy, not folded, so any
+--   number of them leave the pass's p_limit to the workspaces that can fold.
 --   A failed background fold is kept on the workspace
 --   (usage_allowance_fold_state.fold_error) and backed off for a minute.
 --
@@ -258,7 +272,7 @@ CREATE INDEX usage_allowance_pending_workspace_idx
 CREATE INDEX usage_allowance_pending_ledger_idx
   ON opengeni_private.usage_allowance_pending (ledger_id) WHERE ledger_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
-  'Allowance debits and unbilled usage not folded into the allowance counters yet (2009).';
+  'Allowance debits and unbilled usage not folded into the allowance counters yet (2010).';
 
 CREATE TABLE opengeni_private.usage_allowance_fold_state (
     workspace_id uuid PRIMARY KEY,
@@ -284,7 +298,7 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
-  'Per workspace: the allowance fold watermark (2009).';
+  'Per workspace: the allowance fold watermark (2010).';
 
 -- A workspace's members at one membership revision of its account, written
 -- by the first debit of that revision (a debit committing meanwhile may write
@@ -317,7 +331,7 @@ CREATE INDEX usage_allowance_rosters_current_idx
 CREATE INDEX usage_allowance_rosters_superseded_idx
   ON opengeni_private.usage_allowance_rosters (superseded_at) WHERE superseded_at IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
-  'Per workspace and membership revision: the allowance members a queued debit saw (2009).';
+  'Per workspace and membership revision: the allowance members a queued debit saw (2010).';
 
 -- Per data schema: where maintenance's walk over the accounts (marking
 -- rosters behind a membership change) resumes, and when the next round
@@ -330,7 +344,7 @@ CREATE TABLE opengeni_private.usage_allowance_roster_sweeps (
     next_at timestamp with time zone NOT NULL DEFAULT '-infinity'
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_roster_sweeps IS
-  'Per data schema: the allowance roster sweep position (2009).';
+  'Per data schema: the allowance roster sweep position (2010).';
 INSERT INTO opengeni_private.usage_allowance_roster_sweeps (data_schema) VALUES (current_schema())
   ON CONFLICT DO NOTHING;
 
@@ -622,7 +636,7 @@ END $body$
 $create$, data_schema);
 
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
-  -- order, exactly as the triggers applied each before 2009. The caller holds
+  -- order, exactly as the triggers applied each before 2010. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
   -- It never moves the watermark past a grant expiry or a period end that a
   -- settlement still open may have settled before: it stops before the
@@ -1714,7 +1728,10 @@ BEGIN
   PERFORM 1 FROM workspaces WHERE id=NEW.workspace_id AND account_id=NEW.account_id FOR KEY SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Video allowance refund workspace mismatch' USING ERRCODE='23503'; END IF;
   -- Restored credit is an edit: first wait for the settlements already
-  -- open, as an edit does (usage_allowance_command).
+  -- open, as an edit does (usage_allowance_command). The transaction already
+  -- holds the account's credit lock (1576), so the account's other ledger
+  -- writes wait behind this for at most the 500 ms cap; main's refund
+  -- waited for those writers' lock under the same credit lock uncapped.
   PERFORM usage_allowance_settlement_horizon(NEW.workspace_id,interval '500 milliseconds');
   PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:'||NEW.workspace_id::text,0));
   INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
@@ -1902,7 +1919,16 @@ BEGIN
         BEGIN
           fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,least(20000,fold_budget));
           fold_budget:=fold_budget-fold_rows;
-          folded:=folded+1;
+          -- A fold that applied nothing stopped before its first row at a
+          -- boundary a settlement still open may precede: busy, as if its
+          -- lock were held, so it does not use up the pass's fold_limit and
+          -- the workspaces after it still fold. Each workspace is visited
+          -- once a pass, and a later pass folds it once the settlement ends.
+          IF fold_rows>0 THEN
+            folded:=folded+1;
+          ELSE
+            busy:=busy+1;
+          END IF;
         EXCEPTION WHEN OTHERS THEN
           -- Kept on the workspace (and in the server log); the next pass
           -- skips it for a minute so it cannot hold the others back.

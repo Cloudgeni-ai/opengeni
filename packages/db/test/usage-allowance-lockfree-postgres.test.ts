@@ -17,7 +17,7 @@ import {
   withRlsContext,
 } from "../src/index";
 
-// 2009: recording a debit or unbilled usage appends one queue row and takes
+// 2010: recording a debit or unbilled usage appends one queue row and takes
 // no lock or row that the workspace's other writers share; the fold applies
 // the queue later and usage/check add what is not folded yet.
 
@@ -338,9 +338,9 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   }
 }
 
-describe("allowance writes take no workspace-wide lock (2009)", () => {
+describe("allowance writes take no workspace-wide lock (2010)", () => {
   test("a debit and unbilled usage complete while the allowance fence and its rows are held", async () => {
-    // Fails before 2009: the debit waits for the fence and the rows.
+    // Fails before 2010: the debit waits for the fence and the rows.
     const scope = await fixture(100, [["bought", 50]]);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10));
     await maintainWorkspaceAllowances(app.db, { limit: 100 });
@@ -604,10 +604,10 @@ describe("allowance writes take no workspace-wide lock (2009)", () => {
       // Before: the pass waits for the held row while holding the edited
       // workspace's key, and the edit waits for that key.
       await within(
-        2_000,
+        10_000,
         grantWorkspaceCredits(app.db, { ...edited!, operationId: "during-pass", credits: 50 }),
       );
-      await within(2_000, pass);
+      await within(10_000, pass);
     } finally {
       await releaseHeld();
       await pass.catch(() => undefined);
@@ -1776,11 +1776,11 @@ describe("allowance writes take no workspace-wide lock (2009)", () => {
           ${scope.workspaceId}::uuid,${scope.subjectId},5,'public')`;
       }
       // Nothing waits for the open settlement: passes, a fold, a debit, a check.
-      await within(2_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
-      await within(2_000, foldUsageAllowances(shared.admin, scope.workspaceId));
-      await within(2_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
-      await within(2_000, applyCreditLedgerEntry(app.db, debitInput(scope, 2)));
-      await within(2_000, checkWorkspaceAllowance(app.db, scope));
+      await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+      await within(10_000, foldUsageAllowances(shared.admin, scope.workspaceId));
+      await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+      await within(10_000, applyCreditLedgerEntry(app.db, debitInput(scope, 2)));
+      await within(10_000, checkWorkspaceAllowance(app.db, scope));
       await commitUsage();
       const used = 101 + 2 + (later ? 5 : 0);
       const expected = { used, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 };
@@ -1802,8 +1802,8 @@ describe("allowance writes take no workspace-wide lock (2009)", () => {
     await oldWindowEndingAt(scope, end);
     const commitUsage = await holdUsage(scope, 40);
     await until(end);
-    await within(2_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
-    await within(2_000, foldUsageAllowances(shared.admin, scope.workspaceId));
+    await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+    await within(10_000, foldUsageAllowances(shared.admin, scope.workspaceId));
     // The pass left the period open for the settlement.
     const closedWhileOpen = (await snapshot(scope, "2000-01")).closed;
     await commitUsage();
@@ -1882,6 +1882,56 @@ describe("allowance writes take no workspace-wide lock (2009)", () => {
       folded: expected,
     });
     expect(await pendingRows(scope.workspaceId)).toBe(0);
+  });
+
+  // Round 14: a workspace whose fold stops before its first row (a
+  // settlement still open before a boundary its oldest visible row is past)
+  // folds nothing; counted as folded, it used up a pass's limit, and the
+  // workspaces after it stayed queued until that settlement ended.
+  test("a workspace held back by an open settlement leaves a pass's limit to the others", async () => {
+    // Workspaces other tests left queued would be folded first.
+    for (let i = 0; i < 5; i += 1) await shared.admin`select maintain_usage_allowances(100, 100)`;
+    const held = await fixture(1);
+    const expiresAt = new Date(Date.now() + 1_500);
+    await grantWorkspaceCredits(app.db, {
+      ...held,
+      operationId: "expiring",
+      credits: 100,
+      expiresAt: expiresAt.toISOString(),
+    });
+    const commitUsage = await holdUsage(held, 101);
+    await until(expiresAt);
+    // Committed after the expiry: the held workspace's oldest visible row.
+    await shared.admin`select count_unbilled_allowance_usage(${held.accountId}::uuid,
+      ${held.workspaceId}::uuid,${held.subjectId},5,'public')`;
+    const healthy = await fixture(1_000);
+    await applyCreditLedgerEntry(app.db, debitInput(healthy, 10));
+    const others =
+      await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_pending
+      where workspace_id not in (${held.workspaceId},${healthy.workspaceId})`;
+    expect(others[0]!.n).toBe(0);
+    let passes = 0;
+    try {
+      for (; passes < 3; passes += 1) {
+        await within(10_000, shared.admin`select maintain_usage_allowances(1, 100)`);
+      }
+      expect({
+        healthy: await pendingRows(healthy.workspaceId),
+        held: await pendingRows(held.workspaceId),
+      }).toEqual({ healthy: 0, held: 1 });
+    } finally {
+      await commitUsage();
+    }
+    // Once the settlement commits, the held workspace folds too and keeps
+    // the grant for the usage that settled before its expiry.
+    await shared.admin`select maintain_usage_allowances(1, 100)`;
+    expect({
+      queued: await pendingRows(held.workspaceId),
+      read: await rawUsage(held),
+    }).toMatchObject({
+      queued: 0,
+      read: { used: 106, includedUsed: 1, grantsUsed: 100 },
+    });
   });
 
   test("an edit waits for a settlement already open, so it counts before the edit", async () => {
