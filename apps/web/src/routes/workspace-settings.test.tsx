@@ -133,7 +133,18 @@ beforeEach(() => {
 
 type AccessViewProp = import("./workspace-members-section").AccessView;
 
-async function renderMembers(canManage: boolean, workspaceId = workspaceA, view?: AccessViewProp) {
+/** Whether a person's role control is locked (null when it isn't shown at all). */
+function roleLocked(container: HTMLElement, name: string): boolean | null {
+  const control = container.querySelector(`[aria-label^="Role for ${name}:"]`);
+  return control ? control.hasAttribute("data-locked") : null;
+}
+
+async function renderMembers(
+  canManage: boolean,
+  workspaceId = workspaceA,
+  view?: AccessViewProp,
+  changesOwnAccess = false,
+) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -143,6 +154,7 @@ async function renderMembers(canManage: boolean, workspaceId = workspaceA, view?
         <MembersSection
           workspaceId={nextWorkspaceId}
           canManage={nextCanManage}
+          changesOwnAccess={changesOwnAccess}
           {...(view !== undefined ? { view, onViewChange: () => undefined } : {})}
         />,
       );
@@ -320,11 +332,104 @@ describe("workspace access settings convergence", () => {
     try {
       expect(listSlackUserLinkAccessRequests).not.toHaveBeenCalled();
       expect(listWorkspaceMembers).toHaveBeenCalledWith(workspaceA);
-      expect(rendered.container.textContent).toContain("Only workspace admins can change");
+      expect(rendered.container.textContent).toContain("Only admins can change");
       expect(rendered.container.textContent).not.toContain("Slack Requester");
       expect(rendered.container.querySelector('[aria-label^="More actions"]')).toBeNull();
     } finally {
       await rendered.unmount();
+    }
+  });
+
+  test("an organization admin who is a plain member changes their own role like anyone else's", async () => {
+    const plainCaller = { ...collaboratorMember, subjectId: "user:caller", subjectLabel: "Bendik" };
+    listWorkspaceMembers.mockImplementation(async () => [
+      plainCaller,
+      { ...callerMember, subjectId: "user:admin", subjectLabel: "Workspace admin" },
+      { ...callerMember, subjectId: "user:admin-2", subjectLabel: "Second admin" },
+    ]);
+    const locked = (container: HTMLElement, name: string) => roleLocked(container, name);
+
+    const workspaceOnly = await renderMembers(true);
+    try {
+      // Someone who manages people only through the workspace can't.
+      expect(locked(workspaceOnly.container, "Bendik")).toBe(true);
+      expect(locked(workspaceOnly.container, "Workspace admin")).toBe(false);
+    } finally {
+      await workspaceOnly.unmount();
+    }
+
+    const rendered = await renderMembers(true, workspaceA, undefined, true);
+    try {
+      expect(locked(rendered.container, "Bendik")).toBe(false);
+      expect(rendered.container.textContent).not.toContain("You can't change your own role");
+      // Their ⋯ offers Custom permissions too (removing themselves stays with
+      // another admin; see toAccessMember).
+      expect(
+        rendered.container.querySelector('[aria-label="More actions for Bendik"]'),
+      ).not.toBeNull();
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test("the only member who manages people keeps that role, for everyone", async () => {
+    listWorkspaceMembers.mockImplementation(async () => [
+      { ...callerMember },
+      { ...collaboratorMember },
+    ]);
+    const rendered = await renderMembers(true, workspaceA, undefined, true);
+    try {
+      expect(roleLocked(rendered.container, "owner@example.com")).toBe(true);
+      expect(rendered.container.textContent).toContain("This workspace needs at least one admin.");
+    } finally {
+      await rendered.unmount();
+    }
+
+    // An API key that manages people counts, though it isn't listed here.
+    listWorkspaceMembers.mockImplementation(async () => [
+      { ...callerMember },
+      { ...collaboratorMember },
+      {
+        subjectId: "api_key:ops",
+        subjectLabel: "Ops key",
+        role: "admin",
+        permissions: ["workspace:admin"],
+        createdAt: "2026-08-10T12:00:00.000Z",
+      },
+    ]);
+    const withKey = await renderMembers(true, workspaceA, undefined, true);
+    try {
+      expect(roleLocked(withKey.container, "owner@example.com")).toBe(false);
+      expect(withKey.container.textContent).not.toContain("Ops key");
+    } finally {
+      await withKey.unmount();
+    }
+  });
+
+  test("a refused Slack request list leaves the section out, with no error", async () => {
+    const { OpenGeniApiError } = await import("@opengeni/sdk");
+    listSlackUserLinkAccessRequests.mockImplementation(async () => {
+      throw new OpenGeniApiError(403, '{"error":"You don\'t have permission to do this."}');
+    });
+    const rendered = await renderMembers(true);
+    try {
+      expect(listSlackUserLinkAccessRequests).toHaveBeenCalledWith(workspaceA);
+      expect(rendered.container.textContent).not.toContain("Couldn't load access requests");
+      expect(rendered.container.textContent).not.toContain("Requests");
+      expect(rendered.container.textContent).toContain("Ada Member");
+    } finally {
+      await rendered.unmount();
+    }
+
+    // Anything else still says so, with a retry.
+    listSlackUserLinkAccessRequests.mockImplementation(async () => {
+      throw new OpenGeniApiError(503, '{"error":"unavailable"}');
+    });
+    const failed = await renderMembers(true);
+    try {
+      expect(failed.container.textContent).toContain("Couldn't load access requests from Slack");
+    } finally {
+      await failed.unmount();
     }
   });
 

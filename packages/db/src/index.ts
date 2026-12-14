@@ -296,7 +296,11 @@ import {
   type ModelAllowlist,
 } from "@opengeni/contracts";
 import { workspaceModelAllowlists } from "./workspace-model-allowlists";
-import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
+import {
+  API_CREDITS_REQUIRED_MESSAGE,
+  grantManagesWorkspaceMembers,
+  WORKSPACE_OWNER_PERMISSIONS,
+} from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
 import {
   agentRepositoriesToAttach,
@@ -4255,6 +4259,11 @@ export class WorkspaceMemberManagementError extends Error {
  * The SECURITY DEFINER candidate check runs after the fence is held, so a
  * concurrent lifecycle transition cannot invalidate authority between the
  * check and the membership write.
+ *
+ * Changing your own grant is refused unless `selfAsOrganizationAdministrator`
+ * is set and the actor is, under that same fence, an active owner or admin of
+ * the organization (`changesOwnWorkspaceAccess`). The last member who manages
+ * people stays one either way.
  */
 export async function upsertWorkspaceMemberAsWorkspaceManager(
   db: Database,
@@ -4264,6 +4273,7 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     actorSubjectId: string;
     targetSubjectId: string;
     mode: "add" | "update";
+    selfAsOrganizationAdministrator?: boolean;
     subjectLabel?: string;
     role: string;
     permissions: Permission[];
@@ -4278,7 +4288,20 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     );
     await assertWorkspaceMemberManagementCandidate(tx, input);
     if (input.targetSubjectId === input.actorSubjectId) {
-      throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_SELF_UPDATE");
+      if (input.mode !== "update" || !input.selfAsOrganizationAdministrator) {
+        throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_SELF_UPDATE");
+      }
+      // Re-derives the organization role under the fence held above (42501
+      // when it was lost in the meantime).
+      await withOrganizationSharedWorkspaceAdministration(
+        tx,
+        {
+          organizationId: input.accountId,
+          workspaceId: input.workspaceId,
+          actorSubjectId: input.actorSubjectId,
+        },
+        async () => undefined,
+      );
     }
     if (!input.targetSubjectId.startsWith("user:")) {
       throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_NOT_FOUND");
@@ -4300,10 +4323,8 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     if (input.mode === "update" && !target) {
       throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_NOT_FOUND");
     }
-    const administers = (permissions: unknown): boolean => {
-      const normalized = normalizeWorkspaceMembershipPermissions(permissions);
-      return normalized.includes("workspace:admin") || normalized.includes("members:manage");
-    };
+    const administers = (permissions: unknown): boolean =>
+      grantManagesWorkspaceMembers(normalizeWorkspaceMembershipPermissions(permissions));
     if (
       target &&
       administers(target.permissions) &&

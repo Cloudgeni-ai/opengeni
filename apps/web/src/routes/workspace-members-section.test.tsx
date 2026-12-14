@@ -4,6 +4,7 @@ import { workspaceAccessLevels } from "@opengeni/react/app/lib/permissions";
 
 import {
   initialsOf,
+  lastWorkspaceManager,
   toAccessMember,
   workspaceRoleLabel,
   workspaceRoleOf,
@@ -52,5 +53,42 @@ describe("workspace access rows", () => {
     expect(row.kind).toBe("service");
     expect(initialsOf("Maria Chen")).toBe("MC");
     expect(initialsOf("owner@example.com")).toBe("OW");
+  });
+
+  test("your own row is yours to change only when your organization role allows it", () => {
+    const you = {
+      subjectId: "user:me",
+      subjectLabel: "Me",
+      role: "member",
+      permissions: ["workspace:read"],
+      createdAt: "2026-08-10T12:00:00.000Z",
+    };
+    expect(toAccessMember(you, "user:me").managesOwnAccess).toBeUndefined();
+    const editable = toAccessMember(you, "user:me", { changesOwnAccess: true });
+    expect(editable.managesOwnAccess).toBe(true);
+    expect(editable.roleLockedReason).toBeUndefined();
+    expect(editable.removeLockedReason).toBe("You can't remove yourself here.");
+    expect(
+      toAccessMember({ ...you, subjectId: "user:other" }, "user:me", { changesOwnAccess: true })
+        .managesOwnAccess,
+    ).toBeUndefined();
+  });
+
+  test("the only member who manages people keeps that role", () => {
+    const row = (subjectId: string, permissions: string[]) => ({
+      subjectId,
+      subjectLabel: null,
+      role: "member",
+      permissions,
+      createdAt: "2026-08-10T12:00:00.000Z",
+    });
+    const admin = row("user:admin", ["workspace:admin"]);
+    const reader = row("user:viewer", ["workspace:read"]);
+    expect(lastWorkspaceManager([admin, reader])).toBe("user:admin");
+    expect(lastWorkspaceManager([admin, row("api_key:ops", ["members:manage"])])).toBeNull();
+    expect(lastWorkspaceManager([reader])).toBeNull();
+    expect(
+      toAccessMember(admin, "user:viewer", { lastManagerSubjectId: "user:admin" }).roleLockedReason,
+    ).toBe("This workspace needs at least one admin.");
   });
 });

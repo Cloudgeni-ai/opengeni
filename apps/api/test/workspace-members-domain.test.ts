@@ -192,6 +192,32 @@ describe("assertWorkspaceMemberUpdateAllowed", () => {
     ).toBe(409);
   });
 
+  test("an organization owner or admin changes their own grant, but never the last admin's", () => {
+    const viewerAdmin = member({ subjectId: "user:org-admin", permissions: ["workspace:read"] });
+    expect(
+      statusOf(() =>
+        assertWorkspaceMemberUpdateAllowed({
+          members: [owner, viewerAdmin],
+          subjectId: viewerAdmin.subjectId,
+          callerSubjectId: viewerAdmin.subjectId,
+          nextPermissions: ["workspace:read", "workspace:admin"],
+          callerChangesOwnAccess: true,
+        }),
+      ),
+    ).toBe("no-throw");
+    expect(
+      statusOf(() =>
+        assertWorkspaceMemberUpdateAllowed({
+          members: [owner, collaborator],
+          subjectId: owner.subjectId,
+          callerSubjectId: owner.subjectId,
+          nextPermissions: ["workspace:read"],
+          callerChangesOwnAccess: true,
+        }),
+      ),
+    ).toBe(409);
+  });
+
   test("preserves at least one workspace administrator", () => {
     expect(
       statusOf(() =>

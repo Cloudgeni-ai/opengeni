@@ -1,6 +1,7 @@
 // Settings > Access: who can use this workspace, with one role each. The same
 // AccessList rows and verbs as every other place access is edited.
 import { t } from "@opengeni/react/app/lib/console-text";
+import { grantManagesWorkspaceMembers } from "@opengeni/contracts";
 import { Link } from "@tanstack/react-router";
 import { UserPlusIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -125,21 +126,47 @@ export function memberDisplayName(member: Pick<WorkspaceMember, "subjectId" | "s
 export function toAccessMember(
   member: WorkspaceMember,
   selfSubjectId: string | undefined,
+  options: {
+    /**
+     * The viewer changes their own role like anyone else's: an organization
+     * owner or admin (`canChangeOwnWorkspaceAccess`).
+     */
+    changesOwnAccess?: boolean;
+    /** The only member who manages people, whose role must keep doing so. */
+    lastManagerSubjectId?: string | null;
+  } = {},
 ): AccessMember<WorkspaceRoleId> {
   const name = memberDisplayName(member);
   const { role, resetRole } = workspaceRoleOf(member);
   const isOwner = role === "owner";
+  const isYou = member.subjectId === selfSubjectId;
   return {
     id: member.subjectId,
     name,
     initials: initialsOf(name),
     kind: member.subjectId.startsWith("service:") ? "service" : "person",
-    isYou: member.subjectId === selfSubjectId,
+    isYou,
+    managesOwnAccess: isYou && options.changesOwnAccess ? true : undefined,
     isOwner,
     role,
     resetRole,
-    roleLockedReason: isOwner ? "Owners always have full access." : undefined,
+    roleLockedReason: isOwner
+      ? "Owners always have full access."
+      : member.subjectId === options.lastManagerSubjectId
+        ? "This workspace needs at least one admin."
+        : undefined,
+    // Leaving would end your own access to this page; another admin removes you.
+    removeLockedReason: isYou ? "You can't remove yourself here." : undefined,
   };
+}
+
+/**
+ * The one member who manages people, when there is exactly one. The server
+ * refuses to take that away (API keys count too), so their role stays put.
+ */
+export function lastWorkspaceManager(members: readonly WorkspaceMember[]): string | null {
+  const managers = members.filter((member) => grantManagesWorkspaceMembers(member.permissions));
+  return managers.length === 1 ? managers[0]!.subjectId : null;
 }
 
 /* ----------------------------------------------------------------------------
@@ -568,6 +595,8 @@ export type AccessView = { kind: "add" } | { kind: "custom"; subjectId: string }
 export function MembersSection(props: {
   workspaceId: string;
   canManage: boolean;
+  /** The viewer changes their own role too (`canChangeOwnWorkspaceAccess`). */
+  changesOwnAccess?: boolean;
   /**
    * The page open in place of the list, when the URL owns it. Without these
    * the section keeps it in its own state.
@@ -581,11 +610,13 @@ export function MembersSection(props: {
 function MembersSectionContent({
   workspaceId,
   canManage,
+  changesOwnAccess = false,
   view: controlledView,
   onViewChange,
 }: {
   workspaceId: string;
   canManage: boolean;
+  changesOwnAccess?: boolean;
   view?: AccessView;
   onViewChange?: (view: AccessView) => void;
 }) {
@@ -655,9 +686,9 @@ function MembersSectionContent({
     ]);
     if (!isCurrentRefresh()) return;
     if (memberResult.status === "fulfilled") {
-      // Every person and service with a grant is listed, owners included; API
-      // keys have their own page.
-      setMembers(memberResult.value.filter((member) => !isApiKeySubject(member.subjectId)));
+      // The whole roster: API keys aren't listed here (they have their own
+      // page) but still count as members who manage people.
+      setMembers(memberResult.value);
     } else {
       setMembersError(
         memberResult.reason instanceof Error
@@ -668,7 +699,9 @@ function MembersSectionContent({
     setMembersLoaded(true);
     if (slackResult.status === "fulfilled") {
       setSlackAccessRequests(slackResult.value);
-    } else {
+    } else if (!isPermissionDenied(slackResult.reason)) {
+      // Optional: a refusal just leaves the section out. Anything else says
+      // so, with a retry.
       setSlackAccessRequestsError(
         slackResult.reason instanceof Error
           ? slackResult.reason
@@ -931,7 +964,16 @@ function MembersSectionContent({
     );
   }
 
-  const accessMembers = members.map((member) => toAccessMember(member, selfSubjectId));
+  const lastManagerSubjectId = lastWorkspaceManager(members);
+  const accessMembers = members
+    // Every person and service with a grant is listed, owners included.
+    .filter((member) => !isApiKeySubject(member.subjectId))
+    .map((member) =>
+      toAccessMember(member, selfSubjectId, {
+        changesOwnAccess: canManage && changesOwnAccess,
+        lastManagerSubjectId,
+      }),
+    );
   const bySubject = (entry: AccessMember<WorkspaceRoleId>) =>
     members.find((member) => member.subjectId === entry.id);
   const showRequests = canManage && slackAccessRequests.length > 0;
@@ -1031,9 +1073,7 @@ function MembersSectionContent({
                   }
                 : undefined
             }
-            readOnlyReason={
-              canManage ? undefined : "Only workspace admins can change who has access."
-            }
+            readOnlyReason={canManage ? undefined : "Only admins can change who has access."}
             savingIds={savingIds}
             onRoleChange={(entry, role) => {
               const member = bySubject(entry);
