@@ -1,4 +1,4 @@
-import { repositoryMembershipKey, type ResourceRef } from "@opengeni/contracts";
+import { repositoryMembershipKey, resourceMountPath, type ResourceRef } from "@opengeni/contracts";
 import {
   addTurnAttachedRepository,
   replaceAgentGitCredentials,
@@ -83,6 +83,12 @@ export type SameTurnRepositoryAttachDeps = {
   agent: () => Agent<any, any> | null;
   /** The turn's live box, or null while a lazy turn has not started one. */
   sandbox: () => ResumedTurnSandbox | null;
+  /**
+   * A lazy box another call already started, settling once its setup ran
+   * (null when it failed); null when none is starting. That setup may have
+   * read the turn's repositories before this attach added one.
+   */
+  startingSandbox?: () => Promise<ResumedTurnSandbox | null> | null;
   /** The session platform setup writes through on that box. */
   setupSession: (sandbox: ResumedTurnSandbox) => unknown;
   sandboxEnvironment: Record<string, string>;
@@ -118,7 +124,9 @@ export type SameTurnRepositoryAttachDeps = {
  * then add it to the turn, install those credentials, clone and renew. A mint
  * that fails or returns nothing changes nothing, so a later attach of the
  * same repository can still do all of it. A clone that fails after that says
- * so; the next turn clones it.
+ * so; the next turn clones it. A lazy box another call started before then
+ * may have been set up without it, so the follow-up waits for that setup and
+ * clones into the box.
  *
  * Only the tool result changes: the instructions and tools stay as they are.
  *
@@ -163,15 +171,20 @@ export function createSameTurnRepositoryAttach(
             repositoryMembershipKey(candidate.uri) === key,
         );
         if (!resource) return output;
-        const sandbox = deps.sandbox();
         // A Connected Machine keeps its own Git setup; the platform never clones there.
-        if (sandbox?.established.backendId === "selfhosted") return output;
+        if (deps.sandbox()?.established.backendId === "selfhosted") return output;
         if (turnAttachedRepositoryStatus(agent, resource) !== "absent") return output;
         const credentials = await deps.mintGitCredentials(resource);
         if (!credentials) return output;
         if (addTurnAttachedRepository(agent, resource) !== "added") return output;
         added = true;
         replaceAgentGitCredentials(agent, credentials);
+        // From here every new setup clones it with these credentials. A box
+        // whose setup started earlier may lack both, so wait for that setup
+        // and clone into the box (the clone skips what is already there).
+        const starting = deps.startingSandbox?.() ?? null;
+        const sandbox = (starting ? await starting : null) ?? deps.sandbox();
+        if (sandbox?.established.backendId === "selfhosted") return notCloned();
         if (!sandbox) {
           return withMessage(
             `${attached}. The sandbox clones it at ${outcome.mountPath} when this turn first uses it; Git can use it in this turn.`,
@@ -204,7 +217,9 @@ export function createSameTurnRepositoryAttach(
               errorClass: error instanceof Error ? error.name : typeof error,
             }),
           );
-        if (skippedMountPaths.length > 0) {
+        // Only this repository's skip matters; another optional one the
+        // clone skipped again is that repository's story.
+        if (skippedMountPaths.includes(resourceMountPath(resource))) {
           return notCloned();
         }
         return withMessage(

@@ -6,7 +6,7 @@
 -- inbox item stays open. An MCP server's question about a call still
 -- alerts, as each round asks something new.
 --
--- The body is the latest definition (1987) plus the 2012 hunk; same
+-- The body is the latest definition (1987) plus the 2013 hunk; same
 -- signature, so owner and grants stay.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
@@ -74,7 +74,7 @@ BEGIN
     ) THEN
       v_rule := NULL;
     END IF;
-    -- 2012: approvals every one of which an earlier pause of this turn
+    -- 2013: approvals every one of which an earlier pause of this turn
     -- already named were pushed then. Per turn: a provider may reuse call ids
     -- across turns, and a pause without a turn always pushes. Reads the
     -- (workspace_id, turn_id, type) index.

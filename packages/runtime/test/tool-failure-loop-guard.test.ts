@@ -13,6 +13,7 @@ import {
   plainToolName,
   recordToolResult,
   seedToolFailureLoopGuard,
+  settleToolStep,
   toolFailureStopMessage,
   type ToolFailureLoopGuard,
   type ToolFailureStop,
@@ -24,10 +25,11 @@ function counting() {
   return { guard, stops };
 }
 
-/** One model response with one call, and its result. */
+/** One model response with one call, and its result, settled. */
 function respond(guard: ToolFailureLoopGuard, toolName: string, failed: boolean) {
   beginToolStep(guard);
   recordToolResult(guard, toolName, failed);
+  settleToolStep(guard);
 }
 
 describe("tool failure loop guard: counting", () => {
@@ -57,6 +59,7 @@ describe("tool failure loop guard: counting", () => {
       recordToolResult(guard, "github_get_file", true);
       recordToolResult(guard, `link_check_${index}`, true);
     }
+    settleToolStep(guard);
     expect(stops).toEqual([]);
     expect(guard.consecutive).toBe(1);
     expect(guard.byTool.get("github_get_file")).toBe(1);
@@ -66,20 +69,38 @@ describe("tool failure loop guard: counting", () => {
       recordToolResult(guard, "github_get_file", true);
       recordToolResult(guard, "github_get_file", true);
     }
+    settleToolStep(guard);
     expect(stops).toEqual([
       { rule: "same_tool", toolName: "github_get_file", failures: SAME_TOOL_FAILURE_LIMIT },
     ]);
   });
 
-  test("a success in the same response still resets", () => {
+  test("a success in the same response resets, whichever call finishes first", () => {
     const { guard, stops } = counting();
     for (let round = 0; round < 3 * SAME_TOOL_FAILURE_LIMIT; round += 1) {
       beginToolStep(guard);
-      recordToolResult(guard, "flaky", true);
-      recordToolResult(guard, "flaky", false);
+      // The failure finishes before its successful sibling every other round.
+      recordToolResult(guard, "flaky", round % 2 === 0);
+      recordToolResult(guard, "flaky", round % 2 !== 0);
+      settleToolStep(guard);
     }
     expect(stops).toEqual([]);
     expect(guard.consecutive).toBe(0);
+  });
+
+  test("a failure that would reach the limit stops nothing when a sibling call succeeds", () => {
+    const { guard, stops } = counting();
+    for (let index = 1; index < SAME_TOOL_FAILURE_LIMIT; index += 1) {
+      respond(guard, "opengeni__sandbox_file_publish", true);
+    }
+    beginToolStep(guard);
+    recordToolResult(guard, "opengeni__sandbox_file_publish", true);
+    expect(stops).toEqual([]);
+    recordToolResult(guard, "exec_command", false);
+    settleToolStep(guard);
+    expect(stops).toEqual([]);
+    expect(guard.consecutive).toBe(0);
+    expect(guard.byTool.size).toBe(0);
   });
 
   test("any successful call resets every count: retries that succeed never stop the turn", () => {
@@ -286,7 +307,7 @@ const attemptScope = {
  */
 async function fixture(
   publish: (args: Record<string, unknown>, call: number) => unknown,
-  read: (call: number) => unknown = (call) => ({
+  read: (call: number) => unknown | Promise<unknown> = (call) => ({
     content: [{ type: "text", text: `state: running, read ${call}` }],
   }),
 ) {
@@ -348,7 +369,7 @@ async function fixture(
           calls.push(request.params.name);
           if (request.params.name === "command_read") {
             reads += 1;
-            const outcome = read(reads);
+            const outcome = await read(reads);
             if (outcome instanceof Error) {
               return Response.json({
                 jsonrpc: "2.0",
@@ -606,6 +627,40 @@ describe("tool failure loop guard: a real turn", () => {
       expect(f.prepared.inputWaitYield!.toolFailureStop?.toolName).toBe(
         "opengeni__sandbox_file_publish",
       );
+    } finally {
+      await f.prepared.close();
+    }
+  });
+
+  test("a response whose failure reaches the limit before a sibling call succeeds keeps going", async () => {
+    const f = await fixture(
+      () => publishError,
+      async () => {
+        await Bun.sleep(30);
+        return { content: [{ type: "text", text: "state: finished" }] };
+      },
+    );
+    try {
+      const steps = [
+        ...Array.from({ length: SAME_TOOL_FAILURE_LIMIT - 1 }, (_, index) => ({
+          output: [
+            functionCall("opengeni__sandbox_file_publish", { path: `r${index}.md` }, `p${index}`),
+          ],
+        })),
+        {
+          output: [
+            functionCall("opengeni__sandbox_file_publish", { path: "last.md" }, "p-last"),
+            functionCall("opengeni__command_read", { commandId: "c" }, "read"),
+          ],
+        },
+        { output: [assistantMessage("The command finished; publishing keeps failing.")] },
+      ];
+      const model = new ScriptedModel(steps);
+      const stream = await run(f, model);
+      expect(stream.error).toBeNull();
+      expect(model.calls).toBe(steps.length);
+      expect(f.prepared.inputWaitYield!.toolFailureStop).toBeNull();
+      expect(stream.finalOutput).toBe("The command finished; publishing keeps failing.");
     } finally {
       await f.prepared.close();
     }

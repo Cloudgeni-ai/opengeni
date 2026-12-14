@@ -18,6 +18,7 @@ import {
   GITHUB_APP_BOT_IDENTITY_UNAVAILABLE_WARNING,
   githubOAuthAuthorizeUrl,
   listGitHubAppRepositories,
+  findGitHubAppRepositoryBranch,
   listGitHubAppRepositoryBranches,
   normalizeGitHubAppPrivateKey,
   openPersonalGitHubGitBrokerClaims,
@@ -951,6 +952,61 @@ describe("GitHub App installation repository lookup", () => {
       const branchUrl = new URL(requests[2]!.url);
       expect(branchUrl.searchParams.get("page")).toBe("2");
       expect(branchUrl.searchParams.get("per_page")).toBe("2");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("finds the longest candidate that is a branch, by name, with one scoped token", async () => {
+    const requests: Array<{ url: string; authorization: string | null; body: string | null }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const headers = new Headers(init?.headers ?? {});
+      requests.push({
+        url,
+        authorization: headers.get("authorization"),
+        body: typeof init?.body === "string" ? init.body : null,
+      });
+      if (url.endsWith("/app/installations/123/access_tokens")) {
+        return Response.json(
+          { token: "ghs_branch", expires_at: "2026-09-01T13:00:00Z" },
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/repositories/456")) {
+        return Response.json({ id: 456, full_name: "acme/app", default_branch: "main" });
+      }
+      const branch = url.startsWith("https://api.github.com/repos/acme/app/branches/")
+        ? decodeURIComponent(url.slice("https://api.github.com/repos/acme/app/branches/".length))
+        : null;
+      if (branch === "release" || branch === "release/2026") return Response.json({ name: branch });
+      if (branch !== null) return Response.json({ message: "Branch not found" }, { status: 404 });
+      return Response.json({ message: "unexpected request" }, { status: 500 });
+    }) as typeof fetch;
+    try {
+      const find = (candidates: string[]) =>
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates,
+        });
+      await expect(find(["release", "release/2026", "release/2026/docs"])).resolves.toBe(
+        "release/2026",
+      );
+      await expect(find(["nope", "nope/src"])).resolves.toBeNull();
+      expect(JSON.parse(requests[0]!.body ?? "{}")).toEqual({
+        repository_ids: [456],
+        permissions: { contents: "read", metadata: "read" },
+      });
+      expect(
+        requests
+          .filter((request) => !request.url.includes("/access_tokens"))
+          .every((request) => request.authorization === "Bearer ghs_branch"),
+      ).toBe(true);
+      // Each part of a branch name is encoded on its own; the slash stays.
+      expect(requests.some((request) => request.url.endsWith("/branches/release/2026"))).toBe(true);
+      await expect(find([])).rejects.toThrow("bounded exact repository input");
     } finally {
       globalThis.fetch = originalFetch;
     }

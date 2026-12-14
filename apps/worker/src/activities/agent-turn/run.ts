@@ -2032,6 +2032,10 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               getSessionResourcesForAuthority(db, input.workspaceId, input.sessionId),
             agent: () => sameTurnAttachAgent,
             sandbox: () => sandboxState.resolvedSandbox,
+            startingSandbox: () => {
+              const provisioner = sandboxState.turnSandboxProvisioner;
+              return provisioner?.hasStarted() ? provisioner.get().catch(() => null) : null;
+            },
             setupSession: (sandbox) =>
               (!sandboxState.lazyOwnedSandbox && sandboxState.setupBoxSession) ||
               sandbox.established.session,

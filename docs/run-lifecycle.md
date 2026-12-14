@@ -5755,7 +5755,10 @@ a result starts a new response), so a
 retried or resumed attempt keeps them. A failed read of that history only
 loses the earlier counts; it never fails the turn.
 
-At 10 responses in a row with a failed call of one tool, or 20 responses in a
+A response is counted once all its calls settled (when the gate finishes
+the response's tools, or at the latest when the next model step lists its
+tools): any successful call in it resets every count, whichever call finished
+first. At 10 responses in a row with a failed call of one tool, or 20 responses in a
 row with only failed calls across tools, the
 guard ends the turn through the attempt's input-wait gate
 (`InputWaitYield.stopTurn`): the turn ends at that tool boundary and the model

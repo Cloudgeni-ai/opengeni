@@ -7612,6 +7612,15 @@ export type GitHubAppApiPort = {
     limit: number;
   }) => Promise<GitHubAppRepositoryBranchPage>;
   /**
+   * The longest of `candidates` that is a branch of one exact repository, or
+   * null when none is. Same credential rules as `listRepositoryBranches`.
+   */
+  findRepositoryBranch?: (input: {
+    installationId: number;
+    repositoryId: number;
+    candidates: readonly string[];
+  }) => Promise<string | null>;
+  /**
    * Where the App sends its webhooks (null when it has no webhook URL) and the
    * webhook events it is subscribed to. Read when a workspace adds a GitHub
    * event source and when a trigger lists the event types it can use.

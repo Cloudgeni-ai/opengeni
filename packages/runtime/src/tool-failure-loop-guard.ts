@@ -9,9 +9,11 @@
  * call and, at a limit, ends the turn at the next tool boundary with a plain
  * notice the harness writes (see `toolFailureStopMessage`); the model gets no
  * further request in that turn, so it cannot answer over the notice. A count
- * grows at most once per model response, so one response with many parallel
- * failing calls (guessed paths, link checks) counts once and the model always
- * sees those results first.
+ * grows at most once per model response, and a response is counted only once
+ * all its calls settled: one response with many parallel failing calls
+ * (guessed paths, link checks) counts once, a response with any successful
+ * call resets, whatever order its calls finish in, and the model always sees
+ * a counted response's results first.
  *
  * Any successful tool call resets every count, so retries that succeed and
  * ordinary exploration never reach a limit. Only a structural failure counts:
@@ -25,11 +27,12 @@
  * "still running" from `command_read`, `session_wait` and the like) never
  * counts; its success still resets.
  *
- * Each agent instance is one turn's attempt; its clones share the counts. The
- * SDK lists the agent's tools once per model step (`getAllTools`), which
- * starts a new response for the counts. A new attempt of the same turn first
- * replays the turn's durable tool results (`seedToolFailureLoopGuard`), so a
- * retried or resumed attempt keeps them.
+ * Each agent instance is one turn's attempt; its clones share the counts. A
+ * response settles when the attempt's input-wait gate finishes its tools
+ * (`settleToolStep`), and at the latest when the SDK lists the agent's tools
+ * for the next model step (`getAllTools`). A new attempt of the same turn
+ * first replays the turn's durable tool results (`seedToolFailureLoopGuard`)
+ * by the same rule, so a retried or resumed attempt keeps them.
  */
 import type { Tool } from "@openai/agents";
 import { registerAgentToolDecorator } from "./agent-tool-view";
@@ -64,12 +67,10 @@ export type ToolFailureStop = {
 export type ToolFailureLoopGuard = {
   consecutive: number;
   byTool: Map<string, number>;
-  /** The current model response; each count grows at most once per response. */
-  step: number;
-  /** The response `consecutive` last grew in. */
-  consecutiveStep: number;
-  /** The response each `byTool` count last grew in. */
-  byToolStep: Map<string, number>;
+  /** Tools with a failed call in the current, unsettled response, in order. */
+  stepFailed: Set<string>;
+  /** Whether the current response had a successful call. */
+  stepSucceeded: boolean;
   stopped: ToolFailureStop | null;
   /** Set once results were counted, so durable history is replayed at most once. */
   seeded: boolean;
@@ -82,18 +83,55 @@ export function createToolFailureLoopGuard(
   return {
     consecutive: 0,
     byTool: new Map(),
-    step: 0,
-    consecutiveStep: -1,
-    byToolStep: new Map(),
+    stepFailed: new Set(),
+    stepSucceeded: false,
     stopped: null,
     seeded: false,
     onStop,
   };
 }
 
-/** Start counting the results of the model's next response. */
+/**
+ * Count the current response once all its calls settled: any successful call
+ * resets every count; otherwise each count with a failed call grows by one,
+ * and the turn stops at a limit. Settling again before new results changes
+ * nothing.
+ */
+export function settleToolStep(guard: ToolFailureLoopGuard): void {
+  const failed = guard.stepFailed;
+  const succeeded = guard.stepSucceeded;
+  guard.stepFailed = new Set();
+  guard.stepSucceeded = false;
+  if (succeeded) {
+    guard.consecutive = 0;
+    guard.byTool.clear();
+    return;
+  }
+  if (failed.size === 0) return;
+  guard.consecutive += 1;
+  let most: { toolName: string; failures: number } | null = null;
+  let last = "";
+  for (const toolName of failed) {
+    const failures = (guard.byTool.get(toolName) ?? 0) + 1;
+    guard.byTool.set(toolName, failures);
+    if (!most || failures > most.failures) most = { toolName, failures };
+    last = toolName;
+  }
+  if (guard.stopped) return;
+  const stop: ToolFailureStop | null =
+    most && most.failures >= SAME_TOOL_FAILURE_LIMIT
+      ? { rule: "same_tool", ...most }
+      : guard.consecutive >= CONSECUTIVE_TOOL_FAILURE_LIMIT
+        ? { rule: "consecutive", toolName: last, failures: guard.consecutive }
+        : null;
+  if (!stop) return;
+  guard.stopped = stop;
+  guard.onStop(stop);
+}
+
+/** Settle the previous response and start counting the model's next one. */
 export function beginToolStep(guard: ToolFailureLoopGuard): void {
-  guard.step += 1;
+  settleToolStep(guard);
 }
 
 /** Tools that wait on or read other work: their failures are timeouts or "not yet", never a loop. */
@@ -191,9 +229,8 @@ function countedToolName(toolName: string, input: unknown): string {
 }
 
 /**
- * Record one tool result of the current response, and stop the turn when it
- * reaches a limit. A polling tool's failure changes nothing; further failures
- * in the same response add nothing.
+ * Record one tool result of the current response; `settleToolStep` counts
+ * it. A polling tool's failure changes nothing.
  */
 export function recordToolResult(
   guard: ToolFailureLoopGuard,
@@ -202,33 +239,12 @@ export function recordToolResult(
 ): void {
   guard.seeded = true;
   if (failed && POLLING_TOOLS.has(toolLeafName(toolName))) return;
-  if (!failed) {
-    guard.consecutive = 0;
-    guard.consecutiveStep = -1;
-    guard.byTool.clear();
-    guard.byToolStep.clear();
-    return;
+  if (failed) {
+    guard.stepFailed.delete(toolName);
+    guard.stepFailed.add(toolName);
+  } else {
+    guard.stepSucceeded = true;
   }
-  if (guard.consecutiveStep !== guard.step) {
-    guard.consecutive += 1;
-    guard.consecutiveStep = guard.step;
-  }
-  let sameTool = guard.byTool.get(toolName) ?? 0;
-  if (guard.byToolStep.get(toolName) !== guard.step) {
-    sameTool += 1;
-    guard.byTool.set(toolName, sameTool);
-    guard.byToolStep.set(toolName, guard.step);
-  }
-  if (guard.stopped) return;
-  const stop: ToolFailureStop | null =
-    sameTool >= SAME_TOOL_FAILURE_LIMIT
-      ? { rule: "same_tool", toolName, failures: sameTool }
-      : guard.consecutive >= CONSECUTIVE_TOOL_FAILURE_LIMIT
-        ? { rule: "consecutive", toolName, failures: guard.consecutive }
-        : null;
-  if (!stop) return;
-  guard.stopped = stop;
-  guard.onStop(stop);
 }
 
 const guardedTools = new WeakMap<ToolFailureLoopGuard, WeakMap<object, Tool<any>>>();
@@ -317,8 +333,8 @@ export function installToolFailureLoopGuard(
   agentGuards.set(agent, guard);
   registerAgentToolDecorator(agent, (tool) => failureGuardedTool(tool, guard));
   const getAllTools = agent.getAllTools.bind(agent);
-  // The SDK lists tools once per model step, so each listing starts the
-  // results of a new response.
+  // The SDK lists tools once per model step, before its model request, so a
+  // listing settles the previous response at the latest.
   agent.getAllTools = async (runContext: unknown) => {
     beginToolStep(guard);
     return (await getAllTools(runContext)).map((tool) => failureGuardedTool(tool, guard));
@@ -366,6 +382,7 @@ export function seedToolFailureLoopGuard(
       isFailedToolResult(item.name, item.output),
     );
   }
+  settleToolStep(guard);
 }
 
 /** A tool name in plain words: `opengeni__sandbox_file_publish` is "sandbox file publish". */

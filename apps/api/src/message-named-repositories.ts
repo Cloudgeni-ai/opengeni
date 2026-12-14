@@ -14,30 +14,39 @@ import {
 } from "@opengeni/core";
 import { listGitHubInstallationAccessForWorkspace } from "@opengeni/db";
 import {
+  findWorkspaceGitHubRepositoryBranch,
   githubRepositoryResourceRef,
   listWorkspaceGitHubRepositories,
-  listWorkspaceGitHubRepositoryBranchNames,
 } from "./github-access";
 
 /** At most this many names of the workspace's owners are looked up per message. */
 const MESSAGE_NAMED_REPOSITORY_LOOKUP_LIMIT = 20;
 
+/** A `/tree/` link's branch is looked for among this many of its leading parts. */
+const TREE_LINK_BRANCH_SEGMENTS = 10;
+
 /**
  * The branch a `/tree/<rest>` link names. A branch may hold `/`, so `rest`
  * can be a branch followed by a folder: the longest prefix that is one of the
- * repository's branches wins. Null means the default branch.
+ * repository's branches wins, each prefix checked by name. `default` means
+ * the link names no branch; null means its branch couldn't be found (none of
+ * the prefixes is a branch, GitHub failed, or the send stopped waiting).
  */
 async function treeLinkRef(
   deps: ApiRouteDeps,
   repository: GitHubRepository,
   tree: string | null,
   signal: AbortSignal | undefined,
-): Promise<string | null> {
-  if (!tree) return null;
+): Promise<string | "default" | null> {
+  if (!tree) return "default";
   if (!tree.includes("/")) return tree;
   if (signal?.aborted) return null;
-  const lookup = listWorkspaceGitHubRepositoryBranchNames(deps, repository).catch(() => null);
-  const branches = signal
+  const segments = tree.split("/").slice(0, TREE_LINK_BRANCH_SEGMENTS);
+  const candidates = segments.map((_, index) => segments.slice(0, index + 1).join("/"));
+  const lookup = findWorkspaceGitHubRepositoryBranch(deps, repository, candidates).catch(
+    () => null,
+  );
+  return signal
     ? await Promise.race([
         lookup,
         new Promise<null>((resolve) =>
@@ -45,20 +54,14 @@ async function treeLinkRef(
         ),
       ])
     : await lookup;
-  if (!branches) return null;
-  const segments = tree.split("/");
-  for (let length = segments.length; length > 0; length -= 1) {
-    const candidate = segments.slice(0, length).join("/");
-    if (branches.has(candidate)) return candidate;
-  }
-  return null;
 }
 
 /**
  * The repositories a message names that the workspace GitHub App offers the
  * sender now, as the repository picker attaches them: the same catalog and
  * `github:use` permission, on the default branch or the branch a `/tree/`
- * link names, best effort (`optional`). Archived repositories, ones the chat
+ * link names, best effort (`optional`). A link whose branch can't be found
+ * attaches nothing rather than another branch. Archived repositories, ones the chat
  * already has, and ones whose folder another repository of the chat already
  * uses are skipped.
  *
@@ -146,10 +149,12 @@ export async function selectMessageNamedRepositories(
     mountKeys.add(mountKey);
     selected.push({ resource, repository, tree: reference.tree });
   }
-  return await Promise.all(
+  const resolved = await Promise.all(
     selected.map(async ({ resource, repository, tree }) => {
       const ref = await treeLinkRef(deps, repository, tree, signal);
-      return ref ? { ...resource, ref } : resource;
+      if (ref === null) return null;
+      return ref === "default" ? resource : { ...resource, ref };
     }),
   );
+  return resolved.filter((resource): resource is RepositoryResourceRef => resource !== null);
 }

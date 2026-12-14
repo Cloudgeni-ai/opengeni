@@ -27,6 +27,7 @@ import {
   getGitHubAppInstallationSummary,
   githubAppMissingSettings,
   listGitHubAppRepositories,
+  findGitHubAppRepositoryBranch,
   listGitHubAppRepositoryBranches,
   listGitHubAppWebhookDeliveries,
   redeliverGitHubAppWebhookDelivery,
@@ -719,24 +720,27 @@ function normalizedRepositoryUri(value: string): string {
  * The names on the first page (up to 100) of a workspace App repository's
  * branches, or null when the provider can't list them.
  */
-export async function listWorkspaceGitHubRepositoryBranchNames(
+/**
+ * The longest of `candidates` that is a branch of a repository from the
+ * workspace catalog, looked up by name so a branch on any page is found; null
+ * when none is or GitHub can't tell.
+ */
+export async function findWorkspaceGitHubRepositoryBranch(
   deps: ApiRouteDeps,
   repository: Pick<GitHubRepository, "id" | "installationId">,
-): Promise<Set<string> | null> {
-  const page = await workspaceGitHubRepositoryBranchServices.listProviderBranches(deps, {
+  candidates: readonly string[],
+): Promise<string | null> {
+  const input = {
     installationId: repository.installationId,
     repositoryId: repository.id,
-    page: 1,
-    limit: 100,
-  });
-  if (
-    !page ||
-    page.installationId !== repository.installationId ||
-    page.repositoryId !== repository.id
-  ) {
-    return null;
-  }
-  return new Set(page.branches);
+    candidates,
+  };
+  const found = deps.githubAppApi?.findRepositoryBranch
+    ? await deps.githubAppApi.findRepositoryBranch(input)
+    : deps.githubAppApi
+      ? null
+      : await findGitHubAppRepositoryBranch(deps.settings, input);
+  return found !== null && candidates.includes(found) ? found : null;
 }
 
 export async function listWorkspaceGitHubRepositoryBranches(

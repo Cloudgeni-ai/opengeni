@@ -41,15 +41,19 @@ const catalog = [
   repository(4, "other/registration"),
 ];
 
+/** The longest candidate that is one of `branches`, as GitHub's exact lookup answers. */
+function longestBranch(branches: readonly string[], candidates: readonly string[]) {
+  return (
+    candidates.filter((name) => branches.includes(name)).sort((a, b) => b.length - a.length)[0] ??
+    null
+  );
+}
+
 function deps(branches: string[] = ["main", "feature/signup"]): ApiRouteDeps {
   return {
     githubAppApi: {
-      listRepositoryBranches: async (input: { installationId: number; repositoryId: number }) => ({
-        ...input,
-        defaultBranch: "main",
-        branches,
-        nextPage: null,
-      }),
+      findRepositoryBranch: async (input: { candidates: readonly string[] }) =>
+        longestBranch(branches, input.candidates),
     },
   } as unknown as ApiRouteDeps;
 }
@@ -108,12 +112,21 @@ describe("repositories a message names", () => {
         (r) => r.ref,
       ),
     ).toEqual(["feature/signup"]);
-    // Not a branch it can find: the default branch.
+    // A branch on any page is found: it is looked up by name.
+    const many = Array.from({ length: 500 }, (_, index) => `topic/${index}`);
     expect(
       (
-        await select("https://github.com/codefreezefi/registration/tree/nope/src", [], deps([]))
+        await select(
+          "https://github.com/codefreezefi/registration/tree/topic/499/src",
+          [],
+          deps(many),
+        )
       ).map((r) => r.ref),
-    ).toEqual(["main"]);
+    ).toEqual(["topic/499"]);
+    // Not a branch it can find: nothing is attached, not another branch.
+    expect(
+      await select("https://github.com/codefreezefi/registration/tree/nope/src", [], deps([])),
+    ).toEqual([]);
   });
 
   test("without github:use nothing is looked up", async () => {
@@ -168,12 +181,12 @@ describe("repositories a message names", () => {
     const held = new Promise<void>((resolve) => (release = resolve));
     const slow = {
       githubAppApi: {
-        listRepositoryBranches: async (input: { installationId: number; repositoryId: number }) => {
+        findRepositoryBranch: async (input: { candidates: readonly string[] }) => {
           inFlight += 1;
           mostAtOnce = Math.max(mostAtOnce, inFlight);
           await held;
           inFlight -= 1;
-          return { ...input, defaultBranch: "main", branches: ["feature/signup"], nextPage: null };
+          return longestBranch(["feature/signup"], input.candidates);
         },
       },
     } as unknown as ApiRouteDeps;
@@ -184,9 +197,10 @@ describe("repositories a message names", () => {
     release();
     expect((await together).map((r) => r.ref)).toEqual(["feature/signup", "feature/signup"]);
 
-    // A lookup that never answers: the abort ends the wait with the default branch.
+    // A lookup that never answers: the abort ends the wait, and an unresolved
+    // branch link attaches nothing.
     const never = {
-      githubAppApi: { listRepositoryBranches: () => new Promise(() => {}) },
+      githubAppApi: { findRepositoryBranch: () => new Promise(() => {}) },
     } as unknown as ApiRouteDeps;
     const abort = new AbortController();
     const pending = selectMessageNamedRepositories(
@@ -197,6 +211,6 @@ describe("repositories a message names", () => {
       abort.signal,
     );
     abort.abort();
-    expect((await pending).map((r) => r.ref)).toEqual(["main", "saga"]);
+    expect(await pending).toEqual([]);
   });
 });

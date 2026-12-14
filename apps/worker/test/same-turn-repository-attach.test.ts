@@ -28,11 +28,14 @@ const credentials = {
 };
 
 function setup(options: {
-  sandbox: "live" | "lazy" | "machine";
+  /** `starting`: a lazy box another call starts while this attach mints. */
+  sandbox: "live" | "lazy" | "machine" | "starting";
   mintFails?: boolean;
   /** Each mint's outcome, by call number from 1; overrides `mintFails`. */
   mint?: (call: number) => "fail" | "none" | "ok";
   cloneFails?: boolean;
+  /** Clone output: the folders the clone reports skipping. */
+  skipped?: string[];
   resources?: (typeof resource)[];
   mintDelayMs?: (uri: string) => number;
 }) {
@@ -47,7 +50,12 @@ function setup(options: {
     exec: async ({ cmd }: { cmd: string }) => {
       sent.push(cmd);
       if (options.cloneFails) throw new Error("sandbox unreachable");
-      return { exitCode: 0, output: "" };
+      return {
+        exitCode: 0,
+        output: (options.skipped ?? [])
+          .map((path) => `Warning: skipped optional repository resource ${path} (unreachable)`)
+          .join("\n"),
+      };
     },
     createEditor: () => ({
       createFile: async () => undefined,
@@ -66,16 +74,29 @@ function setup(options: {
   const mutations: string[] = [];
   const concurrency = { active: 0, max: 0 };
   let mints = 0;
+  let liveBox: unknown =
+    options.sandbox === "lazy" || options.sandbox === "starting" ? null : sandbox;
+  let starting: Promise<unknown> | null = null;
   const followUp = createSameTurnRepositoryAttach({
     sessionId: "session-1",
     liveResources: async () => options.resources ?? [resource],
     agent: () => agent,
-    sandbox: () => (options.sandbox === "lazy" ? null : (sandbox as never)),
+    sandbox: () => liveBox as never,
+    startingSandbox: () => starting as never,
     setupSession: (live) => live.established.session,
     sandboxEnvironment: environment,
     commandFence: () => null,
     mintGitCredentials: async (repository) => {
       mints += 1;
+      if (options.sandbox === "starting" && !starting) {
+        // Another call starts the box; its setup ran before this attach was added.
+        starting = new Promise((resolve) =>
+          setTimeout(() => {
+            liveBox = sandbox;
+            resolve(sandbox);
+          }, 20),
+        );
+      }
       const planned = options.mint?.(mints) ?? (options.mintFails ? "fail" : "ok");
       if (planned === "fail") throw new Error("mint refused");
       if (planned === "none") return undefined;
@@ -161,6 +182,36 @@ describe("same-turn repository attach", () => {
     expect(messageOf((output as unknown[])[0])).toContain("when this turn first uses it");
     expect(minted).toEqual([resource]);
     expect(sent).toEqual([]);
+  });
+
+  test("a box another call starts during the mint gets the repository cloned once its setup ran", async () => {
+    const { call, sent, mutations } = setup({ sandbox: "starting" });
+    expect(messageOf(await call(mcpText(apiResult)))).toBe(
+      "Attached codefreezefi/registration (branch main) and cloned at repos/github.com/codefreezefi/registration; Git can use it in this turn.",
+    );
+    expect(mutations).toEqual(["sameTurnRepositoryAttach"]);
+    expect(sent.length).toBeGreaterThan(0);
+  });
+
+  test("another optional repository the clone skips again does not fail this attach", async () => {
+    const other = { ...resource, uri: "https://github.com/codefreezefi/codefreeze.fi.git" };
+    const otherPath = "repos/github.com/codefreezefi/codefreeze.fi";
+    const { call } = setup({
+      sandbox: "live",
+      resources: [other, resource],
+      skipped: [otherPath],
+    });
+    // The other repository is attached first, and its clone is skipped.
+    expect(
+      messageOf(
+        await call(
+          mcpText({ ...apiResult, repository: "codefreezefi/codefreeze.fi", mountPath: otherPath }),
+        ),
+      ),
+    ).toContain("could not be cloned");
+    expect(messageOf(await call(mcpText(apiResult)))).toBe(
+      "Attached codefreezefi/registration (branch main) and cloned at repos/github.com/codefreezefi/registration; Git can use it in this turn.",
+    );
   });
 
   test("keeps the API's next-turn result when it can't clone now", async () => {

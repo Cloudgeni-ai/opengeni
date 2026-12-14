@@ -1187,6 +1187,99 @@ export async function listGitHubAppRepositoryBranches(
   };
 }
 
+/** At most this many candidate branch names are checked per lookup. */
+const GITHUB_BRANCH_CANDIDATE_LIMIT = 10;
+
+/**
+ * The longest of `candidates` that is a branch of one exact repository, or
+ * null when none is. Each candidate is checked by name (no listing), so a
+ * branch on any page is found. Uses one read-only installation token scoped
+ * to `repositoryId`, which never leaves this helper.
+ */
+export async function findGitHubAppRepositoryBranch(
+  settings: Settings,
+  input: { installationId: number; repositoryId: number; candidates: readonly string[] },
+): Promise<string | null> {
+  const candidates = [...new Set(input.candidates)];
+  if (
+    !Number.isSafeInteger(input.installationId) ||
+    input.installationId <= 0 ||
+    !Number.isSafeInteger(input.repositoryId) ||
+    input.repositoryId <= 0 ||
+    candidates.length === 0 ||
+    candidates.length > GITHUB_BRANCH_CANDIDATE_LIMIT ||
+    candidates.some(
+      (name) => name.length === 0 || name.length > 1024 || /[\u0000-\u001f\u007f]/u.test(name),
+    )
+  ) {
+    throw new GitHubAppApiError("GitHub branch lookup requires bounded exact repository input");
+  }
+  const minted = await createGitHubAppInstallationTokenWithSigningSettings(settings, {
+    installationId: input.installationId,
+    repositoryIds: [input.repositoryId],
+    permissions: { contents: "read", metadata: "read" },
+    timeoutMs: githubRepositoryBranchesTimeoutMs,
+  });
+  const identity = await githubResponseJsonBounded(
+    await githubRepositoryBranchesFetch(
+      new URL(`${githubApiBase}/repositories/${input.repositoryId}`),
+      minted.token,
+      "GitHub repository branch identity",
+    ),
+    "GitHub repository branch identity response",
+  );
+  const record =
+    identity && typeof identity === "object" && !Array.isArray(identity)
+      ? (identity as Record<string, unknown>)
+      : {};
+  const coordinates = typeof record.full_name === "string" ? record.full_name.split("/") : [];
+  if (
+    asInt(record.id) !== input.repositoryId ||
+    coordinates.length !== 2 ||
+    !coordinates[0] ||
+    !coordinates[1]
+  ) {
+    throw new GitHubAppApiError("GitHub returned an invalid repository branch identity payload");
+  }
+  const base = `${githubApiBase}/repos/${encodeURIComponent(coordinates[0])}/${encodeURIComponent(coordinates[1])}/branches`;
+  const found = await Promise.all(
+    candidates.map(async (name) => {
+      const path = name.split("/").map(encodeURIComponent).join("/");
+      let response: Response;
+      try {
+        response = await fetch(new URL(`${base}/${path}`), {
+          headers: githubHeaders(minted.token),
+          redirect: "manual",
+          signal: AbortSignal.timeout(githubRepositoryBranchesTimeoutMs),
+        });
+      } catch {
+        throw new GitHubAppApiError("GitHub repository branch request failed");
+      }
+      if (response.status === 404) {
+        await response.body?.cancel();
+        return false;
+      }
+      if (!response.ok) {
+        throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+      }
+      const payload = await githubResponseJsonBounded(
+        response,
+        "GitHub repository branch response",
+      );
+      return (
+        payload !== null &&
+        typeof payload === "object" &&
+        (payload as Record<string, unknown>).name === name
+      );
+    }),
+  );
+  let longest: string | null = null;
+  candidates.forEach((name, index) => {
+    if (found[index] && (longest === null || name.length > longest.length)) longest = name;
+  });
+  return longest;
+}
+
 /**
  * Verify one exact anonymous github.com repository and ref. The provider URL
  * is derived only from strict canonical coordinates, follows no redirects,

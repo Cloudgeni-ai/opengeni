@@ -37,6 +37,7 @@ import {
   createToolFailureLoopGuard,
   installToolFailureLoopGuard,
   recordToolResult,
+  settleToolStep,
   toolFailureLoopGuardFor,
   toolFailureStopMessage,
 } from "./tool-failure-loop-guard";
@@ -4241,13 +4242,13 @@ function installTurnToolFailureLoopGuard(
   agent: Agent<any, any>,
   inputWaitYield: InputWaitYield | undefined,
 ): void {
-  if (!inputWaitYield) return;
-  installToolFailureLoopGuard(
-    agent,
-    createToolFailureLoopGuard((stop) => {
-      inputWaitYield.stopTurn(stop, toolFailureStopMessage(stop));
-    }),
-  );
+  if (!inputWaitYield || toolFailureLoopGuardFor(agent)) return;
+  const guard = createToolFailureLoopGuard((stop) => {
+    inputWaitYield.stopTurn(stop, toolFailureStopMessage(stop));
+  });
+  installToolFailureLoopGuard(agent, guard);
+  // A response is counted once all its calls settled (see settleToolStep).
+  inputWaitYield.onToolsSettled(() => settleToolStep(guard));
 }
 
 const SkillReadToolInput = z.object({

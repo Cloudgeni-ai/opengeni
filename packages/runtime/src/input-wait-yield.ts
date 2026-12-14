@@ -69,6 +69,7 @@ export class InputWaitYield {
   private didYield = false;
   private terminal = false;
   private readonly pending = new Set<Promise<void>>();
+  private readonly toolsSettled = new Set<() => void>();
   private scope: StreamScope = {
     generation: 0,
     phase: "open",
@@ -142,6 +143,15 @@ export class InputWaitYield {
    */
   get toolFailureStop(): ToolFailureStop | null {
     return this.stoppedFor;
+  }
+
+  /**
+   * Run `callback` each time a model response's tool calls have all settled,
+   * before the gate decides whether the turn ends there, so it can still
+   * `stopTurn` at that boundary.
+   */
+  onToolsSettled(callback: () => void): void {
+    this.toolsSettled.add(callback);
   }
 
   /**
@@ -368,6 +378,7 @@ export class InputWaitYield {
       return { isFinalOutput: false as const, isInterrupted: undefined };
     }
     this.assertCurrent(scope);
+    for (const settled of this.toolsSettled) settled();
     if (!this.accepted) {
       this.openTools(scope);
       return { isFinalOutput: false as const, isInterrupted: undefined };
