@@ -1,5 +1,71 @@
 # @opengeni/worker-bundle
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.56.0
+- @opengeni/capabilities@6.56.0
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/core@6.56.0
+- @opengeni/db@6.56.0
+- @opengeni/decisions@6.56.0
+- @opengeni/documents@6.56.0
+- @opengeni/events@6.56.0
+- @opengeni/github@6.56.0
+- @opengeni/interaction@6.56.0
+- @opengeni/jev@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/runtime@6.56.0
+- @opengeni/sdk@6.56.0
+- @opengeni/storage@6.56.0
+- @opengeni/subscriptions@6.56.0
+- @opengeni/tool-gateway@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/vaults-bitwarden@6.56.0
+- @opengeni/vaults-keeper@6.56.0
+- @opengeni/vaults-onepassword@6.56.0
+- @opengeni/vaults-protonpass@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/db@6.55.1
+  - @opengeni/sdk@6.55.1
+  - @opengeni/capabilities@6.55.1
+  - @opengeni/codemode@6.55.1
+  - @opengeni/codex@6.55.1
+  - @opengeni/config@6.55.1
+  - @opengeni/core@6.55.1
+  - @opengeni/decisions@6.55.1
+  - @opengeni/documents@6.55.1
+  - @opengeni/events@6.55.1
+  - @opengeni/github@6.55.1
+  - @opengeni/interaction@6.55.1
+  - @opengeni/observability@6.55.1
+  - @opengeni/runtime@6.55.1
+  - @opengeni/storage@6.55.1
+  - @opengeni/tool-gateway@6.55.1
+  - @opengeni/vaults@6.55.1
+  - @opengeni/vaults-bitwarden@6.55.1
+  - @opengeni/vaults-keeper@6.55.1
+  - @opengeni/vaults-onepassword@6.55.1
+  - @opengeni/vaults-protonpass@6.55.1
+  - @opengeni/jev@6.55.1
+  - @opengeni/agent-proto@6.55.1
+  - @opengeni/network@6.55.1
+  - @opengeni/subscriptions@6.55.1
+  - @opengeni/xai-subscription@6.55.1
+
 ## 6.55.0
 
 ### Patch Changes

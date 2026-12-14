@@ -1,5 +1,23 @@
 # @opengeni/browserd
 
+## 0.4.84
+
+### Patch Changes
+
+- @opengeni/contracts@6.56.0
+- @opengeni/interaction@6.56.0
+
+## 0.4.83
+
+### Patch Changes
+
+- c1e513c: A managed browser opened on about:blank now starts on a blank page. It used to stay on the browser's own new-tab page, which loads a search page and its network requests, although the caller had asked for an empty tab. Browsers opened without a URL or on any other URL are unchanged.
+- 5fdfd62: A managed browser whose machine restarted can be continued again on Linux. Its recorded browser process was born in an earlier boot, so it has certainly stopped, but if the restarted machine happened to give that process number to an unrelated program, the browser was refused as "cannot be proven that its last browser process has stopped" until that program exited. A process from an earlier boot now counts as stopped; the browser still is not reopened while any process uses its profile.
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/interaction@6.55.1
+
 ## 0.4.82
 
 ### Patch Changes

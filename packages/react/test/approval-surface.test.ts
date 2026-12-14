@@ -87,6 +87,57 @@ describe("approvalsDecidable", () => {
 });
 
 describe("ApprovalSurface", () => {
+  test.each(["host", "missing", "404", "denied", "failed"] as const)(
+    "an opt-in compact read hides arguments only while pending (%s)",
+    async (outcome) => {
+      const read = deferred<ToolActionReview | null>();
+      const action = {
+        ...approval,
+        display: { toolName: approval.name, title: "Update project", accountLabel: "Team" },
+      };
+      const seen: PendingApproval[] = [];
+      mounted = await renderComponent(
+        createElement(ApprovalSurface, {
+          approvals: [action],
+          showArgumentsWhileLoading: false,
+          loadReview: (value) => {
+            seen.push(value);
+            return read.promise;
+          },
+          onApprove: noDecision,
+          onReject: noDecision,
+        }),
+      );
+      const root = mounted.container;
+      expect(seen).toEqual([action]);
+      expect(root.textContent).toContain("Update project");
+      expect(root.textContent).toContain("Team");
+      expect(root.textContent).toContain("Loading action details");
+      expect(root.textContent).not.toContain("project-1");
+      expect(root.querySelector("[data-og-review-field]")).toBeNull();
+      expect(approveEnabled(root)).toBe(false);
+      expect(root.querySelector<HTMLButtonElement>("footer button")?.disabled).toBe(false);
+      await act(async () => {
+        if (outcome === "host") read.resolve(savedReview("Update River Park?"));
+        else if (outcome === "missing") read.resolve(null);
+        else
+          read.reject(
+            new OpenGeniApiError(
+              outcome === "404" ? 404 : outcome === "denied" ? 403 : 503,
+              "Unavailable",
+            ),
+          );
+      });
+      expect(root.textContent).not.toContain("Loading action details");
+      expect(root.textContent?.includes("project-1")).toBe(
+        outcome === "missing" || outcome === "404",
+      );
+      expect(root.textContent?.includes("Update River Park?")).toBe(outcome === "host");
+      expect(approveEnabled(root)).toBe(outcome !== "denied" && outcome !== "failed");
+      expect(root.textContent?.includes("Try again")).toBe(outcome === "failed");
+    },
+  );
+
   test.each(["saved", "legacy", "no host review"] as const)(
     "%s reviews keep their card and focus across unrelated event projections",
     async (kind) => {
