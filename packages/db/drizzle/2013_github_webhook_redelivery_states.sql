@@ -16,13 +16,16 @@
 --
 -- 1. github_webhook_reconciliations gains the same scan position under new
 --    names, and redelivery_scan_from: how far back this release's first
---    scan reads. It is where the release before had settled everything
---    (settled_before) when this migration ran, or the first attempt of the
---    oldest delivery that release gave up, if earlier: its give-ups were
---    mostly 404s for a rounded id, which this release can redeliver while
---    GitHub still keeps them. Copied, so that release's replicas moving
---    settled_before on during a rolling update can't move it. It keeps the
---    cutoff from a receiver change: 2011's states are cleared at one, so
+--    scan reads, the earliest of: where the release before had settled
+--    everything (settled_before) when this migration ran; where it would
+--    read from next (a listing delay before scanned_through_at, since its
+--    settled_before can be a scan's boundary exactly); and the first
+--    attempt of the oldest delivery it gave up (mostly 404s for a rounded
+--    id, which this release can redeliver while GitHub still keeps them).
+--    Copied, so that release's replicas moving settled_before on during a
+--    rolling update can't move it. It keeps the cutoff from a receiver
+--    change (settled_before is that moment, and scanned_through_at a
+--    listing delay after it); 2011's states are cleared at one, so
 --    failures sent to the App's former receiver are not repeated. NULL
 --    (an App with no pass yet) reads all three days GitHub keeps.
 -- 2. github_webhook_redelivery_states: like github_webhook_delivery_states.
@@ -50,6 +53,7 @@ ALTER TABLE github_webhook_delivery_states NO FORCE ROW LEVEL SECURITY;
 UPDATE github_webhook_reconciliations reconciliation
 SET redelivery_scan_from = least(
   reconciliation.settled_before,
+  reconciliation.scanned_through_at - interval '5 minutes',
   (
     SELECT min(state.first_at)
     FROM github_webhook_delivery_states state

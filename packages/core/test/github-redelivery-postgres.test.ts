@@ -731,6 +731,14 @@ describe("GitHub webhook reconciler", () => {
     await shared!.admin`insert into github_webhook_reconciliations
         (app_id, next_run_at, settled_before)
       values (${moved.port.appId}, now(), ${changedAt})`;
+    // A third App whose settled_before is its last scan's boundary exactly,
+    // with a failure just before it that GitHub listed late.
+    const late = fakeGitHub();
+    const boundary = new Date(now - 10 * MINUTE);
+    const listedLate = late.add("late", 12 * MINUTE, 502);
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before, scanned_through_at)
+      values (${late.port.appId}, now(), ${boundary}, ${boundary})`;
 
     // Replay 2013 on this database as it was before it.
     const drizzle = new URL("../../db/drizzle/", import.meta.url).pathname;
@@ -757,6 +765,7 @@ describe("GitHub webhook reconciler", () => {
       )[0]!.scan_from;
     expect(await scanFrom(appId)).toEqual(abandoned.deliveredAt);
     expect(await scanFrom(moved.port.appId)).toEqual(changedAt);
+    expect(await scanFrom(late.port.appId)).toEqual(new Date(boundary.getTime() - 5 * MINUTE));
 
     // A replica of the release before, still running, moves its own state on.
     await shared!.admin`update github_webhook_reconciliations
@@ -787,6 +796,8 @@ describe("GitHub webhook reconciler", () => {
     // From the receiver change exactly: not a minute before it.
     expect(await pass(moved)).toMatchObject({ caughtUp: true, redelivered: 1, unsettled: 1 });
     expect(moved.redeliverCalls).toEqual([ours.id]);
+    expect(await pass(late)).toMatchObject({ caughtUp: true, redelivered: 1 });
+    expect(late.redeliverCalls).toEqual([listedLate.id]);
   });
 
   test("folding pages is order-free and idempotent", async () => {
