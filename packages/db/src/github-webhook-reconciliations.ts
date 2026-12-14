@@ -169,11 +169,14 @@ export async function saveGitHubWebhookScanPage(
     }
   }
   const kept: Array<Fold & { awaiting_first_attempt: boolean }> = [];
-  const settledOnly: string[] = [];
+  // Deliveries the page shows only through their first attempt, which
+  // settled them or was refused by the receiver: no new row, but a row
+  // made from later redeliveries learns of it.
+  const firstOnly: Array<{ guid: string; settled: boolean }> = [];
   for (const fold of folds.values()) {
     const unsettled = !fold.settled && githubWebhookAttemptRetryable(fold.latest_status);
     if (fold.keep || unsettled) kept.push({ ...fold, awaiting_first_attempt: !fold.original });
-    else if (fold.settled) settledOnly.push(fold.guid);
+    else firstOnly.push({ guid: fold.guid, settled: fold.settled });
   }
   const position = input.position;
   const cursor = position.kind === "continue" ? position.cursor : null;
@@ -222,15 +225,17 @@ export async function saveGitHubWebhookScanPage(
             updated_at = now()`,
       );
     }
-    if (settledOnly.length > 0) {
+    if (firstOnly.length > 0) {
       // A delivery seen before only through a later redelivery: its first
-      // attempt settled it after all.
+      // attempt ends the wait, and settles it when it succeeded.
       await tx.execute(
-        sql`update github_webhook_delivery_states
-          set settled = true, updated_at = now()
-          where app_id = ${appId} and not settled
-            and guid in (select value from jsonb_array_elements_text(
-              ${JSON.stringify(settledOnly)}::jsonb))`,
+        sql`update github_webhook_delivery_states state
+          set settled = state.settled or page.settled, awaiting_first_attempt = false,
+            updated_at = now()
+          from jsonb_to_recordset(${JSON.stringify(firstOnly)}::jsonb) as page(
+            guid text, settled boolean)
+          where state.app_id = ${appId} and state.guid = page.guid
+            and (state.awaiting_first_attempt or (page.settled and not state.settled))`,
       );
     }
     if (through !== null && before?.scanned !== true) {

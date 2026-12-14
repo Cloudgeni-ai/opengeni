@@ -628,5 +628,16 @@ describe("GitHub webhook reconciler", () => {
       rows.filter((row) => !row.settled && !row.awaiting).map((row) => row.guid);
     expect(unsettled(await fold([[redelivered[0]!], [redelivered[1]!]]))).toEqual([]);
     expect(unsettled(await fold([[redelivered[1]!], [redelivered[0]!]]))).toEqual([]);
+    // After the first scan: a first attempt the receiver refused, then a
+    // redelivery someone asked for that failed. Read in one scan (newest
+    // page first), its latest attempt decides; when an earlier scan read the
+    // refusal, which needs no row, the redelivery isn't repeated, like one
+    // after a first attempt that succeeded.
+    const refusedFirst = [
+      { id: 7, guid: "d", deliveredAt: at(8), statusCode: 401, redelivery: false },
+      { id: 8, guid: "d", deliveredAt: at(7), statusCode: 502, redelivery: true },
+    ];
+    expect(unsettled(await fold([[], [refusedFirst[1]!], [refusedFirst[0]!]]))).toEqual(["d"]);
+    expect(unsettled(await fold([[], [refusedFirst[0]!], [refusedFirst[1]!]]))).toEqual([]);
   });
 });
