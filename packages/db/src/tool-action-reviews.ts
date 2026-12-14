@@ -346,6 +346,8 @@ export async function getToolActionAccountOwner(
 export async function getToolActionReview(
   db: Database,
   input: ReviewScope & {
+    /** A replayed approval must not inherit the decision of a later turn with the same call id. */
+    expectedTurnId?: string | undefined;
     /**
      * Who is looking. An action that runs on another person's own account
      * offers this viewer only Decline; omitted, the review is unpersonalized.
@@ -353,9 +355,9 @@ export async function getToolActionReview(
     viewerSubjectId?: string;
   },
 ): Promise<ToolActionReview | null> {
-  const { viewerSubjectId, ...scope } = input;
+  const { viewerSubjectId, expectedTurnId, ...scope } = input;
   const record = await reviewSnapshot(db, scope);
-  if (!record) return null;
+  if (!record || (expectedTurnId !== undefined && record.turn.id !== expectedTurnId)) return null;
   const { request, operation, turn } = record;
   let status: ToolReviewStatus =
     request.status === "uncertain"

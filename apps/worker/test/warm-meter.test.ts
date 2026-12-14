@@ -302,4 +302,75 @@ describe("P2.1 reaper-tick warm metering + force-drain (real lease + RLS, spied 
     expect(await readLiveness(ws.workspaceId, group)).toBe("warm");
     expect(spy.calls).toHaveLength(0);
   }, 90_000);
+
+  test("a sleeping box already metered is not locked, and meters again once it wakes", async () => {
+    if (!available) return;
+    const settings = testSettings({
+      sandboxBackend: "local",
+      sandboxOwnershipEnabled: true,
+      webSearchEnabled: false,
+    });
+    const spy = makeTerminateSpy();
+    const { reapSandboxLeases } = createSandboxLeaseActivities(reaperServices(settings), {
+      terminateBox: spy.fn,
+    });
+    const ws = await freshWorkspace();
+    const sleeping = Array.from({ length: 12 }, () => crypto.randomUUID());
+    const sleptUnmetered = crypto.randomUUID();
+    const awake = crypto.randomUUID();
+    for (const group of [...sleeping, sleptUnmetered, awake])
+      await warmGroup(ws, group, [{ kind: "viewer", holderId: "v1" }]);
+    for (const group of [...sleeping, sleptUnmetered, awake])
+      await backdateMeterCursor(ws.workspaceId, group, 20);
+    // Metered up to half a second before it fell asleep: nothing left to bill.
+    await admin`
+      update sandbox_leases set compute_asleep_since = last_meter_at + interval '500 milliseconds'
+      where workspace_id = ${ws.workspaceId} and sandbox_group_id = any(${sleeping}::uuid[])`;
+    // Fell asleep five awake seconds after its last tick: those still bill.
+    await admin`
+      update sandbox_leases set compute_asleep_since = last_meter_at + interval '5 seconds'
+      where workspace_id = ${ws.workspaceId} and sandbox_group_id = ${sleptUnmetered}`;
+
+    const driver = (db as unknown as { $client: postgres.Sql }).$client;
+    const locked: string[] = [];
+    driver.options.debug = (_connection, query, parameters) => {
+      if (
+        /from sandbox_leases\s+where workspace_id = \$1 and sandbox_group_id = \$2\s+for update/.test(
+          query,
+        )
+      )
+        locked.push(String(parameters[1]));
+    };
+    try {
+      await reapSandboxLeases();
+    } finally {
+      driver.options.debug = false;
+    }
+
+    // The old pass locked every sleeping row to accrue nothing.
+    expect(locked.filter((group) => sleeping.includes(group))).toEqual([]);
+    expect(locked).toContain(sleptUnmetered);
+    expect(locked).toContain(awake);
+    for (const group of sleeping) expect(await warmSecondsCount(ws.workspaceId, group)).toBe(0);
+    expect(await warmSecondsCount(ws.workspaceId, sleptUnmetered)).toBe(1);
+    expect(await warmSecondsCount(ws.workspaceId, awake)).toBe(1);
+    const [unmetered] = await admin<{ quantity: number }[]>`
+      select quantity::float8 as quantity from usage_events
+      where workspace_id = ${ws.workspaceId} and event_type = 'sandbox.warm_seconds'
+        and source_resource_id like ${sleptUnmetered + ":%"}`;
+    expect(unmetered!.quantity).toBe(5);
+
+    // Waking shifts the cursor past the sleep (recordComputeSandboxPower): the
+    // next pass meters the box again.
+    const woken = sleeping[0]!;
+    await admin`
+      update sandbox_leases set compute_asleep_since = null,
+        last_meter_at = now() - interval '7 seconds'
+      where workspace_id = ${ws.workspaceId} and sandbox_group_id = ${woken}`;
+    await reapSandboxLeases();
+    expect(await warmSecondsCount(ws.workspaceId, woken)).toBe(1);
+    for (const group of sleeping.slice(1))
+      expect(await warmSecondsCount(ws.workspaceId, group)).toBe(0);
+    expect(spy.calls).toHaveLength(0);
+  }, 90_000);
 });
