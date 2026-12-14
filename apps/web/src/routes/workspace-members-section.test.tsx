@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { workspaceAccessLevels } from "@opengeni/react/app/lib/permissions";
+import { roleMenuActions } from "@opengeni/react/ui/access-list";
 
 import {
   initialsOf,
@@ -90,5 +91,12 @@ describe("workspace access rows", () => {
     expect(
       toAccessMember(admin, "user:viewer", { lastManagerSubjectId: "user:admin" }).roleLockedReason,
     ).toBe("This workspace needs at least one admin.");
+    // Reset and Custom permissions change the role too, so they lock with it.
+    const custom = { ...admin, role: "custom", permissions: ["workspace:read", "members:manage"] };
+    expect(
+      roleMenuActions(
+        toAccessMember(custom, "user:viewer", { lastManagerSubjectId: "user:admin" }),
+      ),
+    ).toEqual({ reset: false, customize: false });
   });
 });

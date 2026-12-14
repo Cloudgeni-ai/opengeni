@@ -808,6 +808,7 @@ function MembersSectionContent({
   async function changeMemberRole(member: WorkspaceMember, role: WorkspaceAccessLevel) {
     const level = workspaceAccessLevels.find((candidate) => candidate.role === role);
     if (!level) return;
+    const isYou = member.subjectId === selfSubjectId;
     setSavingIds((ids) => [...ids, member.subjectId]);
     try {
       const updated = await client.updateWorkspaceMember(workspaceId, member.subjectId, {
@@ -819,11 +820,20 @@ function MembersSectionContent({
           candidate.subjectId === updated.subjectId ? updated : candidate,
         ),
       );
-      toast.success(`${memberLabel(member)} is now ${asRole(level.label)}`);
+      // Your own rights changed: the rest of the app reads them from the access context.
+      if (isYou) void context.refreshPrincipalAccess();
+      toast.success(
+        isYou
+          ? `You're now ${asRole(level.label)}`
+          : `${memberLabel(member)} is now ${asRole(level.label)}`,
+      );
     } catch (caught) {
-      toast.error(`Couldn't change ${memberLabel(member)}'s role`, {
-        description: userErrorText(caught),
-      });
+      toast.error(
+        isYou ? "Couldn't change your role" : `Couldn't change ${memberLabel(member)}'s role`,
+        {
+          description: userErrorText(caught),
+        },
+      );
     } finally {
       setSavingIds((ids) => ids.filter((id) => id !== member.subjectId));
     }
@@ -842,7 +852,13 @@ function MembersSectionContent({
           candidate.subjectId === updated.subjectId ? updated : candidate,
         ),
       );
-      toast.success(`Saved custom permissions for ${memberLabel(member)}`);
+      const isYou = member.subjectId === selfSubjectId;
+      if (isYou) void context.refreshPrincipalAccess();
+      toast.success(
+        isYou
+          ? "Saved your custom permissions"
+          : `Saved custom permissions for ${memberLabel(member)}`,
+      );
     } catch (caught) {
       throw new Error(`Couldn't save the permissions. ${userErrorText(caught)}`, {
         cause: caught,

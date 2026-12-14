@@ -5,9 +5,15 @@ import {
   AccessList,
   groupAccessMembers,
   removeBlockedReason,
+  roleMenuActions,
   type AccessMember,
 } from "./access-list";
-import { needsEscalationConfirm, roleLabel, type RoleOption } from "./role-select";
+import {
+  escalationConfirmCopy,
+  needsEscalationConfirm,
+  roleLabel,
+  type RoleOption,
+} from "./role-select";
 
 type Role = "viewer" | "member" | "workspace_admin";
 
@@ -101,6 +107,37 @@ describe("roles", () => {
     expect(needsEscalationConfirm(ROLES, "workspace_admin", "workspace_admin")).toBe(false);
     expect(needsEscalationConfirm(ROLES, "workspace_admin", "viewer")).toBe(false);
     expect(needsEscalationConfirm(ROLES, "member", null)).toBe(false);
+  });
+
+  test("the escalation confirm speaks to you about your own role", () => {
+    const admin = { ...ROLES[2]!, escalation: "They'll be able to manage access." };
+    expect(escalationConfirmCopy(admin, { name: "Maria Chen" })).toEqual({
+      title: "Make Maria Chen a workspace admin?",
+      description: "They'll be able to manage access.",
+    });
+    expect(escalationConfirmCopy(admin, { name: "Bendik Hansen", isYou: true })).toEqual({
+      title: "Make yourself a workspace admin?",
+      description: "Can manage workspace settings, access and integrations.",
+    });
+  });
+});
+
+describe("roleMenuActions", () => {
+  test("Reset and Custom permissions follow the role's own lock", () => {
+    expect(roleMenuActions(tom)).toEqual({ reset: true, customize: true });
+    expect(roleMenuActions({ ...tom, roleLockedReason: "Needs one admin." })).toEqual({
+      reset: false,
+      customize: false,
+    });
+    expect(roleMenuActions({ ...tom, isYou: true })).toEqual({ reset: false, customize: false });
+    expect(roleMenuActions({ ...tom, isYou: true, managesOwnAccess: true })).toEqual({
+      reset: true,
+      customize: true,
+    });
+    expect(roleMenuActions({ ...maria, isOwner: true })).toEqual({
+      reset: false,
+      customize: false,
+    });
   });
 });
 

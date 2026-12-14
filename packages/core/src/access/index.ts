@@ -1904,8 +1904,9 @@ async function refuseMembersInPersonalWorkspace(
  * membership row there (`administersWorkspaceThroughOrganization`, the rule
  * the apps read too). Every other principal (API keys, delegated bearers,
  * agents, services, local/configured access) and every Personal workspace
- * keeps the original refusal. The database functions re-derive the
- * organization role under the organization fence.
+ * keeps the original refusal. The member write functions re-derive the
+ * organization role under the organization fence; Slack join requests rely on
+ * this check alone.
  */
 export async function requireWorkspaceMemberManagementAuthority(
   c: Context,
