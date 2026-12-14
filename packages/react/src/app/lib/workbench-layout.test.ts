@@ -338,6 +338,26 @@ describe("sizes", () => {
       expect(sizesOf(fitToRoom(current, 500, 1000))).toEqual([0.4, 0.3, 0.3]);
     }
     expect(shape(current)).toBe("col(P,row(col(y,z),x))");
+    // Shrinking a pane below the hidden share it took shrinks that share too.
+    const wide: LayoutNode = {
+      type: "split",
+      id: "w",
+      direction: "row",
+      children: [leaf("s", chat(CHAT_A)), leaf("h", chat(CHAT_B)), SINGLE_PAGE],
+      sizes: [0.1, 0.6, 0.3],
+    };
+    const small = fitToRoom(wide, 900, 800);
+    expect(shape(small)).toBe("row(s,P)");
+    expect(sizesOf(small)).toEqual([0.7, 0.3]);
+    for (const asked of [
+      [0.5, 0.5],
+      [0.4, 0.6],
+      [0.3, 0.7],
+    ]) {
+      const carried = carrySizes(wide, resizeSplit(small, small.id, asked));
+      expect(shape(carried)).toBe("row(s,h,P)");
+      expect(sizesOf(fitToRoom(carried, 900, 800))).toEqual(asked);
+    }
   });
 });
 

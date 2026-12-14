@@ -387,6 +387,7 @@ export function carrySizes(saved: LayoutNode, shown: LayoutNode): LayoutNode {
     const room = Math.max(...onScreen.map(([, end]) => end)) - from;
     // What each child on screen took from its hidden siblings when fitted.
     const absorbed = node.sizes.map(() => 0);
+    const absorber = node.sizes.map(() => -1);
     node.children.forEach((_, index) => {
       if (each[index]) return;
       let to = index - 1;
@@ -395,13 +396,30 @@ export function carrySizes(saved: LayoutNode, shown: LayoutNode): LayoutNode {
         to = index + 1;
         while (to < each.length && !each[to]) to += 1;
       }
-      if (to < each.length) absorbed[to]! += node.sizes[index] ?? 0;
+      if (to < each.length) {
+        absorbed[to]! += node.sizes[index] ?? 0;
+        absorber[index] = to;
+      }
     });
-    const sizes = node.sizes.map((size, index) => {
-      const span = each[index];
-      if (!span || room <= 0) return size;
-      return Math.max(MIN_CARRIED_SHARE, (span[1] - span[0]) / room - absorbed[index]!);
+    if (room <= 0) return { ...node, children };
+    // A child shrunk below what it took keeps a sliver, and the hidden
+    // siblings it took from shrink with it: fitted again, it shows as set.
+    const own = node.sizes.map(() => 0);
+    const scale = node.sizes.map(() => 1);
+    each.forEach((span, index) => {
+      if (!span) return;
+      const target = (span[1] - span[0]) / room;
+      const took = absorbed[index]!;
+      if (target - took >= MIN_CARRIED_SHARE || took <= 0) {
+        own[index] = Math.max(target - took, MIN_CARRIED_SHARE / 2);
+        return;
+      }
+      own[index] = Math.min(MIN_CARRIED_SHARE, target / 2);
+      scale[index] = (target - own[index]!) / took;
     });
+    const sizes = node.sizes.map((size, index) =>
+      each[index] ? own[index]! : size * (absorber[index]! >= 0 ? scale[absorber[index]!]! : 1),
+    );
     return { ...node, children, sizes: normalize(sizes) };
   };
   return carry(saved);
