@@ -572,6 +572,9 @@ export class OpStreamExecClient {
         });
       } catch (error) {
         // A batch may still be writing; the read ends only once it is not.
+        // Tear down first so its completion grants no credit and fires no
+        // deferred heal for a read that has already failed.
+        consumer.teardown();
         await consumer.settleCapture();
         // The runner's own terminal record: the op was cancelled before it
         // ever began on this connection, so there is no output to read.
