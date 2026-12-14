@@ -382,6 +382,9 @@ turn works for, with what the card asks as its reason), shown as "Waiting on
 card. In the chat, the composer's status row leads with "Needs your approval"
 (or "Needs your answer") and the card's title; tapping it brings the card into
 view. Nothing is added to the model's context for this. The inbox item and the
-phone push for the same pause already name the card's title. The agent can
-name someone else with `set_waiting_on`. See
+phone push for the same pause already name the card's title. Each approval
+pushes once: a turn that pauses again for approvals it already paused for (a
+resumed or retried attempt, or a re-freeze after one of several was decided)
+sends no second push, while an MCP server's new question about a call still
+does. The agent can name someone else with `set_waiting_on`. See
 [session-status-and-links.md](session-status-and-links.md).

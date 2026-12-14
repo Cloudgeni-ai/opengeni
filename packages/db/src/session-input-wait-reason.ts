@@ -185,13 +185,15 @@ export async function sessionInputWaitFacts(
         where waiting.count > 0
       ) approval on true
       left join lateral (
-        -- The title the call's approval card shows once its review loads.
+        -- The title the call's approval card shows once its review loads
+        -- (a Gmail review words its own title from the arguments).
         select request.review_context ->> 'title' as title
         from connector_action_requests request
         where request.workspace_id = turn.workspace_id
           and request.session_id = turn.session_id
           and request.turn_id = turn.id
           and request.approval_id = approval.approval_id
+          and request.review_context ->> 'kind' is distinct from 'gmail'
         limit 1
       ) review on true
       left join lateral (
