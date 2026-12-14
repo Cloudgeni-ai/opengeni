@@ -805,6 +805,16 @@ function MembersSectionContent({
     });
   }
 
+  // Your own rights changed: the rest of the app reads them from the access
+  // context. A failed refresh warns softly, as after creating a workspace.
+  function refreshOwnAccess() {
+    context.refreshPrincipalAccess().catch(() => {
+      toast.warning("Permissions may be out of date", {
+        description: "Reload if something looks off.",
+      });
+    });
+  }
+
   async function changeMemberRole(member: WorkspaceMember, role: WorkspaceAccessLevel) {
     const level = workspaceAccessLevels.find((candidate) => candidate.role === role);
     if (!level) return;
@@ -820,8 +830,7 @@ function MembersSectionContent({
           candidate.subjectId === updated.subjectId ? updated : candidate,
         ),
       );
-      // Your own rights changed: the rest of the app reads them from the access context.
-      if (isYou) void context.refreshPrincipalAccess();
+      if (isYou) refreshOwnAccess();
       toast.success(
         isYou
           ? `You're now ${asRole(level.label)}`
@@ -853,7 +862,7 @@ function MembersSectionContent({
         ),
       );
       const isYou = member.subjectId === selfSubjectId;
-      if (isYou) void context.refreshPrincipalAccess();
+      if (isYou) refreshOwnAccess();
       toast.success(
         isYou
           ? "Saved your custom permissions"
