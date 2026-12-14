@@ -70,6 +70,11 @@ import {
   syncGitHubEventRoutes,
   wakeScheduledTaskEventSubscriptions,
 } from "./event-triggers";
+import { enqueueScheduledTaskScheduleReconciliation } from "./scheduled-task-lifecycle";
+import {
+  ObsoleteScheduledTaskFire,
+  requireCurrentScheduledTaskClock,
+} from "./scheduled-task-fire-state";
 export {
   listExhaustedScheduledTasks,
   retireExhaustedScheduledTask,
@@ -785,6 +790,7 @@ export {
 } from "./scheduled-task-start-pacing";
 export {
   claimScheduledTaskFire,
+  ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,
   SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
   type ScheduledTaskFireClaim,
@@ -8554,6 +8560,8 @@ export type CreateScheduledTaskInput = {
 };
 
 export type UpdateScheduledTaskInput = Partial<{
+  /** The explicit access refresh never synchronizes a Temporal schedule. */
+  accessRefreshOnly: true;
   name: string;
   vaultPolicy: import("@opengeni/contracts").VaultPolicy;
   status: ScheduledTaskStatus;
@@ -22220,6 +22228,7 @@ export async function createScheduledTask(
       ]);
 
       await input.captureLinkAuthority?.(scopedDb, mapScheduledTask(row));
+      await enqueueScheduledTaskScheduleReconciliation(scopedDb, row.workspaceId, row.id);
       return mapScheduledTask(row);
     },
   );
@@ -22621,7 +22630,17 @@ export async function updateScheduledTask(
         mapped,
         input.clonePersonalResourceAuthorityFromRevision ?? previousLinkRevision.authorityRevision,
       );
-
+    // Every save, including a prompt-only edit or compensation, has its own
+    // receipt. Access-only refreshes never write Temporal fields.
+    if (
+      !input.accessRefreshOnly ||
+      input.name !== undefined ||
+      input.schedule !== undefined ||
+      input.status !== undefined ||
+      input.overlapPolicy !== undefined
+    ) {
+      await enqueueScheduledTaskScheduleReconciliation(scopedDb, workspaceId, taskId);
+    }
     return mapped;
   });
 }
@@ -22644,6 +22663,37 @@ export async function getScheduledTask(
       )
       .limit(1);
     return row ? mapScheduledTask(row) : null;
+  });
+}
+
+/** Read the exact clock and pending write with its task in one MVCC snapshot. */
+export async function getScheduledTaskForTemporalSync(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+) {
+  return withWorkspaceRls(db, workspaceId, async (tx) => {
+    const task = schema.scheduledTasks;
+    const pending = schema.scheduledTaskScheduleOutbox;
+    const [row] = await tx
+      .select({
+        task,
+        receiptId: pending.id,
+        clockRevision: sql<number>`coalesce((select clock_revision from scheduled_task_fire_state
+        where task_id = ${task.id}), 0)`,
+      })
+      .from(task)
+      .leftJoin(pending, eq(pending.taskId, task.id))
+      .where(and(eq(task.workspaceId, workspaceId), eq(task.id, taskId)))
+      .limit(1);
+    return row
+      ? {
+          task: mapScheduledTask(row.task),
+          deleted: row.task.deletedAt !== null,
+          clockRevision: row.clockRevision,
+          receiptId: row.receiptId,
+        }
+      : null;
   });
 }
 
@@ -23494,6 +23544,7 @@ export async function recordScheduledTaskAdmissionFailure(
     taskId: string;
     taskAuthorityRevision: number;
     taskExecutionDigest: string;
+    clockRevision?: number;
     triggerType: ScheduledTaskTriggerType;
     producerKey: string;
     scheduledAt?: Date | null;
@@ -23535,6 +23586,7 @@ export async function recordScheduledTaskAdmissionFailure(
     };
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
+    await requireCurrentScheduledTaskClock(tx, task.id, input.clockRevision);
     if (
       task.status !== "active" ||
       task.deletedAt ||
@@ -23591,6 +23643,7 @@ export type ScheduledTaskAdmissionRefusalReason =
 export const SCHEDULED_TASK_DISPATCH_EXHAUSTED = "scheduled_dispatch_exhausted";
 
 type ScheduledTaskRefusalIdentity = {
+  clockRevision?: number;
   workspaceId: string;
   taskId: string;
   producerKey: string;
@@ -23677,6 +23730,7 @@ export async function recordScheduledTaskAdmissionRefusal(
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
     if (dispatchExhausted && (task.status !== "active" || task.deletedAt)) return null;
+    await requireCurrentScheduledTaskClock(tx, task.id, input.clockRevision);
     if (
       !dispatchExhausted &&
       (task.status !== "active" ||
@@ -23724,6 +23778,7 @@ export async function createScheduledTaskRun(
   db: Database,
   input: {
     runId?: string;
+    clockRevision?: number;
     workspaceId: string;
     taskId: string;
     /** Exact task snapshot read by the dispatching worker. */
@@ -23884,6 +23939,12 @@ export async function createScheduledTaskRun(
             ${JSON.stringify(acceptedExecutionSnapshot)}::jsonb
           ) as id`,
         );
+        // SQL admission takes the task lock and checks the execution digest.
+        // Check the clock in its transaction, with a fresh post-lock snapshot,
+        // before any usage, session or handoff. A mismatch rolls back the run.
+        // Do not take the lock earlier: a competing cold producer must still be
+        // able to bind a reusable session before this snapshot is submitted.
+        await requireCurrentScheduledTaskClock(scopedDb, taskRow.id, input.clockRevision);
         if (created) {
           [inserted] = await scopedDb
             .select()
@@ -23892,6 +23953,17 @@ export async function createScheduledTaskRun(
             .limit(1);
         }
       } else {
+        // Direct inserts (including App sync) have no SQL admission routine.
+        if (input.clockRevision !== undefined) {
+          const [locked] = await scopedDb
+            .select({ id: schema.scheduledTasks.id })
+            .from(schema.scheduledTasks)
+            .where(taskFilter)
+            .for("update")
+            .limit(1);
+          if (!locked) throw new ObsoleteScheduledTaskFire();
+          await requireCurrentScheduledTaskClock(scopedDb, locked.id, input.clockRevision);
+        }
         [inserted] = input.producerKey
           ? await scopedDb
               .insert(schema.scheduledTaskRuns)
@@ -56771,14 +56843,21 @@ async function acquireLeaseOnce(
                   planLimit.runningBoxesPerOrganization + 1e-9),
           );
           const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
-          const casRows = await tx.execute<{ id: string }>(sql`
-          update sandbox_leases set
-            liveness = 'warming',
-            backend = ${backend},
-            compute_unpaid = ${unpaidBox},
-            ${
-              input.warmBilling
-                ? sql`resume_state = coalesce(resume_state, '{}'::jsonb) ||
+          // Cold transitions can select the retained archive again, even after
+          // a failed empty create. Bind this election to the empty spawner's
+          // null identity, without dropping the archive or its failure verdict.
+          let warmingState =
+            freshWorkspaceRecoveryId !== null &&
+            recovery.restore.status !== "restoring" &&
+            recovery.restore.status !== "verifying" &&
+            (recovery.restore.selectedRevision !== null ||
+              recovery.restore.rematerializationId !== null)
+              ? sql`jsonb_set(resume_state, '{opengeniRecovery,restore}',
+                  (resume_state #> '{opengeniRecovery,restore}') ||
+                  '{"rematerializationId":null,"selectedRevision":null}'::jsonb)`
+              : undefined;
+          if (input.warmBilling) {
+            warmingState = sql`coalesce(${warmingState ?? sql`resume_state`}, '{}'::jsonb) ||
               jsonb_build_object('opengeniWarmBilling', ${JSON.stringify({
                 mode: warmPolicy.mode,
                 rateMicrosPerSecond: warmPolicy.rateMicrosPerSecond,
@@ -56786,9 +56865,14 @@ async function acquireLeaseOnce(
                 workspaceId,
                 attribution: await resolveAdmittedAttribution(),
                 ...(admittedLarge ? { sizeAdmitted: "large" } : {}),
-              })}::jsonb),`
-                : sql``
-            }
+              })}::jsonb)`;
+          }
+          const casRows = await tx.execute<{ id: string }>(sql`
+          update sandbox_leases set
+            liveness = 'warming',
+            backend = ${backend},
+            compute_unpaid = ${unpaidBox},
+            ${warmingState ? sql`resume_state = ${warmingState},` : sql``}
             ${image !== null ? sql`image = ${image},` : sql``}
             ${rigVersionId !== null ? sql`rig_version_id = ${rigVersionId},` : sql``}
             updated_at = now()
@@ -59290,6 +59374,9 @@ const portableRequest = portableDecision.extend({
   acceptConcurrentGap: z.literal(true),
   verifiedReadback: z.literal(true),
   compatibleReaders: z.literal(true),
+  /** The exact pending automatic empty-workspace decision this selection
+   * replaces, from preview. Required while one is pending, absent otherwise. */
+  supersedesFreshWorkspaceOperationId: z.uuid().optional(),
   source: z.strictObject({
     leaseId: z.uuid(),
     leaseEpoch: z.int().nonnegative(),
@@ -59338,6 +59425,40 @@ function requirePortable(value: unknown): asserts value {
     throw new SandboxRecoveryConflictError(
       "Portable recovery evidence or target changed; preview again",
     );
+}
+
+/** A pending empty-workspace decision the system made on its own, which an
+ * operator selection of a verified independent copy may replace before any
+ * empty box was published. Never a person's explicit decision. */
+async function supersedableFreshWorkspaceRecoveryTx(
+  tx: Database,
+  row: LeaseRow,
+): Promise<FreshWorkspaceRecoveryMarker | null> {
+  const marker = pendingFreshWorkspaceRecovery(row.resume_state);
+  if (!marker || marker.source === "explicit" || marker.abandonedRevision) return null;
+  if ((await freshWorkspaceAuthorizationTx(tx, row))?.operationId !== marker.operationId)
+    return null;
+  const [audit] = await tx
+    .select({ subjectId: schema.auditEvents.subjectId, metadata: schema.auditEvents.metadata })
+    .from(schema.auditEvents)
+    .where(
+      and(
+        eq(schema.auditEvents.id, marker.operationId),
+        eq(schema.auditEvents.accountId, row.account_id),
+        eq(schema.auditEvents.workspaceId, row.workspace_id),
+        eq(schema.auditEvents.targetId, row.sandbox_group_id),
+        eq(schema.auditEvents.action, FRESH_WORKSPACE_RECOVERY_ACTION),
+      ),
+    );
+  return audit?.subjectId === AUTOMATIC_SANDBOX_RECOVERY_SUBJECT &&
+    audit.metadata.reason !== "restore_abandoned"
+    ? marker
+    : null;
+}
+
+function withoutFreshWorkspaceRecovery(row: LeaseRow): LeaseRow {
+  const { [FRESH_WORKSPACE_RECOVERY_KEY]: _, ...resumeState } = row.resume_state ?? {};
+  return { ...row, resume_state: resumeState };
 }
 
 function matchesPortableSource(row: LeaseRow, request: PortableRequest): boolean {
@@ -59496,6 +59617,14 @@ export async function previewPortableWorkspaceRecovery(db: Database, raw: unknow
       members: await sandboxGroupMembersTx(tx, session),
       loss: providerLossRecord(row.resume_state),
       selectedOperationId: portableSelectionId(row),
+      /** A pending empty-workspace decision; only an automatic one can be
+       * replaced, by naming it in supersedesFreshWorkspaceOperationId. */
+      pendingFreshWorkspace: (() => {
+        const marker = pendingFreshWorkspaceRecovery(row.resume_state);
+        return marker
+          ? { operationId: marker.operationId, source: marker.source ?? "automatic" }
+          : null;
+      })(),
       liveness: row.liveness,
     };
   });
@@ -59584,10 +59713,24 @@ export async function decidePortableWorkspaceRecovery(db: Database, raw: unknown
       );
       const recovery = recoveryStateFromLeaseRow(row);
       const late = recovery.lateArchiveCapture;
+      let superseded: FreshWorkspaceRecoveryMarker | null = null;
       if (request.action === "select") {
+        // Selecting the copy replaces a pending automatic empty-workspace
+        // decision in this transaction, before any empty box was published.
+        // It must be named exactly, so a selection prepared before a newer
+        // decision can never silently replace it.
+        if (
+          pendingFreshWorkspaceRecovery(row.resume_state) ||
+          request.supersedesFreshWorkspaceOperationId !== undefined
+        ) {
+          superseded = await supersedableFreshWorkspaceRecoveryTx(tx, row);
+          requirePortable(
+            superseded && superseded.operationId === request.supersedesFreshWorkspaceOperationId,
+          );
+        }
         requirePortable(
           !row.resume_state?.opengeniHistoricalArchiveRecoveryId &&
-            matchesPortableSource(row, request) &&
+            matchesPortableSource(superseded ? withoutFreshWorkspaceRecovery(row) : row, request) &&
             sessions.every(
               (s) =>
                 s.sandboxBackend === "modal" &&
@@ -59633,15 +59776,19 @@ export async function decidePortableWorkspaceRecovery(db: Database, raw: unknown
               loss: providerLossRecord(row.resume_state),
               prior: recovery.archive.current,
               ...(late && request.action === "select" ? { retiredLate: late } : {}),
+              ...(superseded ? { supersededFreshWorkspaceRecovery: superseded } : {}),
             },
           },
           "metadata",
           "metadataCodecVersion",
         ),
       );
+      const base = superseded
+        ? sql`(resume_state - ${FRESH_WORKSPACE_RECOVERY_KEY}::text)`
+        : sql`resume_state`;
       const next =
         request.action === "select"
-          ? sql`jsonb_set(resume_state #- '{opengeniRecovery,lateArchiveCapture}','{opengeniHistoricalArchiveRecoveryId}',to_jsonb(${PORTABLE_PREFIX + request.operationId}::text))`
+          ? sql`jsonb_set(${base} #- '{opengeniRecovery,lateArchiveCapture}','{opengeniHistoricalArchiveRecoveryId}',to_jsonb(${PORTABLE_PREFIX + request.operationId}::text))`
           : sql`resume_state - 'opengeniHistoricalArchiveRecoveryId'`;
       await tx.execute(
         sql`update sandbox_leases set resume_state=${next},updated_at=now() where id=${row.id}`,
