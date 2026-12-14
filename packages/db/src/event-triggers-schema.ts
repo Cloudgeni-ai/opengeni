@@ -387,7 +387,8 @@ export const githubWebhookDeliveryStates = pgTable(
     appId: text("app_id").notNull(),
     guid: text("guid").notNull(),
     firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
-    latestAttemptId: bigint("latest_attempt_id", { mode: "number" }).notNull(),
+    // GitHub's attempt ids are past 2^53, where a JavaScript number rounds them.
+    latestAttemptId: bigint("latest_attempt_id", { mode: "bigint" }).notNull(),
     latestAt: timestamp("latest_at", { withTimezone: true }).notNull(),
     latestStatus: integer("latest_status").notNull(),
     settled: boolean("settled").notNull().default(false),

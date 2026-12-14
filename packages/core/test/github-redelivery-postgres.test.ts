@@ -631,6 +631,38 @@ describe("GitHub webhook reconciler", () => {
     expect(github.redeliverCalls).toEqual([pending.id]);
   });
 
+  test("the exact-id migration drops ids the previous release rounded, and the next scan redelivers with exact ones", async () => {
+    const github = fakeGitHub();
+    github.add("earlier", 30 * MINUTE, 200);
+    expect(await pass(github)).toMatchObject({ caughtUp: true });
+    github.advance(5 * MINUTE);
+    const failed = github.add("rounded", 30_000, 502);
+    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 1 });
+    // What the previous release saved: the id parsed as a JavaScript number.
+    const rounded = BigInt(Number(failed.id)).toString();
+    expect(rounded).not.toBe(failed.id);
+    await shared!.admin`update github_webhook_delivery_states
+      set latest_attempt_id = ${rounded}::bigint
+      where app_id = ${github.port.appId} and guid = 'rounded'`;
+
+    const drizzle = new URL("../../db/drizzle/", import.meta.url).pathname;
+    const [file] = [
+      ...new Bun.Glob("*_github_webhook_exact_attempt_ids.sql").scanSync({ cwd: drizzle }),
+    ];
+    const migration = await Bun.file(`${drizzle}${file}`).text();
+    await shared!.admin.begin(async (tx) => {
+      await tx.unsafe(migration);
+    });
+    expect(await reconciliation(github)).toMatchObject({
+      scanned_through_at: null,
+      scan_cursor: null,
+    });
+
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 1 });
+    expect(github.redeliverCalls).toEqual([failed.id]);
+  });
+
   test("folding pages is order-free and idempotent", async () => {
     const at = (minutes: number) => new Date(Date.now() - minutes * MINUTE);
     const attempts = [
