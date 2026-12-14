@@ -17,7 +17,7 @@ import {
   withRlsContext,
 } from "../src/index";
 
-// 2012: recording a debit or unbilled usage appends one queue row and takes
+// 2013: recording a debit or unbilled usage appends one queue row and takes
 // no lock or row that the workspace's other writers share; the fold applies
 // the queue later and usage/check add what is not folded yet.
 
@@ -210,6 +210,8 @@ async function queueDirect(scope: Scope, rows: number) {
 async function concurrentChecks(scope: Scope, rounds: number, readers: number) {
   const slowest: number[] = [];
   const pending: number[] = [];
+  const queued = await pendingRows(scope.workspaceId);
+  expect(queued).toBeGreaterThan(0);
   const release = await holdFence(scope);
   try {
     // Generous for a loaded machine; the lock stays held until it ends.
@@ -217,6 +219,9 @@ async function concurrentChecks(scope: Scope, rounds: number, readers: number) {
       10_000,
       Promise.all(Array.from({ length: readers }, () => checkWorkspaceAllowance(app.db, scope))),
     );
+    // Still under the lock, nothing has folded: the checks read the full
+    // queue rather than an already drained one.
+    expect(await pendingRows(scope.workspaceId)).toBe(queued);
   } finally {
     await release();
   }
@@ -351,9 +356,9 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   }
 }
 
-describe("allowance writes take no workspace-wide lock (2012)", () => {
+describe("allowance writes take no workspace-wide lock (2013)", () => {
   test("a debit and unbilled usage complete while the allowance fence and its rows are held", async () => {
-    // Fails before 2012: the debit waits for the fence and the rows.
+    // Fails before 2013: the debit waits for the fence and the rows.
     const scope = await fixture(100, [["bought", 50]]);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10));
     await maintainWorkspaceAllowances(app.db, { limit: 100 });
@@ -868,9 +873,11 @@ describe("allowance writes take no workspace-wide lock (2012)", () => {
     await applyCreditLedgerEntry(app.db, debitInput(scope, 25));
     // The read across the period end takes no lock either: it finishes while
     // the test holds the workspace's allowance lock.
+    expect(await pendingRows(scope.workspaceId)).toBe(40_001);
     const release = await holdFence(scope);
     try {
       expect(await within(10_000, rawUsage(scope))).toMatchObject({ used: 25, includedUsed: 25 });
+      expect(await pendingRows(scope.workspaceId)).toBe(40_001);
     } finally {
       await release();
     }
@@ -1949,6 +1956,51 @@ describe("allowance writes take no workspace-wide lock (2012)", () => {
     }).toMatchObject({
       queued: 0,
       read: { used: 106, includedUsed: 1, grantsUsed: 100 },
+    });
+  });
+
+  // Round 16: a fold held back that way read its whole batch (up to 20,000
+  // rows) before stopping at the first; it now tests that row alone.
+  test("a fold held back by an open settlement reads one queued row, not its batch", async () => {
+    const held = await fixture(1);
+    const expiresAt = new Date(Date.now() + 1_500);
+    await grantWorkspaceCredits(app.db, {
+      ...held,
+      operationId: "expiring",
+      credits: 100,
+      expiresAt: expiresAt.toISOString(),
+    });
+    const commitUsage = await holdUsage(held, 101);
+    try {
+      await until(expiresAt);
+      await queueDirect(held, 2_000);
+      const { rows, read } = await shared.admin.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${held.workspaceId}`}, 0))`;
+        const [fold] = await tx`select fold_usage_allowance_pending(${held.accountId}::uuid,
+          ${held.workspaceId}::uuid, 20000) as n`;
+        // This transaction's reads of the queue table, by any scan.
+        const [stats] =
+          await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
+          from pg_stat_xact_user_tables
+          where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
+        return { rows: fold!.n as number, read: stats!.read as number };
+      });
+      expect({ rows, queued: await pendingRows(held.workspaceId) }).toEqual({
+        rows: 0,
+        queued: 2_000,
+      });
+      // 2,000 before round 16.
+      expect(read).toBeLessThan(10);
+    } finally {
+      await commitUsage();
+    }
+    await foldUsageAllowances(shared.admin, held.workspaceId);
+    expect({
+      queued: await pendingRows(held.workspaceId),
+      read: await rawUsage(held),
+    }).toMatchObject({
+      queued: 0,
+      read: { used: 2_101, includedUsed: 1, grantsUsed: 100 },
     });
   });
 

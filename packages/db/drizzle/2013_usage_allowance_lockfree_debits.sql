@@ -282,7 +282,7 @@ CREATE INDEX usage_allowance_pending_workspace_idx
 CREATE INDEX usage_allowance_pending_ledger_idx
   ON opengeni_private.usage_allowance_pending (ledger_id) WHERE ledger_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
-  'Allowance debits and unbilled usage not folded into the allowance counters yet (2012).';
+  'Allowance debits and unbilled usage not folded into the allowance counters yet (2013).';
 
 CREATE TABLE opengeni_private.usage_allowance_fold_state (
     workspace_id uuid PRIMARY KEY,
@@ -308,7 +308,7 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
-  'Per workspace: the allowance fold watermark (2012).';
+  'Per workspace: the allowance fold watermark (2013).';
 
 -- A workspace's members at one membership revision of its account, written
 -- by the first debit of that revision (a debit committing meanwhile may write
@@ -341,7 +341,7 @@ CREATE INDEX usage_allowance_rosters_current_idx
 CREATE INDEX usage_allowance_rosters_superseded_idx
   ON opengeni_private.usage_allowance_rosters (superseded_at) WHERE superseded_at IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
-  'Per workspace and membership revision: the allowance members a queued debit saw (2012).';
+  'Per workspace and membership revision: the allowance members a queued debit saw (2013).';
 
 -- Per data schema: where maintenance's walk over the accounts (marking
 -- rosters behind a membership change) resumes, and when the next round
@@ -354,7 +354,7 @@ CREATE TABLE opengeni_private.usage_allowance_roster_sweeps (
     next_at timestamp with time zone NOT NULL DEFAULT '-infinity'
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_roster_sweeps IS
-  'Per data schema: the allowance roster sweep position (2012).';
+  'Per data schema: the allowance roster sweep position (2013).';
 INSERT INTO opengeni_private.usage_allowance_roster_sweeps (data_schema) VALUES (current_schema())
   ON CONFLICT DO NOTHING;
 
@@ -646,7 +646,7 @@ END $body$
 $create$, data_schema);
 
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
-  -- order, exactly as the triggers applied each before 2012. The caller holds
+  -- order, exactly as the triggers applied each before 2013. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
   -- It never moves the watermark past a grant expiry or a period end that a
   -- settlement still open may have settled before: it stops before the
@@ -690,7 +690,14 @@ DECLARE
   seg_open boolean := false; seg_key text; seg_used bigint; seg_grants bigint;
   seg_at timestamptz; seg_now timestamptz; seg_last integer;
   included bigint; grant_used bigint; pending bigint; take bigint; allocations jsonb;
-  h timestamptz; lo timestamptz;
+  h timestamptz; lo timestamptz; bounded boolean := p_horizon IS NOT NULL AND p_horizon<'infinity';
+  -- The workspace's oldest queued row. A cursor is planned to return its
+  -- first rows fast, so it walks the (workspace_id, id) index in order and
+  -- stops at the first row, where a LIMIT 1 query can be planned as a
+  -- bitmap scan and sort that reads every queued row of the workspace.
+  first_pending CURSOR FOR SELECT q.settled_at,q.edit_xid FROM opengeni_private.usage_allowance_pending q
+    WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema ORDER BY q.id;
+  first_settled timestamptz; first_edit xid8; first_found boolean;
 BEGIN
   PERFORM 1 FROM workspaces WHERE id=p_workspace AND account_id=p_account FOR KEY SHARE;
   IF NOT FOUND THEN
@@ -717,6 +724,7 @@ BEGIN
     IF usage_allowance_boundary_between(p_workspace,(SELECT state.watermark
         FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=p_workspace),h) THEN
       h := usage_allowance_settlement_horizon(p_workspace,interval '0');
+      bounded := true;
     END IF;
   END IF;
   -- The latest edit, if another transaction made it, has committed (it held
@@ -735,6 +743,44 @@ BEGIN
   -- is in neither or in both, never taken with a cutoff that missed it.
   own := (SELECT state.edit_xid FROM opengeni_private.usage_allowance_fold_state state
     WHERE state.workspace_id=p_workspace AND state.edit_xid=pg_current_xact_id_if_assigned());
+  -- A fold held back at a boundary stops before its first row. When a
+  -- boundary has passed since the watermark (h is a horizon), test that row
+  -- alone first, with the loop's own check below (same effective time,
+  -- grants and period), so a held-back fold reads one queued row, not up to
+  -- p_limit. Stopping sooner is always safe: the rows stay queued. Without
+  -- such a boundary the fold goes straight to its batch, as before.
+  IF bounded THEN
+    SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=p_workspace;
+    IF saved.config IS NOT NULL THEN
+      SELECT watermark,edit_xid,edit_committed_at INTO wm,f_edit,f_seen
+        FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
+      OPEN first_pending;
+      FETCH first_pending INTO first_settled,first_edit;
+      first_found := FOUND;
+      CLOSE first_pending;
+      eff := NULL;
+      -- With an own edit, the batch starts at the first row only if that row
+      -- saw the edit (the cutoff below).
+      IF first_found AND (own IS NULL OR first_edit=own) THEN
+        eff := greatest(first_settled,wm,CASE WHEN first_edit IS DISTINCT FROM f_edit THEN f_seen END);
+      END IF;
+      lo := greatest(wm,h);
+      IF eff>h AND (EXISTS (SELECT 1 FROM opengeni_private.workspace_allowance_grants g
+            WHERE g.workspace_id=p_workspace AND g.remaining>0 AND g.expires_at>lo AND g.expires_at<=eff)
+          OR (SELECT period_key FROM usage_allowance_effective_period_from(saved.active_period_key,
+              saved.active_start_at,saved.active_end_at,saved.config,lo))
+            IS DISTINCT FROM (SELECT period_key FROM usage_allowance_effective_period_from(
+              saved.active_period_key,saved.active_start_at,saved.active_end_at,saved.config,eff))) THEN
+        PERFORM usage_allowance_prune_rosters(p_account,p_workspace);
+        IF opened=1 THEN
+          DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
+            AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=v_data_schema
+            AND workspace_id=p_workspace;
+        END IF;
+        RETURN 0;
+      END IF;
+    END IF;
+  END IF;
   SELECT array_agg(q.id ORDER BY q.id),array_agg(q.kind ORDER BY q.id),array_agg(q.amount ORDER BY q.id),
       array_agg(q.human_subject_id ORDER BY q.id),array_agg(q.settled_at ORDER BY q.id),
       array_agg(q.transaction_at ORDER BY q.id),array_agg(q.ledger_id ORDER BY q.id),
