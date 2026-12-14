@@ -4,12 +4,20 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import type { PaneItem, Workbench } from "../../lib/workbench";
+import type { LayoutNode } from "../../lib/workbench-layout";
 
 // Each AppPage instance gets its own id, as its state (an open chat) would.
 let instances = 0;
+// The last pane-local location callback an AppPage was given.
+let paneLocation: ((href: string) => void) | undefined;
 mock.module("../../routes/app-page-view", () => ({
-  AppPage: (props: { appId: string; siteHref: string }) => {
+  AppPage: (props: {
+    appId: string;
+    siteHref: string;
+    onPaneLocationChange?: (href: string) => void;
+  }) => {
     const [instance] = useState(() => (instances += 1));
+    paneLocation = props.onPaneLocationChange;
     return <div data-app={props.appId} data-href={props.siteHref} data-instance={instance} />;
   },
 }));
@@ -57,5 +65,56 @@ test("another app dropped on an app pane starts fresh; the same app keeps its st
   // An app opened at one of its pages shows that page.
   const atPage = await show({ kind: "app", appId: APP_B, href: "/reports?tab=monthly" });
   expect(atPage.getAttribute("data-href")).toBe("/reports?tab=monthly");
+  act(() => root.unmount());
+});
+
+test("an app's own moves in a pane update that pane's page, not the address", async () => {
+  const { default: WorkbenchItemPane } = await import("./workbench-item-pane");
+  let layout: LayoutNode = {
+    type: "split",
+    id: "s",
+    direction: "row",
+    children: [
+      { type: "pane", id: "main", item: null },
+      { type: "pane", id: "p1", item: { kind: "app", appId: APP_A, href: "/reports" } },
+    ],
+    sizes: [0.5, 0.5],
+  };
+  const workbench = {
+    workspaceId: "0f1e2d3c-4b5a-4968-8776-655443322110",
+    focusedPaneRef: () => "p1",
+    change: (next: (current: LayoutNode) => LayoutNode, options?: { whole?: boolean }) => {
+      expect(options?.whole).toBe(true);
+      layout = next(layout);
+    },
+  } as unknown as Workbench;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <WorkbenchItemPane
+        paneId="p1"
+        item={{ kind: "app", appId: APP_A, href: "/reports" }}
+        workbench={workbench}
+      />,
+    );
+  });
+  for (let tries = 0; tries < 50 && !paneLocation; tries++)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  const pane = () =>
+    layout.type === "split" ? layout.children.find((child) => child.id === "p1") : null;
+  paneLocation!("/admin?tab=users");
+  expect(pane()).toEqual({
+    type: "pane",
+    id: "p1",
+    item: { kind: "app", appId: APP_A, href: "/admin?tab=users" },
+  });
+  // The app's root is the app with no page; an unsafe address is the root too.
+  paneLocation!("/");
+  expect(pane()).toEqual({ type: "pane", id: "p1", item: { kind: "app", appId: APP_A } });
+  paneLocation!("/reports");
+  paneLocation!("//evil.example");
+  expect(pane()).toEqual({ type: "pane", id: "p1", item: { kind: "app", appId: APP_A } });
   act(() => root.unmount());
 });

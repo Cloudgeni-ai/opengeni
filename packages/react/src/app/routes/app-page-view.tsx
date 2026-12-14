@@ -42,6 +42,7 @@ export function AppPage({
   siteHref,
   active,
   inPane = false,
+  onPaneLocationChange,
 }: {
   workspaceId: string;
   appId: string;
@@ -52,6 +53,8 @@ export function AppPage({
    * own moves never change the page's address.
    */
   inPane?: boolean;
+  /** In a pane, where the app's own moves go instead of the address. */
+  onPaneLocationChange?: (href: string) => void;
 }) {
   const onScreen = active || inPane;
   // In a split, the header is the pane's: the same as a chat pane's, with close.
@@ -138,10 +141,16 @@ export function AppPage({
   });
   const activeRef = useRef(active);
   activeRef.current = active;
+  const paneLocationRef = useRef(inPane ? onPaneLocationChange : undefined);
+  paneLocationRef.current = inPane ? onPaneLocationChange : undefined;
   const onSiteLocationChange = useCallback(
     (href: string, options: { replace: boolean }) => {
-      // An app kept open behind another page never moves the page.
-      if (!activeRef.current) return;
+      // An app kept open behind another page never moves the page; one in a
+      // pane of its own moves only its pane.
+      if (!activeRef.current) {
+        paneLocationRef.current?.(href);
+        return;
+      }
       const { splat, at } = splitAppSiteHref(href);
       void navigate({
         to: APP_PAGE_ROUTE,

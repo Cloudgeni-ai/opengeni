@@ -18,6 +18,7 @@ import {
   type PaneItem,
   type Workbench,
 } from "../../lib/workbench";
+import { appItem, withAppPage } from "../../lib/workbench-layout";
 import type { Session } from "../../types";
 import { PANE_TITLE_CLASS, PaneTitleHeader } from "./pane-title-header";
 import { ChatPaneHeader } from "./session-route-header";
@@ -43,20 +44,45 @@ export default function WorkbenchItemPane({
       {item.kind === "chat" ? (
         <ChatPane paneId={paneId} sessionId={item.sessionId} workbench={workbench} />
       ) : (
-        <Suspense fallback={<PaneLoading />}>
-          {/* Keyed by app: another app dropped here starts fresh (its chat
-              closed), while moving the pane keeps the same element. */}
-          <AppPage
-            key={item.appId}
-            workspaceId={workbench.workspaceId}
-            appId={item.appId}
-            siteHref={item.href ?? "/"}
-            active={false}
-            inPane
-          />
-        </Suspense>
+        <AppPane paneId={paneId} appId={item.appId} href={item.href} workbench={workbench} />
       )}
     </PaneUiEvents>
+  );
+}
+
+function AppPane({
+  paneId,
+  appId,
+  href,
+  workbench,
+}: {
+  paneId: string;
+  appId: string;
+  href: string | undefined;
+  workbench: Workbench;
+}) {
+  // The pane follows the app's own moves, without touching the page's
+  // address: kept for next time, and what a drop onto it compares against.
+  const change = workbench.change;
+  const onPaneLocationChange = useCallback(
+    (next: string) =>
+      change((whole) => withAppPage(whole, paneId, appItem(appId, next)), { whole: true }),
+    [appId, change, paneId],
+  );
+  return (
+    <Suspense fallback={<PaneLoading />}>
+      {/* Keyed by app: another app dropped here starts fresh (its chat
+          closed), while moving the pane keeps the same element. */}
+      <AppPage
+        key={appId}
+        workspaceId={workbench.workspaceId}
+        appId={appId}
+        siteHref={href ?? "/"}
+        active={false}
+        inPane
+        onPaneLocationChange={onPaneLocationChange}
+      />
+    </Suspense>
   );
 }
 

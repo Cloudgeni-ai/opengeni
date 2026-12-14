@@ -172,8 +172,8 @@ export type Workbench = {
   /**
    * Opens `item` at `zone` of pane `target`: in a new pane at that edge, or
    * at the centre in place of what the pane shows. An item another pane
-   * already shows moves there instead. Not for the page's centre, which the
-   * caller opens by navigating.
+   * already shows moves there instead (at a centre, the two swap). Not for
+   * the page's centre with a new item, which the caller opens by navigating.
    */
   open: (item: PaneItem, target: string, zone: DropZone) => void;
   /** Opens a chat beside the pane in use (or shows the pane that has it). */

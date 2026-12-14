@@ -380,9 +380,9 @@ export function WorkbenchDropZone({
   const movingDuringDrag = (types: readonly string[]): string | null => {
     if (types.includes(PANE_DRAG_TYPE)) return draggedPane.current;
     const item = draggedItem.current;
-    if (!item || !splitShown) return null;
+    if (!item) return null;
     if (sameItem(item, pageItem.current)) return PAGE_PANE_ID;
-    return leafWithItem(current, item)?.id ?? null;
+    return splitShown ? (leafWithItem(current, item)?.id ?? null) : null;
   };
   if (!dragging) return null;
   const preview = target ? panes.find((pane) => pane.id === target.paneId) : null;
@@ -437,7 +437,13 @@ export function WorkbenchDropZone({
           if (!samePage(dragged.item, pageItem.current)) onOpenOnPage(dragged.item);
           return;
         }
-        if (at.paneId === PAGE_PANE_ID && at.zone === "center") {
+        // The page's centre opens it on the page, unless another pane
+        // already shows it: then the two swap, as the preview showed.
+        if (
+          at.paneId === PAGE_PANE_ID &&
+          at.zone === "center" &&
+          !leafWithItem(current, dragged.item)
+        ) {
           onOpenOnPage(dragged.item);
           return;
         }

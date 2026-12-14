@@ -482,3 +482,68 @@ test("an open app's entry for another of its pages opens that page, in its pane 
   expect(onPage).toEqual([["page", { kind: "app", appId: APP, href: "/team" }]]);
   await page.unmount();
 });
+
+test("an app another pane shows, dropped on the page's centre, swaps with the page", async () => {
+  const calls: Call[] = [];
+  const layout: LayoutNode = {
+    type: "split",
+    id: "s",
+    direction: "row",
+    children: [SINGLE_PAGE, { type: "pane", id: "p1", item: { kind: "app", appId: APP } }],
+    sizes: [0.5, 0.5],
+  };
+  const view = await mountDropZone({ calls, layout });
+  const row = document.createElement("a");
+  row.setAttribute("data-app-drag", APP);
+  document.body.append(row);
+  const drag = { [APP_DRAG_TYPE]: APP };
+  await view.start(drag, row);
+  await view.start(drag);
+  await view.over({ x: 250, y: 300 }, drag);
+  expect(view.preview()?.getAttribute("data-workbench-drop-preview")).toBe("center");
+  await view.drop({ x: 250, y: 300 }, drag);
+  // Not a navigation the page would follow back into the app's old place.
+  expect(calls).toEqual([["open", { kind: "app", appId: APP }, PAGE_PANE_ID, "center"]]);
+  row.remove();
+  await view.unmount();
+});
+
+test("an app alone on the page offers only another of its pages, at its centre", async () => {
+  const calls: Call[] = [];
+  const view = await mountDropZone({
+    calls,
+    routeItem: { kind: "app", appId: APP, href: "/reports" },
+  });
+  const entry = (href: string) => {
+    const row = document.createElement("a");
+    row.setAttribute("data-app-drag", APP);
+    row.setAttribute("data-app-href", href);
+    document.body.append(row);
+    return row;
+  };
+  const drag = (href: string) => ({ [APP_DRAG_TYPE]: APP, [APP_HREF_DRAG_TYPE]: href });
+  // The page it shows: neither an edge nor the centre does anything.
+  let row = entry("/reports");
+  await view.start(drag("/reports"), row);
+  await view.start(drag("/reports"));
+  await view.over({ x: 20, y: 300 }, drag("/reports"));
+  expect(view.preview()).toBeNull();
+  await view.over({ x: 500, y: 300 }, drag("/reports"));
+  expect(view.preview()).toBeNull();
+  row.remove();
+  await act(async () => {
+    window.dispatchEvent(new Event("dragend"));
+  });
+  // Another of its pages: the centre opens it there; an edge still doesn't.
+  row = entry("/team");
+  await view.start(drag("/team"), row);
+  await view.start(drag("/team"));
+  await view.over({ x: 20, y: 300 }, drag("/team"));
+  expect(view.preview()).toBeNull();
+  await view.over({ x: 500, y: 300 }, drag("/team"));
+  expect(view.preview()?.getAttribute("data-workbench-drop-preview")).toBe("center");
+  await view.drop({ x: 500, y: 300 }, drag("/team"));
+  expect(calls).toEqual([["page", { kind: "app", appId: APP, href: "/team" }]]);
+  row.remove();
+  await view.unmount();
+});
