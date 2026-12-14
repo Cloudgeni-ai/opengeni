@@ -62,6 +62,16 @@ export function AgentSetupRoute({
   const context = useAppContext();
   const navigate = useNavigate();
   const catalog = useAgentBrainPromptCatalog(workspaceId);
+  // Connect on the setup card: the usual sign-in, then back to this setup.
+  const connect = useSetupConnect(
+    workspaceId,
+    agentSetupHref(
+      workspaceId,
+      templateKey ? { template: templateKey } : { describe: describe ?? "" },
+    ),
+    "Agent setup",
+    () => window.location.reload(),
+  );
   const model = useMemo(
     () =>
       catalog.loading || catalog.error
@@ -115,6 +125,19 @@ export function AgentSetupRoute({
         describe={describe}
         startChat={startChat}
         startUnavailable={unavailable}
+        onConnect={(tool) =>
+          void connect({
+            provider: tool.key,
+            name: tool.name,
+            mcpUrl: null,
+            required: false,
+            why: tool.why ?? "",
+            connected: tool.connected,
+            canConnect: tool.canConnect === true,
+            catalogItemId: tool.capabilityId ?? null,
+            connectVia: tool.connectVia ?? null,
+          })
+        }
         footer={
           model ? (
             <>

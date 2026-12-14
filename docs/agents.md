@@ -991,8 +991,11 @@ without either it is **New agent**: a composer-like "Describe what the agent
 should do" box, then the Ready-made cards). Code:
 `packages/react/src/app/components/agents/agent-setup-*.ts(x)`.
 
-- The card asks two short questions. A ready-made agent is a job: its
-  template decides what it does, not which tools it gets. **When should it
+- The card asks only what it has access to, when it runs and where it
+  reports (and, for PR reviewer, what it posts), each a one-line summary
+  with a pencil that opens its editor. It asks nothing about scope or
+  priorities: a ready-made agent is a job, and its template decides what it
+  does and looks at. **When should it
   run?** is one sentence for its first suggested trigger ("When a pull
   request opens", "Every Monday at 09:00, Oslo time" in the viewer's time
   zone, "When an alert arrives"), with a pencil (**Change when it runs**)
@@ -1006,14 +1009,17 @@ should do" box, then the Ready-made cards). Code:
   server doesn't run event triggers (`OPENGENI_EVENT_TRIGGERS_ENABLED` off),
   Event can't be picked and says why, and a job whose first suggestion is an
   event says it can't start on it there; it never quietly becomes When
-  asked. A described agent starts on the schedule its words name ("every
+  asked. Incident responder, which starts on an alert, also offers **No
+  alerts to send it? Check the logs every morning** (its daily 08:00
+  suggestion). A described agent starts on the schedule its words name ("every
   Friday" is every Friday at 09:00), else When asked.
 - **What should it have access to?** lists only what matters for the job:
   its template's own connections (off unless already connected), with
   GitHub's repositories right under GitHub's row; the tools already
-  connected here that fit its sources, on (a source's catalog `providers`,
-  and other connections whose name or domain has one of its `matches` words,
-  such as Grafana or Datadog for logs and traces); and the clouds its sources
+  connected here that fit its sources: a source's catalog `providers` on,
+  and other connections whose name or domain only has one of its `matches`
+  words (such as Grafana or Datadog for logs and traces, but also an
+  "Elastic Email" or a "Postgres prod") suggested and off until chosen; and the clouds its sources
   read, as quiet lines rather than choices: each cloud whose workspace
   default identity is on, inherited by an agent with no identity of its own.
   A cloud with none says so, with a link to Settings > Cloud identities for
@@ -1022,11 +1028,21 @@ should do" box, then the Ready-made cards). Code:
   source's other providers under its name (Cloud costs, Logs and traces,
   Query analytics, Alerts), then **Other tools**; a search is one list,
   names that start with it first. Each row has the same switch; a chosen
-  tool that isn't connected says **Not connected**, and the chat connects
-  it. At most 20 tools: past that, the switches that are off can't be turned
+  tool that isn't connected shows **Connect** (its usual sign-in, back to
+  this page) where the app can connect it, else **Not connected** for the
+  chat's Connect card. The card's choices are kept in the tab
+  (`sessionStorage`, for an hour) through that sign-in, and cleared when the
+  chat starts. Connecting turns nothing on.
+  At most 20 tools: past that, the switches that are off can't be turned
   on and the card says so. Tools are optional: with none, the chat is an
-  ordinary chat that works from what the person shares. When it runs on its
-  own, **Send updates to Slack** (off by default) asks for a channel.
+  ordinary chat that works from what the person shares.
+- **What should it post?** (PR reviewer only, from its template's
+  `setup.posts`): **Critical issues only**, **Critical issues and bugs** (the
+  default) or **Everything, including nits**. It reviews everything either
+  way; the choice is kept as `posts` and written into its Instructions at
+  Turn on.
+- **Where should it report?** When it runs on its own: **In Opengeni** by
+  default, or also to a Slack channel (**Also post to Slack**).
 - **Continue** starts an ordinary chat (`context.startSession`, the
   workspace's model, shown with its payment source) whose first message is the
   choices in words, with session `instructions` that say what to do with them
@@ -1037,7 +1053,9 @@ should do" box, then the Ready-made cards). Code:
   gets 409 `agent_setup_revision_conflict`, after which the app shows the
   latest), so every tab and device shows the same choice. A choice is when it
   runs, its tools, Slack updates (`{channel}`), its GitHub repositories, what
-  else it looks at (`scope`) and its approvals.
+  it posts and its approvals (`scope` stays readable but the app no longer
+  asks for it). A choice to start on "Another event" asks the chat to help
+  choose that event.
 - Under the chat, the person who started it sees a **Connect** card for each
   chosen tool that isn't connected (Slack once, whether chosen as a tool or
   for updates), the same card a chat shows when it asks to connect one;
@@ -1050,8 +1068,9 @@ should do" box, then the Ready-made cards). Code:
   (connections not chosen are blocked, GitHub reads only, other chosen tools
   ask first), whatever its instructions say. That floor covers connections,
   not cloud access: the chat can use the workspace's default cloud identity,
-  and only its instructions ask it to change nothing there. The chat doesn't ask what to
-  look at: the review is where repositories and scope are chosen. A
+  and only its instructions ask it to change nothing there. The chat doesn't ask
+  about scope or priorities: the review is where repositories are chosen, and
+  after its first look it offers in one sentence to tune what it focuses on. A
   described agent follows the bundled `agents` Skill with exactly the chosen
   trigger; it is saved when the person confirms there, as before. Its tools
   reach that Skill as words: only the setup chat itself runs under the
@@ -1060,15 +1079,15 @@ should do" box, then the Ready-made cards). Code:
 - A ready-made agent's chat never creates anything. When its turn ends, its
   creator sees a review under the chat: **How <agent> runs**, when it runs,
   what it uses (Connected or Not connected, Slack updates as their own row),
-  **Repositories it looks at** when it uses GitHub, **What else it looks at**
-  for its other tools, its template's **Approvals** for the tools it uses
+  **Repositories it looks at** when it uses GitHub, **What it posts** for PR
+  reviewer, its template's **Approvals** for the tools it uses
   (Allow / Ask first / Block, from `setup.wontDoWithoutAsking`, kept per
   guardrail), and **Turn on**. Each change there is saved on the server.
   **Change** reopens the card with the choices kept, saves them, then sends
   "Changed: …" to the chat. **Turn on** calls `activateAgentSetup`: the server
   adds the agent once for the chat (`editAccess: everyone`,
   `sourceSessionId` the chat) with exactly the stored choice (its
-  repositories, scope and approvals; every connection it doesn't use
+  repositories, what it posts and approvals; every connection it doesn't use
   blocked) and, for a schedule, its one trigger with a fixed id. The server
   adds the Slack update line to the trigger's prompt. Activating again, from
   any view, returns the same agent and adds nothing. An event first adds the

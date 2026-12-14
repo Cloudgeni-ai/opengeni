@@ -45,6 +45,48 @@ export interface AgentSetupUpdates {
 }
 
 /**
+ * What a reviewer posts (a template's `setup.posts`): only critical
+ * findings, critical findings and bugs, or everything including nits. It
+ * reviews everything either way; this is only what it posts.
+ */
+export type AgentSetupPosts = "critical" | "bugs" | "all";
+
+export const AGENT_SETUP_POSTS: readonly {
+  value: AgentSetupPosts;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "critical",
+    label: "Critical issues only",
+    description: "Security holes, data loss and broken builds or behaviour.",
+  },
+  {
+    value: "bugs",
+    label: "Critical issues and bugs",
+    description: "Leaves out style and nits.",
+  },
+  {
+    value: "all",
+    label: "Everything, including nits",
+    description: "Each marked critical, bug or nit.",
+  },
+];
+
+/** A posting level from a stored or template value; null for anything else. */
+export function agentSetupPostsOf(value: unknown): AgentSetupPosts | null {
+  return value === "critical" || value === "bugs" || value === "all" ? value : null;
+}
+
+/** The template's posting default (`setup.posts`), when it offers the choice. */
+export function agentSetupTemplatePosts(
+  template: { setup?: unknown } | null | undefined,
+): AgentSetupPosts | null {
+  const setup = template?.setup as { posts?: unknown } | null | undefined;
+  return agentSetupPostsOf(setup?.posts);
+}
+
+/**
  * What the person chose before (or while) the setup chat runs, as the chat
  * keeps it on the server (`/sessions/:id/agent-setup`).
  */
@@ -60,6 +102,8 @@ export interface AgentSetupChoice {
   scope: string | null;
   /** Approvals changed in the review, per connection and tool. */
   approvals: AgentToolPermissionRule[];
+  /** What it posts, for a template that offers the choice; null for its default. */
+  posts?: AgentSetupPosts | null | undefined;
 }
 
 /** The event key for "another event", chosen in the trigger dialog once it is added. */
@@ -105,6 +149,10 @@ export interface AgentSetupTool {
   connected: boolean;
   /** The catalog entry its Connect card connects; null when this server can't connect it. */
   capabilityId?: string | null | undefined;
+  /** The viewer can connect it from the setup card (Connect opens the usual sign-in). */
+  canConnect?: boolean | undefined;
+  /** How GitHub connects for the viewer: their own GitHub, or the workspace's GitHub App. */
+  connectVia?: "github_app" | "github_personal" | null | undefined;
 }
 
 /** What a setup chat records about itself, in its metadata. */
@@ -205,6 +253,20 @@ export function agentSetupScheduleSuggestion(
   );
 }
 
+/**
+ * What its schedule does instead, for a job that waits on a webhook (alerts):
+ * the schedule suggestion's name ("Check the logs every morning"), offered to
+ * someone without alerts to send it. Null otherwise.
+ */
+export function agentSetupScheduleAlternative(
+  template: Pick<AgentTemplate, "suggestedTriggers"> | null,
+): string | null {
+  const waitsOnWebhook = (template?.suggestedTriggers[0]?.triggers ?? []).some(
+    (trigger) => trigger.source.kind === "webhook",
+  );
+  return waitsOnWebhook ? (agentSetupScheduleSuggestion(template)?.name ?? null) : null;
+}
+
 /** A template schedule (which has no time zone of its own) in the viewer's zone. */
 function cadenceOfSuggestion(
   suggestion: AgentTemplateTrigger | null,
@@ -230,9 +292,11 @@ export function agentSetupDefaultCadence(
 
 /**
  * Where setup starts: when its template's first suggestion runs it (the job
- * decides when), and the tools its template suggests or its sources offer
- * that are already connected. Where events don't run, a job that starts on
- * one starts on its schedule or when asked; the card says why. An agent
+ * decides when), and the tools its template suggests or its sources name by
+ * domain that are already connected. Tools that only fit a source by a word
+ * in their name ("Postgres prod" for query analytics) are suggested, never
+ * chosen for the person. Where events don't run, a job that starts on one
+ * starts on its schedule or when asked; the card says why. An agent
  * described in words starts on the schedule they name ("every Friday"), else
  * When asked, with the tools the description names.
  */
@@ -270,9 +334,6 @@ export function initialAgentSetupChoice(input: {
       connection.provider.trim().toLowerCase(),
     ),
     ...agentSetupSourceProviders(input.template),
-    ...(input.template?.setup?.sources ?? []).flatMap((source) =>
-      agentSetupSourceMatches(source, input.tools),
-    ),
   ];
   // Listening to an app means using it, connected or not.
   const listened = when.kind === "event" ? agentSetupEventTools(events[0]) : [];
@@ -286,7 +347,15 @@ export function initialAgentSetupChoice(input: {
         ]),
       ].slice(0, AGENT_SETUP_TOOLS_MAX)
     : agentSetupNamedTools(input.describe ?? "", input.tools);
-  return { when, tools, updates: null, repositories: [], scope: null, approvals: [] };
+  return {
+    when,
+    tools,
+    updates: null,
+    repositories: [],
+    scope: null,
+    approvals: [],
+    posts: agentSetupTemplatePosts(input.template),
+  };
 }
 
 /** The tools a description names ("post to Slack", "Linear issues"), in list order. */
@@ -310,7 +379,7 @@ function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
-/** "Every Monday at 09:00", "When an alert arrives", "Only when you ask". */
+/** "Every Monday at 09:00", "When an alert arrives", "Only when you ask", "On another event". */
 export function agentSetupWhenSentence(
   when: AgentSetupWhen,
   events: readonly AgentSetupEvent[],
@@ -319,8 +388,13 @@ export function agentSetupWhenSentence(
   if (when.kind === "schedule")
     return upperFirst(cadencePhrase(when.cadence.rule, when.cadence.timeZone));
   const event = events.find((entry) => entry.key === when.key);
-  if (!event || !event.suggestion) return "On an event you choose";
+  if (!event || !event.suggestion) return "On another event";
   return upperFirst(event.name);
+}
+
+/** "Critical issues and bugs": what it posts, for the card and the review. */
+export function agentSetupPostsSentence(posts: AgentSetupPosts): string {
+  return AGENT_SETUP_POSTS.find((entry) => entry.value === posts)?.label ?? "";
 }
 
 /** A ready-made agent's suggested start, for its card: "every Monday at 09:00". */
@@ -394,6 +468,9 @@ export function agentSetupChoiceMessage(
   tools: readonly AgentSetupTool[],
 ): string {
   const when = agentSetupWhenSentence(choice.when, events);
+  const otherEvent =
+    choice.when.kind === "event" &&
+    !events.find((entry) => entry.key === (choice.when as { key: string }).key)?.suggestion;
   const repositories = agentSetupRepositories(choice).map((repository) => repository.fullName);
   const uses =
     choice.tools.length > 0
@@ -401,9 +478,11 @@ export function agentSetupChoiceMessage(
           repositories.length > 0 ? ` Look at ${namesList(repositories)}.` : ""
         }`
       : "No tools: I'll share what to look at here.";
-  const scope = choice.tools.length > 0 && choice.scope ? ` Also look at ${choice.scope}.` : "";
+  const posts = choice.posts ? ` Post ${lowerFirst(agentSetupPostsSentence(choice.posts))}.` : "";
   const updates = choice.updates ? ` Send updates to ${choice.updates.channel} in Slack.` : "";
-  return `${when}. ${uses}${scope}${updates}`;
+  // Another event is picked when it's turned on: ask for help choosing it.
+  const start = otherEvent ? "Help me choose the event that should start it." : `${when}.`;
+  return `${start} ${uses}${posts}${updates}`;
 }
 
 function whenForModel(choice: AgentSetupChoice, events: readonly AgentSetupEvent[]): string {
@@ -414,7 +493,7 @@ function whenForModel(choice: AgentSetupChoice, events: readonly AgentSetupEvent
   const event = events.find((entry) => entry.key === when.key);
   return event?.suggestion
     ? `on an event: ${lowerFirst(event.name)}`
-    : "on an event they pick when it is turned on";
+    : "on an event they pick in the trigger dialog when they turn it on; help them choose which (its app, event and filters)";
 }
 
 function connectLines(missing: readonly AgentSetupTool[]): string[] {
@@ -427,8 +506,9 @@ function connectLines(missing: readonly AgentSetupTool[]): string[] {
 
 /**
  * The setup chat's hidden instructions for a ready-made agent: connect only
- * what is missing, leave what to look at to the review, take a read-only first look
- * with only the chosen tools, and leave turning it on to the review.
+ * what is missing, ask nothing about scope or priorities, take a read-only
+ * first look with only the chosen tools, offer to tune it after that, and
+ * leave turning it on to the review.
  */
 export function agentSetupTemplateInstructions(input: {
   template: Pick<AgentTemplate, "name" | "instructions">;
@@ -452,15 +532,16 @@ export function agentSetupTemplateInstructions(input: {
     ...(choice.updates
       ? [`- After each run it posts a short update to ${choice.updates.channel} in Slack.`]
       : []),
+    ...(choice.posts ? [`- It posts ${lowerFirst(agentSetupPostsSentence(choice.posts))}.`] : []),
     ...connectLines(agentSetupToConnect(choice, input.tools)),
     ...(names.length > 0
       ? [
           repositories.length > 0
             ? `- It looks at these repositories: ${namesList(repositories)}.`
             : "",
-          choice.scope ? `- It also looks at: ${choice.scope}.` : "",
-          "- Don't ask what it should look at: the review under this chat is where they pick its repositories and what else it looks at, and that is what the agent gets. If your first look suggests what to narrow it to, say so in a sentence.",
+          "- Don't ask about its scope or priorities: it works on everything its tools reach. The review under this chat is where they pick its repositories.",
           "- Then take a first look as this agent and report what you found in a short message. Read only: open no pull requests or issues, post no messages and change nothing, even where its job says it does; it does that once it's turned on.",
+          "- After the first look, offer in one sentence to tune what it focuses on.",
         ]
       : []),
     "- Don't create agents, automations, schedules or triggers, and don't turn anything on: the app shows the person a review with Turn on when you finish.",
@@ -570,6 +651,7 @@ export function parseAgentSetupChoice(value: unknown): AgentSetupChoice | null {
     repositories?: unknown;
     scope?: unknown;
     approvals?: unknown;
+    posts?: unknown;
   };
   const when = raw.when as { kind?: unknown; cadence?: unknown; key?: unknown } | undefined;
   const parsedWhen: AgentSetupWhen | null =
@@ -588,6 +670,7 @@ export function parseAgentSetupChoice(value: unknown): AgentSetupChoice | null {
     repositories: Array.isArray(raw.repositories) ? raw.repositories.filter(isRepository) : [],
     scope: typeof raw.scope === "string" && raw.scope.trim() ? raw.scope.trim() : null,
     approvals: Array.isArray(raw.approvals) ? raw.approvals.filter(isApprovalRule) : [],
+    posts: agentSetupPostsOf(raw.posts),
   };
 }
 

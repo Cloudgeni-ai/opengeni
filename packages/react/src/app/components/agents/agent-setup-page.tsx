@@ -29,7 +29,7 @@ import { useNavigate } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
 import { SessionAvatar } from "../session/session-avatar";
 import { AgentCardGrid, ReadyMadeCard } from "./agent-cards";
-import { AgentSetupCard } from "./agent-setup-card";
+import { AgentSetupCard, type AgentSetupDraft } from "./agent-setup-card";
 import {
   agentSetupHref,
   featuredReadyMade,
@@ -42,11 +42,15 @@ import {
   agentSetupDefaultCadence,
   agentSetupDescribedInstructions,
   agentSetupEvents,
+  agentSetupScheduleAlternative,
+  agentSetupTemplatePosts,
   agentSetupTemplateInstructions,
   agentSuggestedWhen,
   initialAgentSetupChoice,
+  parseAgentSetupChoice,
   type AgentSetupChoice,
   type AgentSetupRecord,
+  type AgentSetupTool,
 } from "./agent-setup-model";
 import { useAgentSetupTools } from "./agent-setup-tools";
 
@@ -69,6 +73,48 @@ const EXAMPLES = [
   "Post a summary of merged pull requests to Slack every Friday",
   "Flag Linear issues with no owner each Monday",
 ];
+
+/** A draft kept while the person signs in to a tool from the setup card, for an hour at most. */
+const DRAFT_PREFIX = "opengeni.agentSetupDraft.v1:";
+const DRAFT_MAX_AGE_MS = 60 * 60 * 1000;
+
+function draftKey(workspaceId: string, subject: string): string {
+  return `${DRAFT_PREFIX}${workspaceId}:${subject}`;
+}
+
+/** The draft kept for this setup, if any (and still fresh). */
+export function readAgentSetupDraft(key: string, now = Date.now()): AgentSetupDraft | null {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as { savedAt?: unknown; choice?: unknown; shown?: unknown };
+    const choice = parseAgentSetupChoice(value.choice);
+    if (!choice || typeof value.savedAt !== "number" || now - value.savedAt > DRAFT_MAX_AGE_MS)
+      return null;
+    const shown = Array.isArray(value.shown)
+      ? value.shown.filter((entry): entry is string => typeof entry === "string")
+      : [];
+    return { choice, shown };
+  } catch {
+    return null;
+  }
+}
+
+export function saveAgentSetupDraft(key: string, draft: AgentSetupDraft, now = Date.now()) {
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify({ savedAt: now, ...draft }));
+  } catch {
+    // Storage full or off: the card starts over after signing in.
+  }
+}
+
+function forgetAgentSetupDraft(key: string) {
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // Nothing kept.
+  }
+}
 
 /**
  * Describe an agent and a chat sets it up with you. Shaped like the
@@ -183,6 +229,7 @@ export function AgentSetupPage({
   startChat,
   footer,
   startUnavailable,
+  onConnect,
 }: {
   workspaceId: string;
   templateKey?: string | undefined;
@@ -193,6 +240,8 @@ export function AgentSetupPage({
   footer?: ReactNode | undefined;
   /** Why a chat can't start here (no model), if so. */
   startUnavailable?: string | null | undefined;
+  /** Connects one tool and comes back to this page (its usual sign-in); the card keeps its draft. */
+  onConnect?: ((tool: AgentSetupTool) => void) | undefined;
 }) {
   const navigate = useNavigate();
   const offers = useReadyMadeOffers(workspaceId);
@@ -251,6 +300,7 @@ export function AgentSetupPage({
             startChat={startChat}
             footer={footer}
             startUnavailable={startUnavailable}
+            onConnect={onConnect}
           />
         )}
       </DetailPage>
@@ -267,6 +317,7 @@ export function AgentSetupPage({
         startChat={startChat}
         footer={footer}
         startUnavailable={startUnavailable}
+        onConnect={onConnect}
       />
     </DetailPage>
   );
@@ -280,6 +331,7 @@ function AgentSetupSubject({
   startChat,
   footer,
   startUnavailable,
+  onConnect,
 }: {
   workspaceId: string;
   template: AgentTemplate | null;
@@ -288,6 +340,7 @@ function AgentSetupSubject({
   startChat: (start: AgentSetupStart) => Promise<boolean>;
   footer?: ReactNode | undefined;
   startUnavailable?: string | null | undefined;
+  onConnect?: ((tool: AgentSetupTool) => void) | undefined;
 }) {
   const navigate = useNavigate();
   const context = useAppContext();
@@ -295,6 +348,9 @@ function AgentSetupSubject({
   const [busy, setBusy] = useState(false);
   const timeZone = viewerTimeZone();
   const name = template?.name ?? "New agent";
+  // The choices made before signing in to a tool from the card, kept for this page.
+  const keepKey = draftKey(workspaceId, template ? template.key : `describe:${describe ?? ""}`);
+  const [draft] = useState(() => readAgentSetupDraft(keepKey));
   // Where events don't run, Event says why and it starts on a schedule or when asked.
   const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
   // Slack channel messages never start work in a Personal workspace.
@@ -345,7 +401,8 @@ function AgentSetupSubject({
             metadata: { [AGENT_SETUP_METADATA_KEY]: record },
           },
     ).catch(() => false);
-    if (!started) setBusy(false);
+    if (started) forgetAgentSetupDraft(keepKey);
+    else setBusy(false);
   };
   return (
     <div data-agent-setup={template?.key ?? "describe"}>
@@ -400,7 +457,7 @@ function AgentSetupSubject({
         ) : null}
         <p className="m-0 text-sm leading-6 text-fg-muted">
           {template
-            ? "Choose when it runs and what it uses. A chat connects what's missing, takes a first look, and turns it on once you've reviewed it."
+            ? "Pick when it runs, what it can use and where it reports. A chat then takes a first look, and you turn it on after reviewing it."
             : "Choose when it runs and the tools to start with. A chat drafts the agent with you, and saves it once you confirm."}
         </p>
         {tools === null ? (
@@ -409,18 +466,24 @@ function AgentSetupSubject({
           <AgentSetupCard
             workspaceId={workspaceId}
             agentName={name}
-            initial={initialAgentSetupChoice({
-              template,
-              tools,
-              timeZone,
-              describe,
-              eventsEnabled,
-              slackChannels,
-            })}
+            initial={
+              draft?.choice ??
+              initialAgentSetupChoice({
+                template,
+                tools,
+                timeZone,
+                describe,
+                eventsEnabled,
+                slackChannels,
+              })
+            }
+            initialShown={draft?.shown}
             events={events}
             eventsEnabled={eventsEnabled}
             tools={tools}
             defaultCadence={defaultCadence}
+            scheduleAlternative={agentSetupScheduleAlternative(template)}
+            postsDefault={agentSetupTemplatePosts(template)}
             suggested={(template?.setup?.connections ?? []).map((connection) =>
               connection.provider.trim().toLowerCase(),
             )}
@@ -428,6 +491,14 @@ function AgentSetupSubject({
             busy={busy}
             disabled={Boolean(startUnavailable)}
             footer={startUnavailable ?? footer}
+            onConnect={
+              onConnect
+                ? (tool, next) => {
+                    saveAgentSetupDraft(keepKey, next);
+                    onConnect(tool);
+                  }
+                : undefined
+            }
             onContinue={(choice) => void start(choice)}
           />
         )}

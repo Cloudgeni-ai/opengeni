@@ -1,17 +1,18 @@
 /**
- * Set up an agent in two short questions. When should it run? One sentence
- * for the job's own start (a pull request opening, every Monday at 09:00 in
- * the person's time zone, an alert arriving), and Change opens the editor:
- * Event, Schedule or When asked, its events and its cadence. What should it
- * have access to? Only what matters for its job: its own connections (its
- * repositories right under GitHub), the tools already connected here that fit
- * its sources, and the clouds it reads through the workspace's default
- * identities. Everything else is one + away, grouped by the kind of data the
- * job reads (cloud costs, logs and traces, query analytics, alerts), then
- * other tools. Choosing a tool isn't connecting it: the chat connects what's
- * missing. Where events don't run, it says so instead of quietly running when
- * asked. The same card opens again from the chat's review with the choices
- * kept.
+ * Set up an agent in a few short questions, each one sentence with a pencil
+ * that opens its editor. When should it run? The job's own start (a pull
+ * request opening, every Monday at 09:00 in the person's time zone, an alert
+ * arriving; without alerts, the logs every morning). What should it have
+ * access to? Only what matters for its job: its own connections (its
+ * repositories right under GitHub), the tools connected here that fit its
+ * sources (suggested, off until chosen), and the clouds it reads through the
+ * workspace's default identities. Everything else is one + away, grouped by
+ * the kind of data the job reads, then other tools. A chosen tool that isn't
+ * connected connects right here, and the page keeps the choices while the
+ * person signs in. What should it post? Only for a reviewer. Where should it
+ * report? In Opengeni, and Slack if they like. Where events don't run, it
+ * says so instead of quietly running when asked. The same card opens again
+ * from the chat's review with the choices kept.
  */
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 import { PencilIcon } from "lucide-react";
@@ -32,16 +33,19 @@ import { Switch } from "../../../ui/switch";
 import { timeZoneLabel } from "../../../ui/time-format";
 import { AgentSetupCloudNotes, useAgentSetupClouds } from "./agent-setup-clouds";
 import {
+  AGENT_SETUP_POSTS,
   AGENT_SETUP_GITHUB,
   AGENT_SETUP_OTHER_EVENT,
   AGENT_SETUP_SLACK,
   agentSetupChannel,
   agentSetupEventTools,
+  agentSetupPostsSentence,
   agentSetupSourceMatches,
   agentSetupWhenSentence,
   rankToolMatches,
   type AgentSetupChoice,
   type AgentSetupEvent,
+  type AgentSetupPosts,
   type AgentSetupTool,
   type AgentSetupUpdates,
   type AgentSetupWhen,
@@ -61,6 +65,12 @@ const OTHER_EVENT_NOTE = "Pick its source, event and filters when you turn it on
 const WEBHOOK_NOTE =
   "Needs a webhook: you get its URL when you turn it on, to add in the tool that sends the alerts.";
 
+/** The card's choices as they stand, and the rows it shows: kept while the person connects a tool. */
+export interface AgentSetupDraft {
+  choice: AgentSetupChoice;
+  shown: string[];
+}
+
 function ToolLogo({ tool }: { tool: AgentSetupTool }) {
   return <LogoTile size="sm" src={tool.logo ?? undefined} name={tool.name} />;
 }
@@ -70,32 +80,90 @@ interface SourceGroup {
   source: SetupSource;
   /** Connected tools that fit it by name, then its catalog providers offered here. */
   keys: string[];
+  /** The connected tools that fit it by name only: suggested, never chosen for the person. */
+  matched: string[];
+}
+
+/** One question: its heading, the choice in one sentence, and a pencil that opens its editor. */
+function Question({
+  id,
+  title,
+  summary,
+  changeLabel,
+  editing,
+  onEdit,
+  children,
+  ...props
+}: {
+  id: string;
+  title: string;
+  summary: string;
+  changeLabel: string;
+  editing: boolean;
+  onEdit: () => void;
+  children?: ReactNode;
+} & Record<`data-${string}`, string>) {
+  return (
+    <div className="flex flex-col gap-3 border-t border-border px-4 pt-3.5 pb-4" {...props}>
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <h3 id={id} className="m-0 text-xs font-medium text-fg-muted">
+            {title}
+          </h3>
+          {editing ? null : (
+            <p className="m-0 pt-1 text-sm leading-5 font-medium text-fg" data-setup-summary="">
+              {summary}
+            </p>
+          )}
+        </div>
+        {editing ? null : (
+          <IconButton label={changeLabel} data-setup-change="" onClick={onEdit}>
+            <PencilIcon />
+          </IconButton>
+        )}
+      </div>
+      {children}
+    </div>
+  );
 }
 
 export function AgentSetupCard({
   workspaceId,
   agentName,
   initial,
+  initialShown,
   events,
   eventsEnabled = true,
   tools,
   defaultCadence,
+  scheduleAlternative = null,
+  postsDefault = null,
   suggested = NO_SUGGESTIONS,
   sources = NO_SOURCES,
   busy = false,
   disabled = false,
   footer,
+  onConnect,
   onContinue,
 }: {
   workspaceId: string;
   agentName: string;
   initial: AgentSetupChoice;
+  /** The rows it showed before (a draft kept while the person connected a tool). */
+  initialShown?: readonly string[] | undefined;
   events: readonly AgentSetupEvent[];
   /** False where this server doesn't run event triggers: Event shows why, and can't be picked. */
   eventsEnabled?: boolean | undefined;
   tools: readonly AgentSetupTool[];
   /** Where Schedule starts when the choice has none. */
   defaultCadence: CadenceValue;
+  /**
+   * What its schedule does instead of a webhook it waits on ("Check the logs
+   * every morning"): offered under the webhook note, for someone without alerts.
+   */
+  scheduleAlternative?: string | null | undefined;
+  /** What a reviewer posts by default; null when its job offers no such choice. */
+  postsDefault?: AgentSetupPosts | null | undefined;
   /** Its job's own connections (a template's), shown first, switched off unless chosen. */
   suggested?: readonly string[] | undefined;
   /** The kinds of data its job reads (a template's `setup.sources`). */
@@ -105,9 +173,16 @@ export function AgentSetupCard({
   disabled?: boolean | undefined;
   /** Quiet words beside Continue (the model the chat uses). */
   footer?: ReactNode | undefined;
+  /**
+   * Connect a chosen tool here, before the chat starts: the page keeps the
+   * draft and comes back to it. Without it, the chat connects what's missing.
+   */
+  onConnect?: ((tool: AgentSetupTool, draft: AgentSetupDraft) => void) | undefined;
   onContinue: (choice: AgentSetupChoice) => void;
 }) {
   const headingId = useId();
+  const postsId = useId();
+  const reportsId = useId();
   const [kind, setKind] = useState<Kind>(
     initial.when.kind === "event" && !eventsEnabled ? "manual" : initial.when.kind,
   );
@@ -119,6 +194,9 @@ export function AgentSetupCard({
   );
   // One sentence until Change opens the editor.
   const [editingWhen, setEditingWhen] = useState(false);
+  const [editingPosts, setEditingPosts] = useState(false);
+  const [editingReports, setEditingReports] = useState(false);
+  const [posts, setPosts] = useState<AgentSetupPosts | null>(initial.posts ?? postsDefault);
   const [chosen, setChosen] = useState<string[]>(initial.tools);
 
   const byKey = useMemo(() => new Map(tools.map((tool) => [tool.key, tool])), [tools]);
@@ -135,16 +213,15 @@ export function AgentSetupCard({
   const groups = useMemo<SourceGroup[]>(() => {
     const seen = new Set<string>(suggested);
     return sources.map((source) => {
+      const providers = source.providers.map((provider) => provider.trim().toLowerCase());
+      const matched = agentSetupSourceMatches(source, tools).filter(
+        (key) => !seen.has(key) && !providers.includes(key),
+      );
       const keys = [
-        ...new Set([
-          ...agentSetupSourceMatches(source, tools),
-          ...source.providers
-            .map((provider) => provider.trim().toLowerCase())
-            .filter((provider) => byKey.has(provider)),
-        ]),
+        ...new Set([...matched, ...providers.filter((provider) => byKey.has(provider))]),
       ].filter((key) => !seen.has(key));
       for (const key of keys) seen.add(key);
-      return { source, keys };
+      return { source, keys, matched: matched.filter((key) => keys.includes(key)) };
     });
   }, [byKey, sources, suggested, tools]);
   const groupOf = (key: string) => groups.find((group) => group.keys.includes(key));
@@ -154,9 +231,15 @@ export function AgentSetupCard({
   );
   const clouds = useAgentSetupClouds(workspaceId, sourceClouds.length > 0);
 
-  // Its own connections, then what's chosen, then what was added, in that order.
+  // Its own connections, then what's chosen, then connected tools that fit
+  // its sources by name (off), then what was added, in that order.
   const [shown, setShown] = useState<string[]>(() => [
-    ...new Set([...suggested, ...initial.tools]),
+    ...new Set([
+      ...suggested,
+      ...initial.tools,
+      ...(initialShown ?? []),
+      ...groups.flatMap((group) => group.matched),
+    ]),
   ]);
   const [updatesOn, setUpdatesOn] = useState(initial.updates !== null);
   const [channel, setChannel] = useState(initial.updates?.channel ?? "");
@@ -261,6 +344,39 @@ export function AgentSetupCard({
   const blocked =
     runsOnItsOwn && updatesOn && !updatesChannel ? "Name the Slack channel for updates." : null;
   const slack = toolOf(AGENT_SETUP_SLACK);
+  const reportsSentence = updatesChannel
+    ? `In Opengeni and ${updatesChannel} in Slack`
+    : "In Opengeni";
+  const choice: AgentSetupChoice = {
+    when,
+    tools: ordered,
+    updates,
+    repositories: ordered.includes(AGENT_SETUP_GITHUB) ? repositories : [],
+    scope: initial.scope,
+    approvals: initial.approvals,
+    posts,
+  };
+
+  // A chosen tool that isn't connected: Connect here when it can be, else
+  // the chat asks for it.
+  const connectStatus = (tool: AgentSetupTool) =>
+    onConnect && tool.canConnect ? (
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        className="pointer-coarse:h-9"
+        aria-label={`Connect ${tool.name}`}
+        data-setup-connect={tool.key}
+        onClick={() => onConnect(tool, { choice, shown })}
+      >
+        Connect
+      </Button>
+    ) : (
+      <StatusBadge variant="dot" tone="neutral">
+        Not connected
+      </StatusBadge>
+    );
 
   const toolRow = (key: string) => {
     const tool = toolOf(key);
@@ -276,10 +392,7 @@ export function AgentSetupCard({
               Connected
             </StatusBadge>
           ) : on ? (
-            // Chosen, not connected: the chat connects it.
-            <StatusBadge variant="dot" tone="neutral">
-              Not connected
-            </StatusBadge>
+            connectStatus(tool)
           ) : undefined
         }
         control={
@@ -389,6 +502,22 @@ export function AgentSetupCard({
             {whenNote}
           </p>
         ) : null}
+        {webhook && scheduleAlternative ? (
+          // Someone without alerts to send can have it read the logs on a schedule instead.
+          <p className="m-0 text-xs leading-[18px] text-fg-muted" data-setup-when-alternative="">
+            No alerts to send it?{" "}
+            <button
+              type="button"
+              className="cursor-pointer rounded-sm font-medium text-fg underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-hidden"
+              onClick={() => {
+                setKind("schedule");
+                setCadence(defaultCadence);
+              }}
+            >
+              {scheduleAlternative}
+            </button>
+          </p>
+        ) : null}
         {!eventsEnabled && jobEvent ? (
           <p className="m-0 text-xs leading-[18px] text-fg-muted" data-setup-events-off="">
             {`Events aren't on for this server, so it can't start ${lowerFirst(jobEvent.name)}. Whoever runs it can turn them on.`}
@@ -442,45 +571,90 @@ export function AgentSetupCard({
           </p>
         ) : null}
       </div>
+      {postsDefault ? (
+        <Question
+          id={postsId}
+          title="What should it post?"
+          summary={agentSetupPostsSentence(posts ?? postsDefault)}
+          changeLabel="Change what it posts"
+          editing={editingPosts}
+          onEdit={() => setEditingPosts(true)}
+          data-setup-posts=""
+        >
+          {editingPosts ? (
+            <>
+              <ChoiceCards
+                variant="list"
+                aria-label="What it posts"
+                value={posts ?? postsDefault}
+                onValueChange={(next) => setPosts(next as AgentSetupPosts)}
+              >
+                {AGENT_SETUP_POSTS.map((entry) => (
+                  <ChoiceCard
+                    key={entry.value}
+                    value={entry.value}
+                    title={entry.label}
+                    description={entry.description}
+                  />
+                ))}
+              </ChoiceCards>
+              <p className="m-0 text-xs leading-[18px] text-fg-muted">
+                It reviews everything either way.
+              </p>
+            </>
+          ) : null}
+        </Question>
+      ) : null}
       {runsOnItsOwn ? (
-        <div
-          className="flex flex-col gap-2 border-t border-border px-4 pt-2 pb-3"
+        <Question
+          id={reportsId}
+          title="Where should it report?"
+          summary={reportsSentence}
+          changeLabel="Change where it reports"
+          editing={editingReports}
+          onEdit={() => setEditingReports(true)}
           data-setup-updates=""
         >
-          <RowList label="Updates" flush>
-            <ListRow
-              leading={<ToolLogo tool={{ ...slack, name: "Slack" }} />}
-              title="Send updates to Slack"
-              description="Optional. Each run also reports in its chat."
-              status={
-                updatesOn && slack.connected ? (
-                  <StatusBadge variant="dot" tone="success">
-                    Connected
-                  </StatusBadge>
-                ) : undefined
-              }
-              control={
-                <Switch
-                  size="sm"
-                  aria-label="Send updates to Slack"
-                  checked={updatesOn}
-                  onCheckedChange={setUpdatesOn}
+          {editingReports ? (
+            <div className="flex flex-col gap-2">
+              <RowList label="Where it reports" flush>
+                <ListRow
+                  leading={<ToolLogo tool={{ ...slack, name: "Slack" }} />}
+                  title="Also post to Slack"
+                  description="Each run always reports in its chat."
+                  status={
+                    !updatesOn ? undefined : slack.connected ? (
+                      <StatusBadge variant="dot" tone="success">
+                        Connected
+                      </StatusBadge>
+                    ) : (
+                      connectStatus({ ...slack, name: "Slack" })
+                    )
+                  }
+                  control={
+                    <Switch
+                      size="sm"
+                      aria-label="Also post to Slack"
+                      checked={updatesOn}
+                      onCheckedChange={setUpdatesOn}
+                    />
+                  }
                 />
-              }
-            />
-          </RowList>
-          {updatesOn ? (
-            <Input
-              aria-label="Slack channel"
-              value={channel}
-              placeholder="#channel"
-              suppressAutofill
-              onChange={(change) => setChannel(change.target.value)}
-              className="h-8 w-full sm:w-64 pointer-coarse:h-11"
-              data-setup-updates-channel=""
-            />
+              </RowList>
+              {updatesOn ? (
+                <Input
+                  aria-label="Slack channel"
+                  value={channel}
+                  placeholder="#channel"
+                  suppressAutofill
+                  onChange={(change) => setChannel(change.target.value)}
+                  className="h-8 w-full sm:w-64 pointer-coarse:h-11"
+                  data-setup-updates-channel=""
+                />
+              ) : null}
+            </div>
           ) : null}
-        </div>
+        </Question>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-4 py-3">
         {blocked ? (
@@ -494,16 +668,7 @@ export function AgentSetupCard({
           data-setup-continue=""
           className="pointer-coarse:h-11"
           disabled={busy || disabled || Boolean(blocked)}
-          onClick={() =>
-            onContinue({
-              when,
-              tools: ordered,
-              updates,
-              repositories: ordered.includes(AGENT_SETUP_GITHUB) ? repositories : [],
-              scope: initial.scope,
-              approvals: initial.approvals,
-            })
-          }
+          onClick={() => onContinue(choice)}
         >
           {busy ? "Starting…" : "Continue"}
         </Button>

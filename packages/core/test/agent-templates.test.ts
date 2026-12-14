@@ -55,7 +55,11 @@ describe("ready-made agents", () => {
       pullRequests: true,
     },
     "incident-responder": {
-      names: ["When an alert arrives", "When someone posts in a Slack channel"],
+      names: [
+        "When an alert arrives",
+        "When someone posts in a Slack channel",
+        "Check the logs every morning",
+      ],
       pullRequests: false,
     },
     "dependency-updater": { names: ["Every Monday morning"], pullRequests: false },

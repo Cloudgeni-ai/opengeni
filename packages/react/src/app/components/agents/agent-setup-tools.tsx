@@ -70,8 +70,10 @@ export function agentSetupToolOptions(input: {
       why: null,
       connected: item.enabled,
       capabilityId: item.id,
+      canConnect: true,
     });
   }
+  const githubState = input.readiness?.connections.find((entry) => entry.provider === GITHUB);
   byKey.set(GITHUB, {
     key: GITHUB,
     name: "GitHub",
@@ -79,19 +81,26 @@ export function agentSetupToolOptions(input: {
     why: null,
     connected: input.githubConnected === true,
     capabilityId: GITHUB_CAPABILITY,
+    // Its readiness says how this viewer connects GitHub, if they can.
+    canConnect: Boolean(githubState?.canConnect && githubState.connectVia),
+    connectVia: githubState?.connectVia ?? null,
   });
   const suggested = input.template?.setup?.connections ?? [];
   for (const connection of suggested) {
     const key = connection.provider.trim().toLowerCase();
     const state = input.readiness?.connections.find((entry) => entry.provider === key);
     const known = byKey.get(key);
+    const capabilityId = known?.capabilityId ?? null;
     byKey.set(key, {
       key,
       name: known?.name ?? connection.name,
       logo: known?.logo ?? logos.forDomain(key),
       why: connection.why || null,
       connected: state ? state.connected : (known?.connected ?? false),
-      capabilityId: known?.capabilityId ?? null,
+      capabilityId,
+      canConnect:
+        key === GITHUB ? known?.canConnect : Boolean(capabilityId) && (state?.canConnect ?? true),
+      connectVia: key === GITHUB ? (known?.connectVia ?? null) : null,
     });
   }
   // Its own suggestions first, in its order; then the rest by name.

@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ReactNode } from "react";
+import type { AgentSetupStart } from "../src/app/components/agents/agent-setup-page";
 
 GlobalRegistrator.register();
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -119,6 +120,13 @@ async function choose(container: HTMLElement, current: string, option: string) {
   return offered;
 }
 
+/** Types into a controlled input as a person would. */
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  setValue.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function setupContext(client: object, patch: Record<string, unknown> = {}) {
   return appContext(client, {
     accessContext: {
@@ -218,6 +226,7 @@ test("a ready-made agent starts on its job's own suggestion, with its connected 
     repositories: [],
     scope: null,
     approvals: [],
+    posts: null,
   });
   // ...and starts on the schedule its words name.
   const friday = model.initialAgentSetupChoice({
@@ -253,13 +262,24 @@ test("only missing connections are asked for, and Slack once for tools and updat
   expect(model.agentSetupChoiceMessage({ ...choice, tools: [] }, [], TOOLS)).toBe(
     "Only when you ask. No tools: I'll share what to look at here. Send updates to #ops in Slack.",
   );
+  // Scope isn't asked for any more; what a reviewer posts is said.
   expect(
     model.agentSetupChoiceMessage(
-      { ...choice, tools: ["linear.app"], scope: "Payments" },
+      { ...choice, tools: ["linear.app"], scope: "Payments", posts: "critical" },
       [],
       TOOLS,
     ),
-  ).toBe("Only when you ask. Use Linear. Also look at Payments. Send updates to #ops in Slack.");
+  ).toBe(
+    "Only when you ask. Use Linear. Post critical issues only. Send updates to #ops in Slack.",
+  );
+  // Another event is picked when it's turned on: the message asks for help choosing it.
+  expect(
+    model.agentSetupChoiceMessage(
+      { ...choice, when: { kind: "event", key: "other" }, updates: null, tools: ["linear.app"] },
+      model.agentSetupEvents(null),
+      TOOLS,
+    ),
+  ).toBe("Help me choose the event that should start it. Use Linear.");
   expect(model.agentSetupChannel("  ##ops ")).toBe("#ops");
 });
 
@@ -287,6 +307,7 @@ test("a choice survives the session's metadata, older stored updates included", 
     repositories: [],
     scope: null,
     approvals: [],
+    posts: null,
   });
   // Approvals keep only well-formed rules.
   expect(
@@ -403,8 +424,9 @@ test("setup asks when it runs in one sentence and what it has access to, with mo
   expect(card.querySelector("[data-setup-when-summary]")).toBeNull();
   // Its job has no event of its own, so there is nothing more to say about events.
   expect(card.querySelector("[data-setup-events-off]")).toBeNull();
-  // What should it have access to? Its own connection, then what's connected here
-  // that fits its sources (Grafana by name, with no catalog entry for it), on.
+  // What should it have access to? Its own connection, a connected provider its
+  // sources name (on), then what's connected here that fits a source only by
+  // name (Grafana, with no catalog entry for it): suggested, off until chosen.
   expect(card.textContent).toContain("What should it have access to?");
   const rows = () =>
     [...card.querySelectorAll<HTMLElement>("[data-setup-access] [data-setup-tool]")].map(
@@ -413,7 +435,7 @@ test("setup asks when it runs in one sentence and what it has access to, with mo
   expect(rows()).toEqual([
     ["github.com", "false"],
     ["sentry.io", "true"],
-    ["grafana.example.com", "true"],
+    ["grafana.example.com", "false"],
   ]);
   expect(card.textContent).toContain("Logs and traces");
   // Vendors it could use aren't listed up front.
@@ -443,15 +465,19 @@ test("setup asks when it runs in one sentence and what it has access to, with mo
   expect(neonRow.getAttribute("aria-checked")).toBe("true");
   expect(neonRow.closest("li")?.textContent).toContain("Not connected");
   // No tools: an ordinary chat.
-  for (const key of ["grafana.example.com", "sentry.io", "neon.com"]) {
+  for (const key of ["sentry.io", "neon.com"]) {
     await act(async () => card.querySelector<HTMLElement>(`[data-setup-tool='${key}']`)!.click());
   }
   expect(card.querySelector("[data-setup-no-tools]")).not.toBeNull();
   expect(card.textContent).not.toMatch(/paste/iu);
-  // Slack updates are off by default.
-  const updates = card.querySelector<HTMLElement>("[data-setup-updates] [role='switch']")!;
-  expect(updates.getAttribute("aria-checked")).toBe("false");
+  // Where should it report? In Opengeni, until Change adds Slack.
+  expect(card.querySelector("[data-setup-updates] [data-setup-summary]")?.textContent).toBe(
+    "In Opengeni",
+  );
+  expect(card.querySelector("[data-setup-updates] [role='switch']")).toBeNull();
   expect(card.querySelector("[data-setup-updates-channel]")).toBeNull();
+  // Only a reviewer is asked what it posts.
+  expect(card.querySelector("[data-setup-posts]")).toBeNull();
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
   // Its repositories sit right under GitHub's row.
   const repositories = card.querySelector<HTMLElement>("[data-setup-repositories]")!;
@@ -662,24 +688,40 @@ test("tool search puts names that start with the search first", () => {
   expect(model.rankToolMatches(options, "")).toBe(options);
 });
 
-test("Slack updates need a channel before Continue", async () => {
+test("it reports in Opengeni; Change adds Slack, which needs a channel before Continue", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
+  const starts: AgentSetupStart[] = [];
   const container = await render(
     <AgentsTestHost context={setupContext(client)}>
       <AgentSetupPage
         workspaceId={WORKSPACE_ID}
         templateKey="optimizer"
-        startChat={async () => true}
+        startChat={async (start) => {
+          starts.push(start);
+          return true;
+        }}
       />
     </AgentsTestHost>,
   );
   const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  expect(card.querySelector("[data-setup-updates] h3")?.textContent).toBe(
+    "Where should it report?",
+  );
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change where it reports']")!.click(),
+  );
   await act(async () =>
     card.querySelector<HTMLElement>("[data-setup-updates] [role='switch']")!.click(),
   );
   expect(card.querySelector("[data-setup-updates-channel]")).not.toBeNull();
   expect(button(card, "Continue").disabled).toBe(true);
   expect(card.textContent).toContain("Name the Slack channel for updates.");
+  await act(async () =>
+    setInputValue(card.querySelector<HTMLInputElement>("[data-setup-updates-channel]")!, "ops"),
+  );
+  await act(async () => button(card, "Continue").click());
+  await flush();
+  expect(starts[0]?.text).toContain("Send updates to #ops in Slack.");
 });
 
 // --- New session's suggestions -------------------------------------------------
@@ -1175,7 +1217,9 @@ test("Change reopens setup with the choices kept, saves them, then tells the cha
   expect(
     card.querySelector<HTMLElement>("[data-setup-tool='github.com']")?.getAttribute("aria-checked"),
   ).toBe("true");
-  expect(card.querySelector<HTMLInputElement>("[data-setup-updates-channel]")?.value).toBe("#eng");
+  expect(card.querySelector("[data-setup-updates] [data-setup-summary]")?.textContent).toBe(
+    "In Opengeni and #eng in Slack",
+  );
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
   await act(async () => button(card, "Continue").click());
   await flush();
@@ -1247,7 +1291,7 @@ test("an event opens the trigger dialog after the agent is added, once per setup
     </AgentsTestHost>,
   );
   const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
-  expect(panel.querySelector("[data-review-when]")?.textContent).toBe("On an event you choose");
+  expect(panel.querySelector("[data-review-when]")?.textContent).toBe("On another event");
   expect(panel.textContent).toContain(
     "You pick its source, event and filters when you turn it on.",
   );
@@ -1312,7 +1356,7 @@ test("events offer the job's own (else the common ones) and any other event", ()
   expect(common.some((event) => event.key.startsWith("common:"))).toBe(true);
   expect(new Set(common.map((event) => event.name.toLowerCase())).size).toBe(common.length);
   expect(model.agentSetupWhenSentence({ kind: "event", key: "other" }, events)).toBe(
-    "On an event you choose",
+    "On another event",
   );
   // Where events don't run, a job that starts on one starts when asked.
   const choice = model.initialAgentSetupChoice({
@@ -1549,15 +1593,171 @@ test("an event whose trigger isn't added says so after a reload, and Add its tri
   expect(dialog!.querySelector("[data-agent-trigger-full-form]")).toBeNull();
 });
 
-test("the setup chat leaves what it looks at to the review", () => {
+test("the setup chat asks nothing about scope, and offers to tune it after the first look", () => {
   const instructions = model.agentSetupTemplateInstructions({
     template: { name: "Optimizer", instructions: "Find improvements." },
-    choice: { ...(WEEKLY as object), tools: ["github.com"] } as never,
+    choice: { ...(WEEKLY as object), tools: ["github.com"], scope: "Payments" } as never,
     events: [],
     tools: [],
   });
   expect(instructions).not.toContain("request_human_input");
-  expect(instructions).toContain("the review under this chat is where they pick its repositories");
+  expect(instructions).toContain("Don't ask about its scope or priorities");
+  expect(instructions).toContain("The review under this chat is where they pick its repositories");
+  expect(instructions).toContain("After the first look, offer in one sentence to tune");
+  expect(instructions).not.toContain("Payments");
+  // A reviewer's posting level is said once.
+  const reviewing = model.agentSetupTemplateInstructions({
+    template: { name: "PR reviewer", instructions: "Review." },
+    choice: { ...(WEEKLY as object), tools: ["github.com"], posts: "bugs" } as never,
+    events: [],
+    tools: [],
+  });
+  expect(reviewing).toContain("- It posts critical issues and bugs.");
+});
+
+test("tools that fit a source only by a word in their name are suggested, never chosen", () => {
+  const tools = [
+    ...TOOLS,
+    { key: "elasticemail.com", name: "Elastic Email", logo: null, why: null, connected: true },
+    {
+      key: "pg.example.com",
+      name: "Postgres (prod, read-write)",
+      logo: null,
+      why: null,
+      connected: true,
+    },
+  ];
+  const logs = incident.setup.sources.find((source) => source.label === "Logs and traces")!;
+  // Elastic Email is no log store.
+  expect(model.agentSetupSourceMatches(logs, tools)).not.toContain("elasticemail.com");
+  const queries = optimizer.setup.sources.find((source) => source.label === "Query analytics")!;
+  expect(model.agentSetupSourceMatches(queries, tools)).toContain("pg.example.com");
+  const choice = model.initialAgentSetupChoice({
+    template: optimizer as never,
+    tools,
+    timeZone: "UTC",
+  });
+  expect(choice.tools).not.toContain("pg.example.com");
+  expect(choice.tools).not.toContain("grafana.example.com");
+});
+
+test("a reviewer is asked what it posts: critical issues and bugs unless changed", async () => {
+  expect(model.agentSetupTemplatePosts(reviewer)).toBe("bugs");
+  expect(model.agentSetupTemplatePosts(optimizer)).toBeNull();
+  const client = fakeAgentsClient([], { templates: [reviewer] });
+  const starts: AgentSetupStart[] = [];
+  const container = await render(
+    <AgentsTestHost context={setupContext(client)}>
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="pr-reviewer"
+        startChat={async (start) => {
+          starts.push(start);
+          return true;
+        }}
+      />
+    </AgentsTestHost>,
+  );
+  const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  const posts = card.querySelector<HTMLElement>("[data-setup-posts]")!;
+  expect(posts.querySelector("h3")?.textContent).toBe("What should it post?");
+  expect(posts.querySelector("[data-setup-summary]")?.textContent).toBe("Critical issues and bugs");
+  await act(async () =>
+    posts.querySelector<HTMLElement>("[aria-label='Change what it posts']")!.click(),
+  );
+  const options = [...posts.querySelectorAll<HTMLElement>("[role='radio']")];
+  expect(options.map((entry) => entry.textContent)).toEqual([
+    "Critical issues onlySecurity holes, data loss and broken builds or behaviour.",
+    "Critical issues and bugsLeaves out style and nits.",
+    "Everything, including nitsEach marked critical, bug or nit.",
+  ]);
+  expect(posts.textContent).toContain("It reviews everything either way.");
+  await act(async () => options[0]!.click());
+  await act(async () => button(card, "Continue").click());
+  await flush();
+  const start = starts[0]!;
+  expect(start.text).toContain("Post critical issues only.");
+  expect((start.metadata.agentSetup as { choice: object }).choice).toMatchObject({
+    posts: "critical",
+  });
+});
+
+test("a chosen tool that isn't connected connects from the card, and the choices are kept", async () => {
+  window.sessionStorage.clear();
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const connects: string[] = [];
+  const page = (
+    <AgentsTestHost
+      context={setupContext(client, {
+        workspaceCapabilityCatalog: [catalogItem("neon.com", "Neon Postgres", false)],
+      })}
+    >
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="optimizer"
+        startChat={async () => true}
+        onConnect={(tool) => connects.push(tool.key)}
+      />
+    </AgentsTestHost>
+  );
+  let container = await render(page);
+  let card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  // GitHub has no way to connect here in this test (its readiness doesn't say how).
+  await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
+  expect(card.querySelector("[data-setup-connect='github.com']")).toBeNull();
+  // Neon Postgres is in the catalog: Connect on its row.
+  await act(async () => card.querySelector<HTMLElement>("[aria-label='Add a tool']")!.click());
+  await flush();
+  const neon = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((entry) =>
+    entry.textContent?.includes("Neon Postgres"),
+  )!;
+  await act(async () => neon.click());
+  await flush();
+  const connect = card.querySelector<HTMLButtonElement>("[data-setup-connect='neon.com']")!;
+  expect(connect.textContent).toBe("Connect");
+  expect(connect.getAttribute("aria-label")).toBe("Connect Neon Postgres");
+  await act(async () => connect.click());
+  expect(connects).toEqual(["neon.com"]);
+  // Back from signing in: the same choices, Neon included.
+  await unmount();
+  container = await render(page);
+  card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  for (const key of ["github.com", "neon.com"]) {
+    expect(
+      card.querySelector<HTMLElement>(`[data-setup-tool='${key}']`)?.getAttribute("aria-checked"),
+    ).toBe("true");
+  }
+  window.sessionStorage.clear();
+});
+
+test("without alerts to send it, the incident responder can check the logs every morning", async () => {
+  expect(model.agentSetupScheduleAlternative(incident as never)).toBe(
+    "Check the logs every morning",
+  );
+  expect(model.agentSetupScheduleAlternative(optimizer as never)).toBeNull();
+  const client = fakeAgentsClient([], { templates: [incident] });
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, { clientConfig: { eventTriggers: { enabled: true } } })}
+    >
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="incident-responder"
+        startChat={async () => true}
+      />
+    </AgentsTestHost>,
+  );
+  const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toBe(
+    "When an alert arrives",
+  );
+  const alternative = card.querySelector<HTMLElement>("[data-setup-when-alternative]")!;
+  expect(alternative.textContent).toBe("No alerts to send it? Check the logs every morning");
+  await act(async () => alternative.querySelector<HTMLElement>("button")!.click());
+  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toMatch(
+    /^Every day at 08:00, /u,
+  );
+  expect(card.querySelector("[data-setup-when-alternative]")).toBeNull();
 });
 
 test("a trigger's failure reads as the server's sentence, never a raw API error", () => {

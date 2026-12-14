@@ -66,8 +66,11 @@ import {
   agentSetupEvents,
   agentSetupKeptConnections,
   agentSetupOf,
+  agentSetupPostsSentence,
   agentSetupRepositories,
+  agentSetupScheduleAlternative,
   agentSetupScheduleSuggestion,
+  agentSetupTemplatePosts,
   agentSetupToConnect,
   agentSetupWhenSentence,
   namesList,
@@ -564,14 +567,11 @@ function AgentSetupReviewBody({
   const [editing, setEditing] = useState(false);
   const [sending, setSending] = useState(false);
   const [busy, setBusy] = useState(false);
-  // What else it looks at, as typed; saved when the field is left.
-  const [scopeDraft, setScopeDraft] = useState(choice.scope ?? "");
   // Set when its name is taken where people ask agents by name (Slack):
   // the person picks another, and Turn on uses it.
   const [nameIssue, setNameIssue] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState("");
   const [addedName, setAddedName] = useState<string | null>(null);
-  useEffect(() => setScopeDraft(choice.scope ?? ""), [choice.scope]);
   // What turning it on did, in this view; null when it was found already added.
   const [outcome, setOutcome] = useState<"on" | "no_trigger" | null>(null);
   const [pendingTrigger, setPendingTrigger] = useState<{
@@ -718,6 +718,8 @@ function AgentSetupReviewBody({
           eventsEnabled={eventsEnabled}
           tools={tools}
           defaultCadence={defaultCadence}
+          scheduleAlternative={agentSetupScheduleAlternative(template)}
+          postsDefault={agentSetupTemplatePosts(template)}
           suggested={(template.setup?.connections ?? []).map((connection) =>
             connection.provider.trim().toLowerCase(),
           )}
@@ -880,7 +882,6 @@ function AgentSetupReviewBody({
   };
 
   const usesGitHub = choice.tools.includes(AGENT_SETUP_GITHUB);
-  const looksBeyondGitHub = choice.tools.some((key) => key !== AGENT_SETUP_GITHUB);
   const slack = toolOf(AGENT_SETUP_SLACK);
   return (
     <>
@@ -963,26 +964,10 @@ function AgentSetupReviewBody({
             </p>
           ) : null}
         </div>
-        {looksBeyondGitHub ? (
-          <div className="border-t border-border px-4 pt-3 pb-3" data-review-scope="">
-            <label
-              htmlFor={`agent-setup-scope-${session.id}`}
-              className="m-0 block text-xs font-medium text-fg-muted"
-            >
-              What else it looks at
-            </label>
-            <Input
-              id={`agent-setup-scope-${session.id}`}
-              className="mt-2"
-              value={scopeDraft}
-              placeholder="Projects, services or channels"
-              maxLength={500}
-              onChange={(event) => setScopeDraft(event.target.value)}
-              onBlur={() => {
-                const next = scopeDraft.trim() || null;
-                if (next !== choice.scope) save({ ...choice, scope: next }, "what it looks at");
-              }}
-            />
+        {choice.posts ? (
+          <div className="border-t border-border px-4 pt-3 pb-3" data-review-posts="">
+            <h3 className="m-0 text-xs font-medium text-fg-muted">What it posts</h3>
+            <p className="m-0 pt-1 text-sm text-fg">{agentSetupPostsSentence(choice.posts)}</p>
           </div>
         ) : null}
         {usesGitHub ? (

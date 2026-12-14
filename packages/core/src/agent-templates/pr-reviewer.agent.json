@@ -126,6 +126,7 @@
       }
     ],
     "firstMessage": "You were just turned on. In three short lines, say what you do and what starts you, then list the open pull requests you can see that wait for a review, at most five, oldest first.",
-    "firstJob": "Review the oldest open pull request."
+    "firstJob": "Review the oldest open pull request.",
+    "posts": "bugs"
   }
 }
