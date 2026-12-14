@@ -12,6 +12,7 @@ import {
   getSession,
   getScheduledTaskRunAcceptedExecution,
   listScheduledTaskRuns,
+  updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -122,6 +123,41 @@ async function createWithKey(
 }
 
 describe("organization API key scheduled tasks", () => {
+  test("rescheduling invalidates only fresh clock admissions, not accepted producers", async () => {
+    if (!available) return;
+    const workspace = await workspaceFixture();
+    const task = await createWithKey(workspace, organizationKey(workspace), {
+      type: "interval",
+      everySeconds: 3600,
+    });
+    const input = {
+      workspaceId: task.workspaceId,
+      taskId: task.id,
+      triggerType: "scheduled" as const,
+      clockRevision: 0,
+      producerKey: `clock:${crypto.randomUUID()}`,
+    };
+    const first = await scheduler().dispatchScheduledTaskRun(input);
+    expect(first.action).toBe("start");
+    await updateScheduledTask(client.db, task.workspaceId, task.id, {
+      schedule: {
+        type: "once",
+        timeZone: "UTC",
+        runAt: new Date(Date.now() + 3600000).toISOString(),
+      },
+    });
+    const stale = { ...input, producerKey: `clock:${crypto.randomUUID()}` };
+    expect(await scheduler().dispatchScheduledTaskRun(stale)).toEqual({
+      action: "blocked",
+      reason: "scheduled_fire_obsolete",
+    });
+    expect(await scheduler().dispatchScheduledTaskRun(input)).toMatchObject({
+      action: "start",
+      sessionId: (first as { sessionId: string }).sessionId,
+    });
+    expect(await listScheduledTaskRuns(client.db, task.workspaceId, task.id, 10)).toHaveLength(1);
+  }, 180_000);
+
   for (const [label, schedule, triggerType] of [
     ["once", { type: "once", runAt: new Date(Date.now() + 3_600_000).toISOString() }, "scheduled"],
     ["interval", { type: "interval", everySeconds: 3600 }, "scheduled"],

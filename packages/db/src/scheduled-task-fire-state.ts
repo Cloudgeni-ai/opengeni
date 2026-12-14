@@ -1,6 +1,27 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 
+export class ObsoleteScheduledTaskFire extends Error {
+  constructor() {
+    super("Scheduled task clock changed before admission");
+  }
+}
+
+/** Caller holds the task lock. Use a fresh statement snapshot after any lock wait. */
+export async function requireCurrentScheduledTaskClock(
+  tx: Database,
+  taskId: string,
+  clockRevision: number | undefined,
+): Promise<void> {
+  if (clockRevision === undefined) return; // non-clock producer
+  const [row] = await rawRows<{ clock_revision: number }>(
+    tx,
+    sql`
+    select clock_revision from scheduled_task_fire_state where task_id = ${taskId}::uuid`,
+  );
+  if ((row?.clock_revision ?? 0) !== clockRevision) throw new ObsoleteScheduledTaskFire();
+}
+
 /**
  * How long a Temporal spec written by the API stays current. The API writes
  * each calendar schedule's spring-forward fires a few years ahead
@@ -42,6 +63,7 @@ export async function claimScheduledTaskFire(
   input: {
     workspaceId: string;
     taskId: string;
+    clockRevision?: number;
     firedAt: Date;
     /** When the schedule fires next after this fire. */
     nextFireAt: Date;
@@ -55,6 +77,12 @@ export async function claimScheduledTaskFire(
   const nextFireAt = input.nextFireAt.toISOString();
   const refreshAfter = sql`(${SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS}::bigint * interval '1 millisecond')`;
   return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    if (input.clockRevision !== undefined) {
+      // Never let a superseded fire advance the replacement's catch-up cursor.
+      await scoped.execute(sql`select id from scheduled_tasks where id = ${input.taskId}::uuid
+        and workspace_id = ${input.workspaceId}::uuid for update`);
+      await requireCurrentScheduledTaskClock(scoped, input.taskId, input.clockRevision);
+    }
     // The outer select reads the row as it was before this statement; a task
     // without a row has never had its spec written by this release.
     const [row] = await rawRows<{ runs: boolean; spec_stale: boolean | null }>(
@@ -112,18 +140,20 @@ export async function claimScheduledTaskFire(
  */
 export async function markScheduledTaskTemporalSpecSynced(
   db: Database,
-  input: { workspaceId: string; taskId: string },
+  input: { workspaceId: string; taskId: string; clockRevision?: number },
 ): Promise<void> {
   await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
     await scoped.execute(sql`
       insert into scheduled_task_fire_state as state (
-        task_id, account_id, workspace_id, temporal_spec_synced_at, updated_at
+        task_id, account_id, workspace_id, temporal_spec_synced_at, versioned_spec_synced_at, updated_at
       )
-      select task.id, task.account_id, task.workspace_id, statement_timestamp(), statement_timestamp()
+      select task.id, task.account_id, task.workspace_id, statement_timestamp(), statement_timestamp(), statement_timestamp()
       from scheduled_tasks task
       where task.workspace_id = ${input.workspaceId}::uuid and task.id = ${input.taskId}::uuid
       on conflict (task_id) do update set
         temporal_spec_synced_at = excluded.temporal_spec_synced_at,
-        updated_at = excluded.updated_at`);
+        versioned_spec_synced_at = excluded.versioned_spec_synced_at,
+        updated_at = excluded.updated_at
+      where state.clock_revision = ${input.clockRevision ?? 0}`);
   });
 }

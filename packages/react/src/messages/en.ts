@@ -3313,6 +3313,23 @@ export const englishMessages = {
   "meetings.recordings.unknownSpeaker": "Unknown speaker",
   /** A new recording's title until someone names it: "Meeting, Oct 23, 14:05". */
   "meetings.recordings.defaultTitle": "Meeting, {date}, {time}",
+  /** The window or screen's label: "Add a screenshot of Safari: Pricing". */
+  "meetings.screenPicker.addScreenshotOf": "Add a screenshot of {name}",
+  /** {product} is the app's name. */
+  "meetings.screenPicker.allowScreenRecording":
+    "Allow Screen Recording so {product} can show your windows and screens.",
+  "meetings.screenPicker.cancel": "Cancel",
+  "meetings.screenPicker.chooseFile": "Choose a file…",
+  "meetings.screenPicker.couldntList": "Couldn't list your windows and screens.",
+  "meetings.screenPicker.description":
+    "Click a window or screen to add a screenshot of it to the meeting at this moment.",
+  "meetings.screenPicker.gone": "That window or screen is gone. Pick another one.",
+  "meetings.screenPicker.loading": "Finding your windows and screens…",
+  "meetings.screenPicker.noWindows": "No other app's windows are open.",
+  "meetings.screenPicker.screens": "Screens",
+  "meetings.screenPicker.title": "Add an image",
+  "meetings.screenPicker.tryAgain": "Try again",
+  "meetings.screenPicker.windows": "Windows",
   "meetings.screenshots.addedAt": "Screenshot added to the meeting at {time}",
   "meetings.screenshots.allow": "Allow",
   "meetings.screenshots.allowAccessibility":

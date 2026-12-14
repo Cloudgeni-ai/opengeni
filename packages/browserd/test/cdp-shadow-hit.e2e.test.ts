@@ -99,3 +99,78 @@ e2e(
   },
   60_000,
 );
+
+e2e(
+  "a tab whose label a slot polyfill reparents to the component's host is still clicked",
+  async () => {
+    const directory = await mkdtemp("/tmp/ogb-scoped-slot-");
+    const browserSessionId = randomUUID();
+    const controllerGeneration = `controller-${randomUUID()}`;
+    const runner = await ManagedBrowserRunner.create({
+      profileDirectory: join(directory, "profile"),
+      headed: false,
+      ...(process.env.OPENGENI_BROWSER_EXECUTABLE
+        ? { browserExecutablePath: process.env.OPENGENI_BROWSER_EXECUTABLE }
+        : {}),
+    });
+    const driver = new AgentBrowserDriver({ browserSessionId, controllerGeneration, runner });
+    const controller = new BrowserInteractionController({
+      browserSessionId,
+      controllerGeneration,
+      driver,
+    });
+    let cdp: CdpConnection | null = null;
+    // Components that emulate slots without a shadow root render the light
+    // children inside their own template (the label inside the tab's
+    // button) and define `parentNode` on each child to answer with the host,
+    // as if it were still a direct child. The label is on top at the
+    // button's centre, really inside the button.
+    const fixture = `data:text/html,${encodeURIComponent(
+      '<!doctype html><title>Scoped tabs</title><div role="tablist"><x-tab id="host"><button role="tab" id="tab" onclick="clicked.push(this.id)" style="padding:16px 32px"><span><span class="label">Event Log</span></span></button></x-tab></div><script>globalThis.clicked=[];const host=document.getElementById("host");Object.defineProperty(host.querySelector(".label"),"parentNode",{get(){return host;}});</script>',
+    )}`;
+    try {
+      const initial = await driver.start(fixture);
+      const endpoint = await runner.run<{ cdpUrl: string }>(["get", "cdp-url"]);
+      cdp = await CdpConnection.connect(endpoint.cdpUrl);
+      const attached = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+        targetId: initial.target.id,
+        flatten: true,
+      });
+      const evaluate = async (expression: string) =>
+        (
+          await cdp!.send<{ result: { value: unknown } }>(
+            "Runtime.evaluate",
+            { expression, returnByValue: true },
+            { sessionId: attached.sessionId },
+          )
+        ).result.value;
+      // The fixture reproduces the reparenting the page reports.
+      expect(await evaluate('document.querySelector(".label").parentNode.id')).toBe("host");
+      const view = await driver.observe(initial.target.id);
+      const clicked = await controller.run({
+        protocolVersion: 1,
+        operationId: randomUUID(),
+        browserSessionId,
+        controllerGeneration,
+        targetId: view.target.id,
+        expectedTargetGeneration: view.target.targetGeneration,
+        expectedDocumentGeneration: view.target.documentGeneration!,
+        expectedFrameId: view.frameId!,
+        actor: { kind: "human", subjectId: "scoped-slot-fixture" },
+        observationMode: "none",
+        action: {
+          type: "click",
+          locator: { kind: "role", role: "tab", name: "Event Log", exact: true },
+        },
+      });
+      expect(clicked.error?.message).toBeUndefined();
+      expect(clicked.state).toBe("completed");
+      expect(await evaluate("clicked")).toEqual(["tab"]);
+    } finally {
+      await cdp?.close();
+      await driver.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);

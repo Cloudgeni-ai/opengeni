@@ -97,7 +97,7 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-async function fixture() {
+async function fixture(options: { providerDeadlineAgoMs?: number } = {}) {
   const admin = shared!.admin;
   const id = uuid();
   const grant = (
@@ -149,7 +149,9 @@ async function fixture() {
     workspaceGeneration: 19,
     instanceId: `lost-${id}`,
     observedAt: new Date().toISOString(),
-    providerDeadlineAt: new Date(Date.now() - 1000).toISOString(),
+    providerDeadlineAt: new Date(
+      Date.now() - (options.providerDeadlineAgoMs ?? 1000),
+    ).toISOString(),
   };
   const managed = {
     workspaceArchiveMeta: old,
@@ -229,7 +231,7 @@ async function fixture() {
 
 // Exercise the real turn/attempt chain, including the creator heartbeat on
 // slow restores. A made-up attempt ID would lose its holder at the first tick.
-async function startTurn(f: Awaited<ReturnType<typeof fixture>>) {
+async function claimTurn(f: Awaited<ReturnType<typeof fixture>>) {
   const { sessionId, workspaceId, subjectId } = f.input;
   await withWorkspaceSubjectSessionActivityRls(client.db, workspaceId, subjectId, (tx) =>
     submitHumanPromptInTransaction(tx, {
@@ -254,10 +256,8 @@ async function startTurn(f: Awaited<ReturnType<typeof fixture>>) {
     filesystemDiscontinuityProtocol: 4,
   });
   if (claim.action !== "claimed") throw new Error(`Turn not claimed: ${claim.reason}`);
-  expect(
-    await authorizeAutomaticSandboxCheckpointRecovery(client.db, { ...f.input, attemptId }),
-  ).toMatchObject({ status: "not_eligible" });
   return {
+    attemptId,
     holderId: sandboxLeaseHolderIdForAttempt(attemptId),
     async fail() {
       await f.admin.begin(async (tx) => {
@@ -267,6 +267,37 @@ async function startTurn(f: Awaited<ReturnType<typeof fixture>>) {
       });
     },
   };
+}
+
+async function startTurn(f: Awaited<ReturnType<typeof fixture>>) {
+  const turn = await claimTurn(f);
+  expect(
+    await authorizeAutomaticSandboxCheckpointRecovery(client.db, {
+      ...f.input,
+      attemptId: turn.attemptId,
+    }),
+  ).toMatchObject({ status: "not_eligible" });
+  return turn;
+}
+
+// The real system decision after a definitive loss with no restorable
+// checkpoint: a pending new EMPTY workspace, receipts for every member and no
+// box yet. The deciding turn then fails, as in production.
+async function decideAutomaticEmptyWorkspace(f: Awaited<ReturnType<typeof fixture>>) {
+  const turn = await claimTurn(f);
+  const decision = await authorizeAutomaticSandboxCheckpointRecovery(client.db, {
+    ...f.input,
+    attemptId: turn.attemptId,
+  });
+  await turn.fail();
+  expect(decision).toMatchObject({
+    status: "authorized",
+    lane: "fresh_workspace",
+    reason: "checkpoint_unrestorable",
+  });
+  if (decision.status !== "authorized" || decision.lane !== "fresh_workspace")
+    throw new Error("Expected an automatic empty-workspace decision");
+  return decision.operationId;
 }
 
 // Replace only the provider transport. Keep the turn creator, pin checks,
@@ -418,11 +449,108 @@ async function restore(
 test("verified streaming restore publishes a new dirty generation, not a managed checkpoint", async () => {
   if (!shared) return;
   const f = await fixture();
+  expect((await f.preview()).pendingFreshWorkspace).toBeNull();
+  await expect(f.decide({ supersedesFreshWorkspaceOperationId: uuid() })).rejects.toThrow();
   expect((await f.decide()).outcome).toBe("selected");
   expect((await f.claim("viewer")).role).toBe("blocked");
   await restore(f);
   expect((await f.decide()).outcome).toBe("replayed");
   await expect(f.decide({ operationId: uuid() })).rejects.toThrow();
+}, 60_000);
+
+test("selecting the copy replaces a pending automatic empty workspace before any box exists", async () => {
+  if (!shared) return;
+  const f = await fixture({ providerDeadlineAgoMs: 2 * 60 * 60_000 });
+  // Before the decision the empty lane is the only automatic option.
+  const empty = await decideAutomaticEmptyWorkspace(f);
+  const before = await f.inspect();
+  expect(before.resume_state.opengeniFreshWorkspaceRecovery).toMatchObject({
+    operationId: empty,
+    status: "accepted",
+  });
+  expect((await f.preview()).pendingFreshWorkspace).toEqual({
+    operationId: empty,
+    source: "automatic",
+  });
+  // It must be named exactly: a selection prepared without it, or for another
+  // decision, never replaces it.
+  await expect(f.decide()).rejects.toThrow();
+  await expect(f.decide({ supersedesFreshWorkspaceOperationId: uuid() })).rejects.toThrow();
+  Object.assign(f.selection, { supersedesFreshWorkspaceOperationId: empty });
+  expect((await f.decide()).outcome).toBe("selected");
+  expect((await f.decide()).outcome).toBe("replayed");
+  const selected = await f.inspect();
+  expect(selected.resume_state.opengeniFreshWorkspaceRecovery).toBeUndefined();
+  expect(selected.resume_state.opengeniProviderLoss).toEqual(f.loss);
+  expect(selected.liveness).toBe("cold");
+  expect(selected.provider_create_attempt).toBeNull();
+  const [audit] =
+    await f.admin`select metadata from audit_events where id=${f.selection.operationId}`;
+  expect(audit!.metadata.supersededFreshWorkspaceRecovery).toMatchObject({
+    operationId: empty,
+    status: "accepted",
+  });
+  const preview = await f.preview();
+  expect(preview.pendingFreshWorkspace).toBeNull();
+  expect(preview.selectedOperationId).toBe(f.selection.operationId);
+  // The next turn restores the copy (startTurn also proves the automatic lane
+  // does not decide again while the selection is pending).
+  await restore(f);
+  const restored = await f.inspect();
+  expect(restored.resume_state.opengeniFreshWorkspaceRecovery).toBeUndefined();
+  expect(restored.resume_state.opengeniProviderLoss).toBeUndefined();
+  expect((await f.decide()).outcome).toBe("replayed");
+}, 90_000);
+
+test("never replaces an explicit empty-workspace decision; withdrawal does not restore a replaced one", async () => {
+  if (!shared) return;
+  const explicit = await fixture({ providerDeadlineAgoMs: 2 * 60 * 60_000 });
+  const chosen = uuid();
+  await recoverSandboxWorkspaceAsOperator(client.db, {
+    ...explicit.input,
+    request: {
+      action: "continue_fresh",
+      target: explicit.selection.target,
+      operationId: chosen,
+      acceptEmptyWorkspace: true,
+    },
+  });
+  expect((await explicit.preview()).pendingFreshWorkspace).toEqual({
+    operationId: chosen,
+    source: "explicit",
+  });
+  const target = (await explicit.preview()).target;
+  await expect(
+    explicit.decide({ target, supersedesFreshWorkspaceOperationId: chosen }),
+  ).rejects.toThrow();
+  await expect(explicit.decide({ target })).rejects.toThrow();
+  expect((await explicit.inspect()).resume_state.opengeniFreshWorkspaceRecovery).toMatchObject({
+    operationId: chosen,
+    source: "explicit",
+    status: "accepted",
+  });
+
+  const f = await fixture({ providerDeadlineAgoMs: 2 * 60 * 60_000 });
+  const empty = await decideAutomaticEmptyWorkspace(f);
+  expect((await f.decide({ supersedesFreshWorkspaceOperationId: empty })).outcome).toBe("selected");
+  const { target: current, members, selectedOperationId } = await f.preview();
+  const withdraw = {
+    ...f.input,
+    action: "withdraw",
+    operationId: uuid(),
+    target: current,
+    members,
+    selectedOperationId,
+    reason: "copy not usable",
+    acceptResumeNormalRecovery: true,
+  };
+  expect((await decidePortableWorkspaceRecovery(client.db, withdraw)).outcome).toBe("withdrawn");
+  const row = await f.inspect();
+  expect(row.resume_state.opengeniFreshWorkspaceRecovery).toBeUndefined();
+  expect(row.resume_state.opengeniHistoricalArchiveRecoveryId).toBeUndefined();
+  // Ordinary recovery may decide again, as a new decision with new receipts.
+  const again = await decideAutomaticEmptyWorkspace(f);
+  expect(again).not.toBe(empty);
 }, 60_000);
 
 test("private operator CLI previews and selects without provisioning or exposing rejected input", async () => {

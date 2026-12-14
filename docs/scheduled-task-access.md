@@ -101,6 +101,10 @@ Pins supplied by the request must be usable now; retained pins are kept even
 when their account is gone, so an unrelated edit never fails on a stale pin.
 The old `connectionAccounts` field is rejected on schedule requests.
 
+Saving a schedule also commits its pending Temporal write. If the API stops
+before the immediate sync, the lifecycle pump finishes it. Only the receipt
+read with the installed task can be cleared, even across a rename or two
+edits back to the original time. A restore queues its own write.
 Scheduler synchronization reads the latest saved task while holding a per-task
 lock shared with deletion cleanup. A failed synchronization restores the previous
 definition only if the task still matches that exact write; it cannot undo a
@@ -674,6 +678,21 @@ go forward. Clock schedules (interval and calendar) handle both:
 The nominal time is the one Temporal appends to the fire's workflow id. Fires
 of other producers (event, manual and retry runs) do not claim. A merged fire
 is logged as `scheduled task fire merged`.
+
+Each clock action carries `clockRevision`, independent of the execution
+digest. Changing the timing rule, pausing or resuming advances it and clears
+the old clock's catch-up state. Changing instructions alone does not. The
+worker checks the revision before advancing that cursor and again under the
+task lock at fresh admission, including App sync and refusal receipts. An
+obsolete fire creates no run. A producer already admitted still replays.
+Existing timers without a revision mean zero until the first clock change.
+During a rolling upgrade a timing edit also queues a write in the database.
+If a previous API reports an unversioned write to a revised timer, its spec
+timestamp no longer matches the versioned one. The database rotates the
+pending receipt so the older pump cannot clear it. A current API reinstalls
+the stamped action. Earlier workers cannot enforce the check, and a fire
+already missed during a mixed rollout is not replayed by this repair. Use
+matching API and control workers before relying on the new guarantee.
 
 Rolling: migration `1894_scheduled_task_fire_state` adds the table, which the
 previous release never reads; it runs every fire as before. Existing schedules

@@ -47286,6 +47286,7 @@
       "UseSessionStartResult": "type",
       "useSessionStartupTimeline": "value",
       "useSettlingStop": "value",
+      "useSteerAllQueued": "value",
       "useStoredFilePreview": "value",
       "useStoredFiles": "value",
       "useTimelinePauses": "value",

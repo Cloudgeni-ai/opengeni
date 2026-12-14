@@ -1101,7 +1101,11 @@ async function planGroup(
     const byAccount = new Map<string, ConnectionMetadata[]>();
     for (const row of rows) {
       const label = nangoAccountLabelOf(row);
-      if (label) byAccount.set(label, [...(byAccount.get(label) ?? []), row]);
+      if (label) {
+        const accountRows = byAccount.get(label);
+        if (accountRows) accountRows.push(row);
+        else byAccount.set(label, [row]);
+      }
     }
     for (const accountRows of byAccount.values()) {
       const ids = [...new Set(accountRows.flatMap((row) => nangoConnectionIdOf(row) ?? []))];

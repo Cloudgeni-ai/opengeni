@@ -1,5 +1,7 @@
 # @opengeni/artifact-kernel-wasm-presentation
 
+## 6.56.1
+
 ## 6.56.0
 
 ## 6.55.1

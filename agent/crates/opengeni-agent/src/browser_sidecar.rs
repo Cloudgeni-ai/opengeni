@@ -39,6 +39,9 @@ const COMPUTER_NATIVE_BINARY_ENV: &str = "OPENGENI_BROWSERD_COMPUTER_NATIVE_BINA
 /// namespace through (`packages/browserd/src/browser-network-isolation.ts`).
 const PASTA_BINARY_ENV: &str = "OPENGENI_BROWSERD_PASTA_BINARY";
 const COMPUTER_BACKEND_ENV: &str = "OPENGENI_BROWSERD_COMPUTER_BACKEND";
+/// The holder a controller names on the attached-browser bridge
+/// (`packages/browserd/src/attached-bridge.ts`).
+const BRIDGE_HOLDER_ENV: &str = "OPENGENI_BROWSERD_BRIDGE_HOLDER";
 /// Helper file names. People see them as process names (Activity Monitor, Task
 /// Manager), so they carry no product name: an app that runs this agent under its
 /// own name shows only that name.
@@ -102,6 +105,26 @@ struct Sidecar {
     exit_reported: bool,
     /// The controller's own process group (it is spawned as its leader).
     process_group: Option<u32>,
+    /// Releases what the controller held of attached browsers once it is gone.
+    _bridge_holder: BridgeHolder,
+}
+
+/// The name a controller holds attached-browser debugger attachments under
+/// (see `BrowserBridgeInventory::release_debugger_holder`). Dropped with its
+/// controller, however that controller ends, after its process was waited
+/// for or abandoned.
+#[derive(Debug)]
+struct BridgeHolder {
+    id: String,
+    inventory: Option<crate::browser_bridge::BrowserBridgeInventory>,
+}
+
+impl Drop for BridgeHolder {
+    fn drop(&mut self) {
+        if let Some(inventory) = &self.inventory {
+            inventory.release_debugger_holder(&self.id);
+        }
+    }
 }
 
 impl Sidecar {
@@ -483,6 +506,7 @@ impl BrowserSidecarManager {
         retiring.len()
     }
 
+    #[allow(clippy::too_many_lines)] // one spawn with its environment, readiness and diagnostics
     async fn start(
         &self,
         scope_id: &str,
@@ -502,6 +526,10 @@ impl BrowserSidecarManager {
         write_scope_record(&authority_dir, scope_id, scope_generation, allowed_origins)?;
 
         let binary = self.browserd().await?;
+        let bridge_holder = BridgeHolder {
+            id: uuid::Uuid::new_v4().to_string(),
+            inventory: self.attached.get().cloned(),
+        };
         let mut command = Command::new(&binary);
         command
             .kill_on_drop(true)
@@ -519,7 +547,8 @@ impl BrowserSidecarManager {
             )
             // The attached bridge resolves its authority from the same exact
             // config directory as the parent agent, including custom/XDG roots.
-            .env("OPENGENI_CONFIG_DIR", &self.config_dir);
+            .env("OPENGENI_CONFIG_DIR", &self.config_dir)
+            .env(BRIDGE_HOLDER_ENV, &bridge_holder.id);
         #[cfg(unix)]
         // Keep terminal Ctrl-C/SIGHUP propagation from racing the manager's
         // single cooperative shutdown signal. Without a private process group,
@@ -594,6 +623,7 @@ impl BrowserSidecarManager {
             pending_update: None,
             exit_reported: false,
             process_group,
+            _bridge_holder: bridge_holder,
         })
     }
 }

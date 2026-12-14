@@ -182,17 +182,29 @@ COPY --from=workspace-manifests / /app/
 # Retry only this dependency-install boundary, never later builds or doctors.
 # A private retry cache avoids reusing a failed download/extraction without
 # deleting the original cache or changing the frozen dependency selection.
-RUN bun install --frozen-lockfile || { \
+# Each attempt gets 180 seconds. On linux/arm64 this install runs under QEMU and
+# has stalled with no output until the image job's time limit, while a normal
+# install takes under a minute on either architecture. A stalled attempt is
+# stopped and retried like a failed one. Three stalls end this step in about
+# 10 minutes, so even docker-build-retry's second build fits the shortest
+# (25-minute) image job and it fails instead of being cancelled.
+RUN timeout --kill-after=10 180 bun install --frozen-lockfile || { \
       status=$?; \
       for attempt in 1 2; do \
+        case "$status" in \
+          124) echo "bun install did not finish within 180 seconds; retrying with a fresh cache" >&2 ;; \
+          137) echo "bun install was killed (180-second limit or out of memory); retrying with a fresh cache" >&2 ;; \
+          *) echo "bun install exited with status $status; retrying with a fresh cache" >&2 ;; \
+        esac; \
         sleep "$((attempt * 5))" || exit "$?"; \
         retry_cache="$(mktemp -d)" || exit "$?"; \
-        if BUN_INSTALL_CACHE_DIR="$retry_cache" bun install --frozen-lockfile; then \
+        if BUN_INSTALL_CACHE_DIR="$retry_cache" timeout --kill-after=10 180 bun install --frozen-lockfile; then \
           exit 0; \
         else \
           status=$?; \
         fi; \
       done; \
+      echo "bun install failed 3 times; last status $status" >&2; \
       exit "$status"; \
     }
 
