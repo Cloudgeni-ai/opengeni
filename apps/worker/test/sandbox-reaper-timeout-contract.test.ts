@@ -328,7 +328,9 @@ describe("sandbox reaper per-box timeout contract", () => {
     expect(startsSource).toContain(
       "browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue)",
     );
-    expect(workerSource).toContain("...createWorkerWorkflowStarts(settings, temporal.workflow)");
+    expect(workerSource).toContain(
+      "...createWorkerWorkflowStarts(settings, trackedOrchestratorStarter(temporal.workflow))",
+    );
     expect(startsSource).toContain('workflow.start("sandboxReaperWorkflowV2"');
     expect(startsSource).toContain("workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID");
     // The per-tick reaper Schedule is replaced by a work-checked cadence that
