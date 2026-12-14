@@ -119,27 +119,27 @@ export function appPageHref(splat: string, at: unknown): string {
   return comparablePath(`/${wholePath}`) === comparablePath(path) ? whole : path;
 }
 
-/**
- * The app page's search, as its route keeps it: `at` when it's an address
- * `appPageHref` can use (a `?`/`#` rest, or a checked whole address).
- */
-export function appPageSearch(search: Record<string, unknown>): { at?: string } {
-  const at = search.at;
-  return typeof at === "string" && (/^[?#]/u.test(at) || appHref(at) !== undefined) ? { at } : {};
-}
-
 /** A path as the router keeps it: no doubled slashes, no trailing slash. */
 function routerPath(path: string): string {
   const collapsed = path.replace(/\/{2,}/gu, "/");
   return collapsed.length > 1 ? collapsed.replace(/\/$/u, "") : collapsed;
 }
 
+/**
+ * A path as the router shows it, to compare: tidied, and each segment
+ * decoded (an escaped slash stays escaped, so it can't become two segments).
+ */
 function comparablePath(path: string): string {
-  try {
-    return new URL(routerPath(path), "https://app.invalid").pathname;
-  } catch {
-    return routerPath(path);
-  }
+  return routerPath(path)
+    .split("/")
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment).replace(/\//gu, "%2F");
+      } catch {
+        return segment;
+      }
+    })
+    .join("/");
 }
 
 /**

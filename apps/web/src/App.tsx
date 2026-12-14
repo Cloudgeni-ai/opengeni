@@ -91,7 +91,6 @@ import { ROUTER_PENDING_OPTIONS } from "@/components/route-pending";
 import { routePatternFromMatches, routePatternFromRoutes } from "@/lib/client-error-reporting";
 import { RootRouteComponent } from "@/context";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { appPageSearch } from "@opengeni/react/app/routes/app-page";
 import {
   parseComposerLaunchSearch,
   type ComposerLaunchSearch,
@@ -1383,11 +1382,13 @@ const workspaceSiteViewRoute = createRoute({
 // An app opened from the sidebar, as a page: its own address after `apps/<id>/`
 // (its query and fragment, rarely, in `?at=`, or the whole address where the
 // router would tidy the path). The app itself is drawn by `AppPages` in the
-// rail shell, which keeps the last few open.
+// rail shell, which keeps the last few open, and which checks `at` where it
+// reads it (`matchAppPage`): any string is kept here.
 const workspaceAppPageRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "apps/$appId/$",
-  validateSearch: appPageSearch,
+  validateSearch: (search: Record<string, unknown>): { at?: string } =>
+    typeof search.at === "string" ? { at: search.at } : {},
   component: AppPageOutlet,
 });
 // The sidebar's links and groups: your own, and the workspace default for admins.

@@ -7,7 +7,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { appPageLocation, appPageSearch, matchAppPage } from "@opengeni/react/app/routes/app-page";
+import { appPageLocation, matchAppPage } from "@opengeni/react/app/routes/app-page";
 
 const WORKSPACE = "0f1e2d3c-4b5a-4968-8776-655443322110";
 const APP = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f1a";
@@ -17,8 +17,9 @@ test("an app's address comes back as it was after a trip through the router", as
   const app = createRoute({
     getParentRoute: () => root,
     path: "/workspaces/$workspaceId/apps/$appId/$",
-    // The web app's own check (App.tsx): what reaches the page is what it allows.
-    validateSearch: appPageSearch,
+    // As the web app's route (App.tsx): any string `at`, checked where it's read.
+    validateSearch: (search: Record<string, unknown>): { at?: string } =>
+      typeof search.at === "string" ? { at: search.at } : {},
   });
   const router = createRouter({
     routeTree: root.addChildren([app]),
@@ -38,6 +39,10 @@ test("an app's address comes back as it was after a trip through the router", as
     "/reports/",
     "/folder//daily?tab=2#top",
     "/files/team%2Freports/?tab=2",
+    // Escaped or decoded characters beside the slash the router drops.
+    "/a%20/?tab=2",
+    "/prices/$usd/?tab=2",
+    "/caf%C3%A9/",
   ]) {
     await router.navigate(appPageLocation(WORKSPACE, APP, href) as never);
     const { pathname, search } = router.state.location;
@@ -78,6 +83,10 @@ test("an app's address comes back as it was after a trip through the router", as
   );
   expect(matchAppPage(`/workspaces/${WORKSPACE}/apps/${APP}/x`, "//evil.example/x")?.siteHref).toBe(
     "/x",
+  );
+  // An escaped slash is one segment: a whole address can't split it into two.
+  expect(matchAppPage(`/workspaces/${WORKSPACE}/apps/${APP}/a%2Fb`, "/a/b/?tab=2")?.siteHref).toBe(
+    "/a%2Fb",
   );
   // `..`, encoded or not, never leaves the app.
   for (const href of ["/a/../../settings", "/%2E%2E/%2e%2e/settings"]) {
