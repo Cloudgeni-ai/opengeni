@@ -1540,6 +1540,22 @@ required pair finishes before downstream catalog writes and each reader retains
 its own RLS scope. Required-read failures prevent downstream preparation without
 bypassing execution fences.
 
+Two more reads of tool-context preparation start with that metadata, after
+native-link authorization, instead of each waiting for the step before it: the
+agents whose Can use rules apply to the chat, and whether the chat's history
+holds a tool-search router. Neither reads anything the steps in between write.
+The metadata join waits for both, so neither outlives a failed preparation. Each
+is used, and its failure raised, where it was read before: the agent chain after
+the title operation, and the router fact before the session's first-request
+tools revision is recorded. An earlier step's failure therefore still wins, and
+the events, their order and the prepared tools are unchanged.
+
+The initiating human used for attribution is not started early. It is read under
+the turn's cancellation wait, after the `tools` phase starts and before any tool
+is prepared. Started with the metadata it could hold a pool connection that a
+joined read is waiting for, and the join cannot be cancelled, so Stop would wait
+behind it.
+
 An explicitly empty effective first-party permission ceiling is zero delegated
 authority. Before eager/deferred preparation, runtime omits only remote
 Opengeni-delegated MCP matches; it neither signs an empty token nor pads the
