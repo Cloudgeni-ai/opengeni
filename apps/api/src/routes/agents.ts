@@ -924,14 +924,20 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
       if (now && !now.deletedAt) {
         // Saved and kept: its sync's lock or commit failed, or undoing it
-        // did, and the registration entry still has the scheduler register it.
+        // did, and the registration entry still has the scheduler register
+        // it, as when the scheduler is unreachable. A Turn on again would
+        // change nothing, so it isn't reported as failed.
+        deps.observability?.warn("Agent setup trigger saved; its schedule is registered later", {
+          workspaceId,
+          sessionId: input.sessionId,
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
         return {
           attempt,
           added: true,
           trigger: now,
           triggerCreated: true,
-          triggerError:
-            error instanceof ScheduledTaskSyncError ? agentSetupTriggerError(error) : null,
+          triggerError: null,
         };
       }
       const triggerError = agentSetupTriggerError(error);
@@ -1248,8 +1254,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           await noteMarks();
         });
       } catch (error) {
+        // The agent is added either way: note it before saying why the trigger wasn't.
+        await noteMarks().catch(() => undefined);
         if (!(error instanceof AgentSetupTriggerBusyError)) throw error;
-        await noteMarks();
         throw setupTriggerBusy(
           "This agent is still being turned on in another window. Try again in a moment.",
         );

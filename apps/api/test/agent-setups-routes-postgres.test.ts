@@ -52,7 +52,8 @@ type Workspace = { accountId: string; workspaceId: string };
 const noop = async () => undefined;
 /** Schedule syncs to fail (as Temporal rejecting a schedule) before the next one succeeds. */
 let failingScheduleSyncs = 0;
-type ScheduleSyncOutcome = "registered" | "rejected" | "unreachable";
+/** `uncommitted`: the sync's own transaction fails (no undo; the saved task and its entry stay). */
+type ScheduleSyncOutcome = "registered" | "rejected" | "unreachable" | "uncommitted";
 /** What the next schedule syncs do, in order, once each (then `failingScheduleSyncs`). */
 const scheduleSyncPlan: (() => ScheduleSyncOutcome | Promise<ScheduleSyncOutcome>)[] = [];
 /** The task id of every schedule sync. */
@@ -205,6 +206,7 @@ beforeAll(async () => {
           outcome = "rejected";
         }
         if (outcome === "registered" || !onFailure) return;
+        if (outcome === "uncommitted") throw new Error("could not commit");
         const failure = await onFailure(
           client.db,
           outcome === "unreachable"
@@ -760,6 +762,29 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const pending = await shared.admin<{ count: number }[]>`
       select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${queuedId}`;
     expect(pending[0]!.count).toBeGreaterThan(0);
+
+    // A sync whose own commit failed keeps the saved task for the scheduler
+    // too: it is on, and isn't reported as a trigger to add again.
+    const keptChat = await setupChat(queuedWorkspace, queuedAlice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    scheduleSyncPlan.length = 0;
+    scheduleSyncPlan.push(() => "uncommitted");
+    const kept = await turnOnAndRun(queuedWorkspace, queuedAlice, keptChat, {
+      expectedRevision: 0,
+      trigger,
+    });
+    const keptId = agentSetupTriggerTaskId(keptChat);
+    expect(kept.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: keptId },
+    });
+    const keptPending = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${keptId}`;
+    expect(keptPending[0]!.count).toBeGreaterThan(0);
   });
 
   test("a Turn on racing one whose event trigger can't be saved adds it, once", async () => {
