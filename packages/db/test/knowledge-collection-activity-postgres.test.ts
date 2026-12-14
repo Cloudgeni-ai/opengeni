@@ -1003,7 +1003,8 @@ test("maintenance and reads stay keyed for an organization new to the table stat
   const byId = plans
     .filter((p) => !p["Query Text"].trimStart().startsWith("SELECT 1 FROM ONLY"))
     .flatMap((p) => scans(p.Plan, "knowledge_entries"))
-    .filter((scan) => /(^|\()id = /.test(scan.conditions));
+    // An id compared on one side of an OR is a list's optional filter, not a lookup.
+    .filter((scan) => /(?<!OR )\(id = /.test(scan.conditions));
   expect(byId.length).toBeGreaterThan(0);
   expect([...new Set(byId.map((scan) => scan.how))]).toEqual(["Index Scan:knowledge_entries_pkey"]);
   // Ordering costs about what the unordered list costs.
