@@ -823,7 +823,9 @@ export function parseMetadata(xml: string): EntityModel {
     const type = binding ? (attributes(binding[1]!).Type ?? "") : "";
     const bound = type.replace(/^Collection\((.*)\)$/u, "$1").replace(/^.*\./u, "");
     if (!bound) continue;
-    actions.set(bound, [...(actions.get(bound) ?? []), attrs.Name]);
+    const group = actions.get(bound);
+    if (group) group.push(attrs.Name);
+    else actions.set(bound, [attrs.Name]);
   }
   return { sets, types, enums, actions };
 }

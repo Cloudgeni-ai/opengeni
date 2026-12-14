@@ -1493,7 +1493,9 @@ export async function listOrgAgentSessions(
     const spend = new Map<string, number>();
     const byWorkspace = new Map<string, string[]>();
     for (const row of page) {
-      byWorkspace.set(row.workspace_id, [...(byWorkspace.get(row.workspace_id) ?? []), row.id]);
+      const group = byWorkspace.get(row.workspace_id);
+      if (group) group.push(row.id);
+      else byWorkspace.set(row.workspace_id, [row.id]);
     }
     for (const [workspaceId, ids] of byWorkspace) {
       await scopeWorkspace(tx, workspaceId);

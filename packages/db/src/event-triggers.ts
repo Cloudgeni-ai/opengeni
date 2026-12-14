@@ -958,7 +958,9 @@ async function deliveryEvents(
   const byDelivery = new Map<string, Array<{ id: string; type: string }>>();
   for (const row of rows) {
     if (!row.deliveryId) continue;
-    byDelivery.set(row.deliveryId, [...(byDelivery.get(row.deliveryId) ?? []), row]);
+    const group = byDelivery.get(row.deliveryId);
+    if (group) group.push(row);
+    else byDelivery.set(row.deliveryId, [row]);
   }
   for (const [deliveryId, events] of byDelivery) result.set(deliveryId, deliveryEventsOf(events));
   return result;
@@ -1076,7 +1078,9 @@ async function queueMatchingEvents(
     const task = tasks.get(taskId);
     if (!task?.agent_id) continue;
     const key = JSON.stringify([task.agent_id, task.owner_subject_id]);
-    byAgent.set(key, [...(byAgent.get(key) ?? []), task]);
+    const group = byAgent.get(key);
+    if (group) group.push(task);
+    else byAgent.set(key, [task]);
   }
   for (const agentTasks of byAgent.values()) {
     if (agentTasks.length < 2) continue;

@@ -4,6 +4,7 @@ import {
   ACTIVITY_MEMORY_LOG_GROWTH_BYTES,
   ACTIVITY_MEMORY_METRIC,
   createActivityMemoryTelemetry,
+  markActivityPhase,
 } from "../src/activity-memory-telemetry";
 
 const MIB = 1024 * 1024;
@@ -181,5 +182,48 @@ describe("per-activity memory telemetry", () => {
     releaseB();
     await b;
     expect(h.warnings.map((entry) => entry.attributes.concurrentActivities)).toEqual([1, 0]);
+  });
+
+  test("a multi-step activity's spike names the step that was running at the peak", async () => {
+    const lines: string[] = [];
+    const original = console.warn;
+    console.warn = (line: string) => lines.push(line);
+    let h!: ReturnType<typeof harness>;
+    try {
+      h = harness(
+        createObservability(
+          {
+            observabilityStructuredLogs: true,
+            serviceName: "opengeni",
+            environment: "test",
+          } as never,
+          { component: "worker-control" },
+        ),
+      );
+      await h.run("maintainSandboxLeaseSweep", async () => {
+        markActivityPhase("warm_metering");
+        h.setRss(700 * MIB);
+        h.tick();
+        await Promise.resolve();
+        // The spike ends with this step: marking the next step samples it first.
+        h.setRss(1_600 * MIB);
+        markActivityPhase("gauges");
+        h.setRss(500 * MIB);
+        h.tick();
+        markActivityPhase("Not A Step Name");
+      });
+      // Outside an activity, marking is a no-op.
+      markActivityPhase("gauges");
+    } finally {
+      console.warn = original;
+    }
+    const logged = lines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.message === "worker activity raised process memory");
+    expect(logged).toMatchObject({
+      activity: "maintainSandboxLeaseSweep",
+      activityPhase: "warm_metering",
+      peakRssBytes: 1_600 * MIB,
+    });
   });
 });
