@@ -407,6 +407,22 @@ test("the short fault-injection profile blocks only orchestrator changes, with a
   }
   // Selected by the impact plan's faultInjectionRequired, not by every run.
   expect(pr.jobs["fault-injection"].if).toBe("${{ needs.plan.outputs.fault_injection == 'true' }}");
+  // A head older than faultInjectionRequired has no harness to run, whatever
+  // its real-service tests.
+  const plan = pr.jobs.plan.steps.find((step: any) => step.id === "plan").run as string;
+  const selection = /fault_injection=\$\(jq '([^']+)'/.exec(plan)?.[1];
+  expect(selection).toBeDefined();
+  for (const [prPlan, selected] of [
+    [{ faultInjectionRequired: true, integrationTests: [] }, "true"],
+    [{ faultInjectionRequired: false, integrationTests: ["a.test.ts"] }, "false"],
+    [{ integrationTests: ["a.test.ts"] }, "false"],
+    [{ integrationTests: [] }, "false"],
+  ] as const) {
+    const result = Bun.spawnSync(["jq", selection!], {
+      stdin: Buffer.from(JSON.stringify(prPlan)),
+    });
+    expect([prPlan, result.stdout.toString().trim()]).toEqual([prPlan, selected]);
+  }
   expect(ci.jobs["orchestrator-fault-injection"].if).toContain(
     "needs.plan.outputs.fault_injection == 'true'",
   );
