@@ -4660,6 +4660,30 @@ export const RegistryProviderKind = z.enum([
 ]);
 export type RegistryProviderKind = z.infer<typeof RegistryProviderKind>;
 
+/**
+ * Kinds only a tenant's own connection adds (a workspace's or an
+ * organization's), never a deployment catalog. Their models are ids under the
+ * overlay's reserved provider namespace.
+ */
+const TENANT_OVERLAY_PROVIDER_KINDS: ReadonlySet<string> = new Set<RegistryProviderKind>([
+  "vercel-gateway-workspace",
+  "vercel-gateway-organization",
+  "direct-openai-workspace",
+  "direct-azure-workspace",
+  "direct-compatible-workspace",
+  "direct-openai-organization",
+  "direct-azure-organization",
+  "direct-compatible-organization",
+  "openrouter-workspace",
+  "openrouter-organization",
+  "opper-workspace",
+  "opper-organization",
+  "anthropic-organization",
+  "claude-subscription-organization",
+  "anthropic-workspace",
+  "claude-subscription-workspace",
+]);
+
 /** A single model exposed by a registry provider. */
 const ModelLogoUrlSchema = z
   .string()
@@ -12441,6 +12465,16 @@ export function configuredModels(
   // resolves to nothing and getModel fails loud with
   // CodexSubscriptionUnavailableError instead of mis-routing to Azure.
   const parsedRegistry = configuredRegistryProviders(settings);
+  // A tenant overlay owns the ids in its provider namespace. Catalog
+  // validation reserves only provider ids, so a valid catalog may still name
+  // such an id as one of its own models or aliases; while the tenant's
+  // connection is present, that catalog identity yields to it instead of
+  // colliding below. Catalogs without an overlay are unchanged.
+  const overlayOwnedIds = new Set(
+    parsedRegistry
+      .filter((provider) => TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind))
+      .flatMap((provider) => provider.models.map((model) => model.id)),
+  );
   const registryOwnedIds = new Set(
     parsedRegistry.flatMap((provider) => provider.models.map((model) => model.id)),
   );
@@ -12509,7 +12543,9 @@ export function configuredModels(
     if (!resolvedProvider) {
       throw new Error(`Registry model provider ${provider.id} is not configured`);
     }
+    const yieldsToOverlay = !TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind);
     for (const model of provider.models) {
+      if (yieldsToOverlay && overlayOwnedIds.has(model.id)) continue;
       const capabilities = model.capabilities
         ? normalizeCapabilities(model.capabilities)
         : legacyModelCapabilities(settings, {
@@ -12520,7 +12556,9 @@ export function configuredModels(
       out.push(
         finalizeConfiguredModel(settings, resolvedProvider, {
           id: model.id,
-          aliases: [...(model.aliases ?? [])],
+          aliases: (model.aliases ?? []).filter(
+            (alias) => !yieldsToOverlay || !overlayOwnedIds.has(alias),
+          ),
           label: model.label ?? productLabelForModelId(model.id),
           ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
           ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),
@@ -17176,23 +17214,8 @@ export function validateModelCatalogSettings(
   const providerIds = new Set<string>();
   for (const provider of registryProviders) {
     if (
+      TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind) ||
       provider.kind === "vercel-gateway-managed" ||
-      provider.kind === "vercel-gateway-workspace" ||
-      provider.kind === "vercel-gateway-organization" ||
-      provider.kind === "direct-openai-workspace" ||
-      provider.kind === "direct-azure-workspace" ||
-      provider.kind === "direct-compatible-workspace" ||
-      provider.kind === "direct-openai-organization" ||
-      provider.kind === "direct-azure-organization" ||
-      provider.kind === "direct-compatible-organization" ||
-      provider.kind === "openrouter-workspace" ||
-      provider.kind === "openrouter-organization" ||
-      provider.kind === "opper-workspace" ||
-      provider.kind === "opper-organization" ||
-      provider.kind === "anthropic-organization" ||
-      provider.kind === "anthropic-workspace" ||
-      provider.kind === "claude-subscription-workspace" ||
-      provider.kind === "claude-subscription-organization" ||
       provider.kind === "claude-subscription" ||
       provider.kind === "xai-subscription"
     ) {

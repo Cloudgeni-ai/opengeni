@@ -403,6 +403,41 @@ describe("organization Azure OpenAI provider routes", () => {
     });
   });
 
+  test("a valid catalog alias in the organization's namespace yields to the connected deployment", async () => {
+    // Catalog validation reserves provider ids, not the ids under them.
+    const [provider] = databaseCatalogDocument.registryProviders;
+    const document = {
+      ...databaseCatalogDocument,
+      registryProviders: [
+        {
+          ...provider!,
+          models: provider!.models.map((model) => ({
+            ...model,
+            aliases: [...model.aliases, "organization-azure-openai/prod-reasoning"],
+          })),
+        },
+      ],
+    };
+    spies.push(
+      spyOn(opengeniDb, "getDeploymentModelCatalog").mockResolvedValue({
+        document,
+        version: 2,
+        updatedAt: new Date("2026-10-17T00:00:00.000Z"),
+      } as never),
+    );
+    mount(databaseCatalogSettings);
+    reportedModel = "gpt-6-astra";
+    const added = await addDeployment("prod-reasoning");
+    expect(added.status).toBe(201);
+    expect(await added.json()).toMatchObject({ listPriceKnown: true });
+    const saved = await create.mock.results.at(-1)!.value;
+    spies.push(
+      spyOn(opengeniDb, "listOrganizationModelProviderCustomModels").mockResolvedValue([saved]),
+    );
+    const list = await app.request(`${BASE}/azure_openai/custom-models`, { headers: browser });
+    expect(list.status).toBe(200);
+  });
+
   describe("setting a deployment's price", () => {
     const MODEL = "00000000-0000-4000-8000-0000000000b1";
     let setPrice: ReturnType<
