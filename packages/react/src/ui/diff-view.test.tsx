@@ -140,11 +140,172 @@ describe("DiffView", () => {
 });
 
 describe("DiffView rows", () => {
-  test("plain text drops blank lines, which would read as empty + rows", () => {
-    const html = renderToStaticMarkup(
-      <DiffView before="" after={"First line.\n\nSecond line."} format="text" bare />,
+  test("a large change draws one page of rows, with the rest behind Show more", () => {
+    const after = Array.from({ length: 1000 }, (_, index) => `row ${index + 1}`).join("\n");
+    const html = renderToStaticMarkup(<DiffView before="" after={after} format="code" bare />);
+    expect(html.match(/Added: /g)?.length).toBe(400);
+    expect(html).toContain("row 400");
+    expect(html).not.toContain("row 401");
+    // The counts still cover the whole change.
+    expect(html).toContain("+1000");
+    expect(html).toContain("Show more · 600\u00a0lines left");
+    const oneLeft = renderToStaticMarkup(
+      <DiffView before="" after={`${after}\nrow 1001`} format="code" bare />,
     );
+    expect(oneLeft).toContain("Show more · 601\u00a0lines left");
+    const single = renderToStaticMarkup(
+      <DiffView before="" after={after.split("\n").slice(0, 401).join("\n")} format="code" bare />,
+    );
+    expect(single).toContain("Show more · 1 line left");
+  });
+
+  test("plain text drops unchanged blank lines but keeps and counts changed ones", () => {
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={"First line.\n\nSecond line."}
+        after={"First line.\n\nSecond line.\n\nThird line."}
+        format="text"
+        bare
+      />,
+    );
+    // The blank line between the unchanged lines isn't a row; the added one is.
     expect(html.match(/Added: /g)?.length).toBe(2);
+    expect(html.match(/blank line/g)?.length).toBe(1);
+    expect(html).toContain("+2");
+  });
+
+  test("a change that only adds or removes blank lines is shown, not 'No changes'", () => {
+    const html = renderToStaticMarkup(
+      <DiffView before={"One.\nTwo."} after={"One.\n\nTwo."} format="markdown" bare />,
+    );
+    expect(html).not.toContain("No changes");
+    expect(html.match(/Added: /g)?.length).toBe(1);
+    expect(html).toContain("blank line");
+    const removed = renderToStaticMarkup(
+      <DiffView before={"One.\n\nTwo."} after={"One.\nTwo."} format="markdown" bare />,
+    );
+    expect(removed).not.toContain("No changes");
+    expect(removed.match(/Removed: /g)?.length).toBe(1);
+  });
+
+  test("flowing prose, which has no rows for blank lines, still says nothing changed", () => {
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={"One.\nTwo."}
+        after={"One.\n\nTwo."}
+        variant="prose"
+        emptyMessage="The text doesn't change."
+        bare
+      />,
+    );
+    expect(html).toContain("The text doesn&#x27;t change.");
+  });
+
+  test("markdown shows lines inside a fence as written, indentation and markers included", () => {
+    const before = [
+      "Example:",
+      "```yaml",
+      "jobs:",
+      "  - name: build",
+      "    steps:",
+      "      - name: verify",
+      "```",
+    ].join("\n");
+    const after = [
+      "Example:",
+      "```yaml",
+      "jobs:",
+      "  - name: build",
+      "    steps: []",
+      "  - name: verify",
+      "    timeout: 5",
+      "```",
+    ].join("\n");
+    const html = renderToStaticMarkup(
+      <DiffView before={before} after={after} format="markdown" context={Infinity} bare />,
+    );
+    // The removed and added `name: verify` lines keep their different indents and dashes.
+    expect(html).toContain("      - name: verify");
+    expect(html).toContain("  - name: verify");
+    expect(html).toContain("```yaml");
+    // Prose outside the fence still reads as text.
+    expect(html).not.toContain('font-mono text-xs leading-5">Example:');
+  });
+
+  test("a change markdown would render the same, like a heading's level, shows as written", () => {
+    const html = renderToStaticMarkup(
+      <DiffView before={"## Rules\nKeep it short."} after={"### Rules\nKeep it short."} bare />,
+    );
+    expect(html).toContain("Removed: </span>## Rules");
+    // The added line reads "### Rules", the extra # highlighted.
+    expect(html).toMatch(/Added: <\/span>##<ins[^>]*>#<\/ins> Rules/u);
+  });
+
+  test("a nested bullet keeps its indent", () => {
+    const html = renderToStaticMarkup(
+      <DiffView before={"- One"} after={"- One\n  - Under one"} format="markdown" bare />,
+    );
+    expect(html).toContain("margin-left:2ch");
+    expect(html).toContain("Under one");
+  });
+
+  test("a fence with a language inside an open block is content, not its end", () => {
+    const before = ["````md", "```bash", "  - one", "```", "````"].join("\n");
+    const after = ["````md", "```bash", "    - one", "```", "````"].join("\n");
+    const html = renderToStaticMarkup(
+      <DiffView before={before} after={after} format="markdown" context={Infinity} bare />,
+    );
+    // Still inside the four-backtick block: the bullets show as written, the indent highlighted.
+    expect(html).toMatch(
+      /font-mono[^"]*"><span class="sr-only">Removed: <\/span><del[^>]*> {2}<\/del>- one/u,
+    );
+    expect(html).toMatch(
+      /font-mono[^"]*"><span class="sr-only">Added: <\/span><ins[^>]*> {4}<\/ins>- one/u,
+    );
+  });
+
+  test("a block indented in a list item closes, and what follows reads as markdown", () => {
+    const lines = (last: string) =>
+      ["- Step one:", "    ```bash", "    ls", "    ```", "- Step two", "# Heading", last].join(
+        "\n",
+      );
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={lines("Old text")}
+        after={lines("New text")}
+        format="markdown"
+        context={Infinity}
+        bare
+      />,
+    );
+    // The heading after the block renders as a heading, not as raw "# Heading".
+    expect(html).not.toContain("# Heading");
+    expect(html).toMatch(/font-semibold[^"]*">Heading/u);
+    // The changed line is prose, not mono.
+    expect(html).not.toMatch(/font-mono text-xs leading-5[^"]*"><span class="sr-only">Removed: /u);
+  });
+
+  test("a fence marked with ␍ (a CRLF line in a mixed file) still closes its block", () => {
+    const lines = (last: string) =>
+      [
+        "Intro\u240d\u240a",
+        "```bash\u240d\u240a",
+        "ls\u240d",
+        "```\u240d\u240a",
+        "# After\u240d\u240a",
+        last,
+      ].join("\n");
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={lines("Old")}
+        after={lines("New")}
+        format="markdown"
+        context={Infinity}
+        bare
+      />,
+    );
+    expect(html).not.toContain("# After");
+    expect(html).toMatch(/font-semibold[^"]*">After/u);
   });
 
   test("code keeps its blank lines", () => {
@@ -152,6 +313,26 @@ describe("DiffView rows", () => {
       <DiffView before="" after={"a = 1\n\nb = 2"} format="code" bare />,
     );
     expect(html.match(/Added: /g)?.length).toBe(3);
+  });
+
+  test("markdown keeps ** as written, in prose, inline code and fenced code", () => {
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={"Keep it short."}
+        after={"Keep **it** short.\nUse `f(**kwargs)`.\n```\nrm -rf build/**\n```"}
+        bare
+      />,
+    );
+    expect(html).toContain("**it**");
+    expect(html).toContain("f(**kwargs)");
+    expect(html).toContain("build/**");
+  });
+
+  test("code keeps its ** as written", () => {
+    const html = renderToStaticMarkup(
+      <DiffView before="" after={"x = 2 ** 8"} format="code" bare />,
+    );
+    expect(html).toContain("2 ** 8");
   });
 });
 

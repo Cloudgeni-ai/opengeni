@@ -378,6 +378,10 @@
       "types": "./src/text-diff.ts",
       "default": "./src/text-diff.ts"
     },
+    "./skill-revision-changes": {
+      "types": "./src/skill-revision-changes.ts",
+      "default": "./src/skill-revision-changes.ts"
+    },
     "./target-wording": {
       "types": "./src/target-wording.ts",
       "default": "./src/target-wording.ts"

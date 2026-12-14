@@ -67,6 +67,7 @@ export default defineConfig({
     "src/secret-use-approval-question.ts",
     "src/tool-review-presentation.ts",
     "src/text-diff.ts",
+    "src/skill-revision-changes.ts",
     "src/target-wording.ts",
     "src/app-actions.ts",
     "src/app-action-current-values.ts",
