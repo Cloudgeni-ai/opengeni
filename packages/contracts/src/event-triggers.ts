@@ -719,7 +719,9 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
            * Repeating a create with the same key (same person, adapter and
            * format) returns the source the first one made, with 200 and no
            * `signingSecret`, while it isn't disabled or deleted. Concurrent
-           * creates with one key make one source.
+           * creates with one key make one source. A repeat returns that source
+           * as it is now, so its `name` and `visibility` stay; one sending a
+           * `signingSecret` the source doesn't hold is refused with 409.
            */
           idempotencyKey: EventSourceIdempotencyKey.optional(),
         })
