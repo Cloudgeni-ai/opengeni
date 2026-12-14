@@ -2997,7 +2997,7 @@ BEGIN
         );
       END IF;
     END LOOP;
-    -- Migration 2012: the Postgres orchestrator's job queue (pg-boss) lives in
+    -- Migration 2013: the Postgres orchestrator's job queue (pg-boss) lives in
     -- <schema>_jobs (opengeni_jobs for public). Its tables are not
     -- tenant-scoped; the runtime role gets DML and EXECUTE and owns nothing.
     IF EXISTS (

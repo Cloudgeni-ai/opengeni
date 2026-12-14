@@ -382,7 +382,7 @@ if (import.meta.main) {
         error instanceof OperatorError
           ? error.message
           : nestedPostgresSqlState(error) === "42P01"
-            ? `${missing ?? "An orchestrator table"} is missing: run this release's migrations (2014 and 2015) first.`
+            ? `${missing ?? "An orchestrator table"} is missing: run this release's migrations (2015 and 2016) first.`
             : describeOrchestratorError(error),
       );
       process.exitCode = 1;
