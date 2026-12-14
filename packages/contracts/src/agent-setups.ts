@@ -46,15 +46,15 @@ export const AGENT_SETUP_PLAN_MAX_LENGTH = 1_000;
 /**
  * What a plan may not hold, so the person sees it exactly as the agent will
  * read it: control, format (zero-width, bidi, tag), private-use or lone
- * surrogate characters, line separators, variation selectors and the
- * unassigned ranges a browser renders as nothing, which could carry hidden
- * text. `\n` line breaks and tabs stay, and so do one joiner or non-joiner
- * (Persian, joined emoji) and one text or emoji style selector at a time;
- * runs of them don't. Other characters newer than this server's Unicode data
- * stay too.
+ * surrogate characters, line separators, and anything Unicode says a browser
+ * may render as nothing (default ignorable: variation selectors, fillers),
+ * which could carry hidden text. `\n` line breaks and tabs stay, and so do
+ * one joiner or non-joiner (Persian, joined emoji) and one text or emoji
+ * style selector at a time; runs of them don't. Characters newer than this
+ * server's Unicode data stay too.
  */
 const AGENT_SETUP_PLAN_HIDDEN =
-  /[\u180B-\u180F\u2065\uFE00-\uFE0D\uFFF0-\uFFF8\u{E0000}-\u{E0FFF}]|[\uFE0E\uFE0F]{2}|[\u200C\u200D]{2}|[\u200C\u200D\uFE0E\uFE0F]{3}|(?![\n\t\u200C\u200D])[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/u;
+  /[\uFE0E\uFE0F]{2}|[\u200C\u200D]{2}|[\u200C\u200D\uFE0E\uFE0F]{3}|(?![\n\t\u200C\u200D\uFE0E\uFE0F])[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
 /** Windows and old Mac line breaks as `\n`, so a plan reads the same everywhere. */
 function planLineBreaks(text: string): string {

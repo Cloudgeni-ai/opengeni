@@ -210,6 +210,11 @@ describe("agent setup records", () => {
       "\u00ad",
       "\u{e0080}",
       "\ufff0",
+      "\u034f",
+      "\u3164\u3164",
+      "\u115f",
+      "\uffa0",
+      "\u17b4",
     ];
     for (const control of hidden) {
       expect(
