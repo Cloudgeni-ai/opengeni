@@ -872,7 +872,10 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     let release!: () => void;
     let locked!: () => void;
     const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    let holderPid = 0;
     const holder = shared.admin.begin(async (tx) => {
+      const [backend] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+      holderPid = backend!.pid;
       await tx`select pg_advisory_xact_lock(hashtextextended(${`agent-setup-trigger:${chat}`}, 0))`;
       locked();
       await new Promise<void>((resolve) => (release = resolve));
@@ -882,10 +885,10 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     let blocked: number;
     try {
       await Bun.sleep(1_500);
-      // While it waits, no connection is blocked on the lock.
+      // While it waits, no connection is blocked on the lock its holder has.
       const [waits] = await shared.admin<{ count: number }[]>`
         select count(*)::int as count from pg_stat_activity
-        where wait_event_type = 'Lock' and wait_event = 'advisory'`;
+        where ${holderPid}::int = any(pg_blocking_pids(pid))`;
       blocked = waits!.count;
       expect(await liveTasks(workspace)).toEqual([]);
     } finally {
