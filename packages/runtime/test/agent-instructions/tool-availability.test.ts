@@ -23,6 +23,7 @@ import {
   KNOWLEDGE_GUIDANCE,
   knowledgeGuidance,
 } from "../../src/agent-instructions/modules/knowledge";
+import { ATTACH_NAMED_REPOSITORY_GUIDANCE } from "../../src/agent-instructions/modules/sandbox";
 import { ALL_RESOURCES } from "./prompt-sentences";
 
 /** Every first-party tool a modular prompt clause names. */
@@ -59,6 +60,8 @@ const PROMPT_NAMED_TOOLS = [
   "interaction_request_human",
   "admin_actions_search",
   "admin_action_call",
+  "github_repositories_list",
+  "github_repository_attach",
 ] as const satisfies readonly FirstPartyMcpToolName[];
 
 function compose(toolAvailability?: AgentPromptToolAvailability) {
@@ -244,6 +247,23 @@ describe("modular prompt: tool-specific clauses", () => {
   test("no prompt-named tool survives when every one is proven absent", () => {
     const composed = compose({ unavailable: [...PROMPT_NAMED_TOOLS] });
     expect(PROMPT_NAMED_TOOLS.filter((tool) => names(composed, tool))).toEqual([]);
+  });
+
+  test("a managed sandbox is told to attach a named GitHub repository; a Connected Machine alone is not", () => {
+    const render = (resources: Partial<typeof ALL_RESOURCES>) =>
+      composeModularAgentInstructions({
+        capabilities: allAgentCapabilities(),
+        renderer: "opengeni",
+        identity: DEFAULT_AGENT_IDENTITY,
+        // No repository is mounted and no Git credentials exist: the case the
+        // bullet is for, where the repositories module renders nothing.
+        resources: { ...ALL_RESOURCES, repositories: false, gitCredentials: false, ...resources },
+        codemode: undefined,
+      }).composed;
+    expect(render({ connectedMachine: false })).toContain(ATTACH_NAMED_REPOSITORY_GUIDANCE);
+    expect(render({ connectedMachine: false })).not.toContain("# Repositories and Git");
+    // A Connected Machine owns its own checkouts.
+    expect(render({ managedSandbox: false })).not.toContain("github_repository_attach");
   });
 
   test("absent goal tools keep goal ownership and a truthful completion rule", () => {

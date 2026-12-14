@@ -33,86 +33,89 @@ import { MODULAR_PARITY_CASES, PARITY_SETTINGS } from "./modular-parity-cases";
  * already sent before its setting was retired (the prompt changelog).
  * Cases with Knowledge later sent lasting personal preferences to personal
  * instructions (the prompt changelog); nothing else changed.
+ * Cases with a managed sandbox and workspace connectors later gained the
+ * attach-a-named-repository bullet (the prompt changelog); nothing else
+ * changed.
  */
 const LOCKED: Record<string, string> = {
   "all/none": "31759:015664433f8eb0f0dd608b13a562d5a7247c0ce29f7e0dd1b78b8e52c9fe3227",
-  "all/docker": "37327:233ca9f0a3a0d74b9c19deb9f14cb9ee4ad3d2051054c8ca48c26211a2ad65ac",
+  "all/docker": "37676:579cbacb4ac05c312ca2dd65dc4571e0e7ec66a3ec30e50f8f87e5926e004b4e",
   "all/selfhosted": "39125:a6ed4ca0a148c60f84462ea0a7b2c10ed86e77f9b31def4f90b8561968aae9fb",
   "all/markdown/none": "30785:bc792a1f594249a45f56d915fe1f94e21e17a18a1f9a007604aa96ad72604279",
-  "all/markdown/docker": "35140:128dcf6834d62c060c1848235363d3b757d23b5990384a908ea8e1eb5989bd31",
+  "all/markdown/docker": "35489:1156b8ad16cddbfe56ab483c32e0803e33506b557d92fcec8d9170562d9cb829",
   "all/markdown/selfhosted":
     "36791:41c446c3e747c8ad00e4f68539eb91d6031ec2a9da56381496a73c3176b1fa05",
   "all/unattended/none": "32166:37f8cf29e2583bc72a00519642ab01a3b038158964af71f7cbb379f9917e71a4",
-  "all/unattended/docker": "37734:48f48bbb02c39a87ab749c39efa53de249b4f269a71e334767300f3e19198cbb",
+  "all/unattended/docker": "38083:51ca712c0c03c4f248417adc32926e4d036bdf1bdcee614339d13a43eb1c1d72",
   "all/unattended/selfhosted":
     "39532:92ba2aa2e33016bf66a2619071df147a497d1be4602471d6e0d3d1a63fca9c2e",
   "all/secret-references/none":
     "33380:35a4fcd1acf109eefb7a5fdc26eb173ac617da7df10c97597ba78d15ecb92d07",
   "all/secret-references/docker":
-    "38948:c97ad0461a59872e6181d3de861fa9714bb602ee0ef17df987c0305332dce012",
+    "39297:3c55ac7e5955cf0f214b11c3008082f50136002b505a826b1fecf3aa58ef3aeb",
   "all/secret-references/selfhosted":
     "40746:56b1c5ab73e1f130a2575d20bb6e2ffe6de59f9daa3596eb93a77393d5643b68",
   "all/skills-read/none": "31759:015664433f8eb0f0dd608b13a562d5a7247c0ce29f7e0dd1b78b8e52c9fe3227",
   "all/skills-read/docker":
-    "37327:233ca9f0a3a0d74b9c19deb9f14cb9ee4ad3d2051054c8ca48c26211a2ad65ac",
+    "37676:579cbacb4ac05c312ca2dd65dc4571e0e7ec66a3ec30e50f8f87e5926e004b4e",
   "all/skills-read/selfhosted":
     "39125:a6ed4ca0a148c60f84462ea0a7b2c10ed86e77f9b31def4f90b8561968aae9fb",
   "all/identity/none": "31479:bda96e8b81dd77d772b9729b554d075804d4a7ed0eda0184390c246da8b7ec9c",
-  "all/identity/docker": "37047:6fab4b42bf9e20b9e43135bf94b627e42ccabedad23b52502053cca5cb0485a9",
+  "all/identity/docker": "37396:a589abaf52db10f3b9e6a73edb5a82f845a0e7bccc61ba99c95d37d5a773aa17",
   "all/identity/selfhosted":
     "38845:670dc9610e141744cd5bd53c3577e9b0208d5311598d72878ec8d9cb2818bf51",
   "all-without-humanInput/none":
     "31605:5c58baa79cfe6f09823ba02ff612939b22bb1cacbb3c7049bcc5f655c396206c",
   "all-without-humanInput/docker":
-    "37173:489ec6f53f02f5f5cc68102a3ad718ff1fc3547a87ac4b18b0b63c40a502d22b",
+    "37522:6df7e9bbd8ec6987f33d109119eec72add5bc33f9593de0dbabec606a563a2c5",
   "all-without-humanInput/selfhosted":
     "38971:be3e5c77d74aa8e01429448f5cb7eac2fd70f8b582615e530ff2c126023afb6f",
   "all-without-notifications/none":
     "31759:015664433f8eb0f0dd608b13a562d5a7247c0ce29f7e0dd1b78b8e52c9fe3227",
   "all-without-notifications/docker":
-    "37327:233ca9f0a3a0d74b9c19deb9f14cb9ee4ad3d2051054c8ca48c26211a2ad65ac",
+    "37676:579cbacb4ac05c312ca2dd65dc4571e0e7ec66a3ec30e50f8f87e5926e004b4e",
   "all-without-notifications/selfhosted":
     "39125:a6ed4ca0a148c60f84462ea0a7b2c10ed86e77f9b31def4f90b8561968aae9fb",
   "all-without-media/none":
     "30862:a82a5cc2efb46b92a2f480801ca55f8cf5fab16fe036f9191b59bb0bc46064f3",
   "all-without-media/docker":
-    "36408:f22a88048ceb68ee7e166e67e2b7c53f3292d35b0f9e11a2e1b93d4e668b4e0c",
+    "36757:68e05be48cc1afd62cc9e20257932c0638405faef4e4560f96a59b48582398d4",
   "all-without-media/selfhosted":
     "38206:373f101b2129b99e3d128f1cd4f670e223f12e0e7fd7942e8172d25a1fd431de",
   "all-without-subagents/none":
     "25439:3037501d307b74b55b99d2d73b266d67cf2e4835249e94dd55ebf0e803387c85",
   "all-without-subagents/docker":
-    "30864:03aecfdb1481fe46e688c0899ed2c2555966b70f934fbce19c7ac0f004ac918c",
+    "31213:d8d32ddb860a7cca5945722dff38534617a75157b5ca38c651e1878619721baf",
   "all-without-subagents/selfhosted":
     "32662:89ac085e9871d51487f7b03de078f5195c28a2326359aedeb5308b806b79902f",
   "all-without-schedules/none":
     "31759:015664433f8eb0f0dd608b13a562d5a7247c0ce29f7e0dd1b78b8e52c9fe3227",
   "all-without-schedules/docker":
-    "37327:233ca9f0a3a0d74b9c19deb9f14cb9ee4ad3d2051054c8ca48c26211a2ad65ac",
+    "37676:579cbacb4ac05c312ca2dd65dc4571e0e7ec66a3ec30e50f8f87e5926e004b4e",
   "all-without-schedules/selfhosted":
     "39125:a6ed4ca0a148c60f84462ea0a7b2c10ed86e77f9b31def4f90b8561968aae9fb",
   "all-without-browser/none":
     "31759:015664433f8eb0f0dd608b13a562d5a7247c0ce29f7e0dd1b78b8e52c9fe3227",
   "all-without-browser/docker":
-    "37327:233ca9f0a3a0d74b9c19deb9f14cb9ee4ad3d2051054c8ca48c26211a2ad65ac",
+    "37676:579cbacb4ac05c312ca2dd65dc4571e0e7ec66a3ec30e50f8f87e5926e004b4e",
   "all-without-browser/selfhosted":
     "39125:a6ed4ca0a148c60f84462ea0a7b2c10ed86e77f9b31def4f90b8561968aae9fb",
   "all-without-secrets/none":
     "31605:5c58baa79cfe6f09823ba02ff612939b22bb1cacbb3c7049bcc5f655c396206c",
   "all-without-secrets/docker":
-    "37173:489ec6f53f02f5f5cc68102a3ad718ff1fc3547a87ac4b18b0b63c40a502d22b",
+    "37522:6df7e9bbd8ec6987f33d109119eec72add5bc33f9593de0dbabec606a563a2c5",
   "all-without-secrets/selfhosted":
     "38971:be3e5c77d74aa8e01429448f5cb7eac2fd70f8b582615e530ff2c126023afb6f",
   "all-without-knowledge/none":
     "28788:2b2a55417ddb21dce1d27efa1661d972bcbc0444566761b42eddc293d3d7b974",
   "all-without-knowledge/docker":
-    "34356:d25361b4bb0407aec59d1558226bdd5a6cc1cc55a897273d87d715986727ace9",
+    "34705:44e6e5e263a4c5b38a289cac1b022e737df0d1f2852c56f0bcff9b78822b2797",
   "all-without-knowledge/selfhosted":
     "36154:d796631848e98a7e818b48348ccce4eb64e8baab3060c924f44b1c7a7de1d649",
   "all-without-workspaceFiles/none":
     "31759:015664433f8eb0f0dd608b13a562d5a7247c0ce29f7e0dd1b78b8e52c9fe3227",
   "all-without-workspaceFiles/docker":
-    "37327:233ca9f0a3a0d74b9c19deb9f14cb9ee4ad3d2051054c8ca48c26211a2ad65ac",
+    "37676:579cbacb4ac05c312ca2dd65dc4571e0e7ec66a3ec30e50f8f87e5926e004b4e",
   "all-without-workspaceFiles/selfhosted":
     "39125:a6ed4ca0a148c60f84462ea0a7b2c10ed86e77f9b31def4f90b8561968aae9fb",
   "all-without-workspaceConnectors/none":
@@ -124,11 +127,11 @@ const LOCKED: Record<string, string> = {
   "all-without-workspaceAdmin/none":
     "30917:27a4de0fedf41399ba9d059cf96f081cb3fd498bc4ecea94fc1814c4b3e0ccb9",
   "all-without-workspaceAdmin/docker":
-    "36485:1c38c8012cfdbe19b7b0a513b5b5aaad3be2f95eb4b2eacd6ef45f3affe912a5",
+    "36834:ca9dde94ea5565490bc61ffcf851d5f4f7472e8bf8f39c522863761e5477e9e5",
   "all-without-workspaceAdmin/selfhosted":
     "38283:aff51a25c564b0f9ceb12d9c0eaef093fb0e1c223c307b215cedb5b6a502a64b",
   "none-with-features/docker":
-    "28944:c21c5f8a93db7a77f955986138d1efb274f369b268968745dafadcaca516f09f",
+    "29293:777e53945b3dfdfa08bff7de4c432fbdc5a658e0375e25cb6cbf23f4e70afdda",
   "none-with-features/selfhosted":
     "30742:c8257037bbe63e3f1a6a0cda5e0599ba9e1b0d5afe8ed42be1bb0684dedeeea5",
   "none-with-features-and-workspace/none":

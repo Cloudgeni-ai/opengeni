@@ -3,6 +3,7 @@ import {
   bullets,
   hasSandbox,
   sentences,
+  toolsAvailable,
   type AgentPromptContext,
   type AgentPromptModule,
 } from "../types";
@@ -10,6 +11,17 @@ import {
 /** Suggests `then` when the function apply_patch offers it (OPENGENI_EXPERIMENT_APPLY_PATCH_THEN). */
 export const APPLY_PATCH_THEN_GUIDANCE =
   "Put all the edits you've decided on into one `apply_patch` call, and pass any check you'd run right after them as `then`.";
+
+/**
+ * A managed sandbox clones a public repository without credentials, so work
+ * done in such a clone cannot be pushed and ends as uncommitted files only the
+ * agent can reach. Attaching the repository gives this chat the workspace
+ * GitHub app's access, and the repositories guidance then applies. Rendered
+ * only with workspace connectors, while both tools may exist; a Connected
+ * Machine owns its own checkouts.
+ */
+export const ATTACH_NAMED_REPOSITORY_GUIDANCE =
+  "When the person asks you to change a GitHub repository that is not mounted in this chat, load `github_repositories_list` and `github_repository_attach` with `tool_search` and ask to attach it before working on it; a copy you clone yourself usually has no credentials to push. If it cannot be attached, clone it and say the changes are not pushed.";
 
 function workspacePathRule(context: AgentPromptContext): string {
   const { managedSandbox, connectedMachine } = context.resources;
@@ -53,6 +65,10 @@ export const sandboxModule: AgentPromptModule = {
         "If a library or tool the task needs is missing, install it (for example with `pip install` or `npm install`) and continue; report a blocker only if the install fails.",
         context.resources.connectedMachine &&
           "On a Connected Machine, install into a project or user-level environment, never with `sudo` or `--break-system-packages`.",
+        context.resources.managedSandbox &&
+          context.capabilities.workspaceConnectors &&
+          toolsAvailable(context, ["github_repositories_list", "github_repository_attach"]) &&
+          ATTACH_NAMED_REPOSITORY_GUIDANCE,
         "Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; they make the output noisy for the user.",
         "Exercise caution when escaping text for exec_command calls - backticks and `$()` passed to shell command input will still execute. DO NOT use escape sequences that risk accidental exposure of sensitive data in tool call outputs.",
         "When declaring env vars or script variables, always avoid common system options. Never repurpose `$HOME` or `$home`. Instead, use a task-specific variable name.",
