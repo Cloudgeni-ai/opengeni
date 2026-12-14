@@ -4664,8 +4664,7 @@ export const workspaceAwsRoles = pgTable(
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
-    // Dropped by a later release, once nothing upserts against it.
-    workspaceUnique: uniqueIndex("workspace_aws_roles_workspace_uq").on(table.workspaceId),
+    // One default role per workspace (2007); 2008 dropped the one-role index.
     defaultUnique: uniqueIndex("workspace_aws_roles_default_uq")
       .on(table.workspaceId)
       .where(sql`${table.isDefault}`),
@@ -4699,11 +4698,7 @@ export const workspaceCloudIdentities = pgTable(
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
-    // Dropped by a later release, once nothing upserts against it.
-    workspaceCloudUnique: uniqueIndex("workspace_cloud_identities_workspace_cloud_uq").on(
-      table.workspaceId,
-      table.cloud,
-    ),
+    // One default per cloud (2006); 2008 dropped the one-per-cloud index.
     defaultUnique: uniqueIndex("workspace_cloud_identities_default_uq")
       .on(table.workspaceId, table.cloud)
       .where(sql`${table.isDefault}`),

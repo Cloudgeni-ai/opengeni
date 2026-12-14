@@ -144,8 +144,7 @@ export async function upsertWorkspaceAwsRole(
       createdBySubjectId: input.createdBySubjectId,
     };
     if (input.expectedUpdatedAt === null) {
-      // Any unique conflict means the workspace already has its default role
-      // (or, while the one-role index remains, any role).
+      // A unique conflict means the workspace already has its default role.
       const [created] = await scopedDb
         .insert(workspaceAwsRoles)
         .values(values)
@@ -187,8 +186,7 @@ export async function upsertWorkspaceAwsRole(
       .insert(workspaceAwsRoles)
       .values(values)
       .onConflictDoUpdate({
-        // The default-only index is the arbiter (with the one-role index too,
-        // while it remains: both name the same row).
+        // The default-only index is the arbiter.
         target: workspaceAwsRoles.workspaceId,
         targetWhere: sql`is_default`,
         set: {
