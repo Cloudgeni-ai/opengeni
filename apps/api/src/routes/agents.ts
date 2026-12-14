@@ -946,7 +946,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       });
     }
     // Only a ready-made agent's Turn on adds a plan; a described one's chat adds its agent itself.
-    if (!template && plan !== null) {
+    if (!template && Object.hasOwn(sent, "plan") && plan !== null) {
       throw setupError(
         422,
         "agent_setup_not_ready_made",
@@ -1003,8 +1003,10 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         "This setup was changed in another window. Check it again before turning it on.",
       );
     if (request.expectedRevision !== record.revision) throw conflict();
-    // The plan the person saw, so a view that doesn't show it can't turn it on.
-    if ((request.plan || null) !== record.plan) {
+    // The plan the person saw, so a view that doesn't show it can't turn it
+    // on. Once fixed (with its revision), the plan can't change: a later call
+    // (a trigger retried, another view) needn't name it.
+    if (record.activatedRevision === null && (request.plan || null) !== record.plan) {
       throw setupError(
         409,
         "agent_setup_revision_conflict",

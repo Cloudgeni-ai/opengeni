@@ -1175,8 +1175,8 @@ routes in `apps/api/src/routes/agents.ts`.
 
 - `GET /v1/workspaces/:id/sessions/:sessionId/agent-setup` (SDK
   `getAgentSetup`) returns the `choice` (`when`, `tools`, `updates`,
-  `repositories`, `scope`, `approvals`, `posts`), the `plan` agreed in the
-  chat (or null), its `revision`, `active` (turned
+  `repositories`, `scope`, `approvals`, `posts`), the `plan` the chat saved
+  (or null), its `revision`, `active` (turned
   on), the `agentId` the chat fixes (null for a described setup),
   `agentAdded`, `triggerAdded` and `triggerTaskId` (while the trigger
   exists); 404 `agent_setup_not_found` for any other chat. A stored choice
@@ -1184,7 +1184,7 @@ routes in `apps/api/src/routes/agents.ts`.
 - `PUT` (SDK `updateAgentSetup`) with `{expectedRevision, choice?, plan?}`
   saves a change for every view; what it leaves out stays (a choice without
   `posts` keeps the stored one, so older clients don't clear it; null resets
-  it). `plan` is the plan the setup chat proposed and the person agreed
+  it). `plan` is the plan the setup chat saved, which the person approves with Turn on
   (plain text, at most 1,000 characters); null or empty clears it. Only a
   ready-made agent's setup keeps one (422 `agent_setup_not_ready_made`
   otherwise), and a save with neither `choice` nor `plan` is 400. A stale revision is 409
