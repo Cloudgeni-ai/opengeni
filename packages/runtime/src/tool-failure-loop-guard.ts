@@ -10,15 +10,19 @@
  * harness writes (see `toolFailureStopMessage`); the model gets no further
  * request in that turn, so it cannot answer over the notice.
  *
- * Any successful tool call resets every count, so retries that succeed,
- * polling and ordinary exploration never reach a limit. Only a structural
- * failure counts: an error result the runtime or an MCP server marked as one,
- * the SDK's thrown-tool error, rejected arguments, the repeat guard's notice, a
+ * Any successful tool call resets every count, so retries that succeed and
+ * ordinary exploration never reach a limit. Only a structural failure counts:
+ * an error result the runtime or an MCP server marked as one, the SDK's
+ * thrown-tool error, rejected arguments, the repeat guard's notice, a
  * `tool_invoke` that ran nothing, or a call to a tool that does not exist. A
  * shell command that exits non-zero, a read of a failed command and an approval
- * refusal are results, not failures.
+ * refusal are results, not failures. A polling tool's failure (a timeout or
+ * "still running" from `command_read`, `session_wait` and the like) never
+ * counts; its success still resets.
  *
- * Each agent instance is one turn's attempt; its clones share the counts.
+ * Each agent instance is one turn's attempt; its clones share the counts. A
+ * new attempt of the same turn first replays the turn's durable tool results
+ * (`seedToolFailureLoopGuard`), so a retried or resumed attempt keeps them.
  */
 import type { Tool } from "@openai/agents";
 import { registerAgentToolDecorator } from "./agent-tool-view";
@@ -46,13 +50,29 @@ export type ToolFailureLoopGuard = {
   consecutive: number;
   byTool: Map<string, number>;
   stopped: ToolFailureStop | null;
+  /** Set once results were counted, so durable history is replayed at most once. */
+  seeded: boolean;
   onStop: (stop: ToolFailureStop) => void;
 };
 
 export function createToolFailureLoopGuard(
   onStop: (stop: ToolFailureStop) => void,
 ): ToolFailureLoopGuard {
-  return { consecutive: 0, byTool: new Map(), stopped: null, onStop };
+  return { consecutive: 0, byTool: new Map(), stopped: null, seeded: false, onStop };
+}
+
+/** Tools that wait on or read other work: their failures are timeouts or "not yet", never a loop. */
+const POLLING_TOOLS = new Set([
+  "command_read",
+  "command_wait",
+  "session_wait",
+  "wait_for_input",
+  "write_stdin",
+]);
+
+function toolLeafName(toolName: string): string {
+  const separator = toolName.lastIndexOf("__");
+  return separator >= 0 ? toolName.slice(separator + 2) : toolName;
 }
 
 const SDK_TOOL_ERROR_PREFIX = "An error occurred while running the tool.";
@@ -62,30 +82,50 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** The text of a string or a text block, as a live result or a durable history output. */
 function textOf(value: unknown): string | null {
   if (typeof value === "string") return value;
-  if (isRecord(value) && value.type === "text" && typeof value.text === "string") return value.text;
+  if (
+    isRecord(value) &&
+    (value.type === "text" || value.type === "input_text" || value.type === "output_text") &&
+    typeof value.text === "string"
+  ) {
+    return value.text;
+  }
   return null;
 }
 
-/** Whether a tool's result is a failure (see the module comment). */
+function parsedObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a tool's result is a failure (see the module comment). Takes the
+ * live result or its durable history output, where an object result is
+ * stored as its JSON text.
+ */
 export function isFailedToolResult(toolName: string, output: unknown): boolean {
   if (isRecord(output) && output.isError === true) return true;
   // An MCP error result as the model sees it: its first block marks it.
   const first = Array.isArray(output) ? output[0] : output;
   if (textOf(first) === MCP_ERROR_RESULT_MARKER) return true;
-  if (typeof output !== "string") return false;
-  if (output.startsWith(SDK_TOOL_ERROR_PREFIX)) return true;
-  if (output === REPEATED_CALL_NOTICE) return true;
-  if (output.startsWith(`The ${toolName} tool was not called because its arguments do not match`)) {
+  const text = textOf(output);
+  if (text === null) return false;
+  if (text.startsWith(SDK_TOOL_ERROR_PREFIX)) return true;
+  if (text === REPEATED_CALL_NOTICE) return true;
+  if (text.startsWith(`The ${toolName} tool was not called because its arguments do not match`)) {
     return true;
   }
-  if (toolName === TOOL_INVOKE_NAME && output.startsWith('{"ok":false')) {
-    try {
-      return (JSON.parse(output) as { ok?: unknown }).ok === false;
-    } catch {
-      return false;
-    }
+  // The SDK's result for a call to a tool that does not exist.
+  if (text.startsWith(`Tool ${toolName} not found in agent `)) return true;
+  if (text.startsWith('{"isError":true')) return parsedObject(text)?.isError === true;
+  if (toolName === TOOL_INVOKE_NAME && text.startsWith('{"ok":false')) {
+    return parsedObject(text)?.ok === false;
   }
   return false;
 }
@@ -104,12 +144,17 @@ function countedToolName(toolName: string, input: unknown): string {
   return isRecord(args) && typeof args.name === "string" && args.name ? args.name : toolName;
 }
 
-/** Record one tool result, and stop the turn when it reaches a limit. */
+/**
+ * Record one tool result, and stop the turn when it reaches a limit. A polling
+ * tool's failure changes nothing.
+ */
 export function recordToolResult(
   guard: ToolFailureLoopGuard,
   toolName: string,
   failed: boolean,
 ): void {
+  guard.seeded = true;
+  if (failed && POLLING_TOOLS.has(toolLeafName(toolName))) return;
   if (!failed) {
     guard.consecutive = 0;
     guard.byTool.clear();
@@ -196,11 +241,39 @@ export function installToolFailureLoopGuard(
   }
 }
 
+/**
+ * Count the turn's tool results from durable history before this attempt's
+ * first result, so a retried or resumed attempt keeps the counts. `items` are
+ * the turn's newest `function_call` and `function_call_result` history items,
+ * oldest first. Replays at most once per attempt; a limit reached here stops
+ * the turn before the model's next request.
+ */
+export function seedToolFailureLoopGuard(
+  agent: object,
+  items: readonly Record<string, unknown>[],
+): void {
+  const guard = agentGuards.get(agent);
+  if (!guard || guard.seeded) return;
+  guard.seeded = true;
+  const callArguments = new Map<string, unknown>();
+  for (const item of items) {
+    const callId = typeof item.callId === "string" ? item.callId : null;
+    if (item.type === "function_call") {
+      if (callId) callArguments.set(callId, item.arguments);
+      continue;
+    }
+    if (item.type !== "function_call_result" || typeof item.name !== "string") continue;
+    recordToolResult(
+      guard,
+      countedToolName(item.name, callId ? callArguments.get(callId) : undefined),
+      isFailedToolResult(item.name, item.output),
+    );
+  }
+}
+
 /** A tool name in plain words: `opengeni__sandbox_file_publish` is "sandbox file publish". */
 export function plainToolName(toolName: string): string {
-  const separator = toolName.lastIndexOf("__");
-  const leaf = separator >= 0 ? toolName.slice(separator + 2) : toolName;
-  const words = leaf.replace(/[_-]+/gu, " ").trim();
+  const words = toolLeafName(toolName).replace(/[_-]+/gu, " ").trim();
   return words || toolName;
 }
 

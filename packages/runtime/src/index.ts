@@ -43,6 +43,7 @@ import {
 export {
   CONSECUTIVE_TOOL_FAILURE_LIMIT,
   SAME_TOOL_FAILURE_LIMIT,
+  seedToolFailureLoopGuard,
   toolFailureStopMessage,
   type ToolFailureStop,
 } from "./tool-failure-loop-guard";

@@ -10,6 +10,7 @@ import {
 } from "@opengeni/observability";
 import {
   appendSessionHistoryItems,
+  getSessionTurnHistoryTail,
   sessionTurnFinalReplyFacts,
   sessionTurnHasFinalReplyNudge,
   getSessionEvent,
@@ -84,6 +85,8 @@ import {
   queueSandboxSetupNotice,
   softSetupFailureNotice,
   type SoftSetupFailure,
+  CONSECUTIVE_TOOL_FAILURE_LIMIT,
+  seedToolFailureLoopGuard,
   toolFailureStopMessage,
   withoutAppendedCommandCompletions,
 } from "@opengeni/runtime";
@@ -259,6 +262,8 @@ import {
   inputWaitReplyMessage,
   inputWaitReplyRefusal,
   latestDurableTurnMessageText,
+  isToolFailureStopHistoryItem,
+  toolFailureStopHistoryItem,
   toolFailureStopReplyMessage,
 } from "./input-wait-reply";
 import { waitForTurnOperation } from "./sandbox-provision";
@@ -837,6 +842,24 @@ export async function runTurnStreamAttempt(
         },
       });
       runInput = prepared.input;
+      // A retried or resumed attempt keeps the turn's failed tool calls
+      // (tool-failure-loop-guard.ts). Replayed once per attempt; optional.
+      await (async () =>
+        seedToolFailureLoopGuard(
+          agent,
+          await getSessionTurnHistoryTail(db, {
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: activeTurnId,
+            limit: 2 * CONSECUTIVE_TOOL_FAILURE_LIMIT,
+            types: ["function_call", "function_call_result"],
+          }),
+        ))().catch((error: unknown) => {
+        observability.warn("tool failure history read failed", {
+          ...safeErrorDiagnostic(error),
+          origin: "worker",
+        });
+      });
       historySink.providerArtifactCandidates = prepared.providerArtifactCandidates;
       historySink.seedHistoryFootprint(prepared.historyFootprint, prepared.historyRecovery);
       if (prepared.historyRecovery) {
@@ -3182,6 +3205,33 @@ export async function runTurnStreamAttempt(
         }),
     });
     await historySink.reconcileConversationTruth({ requireDurable: true });
+    // The harness's notice ends a stopped turn in history too, so the model's
+    // next turn sees how this one ended.
+    if (toolFailureStop) {
+      const [last] = await getSessionTurnHistoryTail(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        limit: 1,
+      });
+      if (!isToolFailureStopHistoryItem(last, finalOutput)) {
+        const appended = await appendSessionHistoryItems(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+          expectedExecutionGeneration: attempt.executionGeneration,
+          expectedAttemptId: input.attemptId,
+          items: [
+            {
+              position: await nextSessionHistoryPosition(db, input.workspaceId, input.sessionId),
+              item: toolFailureStopHistoryItem(finalOutput),
+            },
+          ],
+        });
+        if (!appended) return claimedResult({ status: "cancelled" });
+      }
+    }
     // Op-stream durability fence: the tool outputs are now durably in the
     // history store (a redispatch would NOT re-execute them), so this
     // turn's settled ops may advance their acked frontier — journal persist

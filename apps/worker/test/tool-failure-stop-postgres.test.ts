@@ -4,6 +4,7 @@ import {
   createDb,
   createSession,
   getSessionGoal,
+  getSessionHistoryItems,
   getSessionTurn,
   initializeSessionStartAtomically,
   listSessionEvents,
@@ -148,23 +149,30 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
       bus: new MemoryEventBus(),
       runtime,
     });
-    const result = await activities.runAgentTurn({
-      accountId: grant.accountId,
-      workspaceId,
-      sessionId: session.id,
-      workflowId: `session-${session.id}`,
-      workflowRunId: crypto.randomUUID(),
-      attemptId: crypto.randomUUID(),
-      trigger: { kind: "next" },
-    });
-    if (result.status === "unclaimed") throw new Error("Expected a claimed turn");
-    return {
-      model,
-      publishes,
-      turn: await getSessionTurn(client.db, workspaceId, result.turnId),
-      goal: await getSessionGoal(client.db, workspaceId, session.id),
-      events: turnContentEvents(await listSessionEvents(client.db, workspaceId, session.id)),
+    const attempt = async () => {
+      const result = await activities.runAgentTurn({
+        accountId: grant.accountId,
+        workspaceId,
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+      });
+      if (result.status === "unclaimed") throw new Error("Expected a claimed turn");
+      return {
+        result,
+        model,
+        publishes,
+        turn: await getSessionTurn(client.db, workspaceId, result.turnId),
+        goal: await getSessionGoal(client.db, workspaceId, session.id),
+        events: turnContentEvents(await listSessionEvents(client.db, workspaceId, session.id)),
+        history: (await getSessionHistoryItems(client.db, workspaceId, session.id)).map(
+          (row) => row.item,
+        ),
+      };
     };
+    return { ...(await attempt()), retry: attempt };
   }
 
   const failed = () => ({
@@ -203,6 +211,43 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
     expect(actual.goal?.rationale).toStartWith(NOTICE);
     const paused = actual.events.filter((event) => event.type === "goal.paused");
     expect(paused.map((event) => (event.payload as { actor?: string }).actor)).toEqual(["system"]);
+    // The notice ends the turn in history too, so the next turn's model sees it.
+    expect(actual.history.at(-1)).toMatchObject({
+      type: "message",
+      role: "assistant",
+      content: [{ type: "output_text", text: NOTICE }],
+    });
+  }, 60_000);
+
+  test("a replacement attempt keeps the failed calls its predecessor made", async () => {
+    const firstAttemptFailures = 6;
+    const publishStep = (index: number) => ({
+      output: [
+        functionCall("opengeni__sandbox_file_publish", { path: `r${index}.md` }, `c${index}`),
+      ],
+    });
+    const actual = await run(
+      [
+        ...Array.from({ length: firstAttemptFailures }, (_, index) => publishStep(index)),
+        { error: Object.assign(new Error("Service unavailable"), { status: 503 }) },
+        ...Array.from({ length: SAME_TOOL_FAILURE_LIMIT - firstAttemptFailures }, (_, index) =>
+          publishStep(firstAttemptFailures + index),
+        ),
+        { error: new Error("a stopped turn must never request another model step") },
+      ],
+      failed,
+    );
+    expect(actual.result.status).toBe("recovering");
+    const retried = await actual.retry();
+    expect(retried.result.turnId).toBe(actual.result.turnId);
+    expect(retried.turn?.executionGeneration).toBe(2);
+    expect(retried.turn?.status).toBe("completed");
+    expect(retried.publishes).toBe(SAME_TOOL_FAILURE_LIMIT);
+    expect(retried.model.calls).toBe(SAME_TOOL_FAILURE_LIMIT + 1);
+    expect(
+      retried.events.filter((event) => event.type === "turn.completed").map((e) => e.payload),
+    ).toEqual([{ output: NOTICE }]);
+    expect(retried.goal?.status).toBe("paused");
   }, 60_000);
 
   test("polling and failures followed by a success run to the model's own answer", async () => {

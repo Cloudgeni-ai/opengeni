@@ -51412,6 +51412,55 @@ export async function nextSessionHistoryPosition(
   });
 }
 
+/**
+ * The newest history items one turn recorded, oldest first: at most `limit`,
+ * of the given item `types` when set. Reads the turn's tail by position, so it
+ * stays cheap however long the session is.
+ */
+export async function getSessionTurnHistoryTail(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    limit: number;
+    types?: readonly string[];
+  },
+): Promise<Array<Record<string, unknown>>> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const rows = await scopedDb
+      .select({
+        item: schema.sessionHistoryItems.item,
+        itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+      })
+      .from(schema.sessionHistoryItems)
+      .where(
+        and(
+          eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+          eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          eq(schema.sessionHistoryItems.turnId, input.turnId),
+          ...(input.types
+            ? [
+                or(
+                  ...input.types.map(
+                    (type) => sql`${schema.sessionHistoryItems.item}->>'type' = ${type}`,
+                  ),
+                ),
+              ]
+            : []),
+        ),
+      )
+      .orderBy(desc(schema.sessionHistoryItems.position))
+      .limit(Math.max(0, Math.floor(input.limit)));
+    return rows
+      .reverse()
+      .map(
+        (row) =>
+          fromPostgresLosslessJson(row.item, row.itemCodecVersion) as Record<string, unknown>,
+      );
+  });
+}
+
 /** Persist socket refusal before HTTP dispatch, under the current attempt fence.
  * Every recovery path and worker replacement then inherits the same turn policy. */
 export async function markSessionTurnModelTransportHttpOnly(

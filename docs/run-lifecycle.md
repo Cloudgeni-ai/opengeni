@@ -5741,8 +5741,15 @@ since the last successful one. A failure is structural only: an error result
 arguments), the repeat guard's notice, a `tool_invoke` that ran nothing
 (counted for the tool it named), or a call to a tool that does not exist. A
 shell command that exits non-zero, a read of a failed command and an approval
-refusal are results, not failures. Any successful call resets every count, so
-retries that succeed, polling and exploration never reach a limit.
+refusal are results, not failures. A polling tool's failure (`command_read`,
+`command_wait`, `session_wait`, `wait_for_input`, `write_stdin`: a timeout or
+"still running") never counts. Any successful call resets every count, so
+retries that succeed, polling and exploration never reach a limit. The counts
+belong to the turn, not the attempt: before its first model request an attempt
+replays the turn's newest durable tool calls and results
+(`seedToolFailureLoopGuard`, read with `getSessionTurnHistoryTail`), so a
+retried or resumed attempt keeps them. A failed read of that history only
+loses the earlier counts; it never fails the turn.
 
 At 10 failed calls of one tool, or 20 failed calls in a row across tools, the
 guard ends the turn through the attempt's input-wait gate
@@ -5758,7 +5765,10 @@ or provider) the notice adds "Try another model for this chat.". An active goal
 pauses in the same commit with reason `continuation_failed` and the notice as
 rationale, so a continuation does not start the same loop again; directed input
 resumes it as for a failed continuation, and a prompt already waiting skips the
-pause. No event type, field, migration or model-facing text is added.
+pause. Before settling, the worker appends the notice to the turn's history as
+an assistant message, once, so the next turn's model sees how this one ended.
+Tools, `tool_choice`, the system prompt and every earlier request byte stay
+unchanged. No event type, field or migration is added.
 
 ## Goals — what makes long runs continue
 
