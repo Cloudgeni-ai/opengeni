@@ -6,7 +6,7 @@
 -- inbox item stays open. An MCP server's question about a call still
 -- alerts, as each round asks something new.
 --
--- The body is the latest definition (1987) plus the 2011 hunk; same
+-- The body is the latest definition (1987) plus the 2012 hunk; same
 -- signature, so owner and grants stay.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
@@ -74,7 +74,7 @@ BEGIN
     ) THEN
       v_rule := NULL;
     END IF;
-    -- 2011: approvals every one of which an earlier pause of this session
+    -- 2012: approvals every one of which an earlier pause of this session
     -- already named were pushed then.
     IF NEW.type = 'session.requiresAction' AND v_question_kind IS NULL
       AND jsonb_typeof(NEW.payload -> 'approvals') = 'array'

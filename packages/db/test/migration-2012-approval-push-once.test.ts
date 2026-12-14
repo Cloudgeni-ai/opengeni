@@ -21,7 +21,7 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
 
-const MIGRATION = "2011_approval_push_once.sql";
+const MIGRATION = "2012_approval_push_once.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 setDefaultTimeout(60_000);
@@ -138,7 +138,7 @@ async function bodies(owner: Person) {
   return rows.map((row) => row.payload.body);
 }
 
-describe("2011 one phone push per approval", () => {
+describe("2012 one phone push per approval", () => {
   test("is a rolling migration that replaces the trigger in place and keeps its guard", async () => {
     if (!client) return;
     const source = await Bun.file(new URL(`../drizzle/${MIGRATION}`, import.meta.url)).text();
