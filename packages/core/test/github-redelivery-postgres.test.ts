@@ -727,6 +727,9 @@ describe("GitHub webhook reconciler", () => {
     const moved = fakeGitHub();
     const changedAt = new Date(now - 30 * MINUTE);
     moved.add("former", 32 * MINUTE, 502);
+    // Sent to the former receiver, and redelivered here by hand, failing.
+    moved.add("retried", 35 * MINUTE, 502);
+    moved.add("retried", 5 * MINUTE, 502, true);
     const ours = moved.add("ours", 10 * MINUTE, 502);
     await shared!.admin`insert into github_webhook_reconciliations
         (app_id, next_run_at, settled_before)
@@ -761,7 +764,8 @@ describe("GitHub webhook reconciler", () => {
           drop column redelivery_scanned_through_at,
           drop column redelivery_scan_cursor,
           drop column redelivery_scan_top_at,
-          drop column redelivery_scan_failures`);
+          drop column redelivery_scan_failures,
+          drop column redelivery_settled_before`);
       await tx.unsafe(migration);
     });
     const scanFrom = async (app: string) =>
@@ -800,8 +804,12 @@ describe("GitHub webhook reconciler", () => {
     expect(github.redeliverCalls).toEqual([abandoned.id, failed.id]);
     expect(await old()).toEqual(before);
 
-    // From the receiver change exactly: not a minute before it.
+    // From the receiver change exactly: not a minute before it, and not a
+    // delivery first sent before it, though redelivered after.
     expect(await pass(moved)).toMatchObject({ caughtUp: true, redelivered: 1, unsettled: 1 });
+    expect(moved.redeliverCalls).toEqual([ours.id]);
+    moved.advance(5 * MINUTE);
+    expect(await pass(moved)).toMatchObject({ redelivered: 0 });
     expect(moved.redeliverCalls).toEqual([ours.id]);
     expect(await pass(late)).toMatchObject({ caughtUp: true, redelivered: 1 });
     expect(late.redeliverCalls).toEqual([listedLate.id]);
@@ -885,7 +893,7 @@ describe("GitHub webhook reconciler", () => {
         expect(
           await saveGitHubWebhookScanPage(client.db, appId, claim!.generation, {
             attempts: page,
-            position: { kind: "finished", through: new Date() },
+            position: { kind: "finished", through: new Date(), readAllKept: true },
           }),
         ).toBe(true);
       }

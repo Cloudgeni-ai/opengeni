@@ -318,7 +318,9 @@ export async function reconcileGitHubWebhookDeliveries(
                 ];
           }),
           position: caughtUp
-            ? { kind: "finished", through: topAt }
+            ? // Read back only to the App's cutoff: a delivery seen so far only
+              // through redeliveries had its first attempt before it.
+              { kind: "finished", through: topAt, readAllKept: floor <= keptSince }
             : { kind: "continue", cursor: page.nextCursor!, topAt },
         });
         if (!saved) {
