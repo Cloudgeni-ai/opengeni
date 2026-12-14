@@ -329,7 +329,7 @@ describe("sandbox reaper per-box timeout contract", () => {
       "browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue)",
     );
     expect(workerSource).toContain(
-      "...createWorkerWorkflowStarts(settings, trackedOrchestratorStarter(temporal.workflow))",
+      "...createWorkerWorkflowStarts(\n      settings,\n      trackedOrchestratorStarter(\n        temporal.workflow,",
     );
     expect(startsSource).toContain('workflow.start("sandboxReaperWorkflowV2"');
     expect(startsSource).toContain("workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID");

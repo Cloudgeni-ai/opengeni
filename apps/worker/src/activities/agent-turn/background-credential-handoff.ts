@@ -16,15 +16,31 @@ import {
 } from "../background-command-credentials";
 import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { StartBackgroundCommandCredentialRenewal } from "../types";
+import { TURN_QUIESCENCE_WATCHDOG_MS } from "./quiescence";
+
+/**
+ * What a refused renewal start leaves of its finalization stage's watchdog
+ * (TURN_QUIESCENCE_WATCHDOG_MS) for the last start and the removal after it.
+ */
+export const BACKGROUND_CREDENTIAL_START_WATCHDOG_MARGIN_MS = 60_000;
 
 /**
  * How long a refused renewal start (OrchestratorWorkspaceStartsNotReadyError:
- * this process does not route the workspace's starts yet) is retried: one
- * activation recheck, after which the engine starts here, plus time for the
- * engine and its job lanes to open. Nothing else starts the renewal later.
+ * this process does not route the workspace's starts yet) keeps being
+ * retried: until the workspace's starts are routed here, as long as
+ * finalization can wait in its own stage (`onStartRefused`) without its
+ * watchdog containing the worker. That is many activation rechecks
+ * (ORCHESTRATOR_ACTIVATION_RECHECK_MS), so an engine start that fails once
+ * or a few times and then opens still gets the renewal. Nothing else starts
+ * the renewal later.
  */
 export const BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS =
-  ORCHESTRATOR_ACTIVATION_RECHECK_MS + 15_000;
+  TURN_QUIESCENCE_WATCHDOG_MS - BACKGROUND_CREDENTIAL_START_WATCHDOG_MARGIN_MS;
+
+// The wait covers more than a few activation rechecks, by construction.
+if (BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS < 4 * ORCHESTRATOR_ACTIVATION_RECHECK_MS) {
+  throw new Error("The renewal start retry budget must cover several activation rechecks");
+}
 
 /** Waits doubling from 250 ms, at most 5 s each, adding up to `budgetMs`. */
 export function backgroundCredentialStartRetryDelaysMs(
@@ -84,6 +100,11 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
     },
   ) => Promise<"written" | "superseded">;
   onFailure?: (stage: "lookup" | "write" | "start", error: unknown) => void;
+  /**
+   * Once, when a start was refused and the handoff waits for the
+   * workspace's starts to be routed here (finalization's own stage).
+   */
+  onStartRefused?: () => void;
   hasRunningCommand?: typeof sessionHasRunningBackgroundCommandOnBox;
   now?: () => number;
   /** Waits between refused starts (BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS). */
@@ -149,6 +170,7 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
     } catch (error) {
       // Refused until this process routes the workspace's starts: retry, bounded.
       if (error instanceof OrchestratorWorkspaceStartsNotReadyError && attempt < delays.length) {
+        if (attempt === 0) input.onStartRefused?.();
         await sleep(delays[attempt]!);
         continue;
       }

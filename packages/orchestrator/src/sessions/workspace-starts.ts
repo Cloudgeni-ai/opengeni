@@ -1,7 +1,8 @@
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
-import type { Database } from "@opengeni/db";
+import { nestedPostgresSqlState, orchestratorJobsSchema, type Database } from "@opengeni/db";
 import type { OrchestratorBackend } from "../sql/sessions";
+import { orchestratorLatestRun } from "../sql/jobs";
 
 /** The `client.workflow` part a routed start uses: Temporal's, or the job engine's facade. */
 export type OrchestratorRoutedStarter = {
@@ -240,11 +241,19 @@ export class OrchestratorWorkspaceStartsNotReadyError extends Error {
  * default): the plain Temporal starter a process uses before its engine runs.
  * A start whose workspace (orchestratorStartWorkspaceId of its first
  * argument) `held` names is refused with OrchestratorWorkspaceStartsNotReadyError.
+ *
+ * With `retained`, a workspace's start under REJECT_DUPLICATE first looks
+ * its id up in the Postgres engine's retained history, as a routed start
+ * does, and is refused as a duplicate (WorkflowExecutionAlreadyStartedError)
+ * when a run is on record there: a workspace that moved back to Temporal and
+ * settled is not listed any more, and Temporal alone would start that id
+ * again (a once-a-day rig image refresh, a second time that day).
  */
 export function trackedOrchestratorStarter<W extends { start(...args: never[]): Promise<unknown> }>(
   workflow: W,
   inFlight: OrchestratorStartsInFlight = orchestratorStartsInFlight,
   held?: (workspaceId: string) => boolean,
+  retained?: OrchestratorRetainedRuns,
 ): W {
   return new Proxy(workflow, {
     get(target, property) {
@@ -252,19 +261,63 @@ export function trackedOrchestratorStarter<W extends { start(...args: never[]): 
       if (typeof value !== "function") return value;
       if (property === "start") {
         return (...args: never[]) => {
-          const [type, options] = args as unknown as [string, { args?: unknown[] } | undefined];
+          const [type, options] = args as unknown as [
+            string,
+            { args?: unknown[]; workflowId?: string; workflowIdReusePolicy?: string } | undefined,
+          ];
           const workspaceId = orchestratorStartWorkspaceId(options?.args?.[0]);
           if (workspaceId && held?.(workspaceId)) {
             return Promise.reject(new OrchestratorWorkspaceStartsNotReadyError(type, workspaceId));
           }
-          return inFlight.track(() =>
-            (value as (...a: never[]) => Promise<unknown>).apply(target, args),
-          );
+          const workflowId = options?.workflowId;
+          const checked =
+            retained &&
+            workspaceId &&
+            workflowId &&
+            reusePolicyName(options?.workflowIdReusePolicy) === "REJECT_DUPLICATE";
+          return inFlight.track(async () => {
+            if (checked) {
+              const status = await retained(workflowId);
+              if (status !== null) {
+                throw new WorkflowExecutionAlreadyStartedError(
+                  `Workflow execution already started on the Postgres engine (${status})`,
+                  workflowId,
+                  type,
+                );
+              }
+            }
+            return await (value as (...a: never[]) => Promise<unknown>).apply(target, args);
+          });
         };
       }
       return (value as (...a: unknown[]) => unknown).bind(target);
     },
   });
+}
+
+/** The status of the Postgres engine's latest retained run of a workflow id, or null. */
+export type OrchestratorRetainedRuns = (workflowId: string) => Promise<string | null>;
+
+/**
+ * The Postgres engine's retained runs, read without its engine (one indexed
+ * statement). A database without the job schema (42P01) or a role not
+ * granted it yet (42501) has no runs there.
+ */
+export function orchestratorRetainedRuns(db: Database, dbSchema: string): OrchestratorRetainedRuns {
+  const schema = orchestratorJobsSchema(dbSchema);
+  return async (workflowId) => {
+    try {
+      return await orchestratorLatestRun(db, schema, workflowId);
+    } catch (error) {
+      const code = nestedPostgresSqlState(error);
+      if (code === "42P01" || code === "42501") return null;
+      throw error;
+    }
+  };
+}
+
+function reusePolicyName(policy: string | undefined): string | undefined {
+  return policy?.replace(/^WORKFLOW_ID_REUSE_POLICY_/, "");
 }
 
 /**
@@ -323,7 +376,7 @@ export function workspaceRoutedWorkflowStart(input: {
 /** Whether a start with this id reuse policy is refused next to a run in `status`. */
 function refusedBy(policy: string | undefined, status: string): boolean {
   if (status === "RUNNING") return true;
-  const name = policy?.replace(/^WORKFLOW_ID_REUSE_POLICY_/, "");
+  const name = reusePolicyName(policy);
   if (name === "REJECT_DUPLICATE") return true;
   if (name === "ALLOW_DUPLICATE_FAILED_ONLY") return status === "COMPLETED";
   return false;

@@ -153,7 +153,11 @@ import {
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
-import { trackedOrchestratorStarter, type OrchestratorRoutedStarter } from "@opengeni/orchestrator";
+import {
+  orchestratorRetainedRuns,
+  trackedOrchestratorStarter,
+  type OrchestratorRoutedStarter,
+} from "@opengeni/orchestrator";
 import { sandboxLifecycleTaskQueue } from "./sandbox-reaper-contract";
 import { browserDeadlineCheckpointTaskQueue } from "./browser-deadline-checkpoint-contract";
 import { backgroundCommandCredentialsTaskQueue } from "./background-command-credentials-contract";
@@ -663,7 +667,18 @@ export async function createWorkerWorkflowSignaler(
     // Non-session starts, shared with the Postgres orchestrator's job starter;
     // each counted while in flight, so a workspace move is acknowledged only
     // after the starts that began before it (OrchestratorStartsInFlight).
-    ...createWorkerWorkflowStarts(settings, trackedOrchestratorStarter(temporal.workflow)),
+    // A REJECT_DUPLICATE id (the once-a-day rig image refresh) first looks
+    // for a run the Postgres engine retains: a workspace moved back from
+    // Postgres is not listed once its move settles.
+    ...createWorkerWorkflowStarts(
+      settings,
+      trackedOrchestratorStarter(
+        temporal.workflow,
+        undefined,
+        undefined,
+        orchestratorRetainedRuns(db, settings.dbSchema),
+      ),
+    ),
     temporalWorkflow: temporal.workflow,
     check: async () => {
       await connection.workflowService.getSystemInfo({});

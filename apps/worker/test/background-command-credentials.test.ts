@@ -27,9 +27,12 @@ import {
   type BackgroundCommandCredentialDeps,
 } from "../src/activities/background-command-credentials";
 import {
+  BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS,
   BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS,
+  BACKGROUND_CREDENTIAL_START_WATCHDOG_MARGIN_MS,
   handOffCloudIdentitiesToBackgroundCommands,
 } from "../src/activities/agent-turn/background-credential-handoff";
+import { TURN_QUIESCENCE_WATCHDOG_MS } from "../src/activities/agent-turn/quiescence";
 import {
   finalizeTurnAttempt,
   type TurnFinalizationDeps,
@@ -875,6 +878,46 @@ describe("turn end handoff", () => {
     expect(elapsed).toBe(total);
     expect(attempts).toBe(delays.length + 1);
     expect(failures).toEqual(["start"]);
+  });
+
+  // Review (PR #8574 round 11, r4908617389): the wait covered one activation
+  // check, so an engine start that failed at that check and opened at the next
+  // one still lost the renewal. The wait now lasts until the starts are
+  // routed, as long as finalization's own stage watchdog allows.
+  test("a refused renewal start waits through failed activation checks in its own finalization stage", async () => {
+    const total = BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0);
+    expect(total).toBe(BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS);
+    expect(total).toBeGreaterThanOrEqual(4 * ORCHESTRATOR_ACTIVATION_RECHECK_MS);
+    expect(total + BACKGROUND_CREDENTIAL_START_WATCHDOG_MARGIN_MS).toBe(
+      TURN_QUIESCENCE_WATCHDOG_MS,
+    );
+    // The engine fails to start at the first two checks and opens at the third.
+    const routedAtMs = 3 * ORCHESTRATOR_ACTIVATION_RECHECK_MS + 15_000;
+    let elapsed = 0;
+    let refusedStages = 0;
+    expect(
+      await handOffCloudIdentitiesToBackgroundCommands({
+        db: {} as never,
+        target: handoffTarget(),
+        background: () => background,
+        hasRunningCommand: async () => true,
+        write: async () => "written" as const,
+        start: async () => {
+          if (elapsed < routedAtMs) {
+            throw new OrchestratorWorkspaceStartsNotReadyError("start", "workspace-1");
+          }
+          return "started";
+        },
+        sleep: async (ms) => void (elapsed += ms),
+        onStartRefused: () => {
+          refusedStages += 1;
+        },
+      }),
+    ).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(routedAtMs);
+    expect(elapsed).toBeLessThan(routedAtMs + 5_000);
+    // One stage for the whole wait, entered before the first wait.
+    expect(refusedStages).toBe(1);
   });
 });
 

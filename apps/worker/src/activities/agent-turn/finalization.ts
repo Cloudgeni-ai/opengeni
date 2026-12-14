@@ -342,6 +342,9 @@ async function finalizeTurnAttemptSteps(
             onSettledAttemptFence: () => undefined,
           });
         },
+        // Waiting for the workspace's starts to be routed here gets its own
+        // stage, so the whole wait runs under a fresh watchdog.
+        onStartRefused: () => monitor.enter("credential_handoff"),
         onFailure: (stage, error) => {
           observability.warn("run credentials could not be kept for background commands", {
             "opengeni.session_id": input.sessionId,

@@ -696,7 +696,11 @@ engine again.
 routed by workspace first describes its workflow id on the other engine and
 is refused as a duplicate while a run is open there, as within one engine,
 so a run that outlives a move (a recording deletion the recovery sweep
-starts again, for one) never gets a second run beside it. Only two starts
+starts again, for one) never gets a second run beside it. A worker whose
+engine does not run (a move back settled, so the workspace is not listed
+any more) looks a `REJECT_DUPLICATE` id up in the job schema's retained
+history before starting it on Temporal, so the day's failed rig image
+rebuild does not run again on the next turn. Only two starts
 of one id on both sides of the switch would race (the one routed by the old
 view still waiting on its lookup while the other looks up, finds nothing and
 starts), so while a workspace is listed (any engine or state) its routed
@@ -727,8 +731,9 @@ workspace its own last check found held (on Postgres, acknowledged to
 switch there, or moving back and not settled, since its Postgres work may
 still run) fails with a retryable
 `OrchestratorWorkspaceStartsNotReadyError` instead of going to Temporal;
-a background-credential renewal retries it for one activation check
-plus 15 s (45 s), and the video,
+a background-credential renewal keeps retrying it, in a finalization stage
+of its own, until the starts are routed (at most 4 min, one minute inside
+that stage's 5 min watchdog: eight activation checks), and the video,
 title and recording sweeps and the next turn's rig refresh start the
 others again. A move still waiting for acknowledgement is not held: it
 cannot switch before this process acknowledges it, after its tracked

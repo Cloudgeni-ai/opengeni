@@ -613,25 +613,38 @@ export class OrchestratorJobs {
     workflowId: string,
     handle: Database = this.db,
   ): Promise<OrchestratorWorkflowStatus | null> {
-    const [latest] = await rawRows<{ state: string; output: OrchestratorWorkflowOutcome | null }>(
-      handle,
-      sql`
+    return await orchestratorLatestRun(handle, this.schema, workflowId);
+  }
+}
+
+/**
+ * The status of the latest run of `workflowId` in the job schema `schema`
+ * (orchestratorJobsSchema), or null when none is retained. Needs no pg-boss
+ * instance: a process whose engine does not run reads it too.
+ */
+export async function orchestratorLatestRun(
+  handle: Database,
+  schema: string,
+  workflowId: string,
+): Promise<OrchestratorWorkflowStatus | null> {
+  const [latest] = await rawRows<{ state: string; output: OrchestratorWorkflowOutcome | null }>(
+    handle,
+    sql`
       select state::text as state, output
-      from ${sql.identifier(this.schema)}.job_common
+      from ${sql.identifier(schema)}.job_common
       where name = any(${sql.raw(`array[${ORCHESTRATOR_JOB_QUEUE_NAMES.map((name) => `'${name}'`).join(",")}]`)})
         and singleton_key = ${workflowId}
       order by created_on desc
       limit 1
     `,
-    );
-    if (!latest) return null;
-    if (latest.state === "created" || latest.state === "retry" || latest.state === "active") {
-      return "RUNNING";
-    }
-    if (latest.state === "completed" && latest.output?.workflowStatus !== "failed")
-      return "COMPLETED";
-    return "FAILED";
+  );
+  if (!latest) return null;
+  if (latest.state === "created" || latest.state === "retry" || latest.state === "active") {
+    return "RUNNING";
   }
+  if (latest.state === "completed" && latest.output?.workflowStatus !== "failed")
+    return "COMPLETED";
+  return "FAILED";
 }
 
 /** Construct (not start) a pg-boss instance for one process role. */

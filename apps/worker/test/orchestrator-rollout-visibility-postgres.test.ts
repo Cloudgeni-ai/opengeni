@@ -7,6 +7,7 @@ import {
   createOrchestratorStartsInFlight,
   orchestratorPostgresOverdueWork,
   orchestratorPostgresOwnedWork,
+  orchestratorRetainedRuns,
   recordOrchestratorCutoverMarker,
   trackedOrchestratorStarter,
 } from "@opengeni/orchestrator";
@@ -29,6 +30,7 @@ import {
   ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC,
 } from "../src/orchestrator/runtime";
 import { createWorkerWorkflowStarts, workspaceRoutedWorkerStarts } from "../src/workflow-starts";
+import { rigProviderImageRefreshWorkflowId } from "../src/activities/rig-provider-image-refresh";
 
 // What operators see while the Postgres orchestrator runs, or should
 // (docs/postgres-orchestrator.md §3, §5), without a Temporal server:
@@ -511,5 +513,78 @@ describe("Postgres orchestrator rollout visibility", () => {
       await operator.close();
       await shared.admin.unsafe(`delete from ${SCHEMA}.orchestrator_workspace_engines`);
     }
+  }, 60_000);
+
+  // Review (PR #8574 round 11, r4912189789): once a move back settles, the
+  // workspace is not listed and a dormant worker starts its work on Temporal
+  // directly, which does not know the run the Postgres engine retains. The
+  // day's failed rig image rebuild then ran again on the next turn.
+  test("a rig image refresh that failed on Postgres is not started again on Temporal the same day after the move back settles", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const jobs = new OrchestratorJobs(boss!, db, {
+      dbSchema: SCHEMA,
+      workflows: ORCHESTRATOR_WORKFLOWS,
+    });
+    const workspaceId = crypto.randomUUID();
+    const versionId = crypto.randomUUID();
+    const contentHash = `sha256:${"a".repeat(64)}`;
+    // The day's automatic rebuild ran on Postgres and failed.
+    const workflowId = rigProviderImageRefreshWorkflowId({ versionId, contentHash });
+    await jobs.startWorkflow({
+      workflowType: "rigVerificationWorkflow",
+      workflowId,
+      input: { workspaceId, versionId },
+    });
+    await shared.admin.unsafe(
+      `update ${orchestratorJobsSchema(SCHEMA)}.job
+         set state = 'failed', completed_on = now() where singleton_key = $1`,
+      [workflowId],
+    );
+    expect(await jobs.latestRun(workflowId)).toBe("FAILED");
+    const started: string[] = [];
+    // The worker entry's Temporal client (apps/worker/src/index.ts).
+    const temporal = trackedOrchestratorStarter(
+      {
+        start: async (_type: string, options: { workflowId: string }) => {
+          started.push(options.workflowId);
+        },
+      },
+      createOrchestratorStartsInFlight(),
+      undefined,
+      orchestratorRetainedRuns(db, SCHEMA),
+    );
+    // The move back settled: nothing is held, the engine is not running.
+    const starts = workspaceRoutedWorkerStarts(
+      createWorkerWorkflowStarts({ temporalTaskQueue: "opengeni" }, temporal as never),
+      () => undefined,
+      () => false,
+    );
+    expect(
+      await starts.startRigProviderImageRefresh!({ workspaceId, versionId, contentHash }),
+    ).toBe("already_running");
+    expect(started).toEqual([]);
+    // Another version has no run on record: it starts on Temporal.
+    const otherVersion = crypto.randomUUID();
+    expect(
+      await starts.startRigProviderImageRefresh!({
+        workspaceId,
+        versionId: otherVersion,
+        contentHash,
+      }),
+    ).toBe("started");
+    expect(started).toEqual([
+      rigProviderImageRefreshWorkflowId({ versionId: otherVersion, contentHash }),
+    ]);
+    // Other reuse policies start without the lookup (a session title).
+    expect(
+      await starts.startSessionTitleWorkflow!({
+        accountId: crypto.randomUUID(),
+        workspaceId,
+        operationId: crypto.randomUUID(),
+      }),
+    ).toBe("started");
+    // A database without the job schema has no runs there.
+    expect(await orchestratorRetainedRuns(db, "og_no_such_schema")(workflowId)).toBeNull();
   }, 60_000);
 });
