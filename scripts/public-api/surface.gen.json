@@ -33234,6 +33234,7 @@
         "$.groups[].channelId": "string! null",
         "$.groups[].chats": "integer?",
         "$.groups[].failed": "integer!",
+        "$.groups[].foldedChats": "integer?",
         "$.groups[].queued": "integer!",
         "$.groups[].total": "integer!",
         "$.groups[].unread": "integer!",
@@ -47379,6 +47380,8 @@
       "recentSessionsWithOpened": "value",
       "relativeTimeLabel": "value",
       "resolveRenameSubmission": "value",
+      "scheduledRunsOf": "value",
+      "scheduledTaskIdOf": "value",
       "SESSION_AUTOMATION_WAIT_LABEL": "value",
       "SESSION_GROUP_LABELS": "value",
       "SESSION_GROUP_ORDER": "value",
@@ -48380,6 +48383,10 @@
       "ResizeHandle": "value",
       "ResizeHandleProps": "type"
     },
+    "@opengeni/react/ui/review-changes": {
+      "ReviewChange": "type",
+      "ReviewChanges": "value"
+    },
     "@opengeni/react/ui/revision-history": {
       "previousContent": "value",
       "Revision": "type",
@@ -48492,6 +48499,14 @@
     },
     "@opengeni/react/ui/skeleton": {
       "Skeleton": "value"
+    },
+    "@opengeni/react/ui/skill-revision-changes": {
+      "readSkillBase": "value",
+      "SkillBaseState": "type",
+      "SkillRevisionChanges": "value",
+      "SkillRevisionContent": "type",
+      "SkillRevisionFiles": "value",
+      "SkillUpdateChanges": "value"
     },
     "@opengeni/react/ui/stat-tile": {
       "sparklinePoints": "value",

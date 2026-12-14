@@ -19,6 +19,7 @@ import {
 } from "@tanstack/react-router";
 import { Toaster } from "sonner";
 import { ArtifactsRoute } from "@opengeni/react/app/routes/artifacts";
+import { APP_PAGE_ROUTE, AppPages } from "@opengeni/react/app/routes/app-page";
 import { SiteViewRoute } from "@opengeni/react/app/routes/site-view";
 import { SessionEditableArtifactsWorkspace } from "@opengeni/react/app/components/session/editable-artifacts-workspace";
 import {
@@ -151,7 +152,9 @@ const root = createRootRoute({
         <main className="flex h-dvh min-w-0 bg-bg text-fg">
           <Rail />
           <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <Outlet />
+            <AppPages>
+              <Outlet />
+            </AppPages>
           </section>
         </main>
         <Toaster />
@@ -265,8 +268,9 @@ const session = createRoute({
     );
   },
 });
+const app = createRoute({ getParentRoute: () => root, path: APP_PAGE_ROUTE });
 const router = createRouter({
-  routeTree: root.addChildren([preview, library, site, session]),
+  routeTree: root.addChildren([preview, library, site, app, session]),
 });
 Reflect.set(window, "siteNavigationRouter", router);
 void router.navigate({

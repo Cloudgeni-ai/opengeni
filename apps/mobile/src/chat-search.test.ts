@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatSession as Session, Workspace } from "@opengeni/sdk";
 
-import { chatParentTitle, parentsToRead, rankChatSearch } from "./chat-search";
+import { chatParentTitle, parentsToRead, rankChatSearch, workspacesToSearch } from "./chat-search";
+import { ChatDirectory, searchTitle } from "./chat-directory";
+import { createSessionListCache } from "./session-list-cache";
+import { createHydratedPersistenceAdapter } from "../../../packages/react-native/src/adapters";
 
 /*
  * The phone's chat search dropped every sub-agent chat, so a sub-agent chat
@@ -34,6 +37,123 @@ const workspaces = [
 const lead = chat("lead", "Release lead");
 
 describe("phone chat search", () => {
+  test("loaded chats match immediately, but only real visits set priority and survive restart", async () => {
+    const disk = new Map<string, string>();
+    const storage = (account: string) =>
+      createHydratedPersistenceAdapter(
+        {
+          getAllKeys: async () => [...disk.keys()],
+          multiGet: async (keys) => keys.map((key) => [key, disk.get(key) ?? null] as const),
+          setItem: async (key, value) => {
+            disk.set(key, value);
+          },
+          removeItem: async (key) => {
+            disk.delete(key);
+          },
+        },
+        account,
+      );
+    const first = storage("one");
+    const lists = createSessionListCache(first);
+    await first.hydrate();
+    const opened = chat("opened", "Invoices", {
+      workspaceId: ELSEWHERE,
+      initialMessage: "not on disk",
+    });
+    lists.rememberLists(ELSEWHERE, {
+      home: { pinned: [], sessions: [chat("home", "Invoices home", { workspaceId: ELSEWHERE })] },
+    });
+    lists.rememberSessionRow(opened, { focused: true });
+    lists.rememberSessionRow(chat("background", "Invoices in background"), { focused: false });
+    lists.directory.remember([chat("result", "Invoices result")]);
+    const search = (directory: ChatDirectory) =>
+      rankChatSearch({
+        directory,
+        currentWorkspaceId: HERE,
+        workspaces,
+        query: "invoices",
+        local: [chat("here", "Invoices")],
+        remote: [],
+      }).chats.map((hit) => hit.session.id);
+    expect(search(lists.directory)).toEqual(["opened", "here", "result", "background", "home"]);
+    expect(lists.directory.recentWorkspaces).toEqual([ELSEWHERE]);
+    lists.directory.visit(
+      chat("pending", "New conversation", {
+        titleSource: null,
+        initialMessage: "not on disk either",
+      }),
+    );
+    await first.flush();
+    expect([...disk.values()].join()).not.toContain("not on disk");
+    const second = storage("two");
+    await second.hydrate();
+    const otherAccount = createSessionListCache(second);
+    expect(otherAccount.cachedLists(ELSEWHERE)).toEqual({});
+    expect(search(otherAccount.directory)).toEqual(["here"]);
+    const restarted = storage("one");
+    await restarted.hydrate();
+    const restored = createSessionListCache(restarted).directory;
+    expect(search(restored)).toEqual(["opened", "here"]);
+    expect(restored.rows.size).toBe(1);
+    expect(restored.recentWorkspaces).toEqual([ELSEWHERE]);
+    await restarted.invalidate();
+    restored.visit(chat("late", "After sign-out"));
+    await restarted.flush();
+    expect(disk.size).toBe(0);
+  });
+
+  test("a rename replaces the remembered match once and inaccessible workspaces disappear", () => {
+    const directory = new ChatDirectory();
+    const older = chat("a", "Old title", { workspaceId: ELSEWHERE });
+    directory.visit(older);
+    const latest = {
+      ...older,
+      title: "Revised plan",
+      displayTitle: "Revised plan",
+      archived: true,
+      updatedAt: "2026-12-02T10:00:00Z",
+    };
+    directory.remember([latest]);
+    directory.remember([older]);
+    const input = {
+      query: "revised",
+      directory,
+      local: [],
+      remote: [{ row: latest, workspaceId: ELSEWHERE }],
+      workspaces,
+      currentWorkspaceId: HERE,
+    };
+    const hits = rankChatSearch(input).chats;
+    expect(hits).toHaveLength(1);
+    expect(searchTitle(hits[0]!.session)).toBe("Revised plan");
+    expect(hits[0]!.session.archived).toBe(true);
+    expect(rankChatSearch({ ...input, query: "old", remote: [] }).chats).toEqual([]);
+    expect(
+      rankChatSearch({ ...input, query: "old", remote: [{ row: older, workspaceId: ELSEWHERE }] })
+        .chats,
+    ).toEqual([]);
+    const remaining = workspaces.slice(0, 1);
+    expect(rankChatSearch({ ...input, workspaces: remaining }).chats).toEqual([]);
+    expect(workspacesToSearch(HERE, remaining, directory.recentWorkspaces)).toEqual([HERE]);
+  });
+
+  test("a bad saved list does not block search; only the latest 50 visits are restored", () => {
+    let value = "bad json";
+    const storage = {
+      getItem: () => value,
+      setItem: (_key: string, text: string) => {
+        value = text;
+      },
+    };
+    const directory = new ChatDirectory(storage);
+    for (let i = 0; i < 55; i++) directory.visit(chat(String(i), `Notes ${i}`));
+    directory.visit(chat("20", "Renamed"));
+    const restored = new ChatDirectory(storage);
+    expect(restored.recent.slice(0, 2)).toEqual(["20", "54"]);
+    expect(restored.recent.length).toBe(50);
+    expect(searchTitle(restored.rows.get("20")!)).toBe("Renamed");
+    expect(restored.rows.has("4")).toBe(false);
+  });
   test("a sub-agent chat the server finds lists below the chats", () => {
     const workers = [1, 2, 3, 4].map((index) =>
       chat(`worker-${index}`, `Deploy worker ${index}`, {

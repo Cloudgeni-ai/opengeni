@@ -1,5 +1,29 @@
 # @opengeni/ogtool
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/codemode@6.56.0
+- @opengeni/contracts@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/codemode@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/codemode@6.55.0
+
 ## 6.54.0
 
 ### Patch Changes

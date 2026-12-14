@@ -21,6 +21,7 @@ import {
   runCredentialCommandDirectory,
   runCredentialHomeCommandDirectory,
 } from "./azure-cli-sign-in";
+import { GOOGLE_CLOUD_CLI_CREDENTIAL_VARIABLE, googleCloudCliWrapper } from "./google-cloud-cli";
 
 const MAX_ENVIRONMENT_ENTRIES = 256;
 const MAX_ENVIRONMENT_VALUE_BYTES = 64 * 1024;
@@ -858,19 +859,33 @@ async function materializeRunCredentialsUnscoped(
     material.fileEnvironment,
     AZURE_CLI_FEDERATED_TOKEN_VARIABLE,
   );
+  // A GCP identity puts the runtime's `gcloud` there too, which installs the
+  // CLI on first use when the box has none (see google-cloud-cli.ts).
+  const googleCloudCli = Object.prototype.hasOwnProperty.call(
+    material.fileEnvironment,
+    GOOGLE_CLOUD_CLI_CREDENTIAL_VARIABLE,
+  );
+  const wrappers = [
+    ...(azureCliSignIn ? [{ tool: "az", content: () => azureCliSignInWrapper(root) }] : []),
+    ...(googleCloudCli ? [{ tool: "gcloud", content: googleCloudCliWrapper }] : []),
+  ];
   const commandDirectory = runCredentialCommandDirectory(root);
   const homeCommandDirectory = runCredentialHomeCommandDirectory(options.sessionId);
-  if (azureCliSignIn) {
-    if (
-      !Object.prototype.hasOwnProperty.call(material.environment, "AZURE_CONFIG_DIR") &&
-      !Object.prototype.hasOwnProperty.call(material.fileEnvironment, "AZURE_CONFIG_DIR")
-    ) {
-      environmentLines.push(`export AZURE_CONFIG_DIR=${shellQuote(azureCliConfigDirectory(root))}`);
-    }
-    // The wrapper sits in whichever of the two directories the box can
+  if (
+    azureCliSignIn &&
+    !Object.prototype.hasOwnProperty.call(material.environment, "AZURE_CONFIG_DIR") &&
+    !Object.prototype.hasOwnProperty.call(material.fileEnvironment, "AZURE_CONFIG_DIR")
+  ) {
+    environmentLines.push(`export AZURE_CONFIG_DIR=${shellQuote(azureCliConfigDirectory(root))}`);
+  }
+  if (wrappers.length > 0) {
+    // The wrappers sit in whichever of the two directories the box can
     // execute from (see below).
+    const inCommandDirectory = wrappers
+      .map(({ tool }) => `[ -f ${shellQuote(`${commandDirectory}/${tool}`)} ]`)
+      .join(" || ");
     environmentLines.push(
-      `if [ -f ${shellQuote(`${commandDirectory}/az`)} ]; then _opengeni_az_bin=${shellQuote(commandDirectory)}; else _opengeni_az_bin=${homeCommandDirectory}; fi`,
+      `if ${inCommandDirectory}; then _opengeni_az_bin=${shellQuote(commandDirectory)}; else _opengeni_az_bin=${homeCommandDirectory}; fi`,
       'case ":$PATH:" in *":$_opengeni_az_bin:"*) ;; *) PATH="$_opengeni_az_bin:$PATH" ;; esac',
       "unset _opengeni_az_bin",
     );
@@ -883,54 +898,56 @@ async function materializeRunCredentialsUnscoped(
     ),
     `chmod -- 0600 ${shellQuote(`${stage}/env`)}`,
   );
-  // Moves the written wrapper (`.az-<nonce>` in the command directory, or
+  // Moves a written wrapper (`.<tool>-<nonce>` in the command directory, or
   // `source` first) to where `az` runs from: the command directory, or HOME
   // when the box mounts /tmp noexec, like the box's other CLI wrappers.
-  const wrapperName = `.az-${nonce}`;
-  const installAzureCliWrapper = (source?: string): string[] => [
-    ...(source
-      ? [
-          `mkdir -p -- ${shellQuote(commandDirectory)}`,
-          `chmod -- 0700 ${shellQuote(commandDirectory)}`,
-          `mv -f -- ${source} ${shellQuote(`${commandDirectory}/${wrapperName}`)}`,
-        ]
-      : []),
-    `chmod -- 0700 ${shellQuote(`${commandDirectory}/${wrapperName}`)}`,
-    `if ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${AZURE_CLI_WRAPPER_PROBE} 2>/dev/null; then`,
-    `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${shellQuote(`${commandDirectory}/az`)}`,
-    `  rm -rf -- ${homeCommandDirectory}`,
-    "else",
-    `  mkdir -p -- ${homeCommandDirectory}`,
-    `  chmod -- 0700 ${homeCommandDirectory}`,
-    `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${homeCommandDirectory}/${wrapperName}`,
-    `  mv -f -- ${homeCommandDirectory}/${wrapperName} ${homeCommandDirectory}/az`,
-    `  rm -f -- ${shellQuote(`${commandDirectory}/az`)}`,
-    "fi",
-  ];
-  // The turn installs the wrapper. A background generation keeps it, and puts
-  // it back at the same path when an earlier generation without Azure removed
-  // it (a renewal that failed past its cutoff, then recovered): it stages one
-  // and moves it in only once it owns `live` (see below).
-  const stagedWrapper = `${stage}/az-wrapper`;
-  if (azureCliSignIn && !background) {
-    steps.push(
-      `mkdir -p -- ${shellQuote(commandDirectory)}\nchmod -- 0700 ${shellQuote(commandDirectory)}`,
-      ...credentialFileWriteSteps(commandDirectory, wrapperName, azureCliSignInWrapper(root)),
-      installAzureCliWrapper().join("\n"),
+  const installCliWrapper = (tool: string, source?: string): string[] => {
+    const wrapperName = `.${tool}-${nonce}`;
+    return [
+      ...(source
+        ? [
+            `mkdir -p -- ${shellQuote(commandDirectory)}`,
+            `chmod -- 0700 ${shellQuote(commandDirectory)}`,
+            `mv -f -- ${source} ${shellQuote(`${commandDirectory}/${wrapperName}`)}`,
+          ]
+        : []),
+      `chmod -- 0700 ${shellQuote(`${commandDirectory}/${wrapperName}`)}`,
+      `if ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${AZURE_CLI_WRAPPER_PROBE} 2>/dev/null; then`,
+      `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${shellQuote(`${commandDirectory}/${tool}`)}`,
+      `  rm -f -- ${homeCommandDirectory}/${tool}`,
+      `  rmdir -- ${homeCommandDirectory} 2>/dev/null || :`,
+      "else",
+      `  mkdir -p -- ${homeCommandDirectory}`,
+      `  chmod -- 0700 ${homeCommandDirectory}`,
+      `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${homeCommandDirectory}/${wrapperName}`,
+      `  mv -f -- ${homeCommandDirectory}/${wrapperName} ${homeCommandDirectory}/${tool}`,
+      `  rm -f -- ${shellQuote(`${commandDirectory}/${tool}`)}`,
+      "fi",
+    ];
+  };
+  // The turn installs the wrappers. A background generation keeps them, and
+  // puts one back at the same path when an earlier generation without its
+  // cloud removed it (a renewal that failed past its cutoff, then recovered):
+  // it stages one and moves it in only once it owns `live` (see below).
+  const restoreCliWrappers: string[] = [];
+  for (const { tool, content } of wrappers) {
+    if (!background) {
+      steps.push(
+        `mkdir -p -- ${shellQuote(commandDirectory)}\nchmod -- 0700 ${shellQuote(commandDirectory)}`,
+        ...credentialFileWriteSteps(commandDirectory, `.${tool}-${nonce}`, content()),
+        installCliWrapper(tool).join("\n"),
+      );
+      continue;
+    }
+    const stagedWrapper = `${stage}/${tool}-wrapper`;
+    steps.push(...credentialFileWriteSteps(stage, `${tool}-wrapper`, content()));
+    restoreCliWrappers.push(
+      `if [ ! -f ${shellQuote(`${commandDirectory}/${tool}`)} ] && [ ! -f ${homeCommandDirectory}/${tool} ]; then`,
+      ...installCliWrapper(tool, shellQuote(stagedWrapper)).map((line) => `  ${line}`),
+      "fi",
+      `rm -f -- ${shellQuote(stagedWrapper)}`,
     );
   }
-  if (azureCliSignIn && background) {
-    steps.push(...credentialFileWriteSteps(stage, "az-wrapper", azureCliSignInWrapper(root)));
-  }
-  const restoreAzureCliWrapper =
-    azureCliSignIn && background
-      ? [
-          `if [ ! -f ${shellQuote(`${commandDirectory}/az`)} ] && [ ! -f ${homeCommandDirectory}/az ]; then`,
-          ...installAzureCliWrapper(shellQuote(stagedWrapper)).map((line) => `  ${line}`),
-          "fi",
-          `rm -f -- ${shellQuote(stagedWrapper)}`,
-        ]
-      : [];
 
   for (const file of material.files) {
     const directory = `${stage}/files`;
@@ -959,8 +976,11 @@ async function materializeRunCredentialsUnscoped(
   const keepsAzure = (options.keepLiveDirectories ?? []).some(
     (directory) => directory === "azure" || directory.startsWith("azure/"),
   );
-  const azureCliRemoval = `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : ` ${shellQuote(commandDirectory)} ${homeCommandDirectory}`}`;
-  const azureCliCleanup =
+  // A wrapper goes with its cloud; the directories go once they are empty.
+  const removeCliWrapper = (tool: string) =>
+    `rm -f -- ${shellQuote(`${commandDirectory}/${tool}`)} ${homeCommandDirectory}/${tool}; rmdir -- ${shellQuote(commandDirectory)} ${homeCommandDirectory} 2>/dev/null || :`;
+  const azureCliRemoval = `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : `; ${removeCliWrapper("az")}`}`;
+  const cliWrapperCleanup =
     !azureCliSignIn || options.prunePreviousGenerations === true
       ? keepsAzure
         ? [
@@ -968,6 +988,17 @@ async function materializeRunCredentialsUnscoped(
           ]
         : [azureCliRemoval]
       : [];
+  // Kept GCP files keep gcloud the same way.
+  const keepsGcp = (options.keepLiveDirectories ?? []).some(
+    (directory) => directory === "gcp" || directory.startsWith("gcp/"),
+  );
+  if (!googleCloudCli) {
+    cliWrapperCleanup.push(
+      keepsGcp
+        ? `if [ ! -d "$_opengeni_credential_root/versions/$_opengeni_credential_version_name/files/gcp" ]; then ${removeCliWrapper("gcloud")}; fi`
+        : removeCliWrapper("gcloud"),
+    );
+  }
   if (background) {
     steps.push(
       [
@@ -984,7 +1015,7 @@ async function materializeRunCredentialsUnscoped(
         "else",
         // Carried over from the generation `live` names, which is this attempt's.
         ...keep.map((line) => `  ${line}`),
-        ...restoreAzureCliWrapper.map((line) => `  ${line}`),
+        ...restoreCliWrappers.map((line) => `  ${line}`),
         '  mv -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name" "$_opengeni_credential_root/versions/$_opengeni_credential_version_name"',
         '  rm -f -- "$_opengeni_credential_root/.live-next"',
         '  ln -s -- "versions/$_opengeni_credential_version_name" "$_opengeni_credential_root/.live-next"',
@@ -995,7 +1026,7 @@ async function materializeRunCredentialsUnscoped(
         '    [ -e "$candidate" ] || continue',
         '    [ "${candidate##*/}" = "$_opengeni_credential_version_name" ] || rm -rf -- "$candidate"',
         "  done",
-        ...azureCliCleanup.map((line) => `  ${line}`),
+        ...cliWrapperCleanup.map((line) => `  ${line}`),
         "fi",
         ...pointerLockReleaseCommands(),
       ].join("\n"),
@@ -1046,7 +1077,7 @@ async function materializeRunCredentialsUnscoped(
                 "done",
               ]
             : []),
-      ...azureCliCleanup,
+      ...cliWrapperCleanup,
       ...pointerLockReleaseCommands(),
     ].join("\n"),
   );

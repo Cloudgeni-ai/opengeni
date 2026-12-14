@@ -1,5 +1,24 @@
 # @opengeni/contracts
 
+## 6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- 4303499: Session list totals read with `scheduledRuns: "group"` add `groups[].foldedChats`: the rows the folded project page lists, with each automation's runs counted once, so a project's count can match its rows. `groups[].chats` is unchanged and still counts each run on its own. `scheduledTaskIdOf` and `scheduledRunsOf` move to `@opengeni/react/session-list-model` so native lists fold runs by the web rail's rule, and the native session row shows how many runs an automation's row stands for. The phone app's chats menu now folds automation runs into one row, as the web rail does.
+- f9b4ca2: Approving an update to a Skill now shows what changes instead of the whole new file. The Skill card in a chat, the "Save this Skill?" question and Knowledge > Review show the name and description as old → new. Each added, removed or changed file follows with its added and removed lines, and unchanged lines fold behind "Show N unchanged lines". It scrolls inside the card, so Save stays in reach. If the current version can't be read, the review says so, shows the proposed files and offers Retry. A new Skill still shows its files. These views share one changes view with agent, setting, app and connection update approvals. In that view, an added or removed blank line now shows and counts as a change; only unchanged blank lines are left out. In markdown, lines inside a fenced block show as written in the mono face, a nested bullet keeps its indent, and a change markdown would render the same (such as a heading's level) shows as written. A Skill file whose line endings change says "Line endings change to CRLF" (or LF), so a script converted to CRLF doesn't read as unchanged. In a file that mixes line endings, each CRLF line reads with a ␍ mark, so an ending that changes on any line shows in the diff. A large change draws 400 rows at first, with the rest behind "Show more · N lines left", so a big added file opens quickly; the +N/−N counts still cover the whole change. The diffs in one approval share those 400 rows in order; a file past them shows its name and counts, with "Show changes" to draw it. Opened unchanged lines show 400 at a time in place, with "Hide unchanged lines" to fold them again, so opening them never pushes a change out of view. `DiffView` takes `initialRows` for this. Word highlights are worked out only for the rows drawn (`buildDiffRows(lines, context, { words: false })` with `drawnRowWords`), within a work budget per page; a pair past it, or one that would split into more than 120 highlights, shows as whole lines, and a diff starts over when its text changes. The diffs in one approval share that word work and their line alignment; a file past the alignment budget shows its name and "Show changes", and is compared when opened, so a small edit never reads as a rewrite. The diffs in one approval also share a budget of 100,000 lines built up front; a file past it, such as a large deleted file, shows its counts and is built when opened. A file too large to compare line by line says so next to its counts, and its rows are built only when opened too; `DiffView` takes `stats` to show those counts first. A file that starts with no rows is diffed into rows only when opened. In SKILL.md, the text after the metadata stays as written, so removing a blank line there shows.
+
+  `HumanInputForm`'s `loadSkillReview` is also called for an update, with `revisionId` set to the reference's `expectedRevisionId`. That read is used only when it returns exactly that revision.
+
+  On React Native, the "Save this Skill?" question shows the same preview through the new `HumanInputCard` `loadSkillReview` prop, which `NativeSessionScreen` provides from its client. As on the web, Save waits until that exact proposal has been read and checked. An update approval's Details also show what changes. The details include the "Changed since this was requested" notice and "Also sets …". The values sent stay one tap away. A screen reader hears each changed line as "Added: …" or "Removed: …".
+
+## 6.55.0
+
+### Patch Changes
+
+- daead38: Session list totals (`includeTotals`) now also say how many active, unpinned top-level chats each project holds, as `groups[].chats`: what that project's page (`channelId`) lists of active chats with the same filters, except that each automation run counts on its own and Site conversations count one by one when `siteConversations` lists them. Archived chats never count. `total` keeps counting sub-agent chats too. Older servers leave `chats` out. The phone app's chats menu uses it to show each project's real count and load the rest of a long project.
+
 ## 6.54.0
 
 ### Minor Changes

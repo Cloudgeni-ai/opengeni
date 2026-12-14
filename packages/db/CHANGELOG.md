@@ -1,5 +1,52 @@
 # @opengeni/db
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/subscriptions@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- 4303499: Session list totals read with `scheduledRuns: "group"` add `groups[].foldedChats`: the rows the folded project page lists, with each automation's runs counted once, so a project's count can match its rows. `groups[].chats` is unchanged and still counts each run on its own. `scheduledTaskIdOf` and `scheduledRunsOf` move to `@opengeni/react/session-list-model` so native lists fold runs by the web rail's rule, and the native session row shows how many runs an automation's row stands for. The phone app's chats menu now folds automation runs into one row, as the web rail does.
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/codemode@6.55.1
+  - @opengeni/codex@6.55.1
+  - @opengeni/config@6.55.1
+  - @opengeni/observability@6.55.1
+  - @opengeni/vaults@6.55.1
+  - @opengeni/network@6.55.1
+  - @opengeni/subscriptions@6.55.1
+  - @opengeni/xai-subscription@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- daead38: Session list totals (`includeTotals`) now also say how many active, unpinned top-level chats each project holds, as `groups[].chats`: what that project's page (`channelId`) lists of active chats with the same filters, except that each automation run counts on its own and Site conversations count one by one when `siteConversations` lists them. Archived chats never count. `total` keeps counting sub-agent chats too. Older servers leave `chats` out. The phone app's chats menu uses it to show each project's real count and load the rest of a long project.
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/codemode@6.55.0
+  - @opengeni/codex@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/observability@6.55.0
+  - @opengeni/vaults@6.55.0
+  - @opengeni/network@6.55.0
+  - @opengeni/subscriptions@6.55.0
+  - @opengeni/xai-subscription@6.55.0
+
 ## 6.54.0
 
 ### Patch Changes

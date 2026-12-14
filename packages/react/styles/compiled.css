@@ -1961,6 +1961,9 @@
 :where(.og-root).max-h-\[min\(28rem\,55vh\)\],:where(.og-root) .max-h-\[min\(28rem\,55vh\)\] {
     max-height: min(28rem, 55vh);
   }
+:where(.og-root).max-h-\[min\(28rem\,60vh\)\],:where(.og-root) .max-h-\[min\(28rem\,60vh\)\] {
+    max-height: min(28rem, 60vh);
+  }
 :where(.og-root).max-h-\[min\(28rem\,var\(--radix-popover-content-available-height\)\)\],:where(.og-root) .max-h-\[min\(28rem\,var\(--radix-popover-content-available-height\)\)\] {
     max-height: min(28rem, var(--radix-popover-content-available-height));
   }
@@ -10424,6 +10427,11 @@
       height: calc(var(--spacing) * 11);
     }
   }
+:where(.og-root).max-sm\:h-auto,:where(.og-root) .max-sm\:h-auto {
+    @media (width < 40rem) {
+      height: auto;
+    }
+  }
 :where(.og-root).max-sm\:w-9,:where(.og-root) .max-sm\:w-9 {
     @media (width < 40rem) {
       width: calc(var(--spacing) * 9);
@@ -10609,6 +10617,11 @@
 :where(.og-root).max-sm\:opacity-100,:where(.og-root) .max-sm\:opacity-100 {
     @media (width < 40rem) {
       opacity: 100%;
+    }
+  }
+:where(.og-root).max-\[13rem\]\:hidden,:where(.og-root) .max-\[13rem\]\:hidden {
+    @media (width < 13rem) {
+      display: none;
     }
   }
 :where(.og-root).min-\[400px\]\:hidden,:where(.og-root) .min-\[400px\]\:hidden {

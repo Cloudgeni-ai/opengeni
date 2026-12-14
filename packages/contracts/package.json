@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/contracts",
-  "version": "6.54.0",
+  "version": "6.56.0",
   "description": "Shared zod schemas and wire-contract types for the Opengeni API.",
   "license": "Apache-2.0",
   "repository": {
@@ -377,6 +377,10 @@
     "./text-diff": {
       "types": "./src/text-diff.ts",
       "default": "./src/text-diff.ts"
+    },
+    "./skill-revision-changes": {
+      "types": "./src/skill-revision-changes.ts",
+      "default": "./src/skill-revision-changes.ts"
     },
     "./target-wording": {
       "types": "./src/target-wording.ts",
