@@ -2048,16 +2048,31 @@ describe("allowance writes take no workspace-wide lock (2013)", () => {
     });
     const commitUsage = await holdUsage(scope, 101);
     await until(expiresAt);
-    // The settlement commits while the edit waits for it.
-    const committing = Bun.sleep(150).then(commitUsage);
-    const started = Date.now();
-    await grantWorkspaceCredits(app.db, { ...scope, operationId: "after-expiry", credits: 5 });
-    const waited = Date.now() - started;
-    await committing;
+    // The settlement commits while the edit is seen polling for it. Without
+    // the poll the edit finishes first.
+    const state = { edited: false };
+    const editing = grantWorkspaceCredits(app.db, {
+      ...scope,
+      operationId: "after-expiry",
+      credits: 5,
+    }).then(() => {
+      state.edited = true;
+    });
+    const deadline = Date.now() + 10_000;
+    while (!state.edited) {
+      if (Date.now() > deadline) throw new Error("the edit neither polled nor finished in 10 s");
+      const [polling] = await shared.admin`select count(*)::int as n from pg_stat_activity
+        where wait_event='PgSleep' and query like '%usage_allowance_command%' and pid<>pg_backend_pid()`;
+      if (polling!.n > 0) break;
+      await Bun.sleep(5);
+    }
+    const editedBeforeCommit = state.edited;
+    await commitUsage();
+    await within(10_000, editing);
     // Main: the grant waited for the settlement's lock, so the usage counted
     // at its settlement, before the expiry, and left the new grant alone.
-    expect({ waited: waited >= 100, read: await rawUsage(scope) }).toMatchObject({
-      waited: true,
+    expect({ editedBeforeCommit, read: await rawUsage(scope) }).toMatchObject({
+      editedBeforeCommit: false,
       read: { used: 101, includedUsed: 1, grantsUsed: 100, grantsRemaining: 5 },
     });
   });
