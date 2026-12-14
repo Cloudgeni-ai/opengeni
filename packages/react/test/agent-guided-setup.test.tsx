@@ -1704,6 +1704,7 @@ test("the setup chat asks nothing about scope, looks first and proposes its plan
   expect(instructions).toContain("take a first look as this agent. Read only");
   expect(instructions).toContain("save its plan with agent_setup_plan_save");
   expect(instructions).toContain("Don't repeat the plan in your message");
+  expect(instructions).toContain("without that tool, write the plan in your message instead");
   expect(instructions).toContain("save the whole plan again after each change they agree to");
   expect(instructions).toContain("Never say a change is saved unless it was saved.");
   expect(instructions).not.toMatch(/three to five/iu);

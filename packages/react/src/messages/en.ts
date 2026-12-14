@@ -6829,6 +6829,8 @@ export const englishMessages = {
   "timeline.toolStep.runCommand.running": "Running a command",
   "timeline.toolStep.runSchedule.done": "Ran an automation",
   "timeline.toolStep.runSchedule.running": "Running an automation",
+  "timeline.toolStep.saveAgentPlan.done": "Saved its plan",
+  "timeline.toolStep.saveAgentPlan.running": "Saving its plan",
   "timeline.toolStep.saveBotTemplate.done": "Made an agent",
   "timeline.toolStep.saveBotTemplate.running": "Making an agent",
   "timeline.toolStep.saveGuide.done": "Saved a skill",
