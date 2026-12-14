@@ -10,6 +10,7 @@ import {
 import {
   getScheduledTaskIncludingDeleted,
   markScheduledTaskTemporalSpecSynced,
+  readScheduledTaskClockRevision,
   withWorkspaceRls,
   type Database,
 } from "@opengeni/db";
@@ -228,7 +229,12 @@ async function handoverStep(
       await recordScheduleSpecCurrent(tx, live);
       return { kind: "continue" };
     }
-    await finishMoveToTemporal(temporal, live, row);
+    await finishMoveToTemporal(
+      temporal,
+      live,
+      row,
+      await readScheduledTaskClockRevision(tx, { workspaceId: live.workspaceId, taskId: live.id }),
+    );
     await recordScheduleSpecCurrent(tx, live);
     await deleteScheduledTaskOrchestration(tx, task.id);
     return { kind: "continue" };
@@ -339,10 +345,14 @@ export async function recordScheduleSpecCurrent(
   tx: Database,
   task: Pick<ScheduledTask, "id" | "workspaceId">,
 ): Promise<void> {
-  await markScheduledTaskTemporalSpecSynced(tx, {
-    workspaceId: task.workspaceId,
-    taskId: task.id,
-  }).catch(() => undefined);
+  const identity = { workspaceId: task.workspaceId, taskId: task.id };
+  // Recorded only for the task's current clock (main's #8936): a stale
+  // revision would leave the mark unrecorded.
+  await readScheduledTaskClockRevision(tx, identity)
+    .then((clockRevision) =>
+      markScheduledTaskTemporalSpecSynced(tx, { ...identity, clockRevision }),
+    )
+    .catch(() => undefined);
 }
 
 function identityOf(task: ScheduledTask) {
@@ -471,10 +481,13 @@ async function finishMoveToTemporal(
   temporal: ScheduledTaskTemporalPort,
   task: ScheduledTask,
   row: ScheduledTaskOrchestration,
+  clockRevision: number,
 ): Promise<void> {
   if (row.handover?.direction !== "to_temporal")
     throw new Error("Not a schedule moving to Temporal");
-  await temporal.upsert(task);
+  // The schedule's fires carry the task's current clock revision, as the
+  // API's own Temporal schedule writes do.
+  await temporal.upsert(task, clockRevision);
   const description = await temporal.describe(task.temporalScheduleId);
   if (!description) throw new Error("The Temporal schedule was not created");
   const applied = appliedScheduleOf(task);

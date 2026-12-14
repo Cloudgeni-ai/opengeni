@@ -16,6 +16,11 @@ export type ScheduledTaskFireWorkflowInput = ScheduledTaskFireWorkflowBase &
   (
     | {
         triggerType: "scheduled";
+        /**
+         * The task's clock revision when this fire's schedule was written
+         * (Temporal) or enqueued (Postgres). Absent means zero.
+         */
+        clockRevision?: number;
         agentRunUsageIdempotencyKey?: never;
         initiator?: never;
         credentialRestriction?: never;
@@ -47,6 +52,9 @@ export function scheduledTaskDispatchInput(
     taskId: input.taskId,
     producerKey,
   };
+  if (input.triggerType === "scheduled" && input.clockRevision !== undefined) {
+    return { ...base, triggerType: input.triggerType, clockRevision: input.clockRevision };
+  }
   if (input.triggerType === "scheduled" || input.triggerType === "event") {
     return { ...base, triggerType: input.triggerType };
   }

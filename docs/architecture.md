@@ -277,7 +277,7 @@ blocked by I/O flushes when it settles; fast reads keep the normal cadence.
 More than 512 dirty IDs becomes the existing
 content-free reconcile-all hint; reconnect generations still discard stale reads.
 
-Session-list hints stay out of the writers' transactions (migration 2014). A
+Session-list hints stay out of the writers' transactions (migration 2015). A
 transaction that calls `pg_notify` takes a database-wide lock at commit and
 holds it until its commit record is flushed, so notifying in every list write
 made all such commits in the cluster run one at a time: the first limit on
@@ -1826,10 +1826,12 @@ explicit. Narrow message edits and server-owned retargeting preserve omitted dat
 execution-digest comparisons guard concurrent edits. See
 [scheduling messages and editing destinations](scheduled-task-access.md#scheduling-a-message-in-a-chat).
 
-`apps/api/src/temporal-schedule-sync.ts` serializes Temporal schedule writes and
-deletion cleanup across API replicas, reading the current task after acquiring
-the lock. Failed writes compensate only the exact saved task; concurrent edits
-remain intact. Transport failures can still have an unknown remote outcome.
+Schedule saves commit a reconciliation receipt with the task. Under the same
+per-schedule lock as deletion, `apps/api/src/temporal-schedule-sync.ts` reads
+the task, clock revision and receipt together. It retires only that receipt.
+Failed writes compensate only the exact saved task; transport failures can
+still have an unknown remote outcome. Fresh clock admission checks the
+revision under the task lock; accepted producer replay keeps its snapshot.
 
 Pre-admission refusals are immutable [run receipts](scheduled-admission-diagnostics.md); key-created schedules are ownerless; see [runs waiting on a person](scheduled-task-access.md#runs-waiting-on-a-person).
 

@@ -38,7 +38,8 @@ export type TemporalScheduledTaskSchedule = {
  */
 export type ScheduledTaskTemporalPort = {
   withDeadline<T>(deadline: number, work: () => Promise<T>): Promise<T>;
-  upsert(task: ScheduledTask): Promise<void>;
+  /** Writes the schedule; its fires carry `clockRevision`. */
+  upsert(task: ScheduledTask, clockRevision: number): Promise<void>;
   /** Idempotent: an absent schedule is already removed. */
   remove(temporalScheduleId: string): Promise<void>;
   /** Null when the schedule does not exist. */
@@ -91,14 +92,14 @@ const OVERLAP: Record<ScheduleOverlap, ScheduleOverlapPolicy> = {
 export function createTemporalSchedulePort(input: {
   schedule: Pick<ScheduleClient, "getHandle" | "list">;
   withDeadline<T>(deadline: number, work: () => Promise<T>): Promise<T>;
-  upsert(task: ScheduledTask): Promise<void>;
+  upsert(task: ScheduledTask, clockRevision: number): Promise<void>;
   remove(temporalScheduleId: string): Promise<void>;
 }): ScheduledTaskTemporalPort {
   const bounded = <T>(work: () => Promise<T>) =>
     input.withDeadline(Date.now() + CALL_TIMEOUT_MS, work);
   return {
     withDeadline: (deadline, work) => input.withDeadline(deadline, work),
-    upsert: (task) => bounded(() => input.upsert(task)),
+    upsert: (task, clockRevision) => bounded(() => input.upsert(task, clockRevision)),
     remove: (temporalScheduleId) => bounded(() => input.remove(temporalScheduleId)),
     async describe(temporalScheduleId) {
       try {

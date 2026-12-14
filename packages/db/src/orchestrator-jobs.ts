@@ -1,5 +1,5 @@
 /**
- * The schema migration 2010 creates the Postgres orchestrator's pg-boss job
+ * The schema migration 2011 creates the Postgres orchestrator's pg-boss job
  * queue in, per data schema: opengeni_jobs for public, `<schema>_jobs`
  * otherwise. The one source for the orchestrator, role provisioning and the
  * migration (whose DO block holds ORCHESTRATOR_JOBS_SCHEMA_SQL verbatim; a test

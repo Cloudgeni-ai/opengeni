@@ -54,6 +54,7 @@ import {
   getBillingBalance,
   getActiveSessionHistoryItems,
   getLatestRunState,
+  getScheduledTaskForTemporalSync,
   getSessionHistoryItems,
   listSessions,
   listOutstandingSessionSystemUpdates,
@@ -4471,10 +4472,14 @@ describe("worker activities integration", () => {
       ),
     ).toBe(true);
 
+    // Resuming advances the clock; a fire from the resynchronized schedule
+    // carries that revision.
+    const resumed = await getScheduledTaskForTemporalSync(dbClient.db, grant.workspaceId, task.id);
     const second = await activities.dispatchScheduledTaskRun({
       workspaceId: grant.workspaceId,
       taskId: task.id,
       triggerType: "scheduled",
+      clockRevision: resumed!.clockRevision,
       producerKey: `worker-activity-${crypto.randomUUID()}`,
     });
     expect(second).toMatchObject({ action: "signal", sessionId: first.sessionId });

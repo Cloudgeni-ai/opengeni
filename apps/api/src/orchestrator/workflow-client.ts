@@ -64,7 +64,7 @@ export type TemporalScheduleWriters = {
   synchronizer: ScheduledTaskSynchronizer;
   schedule: Pick<ScheduleClient, "getHandle" | "list">;
   withDeadline<T>(deadline: number, work: () => Promise<T>): Promise<T>;
-  upsert(task: ScheduledTask): Promise<void>;
+  upsert(task: ScheduledTask, clockRevision: number): Promise<void>;
   remove(temporalScheduleId: string): Promise<void>;
 };
 

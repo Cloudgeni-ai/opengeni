@@ -59,7 +59,7 @@ target.
   again once the marker is gone, the list is empty and Postgres owns nothing
   (§3 Rollback, §3.1). A failed start is retried at the next
   check, and a failed check is logged with its cause (one expected SQLSTATE
-  42501 right after migration 2009, before role provisioning grants the
+  42501 right after migration 2010, before role provisioning grants the
   table), and the first check that succeeds again logs one info line. When
   the one statement fails with 42501 or 42P01, the check runs one statement
   per table and names only a table whose own statement failed: without
@@ -112,7 +112,7 @@ suites listed in §5.
    without it). Hints go out after commit from a per-process sender.
    The session-list trigger that the turn activities fire on both engines
    queues its hints for the API listeners to send after commit as well
-   (migration 2014, "Session-list hints" in `docs/architecture.md`).
+   (migration 2015, "Session-list hints" in `docs/architecture.md`).
 
 **Session state machine** (one row in `orchestrator_sessions`):
 
@@ -257,11 +257,11 @@ idempotent step chains whose activities already tolerate a retry, while a
 turn must never run twice and pg-boss has no fencing token (§6).
 
 - **Engine.** pg-boss 12.41.0 in-process, schema `opengeni_jobs`
-  (`<schema>_jobs` for a dedicated data schema) created by migration 2010
+  (`<schema>_jobs` for a dedicated data schema) created by migration 2011
   from its construction plan (`orchestratorJobsSchema` in
   `packages/db/src/orchestrator-jobs.ts` is the one definition of the name).
   A public install and one in schema `opengeni` both map to `opengeni_jobs`,
-  so 2010 refuses with a clear error when that schema already holds a queue,
+  so 2011 refuses with a clear error when that schema already holds a queue,
   and when the name would pass 63 bytes. The runtime starts with `migrate: false` and
   gets DML, never CREATE. pg-boss uses the process's own postgres.js pool, so
   it opens no connections and uses no LISTEN.
@@ -344,7 +344,7 @@ turn must never run twice and pg-boss has no fencing token (§6).
 ### 2.4 User schedules
 
 A task's owner and scheduler state live in `scheduled_task_orchestration`
-(migration 2011, workspace-scoped like the task); a task without a row is
+(migration 2012, workspace-scoped like the task); a task without a row is
 Temporal's. A content-free companion row in
 `scheduled_task_orchestration_claims` (ids, owner, `next_fire_at`, a tick's
 short claim, an unfinished-handover flag) lets control workers find due
@@ -523,7 +523,7 @@ rolling forward, readiness answers 503 until this release's
 then every process warns every 30 s that it cannot read the process
 registry and the workspace list.
 
-Migrations 2009–2013 only add tables and the pg-boss schema, with no
+Migrations 2010–2014 only add tables and the pg-boss schema, with no
 SECURITY DEFINER routine, so the previous release runs beside this one on
 the same database.
 
@@ -532,7 +532,7 @@ the same database.
 With the deployment default `OPENGENI_ORCHESTRATOR=temporal`, single
 workspaces can run on the Postgres engine, both engines side by side in the
 same processes. The list is the table `orchestrator_workspace_engines`
-(migration 2012): per workspace the target `engine`, the move `state`
+(migration 2013): per workspace the target `engine`, the move `state`
 (`moving`, `settled`) and `effective_at`. It changes without a deploy, only
 through the operator script (no public API or UI):
 
@@ -571,7 +571,7 @@ process whose engine is not running. `move … postgres` refuses while no
 process is registered.
 
 **Process registry.** Every API and worker process of this release
-registers in `orchestrator_processes` (migration 2013): role, release,
+registers in `orchestrator_processes` (migration 2014): role, release,
 `OPENGENI_ORCHESTRATOR_DRAIN`, whether its Postgres engine runs, when it
 last read the list and which waiting moves that read contained
 (`moves_seen`). A dormant process registers with its 30 s check (the
@@ -843,7 +843,7 @@ The application owns every workflow name and policy: `@opengeni/core`
 | Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/`, `stuck/`, `activation.ts` (dormant engine) |
 | Workflows on top | `packages/core/src/orchestrator-workflows.ts` (catalogue), `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
 | API wiring | `apps/api/src/orchestrator/` (workflow client, job starts) |
-| Migrations | `packages/db/drizzle/2009_*` (sessions), `2010_*` (pg-boss), `2011_*` (schedules), `2012_*` (per-workspace list), `2013_*` (process registry), `2014_*` (session-list hints) |
+| Migrations | `packages/db/drizzle/2010_*` (sessions), `2011_*` (pg-boss), `2012_*` (schedules), `2013_*` (per-workspace list), `2014_*` (process registry), `2015_*` (session-list hints) |
 | Operator scripts | `scripts/operator/orchestrator-workspace-engine.ts` (§3.1), `scripts/operator/bench-postgres-orchestrator.ts` |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
 

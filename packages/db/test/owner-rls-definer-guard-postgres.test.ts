@@ -702,7 +702,7 @@ test("owner routines never resolve a name through the caller's temporary schema"
     where c.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname <> 'information_schema'
       and (n.nspname = 'pg_catalog' or n.nspname !~ '^pg_')`;
   const namesIn = new Map<string, Set<string>>();
-  // The orchestrator's job queue (pg-boss, migration 2010) is not data: no
+  // The orchestrator's job queue (pg-boss, migration 2011) is not data: no
   // data routine names its tables (job, queue, version, ...), and its own
   // routines are held to pg_temp last above. Its names would only match
   // same-named columns here.

@@ -4,6 +4,7 @@ import {
   readScheduledTaskBillingOrigin,
   canonicalSecretPermissions,
   claimScheduledTaskFire,
+  ObsoleteScheduledTaskFire,
   enqueueScheduledTaskScheduleReconciliation,
   readScheduledTaskScheduleSpec,
   reserveScheduledTaskStartSlot,
@@ -372,14 +373,19 @@ async function claimClockFire(
   db: Database,
   task: ScheduledTask,
   producerKey: string,
+  clockRevision: number | undefined,
 ): Promise<boolean> {
   const firedAt = scheduledFireNominalTime(producerKey);
   const schedule = task.schedule;
+  if (schedule.type === "manual" && (firedAt || clockRevision !== undefined)) {
+    throw new ObsoleteScheduledTaskFire();
+  }
   if (!firedAt || (schedule.type !== "interval" && schedule.type !== "calendar")) return true;
   const claim = await claimScheduledTaskFire(db, {
     workspaceId: task.workspaceId,
     taskId: task.id,
     firedAt,
+    clockRevision: clockRevision ?? 0,
     nextFireAt: scheduledClockNextFireAt(schedule, firedAt),
     // The occurrence: Temporal's extra fires around a clock change (Oslo
     // 01:30 again at 02:30 summer time) belong to the occurrence that already
@@ -674,10 +680,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       if (!task) {
         return { action: "deleted" };
       }
+      const clock =
+        input.triggerType === "scheduled" ? { clockRevision: input.clockRevision ?? 0 } : {};
       if (
         input.triggerType === "scheduled" &&
         task.status === "active" &&
-        !(await claimClockFire(db, task, stableProducerKey))
+        !(await claimClockFire(db, task, stableProducerKey, input.clockRevision))
       ) {
         return { action: "blocked", reason: "scheduled_fire_merged" };
       }
@@ -686,6 +694,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           return { action: "blocked", reason: "scheduled_task_paused" };
         }
         const run = await createScheduledTaskRun(db, {
+          ...clock,
           workspaceId: task.workspaceId,
           taskId: task.id,
           triggerType: input.triggerType,
@@ -761,6 +770,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           `[scheduled-task] refused occurrence of ${task.id} (revision ${task.authorityRevision}): ${reason}: ${detail}`,
         );
         const receipt = await recordScheduledTaskAdmissionRefusal(db, {
+          ...clock,
           workspaceId: task.workspaceId,
           taskId: task.id,
           taskAuthorityRevision: task.authorityRevision,
@@ -1116,6 +1126,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       }
       if (taskConnections instanceof ConnectionAccountSelectionError) {
         const receipt = await recordScheduledTaskAdmissionFailure(db, {
+          ...clock,
           workspaceId: task.workspaceId,
           taskId: task.id,
           taskAuthorityRevision: task.authorityRevision,
@@ -1808,6 +1819,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           };
         }
         let run = await createScheduledTaskRun(dispatchDb, {
+          ...clock,
           runId: admittedRunId,
           workspaceId: task.workspaceId,
           taskId: task.id,
@@ -2764,6 +2776,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       const { db } = await services();
       try {
         await recordScheduledTaskAdmissionRefusal(db, {
+          ...(input.triggerType === "scheduled" ? { clockRevision: input.clockRevision ?? 0 } : {}),
           workspaceId: input.workspaceId,
           taskId: input.taskId,
           triggerType: input.triggerType,
@@ -2794,6 +2807,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           },
         });
       } catch (error) {
+        if (error instanceof ObsoleteScheduledTaskFire) return;
         // A workspace deleted while dispatch was retrying has no run history.
         if (!(error instanceof WorkspaceNotFoundError && error.workspaceId === input.workspaceId)) {
           throw error;
@@ -2803,7 +2817,21 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
     dispatchScheduledTaskRun: async (input: DispatchScheduledTaskRunInput) => {
       const result = await retryScheduledTaskAdmission(() =>
         activities.dispatchScheduledTaskRun(input),
-      );
+      ).catch(async (error: unknown): Promise<DispatchScheduledTaskRunResult> => {
+        if (!(error instanceof ObsoleteScheduledTaskFire)) throw error;
+        // A concurrent delivery may have committed before the edit. Recover
+        // only that immutable producer; never retry a stale fresh dispatch.
+        if (
+          await getScheduledTaskRunByProducerKey((await services()).db, {
+            workspaceId: input.workspaceId,
+            taskId: input.taskId,
+            triggerType: input.triggerType,
+            producerKey: scheduledTaskRunProducerKey(input),
+          })
+        )
+          return activities.dispatchScheduledTaskRun(input);
+        return { action: "blocked", reason: "scheduled_fire_obsolete" };
+      });
       // A pull request event's run that was refused before its chat started
       // says so on the pull request (scheduled-refusal-pr-comments.ts). Best
       // effort and not awaited: GitHub's latency never holds up dispatch.

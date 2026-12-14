@@ -1400,8 +1400,8 @@ describe("orchestrator fault-injection selection", () => {
       "packages/orchestrator/src/sessions/coordinator.ts",
       "apps/worker/src/orchestrator/runtime.ts",
       "apps/api/src/orchestrator/workflow-client.ts",
-      "packages/db/drizzle/2009_orchestrator_sessions.sql",
-      "packages/db/drizzle/2011_scheduled_task_orchestration.sql",
+      "packages/db/drizzle/2010_orchestrator_sessions.sql",
+      "packages/db/drizzle/2012_scheduled_task_orchestration.sql",
       "test/fault-injection/run.ts",
     ])
       expect(createImpactPlan([path]).faultInjectionRequired).toBe(true);

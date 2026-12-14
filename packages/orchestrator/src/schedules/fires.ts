@@ -1,4 +1,4 @@
-import type { Database } from "@opengeni/db";
+import { readScheduledTaskClockRevision, type Database } from "@opengeni/db";
 import type { OrchestratorJobs } from "../sql/jobs";
 import type { ScheduledTaskOrchestration } from "../sql/schedules";
 import { scheduledActionWorkflowId } from "./calculator";
@@ -23,7 +23,10 @@ import {
  * gives a Schedule's action (`<temporal schedule id>-workflow-<RFC 3339
  * nominal time>`), started with REJECT_DUPLICATE. The fire workflow uses
  * that id as the run's producer key, so a nominal time fired by both
- * backends records one run.
+ * backends records one run. A fire carries the task's clock revision when
+ * it is enqueued (omitted while it is zero), so a fire still queued when the
+ * timing rule changes, or the task is paused, creates no run, as a Temporal
+ * fire of the replaced schedule does (docs/scheduled-task-access.md).
  *
  * This module only imports types from the job queue; the caller passes the
  * OrchestratorJobs instance it constructed.
@@ -96,6 +99,8 @@ export async function advanceScheduledTaskFires(input: {
   const started: string[] = [];
   const alreadyStarted: string[] = [];
   let runningFireKey = row.overlapPolicy === "allow_all" ? null : row.runningFireKey;
+  const clockRevision =
+    result.starts.length > 0 ? await readScheduledTaskClockRevision(tx, row) : 0;
   for (const nominalMs of result.starts) {
     const workflowId = scheduledActionWorkflowId(row.temporalScheduleId, nominalMs);
     const outcome = await jobs.startWorkflow(
@@ -107,6 +112,7 @@ export async function advanceScheduledTaskFires(input: {
           workspaceId: row.workspaceId,
           taskId: row.taskId,
           triggerType: "scheduled",
+          ...(clockRevision === 0 ? {} : { clockRevision }),
         },
         idReusePolicy: "REJECT_DUPLICATE",
       },

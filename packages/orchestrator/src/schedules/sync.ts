@@ -4,6 +4,7 @@ import { appliedScheduleOf } from "./state";
 import { applyScheduledTaskSchedule, type ScheduledFireJobs } from "./fires";
 import {
   getScheduledTaskIncludingDeleted,
+  readScheduledTaskClockRevision,
   withWorkspaceRls,
   WorkspaceNotFoundError,
   type Database,
@@ -170,13 +171,21 @@ export function createOrchestratedScheduleSynchronizer(input: {
         }
         throw new Error("The Temporal engine owns this schedule but does not run here");
       }
+      // The Temporal schedule's fires carry the task's clock revision, so a
+      // fire of a spec written before a later timing edit is fenced off.
+      const clockRevision = live
+        ? await readScheduledTaskClockRevision(tx, {
+            workspaceId: live.workspaceId,
+            taskId: live.id,
+          })
+        : 0;
       await temporal.withDeadline(Date.now() + WRITE_TIMEOUT_MS, async () => {
         if (!live) {
           await temporal.remove(task.temporalScheduleId);
           return;
         }
         const { deletedAt: _deletedAt, ...latest } = live;
-        await temporal.upsert(latest);
+        await temporal.upsert(latest, clockRevision);
       });
       if (live) await recordScheduleSpecCurrent(tx, live);
       if (!live && row) await deleteScheduledTaskOrchestration(tx, task.id);

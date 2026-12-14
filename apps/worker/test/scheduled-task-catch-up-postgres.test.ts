@@ -138,6 +138,73 @@ async function runCount(task: ScheduledTask) {
   return (await listScheduledTaskRuns(client.db, task.workspaceId, task.id)).length;
 }
 
+test("old clock fires cannot run a later one-shot, manual task or resumed clock", async () => {
+  const task = await syncTask({ type: "interval", everySeconds: 3600 });
+  const at = new Date(Math.ceil(Date.now() / HOUR_MS) * HOUR_MS);
+  const edit = (change: Parameters<typeof updateScheduledTask>[3]) =>
+    updateScheduledTask(client.db, task.workspaceId, task.id, change);
+  const old = {
+    workspaceId: task.workspaceId,
+    taskId: task.id,
+    triggerType: "scheduled" as const,
+    producerKey: fireKey(task, at),
+  };
+  const dispatch = (clockRevision?: number) =>
+    scheduler().dispatchScheduledTaskRun({
+      ...old,
+      ...(clockRevision === undefined ? {} : { clockRevision }),
+    });
+  const stale = { action: "blocked", reason: "scheduled_fire_obsolete" };
+  await edit({
+    schedule: {
+      type: "once",
+      runAt: new Date(at.getTime() + 8 * HOUR_MS).toISOString(),
+      timeZone: "UTC",
+    },
+  });
+  expect(await dispatch()).toEqual(stale);
+  await edit({ schedule: { type: "manual" } });
+  expect(await dispatch(1)).toEqual(stale);
+  await edit({ schedule: task.schedule });
+  await edit({ status: "paused" });
+  await edit({ status: "active" });
+  expect(await dispatch(3)).toEqual(stale);
+  await scheduler().recordScheduledTaskDispatchFailure({ ...old, clockRevision: 3 });
+  expect(await runCount(task)).toBe(0);
+  await edit({ schedule: task.schedule, name: "New instructions", status: "active" });
+  const accepted = await dispatch(5);
+  expect(accepted).toMatchObject({ action: "handed_off" });
+  await edit({ schedule: { type: "manual" } });
+  expect(await dispatch(5)).toEqual(accepted);
+  expect(await runCount(task)).toBe(1);
+}, 180_000);
+
+test("a fire waiting on a concurrent edit rechecks the committed clock under the task lock", async () => {
+  const task = await syncTask({
+    type: "once",
+    runAt: new Date(Date.now() + HOUR_MS).toISOString(),
+    timeZone: "UTC",
+  });
+  let delivery: ReturnType<typeof fire> | undefined;
+  await shared.admin.begin(async (tx) => {
+    const [editor] =
+      await tx`select pg_backend_pid() as pid from scheduled_tasks where id = ${task.id} for update`;
+    delivery = fire(task, new Date());
+    for (let i = 0; i < 200; i++) {
+      const [waiter] =
+        await tx`select exists(select 1 from pg_stat_activity where ${editor!.pid}::int = any(pg_blocking_pids(pid))) as waiting`;
+      if (waiter!.waiting) {
+        await tx`update scheduled_tasks set schedule = '{"type":"manual"}'::jsonb where id = ${task.id}`;
+        return;
+      }
+      await Bun.sleep(10);
+    }
+    throw new Error("No clock fire waited for the edit");
+  });
+  expect(await delivery).toEqual({ action: "blocked", reason: "scheduled_fire_obsolete" });
+  expect(await runCount(task)).toBe(0);
+}, 180_000);
+
 test("the nominal time is read from the schedule's workflow id", () => {
   expect(
     scheduledFireNominalTime("scheduled-task-abc-workflow-2027-03-28T01:00:00Z")?.toISOString(),

@@ -3824,7 +3824,8 @@ bun scripts/operator/sandbox-recovery.ts decide-copy /private/decision.json
 
 Use the four private scope fields above (`accountId`, `workspaceId`, `sessionId`,
 `subjectId`). Preview returns `target`, ordered `members` including route and
-authority epochs, `loss`, `liveness` and `selectedOperationId`. It is a snapshot,
+authority epochs, `loss`, `liveness`, `selectedOperationId` and
+`pendingFreshWorkspace` (`{ operationId, source }` or null). It is a snapshot,
 not permission to proceed. The flat decision JSON contains the scope, exact
 preview `target` and `members`, a new `operationId` UUID, a nonempty `reason`
 without secrets, and one of:
@@ -3836,10 +3837,21 @@ without secrets, and one of:
   (lowercase SHA-256 of the exact opaque storage version token in UTF-8, quotes
   included if present). Use a unique upload UUID scoped to the same group.
   No reduced save, host projection, raw version token or credentials.
+  While an **automatic** empty-workspace decision is pending (no empty box
+  published yet), also pass its exact preview operation ID as
+  `supersedesFreshWorkspaceOperationId`. The selection replaces that decision
+  in the same transaction and records it in the selection audit. It is
+  required while one is pending and refused otherwise. A person's explicit
+  empty-workspace choice, or an empty workspace already published, is never
+  replaced. Members keep their earlier notice that the system chose an empty
+  workspace; tell the people relying on the session that the copy was
+  restored instead.
 - `action: "withdraw"`, the exact `selectedOperationId` and
   `acceptResumeNormalRecovery: true`. Use a **new preview** after a failure.
   Withdrawal makes ordinary recovery choices possible again, including empty
-  continuation if eligible. It is not a rollback of a published workspace.
+  continuation if eligible. It is not a rollback of a published workspace and
+  does not reinstate a replaced empty-workspace decision; a later one is a new
+  decision with new notices.
 
 The transaction checks the cold, idle group and original loss, rejects unresolved
 creates and competing decisions, and waits for any matching late publication

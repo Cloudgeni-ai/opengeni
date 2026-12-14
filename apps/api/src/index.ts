@@ -193,8 +193,8 @@ export async function createTemporalWorkflowClient(
   const scheduleWriters = {
     withDeadline: <T>(deadline: number, work: () => Promise<T>) =>
       temporal.withDeadline(deadline, work),
-    upsert: async (task: ScheduledTask) => {
-      const options = temporalScheduleOptions(task, settings.temporalTaskQueue);
+    upsert: async (task: ScheduledTask, clockRevision: number) => {
+      const options = temporalScheduleOptions(task, settings.temporalTaskQueue, clockRevision);
       try {
         await temporal.schedule
           .getHandle(task.temporalScheduleId)
@@ -985,7 +985,11 @@ function temporalMonth(monthIndex: number) {
   return TEMPORAL_MONTHS[monthIndex]!;
 }
 
-function temporalScheduleOptions(task: ScheduledTask, taskQueue: string): ScheduleOptions {
+function temporalScheduleOptions(
+  task: ScheduledTask,
+  taskQueue: string,
+  clockRevision: number,
+): ScheduleOptions {
   return {
     scheduleId: task.temporalScheduleId,
     spec: temporalScheduleSpec(task.schedule),
@@ -999,6 +1003,7 @@ function temporalScheduleOptions(task: ScheduledTask, taskQueue: string): Schedu
           workspaceId: task.workspaceId,
           taskId: task.id,
           triggerType: "scheduled",
+          clockRevision,
         },
       ],
     },
