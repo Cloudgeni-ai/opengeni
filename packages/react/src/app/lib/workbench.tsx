@@ -29,6 +29,7 @@ import {
   followRoute,
   isEntityId,
   isSingle,
+  MAX_PANES,
   leafWithItem,
   leaves,
   movePane as moveLayoutPane,
@@ -36,6 +37,7 @@ import {
   parseStoredWorkbench,
   removePane,
   replaceItem,
+  withoutItem,
   resizeSplit,
   sameItem,
   splitPane,
@@ -293,6 +295,34 @@ export function WorkbenchProvider(props: {
     (next: LayoutNode | null): next is LayoutNode => canAddPane(next, roomRef.current),
     [],
   );
+  // Places something in the whole arrangement when the window then shows
+  // exactly the panes it would show placing it on screen; otherwise on
+  // screen, where the panes this window hides give way. Either way what was
+  // placed shows where it was put, and no item is ever in two panes.
+  const place = useCallback(
+    (edit: (tree: LayoutNode) => LayoutNode | null) => {
+      change(
+        (whole) => {
+          const size = roomRef.current;
+          const fit = (tree: LayoutNode) =>
+            size ? fitToRoom(tree, size.width, size.height) : tree;
+          const onScreen = edit(fit(whole));
+          if (!onScreen) return whole;
+          const kept = edit(whole);
+          const ids = (tree: LayoutNode) =>
+            leaves(tree)
+              .map((each) => each.id)
+              .sort()
+              .join();
+          if (kept && leaves(kept).length <= MAX_PANES && ids(fit(kept)) === ids(onScreen))
+            return kept;
+          return onScreen;
+        },
+        { whole: true },
+      );
+    },
+    [change],
+  );
   const open = useCallback(
     (item: PaneItem, target: string, zone: DropZone) => {
       const current = layoutRef.current;
@@ -303,26 +333,24 @@ export function WorkbenchProvider(props: {
           return;
         }
         const moved = moveLayoutPane(current, existing.id, target, zone);
-        if (roomFor(moved)) {
-          change(() => moved);
-          focusPane(existing.id);
-        }
+        if (!roomFor(moved)) return;
+        place((tree) => moveLayoutPane(tree, existing.id, target, zone));
+        focusPane(existing.id);
         return;
       }
       if (zone === "center") {
         if (target === PAGE_PANE_ID || !findLeaf(current, target)) return;
-        // In place: the panes a smaller window hides stay as they are.
-        change((whole) => replaceItem(whole, target, item), { whole: true });
+        place((tree) => replaceItem(withoutItem(tree, item), target, item));
         focusPane(target);
         return;
       }
       const id = newNodeId();
-      const next = splitPane(current, target, zone, { type: "pane", id, item });
-      if (!roomForAnother(next)) return;
-      change(() => next);
+      const leaf = { type: "pane" as const, id, item };
+      if (!roomForAnother(splitPane(current, target, zone, leaf))) return;
+      place((tree) => splitPane(withoutItem(tree, item), target, zone, leaf));
       focusPane(id);
     },
-    [change, focusPane, roomFor, roomForAnother],
+    [focusPane, place, roomFor, roomForAnother],
   );
   const openToSide = useCallback(
     (chat: SideChat) => {
@@ -337,9 +365,8 @@ export function WorkbenchProvider(props: {
       const from = findLeaf(current, focusedRef.current) ?? findLeaf(current, PAGE_PANE_ID)!;
       const id = newNodeId();
       const leaf = { type: "pane" as const, id, item };
-      const beside = splitPane(current, from.id, "right", leaf);
-      if (roomForAnother(beside)) {
-        change(() => beside);
+      if (roomForAnother(splitPane(current, from.id, "right", leaf))) {
+        place((tree) => splitPane(withoutItem(tree, item), from.id, "right", leaf));
         focusPane(id);
         return;
       }
@@ -347,10 +374,10 @@ export function WorkbenchProvider(props: {
       const other =
         from.id !== PAGE_PANE_ID ? from : leaves(current).find((each) => each.id !== PAGE_PANE_ID);
       if (!other) return;
-      change((whole) => replaceItem(whole, other.id, item), { whole: true });
+      place((tree) => replaceItem(withoutItem(tree, item), other.id, item));
       focusPane(other.id);
     },
-    [change, focusPane, roomForAnother],
+    [focusPane, place, roomForAnother],
   );
   const closePane = useCallback(
     (id: string) => {
@@ -379,10 +406,10 @@ export function WorkbenchProvider(props: {
     (id: string, target: string, zone: DropZone) => {
       const moved = moveLayoutPane(layoutRef.current, id, target, zone);
       if (moved === layoutRef.current || !roomFor(moved)) return;
-      change(() => moved);
+      place((tree) => moveLayoutPane(tree, id, target, zone));
       focusPane(id);
     },
-    [change, focusPane, roomFor],
+    [focusPane, place, roomFor],
   );
   const resize = useCallback(
     (splitId: string, sizes: number[]) =>

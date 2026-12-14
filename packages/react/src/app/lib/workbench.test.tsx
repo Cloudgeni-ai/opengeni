@@ -170,7 +170,46 @@ describe("the workbench", () => {
       workbench.open({ kind: "chat", sessionId: CHAT_C }, PAGE_PANE_ID, "bottom"),
     );
     expect(shape(view.workbench().layout)).toBe("row(col(P,3c),1a)");
-    expect(shape(readStoredWorkbench("me").byWorkspace[WORKSPACE]!)).toBe("row(col(P,3c),1a)");
+    // The pane the smaller window hides is kept for when it widens again.
+    expect(shape(readStoredWorkbench("me").byWorkspace[WORKSPACE]!)).toBe("row(col(P,3c),1a,2b)");
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(col(P,3c),1a,2b)");
+    await view.unmount();
+  });
+
+  test("in a smaller window, a hidden chat dropped on a pane's centre moves there, never in two panes", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const first = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "right"),
+    );
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "center"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    // Open to the side without room: the same.
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_C }, PAGE_PANE_ID, "left"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(3c,P,2b)");
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(3c,P)");
+    await view.run((workbench) => workbench.focusPane(PAGE_PANE_ID));
+    await view.run((workbench) =>
+      workbench.openToSide({ workspaceId: WORKSPACE, sessionId: CHAT_B }),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(2b,P)");
+    const stored = readStoredWorkbench("me").byWorkspace[WORKSPACE]!;
+    expect(
+      leaves(stored).filter((each) => each.item?.kind === "chat" && each.item.sessionId === CHAT_B),
+    ).toHaveLength(1);
     await view.unmount();
   });
 

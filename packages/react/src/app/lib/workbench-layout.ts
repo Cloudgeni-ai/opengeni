@@ -235,6 +235,12 @@ export function swapPanes(root: LayoutNode, a: string, b: string): LayoutNode {
 }
 
 /** Puts `item` in pane `id` in place of what it showed. */
+/** `root` without the pane that shows `item` (never the page's), if one does. */
+export function withoutItem(root: LayoutNode, item: PaneItem): LayoutNode {
+  const shown = leafWithItem(root, item);
+  return shown && shown.id !== PAGE_PANE_ID ? removePane(root, shown.id) : root;
+}
+
 export function replaceItem(root: LayoutNode, id: string, item: PaneItem): LayoutNode {
   if (id === PAGE_PANE_ID) return root;
   return (
