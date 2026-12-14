@@ -66,29 +66,30 @@ export function appItem(appId: string, href?: unknown): PaneItem {
     : { kind: "app", appId: appId.toLowerCase() };
 }
 
-/**
- * An app's own address (`/reports?tab=2`) as its page path and the rest.
- * The path comes back decoded, segment by segment, since the router encodes
- * the path it's given: `/team%20reports` stays `/team%20reports` in the URL.
- */
+/** An app's own address (`/reports?tab=2`) as its page path and the rest. */
 export function splitAppSiteHref(href: string): { splat: string; at: string | undefined } {
   const cut = href.search(/[?#]/u);
   const pathname = cut < 0 ? href : href.slice(0, cut);
   const rest = cut < 0 ? "" : href.slice(cut);
-  const splat = pathname
-    .replace(/^\/+/u, "")
-    .split("/")
-    .map((segment) => {
-      try {
-        const decoded = decodeURIComponent(segment);
-        // An escaped slash stays escaped: decoded it would split the segment.
-        return decoded.includes("/") ? segment : decoded;
-      } catch {
-        return segment;
-      }
-    })
-    .join("/");
-  return { splat, at: rest || undefined };
+  return { splat: pathname.replace(/^\/+/u, ""), at: rest || undefined };
+}
+
+/**
+ * Where the page goes to show an app at its own address: a ready-made path,
+ * which the router keeps as it is (`%20` and `%2F` included), with only what
+ * it would read as a parameter (`$`, `{`, `}`) escaped; and the rest as `at`.
+ */
+export function appPageLocation(
+  workspaceId: string,
+  appId: string,
+  href: string,
+): { to: string; search: { at?: string } } {
+  const { splat, at } = splitAppSiteHref(href);
+  const path = splat.replace(/[${}]/gu, (char) => encodeURIComponent(char));
+  return {
+    to: `/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}${path ? `/${path}` : ""}`,
+    search: at ? { at } : {},
+  };
 }
 
 /** `root` with pane `id`'s app opened at `item`'s page, when it shows that app. */

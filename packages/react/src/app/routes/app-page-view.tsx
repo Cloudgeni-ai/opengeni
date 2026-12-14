@@ -29,7 +29,7 @@ import { PaneChromeContext, paneDragProps, usePaneChrome } from "../lib/workbenc
 import { PaneCloseButton } from "../components/rail/pane-close-button";
 import { PANE_TITLE_CLASS } from "../components/rail/pane-title-header";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
-import { APP_PAGE_ROUTE, splitAppSiteHref } from "./app-page";
+import { appPageLocation } from "../lib/workbench-layout";
 
 // The Site view's chat, loaded the first time someone opens it here.
 const AppPageChat = /* @__PURE__ */ lazy(() =>
@@ -151,11 +151,8 @@ export function AppPage({
         paneLocationRef.current?.(href);
         return;
       }
-      const { splat, at } = splitAppSiteHref(href);
       void navigate({
-        to: APP_PAGE_ROUTE,
-        params: { workspaceId, appId, _splat: splat },
-        search: at ? { at } : {},
+        ...appPageLocation(workspaceId, appId, href),
         ...(options.replace ? { replace: true } : {}),
       });
     },

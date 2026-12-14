@@ -8,9 +8,9 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } 
 
 import { useRouterState } from "../lib/navigation";
 import { cn } from "../lib/utils";
-import { splitAppSiteHref } from "../lib/workbench-layout";
+import { appPageLocation, splitAppSiteHref } from "../lib/workbench-layout";
 
-export { splitAppSiteHref };
+export { appPageLocation, splitAppSiteHref };
 
 const AppPage = /* @__PURE__ */ lazy(() =>
   import("./app-page-view").then((module) => ({ default: module.AppPage })),

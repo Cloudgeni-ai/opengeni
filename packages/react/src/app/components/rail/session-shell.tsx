@@ -73,7 +73,7 @@ import {
   isSingle,
   panesInPageOrder,
   SINGLE_PAGE,
-  splitAppSiteHref,
+  appPageLocation,
   type PaneRect,
 } from "../../lib/workbench-layout";
 import { PaneChromeContext, type PaneChrome } from "../../lib/workbench-pane";
@@ -425,12 +425,7 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
         });
       else {
         // At the app's own page, if it has one.
-        const { splat, at } = splitAppSiteHref(item.href ?? "/");
-        void navigate({
-          to: "/workspaces/$workspaceId/apps/$appId/$",
-          params: { workspaceId, appId: item.appId, _splat: splat },
-          search: at ? { at } : {},
-        });
+        void navigate(appPageLocation(workspaceId, item.appId, item.href ?? "/"));
       }
     },
     [navigate, workspaceId],
