@@ -695,6 +695,14 @@ export const EventSourceSigningSecretInput = /* @__PURE__ */ defineSchema(() =>
   z.string().min(8).max(512),
 );
 
+/**
+ * Makes a webhook create safe to repeat: the same person's create with the
+ * same key returns the source it made, while that source is still on.
+ */
+export const EventSourceIdempotencyKey = /* @__PURE__ */ defineSchema(() =>
+  z.string().trim().min(1).max(200),
+);
+
 export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .discriminatedUnion("kind", [
@@ -707,6 +715,13 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
           signingSecret: EventSourceSigningSecretInput.optional(),
           /** Required for, and only for, the `custom` adapter. */
           format: WebhookFormat.optional(),
+          /**
+           * Repeating a create with the same key (same person, adapter and
+           * format) returns the source the first one made, with 200 and no
+           * `signingSecret`, while it isn't disabled or deleted. Concurrent
+           * creates with one key make one source.
+           */
+          idempotencyKey: EventSourceIdempotencyKey.optional(),
         })
         .strict(),
       z
