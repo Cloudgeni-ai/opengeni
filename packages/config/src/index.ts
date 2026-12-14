@@ -9547,7 +9547,37 @@ function configuredRegistryProviders(settings: Settings): InternalRegistryProvid
     : null;
   if (opper) injected.push(opper);
   injected.push(...bedrockRegistryProviders(settings));
-  return injected;
+  return yieldToTenantOverlays(injected);
+}
+
+/**
+ * A tenant overlay owns the ids in its provider namespace. Catalog validation
+ * reserves only provider ids, so a valid catalog may still name such an id as
+ * one of its own models or aliases; while the tenant's connection is present,
+ * that catalog model or alias yields to it (for routing and pricing alike)
+ * instead of colliding. Registries without an overlay are returned unchanged.
+ */
+function yieldToTenantOverlays(providers: InternalRegistryProvider[]): InternalRegistryProvider[] {
+  const overlayIds = new Set(
+    providers
+      .filter((provider) => TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind))
+      .flatMap((provider) => provider.models.map((model) => model.id)),
+  );
+  if (overlayIds.size === 0) return providers;
+  return providers.map((provider) =>
+    TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind)
+      ? provider
+      : {
+          ...provider,
+          models: provider.models
+            .filter((model) => !overlayIds.has(model.id))
+            .map((model) =>
+              model.aliases?.some((alias) => overlayIds.has(alias))
+                ? { ...model, aliases: model.aliases.filter((alias) => !overlayIds.has(alias)) }
+                : model,
+            ),
+        },
+  );
 }
 
 const BEDROCK_GEO_LABELS: Record<string, string> = {
@@ -12465,16 +12495,6 @@ export function configuredModels(
   // resolves to nothing and getModel fails loud with
   // CodexSubscriptionUnavailableError instead of mis-routing to Azure.
   const parsedRegistry = configuredRegistryProviders(settings);
-  // A tenant overlay owns the ids in its provider namespace. Catalog
-  // validation reserves only provider ids, so a valid catalog may still name
-  // such an id as one of its own models or aliases; while the tenant's
-  // connection is present, that catalog identity yields to it instead of
-  // colliding below. Catalogs without an overlay are unchanged.
-  const overlayOwnedIds = new Set(
-    parsedRegistry
-      .filter((provider) => TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind))
-      .flatMap((provider) => provider.models.map((model) => model.id)),
-  );
   const registryOwnedIds = new Set(
     parsedRegistry.flatMap((provider) => provider.models.map((model) => model.id)),
   );
@@ -12543,9 +12563,7 @@ export function configuredModels(
     if (!resolvedProvider) {
       throw new Error(`Registry model provider ${provider.id} is not configured`);
     }
-    const yieldsToOverlay = !TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind);
     for (const model of provider.models) {
-      if (yieldsToOverlay && overlayOwnedIds.has(model.id)) continue;
       const capabilities = model.capabilities
         ? normalizeCapabilities(model.capabilities)
         : legacyModelCapabilities(settings, {
@@ -12556,9 +12574,7 @@ export function configuredModels(
       out.push(
         finalizeConfiguredModel(settings, resolvedProvider, {
           id: model.id,
-          aliases: (model.aliases ?? []).filter(
-            (alias) => !yieldsToOverlay || !overlayOwnedIds.has(alias),
-          ),
+          aliases: [...(model.aliases ?? [])],
           label: model.label ?? productLabelForModelId(model.id),
           ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
           ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),

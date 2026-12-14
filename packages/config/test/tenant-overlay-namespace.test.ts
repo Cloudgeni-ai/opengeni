@@ -13,9 +13,9 @@ import {
 // A valid deployment catalog may name an id inside a tenant overlay's
 // namespace (validation reserves only provider ids). Connecting the tenant's
 // own model must not then make every model lookup fail.
-const transport = { id: "acme", baseUrl: "https://api.acme.example.test/v1" };
+const acme = { id: "acme", baseUrl: "https://api.acme.example.test/v1" };
 
-function catalog(models: Record<string, unknown>[]) {
+function catalog(models: Record<string, unknown>[], transport: Record<string, unknown> = acme) {
   return applyModelCatalogDocument(
     getSettings({
       OPENGENI_ENV: "test",
@@ -53,8 +53,22 @@ describe("a tenant overlay owns the ids in its namespace", () => {
     expect(() => modelListPriceKnown(connected, "organization-openai/gpt-4o")).not.toThrow();
   });
 
-  test("a catalog model with an overlay's id yields while the overlay is present", () => {
-    const settings = catalog([{ id: "organization-azure-openai/prod" }, { id: "acme/other" }]);
+  test("a catalog model with an overlay's id yields, for routing and pricing, while the overlay is present", () => {
+    // A reviewed-price route, so a shadowed catalog entry would otherwise price the tenant's model.
+    const anthropic = {
+      id: "anthropic",
+      api: "anthropic-messages",
+      baseUrl: "https://api.anthropic.com/v1",
+      anthropic: { auth: "api-key", cacheTtl: "5m", maxOutputTokens: 128000 },
+    };
+    const settings = catalog(
+      [
+        { id: "organization-azure-openai/prod", upstreamModelId: "claude-opus-5-5" },
+        { id: "anthropic/claude-opus-5-5", upstreamModelId: "claude-opus-5-5" },
+      ],
+      anthropic,
+    );
+    expect(modelListPriceKnown(settings, "organization-azure-openai/prod")).toBe(true);
     const connected = withOrganizationAzureOpenAICatalogProvider(settings, {
       endpoint: "https://contoso.openai.azure.com/openai/v1",
       models: [{ upstreamModelId: "prod" }],
@@ -63,7 +77,8 @@ describe("a tenant overlay owns the ids in its namespace", () => {
     expect(owner(models, "organization-azure-openai/prod")?.providerId).toBe(
       "organization-azure-openai",
     );
-    expect(owner(models, "acme/other")?.providerId).toBe("acme");
+    expect(owner(models, "anthropic/claude-opus-5-5")?.providerId).toBe("anthropic");
+    expect(modelListPriceKnown(connected, "organization-azure-openai/prod")).toBe(false);
   });
 
   test("collisions inside the catalog itself still fail", () => {
