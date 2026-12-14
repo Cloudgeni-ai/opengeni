@@ -4689,6 +4689,30 @@ export const RegistryProviderKind = z.enum([
 ]);
 export type RegistryProviderKind = z.infer<typeof RegistryProviderKind>;
 
+/**
+ * Kinds only a tenant's own connection adds (a workspace's or an
+ * organization's), never a deployment catalog. Their models are ids under the
+ * overlay's reserved provider namespace.
+ */
+const TENANT_OVERLAY_PROVIDER_KINDS: ReadonlySet<string> = new Set<RegistryProviderKind>([
+  "vercel-gateway-workspace",
+  "vercel-gateway-organization",
+  "direct-openai-workspace",
+  "direct-azure-workspace",
+  "direct-compatible-workspace",
+  "direct-openai-organization",
+  "direct-azure-organization",
+  "direct-compatible-organization",
+  "openrouter-workspace",
+  "openrouter-organization",
+  "opper-workspace",
+  "opper-organization",
+  "anthropic-organization",
+  "claude-subscription-organization",
+  "anthropic-workspace",
+  "claude-subscription-workspace",
+]);
+
 /** A single model exposed by a registry provider. */
 const ModelLogoUrlSchema = z
   .string()
@@ -9559,7 +9583,37 @@ function configuredRegistryProviders(settings: Settings): InternalRegistryProvid
     : null;
   if (opper) injected.push(opper);
   injected.push(...bedrockRegistryProviders(settings));
-  return injected;
+  return yieldToTenantOverlays(injected);
+}
+
+/**
+ * A tenant overlay owns the ids in its provider namespace. Catalog validation
+ * reserves only provider ids, so a valid catalog may still name such an id as
+ * one of its own models or aliases; while the tenant's connection is present,
+ * that catalog model or alias yields to it (for routing and pricing alike)
+ * instead of colliding. Registries without an overlay are returned unchanged.
+ */
+function yieldToTenantOverlays(providers: InternalRegistryProvider[]): InternalRegistryProvider[] {
+  const overlayIds = new Set(
+    providers
+      .filter((provider) => TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind))
+      .flatMap((provider) => provider.models.map((model) => model.id)),
+  );
+  if (overlayIds.size === 0) return providers;
+  return providers.map((provider) =>
+    TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind)
+      ? provider
+      : {
+          ...provider,
+          models: provider.models
+            .filter((model) => !overlayIds.has(model.id))
+            .map((model) =>
+              model.aliases?.some((alias) => overlayIds.has(alias))
+                ? { ...model, aliases: model.aliases.filter((alias) => !overlayIds.has(alias)) }
+                : model,
+            ),
+        },
+  );
 }
 
 const BEDROCK_GEO_LABELS: Record<string, string> = {
@@ -12288,7 +12342,9 @@ function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, re
   const models = configuredModels(graphSettings);
   const byProvider = new Map<string, ConfiguredModel[]>();
   for (const model of models) {
-    byProvider.set(model.providerId, [...(byProvider.get(model.providerId) ?? []), model]);
+    const group = byProvider.get(model.providerId);
+    if (group) group.push(model);
+    else byProvider.set(model.providerId, [model]);
   }
   // A reference names the model on the same provider by id, then alias, then
   // a unique upstream id. Anything else is ignored.
@@ -17258,23 +17314,8 @@ export function validateModelCatalogSettings(
   const providerIds = new Set<string>();
   for (const provider of registryProviders) {
     if (
+      TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind) ||
       provider.kind === "vercel-gateway-managed" ||
-      provider.kind === "vercel-gateway-workspace" ||
-      provider.kind === "vercel-gateway-organization" ||
-      provider.kind === "direct-openai-workspace" ||
-      provider.kind === "direct-azure-workspace" ||
-      provider.kind === "direct-compatible-workspace" ||
-      provider.kind === "direct-openai-organization" ||
-      provider.kind === "direct-azure-organization" ||
-      provider.kind === "direct-compatible-organization" ||
-      provider.kind === "openrouter-workspace" ||
-      provider.kind === "openrouter-organization" ||
-      provider.kind === "opper-workspace" ||
-      provider.kind === "opper-organization" ||
-      provider.kind === "anthropic-organization" ||
-      provider.kind === "anthropic-workspace" ||
-      provider.kind === "claude-subscription-workspace" ||
-      provider.kind === "claude-subscription-organization" ||
       provider.kind === "claude-subscription" ||
       provider.kind === "xai-subscription"
     ) {

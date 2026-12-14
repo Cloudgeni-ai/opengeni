@@ -15,6 +15,10 @@ import { testSettings } from "@opengeni/testing/settings";
 import { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "@opengeni/contracts";
 import type { Hono } from "hono";
 import { createApp } from "../src/app";
+import {
+  databaseCatalogSettings,
+  withDatabaseModelCatalog,
+} from "./fixtures/database-model-catalog";
 
 // An organization's own OpenAI-compatible endpoints over real PostgreSQL as
 // the application role, through the full application (managed browser
@@ -47,12 +51,12 @@ const googleSignIns: URLSearchParams[] = [];
 
 const signedIn = new Map<string, { authSessionId: string; userId: string; email: string }>();
 
-function fullApp(): Hono {
+function fullApp(appSettings = settings): Hono {
   const noop = async () => undefined;
   return createApp({
     db: client!.db,
     bus: new MemoryEventBus(),
-    settings,
+    settings: appSettings,
     workflowClient: {
       signalUserMessage: noop,
       wakeSessionWorkflow: noop,
@@ -752,5 +756,92 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
         model: "open-model",
       },
     ]);
+  });
+
+  test("with a database catalog, every endpoint route prices models from the catalog, not the environment's registry", async () => {
+    // Hosted production: the environment's model registry only supplies the
+    // catalog's host transports and does not read as a catalog of its own.
+    const admin = await signIn("database-catalog-owner", true);
+    const saved = app;
+    app = fullApp({ ...settings, ...databaseCatalogSettings });
+    try {
+      await withDatabaseModelCatalog(shared!.admin, async () => {
+        const created = await call(admin, "POST", endpointsPath(admin.accountId), {
+          operationId: crypto.randomUUID(),
+          baseUrl: "https://catalog-priced.example.com/v1",
+          apiKey: "sk-catalog",
+          model: "acme/first",
+        });
+        expect(created.status).toBe(201);
+        expect(created.json.models).toMatchObject([
+          { upstreamModelId: "acme/first", listPrice: null, listPriceKnown: false },
+        ]);
+        const endpointPath = `${endpointsPath(admin.accountId)}/${created.json.id}`;
+
+        const listed = await call(admin, "GET", endpointsPath(admin.accountId));
+        expect(listed.status).toBe(200);
+        expect(listed.json.endpoints).toHaveLength(1);
+        const basis = listed.json.priceBasisModelIds as string[];
+        expect(basis).toContain("gpt-6-luna");
+
+        const added = await call(admin, "POST", `${endpointPath}/models`, {
+          operationId: crypto.randomUUID(),
+          upstreamModelId: "acme/second",
+        });
+        expect(added.status).toBe(201);
+        expect(added.json).toMatchObject({ upstreamModelId: "acme/second", listPriceKnown: false });
+
+        const priced = await call(
+          admin,
+          "PUT",
+          `${endpointPath}/models/${added.json.id}/list-price`,
+          {
+            expectedVersion: added.json.version,
+            listPrice: { basis: "model", modelId: "gpt-6-luna" },
+          },
+        );
+        expect(priced.status).toBe(200);
+        expect(priced.json).toMatchObject({
+          listPrice: { basis: "model", modelId: "gpt-6-luna" },
+          listPriceKnown: true,
+        });
+
+        const reasoning = await call(
+          admin,
+          "PUT",
+          `${endpointPath}/models/${added.json.id}/reasoning`,
+          {
+            expectedVersion: priced.json.version,
+            reasoning: { efforts: ["low"], defaultEffort: "low" },
+          },
+        );
+        expect(reasoning.status).toBe(200);
+        expect(reasoning.json.listPriceKnown).toBe(true);
+
+        const rekeyed = await call(admin, "PUT", `${endpointPath}/key`, {
+          operationId: crypto.randomUUID(),
+          expectedVersion: created.json.version,
+          apiKey: "sk-catalog-2",
+        });
+        expect(rekeyed.status).toBe(200);
+        expect(rekeyed.json.models).toHaveLength(2);
+
+        const removed = await call(admin, "DELETE", `${endpointPath}/models/${added.json.id}`, {
+          operationId: crypto.randomUUID(),
+          expectedVersion: reasoning.json.version,
+        });
+        expect(removed.status).toBe(200);
+
+        const relisted = await call(admin, "GET", endpointsPath(admin.accountId));
+        expect(relisted.status).toBe(200);
+        expect(
+          (relisted.json.endpoints[0].models as { upstreamModelId: string }[]).map(
+            (model) => model.upstreamModelId,
+          ),
+        ).toEqual(["acme/first"]);
+      });
+    } finally {
+      app = saved;
+    }
   });
 });

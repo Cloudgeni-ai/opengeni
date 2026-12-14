@@ -606,6 +606,9 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["sdkVersion", /^(?=.{1,80}$)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/],
   ["opengeni.sdk.version", /^(?=.{1,80}$)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/],
   ["workflowType", TEMPORAL_TYPE_NAME_PATTERN],
+  // Worker per-activity memory: the code-registered step of a multi-step
+  // activity that was running at the memory peak (markActivityPhase).
+  ["activityPhase", /^[a-z][a-z0-9_]{0,63}$/],
   // CPU profile summaries: the report file under the temp directory, and
   // sampled code locations (function names and bundle file:line:column,
   // joined with counts and separators). Code identity, never request data.

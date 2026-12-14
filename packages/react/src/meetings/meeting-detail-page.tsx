@@ -128,6 +128,7 @@ import {
   type TranscriptActions,
 } from "./meeting-transcript";
 import { liveSpeakerName, RecordingBar, recorderLiveLines, useOnline } from "./recorder-panel";
+import { useMeetingScreenPicker } from "./screen-picker";
 import { LiveTranscript, liveStatus } from "./live-transcript";
 import { MeetingAsk, type MeetingAskRequest, type MeetingAskResult } from "./meeting-ask";
 import { meetingMentionResolver } from "./meeting-mentions";
@@ -1182,6 +1183,12 @@ function MeetingDetailPageForRecording({
   const imagePosition = useCallback(() => imageMoment.current(), []);
   useMeetingImagePaste(addsImages ? imageAdder : null, imagePosition);
   const imagePicker = useMeetingImagePicker(addsImages ? imageAdder : null, imagePosition);
+  // While recording in a desktop app: pick a window or screen, or still a file.
+  const screenPicker = useMeetingScreenPicker(
+    addsImages ? imageAdder : null,
+    imagePosition,
+    imagePicker.open,
+  );
   const removeImage = images.remove;
   const deleteImage = useCallback(
     (image: RecordingImage) =>
@@ -2173,6 +2180,7 @@ function MeetingDetailPageForRecording({
       <DetailPage back={{ label: msg("meetings.detailPage.meetings"), onClick: onBack }}>
         {header}
         {imagePicker.input}
+        {screenPicker?.dialog}
         <div className="mt-6 grid gap-4 empty:hidden">
           <PhaseNotice
             recording={recording}
@@ -2182,7 +2190,7 @@ function MeetingDetailPageForRecording({
             modelOf={modelOf}
             fixes={fixes}
             onRetry={readOnly ? undefined : () => setRerunning(true)}
-            onAddImage={addsImages ? imagePicker.open : undefined}
+            onAddImage={addsImages ? (screenPicker?.open ?? imagePicker.open) : undefined}
           />
           {phase.kind === "ready" ? (
             <RerunNotice

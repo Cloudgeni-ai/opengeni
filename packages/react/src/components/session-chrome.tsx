@@ -76,7 +76,6 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
-  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -90,6 +89,7 @@ import {
 import type { ComposerOptimisticMessage, ComposerState } from "../hooks/use-composer";
 import type { UseGoalResult } from "../hooks/use-goal";
 import type { UseTurnQueueResult } from "../hooks/use-turn-queue";
+import { useSteerAllQueued } from "../hooks/use-steer-all-queued";
 import type { ComposerQueuedRecall } from "../hooks/use-queued-prompt-recall";
 import { cn } from "../lib/cn";
 import { inertProps } from "../lib/inert";
@@ -97,7 +97,6 @@ import { useErrorMessage } from "../lib/error-message";
 import { formatClockTime } from "../lib/format";
 import {
   countAuthoritativeQueuedTurns,
-  isAuthoritativeQueuedTurn,
   QUEUE_REPLACE_DRAFT_COPY,
   queuedTurnPresentation,
   queueNeighborAnchors,
@@ -404,147 +403,6 @@ function useWaitClock(deadlineAt: string | undefined): number {
   return now;
 }
 
-function isOptimisticQueuedMessage(
-  message: ComposerOptimisticMessage,
-  queuedTurnIds: ReadonlySet<string>,
-  snapshot: UseTurnQueueResult["snapshot"],
-): boolean {
-  return (
-    message.delivery === "send" &&
-    message.destination === "queue" &&
-    (!message.turnId || !queuedTurnIds.has(message.turnId)) &&
-    !(
-      message.turnId &&
-      message.appliedQueueVersion !== null &&
-      message.appliedQueueVersion !== undefined &&
-      snapshot &&
-      snapshot.version >= message.appliedQueueVersion
-    )
-  );
-}
-
-export function countOptimisticQueuedMessages(
-  messages: readonly ComposerOptimisticMessage[] | undefined,
-  queuedTurnIds: ReadonlySet<string>,
-  snapshot: UseTurnQueueResult["snapshot"],
-): number {
-  return (messages ?? []).filter((message) =>
-    isOptimisticQueuedMessage(message, queuedTurnIds, snapshot),
-  ).length;
-}
-
-/** Another change that takes a queued message out of Steer-all; a move does not. */
-function actedOn(kind: ReturnType<UseTurnQueueResult["mutationFor"]>): boolean {
-  return kind !== null && kind !== "move";
-}
-
-/**
- * The chip's Steer: every message waiting when it is clicked, in one command,
- * so the agent gets them in order with one interruption. Just-sent
- * messages the server has not confirmed yet need their queued turn's id and
- * version, which arrive with the next queue read, so the click is taken at
- * once and carried out when all of them have landed. A message is dropped,
- * never retargeted, when its send fails, it is withdrawn or dismissed, the
- * agent starts it first, or something else (an edit, Up recall, delete or
- * another Steer) already acts on it; a move in progress is waited for.
- */
-function useSteerAllQueued({
-  messages,
-  optimisticQueued,
-  queuedTurnIds,
-  steerTurn,
-  steerTurns,
-  mutationFor,
-  mutating,
-  enabled,
-}: {
-  messages: readonly ComposerOptimisticMessage[] | undefined;
-  optimisticQueued: readonly ComposerOptimisticMessage[];
-  queuedTurnIds: ReadonlySet<string>;
-  steerTurn: UseTurnQueueResult["steerTurn"];
-  steerTurns: UseTurnQueueResult["steerTurns"];
-  mutationFor: UseTurnQueueResult["mutationFor"];
-  mutating: boolean;
-  enabled: boolean;
-}) {
-  // Confirmed turns, then just-sent clientEventId -> turn id once known.
-  const [request, setRequest] = useState<{
-    turnIds: readonly string[];
-    pending: ReadonlyMap<string, string | null>;
-  } | null>(null);
-  const steerRef = useRef({ steerTurn, steerTurns });
-  steerRef.current = { steerTurn, steerTurns };
-  const fire = useCallback((turnIds: readonly string[]) => {
-    if (turnIds.length === 0) return;
-    const { steerTurn: one, steerTurns: many } = steerRef.current;
-    if (turnIds.length === 1 || !many) void one(turnIds[turnIds.length - 1]!);
-    else void many(turnIds);
-  }, []);
-  useEffect(() => {
-    if (!request) return;
-    if (!enabled) {
-      setRequest(null);
-      return;
-    }
-    const next = new Map<string, string | null>();
-    const landed: string[] = [];
-    let placing = false;
-    // An edit, Up recall, delete or Steer already acting on one of them wins
-    // for it; a move is waited for below so the order stays as sent.
-    const turnIds = request.turnIds.filter((turnId) => !actedOn(mutationFor(turnId)));
-    for (const [clientEventId, knownTurnId] of request.pending) {
-      const message = (messages ?? []).find(
-        (candidate) => candidate.clientEventId === clientEventId,
-      );
-      // Gone means the turn started or was withdrawn; failed means nothing waits.
-      if (!message || message.state === "failed") continue;
-      const turnId = message.turnId ?? knownTurnId;
-      if (turnId && queuedTurnIds.has(turnId)) {
-        if (actedOn(mutationFor(turnId))) continue;
-        landed.push(turnId);
-        next.set(clientEventId, turnId);
-        continue;
-      }
-      const stillPlacing = optimisticQueued.some(
-        (candidate) => candidate.clientEventId === clientEventId,
-      );
-      // The queue read caught up without it waiting there: already started.
-      if (!stillPlacing) continue;
-      placing = true;
-      next.set(clientEventId, turnId);
-    }
-    // Wait for every just-sent message to land, and for another queue change
-    // that is applying, so one command carries them all.
-    if (placing || mutating) {
-      const changed =
-        turnIds.length !== request.turnIds.length ||
-        next.size !== request.pending.size ||
-        [...next].some(([clientEventId, turnId]) => request.pending.get(clientEventId) !== turnId);
-      if (changed) setRequest({ turnIds, pending: next });
-      return;
-    }
-    setRequest(null);
-    fire([...new Set([...turnIds, ...landed])].filter((turnId) => queuedTurnIds.has(turnId)));
-  }, [enabled, fire, messages, mutating, mutationFor, optimisticQueued, queuedTurnIds, request]);
-  return {
-    /** Steer `turnIds` (queue order) and then `pendingClientEventIds` (sent order). */
-    request: (turnIds: readonly string[], pendingClientEventIds: readonly string[]) => {
-      if (pendingClientEventIds.length === 0 && !mutating) {
-        fire(turnIds.filter((turnId) => !actedOn(mutationFor(turnId))));
-        return;
-      }
-      setRequest(
-        (current) =>
-          current ?? {
-            turnIds,
-            pending: new Map(pendingClientEventIds.map((id) => [id, null] as const)),
-          },
-      );
-    },
-    pending: request !== null,
-  };
-}
-
 /**
  * First uncontrolled segment. An existing authoritative queue opens itself
  * when the host did not pick another default; optimistic-only occupancy
@@ -751,20 +609,6 @@ function SessionChromeView({
   const reduceMotion = useReducedMotion();
   const record = goal?.goal ?? null;
   const incoming = queue.pendingInputs;
-  const turns = queue.queue;
-  const queueMutationFor = queue.mutationFor;
-  const queuedTurns = useMemo(
-    () => turns.filter((turn) => isAuthoritativeQueuedTurn(turn, queueMutationFor)),
-    [queueMutationFor, turns],
-  );
-  const queuedTurnIds = useMemo(() => new Set(queuedTurns.map((turn) => turn.id)), [queuedTurns]);
-  const optimisticQueued = useMemo(
-    () =>
-      (composer?.optimisticMessages ?? []).filter((message) =>
-        isOptimisticQueuedMessage(message, queuedTurnIds, queue.snapshot),
-      ),
-    [composer?.optimisticMessages, queue.snapshot, queuedTurnIds],
-  );
   const stoppingKind =
     composer?.stoppingAttempt ??
     (queue.stoppingPreviousAttempt
@@ -782,16 +626,8 @@ function SessionChromeView({
   const canEditQueue = canMutateQueue && composer?.draftPersistence !== "local";
   // One Send: nothing to choose, so waiting messages offer no Steer.
   const canSteerQueued = canControlQueue && composer?.singleSend !== true;
-  const steerAll = useSteerAllQueued({
-    messages: composer?.optimisticMessages,
-    optimisticQueued,
-    queuedTurnIds,
-    steerTurn: queue.steerTurn,
-    steerTurns: queue.steerTurns,
-    mutationFor: queue.mutationFor,
-    mutating: queue.mutating,
-    enabled: canSteerQueued,
-  });
+  const steerAll = useSteerAllQueued(queue, composer?.optimisticMessages, canSteerQueued);
+  const { queuedTurns, optimisticQueued, count: steerAllCount } = steerAll;
 
   const elapsed = useLiveElapsed(record?.createdAt, Boolean(record));
   const goalState = record
@@ -875,10 +711,7 @@ function SessionChromeView({
   // - admission: a live Send while idle must not open a drawer under the pointer
   // - dismiss: closing the queue remembers that session until occupancy drains
   const queueOfferAdmissionSuppressedRef = useRef(
-    defaultActive == null &&
-      initialAuthoritativeQueuedCount === 0 &&
-      countOptimisticQueuedMessages(composer?.optimisticMessages, queuedTurnIds, queue.snapshot) >
-        0,
+    defaultActive == null && initialAuthoritativeQueuedCount === 0 && optimisticQueued.length > 0,
   );
   const queueOfferDismissedSessionIdsRef = useRef<Set<string>>(new Set());
   const occupancySessionId = queuedTurns[0]?.sessionId ?? null;
@@ -1188,16 +1021,6 @@ function SessionChromeView({
         : latestQueuedTurn
           ? { text: queuedTurnPresentation(t, latestQueuedTurn).text.trim() || null }
           : null;
-  const steerableTurnIds = queuedTurns
-    .filter((turn) => !actedOn(queue.mutationFor(turn.id)))
-    .map((turn) => turn.id);
-  const steerablePending = optimisticQueued.filter((message) => message.state !== "failed");
-  // A host queue without `steerTurns` keeps the earlier one-message Steer.
-  const steerAllCount = queue.steerTurns
-    ? steerableTurnIds.length + steerablePending.length
-    : Math.min(1, steerableTurnIds.length + steerablePending.length);
-  const queuePeekSteering =
-    steerAll.pending || turns.some((turn) => queue.mutationFor(turn.id) === "steer");
 
   if (signals.length === 0 && !stopping) return null;
 
@@ -1461,15 +1284,10 @@ function SessionChromeView({
                   : t("sessionChrome.steer")
               }
               tip={<QueueSteerTip several={steerAllCount > 1} />}
-              disabled={queuePeekSteering || steerAllCount === 0}
-              onClick={() => {
-                steerAll.request(
-                  steerableTurnIds,
-                  steerablePending.map((message) => message.clientEventId),
-                );
-              }}
+              disabled={steerAll.disabled}
+              onClick={steerAll.steer}
             >
-              {queuePeekSteering ? (
+              {steerAll.pending ? (
                 <Loader2Icon className="size-3 animate-og-spin" />
               ) : (
                 <CornerDownRightIcon className="size-3" />

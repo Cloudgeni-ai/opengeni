@@ -16,6 +16,7 @@ import {
   type DesktopComputerCapabilities,
   type DesktopMenuAction,
   type DesktopPlatform,
+  type DesktopScreenSourcesResult,
   type DesktopUpdateState,
   type ThisComputerStatus,
 } from "../contract";
@@ -99,6 +100,7 @@ if (origin && window.location.origin === origin) {
       ...(systemAudio ? (["meetingDetection"] as const) : []),
       "computerCapabilities",
       "captureWindow",
+      "screenPicker",
       "dictation",
     ],
     productName: argument("opengeni-product") ?? "Opengeni",
@@ -175,6 +177,18 @@ if (origin && window.location.origin === origin) {
           if (typeof imageId === "string") listener(imageId);
         }),
       onChange: (listener) => subscribe(DESKTOP_IPC.appShotsChanged, () => listener()),
+    },
+    screenPicker: {
+      sources: (kind) =>
+        ipcRenderer.invoke(
+          DESKTOP_IPC.screenPickerSources,
+          kind,
+        ) as Promise<DesktopScreenSourcesResult>,
+      capture: (sourceId) =>
+        ipcRenderer.invoke(
+          DESKTOP_IPC.screenPickerCapture,
+          sourceId,
+        ) as Promise<DesktopAppShotResult>,
     },
     updates: {
       state: () => ipcRenderer.invoke(DESKTOP_IPC.updatesState) as Promise<DesktopUpdateState>,

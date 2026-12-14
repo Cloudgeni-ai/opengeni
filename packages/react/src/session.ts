@@ -101,6 +101,7 @@ export type {
   StoredFiles,
 } from "./stored-file-preview";
 export { useTurnQueue, isTurnQueueEvent } from "./hooks/use-turn-queue";
+export { useSteerAllQueued } from "./hooks/use-steer-all-queued";
 export type {
   QueueMutationKind,
   QueueRecallResult,
