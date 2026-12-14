@@ -1050,8 +1050,15 @@ export function MessageTimeline({
    * or explicit Jump to latest releases this fence.
    */
   const disclosureKeepsUnpinnedRef = useRef(false);
-  /** The in-place disclosure the reader last toggled while that fence holds. */
-  const disclosureToggleRef = useRef<Element | null>(null);
+  /**
+   * The in-place disclosure the reader last toggled while that fence holds,
+   * with its `aria-expanded` at the click. The click's own commit can land
+   * before the disclosure's open state does, so "closed" is judged against
+   * that receipt, never the attribute alone.
+   */
+  const disclosureToggleRef = useRef<{ element: Element; expandedAtClick: string | null } | null>(
+    null,
+  );
   /** Distance from the end measured on the DOM right before this commit. */
   const tipGapBeforeCommitRef = useRef<number | null>(null);
   /**
@@ -2209,8 +2216,9 @@ export function MessageTimeline({
       disclosureKeepsUnpinnedRef.current &&
       tipGapBeforeCommit !== null &&
       tipGapBeforeCommit <= 1 &&
-      disclosureToggleRef.current?.isConnected === true &&
-      disclosureToggleRef.current.getAttribute("aria-expanded") === "false" &&
+      disclosureToggleRef.current?.element.isConnected === true &&
+      disclosureToggleRef.current.expandedAtClick === "true" &&
+      disclosureToggleRef.current.element.getAttribute("aria-expanded") === "false" &&
       !timelineHasSelection(node)
     ) {
       // A toggle keeps the view where the reader left it, but once the
@@ -2966,7 +2974,10 @@ export function MessageTimeline({
                               }
                               releasePinFromReader();
                               disclosureKeepsUnpinnedRef.current = true;
-                              disclosureToggleRef.current = target;
+                              disclosureToggleRef.current = {
+                                element: target,
+                                expandedAtClick: target.getAttribute("aria-expanded"),
+                              };
                             }
                           }}
                           onFocusCapture={(event) => {
