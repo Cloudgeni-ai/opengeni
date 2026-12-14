@@ -3582,21 +3582,21 @@ describe("GitHub event sources", () => {
     // was refused, which asking again can't fix.
     const attempts = [
       {
-        id: 1,
+        id: "3859604931728113701",
         guid: lost,
         deliveredAt: new Date(now - 4 * 60_000),
         statusCode: 0,
         redelivery: false,
       },
       {
-        id: 2,
+        id: "3859604931728113702",
         guid: refused,
         deliveredAt: new Date(now - 3 * 60_000),
         statusCode: 400,
         redelivery: false,
       },
     ];
-    const redelivered: number[] = [];
+    const redelivered: string[] = [];
     let receiverUrl = "https://opengeni.example/v1/webhooks/github";
     const port: GitHubWebhookRedeliveryPort = {
       appId: `app-${crypto.randomUUID()}`,
@@ -3614,7 +3614,7 @@ describe("GitHub event sources", () => {
           signed(body, "pull_request", attempt.guid),
         );
         attempts.push({
-          id: attempts.length + 1,
+          id: String(3_859_604_931_728_113_700n + BigInt(attempts.length + 1)),
           guid: attempt.guid,
           deliveredAt: new Date(),
           statusCode: response.status,
@@ -3644,7 +3644,7 @@ describe("GitHub event sources", () => {
       unsettled: 1,
       caughtUp: true,
     });
-    expect(redelivered).toEqual([1]);
+    expect(redelivered).toEqual(["3859604931728113701"]);
     expect(await stored()).toBe(1);
     // Another replica can't run a pass while this one's is due later.
     expect(
@@ -3657,7 +3657,7 @@ describe("GitHub event sources", () => {
       unsettled: 0,
       caughtUp: true,
     });
-    expect(redelivered).toEqual([1]);
+    expect(redelivered).toEqual(["3859604931728113701"]);
     // GitHub sending it once more by itself is still one event.
     await f.app.request("/v1/webhooks/github", signed(body, "pull_request", lost));
     expect(await stored()).toBe(1);
@@ -3669,7 +3669,7 @@ describe("GitHub event sources", () => {
     // While the App sends its webhooks elsewhere, its failures are not ours to repeat.
     receiverUrl = "https://ci.example/hooks/github";
     attempts.push({
-      id: attempts.length + 1,
+      id: String(3_859_604_931_728_113_700n + BigInt(attempts.length + 1)),
       guid: crypto.randomUUID(),
       deliveredAt: new Date(Date.now() - 4 * 60_000),
       statusCode: 502,
@@ -3681,7 +3681,7 @@ describe("GitHub event sources", () => {
       unsettled: 0,
       caughtUp: true,
     });
-    expect(redelivered).toEqual([1]);
+    expect(redelivered).toEqual(["3859604931728113701"]);
   });
 
   test("a deployment with a separate webhook address gives that address out", async () => {

@@ -76,7 +76,8 @@ export async function claimGitHubWebhookReconciliation(
 
 /** One attempt GitHub made to deliver one of the App's webhooks, as the reconciler saves it. */
 export type GitHubWebhookAttemptRecord = {
-  id: number;
+  /** In decimal: GitHub's attempt ids are past what a number holds exactly. */
+  id: string;
   guid: string;
   deliveredAt: Date;
   /** The receiver's HTTP status; 0 when GitHub got no response. */
@@ -131,7 +132,7 @@ export async function saveGitHubWebhookScanPage(
   type Fold = {
     guid: string;
     first_at: string;
-    latest_attempt_id: number;
+    latest_attempt_id: string;
     latest_at: string;
     latest_status: number;
     settled: boolean;
@@ -142,6 +143,7 @@ export async function saveGitHubWebhookScanPage(
   const folds = new Map<string, Fold>();
   for (const attempt of input.attempts) {
     if (attempt.guid.length < 1 || attempt.guid.length > 128) continue;
+    if (!/^\d{1,19}$/u.test(attempt.id)) continue;
     const at = attempt.deliveredAt.toISOString();
     const succeeded = githubWebhookAttemptSucceeded(attempt.statusCode);
     const current = folds.get(attempt.guid);
@@ -162,7 +164,7 @@ export async function saveGitHubWebhookScanPage(
     current.keep = true;
     current.original ||= !attempt.redelivery;
     if (at < current.first_at) current.first_at = at;
-    if (attempt.id > current.latest_attempt_id) {
+    if (BigInt(attempt.id) > BigInt(current.latest_attempt_id)) {
       current.latest_attempt_id = attempt.id;
       current.latest_at = at;
       current.latest_status = attempt.statusCode;
@@ -252,7 +254,7 @@ export async function saveGitHubWebhookScanPage(
 }
 
 /** A delivery to ask GitHub for again, by its latest attempt. */
-export type GitHubWebhookDueRedelivery = { guid: string; attemptId: number };
+export type GitHubWebhookDueRedelivery = { guid: string; attemptId: string };
 
 /**
  * Unsettled deliveries whose latest attempt GitHub still keeps (at or after
@@ -273,10 +275,10 @@ export async function listDueGitHubWebhookRedeliveries(
 ): Promise<GitHubWebhookDueRedelivery[]> {
   const rows = await rawRows<{
     guid: string;
-    latest_attempt_id: string | number;
+    latest_attempt_id: string;
   }>(
     db,
-    sql`select state.guid, state.latest_attempt_id
+    sql`select state.guid, state.latest_attempt_id::text as latest_attempt_id
       from github_webhook_delivery_states state
       left join github_webhook_reconciliations reconciliation
         on reconciliation.app_id = state.app_id
@@ -294,7 +296,7 @@ export async function listDueGitHubWebhookRedeliveries(
   );
   return rows.map((row) => ({
     guid: row.guid,
-    attemptId: Number(row.latest_attempt_id),
+    attemptId: row.latest_attempt_id,
   }));
 }
 

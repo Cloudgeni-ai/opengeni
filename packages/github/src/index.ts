@@ -1402,8 +1402,11 @@ export async function getGitHubAppWebhookSetup(
 
 /** One attempt GitHub made to deliver one of the App's webhooks. */
 export type GitHubAppWebhookDeliveryAttempt = {
-  /** The attempt's id, which a redelivery request names. */
-  id: number;
+  /**
+   * The attempt's id, which a redelivery request names, in decimal. GitHub's
+   * ids are larger than a JavaScript number holds exactly, so it stays text.
+   */
+  id: string;
   /** The delivery's id (`X-GitHub-Delivery`), the same for every attempt of it. */
   guid: string;
   deliveredAt: Date;
@@ -1434,7 +1437,7 @@ export async function listGitHubAppWebhookDeliveries(
   );
   if (!response.ok)
     throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
-  const payload = (await response.json()) as unknown;
+  const payload = parseJsonWithExactIds(await response.text());
   if (!Array.isArray(payload)) {
     throw new GitHubAppApiError("GitHub returned an invalid webhook deliveries payload");
   }
@@ -1443,7 +1446,8 @@ export async function listGitHubAppWebhookDeliveries(
     if (!item || typeof item !== "object") continue;
     const deliveredAt = typeof item.delivered_at === "string" ? new Date(item.delivered_at) : null;
     if (
-      typeof item.id !== "number" ||
+      typeof item.id !== "string" ||
+      !DECIMAL_ID.test(item.id) ||
       typeof item.guid !== "string" ||
       !deliveredAt ||
       Number.isNaN(deliveredAt.getTime())
@@ -1460,6 +1464,22 @@ export async function listGitHubAppWebhookDeliveries(
     });
   }
   return { attempts, nextCursor: nextPageCursor(response.headers.get("link")) };
+}
+
+const DECIMAL_ID = /^\d{1,19}$/u;
+
+/**
+ * JSON whose integer `id` fields are kept as their exact decimal text: GitHub's
+ * webhook delivery ids are past 2^53, and `JSON.parse` would round them to
+ * another delivery's id. A `"id":` inside a string value is escaped (`\"id\":`),
+ * so only real keys match.
+ */
+function parseJsonWithExactIds(text: string): unknown {
+  try {
+    return JSON.parse(text.replace(/("id"\s*:\s*)(-?\d+)(?=\s*[,}\]])/gu, '$1"$2"')) as unknown;
+  } catch {
+    throw new GitHubAppApiError("GitHub returned an invalid webhook deliveries payload");
+  }
 }
 
 /** The `cursor` of a Link header's `rel="next"` page, if any. */
@@ -1480,9 +1500,12 @@ function nextPageCursor(link: string | null): string | null {
 /** Ask GitHub to deliver one of the App's webhooks again, by the id of an attempt of it. */
 export async function redeliverGitHubAppWebhookDelivery(
   settings: GitHubAppSigningSettings,
-  attemptId: number,
+  attemptId: string,
   fetchImpl: GitHubAppFetch = fetch,
 ): Promise<void> {
+  if (!DECIMAL_ID.test(attemptId)) {
+    throw new GitHubAppApiError("Invalid GitHub webhook delivery attempt id");
+  }
   const response = await githubAppRequest(
     settings,
     `/app/hook/deliveries/${attemptId}/attempts`,

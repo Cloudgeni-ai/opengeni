@@ -51,10 +51,11 @@ class FakeGitHubError extends Error {
 /** A fake GitHub App delivery record with a controllable clock. */
 function fakeGitHub(startMs = Date.now()) {
   let nowMs = startMs;
-  let nextId = 1;
+  // GitHub's attempt ids are past 2^53, where a JavaScript number rounds them.
+  let nextId = 3_859_604_931_728_113_737n;
   const attempts: GitHubWebhookAttempt[] = [];
   const listCalls: Array<string | null> = [];
-  const redeliverCalls: number[] = [];
+  const redeliverCalls: string[] = [];
   const hooks = {
     /** Milliseconds the clock moves per page read. */
     pageMs: 1_000,
@@ -66,7 +67,7 @@ function fakeGitHub(startMs = Date.now()) {
   };
   const add = (guid: string, ageMs: number, statusCode: number, redelivery = false) => {
     const attempt = {
-      id: nextId++,
+      id: String(nextId++),
       guid,
       deliveredAt: new Date(nowMs - ageMs),
       statusCode,
@@ -84,15 +85,17 @@ function fakeGitHub(startMs = Date.now()) {
       const failure = await hooks.failList(listCalls.length, cursor);
       if (failure) throw failure;
       // Newest first by id, like GitHub; a cursor names the first id of its page.
-      const ordered = [...attempts].sort((a, b) => b.id - a.id);
-      const from = cursor === null ? 0 : ordered.findIndex((a) => a.id <= Number(cursor));
+      const ordered = [...attempts].sort((a, b) => (BigInt(b.id) > BigInt(a.id) ? 1 : -1));
+      const from = cursor === null ? 0 : ordered.findIndex((a) => BigInt(a.id) <= BigInt(cursor));
       const page = from < 0 ? [] : ordered.slice(from, from + 100);
       const next = from < 0 ? undefined : ordered[from + 100];
-      return { attempts: page, nextCursor: next ? String(next.id) : null };
+      return { attempts: page, nextCursor: next ? next.id : null };
     },
     redeliver: async (attemptId) => {
       redeliverCalls.push(attemptId);
-      const attempt = attempts.find((candidate) => candidate.id === attemptId)!;
+      // GitHub has no attempt by a rounded id.
+      const attempt = attempts.find((candidate) => candidate.id === attemptId);
+      if (!attempt) throw new FakeGitHubError(404);
       const failure = hooks.redeliver(attempt);
       if (failure) throw failure;
       add(attempt.guid, 0, hooks.redeliveryStatus(attempt), true);
@@ -337,11 +340,11 @@ describe("GitHub webhook reconciler", () => {
     const redelivery = github.add("failing", 30_000, 502, true);
     expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 1 });
     expect(github.listCalls.length).toBe(3);
-    const [state] = await shared!.admin<{ latest: number }[]>`
-      select latest_attempt_id::int as latest from github_webhook_delivery_states
+    const [state] = await shared!.admin<{ latest: string }[]>`
+      select latest_attempt_id::text as latest from github_webhook_delivery_states
       where app_id = ${github.port.appId} and guid = 'failing'`;
     expect(state!.latest).toBe(redelivery.id);
-    expect(first.id).toBeLessThan(redelivery.id);
+    expect(BigInt(first.id)).toBeLessThan(BigInt(redelivery.id));
     // Its wait counts from the newest attempt.
     github.advance(2 * MINUTE);
     expect(await pass(github)).toMatchObject({ redelivered: 1 });
@@ -632,28 +635,28 @@ describe("GitHub webhook reconciler", () => {
     const at = (minutes: number) => new Date(Date.now() - minutes * MINUTE);
     const attempts = [
       {
-        id: 3,
+        id: "10",
         guid: "a",
         deliveredAt: at(1),
         statusCode: 200,
         redelivery: true,
       },
       {
-        id: 2,
+        id: "2",
         guid: "b",
         deliveredAt: at(2),
         statusCode: 502,
         redelivery: true,
       },
       {
-        id: 1,
+        id: "1",
         guid: "a",
         deliveredAt: at(3),
         statusCode: 0,
         redelivery: false,
       },
       {
-        id: 0,
+        id: "0",
         guid: "b",
         deliveredAt: at(4),
         statusCode: 0,
@@ -661,7 +664,7 @@ describe("GitHub webhook reconciler", () => {
       },
     ];
     const states = async (appId: string) =>
-      await shared!.admin`select guid, first_at, latest_attempt_id::int as latest, latest_status,
+      await shared!.admin`select guid, first_at, latest_attempt_id::text as latest, latest_status,
         settled, awaiting_first_attempt as awaiting
         from github_webhook_delivery_states where app_id = ${appId} order by guid`;
     const fold = async (pages: (typeof attempts)[]) => {
@@ -679,8 +682,8 @@ describe("GitHub webhook reconciler", () => {
     };
     const together = await fold([attempts]);
     expect(together.map((row) => [row.guid, row.latest, row.latest_status, row.settled])).toEqual([
-      ["a", 3, 200, true],
-      ["b", 2, 502, false],
+      ["a", "10", 200, true],
+      ["b", "2", 502, false],
     ]);
     expect(await fold([attempts.slice(2), attempts.slice(0, 2)])).toEqual(together);
     expect(await fold(attempts.map((attempt) => [attempt]).reverse())).toEqual(together);
@@ -690,8 +693,8 @@ describe("GitHub webhook reconciler", () => {
     // for: settled, or awaiting a first attempt it won't get, whichever scan
     // reads which.
     const redelivered = [
-      { id: 5, guid: "c", deliveredAt: at(6), statusCode: 200, redelivery: false },
-      { id: 6, guid: "c", deliveredAt: at(5), statusCode: 502, redelivery: true },
+      { id: "5", guid: "c", deliveredAt: at(6), statusCode: 200, redelivery: false },
+      { id: "6", guid: "c", deliveredAt: at(5), statusCode: 502, redelivery: true },
     ];
     const unsettled = (rows: { guid: string; settled: boolean; awaiting: boolean }[]) =>
       rows.filter((row) => !row.settled && !row.awaiting).map((row) => row.guid);
@@ -703,8 +706,8 @@ describe("GitHub webhook reconciler", () => {
     // refusal, which needs no row, the redelivery isn't repeated, like one
     // after a first attempt that succeeded.
     const refusedFirst = [
-      { id: 7, guid: "d", deliveredAt: at(8), statusCode: 401, redelivery: false },
-      { id: 8, guid: "d", deliveredAt: at(7), statusCode: 502, redelivery: true },
+      { id: "7", guid: "d", deliveredAt: at(8), statusCode: 401, redelivery: false },
+      { id: "8", guid: "d", deliveredAt: at(7), statusCode: 502, redelivery: true },
     ];
     expect(unsettled(await fold([[], [refusedFirst[1]!], [refusedFirst[0]!]]))).toEqual(["d"]);
     expect(unsettled(await fold([[], [refusedFirst[0]!], [refusedFirst[1]!]]))).toEqual([]);

@@ -70,7 +70,8 @@ const SCAN_FAILURES_TO_RESTART = 3;
 const FORGET_MARGIN_MS = 60 * 60_000;
 
 export type GitHubWebhookAttempt = {
-  id: number;
+  /** The attempt's id in decimal; GitHub's ids are past what a number holds exactly. */
+  id: string;
   guid: string;
   deliveredAt: Date;
   /** The receiver's HTTP status; 0 when GitHub got no response. */
@@ -88,7 +89,7 @@ export type GitHubWebhookRedeliveryPort = {
     attempts: GitHubWebhookAttempt[];
     nextCursor: string | null;
   }>;
-  redeliver(attemptId: number): Promise<void>;
+  redeliver(attemptId: string): Promise<void>;
 };
 
 export type GitHubWebhookReconcilerDeps = {
