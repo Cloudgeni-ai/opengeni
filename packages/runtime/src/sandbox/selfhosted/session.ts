@@ -2077,16 +2077,20 @@ export class SelfhostedSession {
     output: RetainedOpStreamOutput,
   ): Promise<RemoteOperationObservation> {
     if (output.completed?.status === "completed") return output.completed;
+    // Batches arrive while the read runs; keep them only once it succeeds, so
+    // a rejected read (for example a digest mismatch) leaves nothing behind.
+    const staged: OpStreamOutputFrame[] = [];
     const observed = await client.readExisting(opId, 250, async (frames) => {
-      // A read that fails after storing a batch is replayed from the start,
-      // so each stream keeps a frame only once, by its sequence.
-      for (const frame of frames) {
-        const sequence = BigInt(frame.sequence);
-        if (sequence <= output.applied[frame.stream]) continue;
-        output.applied[frame.stream] = sequence;
-        output[frame.stream].push(frame.chunk);
-      }
+      for (const frame of frames) staged.push(frame);
     });
+    // A read after an earlier successful one may replay from the start, so
+    // each stream keeps a frame only once, by its sequence.
+    for (const frame of staged) {
+      const sequence = BigInt(frame.sequence);
+      if (sequence <= output.applied[frame.stream]) continue;
+      output.applied[frame.stream] = sequence;
+      output[frame.stream].push(frame.chunk);
+    }
     if (observed.status === "running") {
       return {
         status: "running",

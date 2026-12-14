@@ -2351,6 +2351,43 @@ test("observing a retained command after a failed read keeps each chunk once", a
   expect(observed.status === "completed" && observed.result.stdout).toBe(frames.join(""));
 });
 
+test("observing after a rejected read returns the verified output, not the rejected bytes", async () => {
+  const { runner, transport, session } = buildRig({
+    adoptBackgroundCommand: async () => ({ commandId: "rejected-read-command" }),
+  });
+  const frames = Array.from({ length: 32 }, () => "a".repeat(16 * 1024));
+  runner.script("rejected_read:0", {
+    creditFlow: true,
+    frames: frames.map((bytes) => ({ channel: "stdout" as const, bytes })),
+  });
+  const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+  await runWithToolCallCorrelation("rejected_read", () => session.execCommand({ cmd: "work" }));
+  const internals = session as unknown as {
+    inFlightOpStreamClients: Map<string, OpStreamExecClient>;
+    inFlightOpStreamOutput: Map<string, unknown>;
+  };
+  internals.inFlightOpStreamClients.set(
+    "rejected_read:0",
+    batchedReader(runner, transport, 64 * 1024),
+  );
+  internals.inFlightOpStreamOutput.set("rejected_read:0", {
+    stdout: [],
+    stderr: [],
+    applied: { stdout: 0n, stderr: 0n },
+  });
+  // The first frame arrives corrupted: it is stored in an early batch, then
+  // the exit's digest rejects the read.
+  const first = runner.runs.get("rejected_read:0")!.frames[0]!;
+  if (first.body?.$case !== "data") throw new Error("expected a data frame");
+  const good = first.body.data.bytes;
+  first.body.data.bytes = new TextEncoder().encode("b".repeat(16 * 1024));
+  await expect(session.observeExecCommand("rejected_read:0")).rejects.toThrow("digest mismatch");
+  first.body.data.bytes = good;
+  const observed = await session.observeExecCommand("rejected_read:0");
+  expect(observed.status).toBe("completed");
+  expect(observed.status === "completed" && observed.result.stdout).toBe(frames.join(""));
+});
+
 test("a failed read returns only once no batch of it is still being stored", async () => {
   const { runner, transport, session } = buildRig({
     adoptBackgroundCommand: async () => ({ commandId: "slow-store-command" }),
