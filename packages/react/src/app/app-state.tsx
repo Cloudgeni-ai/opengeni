@@ -134,7 +134,6 @@ import { simplifiedInterfaceModelPolicy } from "./lib/simplified-interface-model
 import { useManualRepositoryCatalogReconciliation } from "./lib/use-manual-repository-catalog-reconciliation";
 import {
   createWorkspaceChangeLog,
-  upsertWorkspace,
   workspaceCreated,
   workspaceInferenceChanged,
   workspaceRemoved,
