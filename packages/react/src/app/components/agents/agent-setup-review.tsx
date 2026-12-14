@@ -100,12 +100,12 @@ function setupErrorCode(error: unknown): string | null {
   return typeof code === "string" ? code : null;
 }
 
-/** The setup changed in another view since this one read it. */
 /** A choice compared as the server keeps it, whatever order its fields came in. */
 function setupChoiceKey(value: unknown): string {
   return JSON.stringify(parseAgentSetupChoice(value));
 }
 
+/** The setup changed in another view since this one read it. */
 function isRevisionConflict(error: unknown): boolean {
   return setupErrorCode(error) === "agent_setup_revision_conflict";
 }

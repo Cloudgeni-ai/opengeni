@@ -325,9 +325,12 @@ function AgentTriggerDialogBody({
   const [chat, setChat] = useState<AgentTriggerChat>(AGENT_TRIGGER_NEW_CHAT);
   const [chatIssue, setChatIssue] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
-  // Opened again after it was kept closed: what went wrong then was reported.
+  // Opened again after it was kept closed: what went wrong then was
+  // reported, and a webhook's signing secret was shown once already.
   useEffect(() => {
-    if (open) setError(null);
+    if (!open) return;
+    setError(null);
+    setWebhook((shown) => (shown?.secret ? { sourceId: shown.sourceId, url: shown.url } : shown));
   }, [open]);
   // A pasted webhook's secret: typed here, read once on save, never kept in
   // state or shown again. The field is uncontrolled, so the value isn't
@@ -671,14 +674,20 @@ function AgentTriggerDialogBody({
       : turnsOn
         ? "Turn on"
         : "Add automation";
+  // The webhooks it listens to: the one made here (with its secret, once),
+  // else a chosen webhook's URL (made before, or already there).
+  const listensTo = (sourceId: string) =>
+    (pick?.kind === "source" && pick.sourceId === sourceId) ||
+    (!!activeSuggestion && draft.events.triggers.some((trigger) => trigger.sourceId === sourceId));
+  const chosenWebhook = formSources?.find(
+    (source) => source.kind === "webhook" && !!source.webhookUrl && listensTo(source.id),
+  );
   const shownWebhook =
-    webhook &&
-    webhook.url &&
-    ((pick?.kind === "source" && pick.sourceId === webhook.sourceId) ||
-      (activeSuggestion &&
-        draft.events.triggers.some((trigger) => trigger.sourceId === webhook.sourceId)))
+    webhook && webhook.url && listensTo(webhook.sourceId)
       ? webhook
-      : null;
+      : chosenWebhook?.webhookUrl
+        ? { sourceId: chosenWebhook.id, url: chosenWebhook.webhookUrl }
+        : null;
   // The full form can start at a source the person has (not a stand-in).
   const fullFormSourceId =
     !activeSuggestion &&

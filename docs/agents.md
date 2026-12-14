@@ -1134,7 +1134,9 @@ should do" box, then the Ready-made cards). Code:
   dialog, only when **Create webhook** is pressed, which then shows its URL and
   signing secret; it stays in the workspace's sources even if the setup is
   never turned on, and the step says so, and opening the step again uses it
-  rather than creating another. A refusal before anything
+  rather than creating another. A chosen webhook (made before, or already in
+  the workspace) shows its URL above its source; its signing secret shows
+  only once, when it is created. A refusal before anything
   is added (a plan saved since, a stale revision) returns to the review, which
   says why; when only the plan changed and the choice is the same, the next
   **Set up its trigger** reopens the step with its picks kept, approving the

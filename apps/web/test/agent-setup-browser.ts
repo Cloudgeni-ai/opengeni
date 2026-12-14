@@ -555,6 +555,14 @@ try {
             (await calls(page, "activateAgentSetup")) === 0,
           `${what}: reopened after a cancel, its webhook is used again, not created twice`,
         );
+        check(
+          (
+            await dialog.locator("[data-agent-trigger-webhook] input").first().inputValue()
+          ).startsWith("https://hooks.example.com/") &&
+            !(await dialog.innerText()).includes("Signing secret"),
+          `${what}: reopened, it shows that webhook's URL but not its secret again`,
+        );
+        await shot(page, "reopened");
         await dialog.getByRole("button", { name: "Turn on", exact: true }).dblclick();
         await page
           .locator("[data-agent-setup-done]")
@@ -589,6 +597,12 @@ try {
           (await calls(page, "activateAgentSetup")) === 0 &&
             (await calls(page, "createEventSource")) === 0,
           `${what}: with a webhook in place nothing is created or added before Turn on`,
+        );
+        check(
+          (await dialog.locator("[data-agent-trigger-webhook] input").first().inputValue()) ===
+            "https://hooks.example.com/source-hook" &&
+            (await dialog.innerText()).includes("Alerts"),
+          `${what}: with a webhook in place its source and URL show before Turn on`,
         );
         await page.context().close();
       }

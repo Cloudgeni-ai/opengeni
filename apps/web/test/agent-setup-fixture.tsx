@@ -38,7 +38,17 @@ const template = templates.find((entry) => entry.key === templateKey) ?? optimiz
 const client = fakeAgentsClient([], {
   templates,
   ...(params.get("webhook") === "1"
-    ? { eventSources: [{ id: "source-hook", name: "Alerts", kind: "webhook", status: "active" }] }
+    ? {
+        eventSources: [
+          {
+            id: "source-hook",
+            name: "Alerts",
+            kind: "webhook",
+            status: "active",
+            webhookUrl: "https://hooks.example.com/source-hook",
+          },
+        ],
+      }
     : {}),
 });
 (window as unknown as { __setupCalls: unknown[] }).__setupCalls = client.calls;

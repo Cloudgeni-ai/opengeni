@@ -1675,20 +1675,25 @@ async function renderFirstAlert() {
 }
 
 test("a webhook created before a cancel is used again, not created twice", async () => {
-  const { server, count, open } = await renderFirstAlert();
+  const { server, count, open, webhookUrl } = await renderFirstAlert();
   let dialog = await open();
   await act(async () => button(dialog, "Create webhook").click());
   await flush();
   await flush();
   expect(count("createEventSource")).toBe(1);
+  const url = webhookUrl(dialog);
   await act(async () => button(dialog, "Cancel").click());
   await flush();
   expect(count("activateAgentSetup")).toBe(0);
-  // Opened again: the webhook it made is there, so it goes straight to Turn on.
+  // Opened again: the webhook it made is chosen, with its URL (its secret
+  // was shown once), so it goes straight to Turn on.
   dialog = await open();
   expect(
     [...dialog.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Create webhook"),
   ).toBe(false);
+  expect(webhookUrl(dialog)).toBe(url);
+  expect(dialog.textContent).not.toContain("Signing secret");
+  expect(dialog.querySelector("[data-agent-trigger-webhook]")?.textContent).not.toContain("whsec_");
   await act(async () => button(dialog, "Turn on").click());
   await flush();
   await flush();
@@ -1720,6 +1725,8 @@ test("a plan changed before Turn on keeps the trigger step's picks for the plan 
   // Opened again: the same webhook and picks, now approving the plan shown.
   dialog = await open();
   expect(webhookUrl(dialog)).toBe(url);
+  // Its signing secret was shown once, before; it isn't shown again.
+  expect(dialog.textContent).not.toContain("Signing secret");
   expect(dialog.textContent).not.toContain("isn't on yet");
   await act(async () => button(dialog, "Turn on").click());
   await flush();
@@ -1733,11 +1740,12 @@ test("a plan changed before Turn on keeps the trigger step's picks for the plan 
 });
 
 test("a choice changed after a refused Turn on starts the trigger step again", async () => {
-  const { server, count, open } = await renderFirstAlert();
+  const { server, count, open, webhookUrl } = await renderFirstAlert();
   let dialog = await open();
   await act(async () => button(dialog, "Create webhook").click());
   await flush();
   await flush();
+  const url = webhookUrl(dialog);
   // Another view changed its choice (no GitHub now): refused, and the picks aren't kept.
   server.state.choice = { ...(server.state.choice as object), tools: [] };
   server.state.revision += 1;
@@ -1746,9 +1754,56 @@ test("a choice changed after a refused Turn on starts the trigger step again", a
   await flush();
   expect(server.state.agentAdded).toBe(false);
   dialog = await open();
-  // A fresh step: its webhook is read again from the workspace, nothing is created twice.
-  expect(dialog.querySelector("[data-agent-trigger-webhook]")).toBeNull();
+  // A fresh step: its webhook is read again from the workspace (its URL, not
+  // its secret), and nothing is created twice.
+  expect(webhookUrl(dialog)).toBe(url);
+  expect(dialog.textContent).not.toContain("Signing secret");
   expect(count("createEventSource")).toBe(1);
+});
+
+test("an alert setup with a webhook already in the workspace shows its URL before Turn on", async () => {
+  const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
+  const client = fakeAgentsClient([], {
+    templates: [incident],
+    eventSources: [
+      {
+        id: "source-hook",
+        name: "Alerts",
+        kind: "webhook",
+        status: "active",
+        webhookUrl: "https://hooks.example.com/source-hook",
+      },
+    ],
+  } as never);
+  withSetupServer(client, alert, "incident-responder");
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        ...GITHUB_ON,
+        clientConfig: { eventTriggers: { enabled: true } },
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(alert, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Set up its trigger").click());
+  await flush();
+  await flush();
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+  const shown = dialog.querySelector<HTMLElement>("[data-agent-trigger-webhook]")!;
+  expect([...shown.querySelectorAll("input")].map((input) => input.value)).toEqual([
+    "https://hooks.example.com/source-hook",
+  ]);
+  expect(dialog.textContent).not.toContain("Signing secret");
+  // The source it listens to is named before Turn on.
+  expect(dialog.textContent).toContain("Alerts");
+  expect(button(dialog, "Turn on")).toBeTruthy();
+  expect(client.calls.filter((call) => call[0] === "createEventSource")).toHaveLength(0);
 });
 
 test("someone else's setup chat shows no review", async () => {
