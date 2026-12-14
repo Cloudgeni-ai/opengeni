@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
   currentWebhookAdapter,
@@ -294,12 +294,32 @@ export async function createEventSourceForViewer(
     ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
   });
   // A repeated create returns the source its key made; its secret was shown
-  // only to the create that made it.
-  if (!created) return { source: eventSourceForClient(source, input.baseUrl), replayed: true };
+  // only to the create that made it. It returns the source as it is now, so a
+  // rename since then stays; a different pasted secret is refused rather than
+  // dropped, since deliveries signed with it would fail.
+  if (!created) {
+    if (
+      request.signingSecret !== undefined &&
+      !storedSecretIs(key, source.secretEncrypted, request.signingSecret)
+    ) {
+      throw new HTTPException(409, {
+        message:
+          "This idempotency key already made a webhook with another signing secret. Set its secret with an update, or use another key.",
+      });
+    }
+    return { source: eventSourceForClient(source, input.baseUrl), replayed: true };
+  }
   return {
     source: eventSourceForClient(source, input.baseUrl),
     ...(generated ? { signingSecret: generated } : {}),
   };
+}
+
+function storedSecretIs(key: Uint8Array, stored: string | null, secret: string): boolean {
+  if (stored === null) return false;
+  const current = Buffer.from(decryptEnvironmentValue(key, stored));
+  const given = Buffer.from(secret);
+  return current.length === given.length && timingSafeEqual(current, given);
 }
 
 /**

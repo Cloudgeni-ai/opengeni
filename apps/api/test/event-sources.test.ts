@@ -1395,6 +1395,42 @@ describe("event sources", () => {
       id: custom.body.source.id,
       status: "blocked",
     });
+    // A repeat with a pasted secret the source doesn't hold is refused, not
+    // dropped; the same secret repeats fine.
+    const pasted = { ...alerts(`${key}:pasted`), signingSecret: "first-secret-value-0123456789" };
+    const first = await create(f.owner.headers, pasted);
+    expect(first.status).toBe(201);
+    expect(first.body.signingSecret).toBeUndefined();
+    const same = await create(f.owner.headers, pasted);
+    expect(same.status).toBe(200);
+    expect(same.body.source.id).toBe(first.body.source.id);
+    const changed = await create(f.owner.headers, {
+      ...pasted,
+      signingSecret: "second-secret-value-0123456789",
+    });
+    expect(changed.status).toBe(409);
+    expect(JSON.stringify(changed.body)).not.toContain("first-secret-value-0123456789");
+    expect(
+      (
+        await create(f.owner.headers, {
+          ...alerts(key),
+          signingSecret: "first-secret-value-0123456789",
+        })
+      ).status,
+    ).toBe(409);
+    // A rename since the first create stays; the repeat returns it as it is.
+    const renamed = await f.app.request(`${f.sources}/${first.body.source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Alerts (prod)" }),
+    });
+    expect(renamed.status).toBe(200);
+    const afterRename = await create(f.owner.headers, pasted);
+    expect(afterRename.status).toBe(200);
+    expect(afterRename.body.source).toMatchObject({
+      id: first.body.source.id,
+      name: "Alerts (prod)",
+    });
 
     // Once the person turns it off, or deletes it, the key makes a new one.
     const off = await f.app.request(`${f.sources}/${source.id}`, {
