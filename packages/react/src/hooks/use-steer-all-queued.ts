@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isAuthoritativeQueuedTurn } from "../queue-presentation-model";
+import { isAuthoritativeQueuedTurn } from "../queued-turns";
 import type { ComposerOptimisticMessage } from "./use-composer";
 import type { UseTurnQueueResult } from "./use-turn-queue";
 
