@@ -83547,51 +83547,6 @@ export async function updateSessionAgentSetupWithEvent(
   return saved ? events : null;
 }
 
-/** Another Turn on of the same setup still held its trigger lock after the wait. */
-export class AgentSetupTriggerBusyError extends Error {
-  constructor() {
-    super("Another Turn on of this setup is still adding its trigger");
-    this.name = "AgentSetupTriggerBusyError";
-  }
-}
-
-/**
- * Runs `work` while a guided setup chat's trigger lock is held, so one Turn on
- * at a time adds the setup's trigger and notes the outcome. Another Turn on
- * waits for it instead of reading a trigger whose schedule the other is still
- * registering and may yet undo. It waits holding no connection: it tries the
- * lock every `pollMs` and gives up with AgentSetupTriggerBusyError after
- * `waitMs`, so waiters can't fill the pool the holder needs. The lock is held
- * on its own idle transaction; `work` uses its own connections and never
- * this lock, so it can't wait on itself. Should the holder hang, Postgres
- * ends its idle transaction after a minute, releasing the lock.
- */
-export async function withSessionAgentSetupTriggerLock<T>(
-  db: Database,
-  sessionId: string,
-  work: () => Promise<T>,
-  options: { waitMs?: number; pollMs?: number } = {},
-): Promise<T> {
-  const deadline = Date.now() + (options.waitMs ?? 20_000);
-  const pollMs = options.pollMs ?? 250;
-  for (;;) {
-    const result = await db.transaction(async (tx) => {
-      await tx.execute(sql`select set_config('idle_in_transaction_session_timeout', '60s', true)`);
-      const [lock] = await rawRows<{ acquired: boolean }>(
-        tx,
-        sql`select pg_try_advisory_xact_lock(hashtextextended(
-          ${`agent-setup-trigger:${sessionId}`}, 0
-        )) as acquired`,
-      );
-      if (!lock?.acquired) return { acquired: false as const };
-      return { acquired: true as const, value: await work() };
-    });
-    if (result.acquired) return result.value;
-    if (Date.now() + pollMs > deadline) throw new AgentSetupTriggerBusyError();
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
-}
-
 /** Read-only admission at a locked paused-to-active transition. */
 export type SessionGoalResumeValidation = (
   tx: Database,
