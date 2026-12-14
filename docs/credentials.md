@@ -237,9 +237,9 @@ it, stay on the identity they started with: a changed default or agent choice
 applies from the chat's next turn, and pausing or removing the identity
 withdraws it at the next renewal. The database keeps
 one default per cloud with `workspace_cloud_identities_default_uq` and
-`workspace_aws_roles_default_uq` (migrations `2005` to `2007`). Until the
-release after the one that adds them drops the older one-identity-per-cloud
-indexes, adding a second identity of a cloud answers 409.
+`workspace_aws_roles_default_uq` (migrations `2005` to `2007`); migration
+`2008` drops the older one-identity-per-cloud indexes, so a cloud can have
+more than one identity.
 
 The deployment needs only `OPENGENI_PUBLIC_BASE_URL` (and the credential
 encryption key every deployment has). AWS and Azure fetch the discovery
@@ -304,7 +304,18 @@ metadata service), on every managed-sandbox turn in the workspace:
   configuration (`external_account`) that reads the token file, and
   `GOOGLE_CLOUD_PROJECT` and `CLOUDSDK_CORE_PROJECT` the project when set.
   Google client libraries, `gcloud` and Terraform's google provider exchange
-  the token themselves.
+  the token themselves, with no `gcloud auth login`. The runtime also puts a
+  secret-free `gcloud` wrapper first on `PATH` (beside the `az` one). It runs
+  the box's own `gcloud` when there is one. A box without it gets the CLI on
+  the first `gcloud` command: the wrapper downloads the pinned
+  `google-cloud-cli` release archive from Google, checks its SHA-256, and
+  unpacks only the core CLI (no `gsutil`, `bq` or bundled Python when the
+  box's `python3` is one gcloud supports) into
+  `/var/cache/opengeni/google-cloud-cli` (or a private directory under
+  `/var/tmp`), outside the workspace, once per box. The install gives up
+  after 180 seconds with the reason on stderr, and a failure is retried after
+  a minute. The wrapper goes with the GCP identity. Implementation:
+  `packages/runtime/src/sandbox/google-cloud-cli.ts`.
 
 Before delivering a token the worker exchanges it once, so a wrong trust
 reaches the agent as a notice that names the cloud's error and the exact

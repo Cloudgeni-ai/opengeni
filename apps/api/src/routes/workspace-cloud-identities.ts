@@ -51,7 +51,6 @@ import {
   listConnectionsMetadata,
   listWorkspaceAwsRoles,
   listWorkspaceCloudIdentities,
-  nestedPostgresMessage,
   nestedPostgresSqlState,
   organizationIdentityJwksUrl,
   updateWorkspaceAwsRole,
@@ -112,12 +111,6 @@ function expectedVersion(expected: string | null | undefined): { expectedUpdated
 
 const CLOUD_NAMES = { aws: "AWS", azure: "Azure", gcp: "Google Cloud" } as const;
 const IDENTITY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-// The one-row-per-cloud unique indexes the previous release upserts against;
-// a later release drops them.
-const ONE_PER_CLOUD_INDEXES = [
-  "workspace_cloud_identities_workspace_cloud_uq",
-  "workspace_aws_roles_workspace_uq",
-];
 
 /** What the API calls each cloud's identity in messages. */
 function identityLabel(cloud: "aws" | "azure" | "gcp"): string {
@@ -126,9 +119,8 @@ function identityLabel(cloud: "aws" | "azure" | "gcp"): string {
 
 /**
  * The API error for a refused cloud identity write, or the error itself.
- * Removing a default that other identities still rely on, a version that
- * changed meanwhile, and (until a later release drops the one-per-cloud
- * index) a second identity of one cloud are all 409s.
+ * Removing a default that other identities still rely on, a name already in
+ * use and a version that changed meanwhile are all 409s.
  */
 export function cloudIdentityWriteError(error: unknown, cloud: "aws" | "azure" | "gcp"): unknown {
   if (error instanceof WorkspaceCloudIdentityChangedError) {
@@ -145,12 +137,7 @@ export function cloudIdentityWriteError(error: unknown, cloud: "aws" | "azure" |
     });
   }
   if (nestedPostgresSqlState(error) === "23505") {
-    const message = nestedPostgresMessage(error) ?? "";
-    return ONE_PER_CLOUD_INDEXES.some((index) => message.includes(index))
-      ? new HTTPException(409, {
-          message: `More than one ${CLOUD_NAMES[cloud]} identity per workspace is available after the next Opengeni update.`,
-        })
-      : changedMeanwhile(identityLabel(cloud));
+    return changedMeanwhile(identityLabel(cloud));
   }
   return error;
 }

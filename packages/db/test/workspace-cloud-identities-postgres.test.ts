@@ -30,10 +30,12 @@ beforeAll(async () => {
   if (!acquired) throw new Error("PostgreSQL required");
   shared = acquired;
   app = createDb(shared.appUrl, { searchPath: shared.schema });
-  // The release after this one drops the one-identity-per-cloud indexes; test
-  // the state after it, where only the writes keep one default.
-  await shared.admin`drop index if exists workspace_cloud_identities_workspace_cloud_uq`;
-  await shared.admin`drop index if exists workspace_aws_roles_workspace_uq`;
+  // Migration 2008 dropped the one-identity-per-cloud indexes: only the
+  // default-only indexes and the writes keep one default.
+  const left = await shared.admin<{ indexname: string }[]>`
+    select indexname from pg_indexes
+    where indexname in ('workspace_cloud_identities_workspace_cloud_uq', 'workspace_aws_roles_workspace_uq')`;
+  expect(left.map((row) => row.indexname)).toEqual([]);
 }, 900_000);
 
 afterAll(async () => {
