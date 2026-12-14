@@ -70,6 +70,37 @@ describe("tool disclosure projection", () => {
     expect(projectHistoryForProvider(history, "responses")).toEqual(projected);
   });
 
+  test("a native search request reads a tool_invoke-only declaration as a native one", () => {
+    const invokeOnly = toolDisclosureItem([OBSERVE], { viaToolInvoke: true, invokeOnly: true });
+    const native = toolDisclosureItem([OBSERVE], { viaToolInvoke: false });
+    const content = (item: Record<string, unknown>, options = {}) =>
+      (
+        projectHistoryForProvider([item], "responses", options)[0] as {
+          providerData: { content: unknown };
+        }
+      ).providerData.content;
+    // The request has no tool_invoke, and it binds a call by name.
+    expect(content(invokeOnly, { nativeToolSearch: true })).toBe(native.content);
+    // A generic Responses route keeps the recorded text.
+    expect(content(invokeOnly)).toBe(invokeOnly.content);
+    // The earlier text also offered the call by name: sent as recorded.
+    expect(content(disclosure, { nativeToolSearch: true })).toBe(disclosure.content);
+    // A hoisting route's machine-origin user message carries the same text.
+    const hoisted = projectHistoryForProvider(
+      [{ type: "message", role: "user", content: "open the page" }, invokeOnly],
+      "responses",
+      { nativeToolSearch: true, runtimeNoticesAsMachineInput: true },
+    )[1] as { role: string; content: string };
+    expect(hoisted.role).toBe("user");
+    expect(hoisted.content).toEndWith(String(native.content));
+    // Chat and Claude requests are generic: they keep tool_invoke.
+    for (const api of ["chat", "anthropic-messages"] as const) {
+      expect(
+        (projectHistoryForProvider([invokeOnly], api)[0] as { content: unknown }).content,
+      ).toBe(invokeOnly.content);
+    }
+  });
+
   test("only verified Responses routes receive additional_tools", () => {
     expect(responsesRouteDeclaresAdditionalTools("codex-subscription")).toBe(true);
     for (const kind of [

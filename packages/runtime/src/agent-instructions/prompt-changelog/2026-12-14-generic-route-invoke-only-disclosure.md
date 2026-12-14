@@ -36,6 +36,12 @@ provider does pass through is still bound, so nothing that worked stops working.
   the new text, the first time it is loaded again. A chat whose system prompt
   and tool descriptions are still the earlier ones would otherwise never read
   the new instruction for that tool. The earlier message stays as sent.
+  A native-search Responses request has no `tool_invoke`. When a chat switches
+  to such a route, a message recorded with the new text is shown there in the
+  native form ("These tools are now available: ... Load them with tool_search
+  using names ..., then call them by name."), since that route binds a call by
+  name. The stored marker is unchanged, and a generic route still gets the
+  recorded text.
 
 Why it is general: it removes an instruction that only works on providers that
 pass undeclared function names through, and keeps the one that works on all of

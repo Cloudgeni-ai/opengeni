@@ -636,6 +636,13 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
           : (projectHistoryForProvider(request.input, "responses", {
               declaresAdditionalTools: responsesRouteDeclaresAdditionalTools(this.provider.kind),
               ...(this.hoistsSystemMessages ? { runtimeNoticesAsMachineInput: true } : {}),
+              // Native search: the request has no tool_invoke for an earlier
+              // generic route's declaration to point at.
+              ...(request.tools.some(
+                (tool) => tool.type === "hosted_tool" && tool.providerData?.type === "tool_search",
+              )
+                ? { nativeToolSearch: true }
+                : {}),
               artifactScope: scope,
               ...(isRejectedArtifact ? { isRejectedArtifact } : {}),
             }) as ModelRequest["input"]);
