@@ -1,6 +1,7 @@
 import type { Database } from "@opengeni/db";
 import type { OrchestratorObservability } from "../metrics";
 import { describeOrchestratorError, type OrchestratorBackend } from "../sql/sessions";
+import { orchestratorStartsInFlight, type OrchestratorStartsInFlight } from "./workspace-starts";
 import {
   acknowledgeOrchestratorWorkspaceMoves,
   listOrchestratorWorkspaceEngines,
@@ -64,6 +65,12 @@ export const ORCHESTRATOR_PROCESS_REGISTER_MS = 30_000;
  * leave a Temporal peek unfenced.
  */
 export const ORCHESTRATOR_LIST_STALE_MS = 60_000;
+/**
+ * How long a read that found a waiting move waits for the process's unfenced
+ * starts in flight before acknowledging it (OrchestratorStartsInFlight);
+ * if they are still going, the next refresh tries again.
+ */
+export const ORCHESTRATOR_MOVE_ACK_STARTS_WAIT_MS = 3_000;
 
 /**
  * The process's cached view of the workspace list, re-read every
@@ -76,6 +83,14 @@ export const ORCHESTRATOR_LIST_STALE_MS = 60_000;
  * for acknowledgement; while one waits it also tries to make it effective
  * (acknowledgeOrchestratorWorkspaceMoves). With a Postgres primary the list
  * is not read (every workspace is on Postgres); the process only registers.
+ *
+ * A read that finds a waiting move acknowledges it only once the process's
+ * starts in flight then (`startsInFlight`, routed starts that took no fence
+ * and plain Temporal starts) have ended: a start that passed the unlisted
+ * check before the read could otherwise land after the switch, beside one
+ * routed to the new engine. Starts after the read see the move and take the
+ * fence. While one is still going after `startsWaitMs`, the read registers
+ * without the move, so the switch waits for a later read.
  */
 export async function createOrchestratorWorkspaceRouting(input: {
   db: Database;
@@ -83,8 +98,13 @@ export async function createOrchestratorWorkspaceRouting(input: {
   process?: OrchestratorProcess;
   refreshMs?: number;
   observability?: OrchestratorObservability;
+  startsInFlight?: OrchestratorStartsInFlight;
+  startsWaitMs?: number;
 }): Promise<OrchestratorWorkspaceRouting> {
   const { db, process } = input;
+  const startsInFlight = input.startsInFlight ?? orchestratorStartsInFlight;
+  const startsWaitMs = input.startsWaitMs ?? ORCHESTRATOR_MOVE_ACK_STARTS_WAIT_MS;
+  let ackHeld = false;
   let failing = false;
   const report = (error: unknown) => {
     if (failing) return;
@@ -152,10 +172,20 @@ export async function createOrchestratorWorkspaceRouting(input: {
   const refresh = async () => {
     try {
       await read();
-      // Acknowledge exactly the waiting moves this read saw.
+      // Acknowledge exactly the waiting moves this read saw, once the starts
+      // in flight from before it have ended.
       const waiting = rows.filter(orchestratorWorkspaceMoveWaiting).map((row) => row.moveKey);
-      if (waiting.length > 0 || registerDue()) await register(dbNowMs, waiting);
-      if (waiting.length > 0 && (await acknowledgeOrchestratorWorkspaceMoves(db)).length > 0) {
+      const held = waiting.length > 0 && !(await startsInFlight.settled(startsWaitMs));
+      if (held && !ackHeld) {
+        input.observability?.warn?.(
+          `Postgres orchestrator holds its acknowledgement of a workspace move until ${startsInFlight.count()} workflow start(s) in flight end`,
+          { surface: "postgres_orchestrator" },
+        );
+      }
+      ackHeld = held;
+      const seen = held ? [] : waiting;
+      if (waiting.length > 0 || registerDue()) await register(dbNowMs, seen);
+      if (seen.length > 0 && (await acknowledgeOrchestratorWorkspaceMoves(db)).length > 0) {
         await read();
       }
       recovered();

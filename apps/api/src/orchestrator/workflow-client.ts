@@ -501,7 +501,7 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
         ? createApiNonSessionWorkflowStarts({
             settings,
             db,
-            workflow: workspaceRoutedStarter(db, routing, temporalWorkflow, jobs.workflow),
+            workflow: workspaceRoutedStarter(db, routing, temporalWorkflow, jobs),
           })
         : temporalBundle;
   const openSchedules = schedules;
@@ -564,14 +564,25 @@ function workspaceRoutedStarter(
   db: Database,
   routing: OrchestratorWorkspaceRouting,
   temporal: ApiWorkflowStarter,
-  postgres: ApiWorkflowStarter,
+  postgres: {
+    workflow: ApiWorkflowStarter;
+    scopedWorkflow(tx: Database): { workflow: ApiWorkflowStarter; afterCommit(): void };
+  },
 ): ApiWorkflowStarter {
   return {
     start: workspaceRoutedWorkflowStart({
       primaryFor: routing.primaryFor,
       temporal: temporal as unknown as OrchestratorRoutedStarter,
-      postgres: postgres as unknown as OrchestratorRoutedStarter,
-      fence: orchestratorStartFence({ db, listed: routing.listed }),
+      postgres: postgres.workflow as unknown as OrchestratorRoutedStarter,
+      fence: orchestratorStartFence({
+        db,
+        listed: routing.listed,
+        postgres: (tx) =>
+          postgres.scopedWorkflow(tx) as unknown as {
+            workflow: OrchestratorRoutedStarter;
+            afterCommit(): void;
+          },
+      }),
     }) as unknown as ApiWorkflowStarter["start"],
     signalWithStart: temporal.signalWithStart.bind(temporal),
     getHandle: temporal.getHandle.bind(temporal),

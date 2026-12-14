@@ -3,6 +3,7 @@ import {
   createOrchestratorApiWorkflowClient,
   type TemporalScheduleWriters,
 } from "./orchestrator/workflow-client";
+import { trackedOrchestratorStarter } from "@opengeni/orchestrator";
 // ---- end Postgres orchestrator ----
 import { startAccountDeletionDispatch } from "./account-deletion";
 import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
@@ -174,7 +175,13 @@ export async function createTemporalWorkflowClient(
     connection,
     namespace: settings.temporalNamespace,
   });
-  const starts = createApiNonSessionWorkflowStarts({ settings, db, workflow: temporal.workflow });
+  // Each start counted while in flight, so a workspace move is acknowledged
+  // only after the starts that began before it (OrchestratorStartsInFlight).
+  const starts = createApiNonSessionWorkflowStarts({
+    settings,
+    db,
+    workflow: trackedOrchestratorStarter(temporal.workflow),
+  });
   const scheduleWriters = {
     withDeadline: <T>(deadline: number, work: () => Promise<T>) =>
       temporal.withDeadline(deadline, work),

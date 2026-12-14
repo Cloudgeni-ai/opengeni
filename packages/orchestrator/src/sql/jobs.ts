@@ -679,6 +679,12 @@ export type OrchestratorWorkflowFacade = {
 
 export function createOrchestratorWorkflowFacade(
   jobs: OrchestratorJobs,
+  /**
+   * Run every lookup and start in this transaction (the start fence's,
+   * orchestratorStartFence), with `started` called for each start; the caller
+   * nudges those lanes after committing (orchestratorScopedWorkflowFacade).
+   */
+  scope?: { db: Database; started(workflowType: string, startAfter?: Date): void },
 ): OrchestratorWorkflowFacade {
   const reusePolicy = (value: string | undefined): WorkflowIdReusePolicy => {
     if (
@@ -702,17 +708,22 @@ export function createOrchestratorWorkflowFacade(
   return {
     start: async (workflowType, options) => {
       const runId = newOrchestratorRunId();
-      const result = await jobs.startWorkflow({
-        workflowType,
-        workflowId: options.workflowId,
-        input: options.args?.[0] ?? null,
-        idReusePolicy: reusePolicy(options.workflowIdReusePolicy),
-        runId,
-        ...(options.taskQueue ? { taskQueue: options.taskQueue } : {}),
-        ...(options.startDelay !== undefined && options.startDelay > 0
-          ? { startAfter: new Date(Date.now() + options.startDelay) }
-          : {}),
-      });
+      const startAfter =
+        options.startDelay !== undefined && options.startDelay > 0
+          ? new Date(Date.now() + options.startDelay)
+          : undefined;
+      const result = await jobs.startWorkflow(
+        {
+          workflowType,
+          workflowId: options.workflowId,
+          input: options.args?.[0] ?? null,
+          idReusePolicy: reusePolicy(options.workflowIdReusePolicy),
+          runId,
+          ...(options.taskQueue ? { taskQueue: options.taskQueue } : {}),
+          ...(startAfter ? { startAfter } : {}),
+        },
+        scope?.db,
+      );
       if (result === "already_started") {
         throw new WorkflowExecutionAlreadyStartedError(
           "Workflow execution already started",
@@ -720,6 +731,7 @@ export function createOrchestratorWorkflowFacade(
           workflowType,
         );
       }
+      scope?.started(workflowType, startAfter);
       return { workflowId: options.workflowId, firstExecutionRunId: runId };
     },
     signalWithStart: async (workflowType, options) => {
@@ -735,7 +747,7 @@ export function createOrchestratorWorkflowFacade(
     getHandle: (workflowId) => ({
       workflowId,
       describe: async () => {
-        const status = await jobs.latestRun(workflowId);
+        const status = await jobs.latestRun(workflowId, scope?.db);
         if (status === null) {
           throw new WorkflowNotFoundError(
             `Workflow ${workflowId} not found`,
@@ -746,5 +758,28 @@ export function createOrchestratorWorkflowFacade(
         return { workflowId, status: { name: status } };
       },
     }),
+  };
+}
+
+/**
+ * The job engine's starter inside a caller's transaction (the start fence's),
+ * so a fenced start needs no second pool connection: its lookups and its
+ * start run on `tx`. `afterCommit` wakes the lanes of what it started.
+ */
+export function orchestratorScopedWorkflowFacade(
+  jobs: OrchestratorJobs,
+  tx: Database,
+): { workflow: OrchestratorWorkflowFacade; afterCommit(): void } {
+  const started: Array<{ workflowType: string; startAfter: Date | undefined }> = [];
+  return {
+    workflow: createOrchestratorWorkflowFacade(jobs, {
+      db: tx,
+      started: (workflowType, startAfter) => started.push({ workflowType, startAfter }),
+    }),
+    afterCommit: () => {
+      for (const { workflowType, startAfter } of started) {
+        jobs.nudgeWorkflow(workflowType, startAfter);
+      }
+    },
   };
 }

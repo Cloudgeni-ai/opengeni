@@ -40,66 +40,205 @@ export function orchestratorStartWorkspaceId(input: unknown): string | null {
 export type OrchestratorStartFence = {
   /** Whether the workspace is listed, so its route can change. */
   listed(workspaceId: string): boolean;
-  /** Runs `start` holding the workflow id's start lock. */
-  hold<T>(workflowId: string, start: () => Promise<T>): Promise<T>;
+  /**
+   * Runs `start` holding the workflow id's start lock, with the job engine's
+   * starter bound to the lock's transaction: a fenced start uses exactly one
+   * pool connection.
+   */
+  hold<T>(
+    workflowId: string,
+    start: (postgres: OrchestratorRoutedStarter) => Promise<T>,
+  ): Promise<T>;
 };
 
 /** A start waiting longer than this on another start of its id fails (and is retried by its caller). */
 export const ORCHESTRATOR_START_LOCK_TIMEOUT_MS = 10_000;
 /** A start holding the lock this long without a statement is cut off, releasing the lock. */
 export const ORCHESTRATOR_START_LOCK_IDLE_MS = 60_000;
-/** Fenced starts in flight per process: each holds one pool connection and needs another for the engines. */
+/** Fenced starts in flight per process, each holding one pool connection. */
 export const ORCHESTRATOR_START_FENCE_CONCURRENCY = 4;
+/** A fenced start waiting longer than this for a slot or a pool connection fails, retryably. */
+export const ORCHESTRATOR_START_FENCE_WAIT_MS = 10_000;
+
+/** A fenced start that found no slot or pool connection in time; its caller retries it. */
+export class OrchestratorStartFenceBusyError extends Error {
+  constructor(workflowId: string, what: string, waitedMs: number) {
+    super(
+      `Workflow start ${workflowId} waited ${waitedMs} ms for ${what} of the start fence; retry it`,
+    );
+    this.name = "OrchestratorStartFenceBusyError";
+  }
+}
 
 /**
  * The start fence on the database: a transaction-level advisory lock on the
  * workflow id, held across the route decision, the other-engine lookup and
- * the start. The engines run on their own connections, so a Postgres start
- * commits before the lock is released and the next start's lookup sees it.
+ * the start. The job engine's lookup and start run in the lock's transaction
+ * (`postgres(tx)`), so a Postgres start commits as the lock is released and
+ * the next start's lookup sees it, and a fenced start needs one connection.
  * Starts of unlisted workspaces take no lock and use no connection here; a
  * move takes no lock either, so a hung start never holds a move.
  */
 export function orchestratorStartFence(input: {
   db: Database;
   listed(workspaceId: string): boolean;
+  /** The job engine's starter in `tx`, and the lane wake to run after its commit. */
+  postgres(tx: Database): { workflow: OrchestratorRoutedStarter; afterCommit(): void };
   concurrency?: number;
+  waitMs?: number;
 }): OrchestratorStartFence {
   const limit = input.concurrency ?? ORCHESTRATOR_START_FENCE_CONCURRENCY;
+  const waitMs = input.waitMs ?? ORCHESTRATOR_START_FENCE_WAIT_MS;
   let running = 0;
-  const waiting: Array<() => void> = [];
+  const waiting: Array<{ grant(): void }> = [];
   // A finished start hands its slot straight to the next waiting one.
-  const slot = async () => {
+  const slot = async (workflowId: string) => {
     if (running < limit) {
       running += 1;
       return;
     }
-    await new Promise<void>((resolve) => waiting.push(resolve));
+    await new Promise<void>((resolve, reject) => {
+      const entry = {
+        grant: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+      };
+      const timer = setTimeout(() => {
+        waiting.splice(waiting.indexOf(entry), 1);
+        reject(new OrchestratorStartFenceBusyError(workflowId, "a slot", waitMs));
+      }, waitMs);
+      waiting.push(entry);
+    });
   };
   const release = () => {
     const next = waiting.shift();
-    if (next) next();
+    if (next) next.grant();
     else running -= 1;
+  };
+  // The transaction, given up (and rolled back once it gets a connection)
+  // if the pool has none for it in time.
+  const locked = async <T>(
+    workflowId: string,
+    start: (postgres: OrchestratorRoutedStarter) => Promise<T>,
+  ): Promise<T> => {
+    let acquired = false;
+    let abandoned = false;
+    let afterCommit: (() => void) | undefined;
+    const transaction = input.db.transaction(async (tx) => {
+      if (abandoned)
+        throw new OrchestratorStartFenceBusyError(workflowId, "a pool connection", waitMs);
+      acquired = true;
+      await tx.execute(
+        sql`select pg_catalog.set_config('lock_timeout', ${`${ORCHESTRATOR_START_LOCK_TIMEOUT_MS}ms`}, true),
+          pg_catalog.set_config('idle_in_transaction_session_timeout', ${`${ORCHESTRATOR_START_LOCK_IDLE_MS}ms`}, true)`,
+      );
+      await tx.execute(
+        sql`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`opengeni-start:${workflowId}`}, 0))`,
+      );
+      const postgres = input.postgres(tx);
+      afterCommit = postgres.afterCommit;
+      return await start(postgres.workflow);
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const gaveUp = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        if (acquired) return;
+        abandoned = true;
+        reject(new OrchestratorStartFenceBusyError(workflowId, "a pool connection", waitMs));
+      }, waitMs);
+    });
+    try {
+      const result = await Promise.race([transaction, gaveUp]);
+      afterCommit?.();
+      return result;
+    } finally {
+      clearTimeout(timer);
+      // A given-up transaction rolls back by itself once it gets a connection.
+      transaction.catch(() => undefined);
+    }
   };
   return {
     listed: input.listed,
     hold: async (workflowId, start) => {
-      await slot();
+      await slot(workflowId);
       try {
-        return await input.db.transaction(async (tx) => {
-          await tx.execute(
-            sql`select pg_catalog.set_config('lock_timeout', ${`${ORCHESTRATOR_START_LOCK_TIMEOUT_MS}ms`}, true),
-              pg_catalog.set_config('idle_in_transaction_session_timeout', ${`${ORCHESTRATOR_START_LOCK_IDLE_MS}ms`}, true)`,
-          );
-          await tx.execute(
-            sql`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`opengeni-start:${workflowId}`}, 0))`,
-          );
-          return await start();
-        });
+        return await locked(workflowId, start);
       } finally {
         release();
       }
     },
   };
+}
+
+/**
+ * A process's routed starts that took no fence (their workspace was not
+ * listed in its view), and its plain Temporal starts before its engine runs.
+ * Before the process acknowledges a move, its routing waits for those in
+ * flight then (createOrchestratorWorkspaceRouting): a start that passed the
+ * unlisted check before the move would otherwise land after the switch,
+ * beside a start routed to the new engine.
+ */
+export type OrchestratorStartsInFlight = {
+  track<T>(start: () => Promise<T>): Promise<T>;
+  /** True once every start in flight now has finished; false if one is still going after `timeoutMs`. */
+  settled(timeoutMs: number): Promise<boolean>;
+  /** How many are in flight. */
+  count(): number;
+};
+
+export function createOrchestratorStartsInFlight(): OrchestratorStartsInFlight {
+  const inFlight = new Set<Promise<unknown>>();
+  return {
+    track: (start) => {
+      const running = start();
+      const settled = running.then(
+        () => undefined,
+        () => undefined,
+      );
+      inFlight.add(settled);
+      void settled.then(() => inFlight.delete(settled));
+      return running;
+    },
+    settled: async (timeoutMs) => {
+      if (inFlight.size === 0) return true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const all = Promise.all([...inFlight]).then(() => true);
+      const late = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      });
+      try {
+        return await Promise.race([all, late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    count: () => inFlight.size,
+  };
+}
+
+/** This process's unfenced starts (one per process, shared by its routers and its routing). */
+export const orchestratorStartsInFlight = createOrchestratorStartsInFlight();
+
+/**
+ * `workflow` with its `start` counted in `inFlight` (this process's by
+ * default): the plain Temporal starter a process uses before its engine runs.
+ */
+export function trackedOrchestratorStarter<W extends { start(...args: never[]): Promise<unknown> }>(
+  workflow: W,
+  inFlight: OrchestratorStartsInFlight = orchestratorStartsInFlight,
+): W {
+  return new Proxy(workflow, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target) as unknown;
+      if (typeof value !== "function") return value;
+      if (property === "start") {
+        return (...args: never[]) =>
+          inFlight.track(() => (value as (...a: never[]) => Promise<unknown>).apply(target, args));
+      }
+      return (value as (...a: unknown[]) => unknown).bind(target);
+    },
+  });
 }
 
 /**
@@ -120,21 +259,24 @@ export function orchestratorStartFence(input: {
  *
  * With `fence`, starts of a listed workspace's workflow id run one at a time
  * and pick their engine under the lock, so a start never straddles the
- * switch: whichever comes second finds the first one's run.
+ * switch: whichever comes second finds the first one's run. Every other
+ * start is counted in `inFlight` (this process's by default) until it ends,
+ * so the process acknowledges a move only after the starts that passed the
+ * unlisted check before it.
  */
 export function workspaceRoutedWorkflowStart(input: {
   primaryFor(workspaceId: string | null): OrchestratorBackend;
   temporal: OrchestratorRoutedStarter;
   postgres: OrchestratorRoutedStarter;
   fence?: OrchestratorStartFence;
+  inFlight?: OrchestratorStartsInFlight;
 }): OrchestratorRoutedStarter["start"] {
+  const inFlight = input.inFlight ?? orchestratorStartsInFlight;
   return async (workflowType, options) => {
     const workspaceId = orchestratorStartWorkspaceId(options.args?.[0]);
-    const routed = async () => {
+    const routed = async (postgres: OrchestratorRoutedStarter) => {
       const onPostgres = input.primaryFor(workspaceId) === "postgres";
-      const [engine, other] = onPostgres
-        ? [input.postgres, input.temporal]
-        : [input.temporal, input.postgres];
+      const [engine, other] = onPostgres ? [postgres, input.temporal] : [input.temporal, postgres];
       const status = await statusOn(other, options.workflowId);
       if (status !== null && refusedBy(options.workflowIdReusePolicy, status)) {
         throw new WorkflowExecutionAlreadyStartedError(
@@ -148,7 +290,7 @@ export function workspaceRoutedWorkflowStart(input: {
     const fence = input.fence;
     return workspaceId !== null && fence?.listed(workspaceId)
       ? await fence.hold(options.workflowId, routed)
-      : await routed();
+      : await inFlight.track(() => routed(input.postgres));
   };
 }
 

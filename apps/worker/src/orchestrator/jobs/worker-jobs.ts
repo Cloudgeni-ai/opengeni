@@ -3,6 +3,7 @@ import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import type { Database } from "@opengeni/db";
 import {
   ORCHESTRATOR_JOB_QUEUES,
+  orchestratorScopedWorkflowFacade,
   orchestratorStepJobOptions,
   orchestratorWorkflowEntry,
   type OrchestratorJobData,
@@ -179,7 +180,11 @@ export async function openPostgresWorkerJobs(input: {
               primaryFor: input.routing.primaryFor,
               temporal: input.routing.temporalWorkflow,
               postgres: runtime.workflow,
-              fence: orchestratorStartFence({ db: input.db, listed: input.routing.listed }),
+              fence: orchestratorStartFence({
+                db: input.db,
+                listed: input.routing.listed,
+                postgres: (tx) => orchestratorScopedWorkflowFacade(runtime.jobs, tx),
+              }),
             }),
           } as never),
         }

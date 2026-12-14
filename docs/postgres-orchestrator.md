@@ -703,13 +703,21 @@ starts), so while a workspace is listed (any engine or state) its routed
 starts of one workflow id run one at a time: each holds a transaction-level
 advisory lock on the id across its route decision, its lookup and its
 start, and picks its engine under the lock, so whichever comes second finds
-the first one's run. A start waiting more than 10 s fails and is retried by
-its caller; a holder idle in its transaction for 60 s is cut off. Each holds
-one pool connection during the engine calls, at most 4 at a time per
-process; starts of unlisted workspaces take no lock, and a move takes none,
-so a hung start never holds a move. Only a start whose route decision was
-made before its process read the move (more than 10 s before the switch) and
-whose start call lands after the switch can still race. The
+the first one's run. The job engine's lookup and start run in the lock's
+transaction, so a fenced start uses exactly one pool connection (it works
+with `OPENGENI_API_DATABASE_POOL_MAX=1`), at most 4 at a time per process. A
+start waiting more than 10 s for a slot, a pool connection or the lock fails
+and is retried by its caller; a holder idle in its transaction for 60 s is
+cut off. Starts of unlisted workspaces take no lock and no connection, and a
+move takes no lock, so a hung start never holds a move. A start that passed
+the unlisted check before its process read the move is covered the other
+way: each process counts its unfenced routed starts, and its plain Temporal
+starts before its engine runs, while they are in flight. A routing read that
+finds a waiting move acknowledges it only once those in flight then have
+ended (it waits up to 3 s, else registers without the move and tries again
+at the next read, logging a warning once), and the switch comes 10 s after
+every process acknowledged. A start that hangs therefore holds the move
+until it ends. The
 per-workspace work count reads the session and dispatch tables by workspace
 and the job table through pg-boss's index of live jobs (filtered by the
 engine's queue names, never the retained history), and runs only while a

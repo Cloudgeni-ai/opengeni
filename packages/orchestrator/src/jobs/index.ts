@@ -27,6 +27,7 @@ export {
 export {
   createOrchestratorPgBoss,
   createOrchestratorWorkflowFacade,
+  orchestratorScopedWorkflowFacade,
   ORCHESTRATOR_JOB_QUEUES,
   OrchestratorJobs,
   orchestratorStepJobOptions,

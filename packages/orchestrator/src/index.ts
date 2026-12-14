@@ -81,10 +81,15 @@ export {
   type OrchestratorWorkspaceRouting,
 } from "./sessions/workspaces";
 export {
+  createOrchestratorStartsInFlight,
+  OrchestratorStartFenceBusyError,
   orchestratorStartFence,
+  orchestratorStartsInFlight,
   orchestratorStartWorkspaceId,
+  trackedOrchestratorStarter,
   workspaceRoutedWorkflowStart,
   type OrchestratorStartFence,
+  type OrchestratorStartsInFlight,
   type OrchestratorRoutedStarter,
 } from "./sessions/workspace-starts";
 export {

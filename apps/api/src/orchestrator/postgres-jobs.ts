@@ -5,6 +5,7 @@ import {
   createOrchestratorPgBoss,
   createOrchestratorWorkflowFacade,
   OrchestratorJobs,
+  orchestratorScopedWorkflowFacade,
 } from "@opengeni/orchestrator/jobs";
 import {
   createApiNonSessionWorkflowStarts,
@@ -28,6 +29,8 @@ export async function openApiPostgresJobs(input: {
   starts: ApiNonSessionWorkflowStarts;
   /** The Temporal-shaped job starter the starts use (per-workspace routing, §3.1). */
   workflow: ApiWorkflowStarter;
+  /** The job starter inside a start fence's transaction (orchestratorStartFence). */
+  scopedWorkflow(tx: Database): { workflow: ApiWorkflowStarter; afterCommit(): void };
   check: () => Promise<void>;
   close: () => Promise<void>;
 }> {
@@ -46,6 +49,7 @@ export async function openApiPostgresJobs(input: {
   return {
     jobs,
     workflow: workflow as never,
+    scopedWorkflow: (tx) => orchestratorScopedWorkflowFacade(jobs, tx) as never,
     starts: createApiNonSessionWorkflowStarts({
       settings: input.settings,
       db: input.db,

@@ -153,7 +153,7 @@ import {
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
-import type { OrchestratorRoutedStarter } from "@opengeni/orchestrator";
+import { trackedOrchestratorStarter, type OrchestratorRoutedStarter } from "@opengeni/orchestrator";
 import { sandboxLifecycleTaskQueue } from "./sandbox-reaper-contract";
 import { browserDeadlineCheckpointTaskQueue } from "./browser-deadline-checkpoint-contract";
 import { backgroundCommandCredentialsTaskQueue } from "./background-command-credentials-contract";
@@ -660,8 +660,10 @@ export async function createWorkerWorkflowSignaler(
         taskQueue: turnTaskQueue(settings.temporalTaskQueue),
       },
     ) => statsClient.read(readOptions, identity),
-    // Non-session starts, shared with the Postgres orchestrator's job starter.
-    ...createWorkerWorkflowStarts(settings, temporal.workflow),
+    // Non-session starts, shared with the Postgres orchestrator's job starter;
+    // each counted while in flight, so a workspace move is acknowledged only
+    // after the starts that began before it (OrchestratorStartsInFlight).
+    ...createWorkerWorkflowStarts(settings, trackedOrchestratorStarter(temporal.workflow)),
     temporalWorkflow: temporal.workflow,
     check: async () => {
       await connection.workflowService.getSystemInfo({});
