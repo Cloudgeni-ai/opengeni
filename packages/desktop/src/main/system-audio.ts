@@ -33,7 +33,7 @@ export const SOUND_RMS = 0.001;
  * Seconds of sound, short pauses included, before it counts as someone
  * heard: a notification's chime or a message ping is shorter.
  */
-export const HEARD_SECONDS = 2;
+export const HEARD_SECONDS = 3;
 /** A pause longer than this (seconds) ends a stretch of sound. */
 const PAUSE_SECONDS = 1;
 

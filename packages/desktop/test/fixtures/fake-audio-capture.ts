@@ -5,7 +5,7 @@
 // =ask-denied says macOS is asking, then fails as denied after 300 ms;
 // =silent writes only silence; =late-sound writes silence, then the ramp
 // (a quarter second of sound, like a chime) 300 ms later; =late-talk writes
-// silence, then two and a half seconds of sound 300 ms later.
+// silence, then three and a half seconds of sound 300 ms later.
 export {};
 
 const mode = process.env.FAKE_CAPTURE_MODE ?? "ok";
@@ -39,7 +39,7 @@ if (mode === "silent" || mode === "late-sound" || mode === "late-talk") {
 else write(ramp);
 if (mode === "late-sound") setTimeout(() => write(ramp), 300);
 if (mode === "late-talk") {
-  setTimeout(() => write(new Float32Array(2500).map((_, index) => 0.01 + (index % 250) / 1000)), 300);
+  setTimeout(() => write(new Float32Array(3500).map((_, index) => 0.01 + (index % 250) / 1000)), 300);
 }
 process.stdin.on("data", () => undefined);
 process.stdin.on("end", () => {

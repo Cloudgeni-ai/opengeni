@@ -112,8 +112,8 @@ describe("system audio", () => {
     }
     // A quarter second of sound, like a notification's chime: nobody was heard.
     expect(await quietAfter("late-sound", 100)).toBe(1_000);
-    // Two and a half seconds of it: someone was, and it is quiet only since then.
-    expect(await quietAfter("late-talk", 2_300)).toBe(3_000);
+    // Three and a half seconds of it: someone was, and it is quiet only since then.
+    expect(await quietAfter("late-talk", 3_300)).toBe(3_000);
   });
 
   test("a helper error rejects the start with the app's plain sentence", async () => {
