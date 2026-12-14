@@ -84,7 +84,7 @@ import {
   OAUTH_SIGN_IN_TO_FINISH_PATH,
 } from "@opengeni/contracts";
 import { PASSKEY_STEP_UP_HANDOFF_PATH } from "@opengeni/contracts/managed-sign-in-methods";
-import { billingReturnWorkspaceId } from "@/lib/billing-return";
+import { billingReturnDestination } from "@/lib/billing-return";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
 import { thisComputerSearchForOldLink } from "@/lib/this-computer-link";
 import { INSIGHTS_SEARCH_KEYS, type InsightsRawSearch } from "@/lib/insights-search-keys";
@@ -129,6 +129,7 @@ import {
 import { parseApiKeyParam } from "@/lib/api-keys-route";
 import {
   consoleHostRedirectPath,
+  onConsoleHost,
   parseConsoleAgentSearch,
   parseConsoleMembersSearch,
   parseConsoleSearch,
@@ -2439,13 +2440,14 @@ function ComposerChromeGallery() {
 function BillingReturnRoute() {
   const context = useAppContext();
   const { checkout, cardAccount } = billingReturnRoute.useSearch();
-  const workspaceId = billingReturnWorkspaceId({
+  const destination = billingReturnDestination({
+    consoleHost: onConsoleHost(),
     defaultWorkspaceId: context.accessContext.defaultWorkspaceId,
     workspaces: context.workspaces,
     grantedWorkspaceId: context.accessContext.workspaceGrants[0]?.workspaceId,
     accountId: cardAccount,
   });
-  if (!workspaceId) {
+  if (!destination) {
     return (
       <ProblemPanel
         title="No workspace access"
@@ -2453,10 +2455,19 @@ function BillingReturnRoute() {
       />
     );
   }
+  if (destination.page === "console-usage") {
+    return (
+      <Navigate
+        to="/console/usage"
+        search={{ org: destination.org, ...(checkout ? { checkout } : {}) }}
+        replace
+      />
+    );
+  }
   return (
     <Navigate
       to="/workspaces/$workspaceId/organization"
-      params={{ workspaceId }}
+      params={{ workspaceId: destination.workspaceId }}
       // Billing, where the balance and this checkout's confirmation show.
       search={{ section: "billing", ...(checkout ? { checkout } : {}) }}
       replace

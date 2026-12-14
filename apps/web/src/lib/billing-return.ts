@@ -24,3 +24,28 @@ export function billingReturnWorkspaceId(input: {
     fallback
   );
 }
+
+/**
+ * Where a `/billing` return goes. On a Console host a return that names its
+ * organization opens that organization's Usage page directly: the host's own
+ * redirect of a workspace's Billing page knows no organization, and Console
+ * would open the one it remembers. Everywhere else it is the workspace's
+ * organization Billing (which a Console host then turns into its Usage page).
+ */
+export function billingReturnDestination(input: {
+  consoleHost: boolean;
+  defaultWorkspaceId: string | null | undefined;
+  workspaces: readonly { id: string; accountId: string }[];
+  grantedWorkspaceId: string | undefined;
+  accountId: string | undefined;
+}): { page: "console-usage"; org: string } | { page: "billing"; workspaceId: string } | null {
+  if (
+    input.consoleHost &&
+    input.accountId &&
+    input.workspaces.some((workspace) => workspace.accountId === input.accountId)
+  ) {
+    return { page: "console-usage", org: input.accountId };
+  }
+  const workspaceId = billingReturnWorkspaceId(input);
+  return workspaceId ? { page: "billing", workspaceId } : null;
+}

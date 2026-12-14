@@ -10,10 +10,15 @@ afterAll(() => {
 });
 
 const toasts: string[] = [];
+/** The action the newest error toast offered, if any. */
+let offered: { label: string; onClick: () => void } | undefined;
 mock.module("../lib/toast", () => ({
   toast: {
     success: (title: string) => void toasts.push(`success: ${title}`),
-    error: (title: string) => void toasts.push(`error: ${title}`),
+    error: (title: string, options?: { action?: { label: string; onClick: () => void } }) => {
+      toasts.push(`error: ${title}`);
+      offered = options?.action;
+    },
   },
 }));
 
@@ -58,9 +63,11 @@ mock.module("../app-context", () => ({
 
 const { createRoot } = await import("react-dom/client");
 const { CardRequiredGate } = await import("./add-card");
+const { OpenGeniApiError } = await import("@opengeni/sdk");
 const {
   CARD_REQUIRED_EVENT,
   CARD_VERIFIED_EVENT,
+  heldCardConfirmation,
   rememberCardVerificationReturn,
   rememberedCardVerificationReturn,
   startCardVerification,
@@ -88,6 +95,7 @@ async function pressInChat(outcome: "success" | "cancelled"): Promise<URLSearchP
 beforeEach(() => {
   document.body.replaceChildren();
   toasts.length = 0;
+  offered = undefined;
   replaced.length = 0;
   address = new URLSearchParams();
   confirmBillingCardVerification.mockClear();
@@ -175,11 +183,63 @@ test("a cancelled or unverified return leaves the chat as it is", async () => {
 
   address = await pressInChat("success");
   confirmBillingCardVerification.mockImplementationOnce(async () => {
-    throw new Error("card refused");
+    throw new OpenGeniApiError(
+      422,
+      JSON.stringify({ error: { code: "invalid_request", message: "Card refused" } }),
+      { mutation: true },
+    );
   });
   await mountGate();
   expect(toasts).toEqual(["error: Couldn't verify the card"]);
+  // The server refused it: nothing is kept to try again.
+  expect(offered).toBeUndefined();
+  expect(heldCardConfirmation()).toBeNull();
   expect(takeCardContinue(chat)).toBeNull();
+});
+
+test("a confirmation that never reached the server is kept, and the next load confirms it", async () => {
+  address = await pressInChat("success");
+  const attempt = address.get("cardAttempt");
+  confirmBillingCardVerification.mockImplementationOnce(async () => {
+    throw new Error("Failed to fetch");
+  });
+  await mountGate();
+  expect(toasts).toEqual(["error: Couldn't verify the card"]);
+  expect(offered?.label).toBe("Try again");
+  // The address no longer names the return, and the chat is not forgotten.
+  expect(replaced).toEqual([""]);
+  expect(takeCardContinue(chat)).toBeNull();
+
+  // The page loads again: the same checkout is confirmed, and the chat continues.
+  const verified = await mountGate();
+  expect(confirmBillingCardVerification.mock.calls).toEqual([
+    [{ accountId: "account-card", checkoutSessionId: "cs_test_chat" }],
+    [{ accountId: "account-card", checkoutSessionId: "cs_test_chat" }],
+  ]);
+  expect(verified).toHaveBeenCalledTimes(1);
+  expect(heldCardConfirmation()).toBeNull();
+  expect(takeCardContinue(chat)).toBe(attempt);
+
+  // Nothing is left for a later load.
+  await mountGate();
+  expect(confirmBillingCardVerification).toHaveBeenCalledTimes(2);
+});
+
+test("Try again confirms the same checkout without another one", async () => {
+  address = await pressInChat("success");
+  const attempt = address.get("cardAttempt");
+  confirmBillingCardVerification.mockImplementationOnce(async () => {
+    throw new OpenGeniApiError(503, "", { mutation: true });
+  });
+  await mountGate();
+  expect(offered?.label).toBe("Try again");
+  await act(async () => {
+    offered!.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  expect(confirmBillingCardVerification).toHaveBeenCalledTimes(2);
+  expect(toasts).toEqual(["error: Couldn't verify the card", "success: Card added"]);
+  expect(takeCardContinue(chat)).toBe(attempt);
 });
 
 test("a return from another checkout does not continue the chat", async () => {

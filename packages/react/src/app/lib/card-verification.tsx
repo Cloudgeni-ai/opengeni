@@ -151,8 +151,8 @@ function writeCardContinue(value: CardContinue | null): void {
 
 /**
  * This chat's own checkout, once it returned verified and while nobody acted
- * on it. It lapses half an hour after the press, so an old checkout never
- * surprises a chat much later.
+ * on it. It lapses half an hour after it was verified, so an old checkout
+ * never surprises a chat much later.
  */
 function confirmedCardContinue(sessionId: string): CardContinue | null {
   const pending = readCardContinue();
@@ -192,7 +192,8 @@ function heldCardContinue(sessionId: string): { attempt: string; request: unknow
 export function settleCardContinue(attempt: string | null, verified: boolean): void {
   const pending = readCardContinue();
   if (!pending || pending.attempt !== attempt) return;
-  writeCardContinue(verified ? { ...pending, confirmed: true } : null);
+  // Fresh from now: a confirmation that needed retries still continues its chat.
+  writeCardContinue(verified ? { ...pending, confirmed: true, at: Date.now() } : null);
 }
 
 /**
@@ -254,6 +255,74 @@ export function finishCardContinue(sessionId: string, attempt: string): void {
   }
   // A second checkout from the same chat has nothing more to continue.
   if (readCardContinue()?.sessionId === sessionId) writeCardContinue(null);
+}
+
+// A checkout that returned as added and whose confirmation has no definite
+// answer yet (the request never arrived, or the server failed). Kept so a
+// retry, or the next page load, confirms that same checkout.
+const CONFIRM_KEY = "opengeni:card-confirm";
+const CONFIRM_FRESH_MS = 24 * 60 * 60_000;
+export type CardConfirmation = {
+  accountId: string;
+  checkoutSessionId: string;
+  attempt: string | null;
+};
+
+/** Keep a returned checkout until its confirmation gets a definite answer. */
+export function holdCardConfirmation(returned: CardConfirmation): void {
+  try {
+    window.sessionStorage.setItem(
+      CONFIRM_KEY,
+      JSON.stringify({
+        accountId: returned.accountId,
+        checkoutSessionId: returned.checkoutSessionId,
+        attempt: returned.attempt,
+        at: Date.now(),
+      }),
+    );
+  } catch {
+    // Storage may be unavailable; the confirmation is then tried once.
+  }
+}
+
+/** The returned checkout still waiting for a definite confirmation, if any. */
+export function heldCardConfirmation(): CardConfirmation | null {
+  try {
+    const stored = JSON.parse(window.sessionStorage.getItem(CONFIRM_KEY) ?? "null") as
+      | (Partial<CardConfirmation> & { at?: unknown })
+      | null;
+    if (
+      !stored ||
+      typeof stored.accountId !== "string" ||
+      typeof stored.checkoutSessionId !== "string" ||
+      typeof stored.at !== "number"
+    ) {
+      return null;
+    }
+    // Stripe keeps a checkout for a day; an older one confirms nothing.
+    if (Date.now() - stored.at >= CONFIRM_FRESH_MS) {
+      window.sessionStorage.removeItem(CONFIRM_KEY);
+      return null;
+    }
+    return {
+      accountId: stored.accountId,
+      checkoutSessionId: stored.checkoutSessionId,
+      attempt: typeof stored.attempt === "string" ? stored.attempt : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** That checkout's confirmation got a definite answer: nothing is left to retry. */
+export function releaseCardConfirmation(checkoutSessionId: string): void {
+  try {
+    if (heldCardConfirmation()?.checkoutSessionId === checkoutSessionId) {
+      window.sessionStorage.removeItem(CONFIRM_KEY);
+    }
+  } catch {
+    // Nothing was kept.
+  }
 }
 
 /** Tells the page a card was just verified, so what shows its status reads it again. */

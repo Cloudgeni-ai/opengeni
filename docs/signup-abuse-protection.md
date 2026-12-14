@@ -575,7 +575,7 @@ the tab, apart from the checkout marker, until the server takes it: however
 long that takes and whatever other card checkout starts meanwhile, after a
 failed send or a reload the chat offers Continue with that same request
 instead of losing it or sending a second one. A verified checkout nobody
-acted on lapses half an hour after the press. A host that shows no purchase prompts only says the sandbox is
+acted on lapses half an hour after it was verified. A host that shows no purchase prompts only says the sandbox is
 unavailable.
 
 An agent acting as the owner (an app action the owner approves in a chat, or
@@ -584,7 +584,11 @@ Stripe page to hand to the person, who enters the card there. The person's
 live owner role is checked exactly as for the browser. A caller that names no
 return page is returned to `/billing` with the query the console confirms the
 card from; the console then opens the Billing page of the organization that
-query names, not the person's default one. A member whose card status read is
+query names, not the person's default one (on a Console host, that
+organization's Usage page). A confirmation that gets no definite answer (the
+request never arrived, or the server failed) keeps the returned checkout in
+the tab: Try again, or the next page load, confirms that same checkout, and
+the chat it was started from still continues. A member whose card status read is
 refused for permission is told to ask the owner instead of being offered Add
 a card.
 
