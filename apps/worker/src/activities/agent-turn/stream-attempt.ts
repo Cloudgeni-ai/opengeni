@@ -854,7 +854,8 @@ export async function runTurnStreamAttempt(
       });
       runInput = prepared.input;
       // A retried or resumed attempt keeps the turn's failed tool calls
-      // (tool-failure-loop-guard.ts). Replayed once per attempt; optional.
+      // (tool-failure-loop-guard.ts). Replayed once per attempt; optional:
+      // a failed read, or its warning, only loses the earlier counts.
       await (async () =>
         seedToolFailureLoopGuard(
           agent,
@@ -866,10 +867,14 @@ export async function runTurnStreamAttempt(
             types: ["function_call", "function_call_result"],
           }),
         ))().catch((error: unknown) => {
-        observability.warn("tool failure history read failed", {
-          ...safeErrorDiagnostic(error),
-          origin: "worker",
-        });
+        try {
+          observability.warn("tool failure history read failed", {
+            ...safeErrorDiagnostic(error),
+            origin: "worker",
+          });
+        } catch {
+          // Diagnostics only.
+        }
       });
       historySink.providerArtifactCandidates = prepared.providerArtifactCandidates;
       historySink.seedHistoryFootprint(prepared.historyFootprint, prepared.historyRecovery);
