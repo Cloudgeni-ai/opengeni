@@ -26,6 +26,8 @@ export interface CalendarMeeting {
   joinUrl: string;
   /** The service the link joins, e.g. "Google Meet". */
   service: string;
+  /** The calendar it was read from, if the server says; matches `unread`. */
+  source?: string;
 }
 
 /** Whether the account has a calendar its server can read, and its meetings about to start. */
@@ -33,8 +35,8 @@ export interface UpcomingMeetings {
   calendar: "connected" | "none";
   /** False when a calendar couldn't be read: meetings may be missing, not cancelled. */
   complete: boolean;
-  /** When not complete, the calendars that couldn't be read, if the server says. */
-  unread?: Array<"google" | "microsoft">;
+  /** When not complete, the calendars (meetings' `source`) that couldn't be read, if the server says. */
+  unread?: string[];
   meetings: CalendarMeeting[];
 }
 
@@ -118,6 +120,10 @@ export function parseUpcomingMeetings(body: unknown): UpcomingMeetings | null {
     ) {
       continue;
     }
+    const source =
+      typeof meeting.source === "string" && meeting.source && meeting.source.length <= 200
+        ? meeting.source
+        : undefined;
     meetings.push({
       id: meeting.id,
       provider: meeting.provider,
@@ -130,14 +136,15 @@ export function parseUpcomingMeetings(body: unknown): UpcomingMeetings | null {
         typeof meeting.service === "string" && meeting.service.trim()
           ? meeting.service.trim().slice(0, 60)
           : "Meeting",
+      ...(source ? { source } : {}),
     });
   }
   meetings.sort((a, b) => a.startsAt - b.startsAt);
   const complete = value.complete !== false;
   const unread = Array.isArray(value.unread)
     ? value.unread.filter(
-        (provider): provider is "google" | "microsoft" =>
-          provider === "google" || provider === "microsoft",
+        (source): source is string =>
+          typeof source === "string" && source.length > 0 && source.length <= 200,
       )
     : null;
   return {
@@ -587,7 +594,10 @@ export class CalendarReminders {
         const kept = known.meetings.filter(
           (meeting) =>
             // An event read again replaces what was known of it, moved or not.
-            !listed.has(event(meeting)) && (!unread || unread.includes(meeting.provider)),
+            // One not read again stays only if its calendar wasn't read (or
+            // which calendar it came from isn't known).
+            !listed.has(event(meeting)) &&
+            (!unread || meeting.source === undefined || unread.includes(meeting.source)),
         );
         upcoming = {
           ...upcoming,

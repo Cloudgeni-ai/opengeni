@@ -990,26 +990,44 @@ describe("the reminder waits for the person", () => {
     run.subject.shutdown();
   });
 
-  test("moved out of the list, Google read and Outlook not: the Google card goes, Outlook's stay", async () => {
+  test("moved out of the list, one calendar read and another not: the read one's card goes, the other's stay", async () => {
     const outlook = wire({
       id: "evt-outlook",
       provider: "microsoft",
       title: "Outlook sync",
+      source: "cal-outlook",
       startsAt: new Date(START + 10 * MINUTE).toISOString(),
       endsAt: new Date(START + 40 * MINUTE).toISOString(),
     });
-    const run = reminders({ meetings: [wire(), outlook] });
+    // A second Google account: the same service as the card's, but not read.
+    const personal = wire({
+      id: "evt-personal",
+      title: "Personal sync",
+      source: "cal-personal",
+      startsAt: new Date(START + 12 * MINUTE).toISOString(),
+      endsAt: new Date(START + 40 * MINUTE).toISOString(),
+    });
+    const run = reminders({ meetings: [wire({ source: "cal-work" }), outlook, personal] });
     await run.at(START - REMIND_BEFORE_MS);
     const card = run.shown()[0]!;
     expect(promptText(card.prompt).question).toBe("Weekly sync");
-    // Google moved the event beyond the listed window; Outlook couldn't be read.
-    run.setBody({ calendar: "connected", complete: false, unread: ["microsoft"], meetings: [] });
+    // The work calendar moved the event beyond the listed window; Outlook and
+    // the personal Google calendar couldn't be read.
+    run.setBody({
+      calendar: "connected",
+      complete: false,
+      unread: ["cal-outlook", "cal-personal"],
+      meetings: [],
+    });
     for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await run.at(time);
     expect(card.closed).toBe(true);
     expect(run.opened).toEqual([]);
-    // Outlook's meeting, known before, is still offered when due.
+    // The unread calendars' meetings, known before, are still offered when due.
     await run.at(START + 10 * MINUTE);
     expect(promptText(joinCards(run).at(-1)!.prompt).question).toBe("Outlook sync");
+    joinCards(run).at(-1)!.done("dismissed");
+    await run.at(START + 12 * MINUTE);
+    expect(promptText(joinCards(run).at(-1)!.prompt).question).toBe("Personal sync");
     // A server that doesn't say which calendar failed keeps every known meeting, as before.
     const older = reminders();
     await older.at(START - REMIND_BEFORE_MS);

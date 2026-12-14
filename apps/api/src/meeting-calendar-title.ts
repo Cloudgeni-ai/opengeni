@@ -61,6 +61,8 @@ export type MeetingCalendarEvent = {
   joinUrl?: string;
   /** The service that link joins, e.g. "Google Meet". */
   service?: string;
+  /** The calendar (connection id) it was read from. */
+  source?: string;
   /**
    * Every service its links join, when it has several: a calendar may add a
    * Google Meet or Teams link to an event whose organizer pasted a Zoom one.
@@ -416,8 +418,8 @@ async function readMeetingCalendars(
 ): Promise<{
   connected: boolean;
   complete: boolean;
-  /** The calendars that couldn't be read. */
-  unread: Array<"google" | "microsoft">;
+  /** The calendars (connection ids, each event's `source`) that weren't read in time. */
+  unread: string[];
   events: MeetingCalendarEvent[];
 } | null> {
   const timeout = AbortSignal.timeout(lookup.timeoutMs ?? MEETING_CALENDAR_LOOKUP_TIMEOUT_MS);
@@ -430,70 +432,66 @@ async function readMeetingCalendars(
       // Reporting never changes the outcome.
     }
   };
+  // Each calendar's events once read; what was read by the time limit counts.
+  let connections: ConnectionMetadataWithVerification[] | null = null;
+  const found = new Map<string, MeetingCalendarEvent[]>();
+  const outcome = () => {
+    const read = connections ?? [];
+    const unread = read.filter((connection) => !found.has(connection.id)).map(({ id }) => id);
+    return {
+      connected: read.length > 0,
+      complete: unread.length === 0,
+      unread,
+      events: read.flatMap((connection) => found.get(connection.id) ?? []),
+    };
+  };
+  const readOne = async (connection: ConnectionMetadataWithVerification): Promise<void> => {
+    try {
+      const request = eventsRequest(connection, input);
+      const credential = await lookup.credentialHeaders(connection, request.url);
+      if (!credential) {
+        problem(connection.providerDomain, "credential unavailable");
+        return;
+      }
+      if (timeout.aborted) return;
+      const response = await lookup.fetch(request.url, {
+        headers: { ...credential, ...request.headers, Accept: "application/json" },
+        redirect: "error",
+        signal: timeout,
+      });
+      if (!response.ok) {
+        problem(connection.providerDomain, `HTTP ${response.status}`);
+        return;
+      }
+      const events = request.parse(await response.json());
+      if (!timeout.aborted) {
+        found.set(
+          connection.id,
+          events.map((event) => ({ ...event, source: connection.id })),
+        );
+      }
+    } catch (error) {
+      // A lookup cut off by the time limit is reported once, below.
+      if (!timeout.aborted) {
+        problem(connection.providerDomain, error instanceof Error ? error.name : "failed");
+      }
+    }
+  };
   const read = async () => {
-    const connections = meetingCalendarConnections(await lookup.listConnections(), {
+    connections = meetingCalendarConnections(await lookup.listConnections(), {
       subjectId: input.subjectId,
       googleCalendarEnabled: lookup.googleCalendarEnabled,
     });
-    if (connections.length === 0) {
-      return { connected: false, complete: true, unread: [], events: [] };
-    }
-    const unread = new Set<"google" | "microsoft">();
-    const found = await Promise.all(
-      connections.map(async (connection) => {
-        const failed = () => {
-          unread.add(
-            connection.providerDomain.toLowerCase() === GOOGLE_CALENDAR_PROVIDER_DOMAIN
-              ? "google"
-              : "microsoft",
-          );
-        };
-        try {
-          const request = eventsRequest(connection, input);
-          const credential = await lookup.credentialHeaders(connection, request.url);
-          if (!credential) {
-            failed();
-            problem(connection.providerDomain, "credential unavailable");
-            return [];
-          }
-          if (timeout.aborted) {
-            failed();
-            return [];
-          }
-          const response = await lookup.fetch(request.url, {
-            headers: { ...credential, ...request.headers, Accept: "application/json" },
-            redirect: "error",
-            signal: timeout,
-          });
-          if (!response.ok) {
-            failed();
-            problem(connection.providerDomain, `HTTP ${response.status}`);
-            return [];
-          }
-          return request.parse(await response.json());
-        } catch (error) {
-          failed();
-          // A lookup cut off by the time limit is reported once, below.
-          if (!timeout.aborted) {
-            problem(connection.providerDomain, error instanceof Error ? error.name : "failed");
-          }
-          return [];
-        }
-      }),
-    );
-    return {
-      connected: true,
-      complete: unread.size === 0,
-      unread: [...unread],
-      events: found.flat(),
-    };
+    await Promise.all(connections.map(readOne));
+    return outcome();
   };
-  const expired = new Promise<null>((resolve) => {
+  const expired = new Promise<ReturnType<typeof outcome> | null>((resolve) => {
     timeout.addEventListener(
       "abort",
       () => {
         problem("*", "timed out");
-        resolve(null);
+        // The calendars read in time count; the others are unread.
+        resolve(connections === null ? null : outcome());
       },
       { once: true },
     );
@@ -577,6 +575,8 @@ export type UpcomingMeeting = {
   service: string;
   /** The owner hasn't answered the invitation. */
   unanswered: boolean;
+  /** The calendar (connection id) it was read from; matches `unread`. */
+  source?: string;
 };
 
 /**
@@ -625,6 +625,7 @@ export function upcomingMeetingsAt(
           joinUrl: event.joinUrl!,
           service: event.service ?? "Meeting",
           unanswered: event.unanswered === true,
+          ...(event.source ? { source: event.source } : {}),
         },
       ];
     });
@@ -643,7 +644,7 @@ export async function upcomingMeetings(
 ): Promise<{
   calendar: "connected" | "none";
   complete: boolean;
-  unread?: Array<"google" | "microsoft">;
+  unread?: string[];
   meetings: UpcomingMeeting[];
 }> {
   const read = await readMeetingCalendars(lookup, {
