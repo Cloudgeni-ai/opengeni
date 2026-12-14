@@ -554,6 +554,10 @@ describe("GitHub app manifest helpers", () => {
     await expect(
       redeliverGitHubAppWebhookDelivery(settings as any, "1e21", github),
     ).rejects.toMatchObject({ name: "GitHubAppApiError" });
+    await expect(
+      redeliverGitHubAppWebhookDelivery(settings as any, 3859604931728113737, github),
+    ).rejects.toMatchObject({ name: "GitHubAppApiError" });
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
   });
 
   test("keeps platform-App configuration strict while allowing a separate signing-only App", async () => {

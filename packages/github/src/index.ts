@@ -1509,7 +1509,13 @@ export async function redeliverGitHubAppWebhookDelivery(
   attemptId: string | number,
   fetchImpl: GitHubAppFetch = fetch,
 ): Promise<void> {
-  const id = typeof attemptId === "number" ? String(attemptId) : attemptId;
+  // A number past 2^53 was already rounded to another attempt's id.
+  const id =
+    typeof attemptId === "number"
+      ? Number.isSafeInteger(attemptId)
+        ? String(attemptId)
+        : ""
+      : attemptId;
   if (!/^\d{1,21}$/u.test(id)) {
     throw new GitHubAppApiError("Invalid GitHub webhook delivery attempt id");
   }

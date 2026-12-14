@@ -275,11 +275,15 @@ export async function reconcileGitHubWebhookDeliveries(
         caughtUp = page.nextCursor === null || inRange.length < page.attempts.length;
         step = "database";
         const saved = await saveGitHubWebhookScanPage(db, appId, claim.generation, {
-          attempts: inRange.map((attempt) => ({
-            ...attempt,
-            id: String(attempt.id),
-            redelivery: attempt.redelivery === true,
-          })),
+          // A number id past 2^53 was already rounded to another attempt's
+          // id, so it can't be redelivered; only exact ids are saved.
+          attempts: inRange
+            .filter((attempt) => typeof attempt.id === "string" || Number.isSafeInteger(attempt.id))
+            .map((attempt) => ({
+              ...attempt,
+              id: String(attempt.id),
+              redelivery: attempt.redelivery === true,
+            })),
           position: caughtUp
             ? { kind: "finished", through: topAt }
             : { kind: "continue", cursor: page.nextCursor!, topAt },
