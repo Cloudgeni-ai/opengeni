@@ -79,8 +79,9 @@ export function splitAppSiteHref(href: string): { splat: string; at: string | un
  * which the router keeps as it is (`%20` and `%2F` included), with only what
  * it would read as a parameter (`$`, `{`, `}`) escaped; and the rest as `at`.
  * The path is tidied first, so `..` (encoded too) never leaves the app, and
- * a stray `%` or a segment that doesn't decode is escaped as text, so the
- * router still matches the app page.
+ * a stray `%` or an escape that doesn't decode is escaped as text, so the
+ * router still matches the app page. A path the router would change (a
+ * trailing or doubled slash) travels whole in `at`; see `appPageHref`.
  */
 export function appPageLocation(
   workspaceId: string,
@@ -91,20 +92,79 @@ export function appPageLocation(
   const clean = new URL(`/${splat}`, "https://app.invalid").pathname
     .replace(/^\/+/u, "")
     .split("/")
-    .map((segment) => {
-      try {
-        decodeURIComponent(segment);
-        return segment;
-      } catch {
-        return segment.replace(/%/gu, "%25");
-      }
-    })
+    .map(escapeUndecodable)
     .join("/");
   const path = clean.replace(/[${}]/gu, (char) => encodeURIComponent(char));
+  const exact = `/${clean}`;
+  const kept = routerPath(exact) === exact;
+  const rest = kept ? at : `${exact}${at ?? ""}`;
   return {
     to: `/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}${path ? `/${path}` : ""}`,
-    search: at ? { at } : {},
+    search: rest ? { at: rest } : {},
   };
+}
+
+/**
+ * The app's own address on an app page: its path from the page URL (`splat`)
+ * and `at`, either the rest (`?tab=2`) or, where the router would have
+ * changed the path, the whole address, used only when it is that same path.
+ */
+export function appPageHref(splat: string, at: unknown): string {
+  const path = `/${splat}`;
+  if (typeof at !== "string") return path;
+  if (/^[?#]/u.test(at)) return `${path}${at}`;
+  const whole = appHref(at);
+  if (!whole) return path;
+  const wholePath = splitAppSiteHref(whole).splat;
+  return comparablePath(`/${wholePath}`) === comparablePath(path) ? whole : path;
+}
+
+/** A path as the router keeps it: no doubled slashes, no trailing slash. */
+function routerPath(path: string): string {
+  const collapsed = path.replace(/\/{2,}/gu, "/");
+  return collapsed.length > 1 ? collapsed.replace(/\/$/u, "") : collapsed;
+}
+
+function comparablePath(path: string): string {
+  try {
+    return new URL(routerPath(path), "https://app.invalid").pathname;
+  } catch {
+    return routerPath(path);
+  }
+}
+
+/**
+ * A path segment with every escape that doesn't decode (a stray `%`, a
+ * broken UTF-8 sequence) escaped as text, and the rest as it was.
+ */
+function escapeUndecodable(segment: string): string {
+  // In each run of escapes, keep every character (one to four escapes)
+  // that decodes, and escape the bytes that start none.
+  const runs = segment.replace(/(?:%[0-9A-Fa-f]{2})+/gu, (run) => {
+    const bytes = run.match(/%[0-9A-Fa-f]{2}/gu) ?? [];
+    let out = "";
+    for (let at = 0; at < bytes.length;) {
+      let length = Math.min(4, bytes.length - at);
+      for (; length > 0; length--) {
+        const piece = bytes.slice(at, at + length).join("");
+        try {
+          decodeURIComponent(piece);
+          out += piece;
+          break;
+        } catch {
+          // Try a shorter character.
+        }
+      }
+      if (length === 0) {
+        out += `%25${bytes[at]!.slice(1)}`;
+        length = 1;
+      }
+      at += length;
+    }
+    return out;
+  });
+  // Then a `%` that starts no escape at all.
+  return runs.replace(/%(?![0-9A-Fa-f]{2})/gu, "%25");
 }
 
 /** `root` with pane `id`'s app opened at `item`'s page, when it shows that app. */

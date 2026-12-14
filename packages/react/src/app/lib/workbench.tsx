@@ -21,6 +21,7 @@ import {
   PAGE_PANE_ID,
   SINGLE_PAGE,
   appItem,
+  appPageHref,
   canAddPane,
   closePagePane,
   findLeaf,
@@ -529,8 +530,7 @@ export function routeItemOf(pathname: string, at?: unknown): PaneItem | null {
   if (chat && isEntityId(chat)) return { kind: "chat", sessionId: chat.toLowerCase() };
   const appPage = /^\/workspaces\/[^/]+\/apps\/([^/]+)(?:\/(.*))?$/.exec(pathname);
   if (appPage && isEntityId(appPage[1])) {
-    const rest = typeof at === "string" && /^[?#]/u.test(at) ? at : "";
-    return appItem(appPage[1], `/${appPage[2] ?? ""}${rest}`);
+    return appItem(appPage[1], appPageHref(appPage[2] ?? "", at));
   }
   const app = /^\/workspaces\/[^/]+\/(?:apps|sites)\/([^/]+)(?:\/|$)/.exec(pathname)?.[1];
   // The Site view's page is the whole address in the app (checked by appItem).

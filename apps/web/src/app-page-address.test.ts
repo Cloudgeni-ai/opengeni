@@ -32,6 +32,10 @@ test("an app's address comes back as it was after a trip through the router", as
     "/files/team%2Freports?tab=2#top",
     "/caf%C3%A9/menu",
     "/100%25",
+    // Paths the router would tidy (a trailing or doubled slash) too.
+    "/reports/",
+    "/folder//daily?tab=2#top",
+    "/files/team%2Freports/?tab=2",
   ]) {
     await router.navigate(appPageLocation(WORKSPACE, APP, href) as never);
     const { pathname, search } = router.state.location;
@@ -48,14 +52,31 @@ test("an app's address comes back as it was after a trip through the router", as
   // A stray `%`, or an escape that doesn't decode, still lands on the app page.
   for (const [href, expected] of [
     ["/discount/50%", "/discount/50%25"],
+    // Only what doesn't decode is escaped; a valid escape beside it stays.
     ["/%E0%A4%A/ok%20x", "/%25E0%25A4%25A/ok%20x"],
+    ["/team%20reports50%?tab=2", "/team%20reports50%25?tab=2"],
+    ["/a%20%FF", "/a%20%25FF"],
     ["/%FF", "/%25FF"],
   ] as const) {
     await router.navigate(appPageLocation(WORKSPACE, APP, href) as never);
     expect(router.state.matches.at(-1)?.routeId).toBe(app.id);
-    const shown = matchAppPage(router.state.location.pathname, undefined)?.siteHref;
+    const { pathname, search } = router.state.location;
+    const shown = matchAppPage(pathname, (search as { at?: unknown }).at)?.siteHref;
     expect(same(shown!)).toBe(same(expected));
   }
+  // The slash the router drops comes back exactly.
+  await router.navigate(appPageLocation(WORKSPACE, APP, "/reports/") as never);
+  const trailing = router.state.location;
+  expect(matchAppPage(trailing.pathname, (trailing.search as { at?: unknown }).at)?.siteHref).toBe(
+    "/reports/",
+  );
+  // A whole address in `at` counts only for the same path; otherwise the path.
+  expect(matchAppPage(`/workspaces/${WORKSPACE}/apps/${APP}/admin`, "/reports/")?.siteHref).toBe(
+    "/admin",
+  );
+  expect(matchAppPage(`/workspaces/${WORKSPACE}/apps/${APP}/x`, "//evil.example/x")?.siteHref).toBe(
+    "/x",
+  );
   // `..`, encoded or not, never leaves the app.
   for (const href of ["/a/../../settings", "/%2E%2E/%2e%2e/settings"]) {
     const location = appPageLocation(WORKSPACE, APP, href);

@@ -8,7 +8,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } 
 
 import { useRouterState } from "../lib/navigation";
 import { cn } from "../lib/utils";
-import { appPageLocation, splitAppSiteHref } from "../lib/workbench-layout";
+import { appPageHref, appPageLocation, splitAppSiteHref } from "../lib/workbench-layout";
 
 export { appPageLocation, splitAppSiteHref };
 
@@ -31,11 +31,10 @@ export function matchAppPage(pathname: string, at: unknown): AppPageMatch | null
   const match = APP_PAGE_PATH.exec(pathname);
   if (!match) return null;
   const splat = match[3] ?? "";
-  const rest = typeof at === "string" && /^[?#]/u.test(at) ? at : "";
   return {
     workspaceId: match[1]!,
     appId: match[2]!.toLowerCase(),
-    siteHref: `/${splat}${rest}`,
+    siteHref: appPageHref(splat, at),
   };
 }
 
