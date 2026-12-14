@@ -94,6 +94,37 @@ describe("AgentStepTiming", () => {
     expect(call("shell", "sibling_wait").sort()).toEqual([0, 0.69]);
   });
 
+  test("tool resolution while the response is processed is its own catalog_wait phase", () => {
+    const { timing, at, step } = harness();
+    at(0);
+    timing.onModelResponse();
+    at(10);
+    timing.onToolCall({ kind: "resolve_start" });
+    // Overlapping resolutions count once.
+    at(20);
+    timing.onToolCall({ kind: "resolve_start" });
+    at(3_010);
+    timing.onToolCall({ kind: "resolve_end" });
+    at(3_020);
+    timing.onToolCall({ kind: "resolve_end" });
+    at(3_030);
+    timing.onToolGateEnter();
+    timing.onToolGateRelease();
+    timing.onToolCall({ kind: "start", callId: "a", toolName: "opengeni__knowledge_search" });
+    at(3_100);
+    timing.onToolCall({ kind: "end", callId: "a", toolName: "opengeni__knowledge_search" });
+    // A resolution after the gate is not catalog wait of this response.
+    timing.onToolCall({ kind: "resolve_start" });
+    at(3_200);
+    timing.onToolCall({ kind: "resolve_end" });
+    timing.onModelEntry();
+    at(3_250);
+    timing.onDispatch();
+    expect(step("catalog_wait")).toEqual([{ tools: "other", seconds: 3.01 }]);
+    expect(step("response_processing")).toEqual([{ tools: "other", seconds: 0.02 }]);
+    expect(step("total")).toEqual([{ tools: "other", seconds: 3.25 }]);
+  });
+
   test("a step without tools and a mixed step are labelled apart", () => {
     const { timing, at, step } = harness();
     at(0);

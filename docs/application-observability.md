@@ -197,6 +197,8 @@ process registry.
 Agent steps are split by phase. `opengeni_agent_step_phase_seconds{tools,phase}`
 covers one step, from a model response's end to the next request's provider
 dispatch, in exclusive phases that add up to `total`: `response_processing`,
+`catalog_wait` (resolving called tools the request did not list, which can wait
+for the remote tool catalog),
 `call_durability` (the gate that makes the response's tool calls durable),
 `tool_wait`, `tool_execution`, `after_tools` and `pre_dispatch`. `tools` is
 `none`, `shell`, `apply_patch`, `other` or `mixed`.

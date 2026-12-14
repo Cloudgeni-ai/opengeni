@@ -13684,7 +13684,7 @@ async function runAgentStreamInternal(
       historyOwnership: "external",
       modelResponseRetention: "last",
       toolExecution: { preApprovalInputGuardrails: true },
-      ...lazyToolRunBindings(agent),
+      ...lazyToolRunBindings(agent, overrides.onToolCallTiming),
       callModelInputFilter: ownedFilter,
       errorHandlers: withModelStepHandover(inputWaitYield?.errorHandlers),
       ...beforeToolExecutionRunOption(overrides),
@@ -13873,7 +13873,7 @@ async function runAgentStreamInternal(
     historyOwnership: "external",
     modelResponseRetention: "last",
     toolExecution: { preApprovalInputGuardrails: true },
-    ...lazyToolRunBindings(agent),
+    ...lazyToolRunBindings(agent, overrides.onToolCallTiming),
     // Built-in per-call guard chain: normalize computer calls, optionally strip
     // provider ids, trim to the input budget on the client-compaction path, and
     // raise the proactive compaction signal. This runs for turn-start replay AND
@@ -13991,14 +13991,28 @@ export function discardHeldSoftSetupFailureNotices(agent: object): void {
  * Runner inherits the SDK's default config for everything else, identical to the
  * default runner. setDefaultModelProvider remains only as a boot-time fallback.
  */
-function lazyToolRunBindings(agent: Agent<any, any>): {
+function lazyToolRunBindings(
+  agent: Agent<any, any>,
+  onToolCallTiming?: (event: AgentToolCallTimingEvent) => void,
+): {
   toolNotFoundBehavior?: "return_error_to_model";
   resolveMissingFunctionTool?: ReturnType<typeof createResolveMissingFunctionTool>;
 } {
   const runtime = lazyToolRuntimeForAgent(agent);
+  const resolve = missingToolResolverForAgent(agent);
   return {
     ...(runtime ? { toolNotFoundBehavior: "return_error_to_model" as const } : {}),
-    resolveMissingFunctionTool: missingToolResolverForAgent(agent),
+    resolveMissingFunctionTool: onToolCallTiming
+      ? async (input) => {
+          // Resolution can wait for the remote tool catalog; time it apart.
+          notifyToolCallTiming(onToolCallTiming, { kind: "resolve_start" });
+          try {
+            return await resolve(input);
+          } finally {
+            notifyToolCallTiming(onToolCallTiming, { kind: "resolve_end" });
+          }
+        }
+      : resolve,
   };
 }
 
@@ -14317,7 +14331,22 @@ function runScopedRunner(
 
 export type AgentToolCallTimingEvent =
   | { kind: "start"; callId: string; toolName: string }
-  | { kind: "end"; callId: string; toolName: string; sandbox?: ToolCallSandboxTiming };
+  | { kind: "end"; callId: string; toolName: string; sandbox?: ToolCallSandboxTiming }
+  /** The run resolves a called tool the request did not list (this can wait
+   * for the remote tool catalog), before the response's tools run. */
+  | { kind: "resolve_start" }
+  | { kind: "resolve_end" };
+
+function notifyToolCallTiming(
+  observe: (event: AgentToolCallTimingEvent) => void,
+  event: AgentToolCallTimingEvent,
+): void {
+  try {
+    observe(event);
+  } catch {
+    // Timing diagnostics never affect a tool call.
+  }
+}
 
 /** Report each tool call's start and end on `runner`, the end with the call's
  * routed sandbox time. Listener failures never reach the run. */

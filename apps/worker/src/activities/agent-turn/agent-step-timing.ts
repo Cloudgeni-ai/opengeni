@@ -12,7 +12,9 @@ import type { AgentToolCallTimingEvent } from "@opengeni/runtime";
  * clock. The phases are exclusive and add up to `total`:
  *
  *   - `response_processing` — the SDK turns the response into run items and
- *     streams them, up to the tool gate.
+ *     streams them, up to the tool gate, apart from `catalog_wait`.
+ *   - `catalog_wait` — inside that, resolving called tools the request did not
+ *     list, which can wait for the remote tool catalog.
  *   - `call_durability` — the gate: the response's tool calls are made
  *     durable before any of them runs.
  *   - `tool_wait` — the gate's release to the first tool start (argument
@@ -36,6 +38,7 @@ import type { AgentToolCallTimingEvent } from "@opengeni/runtime";
  */
 export type AgentStepPhase =
   | "response_processing"
+  | "catalog_wait"
   | "call_durability"
   | "tool_wait"
   | "tool_execution"
@@ -54,6 +57,10 @@ type OpenStep = {
   firstToolStartAt: number | null;
   lastToolEndAt: number | null;
   modelEntryAt: number | null;
+  /** Tool resolutions under way, since when, and their wall time so far. */
+  resolving: number;
+  resolvingSince: number;
+  catalogWaitMs: number;
   families: Set<AgentToolMetricFamily>;
   calls: Map<string, OpenCall>;
 };
@@ -83,6 +90,9 @@ export class AgentStepTiming {
         firstToolStartAt: null,
         lastToolEndAt: null,
         modelEntryAt: null,
+        resolving: 0,
+        resolvingSince: 0,
+        catalogWaitMs: 0,
         families: new Set(),
         calls: new Map(),
       };
@@ -108,6 +118,18 @@ export class AgentStepTiming {
   onToolCall(event: AgentToolCallTimingEvent): void {
     this.guard(() => {
       const at = this.now();
+      if (event.kind === "resolve_start" || event.kind === "resolve_end") {
+        const step = this.step;
+        if (!step || step.gateEnteredAt !== null) return;
+        if (event.kind === "resolve_start") {
+          if (step.resolving === 0) step.resolvingSince = at;
+          step.resolving += 1;
+        } else if (step.resolving > 0) {
+          step.resolving -= 1;
+          if (step.resolving === 0) step.catalogWaitMs += Math.max(0, at - step.resolvingSince);
+        }
+        return;
+      }
       if (event.kind === "start") {
         const call: OpenCall = {
           family: agentToolMetricFamily(null, event.toolName),
@@ -176,6 +198,12 @@ export class AgentStepTiming {
         const [start, phase] = present[i]!;
         const end = i + 1 < present.length ? present[i + 1]![0] : at;
         phaseMs.set(phase, (phaseMs.get(phase) ?? 0) + Math.max(0, end - start));
+      }
+      // Tool resolution happens while the response is processed.
+      const catalogWaitMs = Math.min(step.catalogWaitMs, phaseMs.get("response_processing") ?? 0);
+      if (catalogWaitMs > 0) {
+        phaseMs.set("response_processing", phaseMs.get("response_processing")! - catalogWaitMs);
+        phaseMs.set("catalog_wait", catalogWaitMs);
       }
       for (const [phase, ms] of phaseMs) this.observeStep(tools, phase, ms);
       this.observeStep(tools, "total", at - step.responseAt);
