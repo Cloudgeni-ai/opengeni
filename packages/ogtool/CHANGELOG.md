@@ -1,5 +1,12 @@
 # @opengeni/ogtool
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/codemode@6.56.0
+- @opengeni/contracts@6.56.0
+
 ## 6.55.1
 
 ### Patch Changes

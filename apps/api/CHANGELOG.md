@@ -1,5 +1,35 @@
 # @opengeni/api-router
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.56.0
+- @opengeni/artifact-tool@6.56.0
+- @opengeni/capabilities@6.56.0
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/core@6.56.0
+- @opengeni/db@6.56.0
+- @opengeni/decisions@6.56.0
+- @opengeni/documents@6.56.0
+- @opengeni/events@6.56.0
+- @opengeni/github@6.56.0
+- @opengeni/interaction@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/runtime@6.56.0
+- @opengeni/storage@6.56.0
+- @opengeni/tool-gateway@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/vaults-bitwarden@6.56.0
+- @opengeni/vaults-keeper@6.56.0
+- @opengeni/vaults-onepassword@6.56.0
+- @opengeni/vaults-protonpass@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
 ## 6.55.1
 
 ### Patch Changes
