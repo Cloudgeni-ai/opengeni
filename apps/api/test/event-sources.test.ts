@@ -3773,8 +3773,20 @@ describe("GitHub event sources", () => {
     // While Opengeni was down GitHub got no answer for one delivery; another
     // was refused, which asking again can't fix.
     const attempts = [
-      { id: 1, guid: lost, deliveredAt: new Date(now - 4 * 60_000), statusCode: 0 },
-      { id: 2, guid: refused, deliveredAt: new Date(now - 3 * 60_000), statusCode: 400 },
+      {
+        id: 1,
+        guid: lost,
+        deliveredAt: new Date(now - 4 * 60_000),
+        statusCode: 0,
+        redelivery: false,
+      },
+      {
+        id: 2,
+        guid: refused,
+        deliveredAt: new Date(now - 3 * 60_000),
+        statusCode: 400,
+        redelivery: false,
+      },
     ];
     const redelivered: number[] = [];
     let receiverUrl = "https://opengeni.example/v1/webhooks/github";
@@ -3798,6 +3810,7 @@ describe("GitHub event sources", () => {
           guid: attempt.guid,
           deliveredAt: new Date(),
           statusCode: response.status,
+          redelivery: true,
         });
       },
     };
@@ -3817,7 +3830,12 @@ describe("GitHub event sources", () => {
         )
       ).events.length as number;
 
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 1, unsettled: 1 });
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 1,
+      unsettled: 1,
+      caughtUp: true,
+    });
     expect(redelivered).toEqual([1]);
     expect(await stored()).toBe(1);
     // Another replica can't run a pass while this one's is due later.
@@ -3825,7 +3843,12 @@ describe("GitHub event sources", () => {
       await reconcileGitHubWebhookDeliveries({ db: db.db, settings: f.settings, github: port }),
     ).toEqual({ ran: false });
     // The next pass sees it delivered and leaves everything alone.
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
     expect(redelivered).toEqual([1]);
     // GitHub sending it once more by itself is still one event.
     await f.app.request("/v1/webhooks/github", signed(body, "pull_request", lost));
@@ -3842,8 +3865,14 @@ describe("GitHub event sources", () => {
       guid: crypto.randomUUID(),
       deliveredAt: new Date(Date.now() - 4 * 60_000),
       statusCode: 502,
+      redelivery: false,
     });
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
     expect(redelivered).toEqual([1]);
   });
 

@@ -277,6 +277,37 @@ blocked by I/O flushes when it settles; fast reads keep the normal cadence.
 More than 512 dirty IDs becomes the existing
 content-free reconcile-all hint; reconnect generations still discard stale reads.
 
+Session-list hints stay out of the writers' transactions (migration 2018). A
+transaction that calls `pg_notify` takes a database-wide lock at commit and
+holds it until its commit record is flushed, so notifying in every list write
+made all such commits in the cluster run one at a time: the first limit on
+turns per second for both orchestrators. While a listener drains (an
+unexpired row in `session_list_hint_pumps`), `notify_session_list_change()`
+queues the hint in the unlogged `session_list_hint_outbox` instead. Every
+API process's listener drains it about once a second
+(`SESSION_LIST_HINT_PUMP_INTERVAL_MS`) in one autocommit statement that
+renews its registration (10 s) and sends each distinct queued hint, unchanged,
+on `opengeni_session_lists`, so every listener, including older binaries',
+gets the same payloads one commit later; streams still batch them every 15
+seconds. A listener drains at once when it connects. A transaction that
+queued a hint checks again as it commits, once (the deferred constraint
+trigger `session_list_hint_outbox_commit_check`): with no live pump left, it
+sends what is queued, its own hints included, itself. A stopping API process
+leaves the pumps first, then waits (up to
+`SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS`) until no transaction ID assigned
+before it left is still running, then drains. A writer that commits after the
+pump left sends its own hints; one whose commit check still saw the pump is
+one the pump waits for. So the last pump to leave, for example in a rollback,
+leaves nothing committed behind. Without a live pump (older binaries only, no
+listener, every API process gone) the trigger notifies in the transaction as
+before, and the
+first such write sends whatever an expired pump left queued; a crash or
+failover that empties the unlogged tables also reconnects every listener,
+which reconciles every list. Draft, app-badge and inbox hints still notify in
+their own transactions. On PostgreSQL 17, 32 writers committing list-visible
+writes went from 658-789 to 1,803-1,843 commits a second (2,152-2,172 for
+unlisted writes; `scripts/operator/bench-session-list-hints.ts`).
+
 SSE replays/backfills Postgres and subscribes to fanout. Reads byte-bound prefixes
 before transfer; oversized events travel intact/alone. Short pages never prove
 EOF. NATS restarts affect delivery/reachability, never history/queued obligations.
@@ -746,7 +777,11 @@ sessions, files, credentials, integrations, or other content. A shared workspace
 Members page is narrower: `members:manage` may add an already-active
 same-organization human and change or revoke access only there. Personal or
 cross-organization targets, self-demotion, and removing the final administrator
-fail closed. Candidate inventory shows only active same-organization humans
+fail closed. The one exception: an organization owner or administrator may
+change their own grant there, since their organization role keeps them in
+control; the database re-checks that role under the organization fence. The
+same authority lists and decides Slack requests to join the workspace.
+Candidate inventory shows only active same-organization humans
 lacking access, not their other workspace grants.
 
 Managed browser login slots are explicit session-set actors, not tenant hints.
@@ -1273,6 +1308,13 @@ and `scripts/public-api/`.
 narrow. `/session-proxy` adds grants, transactional source authorization, session-bound
 tickets, bounded streaming, and `toolServer` tokens for `/tool-auth`
 ([embedding](embedding.md)).
+Its optional [text choices](embedding.md#public-text-choices) contract uses
+`text-choice-routes.ts` for route admission, `text-choices.ts` for server-owned
+policy and responses, and `text-choice-event.ts` for both history and streams.
+`text-choice-tools.ts` projects optional host effects after a server-only
+event read (`packages/db/src/session-tool-event-bindings.ts`) matches the
+accepted connection and the exact attempt's catalog, including resumed approvals.
+Only `text-choice-fetch.ts` adapts this wire format for the existing composer.
 
 ### 3.11 Work discovery remains advisory and permission-first
 
@@ -2300,6 +2342,7 @@ behind a generic 500, so its session lookups run through
 | `packages/jev` | `@opengeni/jev` | Existing Jev client, adapter to the shared decision-model interface, and provider-neutral `code_search` engine |
 | `packages/core` | `@opengeni/core` | Framework-neutral access, domain, billing, and dependency seams |
 | `packages/db` | `@opengeni/db` | Drizzle schema, scoped repositories, migrations, RLS posture, and role provisioning |
+| `packages/orchestrator` | `@opengeni/orchestrator` | PostgreSQL orchestrator engine: fenced session leases, turn dispatch, wake-ups, pg-boss jobs, scheduled tasks, and cutover between engines; the apps define the workflows on top |
 | `packages/runtime` | `@opengeni/runtime` | Agent construction, model routing, tool execution, history projection, and sandbox abstraction |
 | `packages/events` | `@opengeni/events` | NATS event bus, auth callout/JWT support, fanout, and SSE formatting helpers |
 | `packages/storage` | `@opengeni/storage` | Object-storage abstraction for files, recordings, and retained bytes |
@@ -3380,6 +3423,7 @@ Turn-end review capture yields to queued turns and fences late commits. Its canc
 | --- | --- | --- |
 | Postgres | Sessions, turns, attempts, events, authority, configuration, ledgers, goals, usage, and workflow obligations | Durable system of record |
 | Temporal | Long-lived orchestration and activity dispatch | Reconstructs behavior from workflow history plus Postgres activities |
+| Postgres orchestrator (`OPENGENI_ORCHESTRATOR=postgres`, default off) | Replaces Temporal for the same orchestration: session leases, turn dispatch, timers, pg-boss jobs and user schedules, in Postgres tables; Temporal can then be absent | Coordination state only; recovers from leases, dispatch rows and Postgres obligations. See [`postgres-orchestrator.md`](postgres-orchestrator.md) |
 | NATS Core | Live fanout, invalidation, request/reply, and Connected Machine transport | Reconnect and rebuild from durable truth |
 | Object storage | Files, generated media, recordings, exports, retained evidence, archived chats and portable sandbox archives | Provider durability, Postgres ownership receipts and [independent object backups](backups.md#archived-chats-need-object-storage) |
 | Sandbox/provider storage | Live workspace and optional native checkpoints | Must be fenced and represented by durable lease/checkpoint evidence |
@@ -3566,6 +3610,7 @@ Topics: [`README.md`](README.md).
 | Change area | Canonical source | Read first |
 | --- | --- | --- |
 | Session workflow, wake delivery, or `continueAsNew` | `apps/worker/src/workflows/session.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
+| Postgres orchestrator (session coordinator, turn dispatch, jobs, schedules, cutover between engines) | `packages/orchestrator/` (engine), `apps/worker/src/orchestrator/` and `apps/api/src/orchestrator/` (workflows and wiring) | [`postgres-orchestrator.md`](postgres-orchestrator.md), [`deployment.md`](deployment.md) |
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |

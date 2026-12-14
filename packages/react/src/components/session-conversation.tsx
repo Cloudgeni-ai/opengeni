@@ -150,6 +150,8 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
      * editable artifacts, Sites). Asked first; by default retained files and
      * sandbox files download only when the proxy explicitly enables them, while
      * editable artifacts and Sites stay unavailable until the host resolves them.
+     * For sent images, return `openImageAttachments: true` with the file action
+     * to open it instead of the lightbox. Drafts keep their own preview.
      */
     resolveLink?: OpenGeniLinkResolver | undefined;
     /**

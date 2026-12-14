@@ -9761,6 +9761,7 @@
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId",
       "sdk": [
         "OpenGeniClient.getSession",
+        "presentTextChoiceTools",
         "sessionPath"
       ],
       "request": [],
@@ -10106,7 +10107,8 @@
       "method": "GET",
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/events",
       "sdk": [
-        "OpenGeniClient.listEventPage"
+        "OpenGeniClient.listEventPage",
+        "presentTextChoiceTools"
       ],
       "request": [],
       "response": []
@@ -10115,7 +10117,8 @@
       "method": "POST",
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/events",
       "sdk": [
-        "OpenGeniClient.sendEvent"
+        "OpenGeniClient.sendEvent",
+        "presentTextChoiceTools"
       ],
       "request": [],
       "response": [
@@ -11005,6 +11008,15 @@
       "request": [
         "PtyWriteRequest"
       ],
+      "response": []
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/tool-event-bindings",
+      "sdk": [
+        "presentTextChoiceTools"
+      ],
+      "request": [],
       "response": []
     },
     {
@@ -37102,6 +37114,7 @@
         "$.private": "boolean!",
         "$.provider": "enum!=[\"\\\"google\\\"\",\"\\\"microsoft\\\"\"]",
         "$.service": "string!",
+        "$.source": "string?",
         "$.startsAt": "string!",
         "$.title": "string!",
         "$.unanswered": "boolean!"
@@ -37116,7 +37129,9 @@
         "$.calendar": "enum!=[\"\\\"connected\\\"\",\"\\\"none\\\"\"]",
         "$.complete": "boolean?",
         "$.meetings": "array!",
-        "$.meetings[]": "ref(UpcomingMeeting)"
+        "$.meetings[]": "ref(UpcomingMeeting)",
+        "$.unread": "array?",
+        "$.unread[]": "string"
       }
     },
     "UpdateAgentRequest": {
@@ -43459,6 +43474,7 @@
       "ConnectorToolPermission": "type",
       "ConnectorToolPermissionEntry": "type",
       "ConnectorToolPermissionsResponse": "type",
+      "createTextChoiceFetch": "value",
       "FetchLike": "type",
       "FetchResponse": "type",
       "formatErrorMessage": "value",
@@ -44559,7 +44575,12 @@
       "SessionProxyResolution": "type",
       "SessionProxyResolve": "type",
       "SessionProxyRoute": "type",
-      "SessionProxyToolServer": "type"
+      "SessionProxyToolServer": "type",
+      "TextChoiceCatalog": "type",
+      "TextChoiceIdentity": "type",
+      "TextChoiceInput": "type",
+      "TextChoicePolicy": "type",
+      "TextChoices": "type"
     },
     "@opengeni/sdk/session-usage-limits": {
       "formatSessionUsageMicros": "value",
@@ -47937,7 +47958,8 @@
       "AccessMemberStatus": "type",
       "AccessScope": "type",
       "groupAccessMembers": "value",
-      "removeBlockedReason": "value"
+      "removeBlockedReason": "value",
+      "roleMenuActions": "value"
     },
     "@opengeni/react/ui/analytics-actions": {
       "ANALYTICS_ACTIONS": "value",
@@ -47953,6 +47975,7 @@
       "ApiErrorFacts": "type",
       "apiErrorTechnicalFacts": "value",
       "isApiError": "value",
+      "isOutcomeUnknown": "value",
       "isPermissionDenied": "value",
       "serverRefusalText": "value",
       "userErrorText": "value",
@@ -48415,6 +48438,7 @@
     },
     "@opengeni/react/ui/role-select": {
       "CUSTOM_ROLE_LABEL": "value",
+      "escalationConfirmCopy": "value",
       "needsEscalationConfirm": "value",
       "roleLabel": "value",
       "RoleOption": "type",
@@ -51962,6 +51986,13 @@
       "code",
       "outcomeUnknown",
       "retryable"
+    ],
+    "TextChoiceRequest": [
+      "Refused",
+      "admissionResponse",
+      "context",
+      "message",
+      "response"
     ],
     "ToolRequestError": [
       "status",

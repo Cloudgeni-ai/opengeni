@@ -37,3 +37,7 @@ deploy/observability/charts/
 
 # Interrupted slack-bot-migration-compatibility runs leave old-runtime copies here.
 /.slack-old-runtime-*/
+
+# Postgres orchestrator fault-injection run directories (test/fault-injection).
+/.fault-runs/
+/fault-runs/

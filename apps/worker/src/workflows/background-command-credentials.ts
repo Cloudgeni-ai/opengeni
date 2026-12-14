@@ -1,16 +1,21 @@
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import { continueAsNew, log, proxyActivities, sleep, workflowInfo } from "@temporalio/workflow";
-import type { BackgroundCommandCredentialsState } from "../background-command-credentials-contract";
+import {
+  BACKGROUND_CREDENTIAL_RENEWAL_FAILURE_RETRY_MS,
+  BACKGROUND_CREDENTIAL_RENEWAL_MAX_FAILURES,
+  type BackgroundCommandCredentialsState,
+} from "../background-command-credentials-contract";
 import type * as activities from "../activities";
 
-const renewal = proxyActivities<Pick<typeof activities, "renewBackgroundCommandCredentials">>({
-  startToCloseTimeout: "5 minutes",
-  retry: { initialInterval: "5 seconds", maximumInterval: "1 minute", maximumAttempts: 3 },
-});
+const renewal = proxyActivities<Pick<typeof activities, "renewBackgroundCommandCredentials">>(
+  WORKFLOW_ACTIVITY_OPTIONS.renewBackgroundCommandCredentials,
+);
 
 // A box that stays unreachable this many steps in a row is given up; its
 // tokens expire within the hour.
-const MAX_CONSECUTIVE_FAILURES = 20;
-const FAILURE_RETRY = "1 minute";
+// Shared with the Postgres port (orchestrator/jobs/definitions.ts).
+const MAX_CONSECUTIVE_FAILURES = BACKGROUND_CREDENTIAL_RENEWAL_MAX_FAILURES;
+const FAILURE_RETRY = BACKGROUND_CREDENTIAL_RENEWAL_FAILURE_RETRY_MS;
 
 /**
  * Keeps one attempt's cloud identity files for the session's background

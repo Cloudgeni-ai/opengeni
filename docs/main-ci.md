@@ -14,6 +14,11 @@ the PR instead of failing a batch of PRs:
 
 - The jobs are Batch's own: `ci-e2e-shards.yml` and `ci-browser-acceptance.yml`
   are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
+- Real-service tests on the Postgres orchestrator: the PR's impacted
+  real-service (integration) tests run with `--orchestrator postgres` in
+  `ci-integration-shards-postgres-orchestrator.yml`, sharded as Batch shards
+  them (at most six). Batch and main run the same reusable workflow on their
+  own impacted set, and both aggregates require it.
 - React warnings: whenever the change impacts any React unit test (the full
   impacted set, not the capped sample below), or a React unit test imports or
   names a changed file, or a file a changed workspace `package.json` can
@@ -25,10 +30,15 @@ the PR instead of failing a batch of PRs:
   gate at Batch's test concurrency, beside the fast checks. A React runtime
   warning, such as an update not wrapped in `act`, then fails the PR instead
   of a batch.
-- Unit tests: the PR's own added or changed test files always run (up to 120;
-  more get a warning), whatever the plan's mode, so a workflow, root-file or
-  dependency-patch change that makes Batch run everything no longer defers
-  them. Closure suites that lock an aggregate (the composed system prompt)
+- Unit tests: the PR's own added or changed test files always run on the PR,
+  whatever the plan's mode, so a workflow, root-file or dependency-patch
+  change that makes Batch run everything no longer defers them: in the fast
+  checks, cheapest first, up to 120 files and 150 estimated seconds, and the
+  rest in the **PR shared-module tests** shards (any that fit neither get a
+  warning and run in Batch). A file's estimate is its measured time when
+  `scripts/ci/unit-time-profile.json` lists it; a new PostgreSQL or run-alone
+  file counts as the profile's median for its kind, and any other file as a
+  guess from how it runs. Closure suites that lock an aggregate (the composed system prompt)
   always run for a prompt edit (any module the prompt composition imports),
   and otherwise when the change is near them in the dependency graph. A
   changed file that at most 5 other unit test files import or name directly

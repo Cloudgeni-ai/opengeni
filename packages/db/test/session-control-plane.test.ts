@@ -84,6 +84,7 @@ import {
   setSessionLastInputTokensForTurnAttempt,
   settleSessionIdleWithParentOutbox,
   settleSessionAttemptInterruptions,
+  appliedSessionAttemptInterruptionDecision,
   submitHumanPromptInTransaction,
   updateSessionTitle,
   upsertConnectorActionPolicy,
@@ -1839,6 +1840,57 @@ describe("clean session control plane", () => {
       workflowId,
     );
     expect(claimed?.id).toBe(replacement.turn.id);
+  });
+
+  test("the decision a settlement applied stays readable for the exact attempt", async () => {
+    // A Postgres session loop that re-attaches to a turn after the loop that
+    // settled its interruption stopped before cancelling it gets `stale` from
+    // its own settlement and must still cancel the turn.
+    const { grant, session } = await fixture();
+    await send(grant, session.id, "run the predecessor");
+    const attemptId = crypto.randomUUID();
+    const workflowId = `session-${session.id}`;
+    const predecessor = await claimTestSessionWork(
+      client.db,
+      grant.workspaceId!,
+      session.id,
+      workflowId,
+      { attemptId },
+    );
+    expect(predecessor).not.toBeNull();
+    await send(grant, session.id, "use this direction", "steer_now");
+    // Live: the settlement applies it, not the read.
+    expect(
+      await appliedSessionAttemptInterruptionDecision(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+        attemptId,
+      ),
+    ).toBeNull();
+    expect(
+      await settleSessionAttemptInterruptions(client.db, grant.workspaceId!, session.id, attemptId),
+    ).toMatchObject({ action: "continue", outcome: "superseded" });
+
+    expect(
+      await settleSessionAttemptInterruptions(client.db, grant.workspaceId!, session.id, attemptId),
+    ).toMatchObject({ action: "stale", events: [] });
+    expect(
+      await appliedSessionAttemptInterruptionDecision(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+        attemptId,
+      ),
+    ).toBe("continue");
+    expect(
+      await appliedSessionAttemptInterruptionDecision(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+        crypto.randomUUID(),
+      ),
+    ).toBeNull();
   });
 
   test("Steer supersedes an ownerless recovery turn but waits for its physical receipt", async () => {

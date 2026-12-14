@@ -258,7 +258,11 @@ import {
   latestDurableTurnMessageText,
 } from "./input-wait-reply";
 import { waitForTurnOperation } from "./sandbox-provision";
-import { createEagerOwnedSandboxSetup, type EagerOwnedSandboxSetup } from "./owned-sandbox-setup";
+import {
+  createEagerOwnedSandboxSetup,
+  type DeliveredSandboxDirectories,
+  type EagerOwnedSandboxSetup,
+} from "./owned-sandbox-setup";
 import { finalReplyNudge, needsFinalReply } from "./final-reply";
 import { ProviderAnswerMarkupDeltaFilter } from "@opengeni/contracts/provider-answer-text";
 
@@ -364,6 +368,8 @@ export type TurnStreamAttemptDeps = {
   modelUsageDispatchId: string;
   workerPreparationStartedAt: number;
   fileDownloadsMaterializedForRun: boolean;
+  /** File-download directories the worker delivered into the eager box. */
+  deliveredFileDirectories?: DeliveredSandboxDirectories;
   /** Eager owned-box platform setup, possibly already started by the worker. */
   eagerOwnedSandboxSetup?: EagerOwnedSandboxSetup;
   unavailableSandboxFilesNote: string | undefined;
@@ -1357,10 +1363,13 @@ export async function runTurnStreamAttempt(
       // heartbeat capture. Lazy setup already runs under the same wrapper in
       // its first-operation provisioner above. The first stream may join a
       // setup the worker started alongside file delivery and input preparation.
-      await eagerOwnedSandboxSetup.beforeModelStream({
-        preparedInput: runInput!,
-        fileDownloadsMaterialized: fileDownloadsMaterializedForRun,
-      });
+      await eagerOwnedSandboxSetup.beforeModelStream(
+        {
+          preparedInput: runInput!,
+          fileDownloadsMaterialized: fileDownloadsMaterializedForRun,
+        },
+        deps.deliveredFileDirectories,
+      );
       // Conservative request boundary: once control enters runStream, the
       // provider may have accepted work even if no response/event follows.
       // Escaped MCP setup timeouts are automatically recoverable only
@@ -1848,11 +1857,19 @@ export async function runTurnStreamAttempt(
           onUsageCommitted: () => markUsageCommitted(),
           ...(responseLatencyFailure === undefined
             ? {
-                checkpoint: (persist) =>
-                  historySink.reconcileConversationTruth({
+                checkpoint: async (persist) => {
+                  // The response's items commit with its usage (below), so
+                  // its history items commit there too: a reply is never
+                  // shown without being in conversation history. The SDK
+                  // adds them to its history only after this commit.
+                  const items = claimedResponseItems;
+                  if (items) await items.closed;
+                  return await historySink.reconcileConversationTruth({
                     requireDurable: true,
                     persist,
-                  }),
+                    responseItems: items?.streamedItems() ?? null,
+                  });
+                },
               }
             : {}),
           contextContributions: eventing.companyBrainContextContributions,

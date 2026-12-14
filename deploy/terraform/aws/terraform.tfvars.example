@@ -28,6 +28,12 @@ temporal = {
   task_queue = "opengeni-runs-ts"
 }
 
+# Postgres orchestrator without Temporal (docs/deployment.md). Set temporal.mode = "none" too.
+# orchestrator = {
+#   backend = "postgres"
+#   drain   = "auto"
+# }
+
 object_storage = {
   mode          = "managed"
   force_destroy = true

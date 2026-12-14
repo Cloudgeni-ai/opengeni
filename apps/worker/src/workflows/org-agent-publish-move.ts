@@ -1,30 +1,22 @@
 import { proxyActivities, sleep } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 import type {
   OrgAgentPublishMoveCursor,
   OrgAgentPublishMoveInput,
 } from "../activities/org-agent-publish-move";
+import {
+  DEFERRED_RETRY_INITIAL_MS,
+  DEFERRED_RETRY_LIMIT_MS,
+  DEFERRED_RETRY_MAX_MS,
+} from "./org-agent-publish-move-contract";
 
 const moveActivity = proxyActivities<
   Pick<
     typeof activities,
     "beginOrgAgentPublishMove" | "moveOrgAgentChatsBatch" | "finishOrgAgentPublishMove"
   >
->({
-  startToCloseTimeout: "10 minutes",
-  retry: {
-    initialInterval: "5 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "2 minutes",
-    maximumAttempts: 10,
-  },
-});
-
-/** First wait before scanning again for deferred chats, doubled up to the cap. */
-const DEFERRED_RETRY_INITIAL_MS = 30_000;
-const DEFERRED_RETRY_MAX_MS = 10 * 60_000;
-/** After this, chats still deferred count as failed. */
-const DEFERRED_RETRY_LIMIT_MS = 6 * 60 * 60_000;
+>(WORKFLOW_ACTIVITY_OPTIONS.orgAgentPublishMove);
 
 /**
  * A publish that moves running chats (started by the API with the publish

@@ -8,6 +8,8 @@ import {
   ensureManagedAccessForUserWithOrganizationMemberships,
   ensureWorkspaceByExternalIdentity,
   listSelfOrganizationMemberships,
+  nestedPostgresSqlState,
+  upsertWorkspaceMemberAsWorkspaceManager,
   type DbClient,
 } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
@@ -309,6 +311,116 @@ describe("workspace Members surface under organization authority", () => {
         })
       ).status,
     ).toBe(403);
+  }, 180_000);
+
+  test("an organization admin who is a plain member changes their own role like anyone else's", async () => {
+    if (!shared || !client || !app) return;
+    const owner = await organizationOwner("Owner");
+    const admin = await organizationMember(owner.organizationId, "admin");
+    const tenant = await tenantWorkspace(owner.organizationId);
+    const self = `/v1/workspaces/${tenant}/members/${encodeURIComponent(admin.subject)}`;
+    await giveWorkspaceRow(owner.organizationId, tenant, admin.subject, [
+      "workspace:read",
+      "sessions:create",
+    ]);
+
+    const promoted = await request(admin.cookie, "PATCH", self, {
+      role: "admin",
+      permissions: ["workspace:read", "workspace:admin"],
+    });
+    expect(promoted.status).toBe(200);
+    expect(await promoted.json()).toMatchObject({
+      subjectId: admin.subject,
+      role: "admin",
+      permissions: ["workspace:read", "workspace:admin"],
+    });
+
+    // The workspace still keeps someone who manages people: as its only
+    // admin, they can't step down until there is another.
+    const alone = await request(admin.cookie, "PATCH", self, {
+      role: "member",
+      permissions: ["workspace:read"],
+    });
+    expect(alone.status).toBe(409);
+    expect(await alone.text()).toContain("at least one administrator");
+
+    const colleague = await organizationMember(owner.organizationId, "member");
+    await giveWorkspaceRow(owner.organizationId, tenant, colleague.subject, ["workspace:admin"]);
+    const steppedDown = await request(admin.cookie, "PATCH", self, {
+      role: "member",
+      permissions: ["workspace:read"],
+    });
+    expect(steppedDown.status).toBe(200);
+    expect(await steppedDown.json()).toMatchObject({ permissions: ["workspace:read"] });
+
+    // Removing yourself still goes through another admin.
+    expect((await request(admin.cookie, "DELETE", self)).status).toBe(409);
+  }, 180_000);
+
+  test("someone who manages people only through their workspace grant can't change their own role", async () => {
+    if (!shared || !client || !app) return;
+    const owner = await organizationOwner("Owner");
+    const manager = await organizationMember(owner.organizationId, "member");
+    const colleague = await organizationMember(owner.organizationId, "member");
+    const tenant = await tenantWorkspace(owner.organizationId);
+    await giveWorkspaceRow(owner.organizationId, tenant, manager.subject, ["workspace:admin"]);
+    await giveWorkspaceRow(owner.organizationId, tenant, colleague.subject, ["workspace:admin"]);
+
+    const own = await request(
+      manager.cookie,
+      "PATCH",
+      `/v1/workspaces/${tenant}/members/${encodeURIComponent(manager.subject)}`,
+      { role: "member", permissions: ["workspace:read"] },
+    );
+    expect(own.status).toBe(409);
+    expect(await own.text()).toBe("you cannot change your own workspace access");
+    const [row] = await shared.admin<Array<{ permissions: string[] }>>`
+      select permissions from workspace_memberships
+      where workspace_id = ${tenant} and subject_id = ${manager.subject}`;
+    expect(row?.permissions).toEqual(["workspace:admin"]);
+
+    // Others' roles are theirs to change.
+    const other = await request(
+      manager.cookie,
+      "PATCH",
+      `/v1/workspaces/${tenant}/members/${encodeURIComponent(colleague.subject)}`,
+      { role: "member", permissions: ["workspace:read"] },
+    );
+    expect(other.status).toBe(200);
+  }, 180_000);
+
+  test("the database re-checks the organization role before anyone changes their own grant", async () => {
+    if (!shared || !client || !app) return;
+    const owner = await organizationOwner("Owner");
+    const manager = await organizationMember(owner.organizationId, "member");
+    const colleague = await organizationMember(owner.organizationId, "member");
+    const tenant = await tenantWorkspace(owner.organizationId);
+    await giveWorkspaceRow(owner.organizationId, tenant, manager.subject, ["workspace:admin"]);
+    await giveWorkspaceRow(owner.organizationId, tenant, colleague.subject, ["workspace:admin"]);
+    const selfUpdate = (selfAsOrganizationAdministrator: boolean) =>
+      upsertWorkspaceMemberAsWorkspaceManager(client!.db, {
+        accountId: owner.organizationId,
+        workspaceId: tenant,
+        actorSubjectId: manager.subject,
+        targetSubjectId: manager.subject,
+        mode: "update",
+        selfAsOrganizationAdministrator,
+        role: "member",
+        permissions: ["workspace:read"],
+      });
+    await expect(selfUpdate(false)).rejects.toMatchObject({
+      code: "WORKSPACE_MEMBER_SELF_UPDATE",
+    });
+    // Claiming organization authority doesn't make it so.
+    const refused = await selfUpdate(true).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(nestedPostgresSqlState(refused)).toBe("42501");
+    const [row] = await shared.admin<Array<{ permissions: string[] }>>`
+      select permissions from workspace_memberships
+      where workspace_id = ${tenant} and subject_id = ${manager.subject}`;
+    expect(row?.permissions).toEqual(["workspace:admin"]);
   }, 180_000);
 
   test("another organization's owner, Personal workspaces, and organization keys stay refused", async () => {

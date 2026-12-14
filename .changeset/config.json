@@ -29,6 +29,7 @@
       "@opengeni/network",
       "@opengeni/observability",
       "@opengeni/ogtool",
+      "@opengeni/orchestrator",
       "@opengeni/react",
       "@opengeni/react-native",
       "@opengeni/runtime",

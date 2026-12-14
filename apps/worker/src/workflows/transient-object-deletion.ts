@@ -1,4 +1,5 @@
 import { proxyActivities } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 
 export type TransientObjectDeletionWorkflowInput = {
@@ -6,15 +7,9 @@ export type TransientObjectDeletionWorkflowInput = {
   objectKeys: string[];
 };
 
-const deletionActivity = proxyActivities<Pick<typeof activities, "deleteTransientObjects">>({
-  startToCloseTimeout: "2 minutes",
-  retry: {
-    initialInterval: "30 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "1 hour",
-    maximumAttempts: 50,
-  },
-});
+const deletionActivity = proxyActivities<Pick<typeof activities, "deleteTransientObjects">>(
+  WORKFLOW_ACTIVITY_OPTIONS.deleteTransientObjects,
+);
 
 /**
  * Deletes objects a request staged in storage but may not get to clean up
