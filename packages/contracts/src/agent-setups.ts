@@ -53,8 +53,10 @@ export const AGENT_SETUP_PLAN_MAX_LENGTH = 1_000;
  * style selector at a time; runs of them don't. Characters newer than this
  * server's Unicode data stay too.
  */
+// Joiners and style selectors are written as alternatives, not character
+// classes, which lint reads as misleading for combining marks.
 const AGENT_SETUP_PLAN_HIDDEN =
-  /[\uFE0E\uFE0F]{2}|[\u200C\u200D]{2}|[\u200C\u200D\uFE0E\uFE0F]{3}|(?![\n\t\u200C\u200D\uFE0E\uFE0F])[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+  /(?:\uFE0E|\uFE0F){2}|(?:\u200C|\u200D){2}|(?:\u200C|\u200D|\uFE0E|\uFE0F){3}|(?!\n|\t|\u200C|\u200D|\uFE0E|\uFE0F)[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
 /** Windows and old Mac line breaks as `\n`, so a plan reads the same everywhere. */
 function planLineBreaks(text: string): string {
