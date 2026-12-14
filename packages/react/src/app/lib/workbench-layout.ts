@@ -66,12 +66,29 @@ export function appItem(appId: string, href?: unknown): PaneItem {
     : { kind: "app", appId: appId.toLowerCase() };
 }
 
-/** An app's own address (`/reports?tab=2`) as its page path and the rest. */
+/**
+ * An app's own address (`/reports?tab=2`) as its page path and the rest.
+ * The path comes back decoded, segment by segment, since the router encodes
+ * the path it's given: `/team%20reports` stays `/team%20reports` in the URL.
+ */
 export function splitAppSiteHref(href: string): { splat: string; at: string | undefined } {
   const cut = href.search(/[?#]/u);
   const pathname = cut < 0 ? href : href.slice(0, cut);
   const rest = cut < 0 ? "" : href.slice(cut);
-  return { splat: pathname.replace(/^\/+/u, ""), at: rest || undefined };
+  const splat = pathname
+    .replace(/^\/+/u, "")
+    .split("/")
+    .map((segment) => {
+      try {
+        const decoded = decodeURIComponent(segment);
+        // An escaped slash stays escaped: decoded it would split the segment.
+        return decoded.includes("/") ? segment : decoded;
+      } catch {
+        return segment;
+      }
+    })
+    .join("/");
+  return { splat, at: rest || undefined };
 }
 
 /** `root` with pane `id`'s app opened at `item`'s page, when it shows that app. */

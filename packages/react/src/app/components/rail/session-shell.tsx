@@ -286,7 +286,9 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
     select: (state) => state.location.pathname,
   });
   // Where in an app the page is, so an app moved into a pane keeps its page.
-  const appAt = useRouterState({ select: (state) => routeAtOf(state.location.search) });
+  const appAt = useRouterState({
+    select: (state) => routeAtOf(state.location.pathname, state.location.search),
+  });
   const headerInWindowBar = chatHeaderInWindowBar({
     platform: desktopPlatform,
     mobile: rail.isMobile,

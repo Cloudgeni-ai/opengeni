@@ -540,13 +540,18 @@ export function routeItemOf(pathname: string, at?: unknown): PaneItem | null {
 
 /**
  * Where in an app the page's address is, for `routeItemOf`: an app page's
- * `at` (its rest, `?tab=2`) or the Site view's `page` (`/reports?tab=2`).
+ * `at` (its rest, `?tab=2`) or the Site view's `page` (`/reports?tab=2`),
+ * each only on its own route, whatever other keys the address carries.
  */
-export function routeAtOf(search: unknown): string | undefined {
+export function routeAtOf(pathname: string, search: unknown): string | undefined {
   if (!search || typeof search !== "object") return undefined;
-  const { at, page } = search as Record<string, unknown>;
-  if (typeof at === "string") return at;
-  return typeof page === "string" ? page : undefined;
+  const key = /^\/workspaces\/[^/]+\/sites\//u.test(pathname)
+    ? "page"
+    : /^\/workspaces\/[^/]+\/apps\//u.test(pathname)
+      ? "at"
+      : null;
+  const value = key ? (search as Record<string, unknown>)[key] : undefined;
+  return typeof value === "string" ? value : undefined;
 }
 
 /**

@@ -524,10 +524,18 @@ describe("dragging onto the workbench", () => {
       kind: "app",
       appId: APP,
     });
-    expect(routeAtOf({ at: "?tab=2" })).toBe("?tab=2");
-    expect(routeAtOf({ page: "/reports" })).toBe("/reports");
-    expect(routeAtOf({ page: 3 })).toBeUndefined();
-    expect(routeAtOf(undefined)).toBeUndefined();
+    const appPath = `/workspaces/${WORKSPACE}/apps/${APP}/reports`;
+    const sitePath = `/workspaces/${WORKSPACE}/sites/${APP}`;
+    expect(routeAtOf(appPath, { at: "?tab=2" })).toBe("?tab=2");
+    expect(routeAtOf(sitePath, { page: "/reports" })).toBe("/reports");
+    // Each route reads only its own key, whatever else the address carries.
+    expect(routeAtOf(sitePath, { page: "/reports", at: "?tab=old" })).toBe("/reports");
+    expect(routeAtOf(appPath, { page: "/admin", at: "?tab=2" })).toBe("?tab=2");
+    expect(
+      routeAtOf(`/workspaces/${WORKSPACE}/sessions/${CHAT_A}`, { at: "?tab=2", page: "/x" }),
+    ).toBeUndefined();
+    expect(routeAtOf(sitePath, { page: 3 })).toBeUndefined();
+    expect(routeAtOf(sitePath, undefined)).toBeUndefined();
     expect(pageCanSplit(`/workspaces/${WORKSPACE}/sessions`)).toBe(true);
     expect(pageCanSplit(`/workspaces/${WORKSPACE}/sites/${APP}`)).toBe(true);
     expect(pageCanSplit(`/workspaces/${WORKSPACE}/settings/general`)).toBe(false);
@@ -795,7 +803,8 @@ describe("the panes follow the page", () => {
     store(beside(CHAT_B));
     const sitePath = `/workspaces/${WORKSPACE}/sites/${APP}`;
     const view = await arrive("me", sitePath);
-    await view.navigate(sitePath, routeAtOf({ page: "/reports?tab=2" }));
+    // An extra `at` the Site view ignores doesn't change its page.
+    await view.navigate(sitePath, routeAtOf(sitePath, { page: "/reports?tab=2", at: "?tab=old" }));
     expect(shape(view.workbench().layout)).toBe("row(P,2b)");
     await view.navigate(chatPath(CHAT_B));
     expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");
