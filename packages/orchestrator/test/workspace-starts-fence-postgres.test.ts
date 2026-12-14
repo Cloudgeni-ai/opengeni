@@ -33,6 +33,12 @@ import {
 // Round 6: the fence's transaction held the pool connection its Postgres
 // lookup needed (r4906938585), and a start that passed the unlisted check
 // before a move could still land after the switch (r4906561859).
+//
+// Round 7: a read held by a start in flight registered no moves, withdrawing
+// the process's earlier acknowledgement, so a move needed every process
+// unheld at the same read. And an engine started in place acknowledged a
+// move before the process routed its starts (PR reviewer, review
+// 6323760714): a plain Temporal start begun after that read did not see it.
 
 const SCHEMA = "og_start_fence";
 const POLICY = {
@@ -357,6 +363,103 @@ describe("workspace-routed starts across a switch", () => {
       expect(temporal.started).toEqual([options.workflowId]);
       expect(postgres.started).toEqual([]);
     } finally {
+      routing.close();
+    }
+  }, 30_000);
+
+  test("a read held by a start in flight keeps the process's earlier acknowledgement", async () => {
+    if (!client || !operator) return;
+    const db = client.db;
+    await shared!.admin.unsafe(
+      `delete from ${SCHEMA}.orchestrator_workspace_engines; delete from ${SCHEMA}.orchestrator_processes`,
+    );
+    const workspaceId = crypto.randomUUID();
+    const routingFor = (startsInFlight: ReturnType<typeof createOrchestratorStartsInFlight>) =>
+      createOrchestratorWorkspaceRouting({
+        db,
+        primary: "temporal",
+        process: {
+          processId: crypto.randomUUID(),
+          role: "api",
+          release: "test",
+          drain: "auto",
+        },
+        refreshMs: 60_000,
+        startsInFlight,
+        startsWaitMs: 200,
+      });
+    const inFlightA = createOrchestratorStartsInFlight();
+    const a = await routingFor(inFlightA);
+    const b = await routingFor(createOrchestratorStartsInFlight());
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    try {
+      const effectiveAtMs = async () =>
+        (await listOrchestratorWorkspaceEngines(db)).rows.find(
+          (row) => row.workspaceId === workspaceId,
+        )?.effectiveAtMs;
+      await requestOrchestratorWorkspaceEngine(operator.db, { workspaceId, engine: "postgres" });
+      // A acknowledges; B has not read yet, so the move still waits.
+      await a.refresh();
+      expect(await effectiveAtMs()).toBe(Infinity);
+      // A later read of A finds an unrelated start in flight past the wait.
+      const held = inFlightA.track(() => gate);
+      await a.refresh();
+      // B acknowledges: with A's acknowledgement kept, the move takes effect.
+      await b.refresh();
+      expect(await effectiveAtMs()).toBeLessThan(Infinity);
+      release();
+      await held;
+    } finally {
+      release();
+      a.close();
+      b.close();
+    }
+  }, 30_000);
+
+  test("routing started in place acknowledges a move only once published, after the plain starts in flight", async () => {
+    if (!client || !operator) return;
+    const db = client.db;
+    await shared!.admin.unsafe(
+      `delete from ${SCHEMA}.orchestrator_workspace_engines; delete from ${SCHEMA}.orchestrator_processes`,
+    );
+    const workspaceId = crypto.randomUUID();
+    const inFlight = createOrchestratorStartsInFlight();
+    await requestOrchestratorWorkspaceEngine(operator.db, { workspaceId, engine: "postgres" });
+    const routing = await createOrchestratorWorkspaceRouting({
+      db,
+      primary: "temporal",
+      process: {
+        processId: crypto.randomUUID(),
+        role: "api",
+        release: "test",
+        drain: "auto",
+      },
+      refreshMs: 60_000,
+      startsInFlight: inFlight,
+      startsWaitMs: 200,
+      awaitPublish: true,
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    try {
+      const effectiveAtMs = async () =>
+        (await listOrchestratorWorkspaceEngines(db)).rows.find(
+          (row) => row.workspaceId === workspaceId,
+        )?.effectiveAtMs;
+      // Started, not yet serving: a plain Temporal start begins after its read.
+      const plain = inFlight.track(() => gate);
+      await routing.refresh();
+      expect(await effectiveAtMs()).toBe(Infinity);
+      // Published: its read waits for that start, still going.
+      await routing.publish!();
+      expect(await effectiveAtMs()).toBe(Infinity);
+      release();
+      await plain;
+      await routing.refresh();
+      expect(await effectiveAtMs()).toBeLessThan(Infinity);
+    } finally {
+      release();
       routing.close();
     }
   }, 30_000);

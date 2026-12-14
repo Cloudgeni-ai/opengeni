@@ -201,6 +201,11 @@ export type OrchestratorWorkerRuntime = {
    * the runtime. Runs at once if the engine already started.
    */
   onActivated?(start: () => Promise<{ close: () => Promise<void> }>): void;
+  /**
+   * A runtime started in place: the dormant runtime now routes every start
+   * through it, so its routing may acknowledge moves (awaitPublish).
+   */
+  published?(): void;
   close(): Promise<void>;
 };
 
@@ -395,6 +400,9 @@ async function createActiveOrchestratorWorkerRuntime(
     primary: engines.primary,
     ...(input.process ? { process: input.process } : {}),
     ...(observability ? { observability } : {}),
+    // Started in place: until the dormant runtime delegates to this one, the
+    // process's starts go to Temporal without seeing a move.
+    ...(input.inPlace ? { awaitPublish: true } : {}),
   });
 
   // The drain check's gauge (docs/postgres-orchestrator.md §3): Temporal is
@@ -690,6 +698,7 @@ async function createActiveOrchestratorWorkerRuntime(
     },
     primaryFor: routing.primaryFor,
     listed: routing.listed,
+    published: () => void routing.publish?.(),
     close: async () => {
       runtimeClosed = true;
       for (const stop of background) stop();
@@ -823,7 +832,10 @@ async function createDormantOrchestratorWorkerRuntime(
         { ...input, temporalWorkerConnected, inPlace: true, workspacesOnly: by === "workspaces" },
         { ...engines, postgres: true },
       ),
-    started: (runtime) => resolveActivated(runtime),
+    started: (runtime) => {
+      resolveActivated(runtime);
+      runtime.published?.();
+    },
     whileActive: async () => {
       for (const entry of activationStarts) {
         if (entry.started || closed) continue;

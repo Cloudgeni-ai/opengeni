@@ -104,6 +104,9 @@ type Logger = {
 
 /** Seconds since a control process with the Postgres engine last registered (-1: none registered). */
 const ORCHESTRATOR_COORDINATOR_SEEN_METRIC = "opengeni_orchestrator_coordinator_seen_seconds";
+
+/** Set by an in-place start: lets its routing acknowledge moves once it serves. */
+type OrchestratedApiHandoff = { publish?: () => void };
 /** Sessions due for over a minute while no coordinator is alive (alert OpenGeniOrchestratorCoordinatorMissing). */
 const ORCHESTRATOR_UNATTENDED_DUE_METRIC = "opengeni_orchestrator_unattended_due_sessions";
 
@@ -121,6 +124,10 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
   found: { marker: boolean; workspaceIds: readonly string[] },
 ): Promise<B> {
   const temporalBundle = await input.temporal();
+  // The started client's routing acknowledges moves only once every call
+  // goes through it (awaitPublish): until then this API starts work through
+  // the lent bundle, which does not see a move.
+  const handoff: OrchestratedApiHandoff = {};
   const activation = await startOrchestratorActivation<B>({
     db: input.db,
     mode,
@@ -139,7 +146,9 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
         recheckMs,
         temporalBundle,
         process,
+        handoff,
       ),
+    started: () => handoff.publish?.(),
   });
   const current = () => activation.active ?? temporalBundle;
   const delegate = <T extends object>(pick: (bundle: B) => T): T =>
@@ -310,6 +319,7 @@ export async function createOrchestratorApiWorkflowClient<
  * `borrowedTemporal` bundle (an API that started Temporal-only and saw the
  * cutover marker or a listed workspace), the bundle stays its lender's:
  * neither a failed attempt nor closing the composed client closes it.
+ * With `handoff`, its routing acknowledges no move until `handoff.publish()`.
  */
 async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBundle>(
   input: Parameters<typeof createOrchestratorApiWorkflowClient<B>>[0],
@@ -317,6 +327,7 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
   recheckMs: number,
   borrowedTemporal?: B,
   process?: OrchestratorProcess,
+  handoff?: OrchestratedApiHandoff,
 ): Promise<B> {
   const { settings, db } = input;
   // Before anything is routed to Postgres: Temporal-primary processes that
@@ -370,8 +381,10 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
       primary: engines.primary,
       ...(process ? { process } : {}),
       ...(input.logger ? { observability: routingLogger(input.logger) } : {}),
+      ...(handoff ? { awaitPublish: true } : {}),
     });
     const openedRouting = routing;
+    if (handoff) handoff.publish = () => void openedRouting.publish?.();
     closers.push(async () => openedRouting.close());
     const { openApiPostgresJobs } = await import("./postgres-jobs");
     jobs = await openApiPostgresJobs({

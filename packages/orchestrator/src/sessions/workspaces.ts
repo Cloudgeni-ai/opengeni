@@ -37,6 +37,12 @@ export type OrchestratorWorkspaceRouting = {
   fences(workspaceId: string): boolean | Promise<boolean>;
   /** Re-read the table now (it is re-read every few seconds anyway). */
   refresh(): Promise<void>;
+  /**
+   * Routing made with `awaitPublish`: the process now routes its starts
+   * through it, so it may acknowledge moves (after the starts in flight
+   * end); it reads the list again now.
+   */
+  publish?(): Promise<void>;
   close(): void;
 };
 
@@ -90,7 +96,14 @@ export const ORCHESTRATOR_MOVE_ACK_STARTS_WAIT_MS = 3_000;
  * check before the read could otherwise land after the switch, beside one
  * routed to the new engine. Starts after the read see the move and take the
  * fence. While one is still going after `startsWaitMs`, the read registers
- * without the move, so the switch waits for a later read.
+ * only the moves it already acknowledged, so only the new move waits for a
+ * later read; an acknowledgement is never withdrawn while its move waits.
+ *
+ * With `awaitPublish` (an engine started in place, while the process still
+ * starts work through its plain Temporal client), no move is acknowledged
+ * until `publish()`: a start through that client takes no fence and does not
+ * see the move. Publish is called once every start goes through the routed
+ * client; its read waits for the plain starts still in flight.
  */
 export async function createOrchestratorWorkspaceRouting(input: {
   db: Database;
@@ -100,11 +113,15 @@ export async function createOrchestratorWorkspaceRouting(input: {
   observability?: OrchestratorObservability;
   startsInFlight?: OrchestratorStartsInFlight;
   startsWaitMs?: number;
+  awaitPublish?: boolean;
 }): Promise<OrchestratorWorkspaceRouting> {
   const { db, process } = input;
   const startsInFlight = input.startsInFlight ?? orchestratorStartsInFlight;
   const startsWaitMs = input.startsWaitMs ?? ORCHESTRATOR_MOVE_ACK_STARTS_WAIT_MS;
+  let published = input.awaitPublish !== true;
   let ackHeld = false;
+  // Waiting moves this process has acknowledged; kept while they wait.
+  const acked = new Set<string>();
   let failing = false;
   const report = (error: unknown) => {
     if (failing) return;
@@ -172,18 +189,23 @@ export async function createOrchestratorWorkspaceRouting(input: {
   const refresh = async () => {
     try {
       await read();
-      // Acknowledge exactly the waiting moves this read saw, once the starts
-      // in flight from before it have ended.
+      // Acknowledge the waiting moves this read saw, once the starts in
+      // flight from before it have ended. Moves acknowledged earlier stay
+      // acknowledged; only newly seen ones wait for those starts.
       const waiting = rows.filter(orchestratorWorkspaceMoveWaiting).map((row) => row.moveKey);
-      const held = waiting.length > 0 && !(await startsInFlight.settled(startsWaitMs));
-      if (held && !ackHeld) {
+      for (const key of acked) if (!waiting.includes(key)) acked.delete(key);
+      const fresh = waiting.filter((key) => !acked.has(key));
+      const startsHold =
+        fresh.length > 0 && published && !(await startsInFlight.settled(startsWaitMs));
+      if (startsHold && !ackHeld) {
         input.observability?.warn?.(
           `Postgres orchestrator holds its acknowledgement of a workspace move until ${startsInFlight.count()} workflow start(s) in flight end`,
           { surface: "postgres_orchestrator" },
         );
       }
-      ackHeld = held;
-      const seen = held ? [] : waiting;
+      ackHeld = startsHold;
+      if (published && !startsHold) for (const key of fresh) acked.add(key);
+      const seen = waiting.filter((key) => acked.has(key));
       if (waiting.length > 0 || registerDue()) await register(dbNowMs, seen);
       if (seen.length > 0 && (await acknowledgeOrchestratorWorkspaceMoves(db)).length > 0) {
         await read();
@@ -218,6 +240,11 @@ export async function createOrchestratorWorkspaceRouting(input: {
       return reread().then((ok) => !ok || marker || byWorkspace.has(workspaceId));
     },
     refresh,
+    publish: async () => {
+      if (published || closed) return;
+      published = true;
+      await refresh();
+    },
     close: () => {
       closed = true;
       clearInterval(timer);

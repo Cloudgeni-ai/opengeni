@@ -715,9 +715,13 @@ way: each process counts its unfenced routed starts, and its plain Temporal
 starts before its engine runs, while they are in flight. A routing read that
 finds a waiting move acknowledges it only once those in flight then have
 ended (it waits up to 3 s, else registers without the move and tries again
-at the next read, logging a warning once), and the switch comes 10 s after
-every process acknowledged. A start that hangs therefore holds the move
-until it ends. The
+at the next read, logging a warning once). Only a move it has not yet
+acknowledged waits: a held read keeps the moves the process already
+acknowledged. A process that starts its engine in place acknowledges no
+move until its starts go through the routed client (its plain Temporal
+client does not see a move); that read then waits for the plain starts
+still in flight. The switch comes 10 s after every process acknowledged. A
+start that hangs therefore holds the move until it ends. The
 per-workspace work count reads the session and dispatch tables by workspace
 and the job table through pg-boss's index of live jobs (filtered by the
 engine's queue names, never the retained history), and runs only while a
