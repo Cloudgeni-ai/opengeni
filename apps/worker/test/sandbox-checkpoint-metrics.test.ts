@@ -27,10 +27,15 @@ function workerObservability() {
 describe("sandbox checkpoint and deadline metrics", () => {
   test("orphan sweep failures name an oversized provider list apart from other errors", async () => {
     const observability = workerObservability();
-    recordSandboxOrphanSweepFailure(observability, "compute", {
-      kind: "response_too_large",
-      message: "compute control service GET /v1/sandboxes answered more than 67108864 bytes",
-    });
+    recordSandboxOrphanSweepFailure(
+      observability,
+      "compute",
+      {
+        kind: "response_too_large",
+        message: "compute control service GET /v1/sandboxes answered more than 67108864 bytes",
+      },
+      1_797_235_200_000,
+    );
     recordSandboxOrphanSweepFailure(observability, "modal", new Error("boom"));
     recordSandboxOrphanSweepFailure(observability, "compute", null);
     const metrics = await observability.prometheusMetrics();
@@ -42,6 +47,9 @@ describe("sandbox checkpoint and deadline metrics", () => {
     );
     expect(metrics).toMatch(
       /opengeni_sandbox_orphan_sweep_failures_total\{[^}]*provider="compute"[^}]*reason="error"[^}]*\} 1/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_sandbox_orphan_sweep_last_failure_timestamp_seconds\{[^}]*provider="compute"[^}]*reason="response_too_large"[^}]*\} 1797235200\b/,
     );
     expect(metrics).not.toContain("67108864");
   });

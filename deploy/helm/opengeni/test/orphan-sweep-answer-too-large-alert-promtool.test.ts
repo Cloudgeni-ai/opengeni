@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { expandAlertAnnotations } from "./prometheus-alert-template";
 import { testTool } from "./queue-demand-tooling";
 
-test("oversized compute orphan-sweep list alerts on a fresh worker's first failure and on later ones", async () => {
+test("oversized compute orphan-sweep list alerts on every failure, however the worker restarts", async () => {
   const [helm, promtool] = await Promise.all([testTool("helm"), testTool("promtool")]);
   const manifest = Bun.YAML.parse(
     execFileSync(
@@ -32,8 +32,10 @@ test("oversized compute orphan-sweep list alerts on a fresh worker's first failu
     .find((item: any) => item.alert === "OpenGeniSandboxOrphanSweepAnswerTooLarge");
   expect(rule).toBeDefined();
   const scope = { namespace: "fixture", release: "fixture", environment: "production" };
+  // The gauge holds the Unix time of the last failure; promtool's clock starts
+  // at 0, so a failure at minute 1 is the value 60.
   const series = (reason: string, pod = "worker-control-a") =>
-    `opengeni_sandbox_orphan_sweep_failures_total{namespace="fixture",release="fixture",environment="production",provider="compute",reason="${reason}",pod="${pod}"}`;
+    `opengeni_sandbox_orphan_sweep_last_failure_timestamp_seconds{namespace="fixture",release="fixture",environment="production",provider="compute",reason="${reason}",pod="${pod}"}`;
   const firing = (value: number) => [
     {
       exp_labels: { ...scope, ...rule.labels },
@@ -42,35 +44,30 @@ test("oversized compute orphan-sweep list alerts on a fresh worker's first failu
   ];
   const tests = [
     {
-      // The worker fails once, creating the series at 1, and restarts before
-      // the next sweep; increase() alone never sees a rise.
-      name: "one failure on a fresh worker",
-      input_series: [{ series: series("response_too_large"), values: "1x3" }],
+      // The worker fails once and restarts before the next sweep, so the
+      // series disappears after three minutes.
+      name: "one failure on a worker that then restarts",
+      input_series: [{ series: series("response_too_large"), values: "_ 60x3" }],
       checks: [
-        { at: "2m", alerts: firing(1) },
-        { at: "25m", alerts: firing(1) },
+        { at: "2m", alerts: firing(60) },
+        { at: "25m", alerts: firing(1440) },
         { at: "40m", alerts: [] },
       ],
     },
     {
-      // A long-lived worker: its first failure alerts as a new series, a later
-      // one through increase().
-      name: "a later failure on a long-lived worker",
-      input_series: [{ series: series("response_too_large"), values: "1x90 2x90" }],
+      // The same pod restarts and fails once more after the first alert has
+      // resolved; a counter would read 1 again and show no rise.
+      name: "a second single failure after a restart of the same pod",
+      input_series: [{ series: series("response_too_large"), values: "_ 60x3 _x40 2700x3" }],
       checks: [
-        { at: "10m", alerts: firing(1) },
-        { at: "60m", alerts: [] },
-        { at: "95m", alerts: firing(1) },
-        { at: "150m", alerts: [] },
+        { at: "40m", alerts: [] },
+        { at: "46m", alerts: firing(60) },
       ],
     },
     {
       name: "other sweep failures do not alert",
-      input_series: [{ series: series("error"), values: "1x30 2x30" }],
-      checks: [
-        { at: "5m", alerts: [] },
-        { at: "40m", alerts: [] },
-      ],
+      input_series: [{ series: series("error"), values: "_ 60x3" }],
+      checks: [{ at: "2m", alerts: [] }],
     },
   ].map(({ name, input_series, checks }) => ({
     name,

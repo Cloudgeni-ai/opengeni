@@ -1852,20 +1852,33 @@ export function recordSandboxOrphansTerminated(observability: Observability, cou
 
 /** A provider orphan sweep that failed. `response_too_large` means the
  * provider's sandbox list passed the compute control answer bound, so orphans
- * are not being cleaned up until the list shrinks or is paged. */
+ * are not being cleaned up until the list shrinks or is paged. The last
+ * failure's time is also kept as a gauge, so an alert sees a failure however
+ * the worker restarts around it. */
 export function recordSandboxOrphanSweepFailure(
   observability: Observability,
   provider: "modal" | "compute",
   error: unknown,
+  now: number = Date.now(),
 ): void {
   const kind =
     error && typeof error === "object" && "kind" in error
       ? (error as { kind: unknown }).kind
       : null;
+  const labels = {
+    provider,
+    reason: kind === "response_too_large" ? "response_too_large" : "error",
+  };
   observability.incrementCounter({
     name: "opengeni_sandbox_orphan_sweep_failures_total",
     help: "Failed provider-side orphan sandbox sweeps by provider and reason.",
-    labels: { provider, reason: kind === "response_too_large" ? "response_too_large" : "error" },
+    labels,
+  });
+  observability.setGauge({
+    name: "opengeni_sandbox_orphan_sweep_last_failure_timestamp_seconds",
+    help: "Unix timestamp of the latest failed provider-side orphan sandbox sweep, by provider and reason.",
+    labels,
+    value: now / 1_000,
   });
 }
 
