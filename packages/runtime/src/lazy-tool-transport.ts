@@ -48,6 +48,12 @@ import { toolDescriptor, toolGroup, toolGroups } from "./tool-discovery-catalog"
 import { toolDisclosureItem } from "./provider-history-adapter";
 import { isProviderToolName, providerValidCallName } from "./provider-tool-names";
 import { restoreDeferredToolArgumentTypes } from "./deferred-tool-arguments";
+import { parseArgumentText, splitNameAndArgumentText } from "./tool-call-markup";
+import {
+  isArgumentSchemaFailure,
+  showsMisroutedCall,
+  withAppendedSentence,
+} from "./argument-schema-failure";
 import {
   firstPartyAliasModelToolName,
   isFormerMcpToolName,
@@ -203,6 +209,14 @@ const NATIVE_SEARCH_DESCRIPTION =
   "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads complete schemas for the strongest matches; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. Call loaded functions directly. For compact alternatives or an empty result, use tool_list view:'groups' and browse a group, then load chosen exact names with query:''. Known exact names bypass ranking and inference. Discovery never grants access.";
 const INVOKE_DESCRIPTION =
   "Invoke a tool whose complete schema was loaded by tool_search or an entry-tool disclosure. Pass its exact name and put its arguments in the nested arguments object. Call such a tool only this way: a call by its own name may run a different tool.";
+
+/**
+ * Appended to a listed tool's argument-schema failure on a tool_invoke route:
+ * a provider that accepts only declared names can turn a call to a loaded
+ * tool into a listed one, which then fails its schema.
+ */
+export const LOADED_TOOL_CALL_HINT =
+  "If you meant a tool loaded by tool_search, call it through tool_invoke.";
 
 const SEARCH_PARAMETERS = {
   type: "object",
@@ -902,8 +916,20 @@ function modelVisibleToolDefinition(tool: Tool): Record<string, unknown> | null 
 function unavailableToolResult(
   input: unknown,
   currentName?: (name: string) => string | undefined,
+  dispatchable?: (name: string) => boolean,
 ): string {
-  const name = isRecord(input) && typeof input.name === "string" ? input.name : null;
+  const requested = isRecord(input) && typeof input.name === "string" ? input.name : null;
+  // A name that carries its arguments is answered for the tool it names.
+  const name = requested ? (splitNameAndArgumentText(requested)?.base ?? requested) || null : null;
+  if (name && dispatchable?.(name)) {
+    return JSON.stringify({
+      ok: false,
+      error: {
+        code: "invalid_tool_invoke",
+        message: "tool_invoke requires an exact tool name and a nested arguments object.",
+      },
+    });
+  }
   const renamed = name ? currentName?.(name) : undefined;
   return JSON.stringify({
     ok: false,
@@ -2814,8 +2840,76 @@ export class LazyToolRuntime {
       // the dispatcher arguments were malformed; never bypass approval/guardrails
       // by invoking a real tool from inside this control tool.
       execute: (input: unknown) =>
-        unavailableToolResult(input, (name) => this.currentNameOfFormerTool(name)),
+        unavailableToolResult(
+          input,
+          (name) => this.currentNameOfFormerTool(name),
+          (name) => this.dispatchTarget(name) !== undefined,
+        ),
     }) as unknown as Tool;
+  }
+
+  /**
+   * The function tool a tool_invoke call naming `name` runs: an authorized
+   * tool by its name or a first-party tool by its former name. Never a
+   * control tool.
+   */
+  dispatchTarget(name: string): { name: string; tool: Tool } | undefined {
+    if (name === TOOL_INVOKE_NAME || name === TOOL_SEARCH_NAME || name === TOOL_LIST_NAME)
+      return undefined;
+    const direct = this.resolveFunctionTool(name);
+    if (direct) return { name, tool: direct };
+    const alias = firstPartyAliasModelToolName(name);
+    const aliased = alias ? this.resolveFunctionTool(alias) : undefined;
+    return alias && aliased ? { name: alias, tool: aliased } : undefined;
+  }
+
+  private readonly hintedTools = new WeakMap<object, Tool>();
+
+  /**
+   * A listed function tool whose argument-schema failure, on a tool_invoke
+   * route with searchable tools, ends with LOADED_TOOL_CALL_HINT when the
+   * arguments show the call was meant for another tool (showsMisroutedCall).
+   * The tool runs and validates as before; only that failure's text changes.
+   * Its name, description and schema are its own, so the request's tool block
+   * stays byte-identical. A call that tool_invoke dispatched keeps its result
+   * unchanged. Stable per tool.
+   */
+  withLoadedToolCallHint(tool: Tool): Tool {
+    if (
+      this.transport !== "generic_dispatch" ||
+      tool.type !== "function" ||
+      this.isDeferredFunctionTool(tool.name)
+    )
+      return tool;
+    const existing = this.hintedTools.get(tool);
+    if (existing) return existing;
+    const invoke = tool.invoke.bind(tool);
+    const next = {
+      ...tool,
+      invoke: async (...args: Parameters<typeof invoke>) => {
+        const output = await invoke(...args);
+        const providerData = args[2]?.toolCall?.providerData;
+        if (
+          this.catalog.searchableToolNames.size === 0 ||
+          this.isDeferredFunctionTool(tool.name) ||
+          (isRecord(providerData) && DISPATCH_MARKER_KEY in providerData) ||
+          !isArgumentSchemaFailure(output) ||
+          !showsMisroutedCall(args[1], tool.parameters, this.searchableToolParameters())
+        )
+          return output;
+        return withAppendedSentence(output, LOADED_TOOL_CALL_HINT) as typeof output;
+      },
+    } as Tool;
+    this.hintedTools.set(tool, next);
+    this.hintedTools.set(next, next);
+    return next;
+  }
+
+  private *searchableToolParameters(): Iterable<unknown> {
+    for (const name of this.catalog.searchableToolNames) {
+      const tool = this.catalog.functionTools.get(name);
+      if (tool && isFunctionTool(tool)) yield tool.parameters;
+    }
   }
 
   /**
@@ -2942,11 +3036,19 @@ function installLazyToolRuntimeOnAgent(agent: CloneCapableAgent, runtime: LazyTo
       // tools resolve normally through the policy-wrapped SDK path.
       const tools = await originalGetAllTools(runContext);
       runtime.refresh(tools);
-      return [...tools, ...runtime.visibleControlTools()];
+      return [
+        ...tools.map((tool) => runtime.withLoadedToolCallHint(tool)),
+        ...runtime.visibleControlTools(),
+      ];
     }
     const tools = await originalGetAllTools(runContext);
     runtime.refresh(tools);
-    return [...runtime.configuredExecutionTools(tools), ...runtime.visibleControlTools()];
+    return [
+      ...runtime
+        .configuredExecutionTools(tools)
+        .map((tool) => runtime.withLoadedToolCallHint(tool)),
+      ...runtime.visibleControlTools(),
+    ];
   }) as typeof agent.getAllTools;
 
   const originalClone = agent.clone?.bind(agent);
@@ -3115,9 +3217,11 @@ function transformGenericDispatchCall(
   const name = aliasName ?? requestedName;
   const args = dispatch?.arguments;
   const originalCallId = callId(candidate);
-  if (!name || !isRecord(args) || !runtime.resolveFunctionTool(name) || !originalCallId) {
-    return [candidate];
-  }
+  const target =
+    name && isRecord(args) && runtime.resolveFunctionTool(name)
+      ? { name, arguments: JSON.stringify(args) }
+      : recoveredDispatch(candidate.arguments, runtime);
+  if (!target || !originalCallId) return [candidate];
   const providerData = isRecord(candidate.providerData) ? candidate.providerData : {};
   if (DISPATCH_MARKER_KEY in providerData) {
     throw new Error("Provider function call collided with lazy-dispatch metadata");
@@ -3125,8 +3229,8 @@ function transformGenericDispatchCall(
   return [
     {
       ...candidate,
-      name,
-      arguments: JSON.stringify(args),
+      name: target.name,
+      arguments: target.arguments,
       providerData: {
         ...providerData,
         [DISPATCH_MARKER_KEY]: {
@@ -3136,6 +3240,56 @@ function transformGenericDispatchCall(
       },
     } as unknown as FunctionCallItem,
   ];
+}
+
+/**
+ * The call a malformed tool_invoke unambiguously means, or null. A provider
+ * parser can leave the model's own argument markup (GLM or Qwen pairs) or a
+ * JSON object in `name` after the tool name, send `arguments` as text, or
+ * send the whole call as markup. Recovered only when that text parses
+ * completely, nothing else contradicts it, and the name is one a well-formed
+ * tool_invoke could call; the stored marker still replays the model's exact
+ * call. Anything else reaches the tool_invoke executor's error.
+ */
+function recoveredDispatch(
+  argumentsText: string,
+  runtime: LazyToolRuntime,
+): { name: string; arguments: string } | null {
+  const dispatch = parseArgumentText(argumentsText);
+  if (!dispatch || typeof dispatch.name !== "string") return null;
+  if (Object.keys(dispatch).some((key) => key !== "name" && key !== "arguments")) return null;
+  let args: unknown =
+    typeof dispatch.arguments === "string"
+      ? parseArgumentText(dispatch.arguments)
+      : (dispatch.arguments ?? {});
+  if (!isRecord(args)) return null;
+  const split = splitNameAndArgumentText(dispatch.name);
+  const target = runtime.dispatchTarget(split ? split.base : dispatch.name.trim());
+  if (!target || !isFunctionTool(target.tool)) return null;
+  if (split) {
+    const carried = parseArgumentText(split.rest);
+    if (!carried || Object.keys(args).length > 0) return null;
+    if (Object.hasOwn(carried, "arguments")) {
+      // The rest of a tool_invoke call, unless the tool has its own `arguments`.
+      const properties = isRecord(target.tool.parameters)
+        ? target.tool.parameters.properties
+        : undefined;
+      if (Object.keys(carried).length !== 1) return null;
+      if (isRecord(properties) && Object.hasOwn(properties, "arguments")) return null;
+      args =
+        typeof carried.arguments === "string"
+          ? parseArgumentText(carried.arguments)
+          : carried.arguments;
+      if (!isRecord(args)) return null;
+    } else {
+      args = carried;
+    }
+  }
+  const text = JSON.stringify(args);
+  return {
+    name: target.name,
+    arguments: restoreDeferredToolArgumentTypes(text, target.tool.parameters) ?? text,
+  };
 }
 
 /**
