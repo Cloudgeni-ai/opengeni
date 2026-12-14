@@ -39,7 +39,6 @@ async function treeLinkRef(
   signal: AbortSignal | undefined,
 ): Promise<string | "default" | null> {
   if (!tree) return "default";
-  if (!tree.includes("/")) return tree;
   if (signal?.aborted) return null;
   const segments = tree.split("/").slice(0, TREE_LINK_BRANCH_SEGMENTS);
   const candidates = segments.map((_, index) => segments.slice(0, index + 1).join("/"));

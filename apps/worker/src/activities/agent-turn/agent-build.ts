@@ -210,8 +210,8 @@ export type BuildTurnAgentDeps = {
   toolRouterExpected: boolean;
   /** The session's frozen first-request tools revision (settleSessionFirstRequestToolsRevision). */
   firstRequestToolsRevision: number;
-  /** How `repository_skill_read` is offered, from the chat's prompt epoch (repository-skill-reader.ts). */
-  repositorySkillReader: RepositorySkillReaderState;
+  /** How `repository_skill_read` is offered, from the chat's prompt epoch (repository-skill-reader.ts); omitted: listed. */
+  repositorySkillReader?: RepositorySkillReaderState | undefined;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
@@ -1056,7 +1056,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           ? { deferRepositorySkillIndex: true }
           : {}),
         // Read at the start of each run: a compaction inside the turn lists it.
-        ...(repositorySkillReader.current() !== "listed"
+        ...(repositorySkillReader && repositorySkillReader.current() !== "listed"
           ? { repositorySkillReader: repositorySkillReader.current }
           : {}),
         ...(turn.source === "compaction"

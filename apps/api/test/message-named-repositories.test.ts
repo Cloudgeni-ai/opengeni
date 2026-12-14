@@ -105,8 +105,13 @@ describe("repositories a message names", () => {
 
   test("a branch link uses that branch; a branch with a slash is found among the branches", async () => {
     expect(
-      (await select("https://github.com/codefreezefi/registration/tree/dev")).map((r) => r.ref),
+      (
+        await select("https://github.com/codefreezefi/registration/tree/dev", [], deps(["dev"]))
+      ).map((r) => r.ref),
     ).toEqual(["dev"]);
+    // Regression (round-4 review): a one-part ref was attached unchecked.
+    // A typo, a deleted branch, a tag or a commit attaches nothing.
+    expect(await select("https://github.com/codefreezefi/registration/tree/dve")).toEqual([]);
     expect(
       (await select("https://github.com/codefreezefi/registration/tree/feature/signup/src")).map(
         (r) => r.ref,
