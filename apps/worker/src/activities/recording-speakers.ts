@@ -7,8 +7,10 @@
 
 import type {
   RecordingAlignedWords,
+  RecordingAudioFile,
   RecordingDiarizer,
   RecordingDiarizerResult,
+  RecordingDiarizerRun,
   RecordingTranscriptionAudio,
   RecordingWordAligner,
 } from "@opengeni/core";
@@ -18,6 +20,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RECORDING_TIMELINE_FILTER } from "./recording-audio";
+import { recordingPriorityPrefix } from "./recording-priority";
 import { speakerModelsDirFor } from "../speaker-models/provision";
 import {
   ALIGNER_BYTES,
@@ -89,6 +92,35 @@ type RawDiarization = {
   turns: Array<{ startMs: number; endMs: number; speaker: number }>;
   speakers: Array<{ speaker: number; speechMs: number; embedding: number[] }>;
 };
+
+/** What the executable says about its own run, on both a scan and a diarization. */
+type RawRun = { audioMs?: number; chunks?: number; reusedMs?: number };
+
+/**
+ * What a run did, from the executable's report (`stdout`) and the time it
+ * waited for memory and then took. A report without the figures counts as
+ * nothing reused.
+ */
+export function diarizerRun(
+  stdout: string,
+  timing: { waitedMilliseconds: number; ranMilliseconds: number },
+): RecordingDiarizerRun {
+  let raw: RawRun = {};
+  try {
+    raw = JSON.parse(stdout) as RawRun;
+  } catch {
+    // Not the executable's report; only the timing is known.
+  }
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : 0;
+  return {
+    audioMilliseconds: count(raw.audioMs),
+    reusedMilliseconds: count(raw.reusedMs),
+    modelChunks: count(raw.chunks),
+    waitedMilliseconds: Math.round(timing.waitedMilliseconds),
+    ranMilliseconds: Math.round(timing.ranMilliseconds),
+  };
+}
 
 /** The files our diarizer reads from the models directory. */
 const DIARIZER_FILES = [
@@ -164,6 +196,7 @@ export function memoizeWhenAvailable<S, T>(
 /** ffmpeg decoding `input` to the models' 16 kHz mono float PCM on its stdout. */
 function decoderCommand(config: RecordingSpeakersConfig, input: string): string[] {
   return [
+    ...recordingPriorityPrefix("ffmpeg"),
     config.ffmpegPath,
     "-nostdin",
     "-loglevel",
@@ -206,7 +239,7 @@ async function withAudioFile<T>(
  */
 async function runSpeakers(
   config: RecordingSpeakersConfig,
-  audio: RecordingTranscriptionAudio,
+  audio: RecordingTranscriptionAudio | RecordingAudioFile,
   args: string[],
   signal: AbortSignal | undefined,
   files: ReadonlyArray<{ flag: string; name: string; contents: string | Uint8Array }> = [],
@@ -222,9 +255,15 @@ async function runSpeakers(
     }
     const outputPath = output ? join(directory, output.name) : null;
     if (output && outputPath) args = [...args, `--${output.flag}`, outputPath];
-    // A file, not a pipe: MP4 audio keeps its index at the end.
-    const input = join(directory, `audio.${audio.fileName.split(".").pop() || "bin"}`);
-    await writeFile(input, audio.bytes);
+    // A file, not a pipe: MP4 audio keeps its index at the end. Audio
+    // already in a file is decoded from there.
+    let input: string;
+    if ("path" in audio) {
+      input = audio.path;
+    } else {
+      input = join(directory, `audio.${audio.fileName.split(".").pop() || "bin"}`);
+      await writeFile(input, audio.bytes);
+    }
     const decoder = Bun.spawn(decoderCommand(config, input), {
       stdin: "ignore",
       stdout: "pipe",
@@ -301,7 +340,7 @@ function spawnSpeakers(
 ) {
   return Bun.spawn(
     [
-      ...LOWER_PRIORITY,
+      ...recordingPriorityPrefix("speakers"),
       config.binaryPath,
       ...args,
       "--models",
@@ -614,10 +653,12 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
   return {
     id: "opengeni-cpu",
     async diarize(audio, options) {
+      const asked = performance.now();
       const release = await memory.take(
         speakerDetectionBytes(options.durationMilliseconds),
         options.signal,
       );
+      const started = performance.now();
       const { stdout } = await runSpeakers(
         config,
         audio,
@@ -634,6 +675,12 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
         // gone through again.
         options.cache ? [{ flag: "cache-in", name: "scan.bin", contents: options.cache }] : [],
       ).finally(release);
+      options.onRun?.(
+        diarizerRun(stdout, {
+          waitedMilliseconds: started - asked,
+          ranMilliseconds: performance.now() - started,
+        }),
+      );
       voiceModel ??= embeddingModelId(config.modelsDir).catch((error: unknown) => {
         voiceModel = null;
         throw error;
@@ -641,11 +688,13 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
       return parseDiarization(stdout, await voiceModel);
     },
     async scan(audio, options) {
+      const asked = performance.now();
       const release = await memory.take(
         speakerDetectionBytes(options.durationMilliseconds),
         options.signal,
       );
-      const { output } = await runSpeakers(
+      const started = performance.now();
+      const { stdout, output } = await runSpeakers(
         config,
         audio,
         ["diarize", "--scan-only", "true"],
@@ -655,6 +704,12 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
       ).finally(release);
       if (!output)
         throw new RecordingSpeakersError("speaker detection kept nothing to resume from");
+      options.onRun?.(
+        diarizerRun(stdout, {
+          waitedMilliseconds: started - asked,
+          ranMilliseconds: performance.now() - started,
+        }),
+      );
       return output;
     },
   };

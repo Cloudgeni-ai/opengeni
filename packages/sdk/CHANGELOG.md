@@ -1,5 +1,156 @@
 # @opengeni/sdk
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/connect@6.56.0
+- @opengeni/contracts@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- 4303499: Session list totals read with `scheduledRuns: "group"` add `groups[].foldedChats`: the rows the folded project page lists, with each automation's runs counted once, so a project's count can match its rows. `groups[].chats` is unchanged and still counts each run on its own. `scheduledTaskIdOf` and `scheduledRunsOf` move to `@opengeni/react/session-list-model` so native lists fold runs by the web rail's rule, and the native session row shows how many runs an automation's row stands for. The phone app's chats menu now folds automation runs into one row, as the web rail does.
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/connect@6.55.1
+
+## 6.55.0
+
+### Minor Changes
+
+- 3ecd3f2: Agents can now stop a sub-chat they control: `session_pause` with `stop: true` cancels its work and pauses its goal, and nothing is left waiting for Resume. A paused chat whose turn is held for Resume now reads as paused everywhere, including the archive check, so archiving no longer reports such a sub-chat as running. Session list entries carry a new optional `activity` field, and the SDK exports `sessionActivity()`, the one definition behind it.
+
+### Patch Changes
+
+- c8cc9dc: A workspace still keeps one cloud identity per cloud in this release; several per cloud come in a later release. Settings > Cloud identities offers Add only for a cloud that has no identity yet, and `createWorkspaceCloudIdentity` for a cloud that already has one returns 409.
+- daead38: Session list totals (`includeTotals`) now also say how many active, unpinned top-level chats each project holds, as `groups[].chats`: what that project's page (`channelId`) lists of active chats with the same filters, except that each automation run counts on its own and Site conversations count one by one when `siteConversations` lists them. Archived chats never count. `total` keeps counting sub-agent chats too. Older servers leave `chats` out. The phone app's chats menu uses it to show each project's real count and load the rest of a long project.
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/connect@6.55.0
+
+## 6.54.0
+
+### Minor Changes
+
+- e329042: Workspaces can have more than one cloud identity per cloud, each with a name and one default per cloud. Agents can pick a non-default identity per cloud in Can use (`cloudIdentities`). New SDK functions: `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`, `removeWorkspaceCloudIdentity` and `listAgentCloudIdentities`; `verifyWorkspaceCloudIdentity` takes an optional identity id. Existing routes and the single-identity response fields keep working and act on the default. Sandboxes without the Azure CLI install it on first use when an Azure identity is set, and background commands still running after their turn keep renewed Azure and GCP identity files. New `@opengeni/react/ui/cloud-marks` entry point with the AWS, Azure and Google Cloud logos.
+
+### Patch Changes
+
+- d162fe5: Add pictures to a meeting from the Meetings list while it records, not only from the meeting's own page: the live recorder now has an Add image button, and pasting a screenshot works there too. In a desktop app, a line under the recording controls names the screenshot shortcut, or offers to turn it on, and Meetings settings has its switch. Any app that records meetings with these components now adds shortcut screenshots taken during a meeting to that meeting, also when the app has no chats; the desktop notification then only says where the screenshot went.
+- Updated dependencies [e93f90b]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/connect@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- 0ff0917: Send the full context for an outgoing voice call before prompting the voice to speak once. Ask it to introduce itself by name or role, explain the purpose and check conflicting verification details before asking the person to act.
+  - @opengeni/connect@6.53.1
+  - @opengeni/contracts@6.53.1
+
+## 6.53.0
+
+### Minor Changes
+
+- a1bc39f: A meeting is named after a calendar event only when it is that meeting. A recording started before an event begins is named once it ends, after the event at least half of it fell in, so a quick call that ended before the next meeting keeps its own name while a meeting joined a few minutes early still gets its event's. A new optional `callApp` on create (`CreateRecordingRequest`, `createRecorder`, `useRecorder` and the desktop bridge's record request) names the app the call is in, such as "Slack"; a calendar event whose links all join other services then never names the meeting. The desktop app sends it for call apps, not browsers.
+- 2b9baf6: Model pickers can show only the newest version of each model. When it is on, a picker leaves out a model while a newer version of it on the same route (from the catalog's `newerVersionOf`) can be chosen. The current choice always stays visible, and nothing changes which models can run or which model is the default. It is off unless turned on: organization owners and admins set the default for their people with `newestModelVersionsOnly` on `PATCH /v1/organizations/:id/model-defaults`, and each person can override it with `GET`/`PUT /v1/me/model-picker` (`null` follows the organization). `GET /v1/workspaces/:id/model-catalog` reports the result as `newestModelVersionsOnly`. `@opengeni/sdk` adds `getModelPickerPreferences` and `updateModelPickerPreferences`. `projectPickerRows` takes a `newestModelVersionsOnly` option, and `@opengeni/react` exports `newestVersionRows`.
+
+### Patch Changes
+
+- Updated dependencies [202ba39]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/connect@6.53.0
+
+## 6.52.0
+
+### Minor Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+- 2eb6fba: A BrowserIdentity now says where its default saved browser opens, in a new `opensOn` field (`{ platform, architecture }`, or null before anything is saved). Chromium encrypts a profile's sign-ins for the operating system that saved it, so a profile saved on Linux x64 cannot open on a macOS arm64 machine. Agents see `opensOn` in `browser_identity` and in workspace-scope `interaction_discover`, so they can pick a matching placement before they try to open the identity.
+
+### Patch Changes
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/connect@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/connect@6.51.1
+- @opengeni/contracts@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 68d6d49: Agents can now work in several GitHub repositories. Choose them once on the agent, in its form, on its page's Repositories section, or in a ready-made agent's setup, and every chat and run of the agent opens all of them: chats people start with it, scheduled and event runs, Slack chats and delegated chats. A job that spans several repositories needs one trigger, not one per repository.
+
+  - `repositories` on agents (at most 10). Create, template add and `PATCH /agents/:id` take `{ githubRepositoryId, githubInstallationId }`; a new one must be in the workspace's GitHub connection and is stored with GitHub's name and default branch. Migration 1986 adds the column (empty for existing agents).
+  - A schedule no longer asks for a repository. A GitHub trigger of an agent with repositories starts only for events about them unless the trigger names its own; the event's repository is still checked out.
+  - A ready-made agent whose template needs a repository needs at least one, and Enable's step is now Repositories with a multi-select. Turning one of its automations on (create, edit, resume, an admin's resume) is refused with `agent_setup_incomplete` while neither the agent nor the automation has a repository (an automation that starts only on GitHub events opens each event's repository, and one that posts into an existing chat uses that chat's, so both count). An edit of an active automation is refused when it takes away the repository its runs had.
+  - The agent page's per-repository trigger matrix is replaced by the agent's own list. Triggers saved with a repository condition, and schedules saved with a repository, keep working as before.
+
+- 21a4479: `listEvents` and `listEventPage` accept an optional `signal` that aborts the request when the caller stops waiting for it.
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/connect@6.51.0
+
+## 6.50.0
+
+### Minor Changes
+
+- b5cf9bd: Stop ends what a chat is doing without pausing it. The new session control action `stop` (SDK: `stopSession`) ends the running response as stopped, closes open questions and approvals, pauses an active goal, stops the sub-chats and background commands it started and returns waiting messages to the composer of whoever sent them. The chat stays idle and nothing starts again until a new message.
+
+  In `@opengeni/react` the send button is the Stop control: while the chat works and the box is empty it shows a round Stop, typing brings Send back (Send queues), and Escape stops. `StopButton` is deprecated and renders nothing; remove it from custom composers. The composer is rounder, its + and send buttons are round, and it grows to 9 lines on desktop and 5 on phones before it scrolls (`--og-composer-max-lines`). `realtimeVoiceProps.modelMenu` accepts `"context"`: the voice button has no caret and its settings open on right-click or long-press, upward from the button. In `@opengeni/react-native` the one trailing button is Stop while it runs and Send once you type, and Stop uses the new action.
+
+  Default change in `@opengeni/react`: `ChatComposer` and `useChatComposerController` now default `runControl` to `"stop"` (it was `"pause"`). That adds Stop-in-Send and a window-level Escape listener to composers that did not set it; Escape is left alone while a menu, dialog, popover, autocomplete or IME composition is open, or another text field has focus. Pass `runControl: "pause"` to keep the old behaviour.
+
+  New in `@opengeni/react`: `ChatComposer` `idleAction` (takes Send's place while the box is empty and nothing runs, for example voice) and `actionsEnd` (right before Stop and Send); `primary` on the realtime voice controls (a filled round button like Send); `useSettlingStop` (keeps Stop showing "stopping" until the run is seen to end); and optional `EmbeddedSessionClientLike.stopSession` (without it, Stop pauses the conversation instead).
+
+- dc3542d: Allowed models can include newer versions. An organization's or workspace's model list gains an optional `includeNewerModels` switch, off by default, so every saved list keeps its exact meaning. When its owner turns it on, a listed model also allows the newer models the deployment catalog declares as replacing it (the new optional `supersedes` field on catalog models), only on the same provider route, credential source, billing, cost class and residency. The organization and workspace lists are each checked with their own switch. Workspace catalog models report `newerVersionOf`, and Allowed models shows the newer versions a list allows as checked and locked.
+
+### Patch Changes
+
+- c94d160: Searching messages across a workspace (`searchSessionMessages` without `sessionId`) stays fast in large workspaces. Before, a short or common query read every matching message in the workspace before the first result, so it could take seconds or hit the statement timeout. A rare literal is now ranked from the trigram index in one statement; a common one walks chats in bounded chunks and stops when the page is full. Chats are found in key ranges sized from measured time, so a workspace where the searcher can see few chats still answers each page within the budget. Results stay exact and pagination still reaches all history; with `order: "newest"`, chats that become active while the search pages are visited at the end.
+
+  `groupBy: "session"` now accepts `order: "newest"` (it returned HTTP 400), which returns the most recently active matching chats first. "Search messages for …" in ⌘K uses it, and falls back to the previous order against a server that rejects it. Existing requests keep their order: the default `oldest` and ungrouped `newest` stay in session id order.
+
+  The optional `recentSessions` field (1–500, with `order: "newest"` and no `sessionId`) searches only that many of the searcher's most recently active chats. From three characters, ⌘K uses it to list a few matching messages from the 500 most recent chats as you type; choosing one opens the chat at that message. A server that doesn't accept the field lists none.
+
+  Workspace cursors from older servers still finish in their original order. A workspace cursor from a new server sent to an older one during a rolling deploy is rejected as an invalid cursor (HTTP 400), so that search starts again.
+
+  The agent tool `session_events` takes an optional `query`: it finds the chat's user and assistant messages containing that literal text, newest first, and returns each one's sequence and a snippet.
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/connect@6.50.0
+
 ## 6.49.0
 
 ### Minor Changes

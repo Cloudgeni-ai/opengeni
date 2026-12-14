@@ -15,6 +15,7 @@
  * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
+import type { SessionPromptEpoch } from "@opengeni/db";
 import { storedToolResultView } from "@opengeni/runtime";
 import {
   INITIAL_STATE,
@@ -257,8 +258,51 @@ async function runTransition(wire: Wire, transition: Transition) {
   return prefixBreaks(chat.requests[transitioned - 1]!, chat.requests[transitioned]!, transition);
 }
 
+// Responses wires send the system prompt as the conversation's first item.
+function systemPrompt(request: CapturedRequest) {
+  return request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
+}
+
 for (const wire of WIRES) {
   describe(`${wire.name}: a request repeats the previous request's prefix`, () => {
+    if (wire.name === "anthropic") {
+      test("a fresh worker with new instructions preserves Claude's system blocks through retry, resume and checkpoint", async () => {
+        const first = Bun.spawn(
+          [process.execPath, `${import.meta.dir}/fixtures/anthropic-first-request.ts`],
+          {
+            stdout: "pipe",
+            stderr: "inherit",
+          },
+        );
+        const [data, code] = await Promise.all([new Response(first.stdout).text(), first.exited]);
+        expect(code).toBe(0);
+        const { epochs, system } = JSON.parse(data) as {
+          epochs: Array<[string, SessionPromptEpoch]>;
+          system: Array<{ text: string; cache_control?: unknown }>;
+        };
+        expect(epochs).toHaveLength(1);
+        expect(system[0]!.text).toContain("Earlier release 🧭");
+        expect(system[0]!.cache_control).toBeDefined();
+        expect(system[1]!.text).toContain(INITIAL_STATE.sessionInstructions!);
+        expect(epochs[0]![1].anthropicSystemSplit).toBe(system[0]!.text.length);
+        const chat = prefixChat(wire, { epochs: new Map(epochs) });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { checkpoint: true });
+        expect(chat.requests).toHaveLength(3);
+        for (const request of chat.requests) {
+          const blocks = request.body.system as typeof system;
+          expect(blocks.map((block) => block.text.length)).toEqual(
+            system.map((block) => block.text.length),
+          );
+          expect(JSON.stringify(blocks)).toBe(JSON.stringify(system));
+        }
+        chat.compact();
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        expect(systemPrompt(chat.requests.at(-1)!)).not.toContain("Earlier release 🧭");
+      }, 60_000);
+    }
     for (const transition of TRANSITIONS) {
       const known = expectedBreak(`${wire.name}: ${transition.name}`, transition.name);
       const run = known ? test.failing : test;
@@ -270,10 +314,18 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("material gaps are covered once in the stable system prompt, not per turn", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the integration." });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      const rule = "If a gap or substitution changes what the user can rely on";
+      expect(systemPrompt(next)).toContain(rule);
+      expect([next.prefix.system, ...next.prefix.items].join("\n").split(rule)).toHaveLength(2);
+    }, 60_000);
     test("an edit of the session's instructions reaches the next request as an appended item", async () => {
-      // Responses wires send the system prompt as the conversation's first item.
-      const systemPrompt = (request: CapturedRequest) =>
-        request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, { kind: "message", text: "Start." });
       const edited = "Track the migration and its rollback.";
@@ -427,6 +479,25 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("an answered call appends its handoff without rewriting an earlier call", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("earlier-ring", "call_user", "They answered. End this turn now.");
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult(
+        "new-ring",
+        "call_user",
+        "End this turn without repeating the introduction or reason.",
+      );
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const earlier = chat.requests.at(-2)!;
+      const later = chat.requests.at(-1)!;
+      expect(prefixBreaks(earlier, later)).toEqual([]);
+      expect(earlier.prefix.items.join("\n")).toContain("They answered. End this turn now.");
+      expect(later.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
+        "without repeating the introduction or reason",
+      );
+    }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {
         const chat = prefixChat(wire);

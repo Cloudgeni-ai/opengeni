@@ -283,6 +283,11 @@ export function createMeetingsFixture(
      * no segments, so no notes were written.
      */
     silent?: boolean;
+    /**
+     * The meeting in progress already has pictures: two screenshots from the
+     * desktop shortcut and a phone's photo.
+     */
+    liveImages?: boolean;
   } = {},
 ): MeetingsFixture {
   const readyId = "5f2d1c4b-0a9e-4d8c-b7f6-e5d4c3b2a190";
@@ -670,6 +675,34 @@ export function createMeetingsFixture(
           ],
     ],
   ]);
+  if (options.liveImages) {
+    images.set(LIVE_RECORDING_ID, [
+      fixtureImage(
+        "6e7f8091-a2b3-4c4d-9e5f-60718293a4b5",
+        12_000,
+        0,
+        { app: "Linear", title: "PLAT-412 · Flaky deploy check" },
+        screenshotSvg("Deploy check", "#f97316"),
+      ),
+      {
+        ...fixtureImage(
+          "7f8091a2-b3c4-4d5e-8f60-718293a4b5c6",
+          34_000,
+          0,
+          null,
+          screenshotSvg("Whiteboard", "#0ea5e9"),
+        ),
+        source: "camera" as const,
+      },
+      fixtureImage(
+        "8091a2b3-c4d5-4e6f-9071-8293a4b5c6d7",
+        51_000,
+        0,
+        { app: "Grafana", title: "Deploys · last 24 hours" },
+        screenshotSvg("Deploys", "#a855f7"),
+      ),
+    ]);
+  }
   if (options.sharedFromPersonal) {
     recordings = recordings.map((entry) =>
       entry.id === readyId

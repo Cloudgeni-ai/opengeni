@@ -48,6 +48,7 @@ import {
   type InteractionSemanticNodeValue,
   type InteractionDestinationFailureReason,
   INTERACTION_MAX_RESOLVED_TARGET_TEXT,
+  INTERACTION_REQUEST_TIMEOUT_MS,
   redactInteractionDriverMessage,
 } from "@opengeni/contracts";
 import {
@@ -662,12 +663,28 @@ function dialogScopedConnection(
  */
 const ACTION_REPLY_MARGIN_MS = 10_000;
 
+/**
+ * A page read the API asks for (an observation, a tab's state, a DOM read)
+ * has no declared waits, and the API stops waiting for it after
+ * INTERACTION_REQUEST_TIMEOUT_MS. Like an action, such a read makes many page
+ * commands that each wait for the page's main thread. On a page that keeps it
+ * busy for seconds at a time (heavy rendering, software-rendered WebGL), each
+ * command answers just within its own timeout, and together they run past the
+ * API's, which then reports a lost transport instead of the slow tab. So a
+ * read keeps to that time too, with the action's reply margin, and runs out
+ * as its page command timing out: the tab did not answer in time.
+ */
+const READ_BUDGET_MS = INTERACTION_REQUEST_TIMEOUT_MS - ACTION_REPLY_MARGIN_MS;
+
 type ActionBudget = {
   readonly deadlineAt: number;
   readonly seconds: number;
   /** False once the action returned: work it started that outlives it (a
    * timer, a listener) is no longer bound by its deadline. */
   active: boolean;
+  /** A page read's budget (READ_BUDGET_MS): it ends as a page command
+   * timeout, which a read reports as a tab that did not answer. */
+  readonly read?: true;
 };
 const actionBudget = new AsyncLocalStorage<ActionBudget>();
 
@@ -688,6 +705,23 @@ function actionBudgetSpent(): boolean {
   return budget !== undefined && budget.active && Date.now() >= budget.deadlineAt;
 }
 
+/** Run a page read within READ_BUDGET_MS, unless it is part of an action,
+ * which keeps the action's own budget. */
+async function withinReadBudget<T>(read: () => Promise<T>): Promise<T> {
+  if (actionBudget.getStore()?.active) return await read();
+  const budget: ActionBudget = {
+    deadlineAt: Date.now() + READ_BUDGET_MS,
+    seconds: Math.round(READ_BUDGET_MS / 1_000),
+    active: true,
+    read: true,
+  };
+  try {
+    return await actionBudget.run(budget, read);
+  } finally {
+    budget.active = false;
+  }
+}
+
 /** A connection whose page commands end at the action's deadline. Commands to
  * the browser itself do not wait on a page, and input keeps its own bound: a
  * pressed button must always get its release. */
@@ -704,14 +738,21 @@ function budgetedConnection(
           if (!budget.active || options?.sessionId === undefined || method.startsWith("Input."))
             return await target.send<T>(method, params, options);
           const remaining = budget.deadlineAt - Date.now();
-          if (remaining <= 0) throw new ActionBudgetSpentError(budget.seconds, false);
+          if (remaining <= 0)
+            throw budget.read
+              ? new CdpCommandTimeoutError(method, options.sessionId)
+              : new ActionBudgetSpentError(budget.seconds, false);
           try {
             return await target.send<T>(method, params, {
               ...options,
               timeoutMs: Math.min(options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS, remaining),
             });
           } catch (error) {
-            if (error instanceof CdpCommandTimeoutError && Date.now() >= budget.deadlineAt)
+            if (
+              !budget.read &&
+              error instanceof CdpCommandTimeoutError &&
+              Date.now() >= budget.deadlineAt
+            )
               throw new ActionBudgetSpentError(budget.seconds);
             throw error;
           }
@@ -1675,7 +1716,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       this.closeStartupNewTabPages(connection, initialTargets, page.targetId);
     }
     this.selectedTargetId = target.targetId;
-    if (deferNavigation) {
+    // A managed browser starts on its own startup page (the new-tab page),
+    // which is not the blank page the caller asked for.
+    if (deferNavigation || (url === "about:blank" && target.url !== url)) {
       this.startLoadError = await this.navigate(await this.ensureTargetState(target), url, options);
     }
     this.windowParking?.arm();
@@ -2312,7 +2355,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   }
 
   async observe(tabId: string): Promise<BrowserObservationValue> {
-    return await this.observeTarget(this.browserTargetIdOf(tabId));
+    return await withinReadBudget(() => this.observeTarget(this.browserTargetIdOf(tabId)));
   }
 
   private async observeTarget(targetId: string): Promise<BrowserObservationValue> {
@@ -2334,6 +2377,10 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
 
   /** Refresh only the main-frame generation. No accessibility tree is read. */
   async targetState(tabId: string): Promise<BrowserTargetStateValue> {
+    return await withinReadBudget(() => this.targetStateWithin(tabId));
+  }
+
+  private async targetStateWithin(tabId: string): Promise<BrowserTargetStateValue> {
     const targetId = this.browserTargetIdOf(tabId);
     try {
       // A tab that did not answer before is only checked briefly: a page that
@@ -2381,6 +2428,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   }
 
   async readDom(
+    tabId: string,
+    request: BrowserDomReadRequestValue,
+  ): Promise<BrowserDomReadResponseValue> {
+    return await withinReadBudget(() => this.readDomWithin(tabId, request));
+  }
+
+  private async readDomWithin(
     tabId: string,
     request: BrowserDomReadRequestValue,
   ): Promise<BrowserDomReadResponseValue> {
@@ -5011,6 +5065,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             }
             if (
               page &&
+              // A request the tab never saw start is not one the page made:
+              // Chrome's inspector re-reads a document or stylesheet from its
+              // cache only (after CSS.enable, during a full-page capture), and
+              // a no-store one fails with ERR_CACHE_MISS. It has no URL to
+              // report either.
+              request !== undefined &&
               event.params.canceled !== true &&
               event.params.errorText !== "net::ERR_ABORTED"
             ) {
@@ -11147,12 +11207,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   private async pressKey(
     state: TargetState,
     key: ParsedKey,
-    pace: () => Promise<void> = async () => undefined,
+    pace: KeyEventPacer = (send) => send(),
   ): Promise<void> {
     // Each modifier goes down as its own key first and comes up last, as a
     // person presses it: pages that track physical keys (remote-desktop
     // viewers sending scancodes) only see a modifier that was pressed. pace
-    // runs before each event; a release after a failure is not delayed.
+    // spaces each event from the previous one; a release after a failure is
+    // not delayed.
     const modifiers = MODIFIER_KEYS.filter((modifier) => (key.modifiers & modifier.bit) !== 0);
     const pressed: (typeof MODIFIER_KEYS)[number][] = [];
     let held = 0;
@@ -11175,38 +11236,41 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         // have reached the page.
         pressed.push(modifier);
         held |= modifier.bit;
-        await pace();
-        await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
-          type: "keyDown",
-          key: modifier.key,
-          code: modifier.code,
-          modifiers: held,
-          windowsVirtualKeyCode: modifier.keyCode,
-          location: 1,
-        });
+        await pace(() =>
+          this.sendActionTarget(state, "Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key: modifier.key,
+            code: modifier.code,
+            modifiers: held,
+            windowsVirtualKeyCode: modifier.keyCode,
+            location: 1,
+          }),
+        );
       }
       keyDown = true;
-      await pace();
-      await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
-        type: "keyDown",
-        key: key.key,
-        code: key.code,
-        modifiers: key.modifiers,
-        windowsVirtualKeyCode: key.keyCode,
-        ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}),
-        ...(/Macintosh|Mac OS/u.test(this.userAgent) && key.modifiers === 4 && key.code === "KeyA"
-          ? { commands: ["selectAll"] }
-          : {}),
-      });
-      await pace();
-      await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
-        ...keyUp,
-        windowsVirtualKeyCode: key.keyCode,
-      });
+      await pace(() =>
+        this.sendActionTarget(state, "Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: key.key,
+          code: key.code,
+          modifiers: key.modifiers,
+          windowsVirtualKeyCode: key.keyCode,
+          ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}),
+          ...(/Macintosh|Mac OS/u.test(this.userAgent) && key.modifiers === 4 && key.code === "KeyA"
+            ? { commands: ["selectAll"] }
+            : {}),
+        }),
+      );
+      await pace(() =>
+        this.sendActionTarget(state, "Input.dispatchKeyEvent", {
+          ...keyUp,
+          windowsVirtualKeyCode: key.keyCode,
+        }),
+      );
       keyDown = false;
       while (pressed.length) {
-        await pace();
-        await releaseModifier(pressed.pop()!);
+        const modifier = pressed.pop()!;
+        await pace(() => releaseModifier(modifier));
       }
     } catch (error) {
       // Release whatever may be down, so no key stays held on the page (a
@@ -11910,7 +11974,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       } satisfies BrowserActionNoteValue);
       return;
     }
-    throw new InteractionDefiniteDriverError("timeout", "browser wait condition timed out", true);
+    const failure = new InteractionDefiniteDriverError(
+      "timeout",
+      "browser wait condition timed out",
+      true,
+    );
+    // The browser answered the final probe, but the requested state never
+    // arrived. A timeout thrown by the probe itself must still page.
+    if (action.locator && (action.condition === "visible" || action.condition === "hidden")) {
+      failure.failureReason = "locator_condition_unmet";
+    }
+    throw failure;
   }
 
   private async waitForDocumentReady(state: TargetState, timeoutMs: number): Promise<void> {
@@ -13811,13 +13885,26 @@ export const AFTER_KEY_EFFECTS_EXPRESSION = `new Promise((resolve) => {
   requestAnimationFrame(() => setTimeout(done, 0));
 })`;
 
-/** Returns a wait that keeps successive calls at least intervalMs apart. */
-export function keyEventPacer(intervalMs: number): () => Promise<void> {
+/** Sends one key event, spaced from the one before. */
+export type KeyEventPacer = <T>(send: () => Promise<T>) => Promise<T>;
+
+/**
+ * Returns a pacer that starts each send at least intervalMs after the
+ * previous send finished. Input.dispatchKeyEvent finishes once the page has
+ * handled the event, so the page, too, sees the events at least intervalMs
+ * apart. Spacing the sends' starts instead does not: an event the page
+ * handles late lands close to the next one.
+ */
+export function keyEventPacer(intervalMs: number): KeyEventPacer {
   let last = Number.NEGATIVE_INFINITY;
-  return async () => {
+  return async (send) => {
     const wait = last + intervalMs - performance.now();
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(wait)));
-    last = performance.now();
+    try {
+      return await send();
+    } finally {
+      last = performance.now();
+    }
   };
 }
 

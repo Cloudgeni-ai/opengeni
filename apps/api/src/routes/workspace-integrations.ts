@@ -29,6 +29,7 @@ import {
   type AccessGrant,
 } from "@opengeni/contracts";
 import {
+  cloudIdentityWriteError,
   registerWorkspaceCloudIdentityRoutes,
   requireCloudStoreHomeAdmin,
 } from "./workspace-cloud-identities";
@@ -368,7 +369,11 @@ export function registerWorkspaceIntegrationRoutes(
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireIntegrationAdmin(c, workspaceId);
     await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, "aws");
-    await deleteWorkspaceAwsRole(deps.db, { accountId: grant.accountId, workspaceId });
+    try {
+      await deleteWorkspaceAwsRole(deps.db, { accountId: grant.accountId, workspaceId });
+    } catch (error) {
+      throw cloudIdentityWriteError(error, "aws");
+    }
     return c.body(null, 204);
   });
 

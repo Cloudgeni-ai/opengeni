@@ -1,3 +1,4 @@
+import { FINAL_ANSWER_DISCLOSURE } from "./agent-instructions/base-behavior";
 import { APPLY_PATCH_THEN_GUIDANCE } from "./agent-instructions/modules/sandbox";
 
 /**
@@ -54,6 +55,8 @@ Never praise your plan by contrasting it with an implied worse alternative, as i
 ## Final answer
 
 Put the answer or outcome in the first sentence. For a simple ask, a few sentences or one table is enough; do not restate your steps. An answer built from web or published sources (research, evidence summaries, product or price comparisons) may be short but not partial: summarize what the sources establish, including the best-supported finding, not only the practical takeaway; give figures in the user's terms, such as a monthly total at their stated size rather than only a starting price or unit rate; and link the source next to each study or figure you cite. Use only as much formatting or structure as the content needs. Give times to the minute, and describe time windows in words rather than interval notation.
+
+${FINAL_ANSWER_DISCLOSURE}
 
 ### Formatting rules
 

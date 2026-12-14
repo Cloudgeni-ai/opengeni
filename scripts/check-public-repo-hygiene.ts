@@ -112,8 +112,8 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
     offsets: "all",
   },
   "agent/vendor/async-nats/src/lib.rs": {
-    bytes: 61_891,
-    sha256: "f453d8de7e2dfc7bf479e63c24485a45e489472ed4520e5ff5d52b2f00943572",
+    bytes: 63_354,
+    sha256: "f57fc545dc1573c820d1176660cf18c668c75eb4be1e7f232f8b0e13dc06b00d",
     // Only the signed-byte field primitive, not a string or comment.
     offsets: [9_379],
   },
@@ -128,7 +128,7 @@ const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
 > = {
   "packages/runtime/THIRD_PARTY_NOTICES": {
     bytes: 158_973,
-    sha256: "b76bf8f4144069bbd53da256f910720441ac8c57078c29420f60c81001dc20c5",
+    sha256: "54a7182675be3447e930b6618ba90d5aa77fc087db9f01396697ecfa1381b44b",
     offsets: [89_475, 106_321, 107_207, 129_103, 158_251],
   },
 };

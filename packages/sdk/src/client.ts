@@ -134,6 +134,7 @@ import type {
   SetupConnectionRequest,
   SetupConnectionRequestResponse,
   AgentReadinessListResponse,
+  ListAgentCloudIdentitiesResponse,
   DeleteAgentResponse,
   ListAgentChatsResponse,
   ListAgentRevisionsResponse,
@@ -551,6 +552,8 @@ import type {
   SessionAdminAccess,
   GrantSessionAdminAccessRequest,
   WorkspaceModelCatalogResponse,
+  ModelPickerPreferences,
+  UpdateModelPickerPreferencesRequest,
   WorkspaceGatewayCustomModel,
   WorkspaceGatewayCustomModelsResponse,
   CreateWorkspaceGatewayCustomModelRequest,
@@ -1684,6 +1687,22 @@ export class OpenGeniClient {
 
   updateAppearance(request: UpdateAppearanceRequest): Promise<AppearanceResponse> {
     return this.requestJson("PUT", "/v1/me/appearance", request);
+  }
+
+  /**
+   * The signed-in person's own model picker choice, the same in every
+   * organization; null follows their organization's default. Workspace model
+   * catalogs report the result as `newestModelVersionsOnly`.
+   */
+  getModelPickerPreferences(): Promise<ModelPickerPreferences> {
+    return this.requestJson("GET", "/v1/me/model-picker");
+  }
+
+  /** Saves the person's own choice; null follows their organization's default again. */
+  updateModelPickerPreferences(
+    request: UpdateModelPickerPreferencesRequest,
+  ): Promise<ModelPickerPreferences> {
+    return this.requestJson("PUT", "/v1/me/model-picker", request);
   }
 
   constructor(options: OpenGeniClientOptions) {
@@ -3654,6 +3673,7 @@ export class OpenGeniClient {
       {
         method: "GET",
         headers: { ...this.headers(correlationId), Accept: "application/json" },
+        ...(listOptions?.signal ? { signal: listOptions.signal } : {}),
       },
     );
     assertApiContractResponse(response, this.apiContractStrict);
@@ -3819,6 +3839,30 @@ export class OpenGeniClient {
       ...(options.reason ? { reason: options.reason } : {}),
       ...(options.expectedControlEtag ? { expectedControlEtag: options.expectedControlEtag } : {}),
     });
+  }
+
+  /**
+   * Stop what the session and the sessions it started are doing now. The
+   * running response ends as stopped, questions and approvals close, an
+   * active goal pauses and queued messages return to the composer of whoever
+   * sent them.
+   * The session is not paused: nothing starts again until a new message.
+   */
+  async stopSession(
+    workspaceId: string,
+    sessionId: string,
+    options: { reason?: string; clientEventId?: string } = {},
+  ): Promise<SessionControlResponse> {
+    // The same control route; controlSession's own signature stays unchanged.
+    return await this.requestSessionCommand<SessionControlResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/control`,
+      {
+        action: "stop",
+        clientEventId: options.clientEventId ?? crypto.randomUUID(),
+        ...(options.reason ? { reason: options.reason } : {}),
+      },
+    );
   }
 
   async sendApprovalDecision(
@@ -9197,6 +9241,20 @@ export class OpenGeniClient {
       `/v1/workspaces/${workspaceId}/setup-connection-requests`,
       request,
     );
+  }
+
+  /**
+   * The workspace's cloud identities an agent can choose in its Can use
+   * (`cloudIdentities`), by name. Any member can read them.
+   */
+  async listAgentCloudIdentities(
+    workspaceId: string,
+  ): Promise<ListAgentCloudIdentitiesResponse["identities"]> {
+    const response = await this.requestJson<ListAgentCloudIdentitiesResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/agents/cloud-identities`,
+    );
+    return response.identities;
   }
 
   /** Readiness of every agent the caller can see, read in one request (the Agents list). */

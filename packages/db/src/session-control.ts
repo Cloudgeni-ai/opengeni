@@ -2668,18 +2668,30 @@ async function advanceWorkspaceRevision(
   }
 }
 
+// Retained goals and pending updates can outlive execution. Apply the wake
+// outbox's read-only boundary after tree traversal, both for repair and write.
+function writableContinuableSessionsSql(input: {
+  workspaceId: string;
+  rootSessionId: string | null;
+}): SQL {
+  return sql`
+    select candidate.*
+    from opengeni_private.list_continuable_sessions(
+      ${input.workspaceId}::uuid,
+      ${input.rootSessionId}::uuid
+    ) candidate
+    join ${schema.sessions} session
+      on session.workspace_id = candidate.workspace_id and session.id = candidate.session_id
+    where session.content_archive_state is null and session.imported_archive_import_id is null
+  `;
+}
+
 async function registerContinuableWakes(
   db: Database,
   input: { workspaceId: string; rootSessionId: string | null; reason: string },
 ): Promise<number> {
   const rows = await db.execute<{ wakeCount: number | string }>(sql`
-    with eligible as (
-      select *
-      from opengeni_private.list_continuable_sessions(
-        ${input.workspaceId}::uuid,
-        ${input.rootSessionId}::uuid
-      )
-    ), upserted as (
+    with eligible as (${writableContinuableSessionsSql(input)}), upserted as (
       insert into ${schema.sessionWorkflowWakeOutbox} (
         session_id, account_id, workspace_id, temporal_workflow_id, reason
       )
@@ -2729,7 +2741,7 @@ async function registerWorkspaceWakes(
  * receipt is indexed and bounds this to the number of affected attempts rather
  * than the size or depth of the paused tree.
  */
-async function registerInterruptionWakes(
+export async function registerInterruptionWakes(
   db: Database,
   input: { operationId: string; reason: string },
 ): Promise<number> {
@@ -2931,14 +2943,14 @@ export async function registerInternalUpdateWakeInTransaction(
   };
 }
 
-async function interruptDescendantAttempts(
+export async function interruptDescendantAttempts(
   db: Database,
   input: {
     accountId: string;
     workspaceId: string;
     sessionId: string;
     operationId: string;
-    kind: "session_pause" | "steer" | "maintenance";
+    kind: "session_pause" | "steer" | "maintenance" | "authority_change";
     controlRevision: number;
   },
 ): Promise<number> {
@@ -3071,7 +3083,7 @@ export type SessionControlWorkflowWake = {
   wakeRevision: number;
 };
 
-async function pendingSessionControlWorkflowWake(
+export async function pendingSessionControlWorkflowWake(
   db: Database,
   workspaceId: string,
   sessionId: string,
@@ -3200,10 +3212,7 @@ async function continuableWakeRepairNeeded(
   const rows = await db.execute<{ needed: boolean }>(sql`
     select exists (
       select 1
-      from opengeni_private.list_continuable_sessions(
-        ${input.workspaceId}::uuid,
-        ${input.rootSessionId}::uuid
-      ) eligible
+      from (${writableContinuableSessionsSql(input)}) eligible
       left join ${schema.sessionWorkflowWakeOutbox} wake
         on wake.workspace_id = eligible.workspace_id
        and wake.session_id = eligible.session_id
@@ -3214,7 +3223,7 @@ async function continuableWakeRepairNeeded(
   return rows[0]?.needed ?? false;
 }
 
-async function loadSessionSubtreeIds(
+export async function loadSessionSubtreeIds(
   db: Database,
   workspaceId: string,
   rootSessionId: string,
@@ -3261,7 +3270,7 @@ const TERMINAL_CANCELLATION_LIVE_TURN_STATUSES = [
   "waiting_capacity",
 ];
 
-async function loadCancellationTurnIds(
+export async function loadCancellationTurnIds(
   db: Database,
   workspaceId: string,
   sessionIds: string[],
@@ -3280,7 +3289,7 @@ async function loadCancellationTurnIds(
   return rows.map((row) => row.id);
 }
 
-async function loadParentSessionId(
+export async function loadParentSessionId(
   db: Database,
   workspaceId: string,
   sessionId: string,
@@ -3475,7 +3484,7 @@ async function enqueueChildPausedOutboxInTransaction(
  * so its pending child_requires_action can be superseded. Cancelled
  * descendants do not notify parents inside the same terminal subtree.
  */
-async function enqueueCancelledChildRequiresActionResolvedOutboxInTransaction(
+export async function enqueueCancelledChildRequiresActionResolvedOutboxInTransaction(
   db: Database,
   input: {
     workspaceId: string;

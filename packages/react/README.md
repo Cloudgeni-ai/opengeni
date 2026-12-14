@@ -206,7 +206,9 @@ To let users change the voice language (when supported) and manage calls
 without showing model or provider names, pass
 `realtimeVoiceProps={{ modelMenu: "settings-only" }}`. This also keeps names
 out of the voice button's accessibility text, error messages, and menu
-diagnostics. `modelMenu: "none"` removes the menu entirely. To name the action
+diagnostics. `modelMenu: "none"` removes the menu entirely.
+`modelMenu: "context"` drops the caret beside the voice button and opens the
+same settings on right-click or long-press, upward from the button. To name the action
 after your assistant, set its text through `messages`: on the web,
 `"realtime.realtimeControl.startVoice": "Talk to Ava"`, with
 `"realtime.realtimeControl.tryVoiceAgain"` and
@@ -230,10 +232,11 @@ someone else's product with zero styling:
   cards are opaque mixes of the host background, so a navy app gets navy cards.
   Host-customized `--og-color-*` tokens are kept; `surface="theme"` uses the
   token surfaces as they are.
-- **Run control is Stop, not Pause**: a Stop control appears only while a
-  response runs, and the next message continues a stopped conversation. Opt
-  into the console's workstream Pause with `composerProps={{ runControl: "pause" }}`
-  (`"none"` hides both).
+- **Run control is Stop, not Pause**: while the agent works (including
+  sub-chats and queued work, when the client has a workstream control) and
+  the box is empty, Send turns into Stop, and Escape stops too. The next
+  message continues a stopped conversation. Opt into the console's workstream
+  Pause with `composerProps={{ runControl: "pause" }}` (`"none"` hides both).
 - **No model picker by default**: end users rarely choose models. Pass
   `modelPicker`, or report `modelSelection: true` from the proxy
   (`createSessionProxyHandler({ modelSelection: true })`); `modelSelection: false`
@@ -1783,6 +1786,14 @@ Use `allowModelOptions={false}` for policies that save only a model identity,
 such as a fallback order. This hides effort and speed controls without changing
 the catalog, payment-source labels, or model eligibility.
 
+Settings that can inherit a model pass `inheritOption` (type
+`ModelPolicyPickerInheritOption`): a first choice such as "Workspace default",
+named with the model it resolves to. While it is `selected`, the trigger shows
+its label and no model is checked; `model` and `effort` still describe what it
+resolves to, so the thinking controls apply to that model. Choosing any model,
+even the inherited one, calls `onModelChange`; choosing the inheriting row calls
+its `onSelect`.
+
 The trigger renders immediately; the searchable popover loads when opened. Hosts
 can translate its search, current-selection, empty-result, attachment-warning, and
 thinking labels through `messages`, and override payment descriptions through
@@ -1945,9 +1956,19 @@ Approve all under it. Approve all is left out while any waiting action has a
 action is approved on its own card. Pass `allowApproveAll={false}` to leave
 Approve all out of a stack always; it can only hide it, never bring it back.
 Decline all stays.
-While a review loads, the card shows what the call itself says and holds
-Approve; approving shows a spinner in the button, and a send that fails says
-so on the card with Try again.
+
+While a review loads, the card shows the call's arguments by default. If your
+loader resolves IDs to names, pass `showArgumentsWhileLoading={false}` to
+`ApprovalSurface` (or set it in `SessionConversation`'s `approvalProps`). The
+card keeps the heading, account and loading status until the review arrives.
+For that heading it prefers `toolAction.<toolName>.title`, then your
+`messages.formatToolName`, then the runtime title or the standard tool name.
+Approve waits either way; Decline stays available. This changes only the pending
+display, not the arguments passed to your loader, the standard card when no
+review is found, or how a failed read is handled. With a full client,
+`SessionConversation` tries the saved review if your loader returns `null`.
+Approving shows a spinner in the button, and a send that fails says so on the
+card with Try again.
 
 Keep
 `selectedApprovalId` and `onSelectedApprovalChange` in the host if a full-page

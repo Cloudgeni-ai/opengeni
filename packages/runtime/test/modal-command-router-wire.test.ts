@@ -268,9 +268,6 @@ test("fixed readiness description retains the actual preflight fixture without g
     });
     expect(descriptor.preflight.sha256).toBe(createHash("sha256").update(fixture).digest("hex"));
     expect(descriptor.preflight.byteLength).toBe(encoded!.length);
-    expect(descriptor.encoderVersion).toBe(
-      `protobufjs@${createRequire(import.meta.url)("protobufjs/package.json").version}`,
-    );
     expect(descriptor.preflight.encoderFingerprint).toBe(
       `sha256:${createHash("sha256")
         .update(
@@ -326,6 +323,35 @@ test("fixed readiness description retains the actual preflight fixture without g
     expect(requests.length).toBe(before.reads);
   } finally {
     codec.encode = encodeStart;
+    client.close();
+  }
+});
+
+test("the Start encoder identity and fingerprint stay frozen across protobufjs patch releases", async () => {
+  // Old and new processes describe the same Start side by side during a
+  // rollout, so a library upgrade must not move either value. A protobufjs
+  // release that changes the schema JSON or the Start bytes fails here and
+  // needs a deliberate identity revision instead. 7.6.5 and 7.6.6 give the
+  // same schema JSON, bytes and fingerprint.
+  const installed = createRequire(import.meta.url)("protobufjs/package.json").version as string;
+  const [major, minor, patch] = installed.split(".").map(Number);
+  expect(major).toBe(7);
+  expect(minor! * 1000 + patch!).toBeGreaterThanOrEqual(6 * 1000 + 6);
+  const client = wire();
+  try {
+    const prepared = await client.prepareStart(readinessRequest());
+    const descriptor = client.describePreparedStart(prepared);
+    expect(descriptor.encoderVersion).toBe("protobufjs@7.6.5");
+    expect(descriptor.preflight).toEqual({
+      encoding: "modal-start-protobuf-preflight-v1",
+      sha256: "db127d48dc760c65e2e27acffc9c699e4a945ac894a997d52b31b1ace2d28519",
+      byteLength: 42,
+      encoderFingerprint: "sha256:0af6a034d3159fd68e4ec650ef56db06babf81f08d8beb17c3b8c1861767f50e",
+    });
+    expect(
+      createHash("sha256").update(JSON.stringify(modalRouterWire.toJSON())).digest("hex"),
+    ).toBe("e85a12214028a81d389c951d3ca523d3765d6ec6a5dc6a335040fc52cd93f54b");
+  } finally {
     client.close();
   }
 });

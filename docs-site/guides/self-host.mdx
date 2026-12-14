@@ -124,6 +124,12 @@ The plan lists the resources, dependencies, required secrets, and the deploy, ve
 
 Outside local development, `configured` mode needs either `OPENGENI_DELEGATION_SECRET` (delegated tokens) or `OPENGENI_AUTH_REQUIRED=true` with `OPENGENI_ACCESS_KEY` (a shared key sent as `x-opengeni-access-key`). The shared key is a simple perimeter, not per-tenant access control. See the [security boundary](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#security-boundary).
 
+### One organization for your staff
+
+In `managed` mode each person who signs in sets up their own organization unless they were invited. For a deployment used only by your company, set `OPENGENI_DEFAULT_ORGANIZATION_ID` to your organization's id: everyone who signs in with a verified email joins it as a member and skips organization setup. A pending invitation keeps its role. People who were suspended or removed are not added back while their account exists, but deleting an account erases its email: to keep someone out for good, remove them from `OPENGENI_ALLOWED_USER_EMAILS` if you use it, or from your identity provider or mailboxes.
+
+This adds anyone who can make an account with a verified email. An Internal Google OAuth client limits only Google sign-in; email and password sign-up stays open. So also set `OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS` (for example `example.com`) so only your email domains join, or limit who can sign up with `OPENGENI_ALLOWED_USER_EMAILS` or `OPENGENI_ALLOWED_USER_EMAIL_DOMAINS`. Every new account logs `Managed account created` with the organization it landed in. See [one organization for everyone who signs in](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#one-organization-for-everyone-who-signs-in).
+
 ## Email
 
 In `managed` mode Opengeni emails sign-up verification, password reset and organization invitations. It sends through Resend by default (`OPENGENI_RESEND_API_KEY`), or through Amazon SES with `OPENGENI_MANAGED_EMAIL_DELIVERY=ses`. To keep email inside your own infrastructure, send through your SMTP relay instead:

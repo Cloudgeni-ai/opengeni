@@ -5,7 +5,6 @@ import {
   agentTriggerAccess,
   agentTriggerConfirmation,
   agentTriggerDetails,
-  agentTriggerGitHubShapeAnywhere,
   agentTriggerOutcomeCards,
   agentTriggerOutcomeSuggestion,
   agentTriggerRepositoriesOf,
@@ -13,8 +12,6 @@ import {
   agentTriggerSentence,
   agentTriggerShapeOfSuggestion,
   agentTriggerShapeOfTask,
-  agentTriggerShortWords,
-  repositoryConditionHolds,
 } from "../src/app/components/agents/agent-trigger-words";
 import { agentStartsWords, agentStatus } from "../src/app/components/agents/agent-status";
 import { gitHubRepositoryResource } from "../src/app/lib/session-tools";
@@ -198,6 +195,10 @@ test("only its owner switches and removes a trigger; an admin may only switch a 
     canRemove: false,
   });
   expect(agentTriggerAccess(someoneElses, member).reason).toBeTruthy();
+  expect(agentTriggerAccess(someoneElses, member).removeReason).toBe(
+    "Only whoever added it can remove it.",
+  );
+  expect(agentTriggerAccess(own, member).removeReason).toBeNull();
   expect(agentTriggerAccess(someoneElses, admin)).toMatchObject({
     canToggle: true,
     canRemove: false,
@@ -211,7 +212,7 @@ test("only its owner switches and removes a trigger; an admin may only switch a 
   ).toMatchObject({ canToggle: false, canRemove: false });
 });
 
-test("Add trigger's outcomes save as GitHub triggers, and the confirmation says who and whose access", () => {
+test("Add automation's outcomes save as GitHub triggers, and the confirmation says who and whose access", () => {
   const labelled = agentTriggerOutcomeSuggestion("issue_labelled", { ...context, label: "p1" })!;
   expect(labelled.triggers[0]).toMatchObject({
     source: { kind: "github" },
@@ -336,72 +337,4 @@ test("a trigger that leaves repositories out says so, and its GitHub events read
   expect(agentTriggerSentence(t, spaced, context)).toBe(
     "When a pull request opens except in acme/infra",
   );
-  const anywhere = agentTriggerGitHubShapeAnywhere(shape)!;
-  expect(agentTriggerSentence(t, anywhere, context)).toBe("When a pull request opens");
-  expect(agentTriggerShortWords(anywhere)).toBe("pull requests");
-  // A schedule listens to nothing on GitHub.
-  expect(agentTriggerGitHubShapeAnywhere(agentTriggerShapeOfTask(task({}), [GITHUB]))).toBeNull();
-  const mention = agentTriggerShapeOfTask(
-    task({
-      events: {
-        triggers: [
-          {
-            sourceId: "source-gh",
-            eventTypes: ["issue_comment.created"],
-            conditions: [{ field: "data.comment.mentions_app", op: "equals", value: true }],
-          },
-        ],
-      },
-    }),
-    [GITHUB],
-  );
-  expect(agentTriggerShortWords(mention)).toBe("mentions");
-});
-
-test("a repository condition means what the server means by it, and events are said per repository", () => {
-  const repository = (op: string, value?: unknown) => ({
-    field: "data.repository.full_name",
-    op,
-    ...(value === undefined ? {} : { value }),
-  });
-  const holds = (op: string, value?: unknown) =>
-    ["acme/api", "acme/web", "other/web"].map((name) =>
-      repositoryConditionHolds(repository(op, value), name),
-    );
-  expect(holds("equals", "acme/api")).toEqual([true, false, false]);
-  expect(holds("in", ["acme/api", "acme/web"])).toEqual([true, true, false]);
-  expect(holds("not_equals", "acme/api")).toEqual([false, true, true]);
-  expect(holds("not_in", ["acme/api", "other/web"])).toEqual([false, true, false]);
-  expect(holds("contains", "ACME/")).toEqual([true, true, false]);
-  expect(holds("exists")).toEqual([true, true, true]);
-  expect(holds("not_exists")).toEqual([false, false, false]);
-
-  // One trigger whose events are narrowed differently says, per repository,
-  // only the events that reach it.
-  const shape = agentTriggerShapeOfTask(
-    task({
-      events: {
-        triggers: [
-          {
-            sourceId: "source-gh",
-            eventTypes: ["pull_request.opened"],
-            conditions: [repository("equals", "acme/api")],
-          },
-          {
-            sourceId: "source-gh",
-            eventTypes: ["issues.opened"],
-            conditions: [repository("equals", "acme/web")],
-          },
-        ],
-      },
-    }),
-    [GITHUB],
-  );
-  const said = (name: string) => {
-    const events = agentTriggerGitHubShapeAnywhere(shape, name);
-    return events ? agentTriggerSentence(t, events, context) : null;
-  };
-  expect(said("acme/api")).toBe("When a pull request opens");
-  expect(said("acme/web")).toBe("When an issue opens");
-  expect(said("other/web")).toBeNull();
 });

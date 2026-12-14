@@ -5,6 +5,7 @@
 import {
   deriveAutomaticSessionTitlePreview,
   deriveSessionDisplayTitle,
+  sessionActivity,
   sessionTitleIsPending,
   type ClientModel,
   type ChatSession as Session,
@@ -24,6 +25,32 @@ export { foldForSearch, LOOSE_MATCH_BELOW, rankLabel } from "./app/lib/actions/r
 
 /** A list row may be a compact page entry or a complete session response. */
 export type SessionListRow = Session | SessionListEntry;
+
+/**
+ * The scheduled task a session is a run of, or null: by the server's rule,
+ * only a chat the scheduler started is a run. Anyone can write the metadata
+ * key, so it alone never groups a chat. List entries carry the automation id
+ * (from older servers and unfolded reads, the metadata value); a full Session
+ * must also name the automation in the scheduler's own creation context.
+ */
+export function scheduledTaskIdOf(session: SessionListRow): string | null {
+  const { createdBy, createdByContext } = session as Partial<
+    Pick<Session, "createdBy" | "createdByContext">
+  >;
+  if (createdBy?.kind !== "service" || createdBy.subjectId !== "scheduler") return null;
+  if ("scheduledTaskId" in session) return session.scheduledTaskId;
+  const value = (session.metadata as Record<string, unknown> | undefined)?.scheduledTaskId;
+  if (typeof value !== "string" || value.length === 0) return null;
+  const startedBy = (createdByContext as Record<string, unknown> | undefined)?.scheduledTaskId;
+  return startedBy === value ? value : null;
+}
+
+/** How many runs a row of a folded list read stands for, itself included. */
+export function scheduledRunsOf(
+  session: SessionListRow,
+): { count: number; truncated?: true | undefined } | null {
+  return "scheduledRuns" in session && session.scheduledRuns ? session.scheduledRuns : null;
+}
 
 /**
  * The title shown for a session: durable agent/user metadata once available,
@@ -197,12 +224,14 @@ export function hasActiveEffectiveControl(session: SessionListRow): boolean {
   return (session.effectiveControl?.state ?? "active") === "active";
 }
 
+/** Working or waiting under active control (`sessionActivity`): a paused chat is never running. */
 export function isEffectivelyRunning(session: SessionListRow): boolean {
   // Background commands have their own chat indicator, not agent working status.
-  return (
-    hasActiveEffectiveControl(session) &&
-    (isRunningStatus(session.status) || Boolean(sessionInputWait(session)))
-  );
+  const activity = sessionActivity(session);
+  // A connection card is the person's to act on, not running work.
+  const runningWait =
+    activity === "waiting" && (session.status !== "idle" || Boolean(session.inputWait));
+  return hasActiveEffectiveControl(session) && (activity === "working" || runningWait);
 }
 
 /** Most-recent activity timestamp for a session (updatedAt, then createdAt). */
@@ -391,7 +420,8 @@ export const SESSION_STATUS_TONE: Record<SessionDisplayStatus, SessionStatusTone
 
 /**
  * The status dot of a recent-session row: a background command reads as
- * running, and a connection card the agent waits on reads as waiting on you.
+ * running, a connection card the agent waits on reads as waiting on you, and
+ * a paused chat reads as idle, even while a turn is held for Resume.
  */
 export function recentSessionStatus(
   session: Pick<
@@ -402,12 +432,22 @@ export function recentSessionStatus(
     | "archived"
     | "retention"
     | "awaitingConnectionSince"
-  >,
+  > &
+    Partial<Pick<SessionListRow, "effectiveControl">>,
 ): { tone: SessionStatusTone; pulse: boolean } {
   const hasBackgroundCommand = session.backgroundCommandActivity !== undefined;
+  const paused = sessionActivity(session) === "paused";
+  const display = sessionDisplayStatus(session);
+  // Paused work held for Resume is not running; a card or a failure still shows.
+  const held =
+    paused &&
+    (display === "queued" ||
+      display === "running" ||
+      display === "recovering" ||
+      display === "waiting_capacity");
   return {
-    tone: hasBackgroundCommand ? "running" : SESSION_STATUS_TONE[sessionDisplayStatus(session)],
-    pulse: hasBackgroundCommand || session.status === "running",
+    tone: hasBackgroundCommand ? "running" : held ? "idle" : SESSION_STATUS_TONE[display],
+    pulse: hasBackgroundCommand || (!paused && session.status === "running"),
   };
 }
 

@@ -63,7 +63,7 @@ export function providerRecoverySubject(input: ProviderRecoveryCopyInput): strin
     case "sandbox_service_unavailable":
       return "The sandbox service is temporarily unavailable";
     case "retained_attachment_unavailable":
-      return "An image from earlier in this conversation can't be read from storage";
+      return "A file from earlier in this conversation can't be read from storage";
     case "turn_execution_policy_definition_mismatch":
       return "A configuration update is being applied";
     default:

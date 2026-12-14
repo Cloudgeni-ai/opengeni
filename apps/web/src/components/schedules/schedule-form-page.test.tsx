@@ -861,7 +861,7 @@ test("an agent's chats that can't be read show an error, not an empty list", asy
   }
 });
 
-test("Add trigger's note and chat choice start the full form", async () => {
+test("Add automation's note and chat choice start the full form", async () => {
   chats = chats.map((chat) => (chat.id === "source-chat" ? { ...chat, agentId: AGENT } : chat));
   const { container, root } = await render({
     kind: "create",
@@ -872,7 +872,7 @@ test("Add trigger's note and chat choice start the full form", async () => {
       chat: { mode: "existing_session", sessionId: "source-chat" },
     },
   });
-  // Add trigger's note and chat choice carry into the full form.
+  // Add automation's note and chat choice carry into the full form.
   expect(container.querySelector("textarea")!.value).toBe("Label it and reply");
   const selected = (label: string) =>
     [...container.querySelectorAll<HTMLOptionElement>("option")].find(
@@ -883,7 +883,7 @@ test("Add trigger's note and chat choice start the full form", async () => {
   await act(async () => root.unmount());
 });
 
-test("Add trigger's repositories narrow the full form's GitHub trigger", async () => {
+test("Add automation's repositories narrow the full form's GitHub trigger", async () => {
   const github = {
     id: "source-gh",
     workspaceId,

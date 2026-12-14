@@ -273,9 +273,15 @@ degraded. It is logged as `Runtime database posture is degraded`, counted
 in `opengeni_runtime_database_degraded_findings`, and alerted as
 `OpenGeniRuntimeDatabaseGrantMissing`. Startup and readiness still pass,
 and only the calls to those routines fail. Every other finding stays fatal
-for startup and readiness. So a migration that revokes a grant the previous
-binary still requires no longer takes the fleet out, but the release gates
-still catch it. Withhold and defer grants as described below.
+for startup and readiness, except runtime or PUBLIC EXECUTE on an owner
+trigger function, which is degraded too: the owner check every owner
+SECURITY DEFINER trigger function starts with (1968) means it lends no owner
+rights, and a new trigger function holds PUBLIC's default grant from its
+migration until role provisioning revokes it. Still revoke that grant in
+the migration that creates the function. So a migration that revokes a
+grant the previous binary still requires no longer takes the fleet out, but
+the release gates still catch it. Withhold and defer grants as described
+below.
 
 **A new definer the runtime must call takes two releases.** Create it without
 runtime EXECUTE, and register it in `RUNTIME_DEFINER_ROUTINES` and
@@ -333,6 +339,11 @@ contain 1359.
 1711 created the Slack open-thread check and 1714 the idle pumps' due-time
 reader withheld, and 1715 grants both; both the pinned previous release and
 production already contain 1711 and 1714.
+1982 created the organization-wide large compute box count withheld, with the
+same caller check and a per-workspace count in its place. 1996 only grants it;
+the same release's application change removes the caller check and the
+per-workspace count. Both the pinned previous release (a7626732) and
+production already contain 1982.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 Pin only the binary production really runs

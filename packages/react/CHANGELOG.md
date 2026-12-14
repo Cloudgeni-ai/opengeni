@@ -1,5 +1,206 @@
 # @opengeni/react
 
+## 6.56.0
+
+### Minor Changes
+
+- f46cb10: Hosts that look up record names can set `showArgumentsWhileLoading={false}` on approval cards to avoid flashing raw identifiers while a review loads. The compact heading prefers the host's action title or formatter over the supplied title. The default still shows the call's arguments. Approve waits and Decline stays available in both modes.
+
+### Patch Changes
+
+- @opengeni/connect@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/sdk@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- ac8a74f: Restore Open app full screen in the app page's More menu. Back and Escape return to the page without reloading the app.
+- 299bbeb: On phones, a child chat's way back to its parent is now a 44×44 back icon at the start of the title row, named "Back to <parent>", instead of the small breadcrumb line above the title. The header keeps the height of any other chat. Other parts that can leave the row, such as a Site link, move into "…" first. When the row still has no room for the icon beside a readable title (an agent chat on a narrow phone, or a phone at 200% zoom), "Back to <parent>" becomes the first item in "…". Below 13rem, a subscription chat's panel button also moves into "…", so "…" stays on screen beside the account control. Desktop, tablets and split panes are unchanged. `SessionAncestryBreadcrumb` takes a new `hideOnPhones` prop; the chat header sets it, and other uses still show the line on phones.
+- 4303499: Session list totals read with `scheduledRuns: "group"` add `groups[].foldedChats`: the rows the folded project page lists, with each automation's runs counted once, so a project's count can match its rows. `groups[].chats` is unchanged and still counts each run on its own. `scheduledTaskIdOf` and `scheduledRunsOf` move to `@opengeni/react/session-list-model` so native lists fold runs by the web rail's rule, and the native session row shows how many runs an automation's row stands for. The phone app's chats menu now folds automation runs into one row, as the web rail does.
+- cf42fa3: The phone app finds previously opened chats across workspaces as you type. It requests compact results from recently used workspaces first, then continues through the rest without increasing parallel requests. Native session rows can display a summary or a remembered title while the full row is unavailable.
+- f9b4ca2: Approving an update to a Skill now shows what changes instead of the whole new file. The Skill card in a chat, the "Save this Skill?" question and Knowledge > Review show the name and description as old → new. Each added, removed or changed file follows with its added and removed lines, and unchanged lines fold behind "Show N unchanged lines". It scrolls inside the card, so Save stays in reach. If the current version can't be read, the review says so, shows the proposed files and offers Retry. A new Skill still shows its files. These views share one changes view with agent, setting, app and connection update approvals. In that view, an added or removed blank line now shows and counts as a change; only unchanged blank lines are left out. In markdown, lines inside a fenced block show as written in the mono face, a nested bullet keeps its indent, and a change markdown would render the same (such as a heading's level) shows as written. A Skill file whose line endings change says "Line endings change to CRLF" (or LF), so a script converted to CRLF doesn't read as unchanged. In a file that mixes line endings, each CRLF line reads with a ␍ mark, so an ending that changes on any line shows in the diff. A large change draws 400 rows at first, with the rest behind "Show more · N lines left", so a big added file opens quickly; the +N/−N counts still cover the whole change. The diffs in one approval share those 400 rows in order; a file past them shows its name and counts, with "Show changes" to draw it. Opened unchanged lines show 400 at a time in place, with "Hide unchanged lines" to fold them again, so opening them never pushes a change out of view. `DiffView` takes `initialRows` for this. Word highlights are worked out only for the rows drawn (`buildDiffRows(lines, context, { words: false })` with `drawnRowWords`), within a work budget per page; a pair past it, or one that would split into more than 120 highlights, shows as whole lines, and a diff starts over when its text changes. The diffs in one approval share that word work and their line alignment; a file past the alignment budget shows its name and "Show changes", and is compared when opened, so a small edit never reads as a rewrite. The diffs in one approval also share a budget of 100,000 lines built up front; a file past it, such as a large deleted file, shows its counts and is built when opened. A file too large to compare line by line says so next to its counts, and its rows are built only when opened too; `DiffView` takes `stats` to show those counts first. A file that starts with no rows is diffed into rows only when opened. In SKILL.md, the text after the metadata stays as written, so removing a blank line there shows.
+
+  `HumanInputForm`'s `loadSkillReview` is also called for an update, with `revisionId` set to the reference's `expectedRevisionId`. That read is used only when it returns exactly that revision.
+
+  On React Native, the "Save this Skill?" question shows the same preview through the new `HumanInputCard` `loadSkillReview` prop, which `NativeSessionScreen` provides from its client. As on the web, Save waits until that exact proposal has been read and checked. An update approval's Details also show what changes. The details include the "Changed since this was requested" notice and "Also sets …". The values sent stay one tap away. A screen reader hears each changed line as "Added: …" or "Removed: …".
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/sdk@6.55.1
+  - @opengeni/connect@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- 3ecd3f2: Agents can now stop a sub-chat they control: `session_pause` with `stop: true` cancels its work and pauses its goal, and nothing is left waiting for Resume. A paused chat whose turn is held for Resume now reads as paused everywhere, including the archive check, so archiving no longer reports such a sub-chat as running. Session list entries carry a new optional `activity` field, and the SDK exports `sessionActivity()`, the one definition behind it.
+- 999566d: On touch screens, the chat header's visibility icon, agent chip, subscription account control and Site link are now 44px each way in their own box, not 24px with a wider tap area around it. The account control passes the workbench touch-target check on phones again. The boxes are square on touch so their corners take a tap too, and in a child chat the breadcrumb line above the title takes a tap only on its links and menu button, so the rest of each control's box is the control's. On phones a chat started from a Site shows its Site icon in a 44px box instead of a 22px one, so its title gets 22px less room before the Site link moves into the ⋯ menu. The visible pills keep their size; a menu or tooltip opened from them now sits below the 44px box, as it does for the header's other buttons, and a keyboard focus ring on the visibility icon or agent chip outlines that box. The read-only visibility icon is now centred in its row (it sat 1px high).
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/contracts@6.55.0
+  - @opengeni/connect@6.55.0
+
+## 6.54.0
+
+### Minor Changes
+
+- e329042: Workspaces can have more than one cloud identity per cloud, each with a name and one default per cloud. Agents can pick a non-default identity per cloud in Can use (`cloudIdentities`). New SDK functions: `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`, `removeWorkspaceCloudIdentity` and `listAgentCloudIdentities`; `verifyWorkspaceCloudIdentity` takes an optional identity id. Existing routes and the single-identity response fields keep working and act on the default. Sandboxes without the Azure CLI install it on first use when an Azure identity is set, and background commands still running after their turn keep renewed Azure and GCP identity files. New `@opengeni/react/ui/cloud-marks` entry point with the AWS, Azure and Google Cloud logos.
+
+### Patch Changes
+
+- 8ae883d: The live recorder on the Meetings list now shows the meeting's pictures under its controls as they are added: a screenshot from the desktop shortcut taken in another app, a photo from a phone in the same meeting, or a picture added or pasted on the page. The newest six show as thumbnails with their time, earlier ones are counted, and a click opens a picture full size.
+- d162fe5: Add pictures to a meeting from the Meetings list while it records, not only from the meeting's own page: the live recorder now has an Add image button, and pasting a screenshot works there too. In a desktop app, a line under the recording controls names the screenshot shortcut, or offers to turn it on, and Meetings settings has its switch. Any app that records meetings with these components now adds shortcut screenshots taken during a meeting to that meeting, also when the app has no chats; the desktop notification then only says where the screenshot went.
+- Updated dependencies [e93f90b]
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/sdk@6.54.0
+  - @opengeni/connect@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- 389ca7f: Every chat header (calm or not, including embeds and the header of a chat beside another) shows who can see a chat as just its icon beside the title (a lock for Only me, people for Workspace), still opening the access menu, with "Only me" or "Workspace" as its tooltip and accessible name. The model chip is gone from the header: the composer names the model. A chat on a subscription shows its account control at the top right again, next to Share, the panel button and "…", opening the picker with what is left on each subscription account, with its model and effort where the header has room; the "…" menu no longer has an Account row. A chat on Opengeni credits or a key shows nothing there. An agent chat keeps its agent beside the title. In the calm header, clearing a saved access key moves into "…" and shows a key, so the only lock in the bar means Only me.
+- 9aaab1a: While the workspace panel covers the chat (on a phone or tablet, or maximized), the chat header, the top bar and the banners under it can't be tapped or focused, and screen readers skip them. The header's Share button now has a 44px touch target on touch screens.
+- Updated dependencies [0ff0917]
+  - @opengeni/sdk@6.53.1
+  - @opengeni/connect@6.53.1
+  - @opengeni/contracts@6.53.1
+
+## 6.53.0
+
+### Minor Changes
+
+- a1bc39f: A meeting is named after a calendar event only when it is that meeting. A recording started before an event begins is named once it ends, after the event at least half of it fell in, so a quick call that ended before the next meeting keeps its own name while a meeting joined a few minutes early still gets its event's. A new optional `callApp` on create (`CreateRecordingRequest`, `createRecorder`, `useRecorder` and the desktop bridge's record request) names the app the call is in, such as "Slack"; a calendar event whose links all join other services then never names the meeting. The desktop app sends it for call apps, not browsers.
+- 2b9baf6: Model pickers can show only the newest version of each model. When it is on, a picker leaves out a model while a newer version of it on the same route (from the catalog's `newerVersionOf`) can be chosen. The current choice always stays visible, and nothing changes which models can run or which model is the default. It is off unless turned on: organization owners and admins set the default for their people with `newestModelVersionsOnly` on `PATCH /v1/organizations/:id/model-defaults`, and each person can override it with `GET`/`PUT /v1/me/model-picker` (`null` follows the organization). `GET /v1/workspaces/:id/model-catalog` reports the result as `newestModelVersionsOnly`. `@opengeni/sdk` adds `getModelPickerPreferences` and `updateModelPickerPreferences`. `projectPickerRows` takes a `newestModelVersionsOnly` option, and `@opengeni/react` exports `newestVersionRows`.
+
+### Patch Changes
+
+- 202ba39: Calmer chats on phones and pages that open at once. On touch screens only the latest reply shows its copy, feedback and time row; tapping another message shows its row and tapping again hides it (web and the iOS app; with VoiceOver on, every row shows). Pages people move between load ahead of time in every browser, not only the desktop app, and a chat you have seen draws at once while it refreshes. A paste over 20 lines or 2,000 characters becomes a "Pasted text · N lines" attachment once who can see the chat is known (a new conversation from `useNewConversation` keeps it as text); tapping it puts the text back in the box to edit, and a paste whose upload fails goes back into the box on its own. Every model reads pasted text in full in the message, as long as it fits comfortably in what the model can take; a longer one stays a file the agent reads, and a briefly unreadable file retries the turn. The standalone composer's model picker (`Composer.ModelPicker`, and `ChatComposer`'s `models` prop) is now the same picker as the app's composer, in its model-only form; the select-style `ModelPicker` stays exported. On a phone's screen keyboard, Return adds a new line and the send button sends; Enter still sends with a hardware keyboard, including a tablet's keyboard case. `@opengeni/contracts` now exports `API_MAX_REQUEST_BODY_BYTES`, the API's request body ceiling. `useFileAttachments` gains `pastedTextFile`, which turns a paste attachment back into its text; `pasteAsFile`, which a host sets to `true` once it knows who will see the chat so the composer makes long pastes attachments (a host that passes `useFileAttachments` straight to the composer keeps long pastes as text); a `draftKey` option that keeps a paste still uploading when its chat closes and brings it back when that chat opens again; and a `pasteUploadsReady` option that holds such a paste's upload until who can see the chat is confirmed (or, when that can't be confirmed, puts its text back in the box). `useChannels` gains `listed`, true once its own read of the project list has succeeded, and a `freshRead` option that reads the list anew on mount instead of reusing a read that finished moments ago.
+- 56f0971: The calm chat header shows who can see a chat and what runs it again, as small quiet items next to the title: a lock and "Only me" or people and "Workspace" (opening the access menu as before), then the chat's agent, or its model and effort when it has no agent (opening the composer's model picker). The "…" menu holds actions only: the model, machine and access rows are gone from it, and Share holds just the link actions. Visibility, agent and model share one quiet look, and the model shows the same mark as the composer's picker. The header of a chat beside another in a split shows who can see it too. On phones and in narrow title bars each item keeps just its icon, and the title gives way first.
+
+  Everywhere, including embeds, the access control is the same quiet item instead of a bordered chip, and says "Only me" instead of "Private".
+
+  New: `useSessionAgentRead` (from `@opengeni/react/session-avatar-model`) returns the chat's agent and whether its read is still on its way.
+
+- 9e9e597: Stop outgoing account reads before a sign-out or account switch even in tabs with an older account list. Unmounting shared readers no longer starts a new request during teardown.
+- e046b81: Add GPT-6.3 Astra (`gpt-6.3-astra`) as the default built-in public OpenAI model and the first built-in Codex subscription choice (`codex/gpt-6.3-astra`). GPT-6.2 Astra remains selectable. Configured defaults and database-managed catalog membership are not rewritten.
+
+  GPT-6.3 Astra supports Standard and Fast (2× Standard), not Ultrafast. Standard pricing is $8 input, $0.40 cached input, $10 for 30-minute cache writes and $40 output per million tokens; above 272,000 input tokens the whole request is priced at $16, $0.80, $20 and $60 respectively. Native audio and video input and Persistent mode are not added.
+
+- f2c1ceb: The rolling activity line (the one-line "Working · 43s" step under a running turn) always shows its current step on one line. A step whose title could wrap, such as a host tool renderer's title with `whitespace-normal` or a long label shown while a renderer loads, grew taller than the line's window and showed as two half-cut lines. Nothing inside a step on that line wraps now, whatever the renderer draws, and a long title ends in an ellipsis. A title with nothing beside it also uses the whole line instead of stopping at three quarters of it; details that follow a title still keep a quarter. In `@opengeni/react-native`, a long compact title shrinks into the room the icon leaves, so its ellipsis shows inside the line, and a title the renderer drew itself is held to one line.
+- Updated dependencies [202ba39]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/sdk@6.53.0
+  - @opengeni/connect@6.53.0
+
+## 6.52.0
+
+### Minor Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+### Patch Changes
+
+- 2eb6fba: A BrowserIdentity now says where its default saved browser opens, in a new `opensOn` field (`{ platform, architecture }`, or null before anything is saved). Chromium encrypts a profile's sign-ins for the operating system that saved it, so a profile saved on Linux x64 cannot open on a macOS arm64 machine. Agents see `opensOn` in `browser_identity` and in workspace-scope `interaction_discover`, so they can pick a matching placement before they try to open the identity.
+- 7f166a4: ⌥⌘1 – ⌥⌘9 (Ctrl+Alt+1 – 9) switch accounts in the desktop app again, inside chats too. The workspace panel's tools no longer take these keys: they open from the panel's list, and the shortcut sheet drops "Panel tool 1 to 9". `WorkspaceDock` and `SandboxWorkspace` keep their optional `toolShortcut` and `toolRequest` props.
+- 2ee259d: On phone web, the chat's jump buttons and Goal and Activity chips float over the conversation instead of taking their own rows, as in the mobile app. Back to your message and Jump to latest stack at the right edge, and the Goal and Activity chips sit at the bottom-left over the messages as their own pills. The wait, the queue, notices and panels stay in the status row, and desktop and wide layouts are unchanged. `MessageTimeline` adds `floatingControls` and `SessionChrome` adds `floatingSignals`; both are off by default.
+
+  On phones, web and the mobile app, the floating chips and Jump to latest sit just above the composer, as close as the chips were when they had their own row. In the mobile app, `SessionComposer` no longer keeps empty room above its surface when its `above` content renders nothing.
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/sdk@6.52.0
+  - @opengeni/connect@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- 0509f23: Stop follow-ups. A second Stop now holds new intent that arrived after the first one (for example another agent's message) when no turn had started in between: it waits for the next turn, as everything else the stopped work leaves behind does. Before, it could start a turn after the second Stop. New intent sent after a Stop but before the stopped response settles still runs. A compaction asked for before a Stop (`/compact`, the idle checkpoint or a model switch's rebuild) no longer starts a compaction turn once the stopped response settles; a `/compact` sent after the Stop runs as usual, and the next turn on another model than Codex asks for the rebuild again.
+
+  In `@opengeni/react`, `Composer.StopButton` works again in custom composers that use their own send control: under `runControl="stop"` it shows the standalone Stop while the conversation works. Beside `Composer.SendButton`, which turns into Stop, it still renders nothing, so a layout never shows two Stops. It is no longer deprecated.
+
+  - @opengeni/connect@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/sdk@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 68d6d49: Agents can now work in several GitHub repositories. Choose them once on the agent, in its form, on its page's Repositories section, or in a ready-made agent's setup, and every chat and run of the agent opens all of them: chats people start with it, scheduled and event runs, Slack chats and delegated chats. A job that spans several repositories needs one trigger, not one per repository.
+
+  - `repositories` on agents (at most 10). Create, template add and `PATCH /agents/:id` take `{ githubRepositoryId, githubInstallationId }`; a new one must be in the workspace's GitHub connection and is stored with GitHub's name and default branch. Migration 1986 adds the column (empty for existing agents).
+  - A schedule no longer asks for a repository. A GitHub trigger of an agent with repositories starts only for events about them unless the trigger names its own; the event's repository is still checked out.
+  - A ready-made agent whose template needs a repository needs at least one, and Enable's step is now Repositories with a multi-select. Turning one of its automations on (create, edit, resume, an admin's resume) is refused with `agent_setup_incomplete` while neither the agent nor the automation has a repository (an automation that starts only on GitHub events opens each event's repository, and one that posts into an existing chat uses that chat's, so both count). An edit of an active automation is refused when it takes away the repository its runs had.
+  - The agent page's per-repository trigger matrix is replaced by the agent's own list. Triggers saved with a repository condition, and schedules saved with a repository, keep working as before.
+
+- 21a4479: Messages sent from the phone without a connection wait on the device and go out once each, in order, when the connection is back, also after the app restarts or while the chat is closed. `useComposer` gains an `offlineSendQueue` option (off by default, so the web composer behaves as before) and pending messages report why they wait in `waiting` (`"connection"` for the first, `"earlier"` for the ones behind it, which can be removed: they have never been tried); `listPendingComposerSendTargets` and `subscribeComposerSends` let a host send for chats no screen has open. Under the option, editing a refused message keeps the ones behind it waiting and sends the edit in its place. `useOpenGeniNativeSession` takes the same option (off unless set), `OpenGeniNativePendingSends` sends for closed chats and reports a refused send (`onSendFailed`), and both timelines show "Waiting for connection" or "Waiting to send" in place of such a message's time. The native timeline reports whether its newest messages are in view after the layout or scroll that measured it, with the `throughSequence` that layout was rendered with (`onNewestInView`), `useOpenGeniNativeSession` takes `readThrough` (the newest sequence the person has seen; omitted, everything loaded counts as read as before) and `useSessionReadAcknowledgement` takes `seenThrough`, so replies that arrive while the reader is scrolled up or the screen is covered stay unread. A `NativePersistenceAdapter` may now list its keys (`keys()`, implemented by `createHydratedPersistenceAdapter`), and an optional `network` adapter turns the system's connection changes into `online` and `offline` events. The environment's `window.sessionStorage` is now its own even where the host window has a storage getter. A send or new chat whose answer never came now reads "Couldn't confirm it was sent." everywhere; under `offlineSendQueue` the chat's line leaves out the reference, which stays on the message as `correlationId`.
+- 68d6d49: One model picker everywhere: an agent's Settings uses the composer's model picker, with "Workspace default" as its first choice and the reasoning level in the same menu, instead of separate Model and Reasoning selects. `ModelPolicyPicker` gains `inheritOption` (`ModelPolicyPickerInheritOption`) for settings that can inherit; its optional `effort` adds a first "Default" Thinking choice that clears only the level. The inheriting row also shows when no model can be chosen. The site agent's model and a schedule's model use it too, replacing the "Uses the workspace default" hint and the reset button.
+
+  Agent pages use the product's words: Can use speaks of connections and their approvals ("Add connection"), Memory's switch is "Learn from chats", and an agent's triggers are called automations, as on the Automations page. Stored values and the API are unchanged.
+
+### Patch Changes
+
+- 68d6d49: The agent page is one column: no side card and no status badge. Who can use and edit it and its model are on Settings, and what it cost is in Insights > Usage. Settings has one "Model" title, with its description under it and the choice beside it. Agent pages use one look per action: small, quiet ghost icons with no box, a tooltip and an accessible label (Settings, Add automation, Add connection, Export, Edit agent, editing or removing a Memory entry, removing an automation or repository), from the new `IconButton` (`ui/icon-button.tsx`). They sit right of the title they act on, on the same line at every width, using the new additive `inlineActions` prop on `DetailPageHeader` (its description then runs the full width under the title and actions) and `actionWidth="icon"` on `DetailSection`. Only an icon that ends its row is pulled to the edge, so neighbouring icons never overlap. `AgentPage` still accepts `readiness` and `worksWellWith`, unused. The internal module `app/components/agents/agent-cost` is removed. "When it works" is one flat list on the page, with no box: the agent's automations and the ready-made ones not added yet, each with a switch, the ones that are on first, with no "Suggested" label. Switching a ready-made one on adds it, or opens its setup when it needs a choice first. Repositories uses the same quiet dividers.
+- 68d6d49: An agent's Settings is edited where it is shown, with no separate edit form and no top Edit for an existing agent. The icon changes when you click it and saves when its picker closes. Name and "What it helps with" use a pencil that opens fields with Cancel and Save, the same as Instructions. Who can use it is chosen in place, and Only me asks first while the agent is in Slack. Cancel drops what was typed, and a failed save keeps it. Export stays on the Settings title line. `SessionAvatarPickerButton` gains an optional `badge="quiet"`, which shows its pencil badge only on hover or keyboard focus. The default is unchanged. The form is for new agents, and `/agents/:agentId/edit` still opens it.
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/sdk@6.51.0
+  - @opengeni/connect@6.51.0
+
+## 6.50.0
+
+### Minor Changes
+
+- b5cf9bd: Stop ends what a chat is doing without pausing it. The new session control action `stop` (SDK: `stopSession`) ends the running response as stopped, closes open questions and approvals, pauses an active goal, stops the sub-chats and background commands it started and returns waiting messages to the composer of whoever sent them. The chat stays idle and nothing starts again until a new message.
+
+  In `@opengeni/react` the send button is the Stop control: while the chat works and the box is empty it shows a round Stop, typing brings Send back (Send queues), and Escape stops. `StopButton` is deprecated and renders nothing; remove it from custom composers. The composer is rounder, its + and send buttons are round, and it grows to 9 lines on desktop and 5 on phones before it scrolls (`--og-composer-max-lines`). `realtimeVoiceProps.modelMenu` accepts `"context"`: the voice button has no caret and its settings open on right-click or long-press, upward from the button. In `@opengeni/react-native` the one trailing button is Stop while it runs and Send once you type, and Stop uses the new action.
+
+  Default change in `@opengeni/react`: `ChatComposer` and `useChatComposerController` now default `runControl` to `"stop"` (it was `"pause"`). That adds Stop-in-Send and a window-level Escape listener to composers that did not set it; Escape is left alone while a menu, dialog, popover, autocomplete or IME composition is open, or another text field has focus. Pass `runControl: "pause"` to keep the old behaviour.
+
+  New in `@opengeni/react`: `ChatComposer` `idleAction` (takes Send's place while the box is empty and nothing runs, for example voice) and `actionsEnd` (right before Stop and Send); `primary` on the realtime voice controls (a filled round button like Send); `useSettlingStop` (keeps Stop showing "stopping" until the run is seen to end); and optional `EmbeddedSessionClientLike.stopSession` (without it, Stop pauses the conversation instead).
+
+### Patch Changes
+
+- c94d160: Searching messages across a workspace (`searchSessionMessages` without `sessionId`) stays fast in large workspaces. Before, a short or common query read every matching message in the workspace before the first result, so it could take seconds or hit the statement timeout. A rare literal is now ranked from the trigram index in one statement; a common one walks chats in bounded chunks and stops when the page is full. Chats are found in key ranges sized from measured time, so a workspace where the searcher can see few chats still answers each page within the budget. Results stay exact and pagination still reaches all history; with `order: "newest"`, chats that become active while the search pages are visited at the end.
+
+  `groupBy: "session"` now accepts `order: "newest"` (it returned HTTP 400), which returns the most recently active matching chats first. "Search messages for …" in ⌘K uses it, and falls back to the previous order against a server that rejects it. Existing requests keep their order: the default `oldest` and ungrouped `newest` stay in session id order.
+
+  The optional `recentSessions` field (1–500, with `order: "newest"` and no `sessionId`) searches only that many of the searcher's most recently active chats. From three characters, ⌘K uses it to list a few matching messages from the 500 most recent chats as you type; choosing one opens the chat at that message. A server that doesn't accept the field lists none.
+
+  Workspace cursors from older servers still finish in their original order. A workspace cursor from a new server sent to an older one during a rolling deploy is rejected as an invalid cursor (HTTP 400), so that search starts again.
+
+  The agent tool `session_events` takes an optional `query`: it finds the chat's user and assistant messages containing that literal text, newest first, and returns each one's sequence and a snippet.
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/connect@6.50.0
+
 ## 6.49.0
 
 ### Minor Changes

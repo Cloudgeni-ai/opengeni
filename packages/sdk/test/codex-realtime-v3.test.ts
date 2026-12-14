@@ -850,6 +850,58 @@ describe("Codex realtime V3 bridge", () => {
     bridge.close();
   });
 
+  test("a long answered call sends all the details before a single cue to speak", async () => {
+    const text = `Caller: ${"配送担当📦".repeat(80)}\nReason: Collect the order: blue maple`;
+    const opening = sessionUpdate(1, text);
+    opening.payload = { source: "agent_call", channel: "speakable" };
+    const sent: string[] = [];
+    const ledger = ledgerFixture([opening]);
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({ events: dataChannel((value) => sent.push(value)), sync: ledger.sync }),
+    );
+    await bridge.flush();
+    await bridge.flush(); // The server can still return the same unconfirmed row.
+    bridge.close();
+
+    const messages = sent.map((value) => JSON.parse(value));
+    expect(messages.length).toBeGreaterThan(2);
+    expect(messages.filter((message) => message.channel === "speakable")).toHaveLength(1);
+    for (const message of messages) {
+      expect(message.type).toBe("session.context.append");
+      expect(Buffer.byteLength(message.content[0].text)).toBeLessThanOrEqual(
+        sdkWire.CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES,
+      );
+    }
+    const details = messages.slice(0, -1);
+    expect(details.every((message) => !("channel" in message))).toBe(true);
+    expect(details.map((message) => message.content[0].text).join("")).toBe(text);
+    expect(messages.at(-1).channel).toBe("speakable");
+    expect(messages.at(-1).content[0].text).toContain("Open the call");
+  });
+
+  test("short openings and unrelated speakable updates retain their original channels", async () => {
+    const opening = sessionUpdate(1, "Introduce yourself once. Check the delivery.");
+    opening.payload = { source: "agent_call", channel: "speakable" };
+    const result = sessionUpdate(2, "Long update. ".repeat(60));
+    const sent: string[] = [];
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        events: dataChannel((value) => sent.push(value)),
+        sync: ledgerFixture([opening, result]).sync,
+      }),
+    );
+    await bridge.flush();
+    bridge.close();
+    expect(sent.map((value) => JSON.parse(value))).toEqual(
+      [opening, result].flatMap((entry) =>
+        sdkWire.encodeCodexRealtimeV3SessionContextAppend({
+          text: entry.text!,
+          channel: "speakable",
+        }),
+      ),
+    );
+  });
+
   test("sealAndFlush drains parsed events and rejects later provider input", async () => {
     const requests: SyncSessionRealtimeLedgerRequest[] = [];
     const bridge = createCodexRealtimeV3Bridge(

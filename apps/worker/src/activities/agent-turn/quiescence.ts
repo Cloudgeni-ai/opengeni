@@ -8,7 +8,8 @@ import type {
   RunAgentTurnResult,
   SessionAttemptQuiescenceProof,
 } from "../types";
-import { type ResumedTurnSandbox } from "../../sandbox-resume";
+import { type ResumedTurnSandbox, type WarmWorkspaceSnapshotPromise } from "../../sandbox-resume";
+import { SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS } from "@opengeni/config";
 import { type SessionEvent } from "@opengeni/contracts";
 import { sleep } from "./sandbox-provision";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -98,16 +99,35 @@ export const TURN_FINALIZER_STEP_TIMEOUT_MS = 30_000;
 export function armTurnQuiescenceWatchdog(input: {
   enabled: boolean;
   timeoutMs?: number;
+  snapshotProgress?: () => WarmWorkspaceSnapshotPromise["settled"]["tarProgress"];
   onTimeout?: () => void;
   terminateWorker: () => void;
 }): () => void {
   if (!input.enabled) return () => undefined;
   let armed = true;
-  const timer = setTimeout(() => {
+  const timeoutMs = input.timeoutMs ?? TURN_QUIESCENCE_WATCHDOG_MS;
+  const check = () => {
     if (!armed) return;
+    // A large streamed tar can take longer than a stage timeout. Only
+    // successful spool writes buy time, never a lease renewal or heartbeat.
+    // Sample at expiry rather than allocating a timer on every chunk.
+    const progress = input.snapshotProgress?.();
+    if (progress && progress.lastWriteAt !== null) {
+      const remaining =
+        Math.min(
+          progress.lastWriteAt + timeoutMs,
+          progress.startedAt + SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS,
+        ) - performance.now();
+      if (remaining > 0) {
+        timer = setTimeout(check, Math.ceil(remaining));
+        timer.unref?.();
+        return;
+      }
+    }
     input.onTimeout?.();
     input.terminateWorker();
-  }, input.timeoutMs ?? TURN_QUIESCENCE_WATCHDOG_MS);
+  };
+  let timer = setTimeout(check, timeoutMs);
   timer.unref?.();
   return () => {
     if (!armed) return;
@@ -386,8 +406,27 @@ export async function clearAttemptCredentialsWithSettledFence(input: {
   clearExactAttempt: () => Promise<void>;
   onSettledAttemptFence: () => void;
 }): Promise<void> {
+  await runAttemptCredentialWriteWithSettledFence({
+    activityStatus: input.activityStatus,
+    runWorkspaceFenced: input.runWorkspaceFencedClear,
+    runExactAttempt: input.clearExactAttempt,
+    onSettledAttemptFence: input.onSettledAttemptFence,
+  });
+}
+
+/**
+ * The same settled-attempt rule for any attempt-qualified run credential
+ * write at turn end that is successor-safe on its own (it touches only this
+ * attempt's generations and loses to a successor's).
+ */
+export async function runAttemptCredentialWriteWithSettledFence<T>(input: {
+  activityStatus: RunAgentTurnResult["status"] | "unknown";
+  runWorkspaceFenced: () => Promise<T>;
+  runExactAttempt: () => Promise<T>;
+  onSettledAttemptFence: () => void;
+}): Promise<T> {
   try {
-    await input.runWorkspaceFencedClear();
+    return await input.runWorkspaceFenced();
   } catch (error) {
     const settledAttemptFence =
       error instanceof Error &&
@@ -398,7 +437,7 @@ export async function clearAttemptCredentialsWithSettledFence(input: {
         input.activityStatus === "cancelled");
     if (!settledAttemptFence) throw error;
     input.onSettledAttemptFence();
-    await input.clearExactAttempt();
+    return await input.runExactAttempt();
   }
 }
 

@@ -46,12 +46,6 @@ import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, usePickAccount } from "@/account";
 import { useAgentCall } from "@/call";
-import {
-  cachedLists,
-  rememberLists,
-  rememberSessionRow,
-  subscribeLists,
-} from "@/session-list-cache";
 import { EMPTY_SESSION_LISTS, useSessionPinToggle, type SessionLists } from "@/session-pins";
 import { accountMenuTitle } from "@/account-switching";
 import { BrandMark } from "@/brand-mark";
@@ -121,7 +115,7 @@ function Gate() {
       </>
     );
   }
-  return <Home />;
+  return <Home key={account?.id} />;
 }
 
 /* Home: the person's chats (Pinned, then Recent) fill the screen and scroll,
@@ -167,6 +161,7 @@ function Home() {
     account,
     accounts,
     adapters,
+    chatLists: { cachedLists, rememberLists, rememberSessionRow, subscribeLists },
     client,
     config,
     models,
@@ -210,7 +205,7 @@ function Home() {
         if (base === previous && next === previous.lists) return previous;
         return { ...base, lists: next };
       }),
-    [workspaceId],
+    [cachedLists, workspaceId],
   );
 
   const load = useCallback(async () => {
@@ -230,7 +225,7 @@ function Home() {
       if (shownWorkspace.current !== workspaceId) return;
       setListError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, [client, workspaceId]);
+  }, [client, rememberLists, workspaceId]);
 
   // A workspace switch shows that workspace's last list at once.
   useEffect(() => {
@@ -245,7 +240,7 @@ function Home() {
     return subscribeLists(workspaceId, (next) => {
       if (next.home) setLists(next.home);
     });
-  }, [workspaceId, setLists]);
+  }, [cachedLists, subscribeLists, workspaceId, setLists]);
 
   useFocusEffect(
     useCallback(() => {
@@ -306,7 +301,7 @@ function Home() {
     ) {
       rememberLists(own, { home: snapshot.lists });
     }
-  }, [snapshot, workspaceId]);
+  }, [rememberLists, snapshot, workspaceId]);
 
   // The new chat's photos and files upload to the workspace as they are picked.
   const attachments = useNativeFileAttachments({
@@ -690,6 +685,7 @@ function Home() {
         loading={catalog.loading && catalog.rows.length === 0}
         error={catalog.error}
         model={model ?? ""}
+        keepVisible={fallbackModel ? [fallbackModel] : undefined}
         effort={effort ?? "medium"}
         latencyMode={latencyMode}
         groupPresentation={{

@@ -18,7 +18,11 @@ import {
 } from "@opengeni/core";
 import { getSessionGitHubGatewayState } from "@opengeni/db";
 import {
+  isPersonalGitHubGatewayProxyClaims,
   openPersonalGitHubGitBrokerClaims,
+  PERSONAL_GITHUB_GIT_BROKER_TOKEN_TTL_SECONDS,
+  personalGitHubGatewayProxyClaims,
+  sealPersonalGitHubGitBrokerClaims,
   type PersonalGitHubGitBrokerClaims,
 } from "@opengeni/github";
 import type { Hono } from "hono";
@@ -88,6 +92,16 @@ export type PersonalGitHubGatewayServices = {
   resolveAuthority: (
     claims: PersonalGitHubGitBrokerClaims,
   ) => Promise<PersonalGitHubGatewayAuthority>;
+  /**
+   * A new pass for the same claims, lasting the full pass lifetime from now.
+   * Absent: passes are not renewed.
+   */
+  sealRenewedPass?: (claims: PersonalGitHubGitBrokerClaims) => {
+    pass: string;
+    expiresAt: string;
+    /** Seconds until `expiresAt`, so the proxy needs no clock parsing. */
+    expiresIn: number;
+  };
   /**
    * The `Authorization` header for one physical GitHub request, after the
    * authority (and `repositories` at `access`) was checked again.
@@ -166,6 +180,53 @@ export function registerPersonalGitHubGatewayRoutes(
       ),
     );
   }
+  // The gh proxy on a Connected Machine renews its pass here while a long
+  // command (`gh run watch`) runs.
+  app.post(`${PERSONAL_GITHUB_GATEWAY_PATH_PREFIX}pass`, (c) =>
+    handlePersonalGitHubGatewayPassRenewal(c.req.raw, services),
+  );
+}
+
+/**
+ * A fresh pass for the gh proxy on a Connected Machine: the same turn,
+ * attempt, connection and repositories, from now for the usual pass lifetime.
+ * Only the proxy's own pass is renewed, never a command's (which a process in
+ * the command could copy), and only while it is valid, for an attempt and
+ * connection that are still current, so a pass never outlives the attempt it
+ * was minted for. The new pass stays in the proxy's memory.
+ */
+export async function handlePersonalGitHubGatewayPassRenewal(
+  request: Request,
+  services: Pick<
+    PersonalGitHubGatewayServices,
+    "openClaims" | "resolveAuthority" | "sealRenewedPass"
+  >,
+): Promise<Response> {
+  if (!services.sealRenewedPass) return gatewayError(404, "Not Found");
+  const token = gatewayBearer(request.headers.get("authorization"));
+  const claims = token ? services.openClaims(token) : null;
+  if (!claims) return gatewayError(401, "GitHub access for this command is unavailable.");
+  if (!isPersonalGitHubGatewayProxyClaims(claims)) {
+    return gatewayError(403, "Only the gh proxy's pass is renewed.");
+  }
+  try {
+    await services.resolveAuthority(claims);
+  } catch (error) {
+    return authorityError(error);
+  }
+  return gatewayJson(200, services.sealRenewedPass(claims));
+}
+
+/** `claims` with a new gh proxy nonce, issued now for the full pass lifetime. */
+export function renewedPassClaims(
+  claims: PersonalGitHubGitBrokerClaims,
+  nowSeconds = Math.floor(Date.now() / 1_000),
+): PersonalGitHubGitBrokerClaims {
+  return {
+    ...personalGitHubGatewayProxyClaims(claims),
+    issuedAt: nowSeconds,
+    expiresAt: nowSeconds + PERSONAL_GITHUB_GIT_BROKER_TOKEN_TTL_SECONDS,
+  };
 }
 
 /** Gateway routes stream their own bounded bodies. */
@@ -178,18 +239,20 @@ function gatewayError(
   message: string,
   extra: Record<string, string> = {},
 ): Response {
-  return new Response(
-    JSON.stringify({ message, documentation_url: "https://docs.github.com/rest" }),
-    {
-      status,
-      headers: {
-        "cache-control": "no-store",
-        "content-type": "application/json; charset=utf-8",
-        "x-content-type-options": "nosniff",
-        ...extra,
-      },
+  return gatewayJson(status, { message, documentation_url: "https://docs.github.com/rest" }, extra);
+}
+
+/** A JSON answer the gateway builds itself, never cached or sniffed. */
+function gatewayJson(status: number, body: unknown, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      ...extra,
     },
-  );
+  });
 }
 
 class GatewayRepositoryDeniedError extends BrokerForbiddenError {}
@@ -1256,6 +1319,18 @@ export function personalGitHubGatewayServices(deps: ApiRouteDeps): PersonalGitHu
   return {
     openClaims,
     resolveAuthority,
+    ...(secret && deps.settings.githubPersonalOauthEnabled
+      ? {
+          sealRenewedPass: (claims: PersonalGitHubGitBrokerClaims) => {
+            const renewed = renewedPassClaims(claims);
+            return {
+              pass: sealPersonalGitHubGitBrokerClaims(secret, renewed),
+              expiresAt: new Date(renewed.expiresAt * 1_000).toISOString(),
+              expiresIn: renewed.expiresAt - renewed.issuedAt,
+            };
+          },
+        }
+      : {}),
     authorizeProviderRequest: async (authority, destinationUrl, toolName, repositories, options) =>
       await authorizePersonalGitHubProviderRequest(deps, {
         claims: authority.claims,

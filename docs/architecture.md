@@ -38,7 +38,7 @@ boundary and accounting semantics.
 
 ## 1. Startup
 
-Preflight: `scripts/run-development-stack.ts`; ownership: `scripts/dev-stack-lock.ts`; readiness: `scripts/dev-stack.sh`.
+Preflight: `scripts/run-development-stack.ts`; ownership: `scripts/dev-stack-lock.ts`; readiness: `scripts/dev-stack-readiness.sh`.
 
 Turn post-provision timing uses the existing startup events/metrics through
 `apps/worker/src/activities/agent-turn/sandbox-startup-phase.ts`. Lazy credential
@@ -433,7 +433,8 @@ Each live history and model of a session sends one stored system prompt and
 tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
 applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
 as appended history items, and compaction or a model switch starts the next
-epoch.
+epoch. Claude Messages epochs also keep the instruction block boundary, so
+the shared cache breakpoint survives worker restarts and renderer changes.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
@@ -510,6 +511,11 @@ event-write locks never read them. Only readers that return a complete
 `sessionSkillsColumn` in the same statement, and responses that never carry
 them (the compact chat projection) read with `skills: "omit"`. See
 [the measurements](benchmarks/session-skills-row-model.md).
+Tool catalog entries, recorded for every attempt and nearly identical across a
+workspace's sessions, can likewise live once per workspace in
+`workspace_content_blobs`, named by a session content blob row with a NULL
+value (see
+[workspace content blobs](session-storage-lifecycle.md#workspace-content-blobs)).
 Exact tool-name pages merge two disjoint ordered index branches in one statement:
 bounded non-null name projections and legacy/oversized-name fallbacks. Each
 branch retains its keyset and limit; names keep the database collation and no
@@ -1062,6 +1068,11 @@ every quiescent member (or operator authority), retains archives and records a
 permanent notice/warning for every member. The supported operator entry point is
 `scripts/operator/sandbox-recovery.ts`; see
 [current workspace recovery](run-lifecycle.md#current-workspace-retry-and-deliberate-empty-continuation).
+For [an independent concurrent tar](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy),
+an operator may bind an audited one-use hydration source to a specific lost
+Modal lineage. Only the selected session's normal worker can restore it to a
+new box. The copy never becomes a managed checkpoint; verified publication
+starts a new unsaved generation without replacing either archive slot.
 
 Opengeni compute (`compute`) is a managed sandbox whose provider session is the
 machine agent: leases, groups, setup and usage follow the managed path, while
@@ -2658,14 +2669,20 @@ Canonical: `packages/core/src/domain/github-action-policies.ts`,
 `apps/web/src/components/capabilities/use-github-integration.tsx`.
 
 Repositories mounted as the person (Your GitHub) reach GitHub through the API:
-Git through the personal smart-HTTP broker, and `gh` in managed sandboxes
-through the personal GitHub gateway, which adds the person's token per request
-and maps each REST or GraphQL request (and each push that deletes or rewrites a
-ref) to the same `github_personal` action policy, recording asks in
-`connector_action_requests`. Canonical: `apps/api/src/routes/personal-github-git-broker.ts`,
+Git through the personal smart-HTTP broker, and `gh` through the personal
+GitHub gateway, which adds the person's token per request and maps each REST or
+GraphQL request (and each push that deletes or rewrites a ref) to the same
+`github_personal` action policy, recording asks in `connector_action_requests`.
+In managed sandboxes `gh` reaches the gateway through a wrapper; on Connected
+Machines whose agent advertises `github_gateway_proxy`, through a proxy the
+agent runs for each command (`ExecRequest.github_gateway`), with the
+per-command pass the worker and `run_on` mint. Canonical:
+`apps/api/src/routes/personal-github-git-broker.ts`,
 `apps/api/src/routes/personal-github-gateway.ts`,
-`apps/api/src/integrations/github-gateway-requests.ts`, and the `gh` wrapper in
-`packages/runtime/src/index.ts`; see [`personal-github.md`](personal-github.md).
+`apps/api/src/integrations/github-gateway-requests.ts`, the `gh` wrapper in
+`packages/runtime/src/index.ts`, `packages/core/src/git-credentials/` and
+`agent/crates/opengeni-agent-platform/src/github_gateway.rs`; see
+[`personal-github.md`](personal-github.md).
 
 Canonical: [`capabilities.md`](capabilities.md),
 [`integrations-design.md`](integrations-design.md),
@@ -3291,6 +3308,13 @@ image updates. Admission locks and checks provider identity; replacements and
 capture/rotation bypasses are forbidden. New work enforces the deployment image.
 See `docs/run-lifecycle.md` for rotation and capture ordering.
 
+Background commands still running at turn end keep their attempt's renewable
+Azure/GCP identity files. The finalizer writes a narrowed generation (in-box
+compare-and-set, so a successor attempt's generation wins) and starts one
+workflow per attempt on `-background-credentials-v1` (control worker). It
+renews them on the exact leased box until no background command runs there,
+then removes them ([credentials.md](credentials.md#cloud-identities)).
+
 Retained Modal commands own authenticated task-router byte offsets. Output/cursor
 commit atomically under expected-cursor fences; losing readers reread without
 duplicating output or settling uncaptured tails. Router credentials remain in
@@ -3355,7 +3379,7 @@ Turn-end review capture yields to queued turns and fences late commits. Its canc
 | Postgres | Sessions, turns, attempts, events, authority, configuration, ledgers, goals, usage, and workflow obligations | Durable system of record |
 | Temporal | Long-lived orchestration and activity dispatch | Reconstructs behavior from workflow history plus Postgres activities |
 | NATS Core | Live fanout, invalidation, request/reply, and Connected Machine transport | Reconnect and rebuild from durable truth |
-| Object storage | Files, generated media, recordings, exports, retained evidence, and portable sandbox archives | Provider durability plus Postgres ownership receipts |
+| Object storage | Files, generated media, recordings, exports, retained evidence, archived chats and portable sandbox archives | Provider durability, Postgres ownership receipts and [independent object backups](backups.md#archived-chats-need-object-storage) |
 | Sandbox/provider storage | Live workspace and optional native checkpoints | Must be fenced and represented by durable lease/checkpoint evidence |
 | Search indexes | Canonical Knowledge retrieval projections | Rebuildable from authorized source records |
 

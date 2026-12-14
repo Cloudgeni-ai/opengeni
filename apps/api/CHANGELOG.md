@@ -1,5 +1,423 @@
 # @opengeni/api-router
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.56.0
+- @opengeni/artifact-tool@6.56.0
+- @opengeni/capabilities@6.56.0
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/core@6.56.0
+- @opengeni/db@6.56.0
+- @opengeni/decisions@6.56.0
+- @opengeni/documents@6.56.0
+- @opengeni/events@6.56.0
+- @opengeni/github@6.56.0
+- @opengeni/interaction@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/runtime@6.56.0
+- @opengeni/storage@6.56.0
+- @opengeni/tool-gateway@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/vaults-bitwarden@6.56.0
+- @opengeni/vaults-keeper@6.56.0
+- @opengeni/vaults-onepassword@6.56.0
+- @opengeni/vaults-protonpass@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/db@6.55.1
+  - @opengeni/artifact-tool@6.55.1
+  - @opengeni/capabilities@6.55.1
+  - @opengeni/codemode@6.55.1
+  - @opengeni/codex@6.55.1
+  - @opengeni/config@6.55.1
+  - @opengeni/core@6.55.1
+  - @opengeni/decisions@6.55.1
+  - @opengeni/documents@6.55.1
+  - @opengeni/events@6.55.1
+  - @opengeni/github@6.55.1
+  - @opengeni/interaction@6.55.1
+  - @opengeni/observability@6.55.1
+  - @opengeni/runtime@6.55.1
+  - @opengeni/storage@6.55.1
+  - @opengeni/tool-gateway@6.55.1
+  - @opengeni/vaults@6.55.1
+  - @opengeni/vaults-bitwarden@6.55.1
+  - @opengeni/vaults-keeper@6.55.1
+  - @opengeni/vaults-onepassword@6.55.1
+  - @opengeni/vaults-protonpass@6.55.1
+  - @opengeni/agent-proto@6.55.1
+  - @opengeni/network@6.55.1
+  - @opengeni/xai-subscription@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/db@6.55.0
+  - @opengeni/codemode@6.55.0
+  - @opengeni/runtime@6.55.0
+  - @opengeni/artifact-tool@6.55.0
+  - @opengeni/capabilities@6.55.0
+  - @opengeni/codex@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/core@6.55.0
+  - @opengeni/decisions@6.55.0
+  - @opengeni/documents@6.55.0
+  - @opengeni/events@6.55.0
+  - @opengeni/github@6.55.0
+  - @opengeni/interaction@6.55.0
+  - @opengeni/observability@6.55.0
+  - @opengeni/storage@6.55.0
+  - @opengeni/tool-gateway@6.55.0
+  - @opengeni/vaults@6.55.0
+  - @opengeni/vaults-bitwarden@6.55.0
+  - @opengeni/vaults-keeper@6.55.0
+  - @opengeni/vaults-onepassword@6.55.0
+  - @opengeni/vaults-protonpass@6.55.0
+  - @opengeni/agent-proto@6.55.0
+  - @opengeni/network@6.55.0
+  - @opengeni/xai-subscription@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- cd13eab: An agent chat using a browser or Desktop that another chat opened on a Connected Machine (a child given its parent's, say) now reaches it through its own chat whenever its own chat works on that machine, even while the opening chat works there too. Before, its requests went through the opening chat, where a personal (Only me) machine refused the agent's attempt and the agent was told the machine was offline. When the agent's own chat works elsewhere and the machine is connected, it now gets the existing answer that names the machine and says to switch to it, instead of "offline".
+- db7b80e: Session events carry assistant answers without the private-use web-search citation handles (U+E200 `cite` ... U+E201, or an unclosed one that a space or line break ends) that Codex and ChatGPT-subscription models can emit with no annotations to resolve them, and without the tracking hosted web search adds to the links it returns (`utm_source=openai` or a ChatGPT value, with its `_t_q`); every other part of a link stays byte for byte. Completed message text and `turn.completed` output and reply are cleaned where events are written, and streamed message deltas are cleaned in the worker even when a handle or a link is split across fragments, so `GET /v1/sessions/:id/events`, live subscriptions, published app viewers and integrations read clean text. Model history keeps the provider's exact bytes, so prompt caching and Responses WebSocket continuation are unaffected. The new `@opengeni/contracts/provider-answer-text` exports `withoutProviderAnswerMarkup`, `withoutProviderAnswerMarkupInEventPayload`, `ProviderAnswerMarkupStream` and `ProviderAnswerMarkupDeltaFilter`; `provider-citation-handles` adds `ProviderCitationHandleStream` and `citation-urls` adds `ProviderTrackingStream`. Integrators can use `withoutProviderAnswerMarkup` for events stored by earlier releases.
+- 7462905: The realtime voice's instructions cover two cases it got wrong. When speech recognition turns the agent's name into a similar-sounding one, the voice now treats it as being addressed and just answers, instead of saying that isn't its name. A request that seems to reach beyond the conversation, such as passing feedback to the developers, is now explicitly passed on like any other: the voice never says it can't do something it passes on, and may say it is passing it on. Only the voice's own fixed instructions change; a call's instructions stay constant for that call.
+- ed72afc: The session_queue_message and session_steer tool descriptions now tell agents to message another agent only when it needs to act or answer, and to quote a person's own words when relaying their direction. The session_events description says how to reread a whole conversation: page through the default view and keep notes outside the context.
+- Updated dependencies [50d660f]
+- Updated dependencies [7dbe138]
+- Updated dependencies [f433c7e]
+- Updated dependencies [cc0e031]
+- Updated dependencies [e93f90b]
+- Updated dependencies [c02efe0]
+- Updated dependencies [793550d]
+- Updated dependencies [6f41c83]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [53a8436]
+- Updated dependencies [6a5dc12]
+  - @opengeni/runtime@6.54.0
+  - @opengeni/config@6.54.0
+  - @opengeni/core@6.54.0
+  - @opengeni/contracts@6.54.0
+  - @opengeni/db@6.54.0
+  - @opengeni/storage@6.54.0
+  - @opengeni/observability@6.54.0
+  - @opengeni/tool-gateway@6.54.0
+  - @opengeni/documents@6.54.0
+  - @opengeni/github@6.54.0
+  - @opengeni/artifact-tool@6.54.0
+  - @opengeni/capabilities@6.54.0
+  - @opengeni/codemode@6.54.0
+  - @opengeni/codex@6.54.0
+  - @opengeni/decisions@6.54.0
+  - @opengeni/events@6.54.0
+  - @opengeni/interaction@6.54.0
+  - @opengeni/vaults@6.54.0
+  - @opengeni/vaults-bitwarden@6.54.0
+  - @opengeni/vaults-keeper@6.54.0
+  - @opengeni/vaults-onepassword@6.54.0
+  - @opengeni/vaults-protonpass@6.54.0
+  - @opengeni/agent-proto@6.54.0
+  - @opengeni/network@6.54.0
+  - @opengeni/xai-subscription@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- 0ff0917: Send the full context for an outgoing voice call before prompting the voice to speak once. Ask it to introduce itself by name or role, explain the purpose and check conflicting verification details before asking the person to act.
+- Updated dependencies [17a3720]
+- Updated dependencies [4f0231a]
+- Updated dependencies [01fc90c]
+- Updated dependencies [0ff0917]
+  - @opengeni/db@6.53.1
+  - @opengeni/core@6.53.1
+  - @opengeni/runtime@6.53.1
+  - @opengeni/documents@6.53.1
+  - @opengeni/events@6.53.1
+  - @opengeni/codemode@6.53.1
+  - @opengeni/agent-proto@6.53.1
+  - @opengeni/artifact-tool@6.53.1
+  - @opengeni/capabilities@6.53.1
+  - @opengeni/codex@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/decisions@6.53.1
+  - @opengeni/github@6.53.1
+  - @opengeni/interaction@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/observability@6.53.1
+  - @opengeni/storage@6.53.1
+  - @opengeni/tool-gateway@6.53.1
+  - @opengeni/vaults@6.53.1
+  - @opengeni/vaults-bitwarden@6.53.1
+  - @opengeni/vaults-keeper@6.53.1
+  - @opengeni/vaults-onepassword@6.53.1
+  - @opengeni/vaults-protonpass@6.53.1
+  - @opengeni/xai-subscription@6.53.1
+
+## 6.53.0
+
+### Patch Changes
+
+- f8d9edf: gh on a Connected Machine keeps acting as the person for as long as a command runs, such as `gh run watch`. The machine's gh proxy gets its own pass, sent beside the command and never put in its environment, and renews it at the new `POST /v1/github/personal/gateway/pass` route while the command runs. The gateway renews only such a proxy pass, never a command's own pass, and only while it is valid for an attempt and connection that are still current, so renewal ends with the chat turn that started the command. A refused renewal is retried while the current pass lasts, so one failed check doesn't end it. Renewed passes stay in the proxy's memory.
+
+  A `run_on` command carrying the person's Your GitHub to a machine whose connector has no gh proxy now runs with gh blocked (`GH_TOKEN` and `GH_CONFIG_DIR` replaced; `GITHUB_TOKEN` is kept for other programs, since gh prefers `GH_TOKEN`), instead of letting gh use the machine's own login, and its result's `githubNote` says so and to update the connector. Commands without Your GitHub are unchanged.
+
+  The gh version check no longer fails a command closed when gh runs and fails (a broken version manager shim, a `gh.ps1` the execution policy refuses): such a gh can't use the command's login, so the proxy starts and the command keeps its tokens. A gh that can't be started still fails closed, and the fail-closed environment no longer removes the command's `GITHUB_TOKEN` (the placeholder `GH_TOKEN` takes precedence in gh). On Windows, the proxy's directory gets an owner-only access list and its sockets are created non-inheritable and never duplicated.
+
+  - `@opengeni/runtime`: Connected Machine sessions take `githubGatewayRequired`, and exec results report `ghWithoutProxy`.
+  - `@opengeni/core`: `RunOnResult.githubNote`, `GH_BLOCKED_ON_OLDER_CONNECTOR` and `personalGitHubGatewayProxyPass`.
+  - `@opengeni/agent-proto`: `GitHubGatewayProxy.pass`, the proxy's own pass.
+  - `@opengeni/github`: `PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX`, `isPersonalGitHubGatewayProxyClaims`, `personalGitHubGatewayProxyClaims` and `sealPersonalGitHubGatewayProxyPass`.
+
+- 48de3a3: Distinguish unmet browser visibility waits from controller timeouts in operator telemetry. Failed browser and computer operations now log their reason and hashed workspace and session lookup keys, including for HTTP 200 receipts. Client responses are unchanged.
+- Updated dependencies [202ba39]
+- Updated dependencies [5c73aa3]
+- Updated dependencies [d55eb56]
+- Updated dependencies [1b2f0ba]
+- Updated dependencies [ebd90b4]
+- Updated dependencies [f8d9edf]
+- Updated dependencies [e046b81]
+- Updated dependencies [247c09e]
+- Updated dependencies [cf7086d]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [e826d80]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [a261f01]
+- Updated dependencies [6385d9e]
+- Updated dependencies [41e3736]
+- Updated dependencies [79767a9]
+- Updated dependencies [d1b36e0]
+- Updated dependencies [48de3a3]
+- Updated dependencies [76c1c1c]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/runtime@6.53.0
+  - @opengeni/codex@6.53.0
+  - @opengeni/db@6.53.0
+  - @opengeni/config@6.53.0
+  - @opengeni/core@6.53.0
+  - @opengeni/observability@6.53.0
+  - @opengeni/agent-proto@6.53.0
+  - @opengeni/github@6.53.0
+  - @opengeni/artifact-tool@6.53.0
+  - @opengeni/capabilities@6.53.0
+  - @opengeni/codemode@6.53.0
+  - @opengeni/decisions@6.53.0
+  - @opengeni/documents@6.53.0
+  - @opengeni/events@6.53.0
+  - @opengeni/interaction@6.53.0
+  - @opengeni/storage@6.53.0
+  - @opengeni/tool-gateway@6.53.0
+  - @opengeni/vaults@6.53.0
+  - @opengeni/vaults-bitwarden@6.53.0
+  - @opengeni/vaults-keeper@6.53.0
+  - @opengeni/vaults-onepassword@6.53.0
+  - @opengeni/vaults-protonpass@6.53.0
+  - @opengeni/network@6.53.0
+  - @opengeni/xai-subscription@6.53.0
+
+## 6.52.0
+
+### Minor Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+### Patch Changes
+
+- a0f5d3c: computer_open tells an agent how to reach another machine's screen without sandbox_swap: its description names the `connected_machine` placement and says the sandboxId comes from the machines interaction_discover lists in its default scope. A computer_open with an `attached_device` placement whose Chrome profile can't be reached now names the person's online computers with their placements, when there are any, instead of only showing the Chrome reconnect card. With none online the refusal and its card are unchanged. The API's refusal on a headless machine names the same `connected_machine` route instead of sandbox_swap.
+- Updated dependencies [79ae8ba]
+- Updated dependencies [d6d9046]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [a0f5d3c]
+- Updated dependencies [bbf7e3c]
+- Updated dependencies [626b967]
+- Updated dependencies [42cc004]
+- Updated dependencies [4c50164]
+- Updated dependencies [989f5d2]
+- Updated dependencies [96d2089]
+- Updated dependencies [289fba6]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/core@6.52.0
+  - @opengeni/db@6.52.0
+  - @opengeni/runtime@6.52.0
+  - @opengeni/artifact-tool@6.52.0
+  - @opengeni/capabilities@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/decisions@6.52.0
+  - @opengeni/documents@6.52.0
+  - @opengeni/events@6.52.0
+  - @opengeni/github@6.52.0
+  - @opengeni/interaction@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/storage@6.52.0
+  - @opengeni/tool-gateway@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/vaults-bitwarden@6.52.0
+  - @opengeni/vaults-keeper@6.52.0
+  - @opengeni/vaults-onepassword@6.52.0
+  - @opengeni/vaults-protonpass@6.52.0
+  - @opengeni/agent-proto@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/db@6.51.1
+  - @opengeni/core@6.51.1
+  - @opengeni/documents@6.51.1
+  - @opengeni/events@6.51.1
+  - @opengeni/agent-proto@6.51.1
+  - @opengeni/artifact-tool@6.51.1
+  - @opengeni/capabilities@6.51.1
+  - @opengeni/codemode@6.51.1
+  - @opengeni/codex@6.51.1
+  - @opengeni/config@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/decisions@6.51.1
+  - @opengeni/github@6.51.1
+  - @opengeni/interaction@6.51.1
+  - @opengeni/network@6.51.1
+  - @opengeni/observability@6.51.1
+  - @opengeni/runtime@6.51.1
+  - @opengeni/storage@6.51.1
+  - @opengeni/tool-gateway@6.51.1
+  - @opengeni/vaults@6.51.1
+  - @opengeni/vaults-bitwarden@6.51.1
+  - @opengeni/vaults-keeper@6.51.1
+  - @opengeni/vaults-onepassword@6.51.1
+  - @opengeni/vaults-protonpass@6.51.1
+  - @opengeni/xai-subscription@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 68d6d49: Agents can now work in several GitHub repositories. Choose them once on the agent, in its form, on its page's Repositories section, or in a ready-made agent's setup, and every chat and run of the agent opens all of them: chats people start with it, scheduled and event runs, Slack chats and delegated chats. A job that spans several repositories needs one trigger, not one per repository.
+
+  - `repositories` on agents (at most 10). Create, template add and `PATCH /agents/:id` take `{ githubRepositoryId, githubInstallationId }`; a new one must be in the workspace's GitHub connection and is stored with GitHub's name and default branch. Migration 1986 adds the column (empty for existing agents).
+  - A schedule no longer asks for a repository. A GitHub trigger of an agent with repositories starts only for events about them unless the trigger names its own; the event's repository is still checked out.
+  - A ready-made agent whose template needs a repository needs at least one, and Enable's step is now Repositories with a multi-select. Turning one of its automations on (create, edit, resume, an admin's resume) is refused with `agent_setup_incomplete` while neither the agent nor the automation has a repository (an automation that starts only on GitHub events opens each event's repository, and one that posts into an existing chat uses that chat's, so both count). An edit of an active automation is refused when it takes away the repository its runs had.
+  - The agent page's per-repository trigger matrix is replaced by the agent's own list. Triggers saved with a repository condition, and schedules saved with a repository, keep working as before.
+
+### Patch Changes
+
+- 732ed75: gh on a Connected Machine now acts as the person for a chat with repositories attached through Your GitHub, as it does in a managed sandbox, when the machine's agent supports it. Such an agent advertises `Capabilities.github_gateway_proxy`; each of the chat's commands then carries `ExecRequest.github_gateway`, and the agent runs a GitHub gateway proxy private to that command, so gh reaches GitHub only through the Opengeni personal gateway with the command's short-lived pass, never the machine's own login. No Node.js or Bun is needed on the machine. When the person's identity can't be used, gh fails with the same reason and reconnect link as Git. Older agents keep the machine's own gh login, and the workspace layout says which applies. `run_on` exec from an exact agent attempt now carries the same Your GitHub Git (and gh) environment as that attempt's commands.
+
+  - `@opengeni/agent-proto`: `Capabilities.github_gateway_proxy` and `ExecRequest.github_gateway` (`GitHubGatewayProxy`).
+  - `@opengeni/runtime`: `takeGitHubGatewayRequest`, `githubGatewayRequestEnvironment` and `GITHUB_GATEWAY_REQUEST_ENV`; Connected Machine sessions take `githubGatewayProxySupported`; `workspaceFilesystemLayout` takes `connectedMachineGitHubGateway`.
+  - `@opengeni/core`: `@opengeni/core/git-credentials` holds the run Git credential minter and the Connected Machine Your GitHub environment, and adds `personalGitExecEnvironmentForAttempt` for `run_on`.
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [732ed75]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/core@6.51.0
+  - @opengeni/db@6.51.0
+  - @opengeni/agent-proto@6.51.0
+  - @opengeni/runtime@6.51.0
+  - @opengeni/artifact-tool@6.51.0
+  - @opengeni/capabilities@6.51.0
+  - @opengeni/codemode@6.51.0
+  - @opengeni/codex@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/decisions@6.51.0
+  - @opengeni/documents@6.51.0
+  - @opengeni/events@6.51.0
+  - @opengeni/github@6.51.0
+  - @opengeni/interaction@6.51.0
+  - @opengeni/observability@6.51.0
+  - @opengeni/storage@6.51.0
+  - @opengeni/tool-gateway@6.51.0
+  - @opengeni/vaults@6.51.0
+  - @opengeni/vaults-bitwarden@6.51.0
+  - @opengeni/vaults-keeper@6.51.0
+  - @opengeni/vaults-onepassword@6.51.0
+  - @opengeni/vaults-protonpass@6.51.0
+  - @opengeni/network@6.51.0
+  - @opengeni/xai-subscription@6.51.0
+
+## 6.50.0
+
+### Minor Changes
+
+- 44f6a85: A shared app data sync can run its own app's server code on the sync's schedule, with no chat. Set the sync's tool to `opengeni/app_server_run` with the request's `path` and `method` as arguments; each run is recorded as an app server run with trigger `sync`.
+
+### Patch Changes
+
+- 3b0dccb: A provider-deadline or idle browser save whose controller no longer has the browser (404 "browser session not found" or "browser session is not active") now ends the browser as `lost` (`controller_resource_missing`), as a person's suspend already did, instead of returning it to `active`. The reaper then releases its interaction holder on its next sweep, so the box is no longer pinned until the provider deadline and the mandatory deadline save can run. The missing-controller check moved to `@opengeni/runtime` so both paths share it.
+- c94d160: Searching messages across a workspace (`searchSessionMessages` without `sessionId`) stays fast in large workspaces. Before, a short or common query read every matching message in the workspace before the first result, so it could take seconds or hit the statement timeout. A rare literal is now ranked from the trigram index in one statement; a common one walks chats in bounded chunks and stops when the page is full. Chats are found in key ranges sized from measured time, so a workspace where the searcher can see few chats still answers each page within the budget. Results stay exact and pagination still reaches all history; with `order: "newest"`, chats that become active while the search pages are visited at the end.
+
+  `groupBy: "session"` now accepts `order: "newest"` (it returned HTTP 400), which returns the most recently active matching chats first. "Search messages for …" in ⌘K uses it, and falls back to the previous order against a server that rejects it. Existing requests keep their order: the default `oldest` and ungrouped `newest` stay in session id order.
+
+  The optional `recentSessions` field (1–500, with `order: "newest"` and no `sessionId`) searches only that many of the searcher's most recently active chats. From three characters, ⌘K uses it to list a few matching messages from the 500 most recent chats as you type; choosing one opens the chat at that message. A server that doesn't accept the field lists none.
+
+  Workspace cursors from older servers still finish in their original order. A workspace cursor from a new server sent to an older one during a rolling deploy is rejected as an invalid cursor (HTTP 400), so that search starts again.
+
+  The agent tool `session_events` takes an optional `query`: it finds the chat's user and assistant messages containing that literal text, newest first, and returns each one's sequence and a snippet.
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [3b0dccb]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/runtime@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/db@6.50.0
+  - @opengeni/core@6.50.0
+  - @opengeni/artifact-tool@6.50.0
+  - @opengeni/capabilities@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/decisions@6.50.0
+  - @opengeni/documents@6.50.0
+  - @opengeni/events@6.50.0
+  - @opengeni/github@6.50.0
+  - @opengeni/interaction@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/storage@6.50.0
+  - @opengeni/tool-gateway@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/vaults-bitwarden@6.50.0
+  - @opengeni/vaults-keeper@6.50.0
+  - @opengeni/vaults-onepassword@6.50.0
+  - @opengeni/vaults-protonpass@6.50.0
+  - @opengeni/agent-proto@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
 ## 6.49.0
 
 ### Minor Changes

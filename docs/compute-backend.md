@@ -120,9 +120,15 @@ twice that, by time and never by count, and carries those ids across an
 in-place update. A late or duplicate start of a released operation is answered
 as released.
 
-The only timers that message an agent are the op stream's credit acks and
-silence probes, and they run only while a call is attached to a running
-command; they stop when the call returns or yields. Screen-control renewal
+The API renews a working or waiting session's browser hold through the same
+no-wake transport. A warm lease can belong to a sleeping sandbox. The hold
+uses the current agent connection only; if the agent or controller is absent,
+asleep or lacks native browser HTTP, the hold lapses normally. It never starts
+a controller or falls back to a command. An actual browser action can still
+wake the sandbox.
+
+The op stream's credit acks and silence probes run only while a call is
+attached to a running command; they stop when the call returns or yields. Screen-control renewal
 needs `credential_renew` (false for compute agents), the automatic updater
 skips sandbox enrollments, and machine routes list machines only.
 
@@ -438,8 +444,10 @@ change to compute.
 
 ## Docker
 
-The headless image (`docker/sandbox.Dockerfile`) ships Docker Engine with
-Compose and Buildx. A sandbox has no service manager, and a daemon an agent
+Both sandbox images ship Docker Engine with Compose and Buildx: the headless
+image (`docker/sandbox.Dockerfile`) and the desktop image
+(`docker/desktop.Dockerfile`), which a deployment with the desktop on boots
+for every compute chat. A sandbox has no service manager, and a daemon an agent
 starts with `dockerd &` ends with that command, so `docker/opengeni-docker`
 (installed as `/usr/local/bin/docker`, ahead of the CLI) starts the engine on
 the first docker command that needs it, in a session of its own with a clean
@@ -450,8 +458,25 @@ current context other than `default`) leave the local engine alone. Its log is
 `/var/log/opengeni-dockerd.log`. Libraries that talk to the socket directly
 (testcontainers, dockerode, the Python Docker SDK) do not start the engine;
 run any docker command, such as `docker info`, first. Images and volumes live
-on the sandbox's own disk (`OPENGENI_COMPUTE_DISK_MIB`). The desktop image
-does not ship Docker.
+on the sandbox's own disk (`OPENGENI_COMPUTE_DISK_MIB`). Nothing starts the
+engine at boot. Where the desktop image runs outside compute, on Modal's
+gVisor sandboxes, the engine cannot start (no overlay mounts, no iptables
+NAT); a docker command that needs it fails within seconds with the engine's
+own last log lines, and commands that need no engine still work.
+
+x11vnc (5900) listens on loopback only. noVNC (6080) and ttyd (7681) listen
+on every IPv4 interface for the provider tunnels that reach them, so before
+the wrapper starts the engine it refuses connections from Docker's IPv4
+bridges (`docker0`, `br-*`) to 5900, 6080 and 7681, plus any other valid
+port the image's `OPENGENI_DESKTOP_STREAM_PORT` or
+`OPENGENI_TERMINAL_STREAM_PORT` names. They are closed to IPv6 only because they listen
+on IPv4 only; the wrapper's ip6tables rules do not apply on compute, whose
+kernel has no IPv6 filter table. Not fenced: containers on the host's
+network (`--network host`, Compose `network_mode: host`) and an engine
+started without the wrapper (`dockerd &`). Every other port on the box stays
+reachable from containers. Image pulls from Docker Hub are anonymous and
+share the hosts' public addresses, so they can hit Docker Hub's pull rate
+limits; `docker login` lifts that.
 
 ## Configuration
 
@@ -464,7 +489,7 @@ does not ship Docker.
 | `OPENGENI_COMPUTE_DISK_MIB` | How long each new sandbox's disk is (its image's length when unset). Its host books the whole length while the sandbox runs; at rest the disk holds only what its files use. Sandboxes made before a change keep their length |
 | `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` | Offers the large size (below) with this much memory. Unset: no large size, and nothing else changes |
 | `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB` | The rest of the large shape: unset processors and disk keep their standard values, unset requests scale with the box |
-| `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` | How many new large boxes one organization can start while it runs that many (default 3; 0 for none); waking a sleeping large box is never limited |
+| `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` | How many new large boxes one organization can start while it runs that many (default 3; 0 for none). Wakes are not capped; the plan's running-box limit bounds them, where a large box counts as its factor (2 for twice the memory) |
 | `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` | The longest a running sandbox's disk grows to on demand (default `32768`; `0` turns growth off). See "Disks grow on demand" below |
 | `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
 
@@ -503,13 +528,17 @@ large one and pay for it.
   like the running-box limits, not a sleeping one no turn holds) under the
   same organization lock as the running-box limits, for turns and for opening
   a desktop, terminal or file editor alike. A box past the cap, or one whose
-  count cannot be read, is made at the standard size. A sleeping large box
-  holds no slot, and it wakes at its own size even when the organization is
-  at the cap: a wake is never refused, delayed or resized for it (resizing
-  would end the programs it keeps in memory), so an organization can briefly
-  run more large boxes than the cap until some sleep again. The count runs
-  workspace by workspace until the organization-wide count (migration 1982,
-  created without runtime EXECUTE) is granted by a later migration.
+  count cannot be read, is made at the standard size. The cap limits new
+  large boxes only. A sleeping large box holds no slot, and it wakes at its
+  own size even when the organization is at the cap (resizing would end the
+  programs it keeps in memory), so an organization can briefly run more large
+  boxes than the cap until some sleep again. Wakes are bounded by the plan's
+  running-box limit instead, where a large box counts as its factor (below).
+  The count is one organization-wide read under the organization lock
+  (migration 1982, granted by 1996). In the running-box limit each large box
+  weighs the current large factor, not the one recorded on it, so after the
+  large settings change, running boxes weigh the new factor; billing uses
+  each box's recorded shape.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place
@@ -542,8 +571,14 @@ large one and pay for it.
   report that sums them (the daily box-time budgets, the card-trial budget,
   the workspace monthly warm cap and Insights warm time, captioned as
   standard-sandbox hours where the large size is offered) therefore weighs
-  a large box by its factor. The running-box limits count boxes, so a large
-  box counts once there; the cap above bounds how many of them are large. A
+  a large box by its factor. So does the organization's running-box limit
+  (`runningBoxesPerOrganization`) where the large size is offered: a large
+  box counts as its factor in standard boxes (2 for twice the memory), so
+  waking sleeping large boxes cannot take an organization past its plan's
+  limit. A wake that would pass it waits (a turn) or is refused (a viewer or
+  other holder), as at that limit before, and a new large box that would pass
+  it is made standard. A count that cannot be read counts each box once, as
+  before. The per-person and young-organization limits still count boxes. A
   large request that fell back is metered and billed as standard. Nothing
   changes for sessions that do not ask.
 - **Known limits.** A large box that slept and was evicted wakes at its own

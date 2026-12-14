@@ -36,6 +36,14 @@ export type UseSessionResult<S extends Session = FullSession> = {
   error: Error | null;
   /** Monotonic revision of accepted authoritative detail reads. */
   readRevision: number;
+  /**
+   * Revision of the newest accepted read this visit started itself, not one
+   * taken from a read started ahead of the open (on hover); 0 until then.
+   * What the chat looked like before the person opened it can draw the page,
+   * but only this decides what may happen without them asking (a long paste
+   * uploading as a file).
+   */
+  ownReadRevision: number;
   /** Causal generation captured when the accepted network read started. */
   readGeneration: number;
   refresh: () => Promise<void>;
@@ -83,6 +91,8 @@ function isSessionDetailEvent(event: Pick<SessionEvent, "type" | "payload">): bo
     event.type.startsWith("session.command.") ||
     event.type.startsWith("session.wait.") ||
     event.type === "session.status.changed" ||
+    // Who can see the chat changed (shared or Only me).
+    event.type === "session.visibility.changed" ||
     event.type === "system.update.pending"
   );
 }
@@ -117,12 +127,16 @@ export function useSession(
         return null;
       }
       let readGeneration = 0;
+      let adopted = false;
       const opening = openedSessionRef.current !== sessionId;
       openedSessionRef.current = sessionId;
       // The live stream's head read joins this read (see session-detail-read).
       const fetched = await readFreshSessionDetail(client, workspaceId, sessionId, {
         signal,
         opening,
+        onAdoptedPrefetch: () => {
+          adopted = true;
+        },
         onRequestStart: (startedAt) => {
           readGeneration = beginRead?.(startedAt) ?? ++nextReadGeneration.current;
         },
@@ -133,6 +147,7 @@ export function useSession(
         session: fetched,
         revision: ++nextReadRevision.current,
         readGeneration,
+        adopted,
       };
     },
     [beginRead, client, workspaceId, sessionId],
@@ -161,7 +176,14 @@ export function useSession(
   );
   const base = data?.session ?? null;
   const readRevision = data?.revision ?? 0;
+  const ownReadRevision = data && !data.adopted ? data.revision : 0;
   const readGeneration = data?.readGeneration ?? 0;
+  // A read taken from the hover prefetch draws at once; confirm it with one
+  // read of this visit's own.
+  const adoptedRevision = data?.adopted ? data.revision : 0;
+  useEffect(() => {
+    if (adoptedRevision > 0) void refresh();
+  }, [adoptedRevision, refresh]);
   // The override only ever carries title/titleSource patches; it is reset on
   // every fresh load so it can never go stale against the server snapshot.
   const session = useMemo(
@@ -244,6 +266,7 @@ export function useSession(
     loading: loading && retained === null,
     error,
     readRevision,
+    ownReadRevision,
     readGeneration,
     refresh,
     updateTitle,

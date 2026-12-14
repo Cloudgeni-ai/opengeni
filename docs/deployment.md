@@ -80,9 +80,9 @@ for each page, as the complete list always has. Grant it in a rolling
 migration once a release containing 1917 is the pinned previous release
 ([expand/contract](migrations-expand-contract.md)). No configuration is needed.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968, 1989)
 
-All five migrations are rolling. Routines the migration owner owns run as the
+All six migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
 for tables, views and types unless the routine's `search_path` lists `pg_temp`
 last. `1866_owner_routines_temp_schema_last.sql` lists it last on every owner
@@ -107,7 +107,11 @@ still pins a path without it, so an install where 1866 left one alone gets a
 second pass. On an install whose data schema is `public` this includes any
 function there that the migration owner owns and that pins a path. After it,
 every owner routine that pins a path lists `pg_temp` last. It too logs
-`left alone` for a routine it skips.
+`left alone` for a routine it skips. From the release with 1989 readiness
+accepts only `pg_catalog, pg_temp` for those 27 routines (and only
+`pg_catalog, <data schema>, pg_temp` for the maintenance-probe routines), so
+an install where 1931 left one alone fails `db:assert-runtime-posture` in the
+migration job until its path is fixed.
 
 `1968_runtime_role_owner_trigger_execute.sql` (rolling) revokes EXECUTE from
 PUBLIC and the application roles on the trigger functions the migration owner
@@ -127,6 +131,21 @@ schema whose revisions table has such an owner. Readiness from @opengeni/db
 serving; an install still on an older release should drain its old pods
 before this migration runs. On a `public` install the revoke covers every
 trigger function the migration owner owns in that schema.
+
+`1989_runtime_role_owner_trigger_execute_rest.sql` (rolling) revokes the
+grants 1968 kept: EXECUTE for PUBLIC and the application roles on every
+trigger function the migration owner owns in the data schema and the
+`opengeni_` schemas, and on
+`opengeni_private.ensure_workspace_session_activity_revision`. Readiness from
+@opengeni/db 6.48.0 (the release with 1968) requires neither; readiness from
+6.15.0 to 6.47.0 reports them as degraded and keeps serving. Role
+provisioning revokes the same grants on every run, so it also clears the
+default PUBLIC grant of a trigger function a later migration creates. From
+this release the strict posture check (`db:assert-runtime-posture`, the
+compatibility workflow) rejects runtime or PUBLIC EXECUTE on an owner trigger
+function or the seed. Running pods report it as degraded instead of going
+unready, because a later migration's new trigger function holds PUBLIC's
+default grant until role provisioning revokes it.
 
 `1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
 makes two `subscription_connections` policies look up the lifecycle routine
@@ -2853,6 +2872,54 @@ workflow failures remain visible in Actions. A short deployment-to-publication
 gap is intentional; Site builds can fail during that gap. Full official release
 publication and acceptance evidence remain separate.
 
+Each `publish-packages.yml` run first admits its source in the read-only "Admit
+publication" job (dispatched from `main`, reachable from `production`, no
+unconsumed changesets, source CI green, exact package plan for
+`expected_packages`), then waits for `package-release` approval. A newer
+admitted run whose source contains an older run's source supersedes it
+(`scripts/supersede-package-publications.ts`): it cancels older runs whose
+publish job is still parked (queued for the lock below or waiting for
+approval), and a superseded run that is approved anyway rechecks right before
+its first registry write and publishes nothing.
+
+Stable publication never moves npm `latest` back. A source with
+`scripts/npm-latest-guard.ts` publishes versions lower than the current
+`latest` under the `backfill` dist-tag. Every stable writer
+(`publish-packages.yml`, `publish-stable.yml`, `publish-cli.yml`, `release.yml`,
+`release-embedded.yml`) holds the shared `npm-stable-latest` concurrency group
+(`queue: max`, never cancelling), so reading `latest` and writing tags never
+interleave between them, and refuses before publishing an older source without
+the guard that would move `latest` back (`publish-cli.yml` refuses a CLI that is
+not newer). npm can acknowledge a write minutes before it moves `latest`, so
+each writer runs `npm-latest-guard.ts settle` from its own commit, still
+holding the group, right before its `latest` check and publishing, and always
+after publishing (also when the publish failed part way). It waits while npm
+shows a stable version above `latest`, published in the last hour, that no
+other dist-tag points at and that was published after the version `backfill`
+points at (that backfill's writer held the group and settled first; other tags
+such as `canary` vouch for nothing else). After publishing it also waits
+for npm to show every version this run may have written; the best-effort CLI
+is exempt only when the source recorded that it was never written. It fails
+after 10 minutes. npm can keep an accepted write invisible for longer, and it
+can still land and move `latest` later, so before approving another stable
+publication confirm on npm that the failed run's versions have appeared and
+`latest` is right. After
+deliberately moving `latest` back within an hour of a publication, tag the
+withdrawn version (for example `npm dist-tag add @opengeni/sdk@<version>
+withdrawn`), or stable publication waits for it. GitHub
+takes the group before environment approval, so a writer
+waiting for approval holds back the other stable writers until it is approved
+or rejected, or a newer `publish-packages.yml` run supersedes it. Canary
+publishing uses its own group. The best-effort unscoped `opengeni` CLI is
+published once, before `changeset publish`; an npm E409 for it counts as
+published only when npm serves that version with the same tarball integrity.
+
+A re-run keeps its original workflow, and so does a retained controller tag
+(`opengeni-release-head-<sha>`). A stable publication run or controller from
+before the shared lock neither holds it nor runs the guard: dispatch a new
+stable publication instead of re-running one from before it, and do not
+approve a release run dispatched from an older controller.
+
 `main` is the daily integration branch and remains GitHub's default branch.
 
 Site authoring installs exact registry versions. Stable builds use their source
@@ -2866,8 +2933,8 @@ the signed provenance names both; the run's head SHA is not the package source.
 Select the source-named artifact from the successful canonical publisher run.
 The artifact is uploaded by the run's credential-free `confirm` job once npm serves
 every accepted version. npm processes accepted writes asynchronously, sometimes for
-more than 18 minutes; if `confirm` fails because a version is still invisible after
-its 30-minute window, re-run that failed job. It publishes nothing and completes
+close to an hour; if `confirm` fails because a version is still invisible after
+its 90-minute window, re-run that failed job. It publishes nothing and completes
 the same run.
 Environment approval and ordinary image/CI/deployment checks remain mandatory.
 Split-source failed receipts use V2 and cannot use the existing V1 receipt-only
@@ -4164,7 +4231,7 @@ pool keeps its own fixed settings.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
-- `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` (default 4 on the turn worker,
+- `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` (default 8 on the turn worker,
   0 on the control worker) keeps at least that many worker connections open
   between turns by pinging idle ones before the idle timeout. It is a floor,
   not extra connections: connections in use count toward it, so each worker
@@ -4174,6 +4241,15 @@ pool keeps its own fixed settings.
   statement against a cold catalog cache, which made a session read about ten
   times slower (61 ms instead of 5 ms locally) and turns usually arrive less
   often than the idle timeout. The lifetime still recycles these connections.
+  The default is the number of connections one turn's claim uses at once:
+  after the claim commits, its reads start together on seven connections, and
+  a Codex subscription turn's entitlement read takes an eighth. A read that
+  finds no idle connection waits for a new one before its first statement (TLS
+  and login, 50 to 100 ms in production), and with a floor of 4 the reads that
+  waited included the one the turn's `turn.started` depends on. Each turn
+  worker therefore holds 8 idle backends between turns instead of 4; count
+  their memory as above. A lower value saves that memory and gives the wait
+  back.
   `opengeni_database_pool_connections_opened_total`,
   `opengeni_database_pool_connection_open_seconds` and
   `opengeni_database_pool_transaction_admission_seconds` show how often the
@@ -6176,7 +6252,8 @@ Minimum production dashboards should cover:
 - Model, MCP, Codex, and sandbox SLIs: `opengeni_model_calls_total{provider,outcome}`, `opengeni_model_call_duration_seconds{provider}`, `opengeni_model_invalid_requests_total{provider,path,code}` (a provider 400 by the request path it names with indices collapsed, such as `input[].tools[].name`; monitoring only, never the message), `opengeni_context_compaction_starts_total{trigger}`, `opengeni_context_compactions_total{trigger}`, `opengeni_context_compaction_pending`, `opengeni_context_compaction_oldest_pending_age_seconds`, `opengeni_context_compaction_monitor_fresh`, `opengeni_mcp_tool_calls_total{outcome,tool,origin}`, `opengeni_mcp_tool_call_duration_seconds{outcome,tool,origin}` (`tool` is a first-party catalog name or `external`; `origin` is `customer` for a server a customer attached, else `platform`), `opengeni_codex_credential_selections_total{strategy,reason}`, `opengeni_codex_credential_failures_total{kind,outcome}`, `opengeni_codex_pool_observations_total{depth}`, `opengeni_codex_pool_low_total{depth}`, the shared subscription core shadow (`opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`, `..._parity_failures_total{provider,reason}`, `..._violations_total{provider,requirement}`, `..._inputs_total{provider,input}`, `..._skips_total{provider,reason}`, `..._duration_seconds{provider}`; see [subscription-accounts.md](subscription-accounts.md#shadow-comparison)), `opengeni_sandbox_creates_total{backend,image_source,outcome}`, `opengeni_sandbox_create_duration_seconds{backend,image_source}`, logical `opengeni_sandbox_provisions_total{backend,stage,category,outcome,expected}` plus `opengeni_sandbox_provision_duration_seconds` and `opengeni_sandbox_provision_internal_attempts`, internal `opengeni_sandbox_provision_attempts_total{backend,stage,category,outcome}` plus its duration histogram, `opengeni_sandbox_operations_total{backend,op,outcome}` (`ok`, expected path `not_found`, `rejected` for a caller-supplied path the SDK refused before any provider work, or actual `failed`; the failure-ratio alert counts only `ok` and `failed`), `opengeni_sandbox_operation_duration_seconds{backend,op}`, `opengeni_sandbox_inventory_refresh_timestamp_seconds{domain}`, the chart's freshness-filtered `opengeni:*:fresh_max` inventory recording rules, `opengeni_sandbox_warming_timeouts_total{backend,stage}`, `opengeni_sandbox_orphans_terminated_total`, and the Modal orphan sweep's provider inventory `opengeni_modal_sandbox_inventory{state=running|unleased|lease_missing_instance}` (inventory domain `modal_provider`, published only after a complete app listing). `opengeni_sandbox_leases_interaction_only{idle_bucket}` (inventory domain `interaction_idle`) counts warm leases held only by Browser/Computer sessions by time since their last interaction activity: interaction holders never expire by timestamp; once every Browser/Computer session on a box has been unused for the sandbox idle grace they are saved or released and the box drains (`opengeni_sandbox_idle_interaction_release_total{outcome}`, see [run-lifecycle.md](run-lifecycle.md)). `opengeni_sandbox_compute_bounds_drains_total{reason,mode}` counts boxes of unpaid organizations the reaper drained under the free compute bounds (`compute_closed`, `compute_daily_budget`, `compute_idle`, `compute_turnless`; `mode` `drained` or `stop_requested`). `opengeni_sandbox_viewer_only_drains_total{reason}` counts warm boxes held only by viewers that the reaper drained because nobody used the page for the viewer idle window (`viewer_idle`) or its workspace or organization was over its viewer-only box limit (`viewer_workspace_limit`, `viewer_organization_limit`); see [run-lifecycle.md](run-lifecycle.md). Logical provision metrics deliberately classify expected lifecycle transitions separately from actual failures; correlation/provider/session identities and error text are not labels.
 - Product failures users hit (all labels are closed sets; no account, workspace, user, session, provider URL, or tool name is ever a label):
   - `opengeni_http_request_rejections_total{method,route,status,code,reason,component}` counts every API response with status >= 400. `code` is the public `ErrorEnvelope.code`; `reason` is `permission:<catalog permission>` when the refusal names a missing permission, else the typed `details.code`, else `control:<code>` for a Connected Machine control failure, else a route's own UPPER_SNAKE code. A body that names none of these is classified without changing what the client receives: a reason the route declared for that request, else the typed reason of the error it threw or that error's `cause` (a `ClassifiedRefusal`'s `rejectionReason` such as `workspace_grant_missing` or `organization_key_workspace_out_of_scope`, a domain error's own `code` such as `workspace_membership_required`, or for a 4xx the domain error's class name in snake_case), else a code-authored snake_case message our own code threw, else what the status alone says (`method_not_allowed`, `payload_too_large`, `unsupported_media_type`, `rate_limited`), else `unclassified`. A route that rethrows a domain refusal as an `HTTPException` passes it as `cause`. The API `HTTP request completed` log line carries the same `rejectionCode`/`rejectionReason` plus a one-way `rejectionFingerprint` (`m_<10 hex>`) of the message with identifiers, quoted values, and numbers normalized away; `bun run scripts/resolve-rejection-fingerprint.ts m_...` maps it back to the source literal. A refusal with a closed sub-reason also logs `rejectionDetail`: for `site_gateway_signature_invalid` it is the failed gateway check (`missing_headers` means unsigned traffic that did not come through the app gateway; `bad_signature` or `skew` point at a gateway/API secret or clock mismatch). A refused request also names its caller without publishing an identifier or credential: `callerCorrelationId` is, for a signed agent-attempt bearer (also an expired one), the hashed attempt key the worker logs as `correlationId` (`turnExecutionTelemetryKey`, see `docs/run-lifecycle.md`), so a process that outlived its turn leads to that turn; any other bearer gets `callerCredentialKey` (`cred_<32 hex>`, a domain-separated hash that groups requests sent with one credential); `callerAgent` is the first User-Agent product token (`opengeni-agent/1.2.3`). The refused target is logged the same way: `rejectionTargetKey` (`tgt_<32 hex>`) is a domain-separated hash of the request path and `rejectionWorkspaceKey` (`wsk_<32 hex>`) of its workspace id, so many keys from one caller mean a bulk script and one repeated key a retry loop; `bun run scripts/rejection-target-key.ts <path|workspace id>` computes the key for a known target. Message text never reaches logs or metrics.
-  - `opengeni_interaction_operations_total{resource,operation,mode,outcome,reason}` now covers every Browser/Computer control route (observe, state, DOM read, screenshot, tab list/open/select/close, attach, plus failures of act/create/lifecycle/auth routes); `outcome="denied"` is a 401/403 refusal and `reason` is a receipt `InteractionError` code or an HTTP-derived refusal (`permission_denied`, `access_denied`, `not_found`, `conflict`, `control_<code>`, ...).
+  - `opengeni_interaction_operations_total{resource,operation,mode,outcome,reason}` covers Browser/Computer control routes (observe, state, DOM read, screenshot, tab list/open/select/close, attach, plus failures of act/create/lifecycle/auth routes); `outcome="denied"` is a 401/403 refusal. The reason is the controller's operator-only classification, receipt error code or HTTP-derived refusal. `locator_condition_unmet` means a visible/hidden wait expired with the browser answering. Like other `locator_*` outcomes it remains counted but is excluded from the platform alert. A probe that itself times out, a document that never loads, or an older controller reporting only `timeout` still counts toward the alert.
+  - Filter API `HTTP request completed` logs by `op` (for example `browser.act`), `outcome` and `interactionReason`, including on HTTP 200. An exception escaping the error handler logs `Interaction request failed` instead. Group by `interactionWorkspaceKey` and, when known, `interactionTargetKey` (browser or computer session). For signed agent attempts, `callerSessionKey` identifies the calling chat and `callerCorrelationId` joins the worker attempt. Use `bun run scripts/rejection-target-key.ts` with a known workspace id or the session path `/v1/workspaces/<workspace id>/<browser-sessions|computer-sessions|sessions>/<session id>` without the action suffix. Match its `wsk_` or `tgt_` value; these hashes are never metric labels.
   - `opengeni_interaction_interventions_total{kind,outcome}` now includes agent-opened handoffs (`opened`, counted by the turn worker when the interruption settles) and timer expiry (`expired`, counted by the worker expiry activity).
   - `opengeni_connect_attempts_total{provider,state,error}` counts every committed Connect attempt transition (`state="started"` for a new attempt); `provider` is the reviewed Connect catalog or `other`.
   - `opengeni_integration_oauth_callbacks_total{flow,provider,outcome,stage,reason}` classifies every provider redirect back to Opengeni (MCP OAuth, Integration Definition OAuth, Slack bot, Google Drive, Fiken, Atlassian, personal GitHub, social, GitHub App/Lens) from its result marker and status; popup Connect callbacks are `outcome="handoff"`. `opengeni_integration_oauth_starts_total{flow,outcome,stage,reason}` covers MCP OAuth discovery/registration.
@@ -6644,6 +6721,75 @@ change organization API keys, external-user authentication, sandbox credentials,
 webhook signatures or signed storage URLs. Review existing issued credentials
 separately when restricting an already-running deployment: removing an email does
 not revoke its previously issued API keys or cancel already accepted work.
+
+### One organization for everyone who signs in
+
+A self-hosted deployment for one company can put everyone who signs in into one
+organization instead of having each person create their own. Set
+`OPENGENI_DEFAULT_ORGANIZATION_ID` to that organization's id (create it first,
+by signing in and setting it up as its owner; the id is in the organization's
+settings and its URLs). It needs `OPENGENI_PRODUCT_ACCESS_MODE=managed` and has
+no plan requirement. Unset, sign-in and organization onboarding are unchanged.
+
+Every sign-in with a verified email by someone who isn't in the organization
+joins it as a member and skips organization onboarding:
+
+- A pending invitation to the organization wins, including one sent to the
+  email before the person had an account: they accept it with the role an admin
+  chose. A pending invitation as a member is accepted for them at sign-in.
+- Someone suspended or removed (or who left) is not added back, also not
+  through another account of the same mailbox while their account exists
+  (case and a `+tag` in the address are ignored, so `alice+1@` counts as
+  `alice@`). An admin can invite them again. Deleting an account erases its
+  email, so a person who deletes theirs is not recognised afterwards: to keep
+  someone out for good, remove them from your identity provider or the
+  domain's mailboxes, or use `OPENGENI_ALLOWED_USER_EMAILS`.
+- People already in the organization, and people who already set up their own
+  organization before the setting was turned on, keep their memberships; the
+  latter also join the default organization at their next sign-in.
+- The join is an invitation from an owner or admin of the organization,
+  accepted by the person, so it is in the organization's audit trail like any
+  invitation. The organization needs at least one active owner or admin.
+
+This adds everyone who can make an account with a verified email, by any sign-in
+method. A Google OAuth client of type Internal or a Microsoft tenant limits only
+that sign-in method: email and password sign-up stays open (unless
+`OPENGENI_MANAGED_AUTH_NEW_SIGNUPS_ENABLED=false`), and so may GitHub or passkey
+sign-up. So limit who joins with one of:
+
+- `OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS` (recommended), a
+  comma-separated list of email domains (`example.com,example.org`, exact
+  domains, not subdomains): only verified emails in those domains join, and
+  everyone else goes through ordinary organization onboarding.
+- [`OPENGENI_ALLOWED_USER_EMAILS` or
+  `OPENGENI_ALLOWED_USER_EMAIL_DOMAINS`](#restricting-native-human-accounts),
+  which limit who can sign in at all.
+
+The domain list is only as strong as email verification: keep
+`OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION` on. Passkey-only accounts
+have no email and never join. With neither list set and sign-ups open, the API
+logs a warning at startup.
+
+A malformed id or domain list fails startup. An organization that doesn't exist
+(or has no active owner or admin) logs a warning at startup, and
+`Could not add a person to the default organization` with a `reason`
+(`missing_organization`, `no_admin` or `command_failed`) at most once a minute
+per API replica while people sign in or open onboarding. It joins nobody and
+leaves sign-in working as if the setting were unset. Apply the same values to
+every API replica.
+[Entra SSO](entra-sso.md) joining is unchanged and uses the same join.
+
+Every managed account creation logs one info line, `Managed account created`,
+with `managedAuthUserId`, `placementOrganizationId` (the organization it landed
+in, or `none` while it goes through onboarding) and `placementVia`
+(`default_organization`, `invitation` or `onboarding`). Joining an organization
+afterwards logs `Managed account joined an organization` with `placementVia`
+`default_organization`, `invitation`, `entra_sso` (any Entra SSO sign-in that
+adds the person) or `self_created` (the person set up their own in
+onboarding). Lines carry ids only, never
+emails or names; the attributes appear with
+`OPENGENI_OBSERVABILITY_STRUCTURED_LOGS=true` (the Helm chart's default). The
+counter `opengeni_managed_account_placements_total{event,via}` counts the same.
 
 ### Individual Claude subscription account activation
 

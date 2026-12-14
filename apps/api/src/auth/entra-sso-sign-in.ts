@@ -1,15 +1,10 @@
-import { createHash } from "node:crypto";
 import {
-  acceptOrganizationInvitation,
-  createOrganizationInvitation,
   findEntraSsoPolicyForEmail,
   findMicrosoftIdentity,
   getEntraSsoConnection,
   getEntraSsoUserTenant,
   findAuthUserEmail,
-  listEntraSsoJoinActorCandidates,
-  listSelfOrganizationInvitations,
-  listSelfOrganizationMemberships,
+  findAuthUserSignInProfile,
   recordEntraSsoJoinActor,
   recordEntraSsoSignIn,
   type Database,
@@ -17,6 +12,13 @@ import {
 } from "@opengeni/db";
 import { APIError } from "better-auth/api";
 import type { ManagedAuthProviderId } from "./managed-auth-attempt-context";
+import {
+  isActiveOrganizationAdmin,
+  isActiveOrganizationOwner,
+  joinOrganizationAsMember,
+} from "./organization-auto-join";
+
+export { isActiveOrganizationAdmin };
 
 /**
  * Entra ID single sign-on at sign-in (docs/entra-sso.md). Every Better Auth
@@ -37,35 +39,6 @@ export class EntraSsoRequiredError extends APIError {
 }
 
 const userEmail = findAuthUserEmail;
-
-/** Whether the person is still an active owner of the organization. */
-async function hasActiveRole(
-  db: Database,
-  subjectId: string,
-  accountId: string,
-  roles: readonly string[],
-) {
-  const memberships = await listSelfOrganizationMemberships(db, subjectId);
-  return memberships.some(
-    (membership) =>
-      membership.organizationId === accountId &&
-      roles.includes(membership.role) &&
-      membership.status === "active",
-  );
-}
-
-async function isActiveOwner(db: Database, subjectId: string, accountId: string) {
-  return await hasActiveRole(db, subjectId, accountId, ["owner"]);
-}
-
-/** Whether the person can still add members to the organization. */
-export async function isActiveOrganizationAdmin(
-  db: Database,
-  subjectId: string,
-  accountId: string,
-): Promise<boolean> {
-  return await hasActiveRole(db, subjectId, accountId, ["owner", "admin"]);
-}
 
 /**
  * Refuses a sign-in that the person's organization does not allow, and
@@ -97,7 +70,7 @@ export async function admitEntraSsoSession(
     policy?.requireSso === true &&
     policy.emergencyOwnerSubjectId === subjectId &&
     (input.providerId === "credential" || input.providerId === "passkey") &&
-    (await isActiveOwner(db, subjectId, policy.accountId));
+    (await isActiveOrganizationOwner(db, subjectId, policy.accountId));
   if (policy?.requireSso && identity?.tenantId !== policy.tenantId && !emergencyOwner) {
     throw new EntraSsoRequiredError();
   }
@@ -127,12 +100,6 @@ export async function admitMicrosoftLink(
   if (policy?.requireSso && tenantId !== policy.tenantId) throw new EntraSsoRequiredError();
 }
 
-/** A stable UUID per organization and person, so a retried join replays. */
-function derivedOperationId(label: string, value: string): string {
-  const hex = createHash("sha256").update(`${label}:${value}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
 /**
  * After a fresh Microsoft sign-in (the OAuth callback, never a handoff): when
  * the organization turned SSO on for this tenant and email domain, start the
@@ -145,92 +112,44 @@ export async function completeEntraSsoSignIn(
   db: Database,
   input: { authUserId: string; name: string | null },
   warn: (message: string, attributes: Record<string, string>) => void = () => undefined,
+  onJoined: (organizationId: string) => void = () => undefined,
 ): Promise<void> {
   const identity = await findMicrosoftIdentity(db, input.authUserId);
   if (!identity) return;
-  const email = await userEmail(db, input.authUserId);
+  const profile = await findAuthUserSignInProfile(db, input.authUserId);
+  const email = profile?.email ?? null;
   const policy = await findEntraSsoPolicyForEmail(db, email);
-  if (!email || !policy || policy.tenantId !== identity.tenantId) return;
+  if (!profile || !email || !policy || policy.tenantId !== identity.tenantId) return;
   await recordEntraSsoSignIn(db, {
     authUserId: input.authUserId,
     accountId: policy.accountId,
     tenantId: identity.tenantId,
     objectId: identity.objectId,
   });
-  const subjectId = `user:${input.authUserId}`;
   try {
-    const memberships = await listSelfOrganizationMemberships(db, subjectId);
-    if (memberships.some((membership) => membership.organizationId === policy.accountId)) return;
-    const pending = await listSelfOrganizationInvitations(db, { subjectId, limit: 100 });
-    if (
-      pending.invitations.some(
-        (invitation) =>
-          invitation.organizationId === policy.accountId && invitation.status === "pending",
-      )
-    ) {
-      return;
-    }
-    const connection = await getEntraSsoConnection(db, policy.accountId);
-    if (!connection) return;
-    // The same command per organization, person and day, so a retry replays.
-    const day = Math.floor(Date.now() / 86_400_000);
-    const expiresAt = new Date((day + 2) * 86_400_000).toISOString();
-    // The admin who connected Entra adds the people it vouches for; if they
-    // have left, the last admin who changed or viewed the SSO settings, or
-    // the emergency owner, does.
-    const recorded = [
-      ...new Set(
-        [
+    const outcome = await joinOrganizationAsMember(db, {
+      organizationId: policy.accountId,
+      authUserId: input.authUserId,
+      email,
+      emailVerified: profile.emailVerified,
+      name: input.name,
+      operationLabel: "opengeni:entra-sso",
+      // The admin who connected Entra adds the people it vouches for; if they
+      // have left, the last admin who changed or viewed the SSO settings, or
+      // the emergency owner, does. Otherwise any current owner or admin does,
+      // and is recorded so later sign-ins go straight to them.
+      preferredActors: async () => {
+        const connection = await getEntraSsoConnection(db, policy.accountId);
+        if (!connection) return null;
+        return [
           connection.connectedBySubjectId,
           connection.updatedBySubjectId,
           connection.emergencyOwnerSubjectId,
-        ].filter((actor): actor is string => Boolean(actor)),
-      ),
-    ];
-    const invite = (actorSubjectId: string) =>
-      createOrganizationInvitation(db, {
-        organizationId: policy.accountId,
-        actorSubjectId,
-        operationId: derivedOperationId(
-          "opengeni:entra-sso:join",
-          `${policy.accountId}:${input.authUserId}:${day}:${actorSubjectId}`,
-        ),
-        targetSubjectId: subjectId,
-        targetEmail: email,
-        ...(input.name ? { targetName: input.name.slice(0, 200) } : {}),
-        role: "member",
-        expiresAt,
-      });
-    let invitation;
-    let lastError: unknown;
-    for (const actorSubjectId of recorded) {
-      try {
-        invitation = await invite(actorSubjectId);
-        break;
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    if (!invitation) {
-      // None of them is an admin any more: any current owner or admin does,
-      // and is recorded so later sign-ins go straight to them.
-      for (const candidate of await listEntraSsoJoinActorCandidates(db, policy.accountId)) {
-        if (recorded.includes(candidate)) continue;
-        if (!(await isActiveOrganizationAdmin(db, candidate, policy.accountId))) continue;
-        invitation = await invite(candidate);
-        await recordEntraSsoJoinActor(db, policy.accountId, candidate);
-        break;
-      }
-    }
-    if (!invitation) throw lastError ?? new Error("no organization admin can add people");
-    if (invitation.status !== "pending") return;
-    await acceptOrganizationInvitation(db, {
-      organizationId: policy.accountId,
-      actorSubjectId: subjectId,
-      operationId: derivedOperationId("opengeni:entra-sso:accept", invitation.id),
-      invitationId: invitation.id,
-      expectedRevision: invitation.revision,
+        ].filter((actor): actor is string => Boolean(actor));
+      },
+      onActorFound: (actor) => recordEntraSsoJoinActor(db, policy.accountId, actor),
     });
+    if (outcome === "joined") onJoined(policy.accountId);
   } catch (error) {
     warn("Entra SSO could not add a person to their organization", {
       organizationId: policy.accountId,

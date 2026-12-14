@@ -23,6 +23,14 @@ permissions:
 jobs:
   publish:
     environment: package-release
+    # Every stable npm publishing job holds this group, so reading npm latest
+    # and writing tags never interleave with another stable publication. It
+    # never cancels or replaces a queued job. GitHub takes it before
+    # environment approval, so a job waiting for approval holds it.
+    concurrency:
+      group: npm-stable-latest
+      queue: max
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -98,11 +106,35 @@ jobs:
       - name: Stage, pack and smoke-test the bin-only CLI
         run: bun scripts/publish-cli-only.ts stage "$RUNNER_TEMP/opengeni-cli"
 
+      # The npm settle check comes from this workflow's own commit.
+      - name: Check out this workflow's publication scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release/latest-guard
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      # npm can acknowledge a write minutes before it moves latest. Wait until
+      # no earlier write to the CLI is still settling.
+      - name: Wait for earlier npm writes to settle
+        run: bun .release/latest-guard/scripts/npm-latest-guard.ts settle --root "$GITHUB_WORKSPACE" --cli-only
+
       - name: Publish the CLI
+        id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
         run: bun scripts/publish-cli-only.ts publish "$RUNNER_TEMP/opengeni-cli"
+
+      # Still holding npm-stable-latest, wait until this run's write has
+      # settled, also when the publish failed.
+      - name: Wait for this publication to settle on npm
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
+        run: |
+          bun .release/latest-guard/scripts/npm-latest-guard.ts settle --after-publish \
+            --root "$GITHUB_WORKSPACE" --cli-only
 
       - name: Confirm npm serves the CLI as latest
         run: bun scripts/publish-cli-only.ts verify "$RUNNER_TEMP/opengeni-cli"

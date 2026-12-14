@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
   "status": "production",
-  "sourceCommit": "e046bafe129569b58a5b91a50f98d3547075958a",
-  "release": "ghcr.io/cloudgeni-ai/opengeni-api@sha256:4992fc90276ba70cd1d2d04f85b212a753d5467041b246bdf807bf22dccc9c47"
+  "sourceCommit": "a762673277f2e42bcecffb4cf00a56fd3121dc6f",
+  "release": "ghcr.io/cloudgeni-ai/opengeni-api@sha256:92fc09920dd91af75d842aefc26d836f923901d7bd0f55f4940463d830f79c85"
 }

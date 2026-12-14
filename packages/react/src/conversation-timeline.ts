@@ -46,7 +46,11 @@ export function conversationTimeline(
   const optimistic: UserMessageItem[] = pending
     .filter(
       (message) =>
-        (message.destination === "chat" || message.state === "failed") &&
+        // A message still waiting on this device is not in any queue yet:
+        // it shows in the chat, where it was written, until it is sent.
+        (message.destination === "chat" ||
+          message.state === "failed" ||
+          message.waiting !== undefined) &&
         !keys.has(`user-message:${message.clientEventId}`) &&
         !queue.queue.some((turn) => turn.id === message.turnId),
     )
@@ -61,6 +65,7 @@ export function conversationTimeline(
       occurredAt: message.occurredAt,
       delivery: {
         state: message.state,
+        ...(message.state === "sending" && message.waiting ? { waiting: message.waiting } : {}),
         ...(message.error ? { error: message.error } : {}),
         ...(message.state === "failed"
           ? {
@@ -72,7 +77,13 @@ export function conversationTimeline(
                 : {}),
               onRemove: () => composer.removeOptimisticMessage?.(message.clientEventId),
             }
-          : {}),
+          : // One waiting behind another has never been tried: it can still be taken back.
+            message.state === "sending" &&
+              message.waiting === "earlier" &&
+              !message.outcomeUnknown &&
+              composer.removeOptimisticMessage
+            ? { onRemove: () => composer.removeOptimisticMessage?.(message.clientEventId) }
+            : {}),
       },
     }));
   const failed = optimistic.filter((message) => message.delivery?.state === "failed");

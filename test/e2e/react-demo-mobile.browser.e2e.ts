@@ -354,7 +354,6 @@ async function expectCriticalTouchTargets(page: Page): Promise<void> {
     page.getByRole("button", { name: /^(Thinking|Thought)/ }).first(),
     page.getByRole("textbox", { name: "Message the agent" }),
     page.getByRole("combobox", { name: "Model" }),
-    page.getByRole("button", { name: "Pause this workstream" }),
     page.getByRole("button", { name: "Send message" }),
   ];
 

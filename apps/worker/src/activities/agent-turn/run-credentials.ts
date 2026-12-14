@@ -21,8 +21,7 @@ import {
   softRunCredentialWriteFailure,
   type SoftSetupFailure,
 } from "@opengeni/runtime";
-import { canonicalPublicOrigin, codemodeWorkspaceUrl, type Settings } from "@opengeni/config";
-import { personalGitHubSetupPath } from "@opengeni/contracts/personal-github";
+import { codemodeWorkspaceUrl, type Settings } from "@opengeni/config";
 import {
   assertGitCredentialRenewalTransportUnchanged,
   gitCredentialAuthorityForTurn,
@@ -30,7 +29,6 @@ import {
   mintPersonalGitHubRunGitCredentials,
   mintRunGitCredentials,
   mintRunGitCredentialBinding,
-  personalGitHubRepositoryUris,
   sandboxEnvironmentForRun,
   type GitHubTokenMintAuthorization,
   type MintedRunGitCredentials,
@@ -38,8 +36,14 @@ import {
 } from "../environment";
 import {
   composeTransientExecEnvironments,
+  connectedMachinePersonalGitBrokerOrigin,
   createPersonalGitExecEnvironment,
+  personalGitHubSetupUrl,
+  personalGitHubGatewayProxyPass,
+  personalRepositoryUrisForMachine,
 } from "./connected-machine-personal-git";
+
+export { connectedMachinePersonalGitBrokerOrigin };
 import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
 import { expandMcpAccountRoutes } from "../mcp-account-routes";
@@ -55,6 +59,7 @@ import {
 } from "../codemode-token-renewal";
 import {
   bindRunCredentialResolver,
+  CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
   runCredentialAuthNeededPayloads,
   runCredentialModelNote,
 } from "../run-credentials";
@@ -228,6 +233,10 @@ async function prepareRunCredentialsObserved(
     bindings: turn.mcpAccountBindings,
   });
 
+  // Set when this turn binds no credentials but must still withdraw the Azure
+  // and GCP files an earlier turn left for its background commands (the
+  // session switched to a paused identity, for instance).
+  let withdrawEarlierCloudFiles = false;
   const runCredentialResolver =
     effectiveRunCredentialBackend === "none" || effectiveRunCredentialBackend === "selfhosted"
       ? null
@@ -253,6 +262,9 @@ async function prepareRunCredentialsObserved(
                 turn,
                 attemptId: input.attemptId,
                 effectiveSandboxBackend: effectiveRunCredentialBackend,
+                onWithdrawEarlierCloudFiles: () => {
+                  withdrawEarlierCloudFiles = true;
+                },
               }),
           ),
           cancellationSignal,
@@ -304,6 +316,10 @@ async function prepareRunCredentialsObserved(
     },
   );
   renewals.runMcpCredentials = runMcpCredentials;
+  if (runCredentialResolver?.backgroundCloudIdentities) {
+    renewals.backgroundCloudIdentities = () =>
+      runCredentialResolver.backgroundCloudIdentities?.() ?? null;
+  }
   runMcpCredentials.replace(initialRunCredentialMaterial);
   let currentRunCredentialMaterial = initialRunCredentialMaterial;
   if (initialRunCredentialMaterial) {
@@ -489,6 +505,9 @@ async function prepareRunCredentialsObserved(
           repositoryUris: initialPersonalRepositoryUris,
           brokerOrigin: machineGitBrokerOrigin,
           setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
+          // gh acts as the person too, on agents that support it.
+          githubGateway: true,
+          gatewayProxyPass: personalGitHubGatewayProxyPass(runSettings),
           onError: (error) => {
             observability.warn("Your GitHub is unavailable for Git on a Connected Machine", {
               sessionId: input.sessionId,
@@ -800,7 +819,44 @@ async function prepareRunCredentialsObserved(
     initialMaterial: NormalizedRunCredentialMaterial | null,
     initialSandbox?: ResumedTurnSandbox,
   ): Promise<SoftSetupFailure | null> => {
-    if (!runCredentialResolver) return null;
+    if (!runCredentialResolver) {
+      // One identity per cloud: files an earlier turn left for its background
+      // commands go once this turn's selection has none (their renewal sees
+      // its generation is gone and stops).
+      if (withdrawEarlierCloudFiles && credentialSession && !renewals.runCredentialRenewalClosed) {
+        const targetSandbox = sandboxState.resolvedSandbox ?? initialSandbox;
+        if (!targetSandbox) {
+          throw new Error("Run credential mutation has no exact sandbox lease target");
+        }
+        // The turn itself needs nothing from this: a failure is logged, and
+        // the earlier files still go when their commands end or their
+        // identity is paused or removed.
+        try {
+          await runWorkspaceMutationForSandbox(
+            targetSandbox,
+            "runCredentialClear",
+            async () =>
+              await clearRunCredentials(
+                credentialSession,
+                input.sessionId,
+                eventing.toolCancellationFenceRef.current
+                  ? eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
+                      eventing.toolCancellationFenceRef.current,
+                    )
+                  : undefined,
+              ),
+          );
+        } catch (error) {
+          throwIfTurnOperationCancelled(cancellationSignal);
+          observability.warn("Earlier cloud identity files could not be withdrawn", {
+            sessionId: input.sessionId,
+            turnId: attempt.turnId,
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        }
+      }
+      return null;
+    }
     const previous = renewals.runCredentialRenewal;
     renewals.runCredentialRenewal = null;
     await previous?.stop();
@@ -869,6 +925,10 @@ async function prepareRunCredentialsObserved(
               eventing.toolCancellationFenceRef.current,
             )
           : undefined;
+        // Files of an identity whose renewal failed (a successor's first
+        // exchange, say) stay for the background commands using them while
+        // they are young enough.
+        const keepLiveDirectories = runCredentialResolver.keptCloudDirectories?.() ?? [];
         const failure = await writeRunCredentialFilesSoftly({
           initial: pruneOtherAttempts,
           write: async () =>
@@ -886,6 +946,12 @@ async function prepareRunCredentialsObserved(
                   Object.keys(material.environment).length === 0 &&
                   material.files.length === 0
                     ? { prunePreviousGenerations: true }
+                    : {}),
+                  ...(keepLiveDirectories.length > 0
+                    ? {
+                        keepLiveDirectories,
+                        keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
+                      }
                     : {}),
                   ...(commandRunner ? { commandRunner } : {}),
                 }),
@@ -1004,64 +1070,3 @@ async function prepareRunCredentialsObserved(
 }
 
 export type PrepareRunCredentialsOk = Awaited<ReturnType<typeof prepareRunCredentials>>;
-
-/**
- * The run's Your GitHub repositories. A set the Git selection rejects still
- * lists them, so Git for them fails with the reason where it is minted rather
- * than using the machine's own credentials.
- */
-function personalRepositoryUrisForMachine(
-  resources: Parameters<typeof personalGitHubRepositoryUris>[0],
-): string[] {
-  try {
-    return personalGitHubRepositoryUris(resources);
-  } catch {
-    return resources.flatMap((resource) =>
-      resource.kind === "repository" && resource.connectionType === "github_personal"
-        ? [resource.uri]
-        : [],
-    );
-  }
-}
-
-/**
- * The personal Git broker as a Connected Machine reaches it: the deployment's
- * public (or explicitly configured MCP) https origin, never the Docker or
- * loopback address a local managed sandbox uses. The minted routes are moved
- * to it before they are validated, so a Connected-Machine-only or local
- * deployment with a public https origin works too. Null when there is none;
- * Git for the personal repositories then fails rather than using the
- * machine's identity.
- */
-export function connectedMachinePersonalGitBrokerOrigin(settings: Settings): string | null {
-  // A local launcher may point the MCP URL at a private http bridge; the
-  // public https origin still works for the machine then.
-  for (const value of [settings.opengeniMcpUrl, settings.publicBaseUrl]) {
-    const origin = machineReachableHttpsOrigin(value);
-    if (origin) return origin;
-  }
-  return null;
-}
-
-/** Broker routes are https only (validatedGitCredentialTransport). */
-function machineReachableHttpsOrigin(value: string | null | undefined): string | null {
-  if (!value) return null;
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
-    return null;
-  }
-  return url.origin;
-}
-
-/** Console link where the person connects or reconnects Your GitHub; null without a console origin. */
-function personalGitHubSetupUrl(settings: Settings, workspaceId: string): string | null {
-  const base =
-    settings.webBaseUrl?.trim().replace(/\/+$/u, "") ||
-    canonicalPublicOrigin(settings.publicBaseUrl);
-  return base ? `${base}${personalGitHubSetupPath(workspaceId)}` : null;
-}

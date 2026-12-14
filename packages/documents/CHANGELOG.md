@@ -1,5 +1,148 @@
 # @opengeni/documents
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/db@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/storage@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/db@6.55.1
+  - @opengeni/config@6.55.1
+  - @opengeni/storage@6.55.1
+  - @opengeni/network@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/db@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/storage@6.55.0
+  - @opengeni/network@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- Updated dependencies [cc0e031]
+- Updated dependencies [e93f90b]
+- Updated dependencies [c02efe0]
+- Updated dependencies [793550d]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [6a5dc12]
+  - @opengeni/config@6.54.0
+  - @opengeni/contracts@6.54.0
+  - @opengeni/db@6.54.0
+  - @opengeni/storage@6.54.0
+  - @opengeni/network@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- Updated dependencies [17a3720]
+- Updated dependencies [01fc90c]
+- Updated dependencies [0ff0917]
+  - @opengeni/db@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/storage@6.53.1
+
+## 6.53.0
+
+### Patch Changes
+
+- Updated dependencies [202ba39]
+- Updated dependencies [d55eb56]
+- Updated dependencies [1b2f0ba]
+- Updated dependencies [ebd90b4]
+- Updated dependencies [e046b81]
+- Updated dependencies [cf7086d]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [6385d9e]
+- Updated dependencies [d1b36e0]
+- Updated dependencies [48de3a3]
+- Updated dependencies [76c1c1c]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/db@6.53.0
+  - @opengeni/config@6.53.0
+  - @opengeni/storage@6.53.0
+  - @opengeni/network@6.53.0
+
+## 6.52.0
+
+### Patch Changes
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [bbf7e3c]
+- Updated dependencies [626b967]
+- Updated dependencies [42cc004]
+- Updated dependencies [4c50164]
+- Updated dependencies [989f5d2]
+- Updated dependencies [289fba6]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/db@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/storage@6.52.0
+  - @opengeni/network@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/db@6.51.1
+  - @opengeni/config@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/network@6.51.1
+  - @opengeni/storage@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/db@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/storage@6.51.0
+  - @opengeni/network@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/db@6.50.0
+  - @opengeni/storage@6.50.0
+  - @opengeni/network@6.50.0
+
 ## 6.49.0
 
 ### Patch Changes

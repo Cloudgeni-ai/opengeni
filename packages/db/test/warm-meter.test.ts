@@ -695,7 +695,169 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     expect(large.length).toBe(3);
   }, 60_000);
 
-  test("the large count goes through the organization-wide definer once granted, and a count that fails admits standard", async () => {
+  test("a large box counts as its factor in the organization's running-box limit; standard boxes are unaffected", async () => {
+    if (!available) return;
+    await grantOrganizationCounts();
+    const first = await freshWorkspace();
+    const second = await workspaceOf(first.accountId);
+    await admin`insert into organization_plans (account_id, plan_key, status)
+      values (${first.accountId}, 'pro', 'active')`;
+    const usage = { mode: "usage_only" as const, rateMicrosPerSecond: 0 };
+    const policy = (runningBoxesPerOrganization: number) => ({
+      planLimits: { pro: { runningBoxesPerOrganization } },
+      subscriptionPlansEnabled: true,
+      fleetLimits: {},
+      largeBoxFactor: 2,
+    });
+    const acquire = (
+      ids: { accountId: string; workspaceId: string },
+      sandboxGroupId: string,
+      options: { kind?: "turn" | "viewer"; size?: "large"; limit?: number } = {},
+    ) =>
+      acquireLease(db, {
+        computePolicy: policy(options.limit ?? 5),
+        ...ids,
+        sandboxGroupId,
+        kind: options.kind ?? "turn",
+        holderId: crypto.randomUUID(),
+        backend: "compute",
+        warmBilling: usage,
+        leaseTtlMs: 90_000,
+        ...(options.size ? { sandboxSize: { size: "large" as const, maxPerOrganization: 9 } } : {}),
+      });
+    const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
+      result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
+    const start = async (
+      ids: { accountId: string; workspaceId: string },
+      expected: "standard" | "large",
+    ) => {
+      const group = crypto.randomUUID();
+      const acquired = await acquire(ids, group, { size: "large" });
+      expect(sizeOf(acquired)).toBe(expected);
+      await commitWarmingToWarm(db, {
+        ...ids,
+        sandboxGroupId: group,
+        expectedEpoch: 0,
+        instanceId: `box-${group}`,
+        sandboxSize: { size: expected, warmRateFactor: expected === "large" ? 2 : 1 },
+        leaseTtlMs: 90_000,
+      });
+      return group;
+    };
+
+    // Two large boxes, in two workspaces, go idle and sleep.
+    const sleepingA = await start(first, "large");
+    const sleepingB = await start(second, "large");
+    await admin`delete from sandbox_lease_holders where lease_id in (select id from sandbox_leases
+      where sandbox_group_id in ${admin([sleepingA, sleepingB])})`;
+    await admin`update sandbox_leases set refcount = 0, turn_holders = 0, viewer_holders = 0,
+      compute_asleep_since = now() where sandbox_group_id in ${admin([sleepingA, sleepingB])}`;
+    // Two new large boxes run: 4 of the limit of 5 standard boxes.
+    await start(first, "large");
+    await start(second, "large");
+    // Waking a sleeping large box would make 6: the turn parks and other
+    // holders are refused, exactly as at the running-box limit.
+    expect(await acquire(first, sleepingA)).toMatchObject({
+      role: "fenced",
+      reason: "organization_sandbox_capacity",
+      organizationBoxLimit: 5,
+    });
+    let refused: unknown;
+    try {
+      await acquire(second, sleepingB, { kind: "viewer" });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(SandboxOrganizationBoxLimitError);
+    expect((refused as SandboxOrganizationBoxLimitError).limit).toBe(5);
+    // A new large request fits only as a standard box: admitted standard.
+    await start(first, "standard");
+    // With a higher limit the sleeping box wakes (at its own size).
+    expect((await acquire(first, sleepingA, { limit: 7 })).role).toBe("attached");
+
+    // An organization with only standard boxes counts each as one, as before.
+    const plain = await freshWorkspace();
+    await admin`insert into organization_plans (account_id, plan_key, status)
+      values (${plain.accountId}, 'pro', 'active')`;
+    for (let i = 0; i < 2; i += 1) {
+      expect(sizeOf(await acquire(plain, crypto.randomUUID(), { limit: 2 }))).toBe("standard");
+    }
+    expect(await acquire(plain, crypto.randomUUID(), { limit: 2 })).toMatchObject({
+      role: "fenced",
+      reason: "organization_sandbox_capacity",
+    });
+  }, 60_000);
+
+  test("the running-box limit reads the large count only near the limit, and once", async () => {
+    if (!available) return;
+    await grantOrganizationCounts();
+    const usage = { mode: "usage_only" as const, rateMicrosPerSecond: 0 };
+    const fallbacks: string[] = [];
+    const acquire = (
+      ids: { accountId: string; workspaceId: string },
+      limit: number,
+      large = false,
+    ) =>
+      acquireLease(db, {
+        computePolicy: {
+          planLimits: { pro: { runningBoxesPerOrganization: limit } },
+          subscriptionPlansEnabled: true,
+          fleetLimits: {},
+          largeBoxFactor: 2,
+        },
+        ...ids,
+        sandboxGroupId: crypto.randomUUID(),
+        kind: "turn",
+        holderId: crypto.randomUUID(),
+        backend: "compute",
+        warmBilling: usage,
+        leaseTtlMs: 90_000,
+        ...(large ? { sandboxSize: { size: "large" as const, maxPerOrganization: 9 } } : {}),
+        onComputeStandingFallback: (_error, part) => fallbacks.push(part),
+      });
+    const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
+      result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
+    const proOrganization = async () => {
+      const ids = await freshWorkspace();
+      await admin`insert into organization_plans (account_id, plan_key, status)
+        values (${ids.accountId}, 'pro', 'active')`;
+      return ids;
+    };
+    const routine = "opengeni_private.organization_large_compute_boxes_v1(uuid, uuid)";
+    // Every large count fails, so each one that runs is reported.
+    await admin.unsafe(
+      `alter function ${routine} rename to organization_large_compute_boxes_saved`,
+    );
+    try {
+      await admin.unsafe(`create function opengeni_private.organization_large_compute_boxes_v1(
+        p_account uuid, p_exclude_lease uuid) returns integer language plpgsql as $$
+        begin raise exception 'count unavailable'; end $$`);
+      await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+
+      // Far from its limit (four boxes of ten, even were all large), a
+      // standard-only organization reads no large count.
+      const far = await proOrganization();
+      for (let i = 0; i < 4; i += 1) expect(sizeOf(await acquire(far, 10))).toBe("standard");
+      expect(fallbacks).toEqual([]);
+
+      // Near it, the count is read once; failing, the boxes count one each
+      // and the large request is made standard, reported once.
+      const near = await proOrganization();
+      for (let i = 0; i < 2; i += 1) expect(sizeOf(await acquire(near, 4))).toBe("standard");
+      expect(fallbacks).toEqual([]);
+      const fellBack = await acquire(near, 4, true);
+      expect(fellBack.role).toBe("spawner");
+      expect(sizeOf(fellBack)).toBe("standard");
+      expect(fallbacks).toEqual(["organization"]);
+    } finally {
+      await admin.unsafe(`drop function if exists ${routine}`);
+      await admin.unsafe(
+        "alter function opengeni_private.organization_large_compute_boxes_saved(uuid, uuid) rename to organization_large_compute_boxes_v1",
+      );
+    }
+  }, 60_000);
+
+  test("the large count is the organization-wide definer 1996 grants, and a count that fails admits standard", async () => {
     if (!available) return;
     const first = await freshWorkspace();
     const second = await workspaceOf(first.accountId);
@@ -717,45 +879,48 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
       result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
     const routine = "opengeni_private.organization_large_compute_boxes_v1(uuid, uuid)";
-    // Migration 1982 creates the definer without runtime EXECUTE.
-    const [withheld] = await admin<{ granted: boolean }[]>`
-      select has_function_privilege('opengeni_app', ${routine}, 'EXECUTE') as granted`;
-    expect(withheld!.granted).toBe(false);
-    await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+    // Migration 1982 creates the definer withheld and 1996 grants it, never PUBLIC.
+    const [grant] = await admin<{ runtime: boolean; public: boolean }[]>`
+      select has_function_privilege('opengeni_app', ${routine}, 'EXECUTE') as runtime,
+        has_function_privilege('public', ${routine}, 'EXECUTE') as public`;
+    expect(grant).toEqual({ runtime: true, public: false });
+
+    // Boxes in two workspaces fill the cap of two, and a sleeping one frees
+    // its slot.
+    expect(sizeOf(await acquire(first))).toBe("large");
+    expect(sizeOf(await acquire(second))).toBe("large");
+    expect(sizeOf(await acquire(first))).toBe("standard");
+    await admin`update sandbox_leases set turn_holders = 0, compute_asleep_since = now()
+      where workspace_id = ${second.workspaceId}`;
+    expect(sizeOf(await acquire(first))).toBe("large");
+    expect(fallbacks).toEqual([]);
+
+    await admin.unsafe(
+      `alter function ${routine} rename to organization_large_compute_boxes_saved`,
+    );
     try {
-      // Through the definer: boxes in two workspaces fill the cap of two, and
-      // a sleeping one frees its slot, as the per-workspace count does.
-      expect(sizeOf(await acquire(first))).toBe("large");
-      expect(sizeOf(await acquire(second))).toBe("large");
-      expect(sizeOf(await acquire(first))).toBe("standard");
-      await admin`update sandbox_leases set turn_holders = 0, compute_asleep_since = now()
-        where workspace_id = ${second.workspaceId}`;
-      expect(sizeOf(await acquire(first))).toBe("large");
+      // The admission reads the definer: one that reports the cap full makes
+      // a request in an organization with no boxes at all standard.
+      await admin.unsafe(`create function opengeni_private.organization_large_compute_boxes_v1(
+        p_account uuid, p_exclude_lease uuid) returns integer language sql as $$ select 2 $$`);
+      await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+      expect(sizeOf(await acquire(await freshWorkspace()))).toBe("standard");
       expect(fallbacks).toEqual([]);
 
       // A count that fails admits the standard size and the admission
       // itself goes on.
-      await admin.unsafe(
-        `alter function ${routine} rename to organization_large_compute_boxes_saved`,
-      );
-      try {
-        await admin.unsafe(`create function opengeni_private.organization_large_compute_boxes_v1(
-          p_account uuid, p_exclude_lease uuid) returns integer language plpgsql as $$
-          begin raise exception 'count unavailable'; end $$`);
-        await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
-        const other = await freshWorkspace();
-        const failed = await acquire(other);
-        expect(failed.role).toBe("spawner");
-        expect(sizeOf(failed)).toBe("standard");
-        expect(fallbacks).toEqual(["organization"]);
-      } finally {
-        await admin.unsafe(`drop function if exists ${routine}`);
-        await admin.unsafe(
-          "alter function opengeni_private.organization_large_compute_boxes_saved(uuid, uuid) rename to organization_large_compute_boxes_v1",
-        );
-      }
+      await admin.unsafe(`create or replace function opengeni_private.organization_large_compute_boxes_v1(
+        p_account uuid, p_exclude_lease uuid) returns integer language plpgsql as $$
+        begin raise exception 'count unavailable'; end $$`);
+      const failed = await acquire(await freshWorkspace());
+      expect(failed.role).toBe("spawner");
+      expect(sizeOf(failed)).toBe("standard");
+      expect(fallbacks).toEqual(["organization"]);
     } finally {
-      await admin.unsafe(`revoke execute on function ${routine} from opengeni_app`);
+      await admin.unsafe(`drop function if exists ${routine}`);
+      await admin.unsafe(
+        "alter function opengeni_private.organization_large_compute_boxes_saved(uuid, uuid) rename to organization_large_compute_boxes_v1",
+      );
     }
   }, 60_000);
 

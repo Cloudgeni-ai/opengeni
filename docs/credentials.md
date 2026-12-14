@@ -28,7 +28,7 @@ rather than choose. The canonical product boundary is in
 | Codex subscription tokens | ChatGPT access/refresh/id tokens, encrypted | Device-code login flow in Workspace or Organization settings | OpenAI; Opengeni stores encrypted, never returns them | Provider-defined, auto-refreshed | One workspace pool, or one organization pool inherited by current and future shared workspaces; personal workspaces remain local |
 | Organization Vercel AI Gateway / OpenRouter / Opper keys | Provider API key, encrypted | Organization settings → Models, connected by owners and admins and available in every shared workspace or the ones they choose | Organization provider account; Opengeni never returns the key | Until rotated or disconnected | One organization connection per provider inherited by current/future workspaces, Personal workspaces included (never another organization's); workspace-only connections remain independent |
 | Git credential-binding secret | Contained GitHub/GitLab/Azure DevOps provider token, or host smart-Git broker bearer | Opengeni or embedding host per repository binding | Git provider or host HTTPS smart-Git broker | Provider/host-defined, independently renewed during active managed-sandbox turns | Sandbox git operations; direct provider tokens may also reach the matching provider CLI, while broker bearers are Git-only (delivered via hashed binding files, never baked into manifests/config/remote URIs) |
-| Personal GitHub Git broker bearer | Encrypted opaque `oggh1.…` password used only by Git smart HTTP | Opengeni worker from an exact accepted personal repository snapshot | Opengeni API broker plus live connection/repository/provider revalidation | Five minutes, proactively renewed without changing routes | One active attempt; on managed sandboxes through private editor/file ingress, on Connected Machines only in an exact child exec's `OPENGENI_PERSONAL_GIT_PASS_<n>` ([personal-github.md](personal-github.md#git-on-connected-machines)); never provider CLIs, model context, manifests, remotes, argv, files on a Connected Machine, logs, events, or audit text |
+| Personal GitHub Git broker bearer | Encrypted opaque `oggh1.…` password used by Git smart HTTP and, on Connected Machines, as the bearer of the machine agent's per-command gh gateway proxy | Opengeni worker from an exact accepted personal repository snapshot | Opengeni API broker and personal GitHub gateway, plus live connection/repository/provider revalidation | Five minutes, proactively renewed without changing routes | One active attempt; on managed sandboxes through private editor/file ingress, on Connected Machines only in an exact child exec's `OPENGENI_PERSONAL_GIT_PASS_<n>` (agent-turn commands and exact-attempt `run_on` execs; [personal-github.md](personal-github.md#git-on-connected-machines)), which the machine agent's gh proxy for that command holds in memory ([gh on Connected Machines](personal-github.md#gh-on-connected-machines)); never handed to provider CLIs, model context, manifests, remotes, argv, files on a Connected Machine, logs, events, or audit text |
 | Host run credentials | Provider-neutral environment values and credential files | Embedding host through `ConnectionCredentialsPort.runCredentials`, or a standalone product through the workspace credential provider (`docs/workspace-integrations.md`) | Upstream cloud/service CLIs and SDKs | Host-defined, proactively renewed during the active attempt | Agent commands and session-scoped Channel-A terminal processes; never the box-global shared `ttyd` process |
 | Workspace AWS role keys | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (and `AWS_REGION` when set) delivered as host run credentials | AWS STS `AssumeRole`, signed by the worker's own AWS identity, for the role a workspace admin configured ([below](#aws-iam-roles)) | AWS | `durationSeconds`, one hour by default (up to the role's maximum session duration); renewed during the active attempt at least every 30 minutes and five minutes before expiry | Agent commands on managed sandboxes; never Connected Machines, manifests, model context or the database |
 | Credential profile variables | Environment variables (for example `GH_TOKEN`, `AZURE_CLIENT_SECRET`) mapped to vault references by an opt-in workspace or chat profile | Workspace admins or a chat's controllers ([`secrets.md`](secrets.md#credential-profiles)); values come from vaults | Upstream CLIs and SDKs (`gh`, `az`, git through the optional helper) | Resolved again for every command | One agent command's process environment, on Connected Machines and managed sandboxes; never command text, stored arguments, config or files |
@@ -117,6 +117,12 @@ Rules that hold across the table:
   each binding file, so a multi-day turn sees current credentials without model
   action or manifest mutation and a failed sibling refresh cannot overwrite it;
   broker route changes require a newer admitted turn.
+  glab 1.126 and later send a token only to a host they are told about. On the
+  stock images, `glab` (`docker/opengeni-glab`) sets `GITLAB_HOST` to the host
+  the command names, else to the `origin` remote's host, and only when Git
+  already uses the same token for that host. Anywhere else, for example with
+  a profile's own `GITLAB_TOKEN` for a self-managed GitLab, set `GITLAB_HOST`
+  yourself, and set `GITLAB_SUBFOLDER` for a GitLab under a subpath.
 - **Credential profiles are per command and opt-in.** A profile stores names
   and vault references only. Each command's variables are resolved through the
   attempt's secret resolver (vault policy, per-use approval and audit apply)
@@ -187,6 +193,54 @@ workspace admin. A workspace whose identity an organization's
 an organization owner or admin to change or remove that cloud's identity,
 because every workspace the store is linked into reads through it.
 
+### More than one identity per cloud
+
+A workspace can have several identities of one cloud, such as "Azure
+read-only" and "Azure admin". Each has a name, and one per cloud is the
+cloud's default: ordinary chats and automations without an agent use it, and
+an [agent can choose another](agents.md#starts-when-can-use-memory-and-skills)
+in its Can use. A chat uses exactly one identity per cloud. All of them trust
+the same subject (`workspace:<workspace id>`), so the values to paste into the
+cloud are the same for each; only what the cloud grants each identity
+differs. This is not a security boundary: any chat or agent in the workspace
+may use any of its identities. Use a separate workspace to keep an identity
+from others.
+
+`GET …/cloud-identities` keeps returning each cloud's default as `aws`,
+`azure` and `gcp`, and adds `identities`: every identity (`id`, `cloud`,
+`name`, `named`, `default`, and the cloud's fields), each cloud's default
+first. An identity saved without a name has the cloud's own name as `name`
+and `named: false`. No two identities of a cloud show as the same name
+(ignoring case): a save that would is refused with 409. The
+per-cloud routes (`PUT`, `DELETE` and `POST …/verify` on
+`…/cloud-identities/<cloud>`) act on the default, as before; the `PUT` also
+takes an optional `name`, so a first setup with `expectedUpdatedAt: null` can
+name the identity it creates. Per identity:
+
+- `POST …/cloud-identities/<cloud>` adds one (`name`, the cloud's fields, and
+  `default: true` to make it the default) and returns its `identityId`. A
+  cloud's first identity is its default; `expectedUpdatedAt: null` adds it
+  only while the cloud has none (409 otherwise). AWS roles added this way use
+  the workspace token unless the body says `"federation": "external_id"`.
+- `PUT …/cloud-identities/<cloud>/<identityId>` changes what the body names
+  (`name`, any of the cloud's fields, `enabled`, `default: true`), with
+  `expectedUpdatedAt` as above.
+- `DELETE …/cloud-identities/<cloud>/<identityId>` removes one. The default
+  can't be removed while its cloud has another identity (409): make another
+  the default first.
+- `POST …/cloud-identities/<cloud>/<identityId>/verify` checks one.
+
+The SDK adds `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`
+and `removeWorkspaceCloudIdentity`, and `verifyWorkspaceCloudIdentity` takes an
+optional identity id. A turn, and the background commands still running after
+it, stay on the identity they started with: a changed default or agent choice
+applies from the chat's next turn, and pausing or removing the identity
+withdraws it at the next renewal. The database keeps
+one default per cloud with `workspace_cloud_identities_default_uq` and
+`workspace_aws_roles_default_uq` (migrations `2005` to `2007`); migration
+`2008` drops the older one-identity-per-cloud indexes, so a cloud can have
+more than one identity.
+
 The deployment needs only `OPENGENI_PUBLIC_BASE_URL` (and the credential
 encryption key every deployment has). AWS and Azure fetch the discovery
 document and keys from the internet, so those two paths must be reachable from
@@ -236,14 +290,32 @@ metadata service), on every managed-sandbox turn in the workspace:
   removed. The secret-free wrapper sits beside it, or under
   `$HOME/.opengeni/run-credential-bin/` on a box that mounts `/tmp` noexec. A
   command that sets its own `AZURE_CONFIG_DIR`, or a person's own `az login`
-  as another identity or `az logout`, keeps its own sign-in. Implementation:
+  as another identity or `az logout`, keeps its own sign-in. A box whose
+  image has no Azure CLI (the desktop image) gets it on the first `az`
+  command: the wrapper installs a pinned `azure-cli` from PyPI with the box's
+  `uv` (or `pip`) into `/var/cache/opengeni/azure-cli` (or a private
+  directory under `/var/tmp` for a non-root user), outside the workspace,
+  once per box, and puts it last on `PATH` so the box's CLI wrapper still
+  runs first. The install gives up after 180 seconds with the reason on
+  stderr, and a failure is retried after a minute. Implementation:
   `packages/runtime/src/sandbox/azure-cli-sign-in.ts`.
 - **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
   configuration (`external_account`) that reads the token file, and
   `GOOGLE_CLOUD_PROJECT` and `CLOUDSDK_CORE_PROJECT` the project when set.
   Google client libraries, `gcloud` and Terraform's google provider exchange
-  the token themselves.
+  the token themselves, with no `gcloud auth login`. The runtime also puts a
+  secret-free `gcloud` wrapper first on `PATH` (beside the `az` one). It runs
+  the box's own `gcloud` when there is one. A box without it gets the CLI on
+  the first `gcloud` command: the wrapper downloads the pinned
+  `google-cloud-cli` release archive from Google, checks its SHA-256, and
+  unpacks only the core CLI (no `gsutil`, `bq` or bundled Python when the
+  box's `python3` is one gcloud supports) into
+  `/var/cache/opengeni/google-cloud-cli` (or a private directory under
+  `/var/tmp`), outside the workspace, once per box. The install gives up
+  after 180 seconds with the reason on stderr, and a failure is retried after
+  a minute. The wrapper goes with the GCP identity. Implementation:
+  `packages/runtime/src/sandbox/google-cloud-cli.ts`.
 
 Before delivering a token the worker exchanges it once, so a wrong trust
 reaches the agent as a notice that names the cloud's error and the exact
@@ -253,6 +325,44 @@ one minute before it expires work as described for AWS roles below; each
 cloud renews on its own schedule. Disabling or deleting an identity stops new
 tokens at the next renewal; tokens already exchanged stay valid until they
 expire (at most an hour).
+
+A background command (`exec_command` with `background: true`) that is still
+running when its turn ends keeps the Azure and GCP identity files. At turn end
+the worker leaves only those files on the box (new commands get no
+credentials) and starts a renewal on the control worker's
+`-background-credentials-v1` queue
+(`apps/worker/src/workflows/background-command-credentials.ts`). It checks at
+least every two minutes whether a background command of the chat still runs on
+that exact box and whether its identities are still usable, renews the files
+when due, and removes them once none runs or the identity is disabled, deleted
+or edited to another principal. Each cloud's files have their own cutoff: when
+one cloud's identity goes, or its files reach their cutoff, while the other
+cloud's renewal fails, only the first cloud's files are removed; the other's
+stay while they are usable. It never starts or replaces a box, and stops when the
+chat moves to another box or a later turn writes its own credentials. Each
+identity's files have their own path, named by the identity and the principal
+it points at (Azure tenant and client, GCP provider and service account), so a
+later turn with the same identity keeps an older command's files fresh, and one
+with another identity of that cloud, or after that principal was edited,
+withdraws them. A later turn with the same identity whose exchange fails keeps
+the files already on the box for those commands while at least six minutes
+are left before their token expires (an `expires-at` file next to them holds
+that time; the box's clock decides), and hands them over again at its own turn
+end. A later turn whose selection has no usable Azure or GCP
+identity (for example the agent switched to a paused one) removes them when it
+sets up the box: a chat holds one identity per cloud at a time, and a command
+never switches to another. Nothing on the box is written or removed while it is
+being captured or rotated. Each write or removal holds the box's lease row
+shared (`withSandboxLeaseWriteFence`), so a capture or rotation can't start
+during it, and one that started first is seen and waited for; it advances no
+workspace generation. The box kills each of these commands after 60 seconds
+(`timeout`; a box without it runs none of them, so its turn removes the files
+at turn end instead of handing them over), and when a command fails or its answer is
+lost the lease stays held until that deadline has passed. A box whose provider
+snapshots the whole machine, `/tmp` included (Modal `snapshot_filesystem`, E2B
+`snapshot`), gets no handoff: its turn removes the files at turn end as before.
+AWS keys are not renewed after the turn: a background process keeps the keys it
+started with until they expire.
 
 ### AWS
 

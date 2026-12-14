@@ -110,6 +110,16 @@ describe("enable", () => {
       "Needs edit access to Triage.",
     );
     expect(turnOnBlocker({ ...base, triggerFound: false })).toBe("Triage has nothing to turn on.");
+    expect(turnOnBlocker({ ...base, repositoriesMissing: true })).toBe(
+      "Choose at least one repository.",
+    );
+    expect(turnOnBlocker({ ...base, repositoriesOff: true })).toBe(
+      "Its repositories are all off. Add another here, or turn one on from the agent's page.",
+    );
+    // Who may add it comes first.
+    expect(turnOnBlocker({ ...base, canAdd: false, repositoriesMissing: true })).toBe(
+      "Ask an admin to add Triage.",
+    );
     // A readiness that couldn't be read doesn't block: the server checks on Turn on.
     expect(turnOnBlocker({ ...base, readiness: null })).toBeNull();
     expect(enableStage({ readiness: null, on: false })).toBe("turn-on");

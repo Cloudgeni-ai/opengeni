@@ -7,6 +7,7 @@ import {
   type InteractionDriverDiagnostic,
   type InteractionFailureReason,
 } from "@opengeni/contracts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { posix as posixPath } from "node:path";
 import { parseBrowserFrameMetadata, type BrowserFrameMetadata } from "@opengeni/sdk";
@@ -27,6 +28,7 @@ import {
   BROWSER_PROFILE_ARTIFACT_FORMAT,
   BROWSER_STATE_ARTIFACT_CONTENT_TYPE,
   INTERACTION_ACTION_DEADLINE_MAX_MS,
+  INTERACTION_REQUEST_TIMEOUT_MS,
   browserActionDeadlineMs,
   computerActionDeadlineMs,
   BrowserActionCommand,
@@ -117,8 +119,10 @@ import {
   type EnsureBrowserControlServerResult,
 } from "./browser-control-server";
 import { parseExecResponseBanner } from "./exec-banner";
+import { boundedStdinReadToFile, stdinStagingDirectory } from "./bounded-stdin-read";
 import { controllerStreamRequest, parseControllerStreamResponse } from "./browser-control-stream";
 import type { BrowserControlHttpCall, BrowserControlHttpOutcome } from "./browser-control-http";
+import { isAgentNotAnswered } from "./selfhosted/control-rpc";
 import {
   buildStreamUrl,
   exposedPortAllowsHostFetch,
@@ -214,6 +218,7 @@ type ExecResultLike = {
 };
 
 export type BrowserControlPlacementSession = {
+  readonly backendId?: string;
   /** Connected Machine command stdin is byte-exact and private. Optional so
    * older placement adapters retain their existing file-based transport. */
   execWithInput?: (args: {
@@ -587,12 +592,43 @@ export type PlacementBrowserWorkingCopyInspection = PlacementBrowserSessionRefer
   activeAdoption: PlacementBrowserWorkingCopyAdoption | null;
 };
 
+/** Runs one controller request on behalf of its owner (see
+ * `BrowserControlClient`'s `trackRequest` option). The request calls
+ * `checkpoint` before each physical dispatch it makes (the first send, a
+ * controller start, an endpoint retry); it throws to stop the request there. */
+export type ControllerRequestTracker = <T>(
+  request: (checkpoint: () => void) => Promise<T>,
+) => Promise<T>;
+
+/** The checkpoint of the tracked controller request in progress, if any. */
+const controllerDispatchCheckpoint = new AsyncLocalStorage<() => void>();
+
+/** Throws if the tracked request in progress must not dispatch any more. */
+function checkControllerDispatch(): void {
+  controllerDispatchCheckpoint.getStore()?.();
+}
+
+type JsonControllerRequest = {
+  /** Compute housekeeping: only the running agent's native transport. */
+  noWake?: boolean;
+  method: "GET" | "POST" | "PUT" | "DELETE";
+  path: string;
+  token: string;
+  body?: unknown;
+  timeoutMs?: number;
+};
+
 export type ProvisionBrowserControlClientInput = {
   adminToken: string;
   adminTokenFile?: string;
   allowedOrigins?: readonly string[];
   port?: number;
   timeoutMs?: number;
+  /** Called before a request whose own limit exceeds the client default (a
+   *  browser state transfer), with that limit. */
+  beforeLongRequest?: (timeoutMs: number) => void;
+  /** See the `BrowserControlClient` option of the same name. */
+  trackRequest?: ControllerRequestTracker;
   /** Native connected-machine sidecar authority. Ignored by image-backed
    * placements, whose browserd is already supervised inside the sandbox image. */
   nativeAuthority?: {
@@ -751,8 +787,25 @@ function isLegacyRouteMiss(error: unknown): boolean {
   );
 }
 
-/** Install one placement-stable admin credential and start the pinned controller. */
+/** Install one placement-stable admin credential and start the pinned
+ * controller. With `trackRequest`, provisioning runs as one tracked request
+ * that checks before each step it dispatches. */
 export async function provisionBrowserControlClient(
+  session: BrowserControlPlacementSession,
+  input: ProvisionBrowserControlClientInput,
+): Promise<ProvisionBrowserControlClientResult> {
+  const track = input.trackRequest;
+  if (!track) return await provisionBrowserControlClientSteps(session, input);
+  return await track(
+    async (checkpoint) =>
+      await controllerDispatchCheckpoint.run(
+        checkpoint,
+        async () => await provisionBrowserControlClientSteps(session, input),
+      ),
+  );
+}
+
+async function provisionBrowserControlClientSteps(
   session: BrowserControlPlacementSession,
   input: ProvisionBrowserControlClientInput,
 ): Promise<ProvisionBrowserControlClientResult> {
@@ -764,6 +817,7 @@ export async function provisionBrowserControlClient(
         "connected browser placement is missing its controller authority scope",
       );
     }
+    checkControllerDispatch();
     const ensured = await session.ensureBrowserControl({
       scopeId: input.nativeAuthority.scopeId,
       scopeGeneration: input.nativeAuthority.scopeGeneration,
@@ -778,6 +832,8 @@ export async function provisionBrowserControlClient(
         port,
         nativeAuthority: input.nativeAuthority,
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+        ...(input.beforeLongRequest ? { beforeLongRequest: input.beforeLongRequest } : {}),
+        ...(input.trackRequest ? { trackRequest: input.trackRequest } : {}),
       }),
       server: { port, marker: `agent:${ensured.sidecarGeneration}` },
     };
@@ -789,11 +845,13 @@ export async function provisionBrowserControlClient(
   const temporaryTokenFile = `${adminTokenFile}.new.${randomUUID()}`;
   const parent = adminTokenFile.slice(0, adminTokenFile.lastIndexOf("/")) || "/";
   try {
+    checkControllerDispatch();
     await runChecked(
       session,
       `umask 077; install -d -m 0700 -- ${shellQuote(parent)}; printf '%s\\n' ${shellQuote(COMMAND_OK)}`,
       input.timeoutMs,
     );
+    checkControllerDispatch();
     await writePrivateFile(
       session,
       {
@@ -803,11 +861,13 @@ export async function provisionBrowserControlClient(
       },
       input.timeoutMs,
     );
+    checkControllerDispatch();
     await runChecked(
       session,
       `chmod 0600 -- ${shellQuote(temporaryTokenFile)}; mv -f -- ${shellQuote(temporaryTokenFile)} ${shellQuote(adminTokenFile)}; printf '%s\\n' ${shellQuote(COMMAND_OK)}`,
       input.timeoutMs,
     );
+    checkControllerDispatch();
     const server = await ensureBrowserControlServer(session, {
       adminTokenFile,
       ...(input.allowedOrigins ? { allowedOrigins: input.allowedOrigins } : {}),
@@ -819,6 +879,8 @@ export async function provisionBrowserControlClient(
       port: server.port,
       ...(input.nativeAuthority ? { nativeAuthority: input.nativeAuthority } : {}),
       ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      ...(input.beforeLongRequest ? { beforeLongRequest: input.beforeLongRequest } : {}),
+      ...(input.trackRequest ? { trackRequest: input.trackRequest } : {}),
     });
     if (input.allowedOrigins && input.allowedOrigins.length > 0) {
       await client.addAllowedOrigins(input.allowedOrigins);
@@ -836,6 +898,8 @@ export class BrowserControlClient {
   private readonly adminToken: string;
   private readonly timeoutMs: number;
   private readonly nativeAuthority: { scopeId: string; scopeGeneration: string } | undefined;
+  private readonly beforeLongRequest: ((timeoutMs: number) => void) | undefined;
+  private readonly trackRequest: ControllerRequestTracker | undefined;
 
   constructor(
     session: BrowserControlPlacementSession,
@@ -844,14 +908,23 @@ export class BrowserControlClient {
       port?: number;
       timeoutMs?: number;
       nativeAuthority?: { scopeId: string; scopeGeneration: string };
+      /** Called before a request whose own timeout is longer than the default
+       * (a browser state transfer), so the caller can keep its own deadline
+       * above it. */
+      beforeLongRequest?: (timeoutMs: number) => void;
+      /** Wraps each controller request, so the caller can refuse new ones and
+       * know while one is still in flight. */
+      trackRequest?: ControllerRequestTracker;
     },
   ) {
     requirePlacementRequestSurface(session);
     this.session = session;
     this.adminToken = requireToken(options.adminToken, "browser controller admin token");
     this.port = boundedPort(options.port ?? BROWSER_CONTROL_PORT);
-    this.timeoutMs = boundedTimeout(options.timeoutMs ?? 60_000);
+    this.timeoutMs = boundedTimeout(options.timeoutMs ?? INTERACTION_REQUEST_TIMEOUT_MS);
     this.nativeAuthority = options.nativeAuthority;
+    this.beforeLongRequest = options.beforeLongRequest;
+    this.trackRequest = options.trackRequest;
   }
 
   /** True when the controller ships inside the placement's Opengeni agent
@@ -1043,9 +1116,13 @@ export class BrowserControlClient {
    */
   async holdForWait(reference: PlacementBrowserSessionReference, until: Date): Promise<boolean> {
     const binding = parseReference(reference);
+    // A compute lease and its agent subscription can both survive a nap.
+    // Ask the host at delivery, not a cached observation of the box's power.
+    const noWake = this.session.backendId === "compute";
     let data: unknown;
     try {
       data = await this.requestJson({
+        noWake,
         method: "POST",
         path: `/v1/browser-sessions/${binding.browserSessionId}/wait-hold`,
         token: this.adminToken,
@@ -1058,6 +1135,7 @@ export class BrowserControlClient {
       if (isLegacyRouteMiss(error)) return false;
       throw error;
     }
+    if (noWake && data === undefined) return false;
     if (!isRecord(data) || typeof data.held !== "boolean") {
       throw new BrowserControlProtocolError(
         "browser controller returned malformed wait hold receipt",
@@ -1535,21 +1613,41 @@ export class BrowserControlClient {
   }
 
   private async requestJson(
-    input: {
-      method: "GET" | "POST" | "PUT" | "DELETE";
-      path: string;
-      token: string;
-      body?: unknown;
-      timeoutMs?: number;
-    },
+    input: JsonControllerRequest,
     retryNativeEndpoint = true,
   ): Promise<unknown> {
+    // One request (with its internal endpoint retry) is one tracked request.
+    if (retryNativeEndpoint && this.trackRequest) {
+      return await this.trackRequest(
+        async (checkpoint) =>
+          await controllerDispatchCheckpoint.run(
+            checkpoint,
+            async () => await this.requestJsonOnce(input, true),
+          ),
+      );
+    }
+    return await this.requestJsonOnce(input, retryNativeEndpoint);
+  }
+
+  private async requestJsonOnce(
+    input: JsonControllerRequest,
+    retryNativeEndpoint: boolean,
+  ): Promise<unknown> {
+    // Every send, including an endpoint retry, is one physical dispatch.
+    checkControllerDispatch();
+    if (input.timeoutMs !== undefined && input.timeoutMs > this.timeoutMs) {
+      try {
+        this.beforeLongRequest?.(input.timeoutMs);
+      } catch {
+        // Deadline bookkeeping never fails the request.
+      }
+    }
     // Image-backed placements expose browserd through the provider tunnel. Use
     // that actual data plane for control too: one authenticated HTTP request,
     // instead of materializing files and starting curl through the sandbox exec
     // API for every click or key. Connected machines keep their agent transport.
     const requireHostFetch = this.session.requireHostFetchController === true;
-    if (this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
+    if (!input.noWake && this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
       try {
         const endpoint = await this.session.resolveExposedPort(this.port);
         // Lifecycle proxies rewrite Authorization, so a host-side Bearer cannot
@@ -1570,6 +1668,8 @@ export class BrowserControlClient {
         }
         if (hostFetchAllowed) {
           try {
+            // The endpoint lookup may resolve after the request stopped.
+            checkControllerDispatch();
             return await requestExposedController(
               endpoint,
               input,
@@ -1589,6 +1689,8 @@ export class BrowserControlClient {
           }
         }
       } catch (error) {
+        // A stopped request ends here, not on another transport.
+        checkControllerDispatch();
         if (
           error instanceof BrowserControlRequestError ||
           error instanceof BrowserControlProtocolError ||
@@ -1616,6 +1718,9 @@ export class BrowserControlClient {
     }
 
     const native = await this.requestNative(input, BROWSER_CONTROL_MAX_JSON_BYTES);
+    // An asleep, absent or older agent keeps its normal idle release. Never
+    // fall through to a command or a file transfer: either would wake it.
+    if (!native && input.noWake) return undefined;
     if (native) {
       let text: string;
       try {
@@ -1668,6 +1773,7 @@ export class BrowserControlClient {
     const url = localControllerUrl(controllerPort, input.path);
     const body = input.body === undefined ? undefined : JSON.stringify(input.body);
     try {
+      checkControllerDispatch();
       await runChecked(
         this.session,
         `umask 077; install -d -m 0700 -- ${shellQuote(directory)}; printf '%s\\n' ${shellQuote(COMMAND_OK)}`,
@@ -1699,6 +1805,8 @@ export class BrowserControlClient {
         },
         timeoutMs,
       );
+      // The request may have stopped during the setup above.
+      checkControllerDispatch();
       await runChecked(
         this.session,
         `chmod 0600 -- ${shellQuote(configPath)}${body === undefined ? "" : ` ${shellQuote(requestPath)}`}; : > ${shellQuote(statusPath)}; curl --disable --config ${shellQuote(configPath)} > ${shellQuote(statusPath)}; curl_exit=$?; printf '%s' "$curl_exit" > ${shellQuote(exitPath)}; printf '%s\\n' ${shellQuote(COMMAND_OK)}`,
@@ -1725,6 +1833,8 @@ export class BrowserControlClient {
       }
       return parseEnvelope(responseText, status);
     } catch (error) {
+      // A stopped request ends with its abandonment, not a transport error.
+      checkControllerDispatch();
       if (
         error instanceof BrowserControlRequestError ||
         error instanceof BrowserControlProtocolError ||
@@ -1758,6 +1868,23 @@ export class BrowserControlClient {
     input: FrameRequest,
     retryNativeEndpoint = true,
   ): Promise<ComputerControlFrame | BrowserControlFrame> {
+    if (retryNativeEndpoint && this.trackRequest) {
+      return await this.trackRequest(
+        async (checkpoint) =>
+          await controllerDispatchCheckpoint.run(
+            checkpoint,
+            async () => await this.requestBytesOnce(input, true),
+          ),
+      );
+    }
+    return await this.requestBytesOnce(input, retryNativeEndpoint);
+  }
+
+  private async requestBytesOnce(
+    input: FrameRequest,
+    retryNativeEndpoint: boolean,
+  ): Promise<ComputerControlFrame | BrowserControlFrame> {
+    checkControllerDispatch();
     const requireHostFetch = this.session.requireHostFetchController === true;
     if (this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
       try {
@@ -1773,6 +1900,7 @@ export class BrowserControlClient {
         }
         if (hostFetchAllowed) {
           try {
+            checkControllerDispatch();
             return await requestExposedControllerBytes(endpoint, input, this.timeoutMs);
           } catch (error) {
             if (
@@ -1786,6 +1914,7 @@ export class BrowserControlClient {
           }
         }
       } catch (error) {
+        checkControllerDispatch();
         if (
           error instanceof BrowserControlRequestError ||
           error instanceof BrowserControlProtocolError ||
@@ -1860,6 +1989,7 @@ export class BrowserControlClient {
     const timeoutMs = boundedTimeout(input.timeoutMs ?? this.timeoutMs);
     const url = localControllerUrl(controllerPort, input.path);
     try {
+      checkControllerDispatch();
       await runChecked(
         this.session,
         `umask 077; install -d -m 0700 -- ${shellQuote(directory)}; printf '%s\n' ${shellQuote(COMMAND_OK)}`,
@@ -1881,6 +2011,7 @@ export class BrowserControlClient {
         },
         timeoutMs,
       );
+      checkControllerDispatch();
       await runChecked(
         this.session,
         `chmod 0600 -- ${shellQuote(configPath)}; : > ${shellQuote(statusPath)}; curl --disable --config ${shellQuote(configPath)} > ${shellQuote(statusPath)}; curl_exit=$?; printf '%s' "$curl_exit" > ${shellQuote(exitPath)}; printf '%s\n' ${shellQuote(COMMAND_OK)}`,
@@ -1917,6 +2048,7 @@ export class BrowserControlClient {
       );
       return controllerImageFrame(data, headers, input);
     } catch (error) {
+      checkControllerDispatch();
       if (
         error instanceof BrowserControlRequestError ||
         error instanceof BrowserControlProtocolError ||
@@ -1956,6 +2088,7 @@ export class BrowserControlClient {
       host: this.session.controllerHostOs?.() ?? "posix",
     });
     try {
+      checkControllerDispatch();
       const result = await this.session.execWithInput!({
         cmd: request.cmd,
         stdin: request.stdin,
@@ -1968,6 +2101,7 @@ export class BrowserControlClient {
       }
       return parseControllerStreamResponse(result.stdout, request.marker, maxBytes);
     } catch (error) {
+      checkControllerDispatch();
       if (error instanceof RangeError || error instanceof BrowserControlTransportError) throw error;
       throw new BrowserControlTransportError("browser controller request transport failed", {
         cause: error,
@@ -1984,9 +2118,10 @@ export class BrowserControlClient {
    * Connected Machine, addressed by authority scope, with no process started.
    * Null when the placement does not serve it; the caller then keeps its
    * command transport. A controller that is not running receives nothing, so
-   * it is ensured and the request sent once more whatever its method. */
+   * it is ensured and the request sent once more whatever its method, except
+   * for a no-wake request, which never starts or retries anything. */
   private async requestNative(
-    input: { method: string; path: string; token: string; body?: unknown; timeoutMs?: number },
+    input: JsonControllerRequest,
     maxResponseBytes: number,
     retry = true,
   ): Promise<{ status: number; headers: Map<string, string>; body: Uint8Array } | null> {
@@ -2006,8 +2141,11 @@ export class BrowserControlClient {
       throw new RangeError("browser controller request body is too large");
     }
     let outcome: BrowserControlHttpOutcome;
+    // Each send (and the resend after starting the controller) is a dispatch.
+    checkControllerDispatch();
     try {
       outcome = await this.session.browserControlHttp({
+        ...(input.noWake ? { noWake: true } : {}),
         scopeId: authority.scopeId,
         scopeGeneration: authority.scopeGeneration,
         method,
@@ -2018,7 +2156,8 @@ export class BrowserControlClient {
         maxResponseBytes,
       });
     } catch (error) {
-      if (retry && method === "GET") {
+      if (input.noWake && isAgentNotAnswered(error)) return null;
+      if (!input.noWake && retry && method === "GET") {
         await this.ensureControllerPort(true);
         return await this.requestNative(input, maxResponseBytes, false);
       }
@@ -2028,6 +2167,7 @@ export class BrowserControlClient {
     }
     if (outcome.kind === "unsupported") return null;
     if (outcome.kind === "controller_absent") {
+      if (input.noWake) return null;
       if (!retry) throw new BrowserControlTransportError("browser controller is not running");
       await this.ensureControllerPort(true);
       return await this.requestNative(input, maxResponseBytes, false);
@@ -2041,6 +2181,8 @@ export class BrowserControlClient {
     if (replace) nativeControllerPorts.delete(key);
     const cached = nativeControllerPorts.get(key);
     if (cached !== undefined) return cached;
+    // Starting the controller acts on the sandbox.
+    checkControllerDispatch();
     const ensured = await this.session.ensureBrowserControl({
       scopeId: this.nativeAuthority.scopeId,
       scopeGeneration: this.nativeAuthority.scopeGeneration,
@@ -4006,6 +4148,8 @@ async function writePrivateFile(
   },
   timeoutMs = 60_000,
 ): Promise<void> {
+  // Each write is a dispatch: a stopped tracked request starts no new one.
+  checkControllerDispatch();
   if (session.writePlacementPrivate) {
     await session.writePlacementPrivate(input);
     return;
@@ -4054,16 +4198,13 @@ async function writePrivateFile(
   // decoder. Secret material never appears in a shell command, argv, env, URL,
   // workspace, or provider process listing.
   const payload = Buffer.from(bytes).toString("base64");
-  const command = [
-    "umask 077;",
-    "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode;",
-    "elif printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d;",
-    "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D;",
-    "else exit 69; fi;",
-    `dd bs=1 count=${payload.length} 2>/dev/null | base64 "$decode_flag" > ${shellQuote(path)};`,
-    `chmod 0600 -- ${shellQuote(path)};`,
-    `printf '%s\n' ${shellQuote(COMMAND_OK)}`,
-  ].join(" ");
+  const command = privateFileDecoderCommand({
+    path,
+    encodedLength: payload.length,
+    readLimitSeconds:
+      Math.ceil(boundedTimeout(timeoutMs) / 1_000) + PRIVATE_FILE_DECODER_READ_MARGIN_SECONDS,
+  });
+  checkControllerDispatch();
   const started = session.exec
     ? await session.exec({
         cmd: command,
@@ -4091,6 +4232,23 @@ async function writePrivateFile(
       "browser private file transport did not yield an input session",
     );
   }
+  // The decoder may start after the request stopped. Then it never gets the
+  // payload: an equally long filler (base64 of zero bytes) ends its exact-byte
+  // read at once, and the request still stops. If even the filler is not
+  // delivered, the decoder's own read limit ends it.
+  try {
+    checkControllerDispatch();
+  } catch (error) {
+    await session
+      .writeStdin({
+        sessionId: startedSessionId,
+        chars: "A".repeat(payload.length),
+        yieldTimeMs: 1_000,
+        maxOutputTokens: 200,
+      })
+      .catch(() => undefined);
+    throw error;
+  }
   const output = await session.writeStdin({
     sessionId: startedSessionId,
     chars: payload,
@@ -4108,12 +4266,50 @@ async function writePrivateFile(
   }
 }
 
+const PRIVATE_FILE_DECODER_READ_MARGIN_SECONDS = 60;
+
+/**
+ * Shell that reads exactly `encodedLength` base64 bytes from stdin into `path`.
+ * The read is bounded: if the bytes do not all arrive within
+ * `readLimitSeconds` (for example the writer stopped or its write failed), a
+ * watchdog ends the reader and the command fails, so no process is left
+ * waiting on stdin.
+ */
+export function privateFileDecoderCommand(input: {
+  path: string;
+  encodedLength: number;
+  readLimitSeconds: number;
+}): string {
+  const target = shellQuote(input.path);
+  // A fresh directory per transfer: staging never writes into or removes
+  // anything it did not create.
+  const staging = stdinStagingDirectory(input.path);
+  const read = boundedStdinReadToFile({
+    directory: staging,
+    length: positiveSafeInteger(input.encodedLength, "encoded length"),
+    readLimitSeconds: positiveSafeInteger(input.readLimitSeconds, "read limit"),
+  });
+  return [
+    "umask 077;",
+    "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode;",
+    "elif printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d;",
+    "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D;",
+    "else exit 69; fi;",
+    `${read.script};`,
+    `base64 "$decode_flag" < ${shellQuote(read.file)} > ${target};`,
+    `rm -rf -- ${shellQuote(staging)};`,
+    `chmod 0600 -- ${target};`,
+    `printf '%s\n' ${shellQuote(COMMAND_OK)}`,
+  ].join(" ");
+}
+
 async function runChecked(
   session: BrowserControlPlacementSession,
   command: string,
   timeoutMs = 60_000,
 ): Promise<void> {
   const bounded = boundedTimeout(timeoutMs);
+  checkControllerDispatch();
   const result = session.exec
     ? await session.exec({
         cmd: command,
@@ -4165,6 +4361,7 @@ async function readText(
   maxBytes: number,
   timeoutMs: number,
 ): Promise<string> {
+  checkControllerDispatch();
   const privatePath = absolutePrivatePath(path, "browser private response path");
   if (
     !Number.isSafeInteger(maxBytes) ||
@@ -4237,6 +4434,7 @@ async function readBytes(
   maxBytes: number,
   timeoutMs: number,
 ): Promise<Uint8Array> {
+  checkControllerDispatch();
   const privatePath = absolutePrivatePath(path, "browser private binary response path");
   if (
     !Number.isSafeInteger(maxBytes) ||
@@ -4299,6 +4497,8 @@ async function runPrivateReadCommand(
   timeoutMs: number,
 ): Promise<string> {
   const bounded = boundedTimeout(timeoutMs);
+  // Every probe and chunk read is a dispatch: none starts once stopped.
+  checkControllerDispatch();
   const result = session.exec
     ? await session.exec({
         cmd: command,

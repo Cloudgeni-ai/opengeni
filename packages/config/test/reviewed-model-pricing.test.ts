@@ -62,12 +62,12 @@ function catalogSettings() {
   const providers = parseModelProvidersJson(settings.modelProvidersJson);
   const codex = providers.find((provider) => provider.kind === "codex-subscription")!;
   codex.models.push({
-    ...codex.models[0]!,
+    ...codex.models.find((model) => model.id === "codex/gpt-6.2-astra")!,
     id: "codex/gpt-6.1-sol",
     upstreamModelId: "gpt-6.1-sol",
   });
   codex.models.push({
-    ...codex.models[0]!,
+    ...codex.models.find((model) => model.id === "codex/gpt-6.2-astra")!,
     id: "codex/gpt-6.1-terra",
     upstreamModelId: "gpt-6.1-terra",
   });
@@ -153,7 +153,7 @@ describe("reviewed supported-model list prices", () => {
     expect(
       models.filter((model) => prices[model.id] === undefined).map((model) => model.id),
     ).toEqual([]);
-    expect(models.length).toBe(63);
+    expect(models.length).toBe(65);
     for (const model of models) {
       if (model.credentialSource.kind === "connected_subscription") {
         expect(model.billing).toEqual({
@@ -172,6 +172,7 @@ describe("reviewed supported-model list prices", () => {
     expect(prices["codex/gpt-6.1-sol"]).toEqual(reviewedModelListPricing["gpt-6.1-sol"]);
     expect(prices["codex/gpt-6.1-terra"]).toEqual(reviewedModelListPricing["gpt-6.1-terra"]);
     expect(prices["codex/gpt-6.2-astra"]).toEqual(defaultModelPricing["gpt-6.2-astra"]);
+    expect(prices["codex/gpt-6.3-astra"]).toEqual(defaultModelPricing["gpt-6.3-astra"]);
     expect(prices["codex/gpt-6.2-sol"]).toEqual(defaultModelPricing["gpt-6.2-sol"]);
     expect(prices["supergrok/grok-4.7"]).toEqual(reviewedModelListPricing["grok-4.7"]);
   });

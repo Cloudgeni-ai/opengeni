@@ -22,6 +22,9 @@ import {
 import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-native/expo";
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
 import { forgetArtifactPreviews } from "@/site-preview-store";
+import { forgetAccountUnsentMessages } from "@/sign-out-unsent";
+import { createSessionListCache } from "@/session-list-cache";
+import { RECENT_CHATS_KEY } from "@/chat-directory";
 import {
   createContext,
   type ReactNode,
@@ -32,7 +35,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
+import { requireOptionalNativeModule } from "expo";
 import { router, usePathname } from "expo-router";
 import {
   forgetAccountToken,
@@ -45,9 +49,16 @@ import {
   writeAccountToken,
 } from "@/account-store";
 import { planAccountPick, wayBackWhenLeaving } from "@/account-switching";
+import {
+  accountFetch,
+  accountChecks,
+  listenForUnauthorized,
+  unauthorizedRechecks,
+} from "@/unauthorized-fetch";
 import { noteAiConsentRefused, watchAiConsentRefusals } from "@/ai-consent-gate";
 import { openLinkFromApp } from "@/app-link-registry";
 import { recordingRequests } from "@/feedback/recent-errors";
+import { expoNetworkAdapter } from "@/network";
 import { forgetVoiceCommands } from "@/voice-commands";
 import { signInThroughWeb, type WebSignInResult } from "@/web-sign-in";
 
@@ -58,11 +69,18 @@ export type AccountStatus = "loading" | "signedOut" | "ready";
 
 interface AccountState {
   status: AccountStatus;
+  /**
+   * When the last check the server accepted for the sign-in in use began (ms
+   * since epoch); null until one has. A saved sign-in may have expired since:
+   * only a check begun after something was asked for vouches for it.
+   */
+  accessCheckedAt: number | null;
   accounts: StoredAccount[];
   /** The account in use; null while signed out. */
   account: StoredAccount | null;
   client: ChatClient<OpenGeniClient>;
   adapters: OpenGeniReactNativeAdapters;
+  chatLists: ReturnType<typeof createSessionListCache>;
   accessContext: AccessContext | null;
   workspaces: Workspace[];
   /** Organizations of the account, default first (shared web rules). */
@@ -108,15 +126,22 @@ interface AccountState {
 
 const AccountContext = createContext<AccountState | null>(null);
 
-function newClient(baseUrl: string, token?: string | null): ChatClient<OpenGeniClient> {
+function newClient(
+  baseUrl: string,
+  token?: string | null,
+  purpose: "screens" | "check" = "screens",
+): ChatClient<OpenGeniClient> {
+  const watched = watchAiConsentRefusals(recordingRequests(expoStreamingFetch), () =>
+    noteAiConsentRefused(baseUrl),
+  );
   return new OpenGeniClient({
     baseUrl,
     // The latest requests are remembered (in memory) so a feedback report can
     // show them, and a request the server refuses for want of the person's AI
-    // provider permission asks for it again (see ai-consent.tsx).
-    fetch: watchAiConsentRefusals(recordingRequests(expoStreamingFetch), () =>
-      noteAiConsentRefused(baseUrl),
-    ),
+    // provider permission asks for it again (see ai-consent.tsx). A refused
+    // sign-in checks the account again, which signs it out if it has ended;
+    // the checks themselves don't report theirs.
+    fetch: accountFetch(watched, baseUrl, token, purpose),
     ...(token ? { apiKey: token } : {}),
   }).withSessionResponse("chat");
 }
@@ -126,6 +151,22 @@ function unauthorized(caught: unknown): boolean {
 }
 
 const ORG_WORKSPACE_KEY = "opengeni:native:org-workspaces:";
+
+/** Keep the normal keychain protection. Retry a failed background read once
+ * after iOS makes protected data available, even if the app stays backgrounded. */
+async function readSignIn<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (Platform.OS !== "ios") throw error;
+    const native = requireOptionalNativeModule<{ waitForProtectedData?(): Promise<void> }>(
+      "OpenGeniCall",
+    );
+    if (!native?.waitForProtectedData) throw error;
+    await native.waitForProtectedData();
+    return read();
+  }
+}
 
 export function AccountProvider({ children }: { children: ReactNode }) {
   const t = useOpenGeniText();
@@ -140,7 +181,29 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void loadAccounts().then(setSnapshot);
+    let live = true;
+    let retry: ReturnType<typeof AppState.addEventListener> | undefined;
+    const restore = () => {
+      void readSignIn(loadAccounts).then(
+        (loaded) => {
+          if (live && !snapshotRef.current) setSnapshot(loaded);
+        },
+        () => {
+          // Never replace unreadable accounts with an empty list.
+          if (!live) return;
+          retry = AppState.addEventListener("change", (state) => {
+            if (state !== "active") return;
+            retry?.remove();
+            restore();
+          });
+        },
+      );
+    };
+    restore();
+    return () => {
+      live = false;
+      retry?.remove();
+    };
   }, []);
 
   const account = snapshot?.accounts.find((each) => each.id === snapshot.activeId) ?? null;
@@ -148,6 +211,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const activeToken = token && token.id === accountId ? token.value : null;
   const baseUrl = account?.baseUrl ?? DEFAULT_SERVER_URL;
   const client = useMemo(() => newClient(baseUrl, activeToken), [baseUrl, activeToken]);
+  const checkClient = useMemo(
+    () => newClient(baseUrl, activeToken, "check"),
+    [baseUrl, activeToken],
+  );
   const adapters = useMemo(
     () => ({
       ...createExpoOpenGeniAdapters({
@@ -158,9 +225,16 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }),
       // Tapped Opengeni links open in the app when it can show them.
       links: { openUrl: openLinkFromApp },
+      // Messages waiting for a connection go the moment it is back.
+      network: expoNetworkAdapter,
     }),
     [accountId],
   );
+  const chatLists = useMemo(() => createSessionListCache(adapters.persistence), [adapters]);
+  // The storage the signed-in account is writing to right now, so signing it
+  // out can stop those writes before deleting what they left.
+  const liveStorageRef = useRef({ accountId, persistence: adapters.persistence });
+  liveStorageRef.current = { accountId, persistence: adapters.persistence };
 
   const persist = useCallback(async (next: AccountsSnapshot) => {
     snapshotRef.current = next;
@@ -232,7 +306,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       });
       const reads = await Promise.all(
         ids.map((id) =>
-          readAccountToken(id).then(
+          readSignIn(() => readAccountToken(id)).then(
             (credential) => ({ credential, failed: false }),
             () => ({ credential: null, failed: true }),
           ),
@@ -289,6 +363,16 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [accessContext, setAccessContext] = useState<AccessContext | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [config, setConfig] = useState<ClientConfig | null>(null);
+  // The sign-in the server last accepted, and when that check began, so a
+  // saved one that has expired isn't taken as signed in before a check answers.
+  const [checked, setChecked] = useState<{ token: string; at: number } | null>(null);
+  // Leaving an account forgets its check (during render, so nothing sees the
+  // old one): coming back to it checks again, as it may have expired since.
+  const [checkedAccountId, setCheckedAccountId] = useState(accountId);
+  if (checkedAccountId !== accountId) {
+    setCheckedAccountId(accountId);
+    setChecked(null);
+  }
   // Third-party images (connectors' logos, site icons) load through the API's
   // image proxy with a short-lived ticket, unless the deployment turned it off.
   useNativeImageProxy({
@@ -299,24 +383,34 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<Error | null>(null);
   const retries = useRef(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Refreshes overlap (foreground, pull to refresh, opening the switcher); only
-  // the latest one may apply, so a slow older answer never brings back a stale list.
-  const reloadGeneration = useRef(0);
+  // Refreshes overlap (foreground, pull to refresh, opening the switcher, a
+  // re-check after a 401); see accountChecks for which one decides what.
+  const [checks] = useState(accountChecks);
+  // The token in use, as of the last commit: a check's late 401 signs its
+  // account out only while the token it checked is still this one.
+  const tokenInUse = useRef<{ accountId: string | null; token: string | null }>({
+    accountId: null,
+    token: null,
+  });
+  useEffect(() => {
+    tokenInUse.current = { accountId, token: activeToken };
+  }, [accountId, activeToken]);
   const models = useMemo(() => config?.models ?? [], [config]);
 
   const reload = useCallback(async () => {
     if (!accountId || !activeToken) return;
-    const generation = ++reloadGeneration.current;
+    const check = checks.begin(activeToken);
     try {
       const [nextContext, next, nextConfig] = await Promise.all([
-        client.getAccessContext(),
-        client.listWorkspaces(),
-        client.getClientConfig().catch(() => null),
+        checkClient.getAccessContext(),
+        checkClient.listWorkspaces(),
+        checkClient.getClientConfig().catch(() => null),
       ]);
-      if (generation !== reloadGeneration.current) return;
+      if (!checks.passed(check)) return;
       setAccessContext(nextContext);
       setWorkspaces(next);
       if (nextConfig) setConfig(nextConfig);
+      setChecked({ token: activeToken, at: check.at });
       setError(null);
       const current = snapshotRef.current?.accounts.find((each) => each.id === accountId);
       const kept = next.find((workspace) => workspace.id === current?.workspaceId);
@@ -332,10 +426,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }
       retries.current = 0;
     } catch (caught) {
-      if (generation !== reloadGeneration.current) return;
-      if (unauthorized(caught)) {
+      const next = checks.failed(check, {
+        unauthorized: unauthorized(caught),
+        tokenInUse:
+          tokenInUse.current.accountId === accountId && tokenInUse.current.token === activeToken,
+      });
+      if (next === "signOut") {
         updateAccount(accountId, { signedOut: true });
-      } else {
+      } else if (next === "retry") {
         // A deployment that is briefly unreachable comes back on its own:
         // retry with backoff instead of leaving the account empty.
         const delay = Math.min(30_000, 2_000 * 2 ** retries.current);
@@ -343,11 +441,23 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         if (retryTimer.current) clearTimeout(retryTimer.current);
         retryTimer.current = setTimeout(() => void reloadRef.current(), delay);
       }
+      if (next !== "signOut" && !checks.isLatest(check)) return;
       setError(caught instanceof Error ? caught : new Error(String(caught)));
     }
-  }, [accountId, activeToken, client, updateAccount]);
+  }, [accountId, activeToken, checkClient, checks, updateAccount]);
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
+
+  // Any screen's 401 re-checks the account (at most every 10 s): one that has
+  // really ended is signed out, and its screens give way to sign-in.
+  useEffect(() => {
+    const rechecks = unauthorizedRechecks(baseUrl, () => void reloadRef.current());
+    const stop = listenForUnauthorized((from) => rechecks.heard(from));
+    return () => {
+      stop();
+      rechecks.stop();
+    };
+  }, [baseUrl]);
 
   useEffect(() => {
     setAccessContext(null);
@@ -398,7 +508,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       if (result.kind !== "signedIn") return result;
       let context: AccessContext;
       try {
-        context = await newClient(serverUrl, result.accessToken).getAccessContext();
+        context = await newClient(serverUrl, result.accessToken, "check").getAccessContext();
       } catch (caught) {
         return {
           kind: "failed",
@@ -492,6 +602,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(
     async (id: string, options: { askAboutRecordings?: boolean } = {}) => {
       if (!snapshotRef.current?.accounts.some((each) => each.id === id)) return true;
+      // Captured now: the account's storage is replaced as soon as it leaves.
+      const live = liveStorageRef.current;
       // Recordings still uploading: wait for them, or discard them first.
       if (!(await prepareAccountRecordingsForSignOut(id, options.askAboutRecordings !== false))) {
         return false;
@@ -502,7 +614,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const stored = await readAccountToken(id);
       if (stored) {
         // Revoke on the server first; the device forgets the account either way.
-        await newClient(target.baseUrl, stored)
+        await newClient(target.baseUrl, stored, "check")
           .signOutNativeApp()
           .catch((caught: unknown) => {
             if (__DEV__) console.warn("Native sign-out was not confirmed by the server", caught);
@@ -524,6 +636,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       });
       // Nothing of theirs stays here, not even what a capture half-wrote.
       forgetAccountRecordings(id);
+      // Nor messages they wrote without a connection.
+      // Its open screens may still be saving them: stop that and wait for
+      // writes already started, so none comes back after it is deleted.
+      // Storage that fails to stop still leaves the account, and the rest of
+      // its things are deleted all the same.
+      if (live.accountId === id) {
+        await live.persistence.invalidate().catch((caught: unknown) => {
+          if (__DEV__) console.warn("Native sign-out: account storage did not stop", caught);
+        });
+      }
+      await forgetAccountUnsentMessages(AsyncStorage, id);
+      // Also when signing out an inactive account with no live adapter.
+      await AsyncStorage.removeItem(`opengeni:native:${id}:${RECENT_CHATS_KEY}`).catch(
+        () => undefined,
+      );
       // Nor pictures of its apps.
       forgetArtifactPreviews();
       return true;
@@ -546,14 +673,18 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         : activeToken
           ? "ready"
           : "signedOut";
+  const accessCheckedAt =
+    status === "ready" && checked && checked.token === activeToken ? checked.at : null;
 
   const value = useMemo<AccountState>(
     () => ({
       status,
+      accessCheckedAt,
       accounts: snapshot?.accounts ?? [],
       account,
       client,
       adapters,
+      chatLists,
       accessContext,
       workspaces,
       organizations,
@@ -575,10 +706,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     }),
     [
       status,
+      accessCheckedAt,
       snapshot,
       account,
       client,
       adapters,
+      chatLists,
       accessContext,
       workspaces,
       organizations,
@@ -621,7 +754,8 @@ export function AccountLabOverride({
   children: ReactNode;
 }) {
   const real = useAccount();
-  const value = useMemo(() => ({ ...real, ...patch }), [real, patch]);
+  const [chatLists] = useState(() => createSessionListCache());
+  const value = useMemo(() => ({ ...real, chatLists, ...patch }), [real, chatLists, patch]);
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }
 

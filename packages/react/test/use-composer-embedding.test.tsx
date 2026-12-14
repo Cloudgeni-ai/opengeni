@@ -75,7 +75,7 @@ describe("useComposer embedding policy", () => {
           "Reference: support-reference.",
         );
         expect(remounted.result.current.optimisticMessages?.[0]?.error).toContain(
-          "Check its status before retrying",
+          "Couldn't confirm it was sent.",
         );
         const stored = Array.from({ length: sessionStorage.length }, (_, index) =>
           sessionStorage.getItem(sessionStorage.key(index)!),

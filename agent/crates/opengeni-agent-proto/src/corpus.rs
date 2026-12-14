@@ -61,6 +61,7 @@ pub fn canonical_control_request() -> v1::ControlRequest {
         op: Some(v1::control_request::Op::OpStart(v1::OpStart {
             op: Some(v1::op_start::Op::Exec(v1::ExecRequest {
                 run_as: String::new(),
+                github_gateway: None,
                 command: vec!["echo".to_string(), "hello".to_string()],
                 shell: false,
                 cwd: "/home/user/repo".to_string(),
@@ -91,6 +92,7 @@ pub fn canonical_hello() -> v1::Hello {
         capabilities: Some(v1::Capabilities {
             run_as: false,
             op_release: false,
+            github_gateway_proxy: false,
             exec: true,
             filesystem: true,
             git: true,

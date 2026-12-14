@@ -1,5 +1,290 @@
 # @opengeni/runtime
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.56.0
+- @opengeni/capabilities@6.56.0
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/decisions@6.56.0
+- @opengeni/interaction@6.56.0
+- @opengeni/jev@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/sdk@6.56.0
+- @opengeni/tool-gateway@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/sdk@6.55.1
+  - @opengeni/capabilities@6.55.1
+  - @opengeni/codemode@6.55.1
+  - @opengeni/codex@6.55.1
+  - @opengeni/config@6.55.1
+  - @opengeni/decisions@6.55.1
+  - @opengeni/interaction@6.55.1
+  - @opengeni/observability@6.55.1
+  - @opengeni/tool-gateway@6.55.1
+  - @opengeni/vaults@6.55.1
+  - @opengeni/jev@6.55.1
+  - @opengeni/agent-proto@6.55.1
+  - @opengeni/network@6.55.1
+  - @opengeni/xai-subscription@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/contracts@6.55.0
+  - @opengeni/codemode@6.55.0
+  - @opengeni/capabilities@6.55.0
+  - @opengeni/codex@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/decisions@6.55.0
+  - @opengeni/interaction@6.55.0
+  - @opengeni/observability@6.55.0
+  - @opengeni/tool-gateway@6.55.0
+  - @opengeni/vaults@6.55.0
+  - @opengeni/jev@6.55.0
+  - @opengeni/agent-proto@6.55.0
+  - @opengeni/network@6.55.0
+  - @opengeni/xai-subscription@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- 50d660f: Wait for long-running workspace verification commands to finish before checking their digests, rather than treating a partial response as the result.
+- 7dbe138: Browser keepalives no longer wake sleeping compute sandboxes. A running browser still receives its hold, and an actual browser request can still wake its sandbox.
+- f433c7e: Stopping a browser recording by its recording ID alone now works after the chat has switched browsers. A stop without a browser went to the browser the chat used last, so once an agent had acted in another browser after starting the recording, the stop failed with "recording not found" although the recording was still running. When that happens, the stop now asks this chat's other open browsers which one holds the recording, with a read that stops nothing, and stops and saves it there. A stop that names its browser is unchanged.
+- c02efe0: Keep Claude Messages system instructions in the same blocks across worker restarts, releases and compaction checkpoints. A rolling migration adds a nullable split offset to prompt epochs. Existing epochs keep their exact text and adopt a block layout on their first upgraded request.
+- 6f41c83: One MCP server may now use the catalog's whole byte allowance. Its tools/list was trimmed at 4 MiB even when the 16 MiB budget shared by every server in the turn had room. So a large server lost the tail of its tools, by name, on every turn, and connector-permissions discovery refused its catalog outright. The per-server byte ceiling now equals the shared budget, as the per-server count ceiling already did. The shared budget still bounds all servers together, and each definition is still limited to 512 KiB. When the shared budget does trim a server, the model is now told that the connected integrations together list more tools than one turn can hold, instead of being told that this integration does.
+- e329042: Workspaces can have more than one cloud identity per cloud, each with a name and one default per cloud. Agents can pick a non-default identity per cloud in Can use (`cloudIdentities`). New SDK functions: `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`, `removeWorkspaceCloudIdentity` and `listAgentCloudIdentities`; `verifyWorkspaceCloudIdentity` takes an optional identity id. Existing routes and the single-identity response fields keep working and act on the default. Sandboxes without the Azure CLI install it on first use when an Azure identity is set, and background commands still running after their turn keep renewed Azure and GCP identity files. New `@opengeni/react/ui/cloud-marks` entry point with the AWS, Azure and Google Cloud logos.
+- 53a8436: Report tool catalog limits to operators when tools are omitted or discovery is refused. The Helm warning catches a single observed loss, including the first one after startup. Tool selection, permissions and model requests are unchanged.
+- Updated dependencies [cc0e031]
+- Updated dependencies [e93f90b]
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [53a8436]
+  - @opengeni/config@6.54.0
+  - @opengeni/contracts@6.54.0
+  - @opengeni/sdk@6.54.0
+  - @opengeni/observability@6.54.0
+  - @opengeni/tool-gateway@6.54.0
+  - @opengeni/capabilities@6.54.0
+  - @opengeni/codemode@6.54.0
+  - @opengeni/codex@6.54.0
+  - @opengeni/decisions@6.54.0
+  - @opengeni/interaction@6.54.0
+  - @opengeni/vaults@6.54.0
+  - @opengeni/jev@6.54.0
+  - @opengeni/agent-proto@6.54.0
+  - @opengeni/network@6.54.0
+  - @opengeni/xai-subscription@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- 4f0231a: Ask agents to explain in the final answer when incomplete work, missing verification, or a substitute affects what the user can rely on, without recapping harmless retries.
+- Updated dependencies [0ff0917]
+  - @opengeni/sdk@6.53.1
+  - @opengeni/codemode@6.53.1
+  - @opengeni/agent-proto@6.53.1
+  - @opengeni/capabilities@6.53.1
+  - @opengeni/codex@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/decisions@6.53.1
+  - @opengeni/interaction@6.53.1
+  - @opengeni/jev@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/observability@6.53.1
+  - @opengeni/tool-gateway@6.53.1
+  - @opengeni/vaults@6.53.1
+  - @opengeni/xai-subscription@6.53.1
+
+## 6.53.0
+
+### Minor Changes
+
+- f8d9edf: gh on a Connected Machine keeps acting as the person for as long as a command runs, such as `gh run watch`. The machine's gh proxy gets its own pass, sent beside the command and never put in its environment, and renews it at the new `POST /v1/github/personal/gateway/pass` route while the command runs. The gateway renews only such a proxy pass, never a command's own pass, and only while it is valid for an attempt and connection that are still current, so renewal ends with the chat turn that started the command. A refused renewal is retried while the current pass lasts, so one failed check doesn't end it. Renewed passes stay in the proxy's memory.
+
+  A `run_on` command carrying the person's Your GitHub to a machine whose connector has no gh proxy now runs with gh blocked (`GH_TOKEN` and `GH_CONFIG_DIR` replaced; `GITHUB_TOKEN` is kept for other programs, since gh prefers `GH_TOKEN`), instead of letting gh use the machine's own login, and its result's `githubNote` says so and to update the connector. Commands without Your GitHub are unchanged.
+
+  The gh version check no longer fails a command closed when gh runs and fails (a broken version manager shim, a `gh.ps1` the execution policy refuses): such a gh can't use the command's login, so the proxy starts and the command keeps its tokens. A gh that can't be started still fails closed, and the fail-closed environment no longer removes the command's `GITHUB_TOKEN` (the placeholder `GH_TOKEN` takes precedence in gh). On Windows, the proxy's directory gets an owner-only access list and its sockets are created non-inheritable and never duplicated.
+
+  - `@opengeni/runtime`: Connected Machine sessions take `githubGatewayRequired`, and exec results report `ghWithoutProxy`.
+  - `@opengeni/core`: `RunOnResult.githubNote`, `GH_BLOCKED_ON_OLDER_CONNECTOR` and `personalGitHubGatewayProxyPass`.
+  - `@opengeni/agent-proto`: `GitHubGatewayProxy.pass`, the proxy's own pass.
+  - `@opengeni/github`: `PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX`, `isPersonalGitHubGatewayProxyClaims`, `personalGitHubGatewayProxyClaims` and `sealPersonalGitHubGatewayProxyPass`.
+
+### Patch Changes
+
+- 202ba39: Calmer chats on phones and pages that open at once. On touch screens only the latest reply shows its copy, feedback and time row; tapping another message shows its row and tapping again hides it (web and the iOS app; with VoiceOver on, every row shows). Pages people move between load ahead of time in every browser, not only the desktop app, and a chat you have seen draws at once while it refreshes. A paste over 20 lines or 2,000 characters becomes a "Pasted text · N lines" attachment once who can see the chat is known (a new conversation from `useNewConversation` keeps it as text); tapping it puts the text back in the box to edit, and a paste whose upload fails goes back into the box on its own. Every model reads pasted text in full in the message, as long as it fits comfortably in what the model can take; a longer one stays a file the agent reads, and a briefly unreadable file retries the turn. The standalone composer's model picker (`Composer.ModelPicker`, and `ChatComposer`'s `models` prop) is now the same picker as the app's composer, in its model-only form; the select-style `ModelPicker` stays exported. On a phone's screen keyboard, Return adds a new line and the send button sends; Enter still sends with a hardware keyboard, including a tablet's keyboard case. `@opengeni/contracts` now exports `API_MAX_REQUEST_BODY_BYTES`, the API's request body ceiling. `useFileAttachments` gains `pastedTextFile`, which turns a paste attachment back into its text; `pasteAsFile`, which a host sets to `true` once it knows who will see the chat so the composer makes long pastes attachments (a host that passes `useFileAttachments` straight to the composer keeps long pastes as text); a `draftKey` option that keeps a paste still uploading when its chat closes and brings it back when that chat opens again; and a `pasteUploadsReady` option that holds such a paste's upload until who can see the chat is confirmed (or, when that can't be confirmed, puts its text back in the box). `useChannels` gains `listed`, true once its own read of the project list has succeeded, and a `freshRead` option that reads the list anew on mount instead of reusing a read that finished moments ago.
+- ebd90b4: A Files, Git, Terminal, Browser or Computer request made straight to a sandbox now always ends. It stops at a hard limit of 30 minutes from when it starts its sandbox work (`OPENGENI_SANDBOX_DIRECT_OPERATION_DEADLINE_MS`); file transfers and browser state transfers extend that limit to their own. Its routed sandbox calls also stop it once at least 10 consecutive ones have failed over at least 2 minutes (`OPENGENI_SANDBOX_DIRECT_OPERATION_FAILURE_WINDOW_MS`); each retry after a failure waits longer, up to 5 seconds. Browser and Computer controller requests are bounded by the limit only, and are refused once the request stops, including their controller starts and retries. A stopped request answers 503 `upstream_unavailable` with `details.code` `sandbox_direct_operation_abandoned`: a read is marked retryable, and a request that may have acted is marked `outcomeUnknown` and not retryable. It then gives up its hold on the sandbox so the background reconciler can settle anything it left running, waiting first for any sandbox call, write or sandbox start still in flight; a stopped request never starts its sandbox afterwards. Each stop is counted in `opengeni_sandbox_direct_operation_abandoned_total` and logged. Before, a terminal command whose sandbox process could no longer be read retried cleanup indefinitely and kept its sandbox held. `@opengeni/runtime` exports `DirectSandboxOperationBudget`, `SandboxDirectOperationAbandonedError` and `ControllerRequestTracker`; `RoutingSandboxSession` accepts optional `admitProviderCall` and `trackWorkspaceMutation`, `SandboxChannelAService` optional `abandonSignal` and `extendDeadline`, and `BrowserControlClient` and `provisionBrowserControlClient` optional `beforeLongRequest` and `trackRequest`.
+- 247c09e: An MCP connect that ends after its turn was cancelled is now recorded as `cancelled` in `opengeni_mcp_lifecycle_operations_total` and logged at info level, instead of as a `failed` connect with `mcp_connect_failed` and `mcp_transport_failed` warnings, so a person stopping their own turn no longer fires the strict-connect failure alert. Timeouts and transport errors before any cancellation are still `failed`.
+- a261f01: A private file streamed into a sandbox over stdin (secret files, the secret leak ledger, placement-private writes and the browser controller's private files) can no longer leave a process in the sandbox waiting for its input. Before, if the provider's stdin write failed or the writer stopped, the decoder waited on stdin until the sandbox stopped. Now its read ends at a limit (the caller's own wait plus 60 seconds, plus one second per 64 KiB). The command then fails, and its partial files are removed. A payload that arrives short now also fails, instead of being decoded truncated. Sandbox environment verification also stops retrying command cleanup once it stops waiting for it, before it terminates the verification sandbox. Before, that cleanup kept calling the provider for the already-terminated sandbox.
+- 6385d9e: Warm Modal sandboxes using tar can checkpoint while a browser or computer session stays attached, including between turns. The checkpoint is a recovery point, never a complete final save. A download can still be partial. Commands, viewers and direct writes continue to block tar capture, and the final save still requires an exclusive claim.
+
+  Workers share one live tar transfer. Ordinary unpublished reads yield to new work, and unchanged archives are verified again rather than uploaded twice. Large transfers still writing bytes no longer trigger worker shutdown just because five minutes elapsed.
+
+- 79767a9: `protobufjs` is now 7.6.6, which fixes two decoder vulnerabilities (GHSA-85hq-9rm8-3w8q, GHSA-vr58-973w-rrxh). The Modal command router's Start encoding keeps its identity `protobufjs@7.6.5` and its encoder fingerprint: 7.6.6 encodes the same bytes.
+- Updated dependencies [202ba39]
+- Updated dependencies [5c73aa3]
+- Updated dependencies [ebd90b4]
+- Updated dependencies [f8d9edf]
+- Updated dependencies [e046b81]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [41e3736]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/codex@6.53.0
+  - @opengeni/config@6.53.0
+  - @opengeni/observability@6.53.0
+  - @opengeni/agent-proto@6.53.0
+  - @opengeni/sdk@6.53.0
+  - @opengeni/capabilities@6.53.0
+  - @opengeni/codemode@6.53.0
+  - @opengeni/decisions@6.53.0
+  - @opengeni/interaction@6.53.0
+  - @opengeni/tool-gateway@6.53.0
+  - @opengeni/vaults@6.53.0
+  - @opengeni/jev@6.53.0
+  - @opengeni/network@6.53.0
+  - @opengeni/xai-subscription@6.53.0
+
+## 6.52.0
+
+### Patch Changes
+
+- d6d9046: Browser readings now say which page requests failed, and only report what is new since the agent's last reading of the tab.
+
+  - An agent's browser action and observation results name the requests that failed since its last reading of the tab, up to three, with method, URL (without query, fragment or credentials) and error, for example `- failed request: POST https://upload.example/status: net::ERR_NETWORK_CHANGED`, and say how many more `browser_debug` lists. Before, they only repeated a count kept since the tab opened.
+  - The console error, page error, failed request and download counts in those results cover what happened since the agent's last reading of the same tab ("Since your last reading, the page reported …"). The first reading of a tab still reports its totals. Code Mode results and structured output are unchanged.
+  - A full-page screenshot no longer records a failed request (`net::ERR_CACHE_MISS`, no URL) on pages served `no-store`. Chrome's inspector re-reads the document from its cache during the capture; browserd now ignores failures of requests the tab never saw start.
+
+- 2eb6fba: A BrowserIdentity now says where its default saved browser opens, in a new `opensOn` field (`{ platform, architecture }`, or null before anything is saved). Chromium encrypts a profile's sign-ins for the operating system that saved it, so a profile saved on Linux x64 cannot open on a macOS arm64 machine. Agents see `opensOn` in `browser_identity` and in workspace-scope `interaction_discover`, so they can pick a matching placement before they try to open the identity.
+- 8a9ab2a: A browser page read (an observation, a tab's state, a DOM read) now ends within the time the API waits for it. On a page that keeps its main thread busy for seconds at a time, such as one rendering WebGL in software, each of a read's page commands answered within its own timeout, but together they ran past the API's 60 seconds. The API then reported the workspace as temporarily unavailable and tried the read once more, so the caller waited two minutes for a misleading error. The read now stops 10 seconds before the API gives up and reports `tab_not_responding`, the same as for a tab that stops answering entirely. Reads made as part of an action keep the action's own budget.
+- a0f5d3c: computer_open tells an agent how to reach another machine's screen without sandbox_swap: its description names the `connected_machine` placement and says the sandboxId comes from the machines interaction_discover lists in its default scope. A computer_open with an `attached_device` placement whose Chrome profile can't be reached now names the person's online computers with their placements, when there are any, instead of only showing the Chrome reconnect card. With none online the refusal and its card are unchanged. The API's refusal on a headless machine names the same `connected_machine` route instead of sandbox_swap.
+- 96d2089: A tool search no longer fails the turn when the tool set is replaced while it waits for meaning ranking or the decision model. On a first turn, MCP servers finishing preparation replaced the tool set mid-search, which cleared the keyword index the search was about to use and ended the turn with "undefined is not an object (evaluating 'this.searchIndex.rank')". The runtime's tool catalog (tools, searchable names and its indexes) is now one immutable snapshot that a refresh replaces whole, and a search ranks against the snapshot it started on. Chosen tools are still checked against the current catalog before they are disclosed.
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/sdk@6.52.0
+  - @opengeni/capabilities@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/decisions@6.52.0
+  - @opengeni/interaction@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/tool-gateway@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/jev@6.52.0
+  - @opengeni/agent-proto@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.51.1
+- @opengeni/capabilities@6.51.1
+- @opengeni/codemode@6.51.1
+- @opengeni/codex@6.51.1
+- @opengeni/config@6.51.1
+- @opengeni/contracts@6.51.1
+- @opengeni/decisions@6.51.1
+- @opengeni/interaction@6.51.1
+- @opengeni/jev@6.51.1
+- @opengeni/network@6.51.1
+- @opengeni/observability@6.51.1
+- @opengeni/sdk@6.51.1
+- @opengeni/tool-gateway@6.51.1
+- @opengeni/vaults@6.51.1
+- @opengeni/xai-subscription@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 732ed75: gh on a Connected Machine now acts as the person for a chat with repositories attached through Your GitHub, as it does in a managed sandbox, when the machine's agent supports it. Such an agent advertises `Capabilities.github_gateway_proxy`; each of the chat's commands then carries `ExecRequest.github_gateway`, and the agent runs a GitHub gateway proxy private to that command, so gh reaches GitHub only through the Opengeni personal gateway with the command's short-lived pass, never the machine's own login. No Node.js or Bun is needed on the machine. When the person's identity can't be used, gh fails with the same reason and reconnect link as Git. Older agents keep the machine's own gh login, and the workspace layout says which applies. `run_on` exec from an exact agent attempt now carries the same Your GitHub Git (and gh) environment as that attempt's commands.
+
+  - `@opengeni/agent-proto`: `Capabilities.github_gateway_proxy` and `ExecRequest.github_gateway` (`GitHubGatewayProxy`).
+  - `@opengeni/runtime`: `takeGitHubGatewayRequest`, `githubGatewayRequestEnvironment` and `GITHUB_GATEWAY_REQUEST_ENV`; Connected Machine sessions take `githubGatewayProxySupported`; `workspaceFilesystemLayout` takes `connectedMachineGitHubGateway`.
+  - `@opengeni/core`: `@opengeni/core/git-credentials` holds the run Git credential minter and the Connected Machine Your GitHub environment, and adds `personalGitExecEnvironmentForAttempt` for `run_on`.
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [732ed75]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/sdk@6.51.0
+  - @opengeni/agent-proto@6.51.0
+  - @opengeni/capabilities@6.51.0
+  - @opengeni/codemode@6.51.0
+  - @opengeni/codex@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/decisions@6.51.0
+  - @opengeni/interaction@6.51.0
+  - @opengeni/observability@6.51.0
+  - @opengeni/tool-gateway@6.51.0
+  - @opengeni/vaults@6.51.0
+  - @opengeni/jev@6.51.0
+  - @opengeni/network@6.51.0
+  - @opengeni/xai-subscription@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- 44f6a85: A shared app data sync can run its own app's server code on the sync's schedule, with no chat. Set the sync's tool to `opengeni/app_server_run` with the request's `path` and `method` as arguments; each run is recorded as an app server run with trigger `sync`.
+- 3b0dccb: A provider-deadline or idle browser save whose controller no longer has the browser (404 "browser session not found" or "browser session is not active") now ends the browser as `lost` (`controller_resource_missing`), as a person's suspend already did, instead of returning it to `active`. The reaper then releases its interaction holder on its next sweep, so the box is no longer pinned until the provider deadline and the mandatory deadline save can run. The missing-controller check moved to `@opengeni/runtime` so both paths share it.
+- dc3542d: Image generation uses newer OpenAI image models. The Vercel AI Gateway image route defaults to `openai/gpt-image-2.6-sunburst` at the same Opengeni credit price as `openai/gpt-image-2`, which stays priced for deployments that set `OPENGENI_IMAGE_GENERATION_MODEL` to it. The native hosted `image_generation` tool on direct OpenAI uses `gpt-image-2.5-sunburst`, the newest model the Responses API image tool accepts. An image tool call retried on a worker with a different image model at the same price no longer fails: before the provider is called it switches to that model, and afterwards the reserved operation is recovered without a second provider call. A switch to a model with a different price or credit usage model is still refused.
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/capabilities@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/decisions@6.50.0
+  - @opengeni/interaction@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/tool-gateway@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/jev@6.50.0
+  - @opengeni/agent-proto@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
 ## 6.49.0
 
 ### Minor Changes

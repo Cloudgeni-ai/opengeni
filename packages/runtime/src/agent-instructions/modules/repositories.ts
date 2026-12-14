@@ -29,7 +29,9 @@ function repositoryIdentityBlock(context: AgentPromptContext): string | null {
         'So that commits to these repositories appear under the person\'s name, pass their identity on each git command that makes commits (commit, merge, rebase, cherry-pick): `git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit ...` (in PowerShell, `$env:OPENGENI_PERSONAL_GIT_NAME` and `$env:OPENGENI_PERSONAL_GIT_EMAIL`). Don\'t write it to a clone\'s config, which other worktrees of that clone share.',
         "Before pushing one, check that `git remote get-url --push --all <remote>` for the remote you push to shows only `/v1/git/personal/` routes; any other URL (an SSH remote or the machine's own rewrite) pushes with the machine's identity.",
         "Other remotes use the machine's own Git credentials.",
-        "For pull requests, reviews and other GitHub API work on these repositories, use the github_personal__* tools; gh and raw GitHub API calls on this machine use its own login, not the person's.",
+        // Whether gh acts as the person depends on the machine's agent, so the
+        // workspace layout says it; this text stays the same for every machine.
+        "For pull requests, reviews and other GitHub API work on these repositories, use the github_personal__* tools, or gh where the workspace layout says it acts as the person.",
       ),
     );
   }

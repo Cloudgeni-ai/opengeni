@@ -17,11 +17,22 @@ export type UseChannelsOptions<Client extends ChatClient = OpenGeniClient> =
   ClientOverride<Client> & {
     pollIntervalMs?: number | undefined;
     enabled?: boolean | undefined;
+    /**
+     * Read the list anew when mounting, instead of joining or reusing another
+     * consumer's read, whose snapshot may predate a project just created.
+     */
+    freshRead?: boolean | undefined;
   };
 
 export type UseChannelsResult<S extends Session = FullSession> = {
   channels: Channel[];
   loading: boolean;
+  /**
+   * Whether this hook's own read of the list has succeeded (with
+   * `freshRead`, one it started itself). `channels` can show a list cached
+   * from earlier before that.
+   */
+  listed: boolean;
   error: Error | null;
   refresh: () => Promise<void>;
   create: (request: CreateChannelRequest) => Promise<Channel | null>;
@@ -50,10 +61,11 @@ export function useChannels(
   const snapshot = useSyncExternalStore(cache.subscribe, cache.getSnapshot, cache.getSnapshot);
   // The cache this hook has read once; until then a read may join another's.
   const readOnce = useRef<object | null>(null);
+  const freshRead = options.freshRead === true;
   const load = useCallback(async () => {
     const first = readOnce.current !== cache;
     readOnce.current = cache;
-    const shared = first ? cache.recentLoad(MOUNT_READ_REUSE_MS) : null;
+    const shared = first && !freshRead ? cache.recentLoad(MOUNT_READ_REUSE_MS) : null;
     if (shared) return (await shared) as Channel[];
     const read = (async () => {
       const ticket = cache.beginLoad();
@@ -63,8 +75,8 @@ export function useChannels(
     })();
     cache.trackLoad(read);
     return await read;
-  }, [cache, client, workspaceId]);
-  const { loading, error, refresh } = usePolledValue(load, {
+  }, [cache, client, freshRead, workspaceId]);
+  const { data, loading, error, refresh } = usePolledValue(load, {
     pollIntervalMs: options.pollIntervalMs,
     enabled: options.enabled,
   });
@@ -131,6 +143,7 @@ export function useChannels(
     // stable reference expected from the previous polled-value implementation.
     channels: snapshot.channels as Channel[],
     loading: loading && !snapshot.ready,
+    listed: data !== null,
     error,
     refresh,
     create,

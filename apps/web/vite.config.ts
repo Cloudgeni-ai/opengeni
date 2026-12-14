@@ -203,6 +203,17 @@ const config = defineConfig({
               priority: 22,
             },
             {
+              // The desktop app's capture chain is shared by the app shell's
+              // chat handler and the meeting recorder's lazy listener. Keep it
+              // in a leaf chunk so the listener, which loads only inside the
+              // desktop app, doesn't list the session chunk and its graph
+              // among the recorder's preloads.
+              name: "desktop-app-shots",
+              test: /packages[\\/]react[\\/]src[\\/]lib[\\/]desktop-app-shots\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
               // Session routes register optional peers during module evaluation.
               // Their callbacks are assigned from state objects, not hoisted
               // declarations. Keep this dependency-free state in a leaf chunk
@@ -799,6 +810,16 @@ const config = defineConfig({
               priority: 20,
             },
             {
+              // The list toolbar (search and filters) is used by lazy list
+              // pages only. Entry-aware merging can fold it into the small
+              // in-app-click chunk that Console confirm dialogs load, so a
+              // Console page opened directly downloads it for nothing.
+              name: "list-toolbar",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/]toolbar\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 20,
+            },
+            {
               // The Meetings hooks load only with the lazy recorder host and
               // the Meetings pages. Entry-aware merging otherwise folds them
               // into the shared chunk that carries the session page's media
@@ -1002,6 +1023,12 @@ const config = defineConfig({
     // management-ui-primitives chunk those pages already load, so its ~17.5 KB
     // turned from used into unused without any new download; that allowance
     // grew by 16 KB to match.
+    // On 10 Dec 2026 (#8729) the shared management primitives gained the
+    // quiet icon button and the detail header's inline actions, which the
+    // Members and Usage pages load but don't render: about 3.6 KB over, so
+    // that allowance grew by 8 KB.
+    // Main alone then measured 194,934 unused bytes for those pages, over
+    // its own 176 KB; this branch measured 193,338, so it grew to 192 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1046,7 +1073,7 @@ const config = defineConfig({
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 176 * 1024,
+          allowanceBytes: 192 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,

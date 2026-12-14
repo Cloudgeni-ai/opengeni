@@ -559,6 +559,37 @@ grant the team the offer (`--team-reach TEAM=NAME`). Its sandboxes, created
 through the front door, reach every offer their team is given and go only
 to hosts that offer them; other pools' teams reach none.
 
+**Refreshing the runner image.** Everything in
+`docker/github-runner.Dockerfile` is pinned, so a new runner release or
+security updates are a change of its arguments:
+
+- `RUNNER_VERSION` and `RUNNER_DIGEST` together, the digest from
+  `docker buildx imagetools inspect ghcr.io/actions/actions-runner:<version>`.
+  Runners never update themselves in a sandbox, and GitHub gives no jobs
+  to such a runner once a newer release is 30 days old, so take each
+  release within that.
+- `UBUNTU_SNAPSHOT`, a time of snapshot.ubuntu.com, for Ubuntu's
+  security updates and git (the image's git-core PPA, from Launchpad's
+  snapshot of the same time).
+- The Docker versions, the newest for the image's Ubuntu release in
+  Docker's `Packages` index
+  (`https://download.docker.com/linux/ubuntu/dists/<codename>/stable/binary-amd64/Packages`).
+
+The build fails when a pin does not hold, and a pull request that changes
+the image builds it and starts a runner from it (Compute CI). Scan the
+result before merging: `trivy image` reads Docker's engine and plugins
+but not the binaries of the `containerd.io` package (containerd, its
+shim, `ctr` and runc), so copy those out with `docker cp` and scan them
+with `trivy rootfs`. A merge publishes the image as `main`; a pool moves
+to it once its template's stored image names the new digest
+(`imageSources`). A pool's warm template moves only when its branch next
+moves: after the base changes, push a commit to the watched branch and
+the next refresh starts from the new base. Don't delete a live warm
+template to force this; the pool keeps naming it until its branch moves
+or another replica takes the lead. A project's own template built FROM
+the image moves when it is rebuilt on the new digest and its pool's
+stored image names that build.
+
 ## Hosts
 
 - **Zones.** The Terraform root makes one zonal group by default. With
@@ -611,7 +642,19 @@ to hosts that offer them; other pools' teams reach none.
   leader's drain, so a new leader goes on with it, and when it took a
   host back as too slow, so a new leader leaves that host be too. With
   the chart, `computeControl.scaling.shrinkAfterSeconds` sets
-  `--scale-shrink-after-s`. A host of the group
+  `--scale-shrink-after-s`. By default the group has more spare than it
+  needs when, with one host gone, it still keeps a whole new host's worth
+  beyond its target, which two hosts no larger than a new one never have
+  while any spare is kept, so such a group never shrinks below two (set
+  `--scale-min=2` to keep two hosts whatever their sizes). With
+  `--scale-shrink-to-target`
+  (`computeControl.scaling.shrinkToTarget: true`) it shrinks as soon as
+  the hosts left would keep the target after budgeting one more sandbox
+  of the largest size per host left (a margin for the group, not room
+  kept on each host), so it can reach `--scale-min=1`; the group a
+  shrink leaves never grows at once, and growing is unchanged.
+  Either way, memory
+  idle sandboxes hold counts as spare. A host of the group
   that you drain yourself (or drain again while the leader drains it)
   is yours: the leader removes it only with
   `--scale-adopt-drained-after-s` set (off by default). The leader logs
@@ -1322,10 +1365,12 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     once its stop is done, and the next run tells the service it found it,
     so any number of releases a day fires nothing. A host of an earlier
     release leaves no mark, so the upgrade onto this one still counts once.
-  - `OpenGeniComputeHostRefusingWakes`: a host refused
-    `computeControl.alerts.refusedWakes` (3) wakes or more as full in half
-    an hour, and refused one in the last ten minutes, for a quarter of an
-    hour; a single burst that stops does not fire it.
+  - `OpenGeniComputeHostRefusingWakes`: for 15 minutes, a host has refused
+    at least `computeControl.alerts.refusedWakes` (3) wake attempts in the
+    preceding 30 minutes and at least one in the preceding 10 minutes.
+    This measures recurring capacity pressure, not a queue. Two short
+    bursts seven minutes apart can fire it eight minutes after the last
+    refusal. See [Checking wake refusals](#checking-wake-refusals).
   - `OpenGeniComputeHostUnreachable` (critical): a host has not renewed
     its 30-second lease for over 20 seconds, for a minute, and keeps
     firing for 15 minutes after, so a host the leader gives up (its
@@ -1573,6 +1618,37 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   host that cannot reach a VM's vsock socket, as when it is out of
   descriptors, logs `could not check the guest` and counts nothing
   against it.
+
+### Checking wake refusals
+
+Each control replica counts every `host_full` reply to a wake or connect,
+including retries. One sandbox can account for the whole warning. To find
+which sandboxes had no later success **on this host**, read its request
+events in journal order (or use the collector if journal events are off):
+
+```sh
+journalctl -u compute-host --since '30 minutes ago' -o cat --no-pager |
+  jq -Rn '
+    reduce (inputs | select(contains("compute.request")) |
+      capture("(?<event>\\{.*\\})").event | fromjson |
+      select(."compute.request" == "wake" or ."compute.request" == "connect")) as $r
+      ({requests: 0, unmatched: {}};
+       .requests += 1 | $r."compute.sandbox.id" as $id |
+       if $r."compute.result" == "host_full" then
+         .unmatched[$id] //= ($r.time_unix_nano / 1e9 | floor | todateiso8601)
+       elif $r."compute.result" == "ok" then del(.unmatched[$id])
+       else . end)'
+```
+
+`unmatched` gives the first refused request start since the last success
+in this window, not time continuously waiting. Zero requests means no
+evidence. A later success does not mean the original command succeeded.
+For each unmatched ID, check the current owner: the sandbox may have
+[moved](adr/0038-a-full-owner-hands-a-wake-on.md), the caller may have
+stopped retrying, or a `compute.step` fetch may already be in progress.
+If refusals continue, `wake refused: host full` names the resource, the
+amount needed and what was free. Check disk **booking headroom**, not
+just filesystem space, for a disk refusal.
 
 ## Upgrades
 

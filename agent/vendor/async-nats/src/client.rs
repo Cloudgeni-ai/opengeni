@@ -393,17 +393,7 @@ impl Client {
         payload: Bytes,
     ) -> Result<(), PublishFlushError> {
         let subject = subject.to_subject();
-        let max_payload = self.max_payload.load(Ordering::Relaxed);
-        if payload.len() > max_payload {
-            return Err(PublishFlushError::with_source(
-                PublishFlushErrorKind::MaxPayloadExceeded,
-                format!(
-                    "Payload size limit of {} exceeded by message size of {}",
-                    max_payload,
-                    payload.len(),
-                ),
-            ));
-        }
+        self.check_settled_payload(&payload)?;
         let (observer, receipt) = tokio::sync::oneshot::channel();
         self.sender
             .send(Command::PublishWithFlush {
@@ -420,6 +410,58 @@ impl Client {
         receipt.await.map_err(|error| {
             PublishFlushError::with_source(PublishFlushErrorKind::Unsettled, error)
         })
+    }
+
+    /// Publish and wait for the server to answer a PING queued right behind
+    /// this publication on the same connection. The server handles one
+    /// connection's operations in order, so it has then processed the
+    /// publication, which [`publish_with_flush`](Self::publish_with_flush)
+    /// does not show.
+    ///
+    /// The publication and its PING enter the connection in one command. If
+    /// that connection ends before the answer, including when a reconnect
+    /// loses the publication, this fails with
+    /// [`Unsettled`](PublishFlushErrorKind::Unsettled); a replacement
+    /// connection cannot answer for it. A failure is an unknown outcome, not
+    /// proof the publication was lost.
+    pub async fn publish_round_trip<S: ToSubject>(
+        &self,
+        subject: S,
+        payload: Bytes,
+    ) -> Result<(), PublishFlushError> {
+        let subject = subject.to_subject();
+        self.check_settled_payload(&payload)?;
+        let (observer, receipt) = tokio::sync::oneshot::channel();
+        self.sender
+            .send(Command::PublishRoundTrip {
+                message: OutboundMessage {
+                    subject,
+                    payload,
+                    reply: None,
+                    headers: None,
+                },
+                observer,
+            })
+            .await
+            .map_err(|error| PublishFlushError::with_source(PublishFlushErrorKind::Send, error))?;
+        receipt.await.map_err(|error| {
+            PublishFlushError::with_source(PublishFlushErrorKind::Unsettled, error)
+        })
+    }
+
+    fn check_settled_payload(&self, payload: &Bytes) -> Result<(), PublishFlushError> {
+        let max_payload = self.max_payload.load(Ordering::Relaxed);
+        if payload.len() > max_payload {
+            return Err(PublishFlushError::with_source(
+                PublishFlushErrorKind::MaxPayloadExceeded,
+                format!(
+                    "Payload size limit of {} exceeded by message size of {}",
+                    max_payload,
+                    payload.len(),
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Publish a [Message] with headers to a given subject.
@@ -790,6 +832,29 @@ impl Client {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.sender
             .send(Command::Flush { observer: tx })
+            .await
+            .map_err(|err| FlushError::with_source(FlushErrorKind::SendError, err))?;
+
+        rx.await
+            .map_err(|err| FlushError::with_source(FlushErrorKind::FlushError, err))?;
+        Ok(())
+    }
+
+    /// Resolves once the server answers a PING sent after everything this
+    /// client has already handed to its connection. The server handles one
+    /// connection's operations in order, so it has then processed what that
+    /// connection carried; [`flush`](Self::flush) only shows the bytes were
+    /// written to the socket. Fails if that connection ends before the answer.
+    ///
+    /// This confirms subscriptions, which a reconnect replays. It confirms
+    /// earlier publications only if no reconnect happened in between: a
+    /// publication lost with an old connection is not replayed, and the new
+    /// connection still answers. Use
+    /// [`publish_round_trip`](Self::publish_round_trip) for a publication.
+    pub async fn round_trip(&self) -> Result<(), FlushError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.sender
+            .send(Command::RoundTrip { observer: tx })
             .await
             .map_err(|err| FlushError::with_source(FlushErrorKind::SendError, err))?;
 

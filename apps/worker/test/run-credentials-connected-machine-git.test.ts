@@ -176,6 +176,11 @@ describe("Connected Machine commands carry the person's Git identity", () => {
       });
       expect(environment.OPENGENI_CODEMODE_TOKEN).toBeTruthy();
       expect(environment.OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-bendik");
+      // gh on a supporting agent goes through the person's gateway with this pass.
+      expect(JSON.parse(environment.OPENGENI_GITHUB_GATEWAY_REQUEST ?? "null")).toEqual({
+        origin: "https://api.example.test",
+        passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
+      });
       expect(gitConfig(environment)).toContainEqual([
         `url.${ROUTE("a")}.insteadOf`,
         "https://github.com/octocat/private",

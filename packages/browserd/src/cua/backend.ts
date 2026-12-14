@@ -1594,6 +1594,23 @@ export class CuaComputerBackend implements ComputerBackend {
         false,
         false,
       );
+    // Windows reads a window's elements wherever it is, but has a picture
+    // only of a window it shows: not of a minimized one, nor of one it keeps
+    // cloaked (on another virtual desktop, or a suspended app's old frame).
+    const windowsHidden = (target: Target | undefined) =>
+      reading === "picture" && this.identity.platform === "windows" && target?.parked === true;
+    const notShown = () =>
+      new ComputerBackendError(
+        "unsupported",
+        `${targetId} is minimized, or Windows is not showing it on this screen (it is on another virtual desktop, or its app is suspended), so it has no picture. Its elements can still be read and used with semantic actions. To see it, bring it to the front (with the bring_to_front desktop tool if you have it, otherwise from the taskbar), then observe it again.`,
+        false,
+        false,
+      );
+    if (windowsHidden(await this.target(targetId))) {
+      // The listing may predate the window coming back on screen.
+      await this.discover();
+      if (windowsHidden(await this.target(targetId))) throw notShown();
+    }
     if (!(await this.target(targetId)).onScreen) {
       // The listing may predate the window coming back on screen.
       await this.discover();
@@ -1620,6 +1637,7 @@ export class CuaComputerBackend implements ComputerBackend {
           false,
         );
       if (!target.onScreen) throw offScreen();
+      if (windowsHidden(target)) throw notShown();
       if (error.code !== "driver_failed") throw error;
       await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAY_MS));
       try {

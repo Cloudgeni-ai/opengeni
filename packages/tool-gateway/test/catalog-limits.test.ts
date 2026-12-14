@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createObservability, withMcpTelemetry } from "@opengeni/observability";
 import {
   ATTEMPT_TOOL_CATALOG_MAX_BYTES,
   ATTEMPT_TOOL_CATALOG_MAX_ENTRIES,
@@ -77,7 +78,22 @@ describe("catalog-wide limits leave tools out instead of failing the catalog", (
         inputSchema: { type: "object", description: bulky, additionalProperties: true },
       }),
     );
-    const built = build([tool("files", "read", { source: "files" }), ...definitions]);
+    const observer = createObservability(
+      {
+        serviceName: "test",
+        environment: "test",
+        observabilityStructuredLogs: true,
+        observabilityMetricsEnabled: true,
+        observabilityOtlpHeaders: "",
+      },
+      { component: "api" },
+    );
+    const built = withMcpTelemetry(observer, "fixture", () =>
+      build([tool("files", "read", { source: "files" }), ...definitions]),
+    );
+    expect(await observer.prometheusMetrics()).toMatch(
+      /opengeni_tool_catalog_limits_total\{[^}]*reason="catalog_byte_limit"[^}]*\} 1\b/,
+    );
     const bytes = Buffer.byteLength(JSON.stringify(built.catalog));
     expect(bytes).toBeLessThanOrEqual(ATTEMPT_TOOL_CATALOG_MAX_BYTES);
     expect(built.catalog.entries[0]!.identity).toEqual({ serverId: "files", toolName: "read" });

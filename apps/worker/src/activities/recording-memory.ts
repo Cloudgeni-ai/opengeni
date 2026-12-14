@@ -11,7 +11,8 @@ const MIB = 1024 * 1024;
 
 /**
  * Left for the worker itself: its runtime, the other work it runs and the
- * audio a meeting's transcript holds while it is made.
+ * pieces of a meeting a transcript sends at once (its tracks' decoded audio
+ * stays in files, so this doesn't grow with the meeting's length).
  */
 export const WORKER_OWN_BYTES = 640 * MIB;
 

@@ -1196,6 +1196,9 @@ describe("configuredModels", () => {
       { id: "ultrafast", runnable: true },
     ]);
     expect(astra?.capabilities.inputModalities).toEqual(["text", "image"]);
+    const nextAstra = models.find((model) => model.id === "codex/gpt-6.3-astra");
+    expect(nextAstra).toMatchObject({ label: "GPT-6.3 Astra", providerId: "codex-subscription" });
+    expect(nextAstra?.shortLabel).toBeUndefined();
     const sol = models.find((model) => model.id === "codex/gpt-6.2-sol");
     expect(sol).toMatchObject({ label: "GPT-6.2 Sol" });
     expect(sol?.shortLabel).toBeUndefined();

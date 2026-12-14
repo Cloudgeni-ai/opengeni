@@ -2,8 +2,10 @@ import {
   EVENT_TYPE_NAMES,
   WORKSPACE_WEBHOOK_EVENT_TYPES,
   type EventTypeDescriptor,
+  type RecordingEventData,
   type RecordingEventType,
 } from "@opengeni/contracts";
+import type { EventFieldKind, EventSourceShapes, EventTypeShape } from "./event-data-shapes";
 import { oneLine, type NormalizedEventInput } from "./normalize";
 
 /**
@@ -72,7 +74,55 @@ const NOT_OFFERED = {
 
 type ActivityEventType = Exclude<WorkspaceEventType, RecordingEventType | keyof typeof NOT_OFFERED>;
 
-type Field = [string, string];
+/**
+ * Every `data` field an activity event carries, and its kind. An event
+ * carries no others (migration 1105 and app-activity-events.ts in
+ * @opengeni/db write them), so a trigger condition on any other field is
+ * refused: it could never match. A new field goes here first.
+ */
+const ACTIVITY_DATA_KINDS = {
+  "data.visibility": "text",
+  "data.sessionId": "text",
+  "data.turnId": "text",
+  "data.chatTitle": "text",
+  "data.startedByYou": "boolean",
+  "data.automationId": "text",
+  "data.automationRunId": "text",
+  "data.answerExcerpt": "text",
+  "data.error.code": "text",
+  "data.error.message": "text",
+  "data.reason": "text",
+  "data.tools": "list",
+  "data.questions": "list",
+  "data.title": "text",
+  "data.bodyExcerpt": "text",
+  "data.recipientSubjectId": "text",
+  "data.forYou": "boolean",
+  "data.scope": "text",
+  "data.usedCredits": "number",
+  "data.limitCredits": "number",
+  "data.period": "text",
+  "data.periodEnd": "text",
+  "data.threshold": "number",
+  "data.appId": "text",
+  "data.appTitle": "text",
+  "data.writtenByYou": "boolean",
+  "data.writer": "text",
+  "data.collection": "text",
+  "data.change": "text",
+  "data.recordId": "text",
+  "data.recordKey": "text",
+  "data.version": "number",
+  "data.recordOwnerSubjectId": "text",
+  "data.record": "object",
+  "data.recordTruncated": "boolean",
+  "data.query": "text",
+  "data.rowsWritten": "number",
+} as const satisfies Record<string, EventFieldKind>;
+
+type ActivityField = keyof typeof ACTIVITY_DATA_KINDS;
+
+type Field = [ActivityField, string];
 
 const VISIBILITY_FIELD: Field = [
   "data.visibility",
@@ -130,7 +180,12 @@ const APP_RECORD_FIELDS: Field[] = [
   ["data.record", "The record's data (up to 4 KB; larger records set data.recordTruncated)"],
 ];
 
-const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[] }> = {
+const APP_RECORD_ALSO_CARRIES: ActivityField[] = ["data.change", "data.recordTruncated"];
+
+/** An activity type: its description, the fields worth matching, and any others it carries. */
+type ActivityEntry = CatalogEntry & { fields: Field[]; alsoCarries?: ActivityField[] };
+
+const ACTIVITY_TYPES: Record<ActivityEventType, ActivityEntry> = {
   "turn.completed": {
     description: "A chat finished its work",
     fields: [
@@ -166,6 +221,7 @@ const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[]
       ["data.bodyExcerpt", "The start of its text"],
       ["data.forYou", "true when it was sent to you"],
     ],
+    alsoCarries: ["data.recipientSubjectId"],
   },
   "usage.threshold_reached": {
     description: "Usage passed a configured share of a usage limit",
@@ -182,14 +238,17 @@ const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[]
   "app.record.added": {
     description: "A record was added to an app's collection",
     fields: APP_RECORD_FIELDS,
+    alsoCarries: APP_RECORD_ALSO_CARRIES,
   },
   "app.record.changed": {
     description: "A record in an app's collection was changed",
     fields: APP_RECORD_FIELDS,
+    alsoCarries: APP_RECORD_ALSO_CARRIES,
   },
   "app.record.removed": {
     description: "A record was removed from an app's collection",
     fields: APP_RECORD_FIELDS,
+    alsoCarries: APP_RECORD_ALSO_CARRIES,
   },
   "app.sql.changed": {
     description: "Rows were written to an app's SQL database",
@@ -231,7 +290,43 @@ const RECORDING_TYPES: Record<RecordingEventType, CatalogEntry> = {
   },
 };
 
-const RECORDING_FIELDS: Array<[string, string]> = [
+/**
+ * Every `data` field a recording event carries, and its kind: what the
+ * database writes (RecordingEventData, which every event is written as) and
+ * what the event adds for the person whose source reads it.
+ */
+const RECORDING_DATA_KINDS = {
+  recordingId: "text",
+  ownerSubjectId: "text",
+  visibility: "text",
+  externalRef: "text",
+  purpose: "text",
+  state: "text",
+  startedAt: "text",
+  trackCount: "number",
+  durationMilliseconds: "number",
+  versionId: "text",
+  interrupted: "boolean",
+  versionNumber: "number",
+  providerId: "text",
+  model: "text",
+  segmentCount: "number",
+  languages: "list",
+  errorCode: "text",
+  previousVersionId: "text",
+  noteKind: "text",
+  noteRevision: "number",
+  sessionId: "text",
+  imageId: "text",
+  imageChange: "text",
+  imageCount: "number",
+  title: "text",
+  recordedByYou: "boolean",
+} as const satisfies Record<keyof RecordingEventData | "title" | "recordedByYou", EventFieldKind>;
+
+type RecordingField = `data.${keyof typeof RECORDING_DATA_KINDS}`;
+
+const RECORDING_FIELDS: Array<[RecordingField, string]> = [
   ["data.title", "The recording's title"],
   ["data.purpose", "meeting, or browser for a browser tab an agent recorded"],
   ["data.recordingId", "The recording, for the meeting tools"],
@@ -245,7 +340,7 @@ const RECORDING_FIELDS: Array<[string, string]> = [
 ];
 
 /** Fields only some types carry. */
-const TYPE_FIELDS: Partial<Record<RecordingEventType, Array<[string, string]>>> = {
+const TYPE_FIELDS: Partial<Record<RecordingEventType, Array<[RecordingField, string]>>> = {
   "recording.notes.updated": [
     ["data.noteRevision", "The notes' revision; each save adds one"],
     ["data.sessionId", "The chat whose agent saved them; null when a person did"],
@@ -263,21 +358,63 @@ function recordingEntry(type: string): CatalogEntry | undefined {
     : undefined;
 }
 
-function activityEntry(type: string): (CatalogEntry & { fields: Field[] }) | undefined {
+function activityEntry(type: string): ActivityEntry | undefined {
   return Object.hasOwn(ACTIVITY_TYPES, type)
     ? ACTIVITY_TYPES[type as ActivityEventType]
     : undefined;
 }
 
-function offeredFields(type: WorkspaceEventType): { description: string; fields: Field[] } | null {
+/** A type's description, the fields worth matching, and every data field it carries with its kind. */
+function offeredFields(type: WorkspaceEventType): {
+  description: string;
+  fields: Array<[string, string]>;
+  kinds: Map<string, EventFieldKind>;
+} | null {
   const activity = activityEntry(type);
-  if (activity) return { description: activity.description, fields: activity.fields };
+  if (activity) {
+    const carried = [...activity.fields.map(([field]) => field), ...(activity.alsoCarries ?? [])];
+    return {
+      description: activity.description,
+      fields: activity.fields,
+      kinds: new Map(carried.map((field) => [field, ACTIVITY_DATA_KINDS[field]])),
+    };
+  }
   const recording = recordingEntry(type);
   if (!recording) return null;
   return {
     description: recording.description,
     fields: [...RECORDING_FIELDS, ...(TYPE_FIELDS[type as RecordingEventType] ?? [])],
+    // Every recording event is written as RecordingEventData, whose keys one type sets is
+    // up to its writer, so each may carry any of them.
+    kinds: new Map(
+      Object.entries(RECORDING_DATA_KINDS).map(([key, kind]) => [`data.${key}`, kind]),
+    ),
   };
+}
+
+let shapes: EventSourceShapes | undefined;
+
+/**
+ * What a "This workspace" trigger can match: the types above and nothing
+ * else, and each type's data fields, all of them known, with their kinds.
+ */
+export function workspaceEventShapes(): EventSourceShapes {
+  shapes ??= {
+    closedTypes: true,
+    types: new Map(
+      WORKSPACE_WEBHOOK_EVENT_TYPES.flatMap((type) => {
+        const entry = offeredFields(type);
+        if (!entry) return [];
+        const shape: EventTypeShape = {
+          kinds: entry.kinds,
+          listed: entry.fields.map(([field]) => field),
+          complete: true,
+        };
+        return [[type, shape] as const];
+      }),
+    ),
+  };
+  return shapes;
 }
 
 /** The webhook types a "This workspace" trigger can't listen for. */

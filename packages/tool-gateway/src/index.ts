@@ -1,6 +1,11 @@
 import { Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
-import { bindMcpTelemetry, withMcpCallIdentity, measureMcpPhase } from "@opengeni/observability";
+import {
+  bindMcpTelemetry,
+  withMcpCallIdentity,
+  measureMcpPhase,
+  recordToolCatalogLimit,
+} from "@opengeni/observability";
 import Ajv, {
   _,
   str,
@@ -755,6 +760,10 @@ export function prepareToolGatewayDefinitions(
     warnings,
   );
   if (warnings.length > 0) {
+    for (const code of new Set(warnings.map((warning) => warning.code))) {
+      if (code === "catalog_entry_limit" || code === "catalog_byte_limit")
+        recordToolCatalogLimit(code, "trimmed");
+    }
     (options.onWarnings ?? logToolGatewayCatalogWarnings)(warnings);
   }
   let schemaValidators: SchemaValidators | undefined;

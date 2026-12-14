@@ -6,6 +6,11 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { createDb } from "../src/database";
+import {
+  evaluateRuntimeDatabasePosture,
+  inspectRuntimeDatabasePosture,
+} from "../src/runtime-posture";
 
 // A routine the migration owner owns resolves table, view and type names in
 // the calling session's temporary schema first unless its search_path lists
@@ -445,6 +450,46 @@ for (const schema of ["og_data", "public"]) {
           "4 owner routines were left without pg_temp last; see the warnings above",
         );
         expect(await routineState()).toEqual(state);
+      },
+      120_000,
+    );
+
+    realTest(
+      "readiness rejects a catalog routine or probe helper whose path lacks pg_temp last",
+      async () => {
+        // From the release after 1931 readiness accepts only the paths 1866 and
+        // 1931 give them, so an install where 1931 left one alone fails readiness.
+        const options = { rlsStrategy: "force" as const, targetSchema: schema };
+        const client = createDb(database!.appUrl, { searchPath: schema, max: 1 });
+        const findings = async () =>
+          evaluateRuntimeDatabasePosture(
+            await inspectRuntimeDatabasePosture(client.db, options),
+            options,
+          );
+        const withPath = async (routine: string, path: string, original: string) => {
+          await database!.admin.begin((tx) => setPath(tx, routine, path));
+          try {
+            return await findings();
+          } finally {
+            await database!.admin.begin((tx) => setPath(tx, routine, original));
+          }
+        };
+        const due = "opengeni_private.knowledge_index_due_v1(text,integer)";
+        const probe = "opengeni_private.maintenance_probe_sessions_sync()";
+        const probePath = `pg_catalog, ${schema}, pg_temp`;
+        const probeFinding =
+          "maintenance probe helper maintenance_probe_sessions_sync() is missing or unsafe";
+        try {
+          expect(await findings()).toEqual([]);
+          expect(await withPath(due, "pg_catalog", "pg_catalog, pg_temp")).toEqual([
+            "maintenance work check knowledge_index_due_v1(text, integer) is missing or has unsafe posture",
+          ]);
+          expect(await withPath(probe, "pg_catalog", probePath)).toEqual([probeFinding]);
+          expect(await withPath(probe, "pg_catalog, pg_temp", probePath)).toEqual([probeFinding]);
+          expect(await findings()).toEqual([]);
+        } finally {
+          await client.close();
+        }
       },
       120_000,
     );

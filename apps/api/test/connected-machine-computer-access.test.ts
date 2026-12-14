@@ -37,7 +37,7 @@ describe("connected-machine computer access", () => {
       message:
         'Connected Machine desktop is unavailable because "build-server" has no capturable display. ' +
         "This is the machine the session is working on, which may not be the person's own computer: " +
-        "if they mean another computer, find it with sandboxes_list, sandbox_swap to it, and open the screen there.",
+        "if they mean another computer, open its screen with computer_open placement {kind:'connected_machine',sandboxId}, using a sandboxId from the machines interaction_discover lists in its default scope.",
     });
     expect(
       connectedMachineComputerAccessError(
@@ -67,7 +67,7 @@ describe("connected-machine computer access", () => {
     ).toBe(
       `Connected Machine desktop is unavailable on "build-server". ${reason} ` +
         "This is the machine the session is working on, which may not be the person's own computer: " +
-        "if they mean another computer, find it with sandboxes_list, sandbox_swap to it, and open the screen there.",
+        "if they mean another computer, open its screen with computer_open placement {kind:'connected_machine',sandboxId}, using a sandboxId from the machines interaction_discover lists in its default scope.",
     );
     expect(
       connectedMachineComputerAccessError(

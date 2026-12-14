@@ -1326,6 +1326,8 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
   private rawWriteInvoke: FunctionToolInvoke | null = null;
   private drainPromise: Promise<void> | null = null;
   private readonly signal: AbortSignal | undefined;
+  /** See TurnToolCancellationControllerOptions.abandonSignal. */
+  private readonly abandonSignal: AbortSignal | undefined;
   private readonly onAbort = (): void => this.cancel(this.signal?.reason);
   private readonly shellMarkerDirectory: string;
   private readonly secretResolver: SecretResolver | null;
@@ -1338,6 +1340,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
 
   constructor(signal?: AbortSignal, options: TurnToolCancellationControllerOptions = {}) {
     this.signal = signal;
+    this.abandonSignal = options.abandonSignal;
     const temporaryDirectory = options.sandboxTemporaryDirectory || "/tmp";
     this.shellMarkerDirectory = posix.join(temporaryDirectory, "opengeni-turn-shell");
     const resolver = options.secretResolver ?? null;
@@ -1369,6 +1372,26 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
   async waitForQuiescence(): Promise<void> {
     this.cancel(this.reason);
     await this.ensureDrain();
+  }
+
+  /** Every retry and poll interval of this controller. Once the owner abandons
+   * the attempt, the interval rejects with the abandonment reason, so no
+   * observation or cancellation loop outlives its owner. */
+  private async pause(milliseconds: number): Promise<void> {
+    const abandon = this.abandonSignal;
+    if (!abandon) return await delay(milliseconds);
+    abandon.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const onAbandon = (): void => {
+        clearTimeout(timer);
+        reject(abandon.reason);
+      };
+      const timer = setTimeout(() => {
+        abandon.removeEventListener("abort", onAbandon);
+        resolve();
+      }, milliseconds);
+      abandon.addEventListener("abort", onAbandon, { once: true });
+    });
   }
 
   handOffRemoteOperations(): void {
@@ -1882,7 +1905,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
         // A conforming provider blocks for the requested yield. This fallback
         // prevents a non-conforming implementation from turning a long setup
         // command into a hot control-plane polling loop.
-        await delay(SHELL_POLL_MS);
+        await this.pause(SHELL_POLL_MS);
       }
     });
   }
@@ -2628,7 +2651,9 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
         // foreground wait while preserving the exact turn-owned registration.
         observationFailure = error;
         if (!error.readRetryAllowed) break;
-        await delay(Math.min(SHELL_POLL_MS, Math.max(0, waitMs - (performance.now() - startedAt))));
+        await this.pause(
+          Math.min(SHELL_POLL_MS, Math.max(0, waitMs - (performance.now() - startedAt))),
+        );
         continue;
       }
       observationFailure = null;
@@ -2655,7 +2680,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
 
       // A conforming provider blocks for the requested slice. Avoid a hot loop
       // when an adapter returns a running receipt immediately.
-      await delay(Math.min(SHELL_POLL_MS, Math.max(0, remainingMs)));
+      await this.pause(Math.min(SHELL_POLL_MS, Math.max(0, remainingMs)));
     }
     if (this.cancelled) throw cancellationError(this.reason);
     if (canAdoptInBackground && state.processSession?.adoptRetainedProcessAsBackgroundCommand) {
@@ -2805,6 +2830,19 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
 
   private async drain(): Promise<void> {
     while (true) {
+      // An abandoned attempt keeps every registration (nothing here is exit
+      // proof); its owner hands them to durable custody instead. Its remote
+      // op-stream commands still get their idempotent OpCancel once: it does
+      // not go through the refused provider path and stops a Connected Machine
+      // command that would otherwise run until its own timeout.
+      if (this.abandonSignal?.aborted) {
+        for (const exec of this.remoteExecs) {
+          void Promise.resolve()
+            .then(async () => await exec.cancel())
+            .catch(() => undefined);
+        }
+        this.abandonSignal.throwIfAborted();
+      }
       // Op-stream commands (connected/self-hosted machines) do not yield a PTY
       // session id. Issue their idempotent OpCancel first so the in-flight tool
       // promise can physically settle; cancellation-before-start is tombstoned
@@ -2891,7 +2929,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
           await state.cancelProviderStart();
           break;
         } catch {
-          await Promise.race([state.settledPromise, delay(SHELL_POLL_MS)]);
+          await Promise.race([state.settledPromise, this.pause(SHELL_POLL_MS)]);
         }
       }
     }
@@ -2908,7 +2946,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     // Give the SAME original start's registration a chance to finish before
     // issuing a new helper. Only retainedHandoff, never this elapsed interval,
     // permits skipping the tombstone/physical proof path.
-    if (!state.settled) await Promise.race([state.settledPromise, delay(SHELL_POLL_MS)]);
+    if (!state.settled) await Promise.race([state.settledPromise, this.pause(SHELL_POLL_MS)]);
 
     // The transport can be cancelled after Modal accepted the process. Publish
     // the token-specific in-box tombstone first, then terminate only the PGID
@@ -2924,7 +2962,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       } catch {
         // A replacement command-router connection can itself fail transiently.
       }
-      await delay(SHELL_POLL_MS);
+      await this.pause(SHELL_POLL_MS);
     }
 
     // Transport settlement is still mandatory. Process-group absence does not
@@ -2961,7 +2999,10 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       );
 
     let providerCancellation: Promise<void> | null = null;
-    let outcome = await Promise.race([observation, delay(SHELL_HELPER_YIELD_MS).then(() => null)]);
+    let outcome = await Promise.race([
+      observation,
+      this.pause(SHELL_HELPER_YIELD_MS).then(() => null),
+    ]);
     while (outcome === null && state.cancelProviderStart) {
       // The proof helper uses the same Modal TaskExecStart transport as the
       // command being cancelled. Rotate that isolated start too when it fails
@@ -2976,8 +3017,8 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
           if (providerCancellation === cancellation) providerCancellation = null;
         });
       }
-      await Promise.race([observation, providerCancellation, delay(SHELL_POLL_MS)]);
-      outcome = await Promise.race([observation, delay(SHELL_POLL_MS).then(() => null)]);
+      await Promise.race([observation, providerCancellation, this.pause(SHELL_POLL_MS)]);
+      outcome = await Promise.race([observation, this.pause(SHELL_POLL_MS).then(() => null)]);
     }
 
     outcome ??= await observation;
@@ -3055,7 +3096,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
         );
       let result;
       do {
-        result = await Promise.race([read, delay(SHELL_POLL_MS).then(() => null)]);
+        result = await Promise.race([read, this.pause(SHELL_POLL_MS).then(() => null)]);
         if (result !== null) break;
         try {
           if (
@@ -3079,7 +3120,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       )
         return undefined;
       // Retry only empty reads of THIS issued helper, never exec or stdin.
-      await delay(SHELL_POLL_MS);
+      await this.pause(SHELL_POLL_MS);
     }
   }
 
@@ -3210,7 +3251,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
               // keep the registration until exit proof or committed handoff.
               void entry.observe().catch(() => undefined);
             }
-            await Promise.race([entry.settledPromise, delay(SHELL_POLL_MS)]);
+            await Promise.race([entry.settledPromise, this.pause(SHELL_POLL_MS)]);
           }
         })();
         return cancellation;
@@ -3254,7 +3295,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     while (true) {
       const result = await Promise.race([
         observed,
-        delay(SHELL_POLL_MS).then(() => ({ kind: "pending" as const })),
+        this.pause(SHELL_POLL_MS).then(() => ({ kind: "pending" as const })),
       ]);
       if (result.kind === "resolved") return { reconciled: false, value: result.value };
       if (result.kind === "rejected") throw result.error;
@@ -3280,7 +3321,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
           await this.forgetShellSessionAfterExactSettlement(state);
           return;
         }
-        await delay(SHELL_POLL_MS);
+        await this.pause(SHELL_POLL_MS);
       }
       this.shellSessions.delete(state.sessionId);
       return;
@@ -3297,7 +3338,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
           await this.forgetShellSessionAfterExactSettlement(state);
           return;
         }
-        await delay(SHELL_POLL_MS);
+        await this.pause(SHELL_POLL_MS);
       }
     }
 
@@ -3332,7 +3373,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
           // Transport, inspection, or signalling ambiguity is never absence
           // proof. Keep the exact retained route and retry idempotently.
         }
-        await delay(SHELL_POLL_MS);
+        await this.pause(SHELL_POLL_MS);
       }
       this.shellSessions.delete(state.sessionId);
       return;
@@ -3351,7 +3392,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
           return;
         }
       }
-      await delay(SHELL_POLL_MS);
+      await this.pause(SHELL_POLL_MS);
     }
 
     if (!(await this.identityAlive(state))) {
@@ -3391,7 +3432,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       // A transient helper failure must not turn the first KILL into a single
       // best-effort shot. Re-issue it until the process group is provably gone.
       await this.signalIdentity(state, "KILL");
-      await delay(SHELL_POLL_MS);
+      await this.pause(SHELL_POLL_MS);
     }
     await this.forgetShellSessionAfterExactSettlement(state);
   }
@@ -3403,7 +3444,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     // removed. Settlement failure keeps hasRetainedProcess true and retries.
     while (state.processSession?.hasRetainedProcess?.(state.sessionId) === true) {
       if (await this.rawWrite(state, "", SHELL_POLL_MS)) break;
-      await delay(SHELL_POLL_MS);
+      await this.pause(SHELL_POLL_MS);
     }
     this.shellSessions.delete(state.sessionId);
   }
@@ -3548,6 +3589,17 @@ export type TurnToolCancellationControllerOptions = {
    * running in the background), below the command's own assignments.
    */
   credentials?: CredentialEnvironment | null;
+  /**
+   * The owner gave up on this attempt (an API-direct request that ran out of
+   * provider-failure budget or time). Every retry and poll interval rejects
+   * with this signal's reason from then on, so `waitForQuiescence()` and
+   * running observation loops end instead of retrying forever. Abandonment
+   * proves nothing about the processes: their registrations stay, and the
+   * owner must leave them to durable reconciliation (for a direct request, by
+   * releasing its lease holder). Omitted for turns, whose cancellation keeps
+   * retrying until physical proof.
+   */
+  abandonSignal?: AbortSignal;
 };
 
 export function createTurnToolCancellationController(

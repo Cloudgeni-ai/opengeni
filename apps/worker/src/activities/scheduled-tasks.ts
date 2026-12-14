@@ -176,6 +176,7 @@ import {
 import {
   attachScheduledEventRepositories,
   attachesEventRepositories,
+  continuedAgentChatRepositoryResources,
   eventRepositoryLookup,
   scheduledEventRepositoryResources,
   sessionResourcesMatchEventRun,
@@ -199,9 +200,9 @@ import type {
   DispatchScheduledTaskRunResult,
   WakeSessionWorkflowSignal,
 } from "./types";
-import type { Database } from "@opengeni/db";
+import type { Database, PrepareSessionSystemUpdateSourceResult } from "@opengeni/db";
 import type { CreateSessionMcpServerInput } from "@opengeni/db";
-import type { ScheduledTaskAgentConfig } from "@opengeni/contracts";
+import type { ScheduledTaskAgentConfig, SessionEvent } from "@opengeni/contracts";
 
 const KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR = "knowledge_source_sync_retired";
 
@@ -1665,8 +1666,35 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             eventRepositoryLookup(settings),
           )
         : [];
+      // A run that continues a chat of the agent opens the agent's
+      // repositories it lacks, read now like the event's.
+      const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
       const executeDispatch = async (dispatchDb: Database, deferPublications: boolean) => {
         const admittedRunId = crypto.randomUUID();
+        // A run that continues a chat of the agent attaches the agent's
+        // repositories the chat lacks inside the locked transaction that
+        // admits it and queues its message: a refused run attaches nothing,
+        // and an admitted one never wakes, or retries, without them.
+        const continuedChatRepositoryEvents = async (
+          tx: Database,
+          continued: { id: string; agentId?: string | null | undefined },
+          runId: string,
+        ) => {
+          if (agentRepositoryResources.length === 0) return [];
+          if (continued.agentId !== task.agentConfig.agentId) return [];
+          const attached = await attachScheduledEventRepositories(
+            { db: tx, bus },
+            {
+              workspaceId: task.workspaceId,
+              runId,
+              sessionId: continued.id,
+              deferPublication: true,
+              resources: agentRepositoryResources,
+            },
+          );
+          // Returned to the system update, which publishes them with its own.
+          return attached.events;
+        };
         const generatedFirstPartyAdditions = [
           ...new Set([
             ...(scheduledSlackBotConnectionId(task.agentConfig)
@@ -2367,20 +2395,23 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 // occurrence could neither run nor settle. A chat created for
                 // this run was checked above and is never left empty.
                 refusePaused: !sessionCreated,
-                ...(incidentPreflightRequired
-                  ? {
-                      prepareSource: async (tx, sessionId) =>
-                        await prepareIncidentTelemetrySource({
-                          tx,
-                          settings,
-                          taskId: task.id,
-                          workspaceId: task.workspaceId,
-                          sessionId,
-                          alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
-                          acceptedExecution,
-                        }),
-                    }
-                  : {}),
+                prepareSource: async (tx, sessionId) => {
+                  const incidentSource = incidentPreflightRequired
+                    ? await prepareIncidentTelemetrySource({
+                        tx,
+                        settings,
+                        taskId: task.id,
+                        workspaceId: task.workspaceId,
+                        sessionId,
+                        alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
+                        acceptedExecution,
+                      })
+                    : undefined;
+                  return withPreparedEvents(
+                    incidentSource,
+                    sessionCreated ? [] : await continuedChatRepositoryEvents(tx, session, run.id),
+                  );
+                },
               },
             );
             if (
@@ -2530,10 +2561,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                         acceptedExecution,
                       })
                     : undefined;
-                  return {
-                    ...(incidentSource ?? {}),
-                    ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
-                  };
+                  return withPreparedEvents(
+                    {
+                      ...(incidentSource ?? {}),
+                      ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
+                    },
+                    await continuedChatRepositoryEvents(tx, session, run.id),
+                  );
                 },
               },
             );
@@ -3016,6 +3050,15 @@ function scheduledSessionRejectionError(
   return rejectionReason === "session_not_idle"
     ? "scheduled_session_not_idle"
     : "session_cancelled";
+}
+
+/** A system update's prepared source with `events` appended after its own. */
+function withPreparedEvents(
+  source: PrepareSessionSystemUpdateSourceResult | undefined,
+  events: readonly SessionEvent[],
+): PrepareSessionSystemUpdateSourceResult | undefined {
+  if (events.length === 0) return source;
+  return { ...(source ?? {}), events: [...(source?.events ?? []), ...events] };
 }
 
 async function prepareIncidentTelemetrySource(input: {
@@ -3641,6 +3684,7 @@ async function recoverBoundScheduledTaskDispatch(input: {
         sessionResources: session.resources,
         taskResources: task.agentConfig.resources,
         eventRepositoryIds: recoveredEventRepositoryIds,
+        agentRun: Boolean(task.agentConfig.agentId),
       }) ||
       stableJson(session.tools) !== stableJson(input.acceptedExecution.resolvedTools) ||
       stableJson(session.firstPartyMcpTools) !==
@@ -3730,6 +3774,13 @@ async function recoverBoundScheduledTaskDispatch(input: {
       await publishDurableSessionEvents(input.bus, task.workspaceId, session.id, titleEvents);
     }
   }
+  // A recovered run that continues a chat of the agent attaches the agent's
+  // repositories the chat lacks the way a dispatch does: read now, attached
+  // in the locked transaction that admits the run.
+  const continuedRepositoryResources =
+    !generatedSession && session.agentId === task.agentConfig.agentId
+      ? await continuedAgentChatRepositoryResources(input.db, task)
+      : [];
   const scheduledUpdate = await addSessionSystemUpdateWithSourceMutation(
     input.db,
     {
@@ -3832,10 +3883,28 @@ async function recoverBoundScheduledTaskDispatch(input: {
               acceptedExecution: input.acceptedExecution,
             })
           : undefined;
-        return {
-          ...(incidentSource ?? {}),
-          ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
-        };
+        const repositoryEvents =
+          continuedRepositoryResources.length > 0
+            ? (
+                await attachScheduledEventRepositories(
+                  { db: tx, bus: input.bus },
+                  {
+                    workspaceId: task.workspaceId,
+                    runId: input.run.id,
+                    sessionId,
+                    deferPublication: true,
+                    resources: continuedRepositoryResources,
+                  },
+                )
+              ).events
+            : [];
+        return withPreparedEvents(
+          {
+            ...(incidentSource ?? {}),
+            ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
+          },
+          repositoryEvents,
+        );
       },
     },
   );

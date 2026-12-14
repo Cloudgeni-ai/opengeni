@@ -17,6 +17,7 @@
 # blocks the builder forever otherwise.
 
 ARG BUN_VERSION=1.4.5
+ARG NPM_VERSION=11.21.3
 
 # Official release BOM is the headless opengeni-sandbox image. This desktop
 # box is a sibling: `.github/workflows/publish-desktop-image.yml` on main, and
@@ -126,7 +127,7 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-anydoc,target=/root/.bun/install/
       "$runtime/anydoc-linux-${node_arch}-gnu"; \
     test "$(bun -e 'const value=await Bun.file("node_modules/@firecrawl/anydoc/package.json").json();process.stdout.write(value.version)')" = 0.1.8
 
-FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS browserd-source-build
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS workspace-manifests
 
 WORKDIR /src
 # Stage only the lock-resolving manifests first so the frozen install layer is
@@ -186,6 +187,8 @@ COPY packages/vaults-onepassword/package.json packages/vaults-onepassword/packag
 COPY packages/vaults-protonpass/package.json packages/vaults-protonpass/package.json
 COPY packages/xai-subscription/package.json packages/xai-subscription/package.json
 COPY patches patches
+
+FROM workspace-manifests AS browserd-source-build
 # The cache mount only holds Bun's download cache; the exact lock-resolved
 # node_modules tree still lands in the layer and is byte-identical without it.
 # Each stage owns its own cache id so concurrently building stages never share
@@ -295,11 +298,22 @@ RUN printf '%s  %s\n' \
 
 # Node also trusts roots compiled into its binary (as PEM). Distrust them the same
 # way, natively, for the target architecture's Node (never executed here).
-FROM node:22.22.0-bookworm-slim AS node-target
+FROM node:22.24.0-bookworm-slim AS node-target
 FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime
 COPY --from=node-target /usr/local/bin/node /out/node
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
   bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/node
+
+# npm is its own checksum-pinned registry release, not the one bundled with
+# the Node release, so its fixes do not wait for a Node release that bundles
+# them. It is plain JavaScript, so one tarball serves every architecture.
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS npm-runtime
+ARG NPM_VERSION
+ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz /tmp/npm.tgz
+RUN set -eux; \
+    mkdir -p /out/npm; \
+    tar -xzf /tmp/npm.tgz -C /out/npm --strip-components=1 --no-same-owner; \
+    test "$(bun -e 'console.log(require("/out/npm/package.json").version)')" = "${NPM_VERSION}"
 
 # CI passes the verified runtime inputs as this named build context
 # (--build-context artifact-runtime-inputs=<dir>), outside the main context,
@@ -307,6 +321,23 @@ RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
 # them before the inputs exist. Without it the stage is empty and the inputs
 # come from the main context at OPENGENI_ARTIFACT_RUNTIME_BUNDLE, as before.
 FROM scratch AS artifact-runtime-inputs
+
+# Resolve the renderer closure on the build machine, never under emulation.
+# The verifier in scripts/ also imports contracts directly, outside the filtered
+# workspace. Expose its normal root link without installing all root dev tools.
+FROM workspace-manifests AS artifact-runtime-deps
+ARG TARGETARCH
+RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},target=/root/.bun/install/cache,sharing=locked \
+    set -eux; \
+    case "$TARGETARCH" in \
+      amd64) node_arch=x64 ;; \
+      arm64) node_arch=arm64 ;; \
+      *) echo "unsupported artifact runtime OCI architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    bun install --frozen-lockfile --production --ignore-scripts \
+      --os=linux --cpu="$node_arch" --filter @opengeni/artifact-tool; \
+    mkdir -p node_modules/@opengeni; \
+    ln -s ../../packages/contracts node_modules/@opengeni/contracts
 
 FROM oven/bun:${BUN_VERSION} AS artifact-runtime-builder
 COPY --from=bun-runtime /out/bun /usr/local/bin/bun
@@ -334,13 +365,14 @@ ENV OPENGENI_ARTIFACT_RASTER_FONT_FILES="[\"/usr/share/fonts/truetype/liberation
 ENV OPENGENI_ARTIFACT_RASTER_DEFAULT_FONT_FAMILY="Liberation Sans"
 
 WORKDIR /src
+COPY --from=artifact-runtime-deps /src/ ./
 COPY . .
 COPY --from=node-runtime /out/node /usr/local/bin/node
 COPY --from=artifact-runtime-inputs / /src/${OPENGENI_ARTIFACT_RUNTIME_BUNDLE}/
 # CI passes true for builds that downloaded the exact inputs, so missing inputs
 # fail the build there instead of producing an image without the runtime.
 ARG OPENGENI_REQUIRE_ARTIFACT_RUNTIME=false
-RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},target=/root/.bun/install/cache,sharing=locked \
+RUN --network=none \
     set -eux; \
     case "$TARGETARCH" in \
       amd64) expected_target=linux-x64-gnu ;; \
@@ -349,8 +381,7 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
     esac \
     && input="/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE/$TARGETARCH/installation.json" \
     && if [ -f "$input" ]; then \
-      test "$(node --version)" = "v22.22.0"; \
-      bun install --frozen-lockfile; \
+      test "$(node --version)" = "v22.24.0"; \
       bun scripts/verify-artifact-runtime-container-inputs.ts \
         --root "/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE" \
         --source-sha "$OPENGENI_SOURCE_SHA" \
@@ -372,21 +403,25 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
 
 FROM debian:13-slim
 
-ARG TERRAFORM_VERSION=1.13.3
-ARG GLAB_VERSION=1.109.0
+ARG TERRAFORM_VERSION=1.17.3
+ARG GLAB_VERSION=1.138.0
 ARG CHECKOV_VERSION=3.2.526
-ARG UV_VERSION=0.12.18
+# The checkov venv's own pip comes from ensurepip; bring it to the same release
+# as the agent toolchain's pip (OPENGENI_PYTHON_PACKAGES).
+ARG OPENGENI_PIP_VERSION=26.3.1
+ARG UV_VERSION=0.13.14
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
-# than the shared PyPI cutoff, so it alone gets a later one.
-ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 pypdf==6.19.0"
+# than the shared PyPI cutoff, so it gets a later one; so do the security
+# releases of pypdf and pip. pip comes only from here: the image installs no
+# Debian python3-pip.
+ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 pypdf==6.21.4 pip==26.3.1"
 ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG NOVNC_REF=v1.5.0
 ARG WEBSOCKIFY_REF=v0.12.0
 ARG TTYD_VERSION=1.7.7
-ARG NODE_MAJOR=20
 ARG TARGETARCH
-ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.129-1~deb13u1
-ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261204T021637Z
+ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
 
 # noninteractive + a fixed TZ on EVERY apt layer (mandatory — see header).
 ENV DEBIAN_FRONTEND=noninteractive
@@ -403,6 +438,12 @@ ENV LC_ALL=C.UTF-8
 # docker/sandbox.Dockerfile: GNU time (`/usr/bin/time -v`), zip, iproute2
 # (ss, ip), binutils (strings, objdump, readelf), bc and patch. The last build
 # step (docker/check-default-commands.sh) proves every default command is present.
+# The base image's own packages (libc, OpenSSL, util-linux, ...) are upgraded
+# first to the current Debian security releases, so every rebuild of this
+# layer ships the base system's fixes too, not only those of the packages
+# installed below. apt-get update succeeds even when an index fails to
+# download, so each attempt also requires the freshly fetched trixie-security
+# index; the layer is never built, and cached, without those fixes.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     printf '%s\n' \
@@ -410,13 +451,17 @@ RUN set -eux; \
       > /etc/apt/sources.list.d/opengeni-chromium-snapshot.list; \
     base_packages=" \
         bash ca-certificates coreutils curl gpg git jq openssh-client poppler-utils postgresql-client \
-        fuse3 procps rclone ripgrep unzip wget python3 python3-pip python3-venv python-is-python3 \
+        fuse3 procps rclone ripgrep unzip wget python3 python3-venv python-is-python3 \
         apt-transport-https net-tools netcat-openbsd sudo util-linux uuid-runtime xxd file \
         bc binutils iproute2 patch time zip \
     "; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update && apt-get install -y --no-install-recommends $base_packages && break; \
+        apt-get update \
+        && test -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -name 'deb.debian.org_debian-security_dists_trixie-security_main_binary-*_Packages*' -print -quit)" \
+        && apt-get upgrade -y --with-new-pkgs \
+        && apt-get install -y --no-install-recommends $base_packages \
+        && break; \
         if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
     done; \
     rm -rf /var/lib/apt/lists/*; \
@@ -424,30 +469,6 @@ RUN set -eux; \
     uuidgen | grep -Eqx '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'; \
     pdftotext -v; \
     pdfinfo -v
-
-# Node.js LTS from NodeSource. Pin the 20.x LTS line instead of inheriting the
-# distribution's moving Node release, mirroring the gh keyring+repo layer.
-# Its C++ headers (49 MB) only build native addons, and this image has no C
-# compiler; node-gyp downloads matching headers itself when one is added.
-# dpkg leaves them out, and the exclude file is removed at the end of the step.
-RUN set -eux; \
-    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
-    printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
-    mkdir -p -m 755 /etc/apt/keyrings; \
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-        | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
-    chmod go+r /etc/apt/keyrings/nodesource.gpg; \
-    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
-        > /etc/apt/sources.list.d/nodesource.list; \
-    for attempt in 1 2 3; do \
-        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update && apt-get install -y --no-install-recommends nodejs && break; \
-        if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
-    done; \
-    rm -rf /var/lib/apt/lists/*; \
-    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
-    test ! -e /usr/include/node/node.h; \
-    node --version
 
 # ---- Layer 2: DESKTOP STACK (X server + DE + pixel server + computer-use + record) ----
 # NO xfce4-goodies (pulls screensaver/power-manager/notifyd that fight a headless box);
@@ -473,6 +494,52 @@ RUN set -eux; \
         if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
     done; \
     rm -rf /var/lib/apt/lists/*
+
+# ---- Layer 2b: native add-on toolchain ----
+# A desktop workspace can come back on a newer image with a newer Node, so
+# `npm rebuild` must be able to compile add-ons that have no prebuilt binary
+# for it. build-essential and pkgconf are what node-gyp needs (its Python is
+# the image's python3). The Cairo, Pango, JPEG, GIF and SVG headers are what
+# canvas, the common add-on with system dependencies, builds against with the
+# same features as its prebuilt binaries. The desktop stack above already
+# installs most of their runtime libraries.
+# node-gyp links shared libraries, so static archives that have a shared
+# library beside them (about 85 MB, mostly ICU's) are left out. glibc's stay:
+# -lpthread, -ldl and -lrt resolve to its stub archives. Static-only libraries
+# such as sysprof-capture stay, so every pkg-config module still links.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
+    toolchain_packages=" \
+        build-essential pkgconf \
+        libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev \
+    "; \
+    for attempt in 1 2 3; do \
+        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
+        apt-get update && apt-get install -y --no-install-recommends $toolchain_packages && break; \
+        if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
+    done; \
+    rm -rf /var/lib/apt/lists/*; \
+    multiarch="$(gcc -print-multiarch)"; \
+    find "/usr/lib/${multiarch}" -maxdepth 1 -name 'lib*.a' -type f | while read -r archive; do \
+        case "$(dpkg -S "$archive" | cut -d: -f1)" in \
+            libc6-dev) ;; \
+            *) if [ -e "${archive%.a}.so" ]; then rm -f "$archive"; fi ;; \
+        esac; \
+    done; \
+    find "/usr/lib/${multiarch}" -maxdepth 1 -name 'lib*.a' -xtype l -delete; \
+    test -e "/usr/lib/${multiarch}/libc_nonshared.a"; \
+    test -e "/usr/lib/${multiarch}/libpthread.a"; \
+    test -e "/usr/lib/${multiarch}/libsysprof-capture-4.a"; \
+    test ! -e "/usr/lib/${multiarch}/libicudata.a"; \
+    test ! -e "/usr/lib/${multiarch}/libpng.a"; \
+    cc --version; \
+    c++ --version; \
+    make --version; \
+    pkg-config --exists cairo pangocairo libjpeg librsvg-2.0; \
+    printf '%s\n' 'int main(void) { return 0; }' > /tmp/link-probe.c; \
+    cc /tmp/link-probe.c $(pkg-config --cflags --libs pangocairo librsvg-2.0 libjpeg) -lgif -lpthread -ldl -o /tmp/link-probe; \
+    /tmp/link-probe; \
+    rm -f /tmp/link-probe /tmp/link-probe.c
 
 # ---- Layer 3: noVNC + websockify (pinned, git-cloned) ----
 RUN set -eux; \
@@ -591,11 +658,18 @@ RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target
 # ---- Layer 6: terraform / checkov / gh (desktop intentionally excludes Azure CLI) ----
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
-    case "${arch}" in amd64) tfa="amd64" ;; arm64|aarch64) tfa="arm64" ;; *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; esac; \
-    curl -fsSLo /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${tfa}.zip"; \
-    unzip /tmp/terraform.zip -d /usr/local/bin; rm /tmp/terraform.zip; terraform version
+    case "${arch}" in \
+      amd64) tfa="amd64"; expected="c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510" ;; \
+      arm64|aarch64) tfa="arm64"; expected="f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db" ;; \
+      *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
+    esac; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSLo /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${tfa}.zip"; \
+    echo "$expected  /tmp/terraform.zip" | sha256sum -c -; \
+    unzip /tmp/terraform.zip -d /usr/local/bin; rm /tmp/terraform.zip; \
+    test "$(terraform version -json | jq -r .terraform_version)" = "${TERRAFORM_VERSION}"
 RUN set -eux; \
     python3 -m venv /opt/checkov; \
+    /opt/checkov/bin/pip install --no-cache-dir "pip==${OPENGENI_PIP_VERSION}"; \
     /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"; \
     # Bytecode for the bundled libraries' own test suites, which checkov never imports.
     find /opt/checkov -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
@@ -618,17 +692,23 @@ RUN set -eux; \
 # with its matching psycopg-binary wheel (exactly what `psycopg[binary]` resolves
 # to on CPython), which bundles its own libpq, so Postgres access never depends
 # on the distro libpq that postgresql-client pulls in.
+# uv verifies TLS against the system's CA store (system-certs) instead of the
+# roots built into the uv binary; that store no longer has the distrusted
+# emSign ECC Root CA - G3.
+# With nothing pinned, uv 0.13 still uses the image's own python3 (the build
+# checks that, and that no UV_PYTHON overrides it); only the Python it
+# downloads when it needs one changed.
 # The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
 # image that cannot make the files agents are asked for never ships.
 RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-export-smoke.py \
     set -eux; \
     printf '[global]\nbreak-system-packages = true\nroot-user-action = ignore\ncache-dir = /var/cache/pip\n' > /etc/pip.conf; \
     install -d -m 0755 /etc/uv; \
-    printf 'cache-dir = "/var/cache/uv"\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
+    printf 'cache-dir = "/var/cache/uv"\nsystem-certs = true\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) uv_arch="x86_64"; expected="89eadd7c76fc063887959510d5ba0ab1264dfd5f1143b925ddb73021a40acf16" ;; \
-      arm64|aarch64) uv_arch="aarch64"; expected="afb6291f3f0a6b4521fc67b947822506c41dde5b60d2189dd8f3695b2ac8c9e7" ;; \
+      amd64) uv_arch="x86_64"; expected="7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595" ;; \
+      arm64|aarch64) uv_arch="aarch64"; expected="491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     uv_dir="uv-${uv_arch}-unknown-linux-gnu"; \
@@ -642,10 +722,14 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     rm -rf "$archive" "/tmp/${uv_dir}"; \
     test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
     test "$(uv cache dir)" = /var/cache/uv; \
-    test "$(python3 -m pip cache dir)" = /var/cache/pip; \
+    test -z "${UV_PYTHON:-}"; \
+    test "$(uv python find)" -ef "$(command -v python3)"; \
     uv pip install --system --no-cache --compile-bytecode --only-binary :all: \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \
-      --exclude-newer-package certifi=2026-10-21T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
+      --exclude-newer-package certifi=2026-10-21T00:00:00Z \
+      --exclude-newer-package pypdf=2026-10-29T00:00:00Z \
+      --exclude-newer-package pip=2026-12-11T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
+    test "$(python3 -m pip cache dir)" = /var/cache/pip; \
     python3 -m pip install --no-cache-dir --no-index --dry-run ${OPENGENI_PYTHON_PACKAGES}; \
     python3 -c 'import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot, numpy, pandas, psycopg, pytest, requests'; \
     python3 /tmp/office-export-smoke.py; \
@@ -670,11 +754,39 @@ RUN set -eux; \
     done; \
     rm -rf /var/lib/apt/lists/*; \
     gh --version
+
+# Docker Engine, with Compose and Buildx, as in docker/sandbox.Dockerfile, so
+# an agent can run a project's own containers inside its box. A deployment
+# with the desktop on boots this image for every compute chat. The engine is
+# not started at boot: docker/opengeni-docker, installed ahead of the CLI as
+# /usr/local/bin/docker with the source files below, starts it on the first
+# docker command that needs it. Where it cannot run (gVisor on Modal), that
+# command fails at once with the engine's own log.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
+    packages="docker.io docker-cli docker-compose docker-buildx"; \
+    for attempt in 1 2 3; do \
+        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
+        apt-get update \
+        && apt-get install -y --download-only --no-install-recommends $packages \
+        && break; \
+        if [ "$attempt" = "3" ]; then exit 1; fi; \
+        sleep $((attempt * 5)); \
+    done; \
+    apt-get install -y --no-install-recommends $packages; \
+    rm -rf /var/lib/apt/lists/*; \
+    dockerd --version; \
+    containerd --version; \
+    runc --version; \
+    /usr/bin/docker --version; \
+    /usr/bin/docker compose version; \
+    /usr/bin/docker buildx version
+
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) glab_arch="amd64"; expected="67b4a8557727a058f44e0839babdcf214ea6f6f829062cf0bae02f7b25814e5d" ;; \
-      arm64|aarch64) glab_arch="arm64"; expected="288155229b7a0824aaca5fbdc36000d0c41fe5d8b4a4c3cbe9908e75f4e4ec2e" ;; \
+      amd64) glab_arch="amd64"; expected="e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971" ;; \
+      arm64|aarch64) glab_arch="arm64"; expected="568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     archive="/tmp/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz"; \
@@ -683,9 +795,9 @@ RUN set -eux; \
       -o "$archive"; \
     echo "$expected  $archive" | sha256sum -c -; \
     tar -xzf "$archive" -C /tmp bin/glab; \
-    install -m 0755 /tmp/bin/glab /usr/local/bin/glab; \
+    install -D -m 0755 /tmp/bin/glab /usr/local/libexec/opengeni/glab; \
     rm -rf "$archive" /tmp/bin; \
-    glab --version
+    /usr/local/libexec/opengeni/glab --version
 
 # ---- Layer 6b: ttyd static binary (REAL PTY-over-websocket; Channel-B terminal) ----
 # Pinned static build from the upstream release. The PTY
@@ -702,6 +814,57 @@ RUN set -eux; \
 # Terraform, Checkov, GitHub CLI, and ttyd across source revisions.
 # The builder still pins every byte and runs real DOCX/XLSX/PPTX plus PNG/WebP
 # smoke probes before this copy, and the final image still doctors that runtime.
+# Node and npm are the headless image's: the pinned Node 22 release without
+# its distrusted compiled-in roots, npm's pinned release, and that Node
+# release's corepack, which the desktop has always shipped. They sit here so a
+# Node bump leaves the stable toolchain layers above cached. Earlier desktop
+# images had Node in /usr/bin, so those paths still lead here.
+# node-gyp fetches this release's checksummed headers on first use, as with
+# any official Node and the earlier desktop images; the build probe compiles
+# against headers mounted only for the build, with no network. The probe is a
+# C++ add-on on node.h and V8, the kind that is bound to one Node release and
+# needs `npm rebuild` after a Node change (canvas 2, better-sqlite3).
+# Build steps keep Node's compile cache out of the image (a build-only ARG,
+# not the image's environment).
+ARG NODE_DISABLE_COMPILE_CACHE=1
+COPY --link --from=node-runtime /out/node /usr/local/bin/node
+ARG NPM_VERSION
+COPY --link --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
+COPY --link --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
+RUN --network=none \
+    --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \
+    set -eux; \
+    test "$(node --version)" = "v22.24.0"; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
+    for tool in node npm npx corepack; do ln -s "/usr/local/bin/$tool" "/usr/bin/$tool"; done; \
+    ln -s /usr/local/bin/node /usr/bin/nodejs; \
+    for tool in node nodejs; do test "$("/usr/bin/$tool" --version)" = "v22.24.0"; done; \
+    test "$(/usr/bin/npm --version)" = "${NPM_VERSION}"; \
+    test "$(/usr/bin/npx --version)" = "${NPM_VERSION}"; \
+    /usr/bin/corepack --version; \
+    test "$(npm --version)" = "${NPM_VERSION}"; \
+    test "$(npm prefix -g)" = /usr/local; \
+    test -z "$(npm prefix -g 2>&1 >/dev/null)"; \
+    grep -q '^#define NODE_MAJOR_VERSION 22$' /opt/opengeni-node-headers/include/node/node_version.h; \
+    npx --version; \
+    corepack --version; \
+    probe="$(mktemp -d)"; \
+    printf '%s\n' '{"targets":[{"target_name":"probe","sources":["probe.cc"]}]}' > "$probe/binding.gyp"; \
+    printf '%s\n' '#include <node.h>' \
+      'NODE_MODULE_INIT() {' \
+      '  exports->Set(context, v8::String::NewFromUtf8Literal(context->GetIsolate(), "abi"),' \
+      '    v8::Integer::New(context->GetIsolate(), NODE_MODULE_VERSION)).Check();' \
+      '}' > "$probe/probe.cc"; \
+    printf '%s\n' '{"name":"probe","version":"1.0.0","private":true,"scripts":{"build":"node-gyp rebuild"}}' > "$probe/package.json"; \
+    (cd "$probe" && HOME="$probe/npm-home" npm run build -- --nodedir=/opt/opengeni-node-headers \
+      && node -e 'if (require("./build/Release/probe.node").abi !== Number(process.versions.modules)) process.exit(1)'); \
+    test ! -e "$probe/npm-home/.cache/node-gyp"; \
+    rm -rf "$probe" /root/.npm; \
+    find /usr/local/lib/node_modules/npm -name __pycache__ -prune -exec rm -rf {} +; \
+    test ! -e /tmp/node-compile-cache; \
+    test ! -e /usr/local/include/node
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \
     if [ -f /opt/opengeni/artifact-runtime/installation.json ]; then \
@@ -722,6 +885,8 @@ COPY docker/desktop/opengeni-browserd-up.sh    /usr/local/bin/opengeni-browserd-
 COPY docker/desktop/opengeni-browserd-down.sh  /usr/local/bin/opengeni-browserd-down
 COPY docker/desktop/opengeni-record.sh        /usr/local/bin/opengeni-record
 COPY docker/opengeni-git-askpass              /usr/local/bin/opengeni-git-askpass
+COPY --chmod=0755 docker/opengeni-docker      /usr/local/bin/docker
+COPY --chmod=0755 docker/opengeni-glab        /usr/local/bin/glab
 COPY packages/ogtool/package.json             /opt/opengeni/ogtool/package.json
 COPY --from=browserd-build /src/packages/ogtool/dist/bin/ogtool.cjs /opt/opengeni/ogtool/bin/ogtool.cjs
 COPY --from=browserd-build /out/opengeni-browserd /usr/local/bin/opengeni-browserd
@@ -776,6 +941,15 @@ RUN set -eux; \
     bash -n /usr/local/bin/opengeni-terminal-down; \
     bash -n /usr/local/bin/opengeni-browserd-up; \
     bash -n /usr/local/bin/opengeni-browserd-down; \
+    sh -n /usr/local/bin/docker; \
+    test "$(command -v docker)" = /usr/local/bin/docker; \
+    test "$(docker --version)" = "$(/usr/bin/docker --version)"; \
+    printf '#!/bin/sh\nexec /usr/local/bin/docker compose "$@"\n' >/usr/local/bin/docker-compose; \
+    chmod 0755 /usr/local/bin/docker-compose; \
+    test "$(command -v docker-compose)" = /usr/local/bin/docker-compose; \
+    sh -n /usr/local/bin/glab; \
+    test "$(command -v glab)" = /usr/local/bin/glab; \
+    glab --version | grep -q "^glab ${GLAB_VERSION} "; \
     sha256sum -c /usr/local/share/opengeni/browserd-SHA256SUMS; \
     bash -n /usr/local/bin/opengeni-record
 

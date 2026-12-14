@@ -768,6 +768,12 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(activeSandboxBackend !== "selfhosted" && sandboxGitCredentialBindings
           ? { gitCredentialBindings: sandboxGitCredentialBindings }
           : {}),
+        // Fixed for the machine's agent, so the layout item changes only when
+        // the session moves or the agent is upgraded, never per command.
+        ...(activeSandboxBackend === "selfhosted" &&
+        sandboxState.machinePrimarySession?.githubGatewayProxySupported === true
+          ? { connectedMachineGitHubGateway: true }
+          : {}),
       }),
       // The session's instructions live in its prompt epoch's system prompt;
       // a change since then (for example through updateSessionAgent) arrives

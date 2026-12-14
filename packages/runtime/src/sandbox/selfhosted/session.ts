@@ -115,6 +115,7 @@ import {
 } from "../secret-delivery";
 import { errorMessage } from "@opengeni/contracts/values";
 import { mergeGitConfigEnvironment } from "../git-config-environment";
+import { GH_WITHOUT_PROXY_ENVIRONMENT, takeGitHubGatewayRequest } from "./github-gateway";
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -341,6 +342,9 @@ export interface SelfhostedOperationAdmission {
   browserControlHttpSupported?: boolean;
   /** The live runner honors per-request `runAs` (Hello `capabilities.run_as`). */
   runAsSupported?: boolean;
+  /** The live runner runs a per-command GitHub gateway proxy on request (Hello
+   * `capabilities.github_gateway_proxy`). */
+  githubGatewayProxySupported?: boolean;
   /** Workspace segment of the physical agent/relay route. Personal machines may
    * originate in a different same-organization workspace than the session. */
   workspaceId?: string;
@@ -373,6 +377,14 @@ export interface SelfhostedSessionDeps {
   /** Exact live daemon capability; absent means a `runAs` is never sent (reads
    * and commands run as the agent's account, writes refuse it). */
   runAsSupported?: boolean;
+  /** Exact live daemon capability; absent means `github_gateway` is never sent
+   * and the command's gh uses the machine's own login, as before. */
+  githubGatewayProxySupported?: boolean;
+  /** gh must act as the person whenever a command carries their Your GitHub,
+   * whatever the runner offers (a one-off `run_on`, where nothing told the
+   * agent gh uses the machine's login there): a runner without the proxy gets
+   * gh blocked instead. */
+  githubGatewayRequired?: boolean;
   /** Authorization/session workspace. */
   workspaceId: string;
   /** Physical control-plane workspace. Defaults to workspaceId for legacy and
@@ -422,7 +434,9 @@ export interface SelfhostedSessionDeps {
    * connection identity, effective workspace root, policy revision,
    * capabilities, op-stream state, and any caller-owned live authority from one
    * authoritative snapshot. */
-  resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
+  resolveOperationAdmission?: (options?: {
+    noWake?: boolean;
+  }) => Promise<SelfhostedOperationAdmission | null>;
   /** The connection instance the agent is live on now, or null when that is
    * unknown (no live connection). Asked only after a request fails, to tell
    * an agent connection that was replaced (a new instance) from one briefly
@@ -525,6 +539,9 @@ export interface SelfhostedExecResult {
   backgroundOpId?: string;
   /** Native cleanup evidence; never injected into structured stdout/stderr. */
   backgroundChildrenStopped?: boolean;
+  /** gh was blocked for this command: it carried the person's Your GitHub,
+   *  but the runner has no gh proxy to act as them. */
+  ghWithoutProxy?: boolean;
 }
 
 /** The user a request-reply op asks to act as ("" when none). */
@@ -720,11 +737,12 @@ export class SelfhostedSession {
   private readonly transactionalFsWriteMachineSupported: boolean;
   private readonly browserControlHttpSupported: boolean;
   private readonly runAsSupported: boolean;
+  /** The runner advertised the per-command GitHub gateway proxy when this session was built. */
+  readonly githubGatewayProxySupported: boolean;
+  private readonly githubGatewayRequired: boolean;
   private readonly defaultOpStream: SelfhostedOpStreamDeps | undefined;
   private readonly connectionInstanceId: string;
-  private readonly resolveOperationAdmission:
-    | (() => Promise<SelfhostedOperationAdmission | null>)
-    | undefined;
+  private readonly resolveOperationAdmission: SelfhostedSessionDeps["resolveOperationAdmission"];
   private readonly liveConnectionInstance: (() => Promise<string | null>) | undefined;
   private readonly adoptBackgroundCommand:
     | SelfhostedSessionDeps["adoptBackgroundCommand"]
@@ -798,6 +816,8 @@ export class SelfhostedSession {
     this.transactionalFsWriteMachineSupported = deps.transactionalFsWriteMachineSupported === true;
     this.browserControlHttpSupported = deps.browserControlHttpSupported === true;
     this.runAsSupported = deps.runAsSupported === true;
+    this.githubGatewayProxySupported = deps.githubGatewayProxySupported === true;
+    this.githubGatewayRequired = deps.githubGatewayRequired === true;
     this.defaultOpStream = deps.opStream;
     this.connectionInstanceId = deps.connectionInstanceId;
     this.resolveOperationAdmission = deps.resolveOperationAdmission;
@@ -829,6 +849,7 @@ export class SelfhostedSession {
             transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported,
             browserControlHttpSupported: this.browserControlHttpSupported,
             runAsSupported: this.runAsSupported,
+            githubGatewayProxySupported: this.githubGatewayProxySupported,
           })
         : undefined;
     // A valid Manifest whose root is the machine's actual effective root. There
@@ -895,11 +916,16 @@ export class SelfhostedSession {
     }
   }
 
-  private async admitOperation(commandPolicy: boolean): Promise<{
+  private async admitOperation(
+    commandPolicy: boolean,
+    noWake = false,
+  ): Promise<{
+    noWake?: boolean;
     transactionalFsWriteSupported: boolean;
     transactionalFsWriteMachineSupported: boolean;
     browserControlHttpSupported: boolean;
     runAsSupported: boolean;
+    githubGatewayProxySupported: boolean;
     controlWorkspaceId: string;
     connectionInstanceId: string;
     subject: string;
@@ -915,6 +941,7 @@ export class SelfhostedSession {
         );
       }
       return {
+        noWake,
         controlWorkspaceId: this.controlWorkspaceId,
         connectionInstanceId: this.connectionInstanceId,
         subject: this.subject,
@@ -924,10 +951,11 @@ export class SelfhostedSession {
         transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported,
         browserControlHttpSupported: this.browserControlHttpSupported,
         runAsSupported: this.runAsSupported,
+        githubGatewayProxySupported: this.githubGatewayProxySupported,
       };
     }
 
-    const resolved = await this.resolveOperationAdmission();
+    const resolved = await this.resolveOperationAdmission(noWake ? { noWake } : undefined);
     if (!resolved) {
       throw new SelfhostedControlError({
         message: "The Connected Machine has no authoritative live runner connection.",
@@ -949,6 +977,7 @@ export class SelfhostedSession {
       );
     }
     return {
+      noWake,
       controlWorkspaceId: resolved.workspaceId ?? this.controlWorkspaceId,
       connectionInstanceId: resolved.connectionInstanceId,
       subject: subjectFor(
@@ -962,6 +991,7 @@ export class SelfhostedSession {
       transactionalFsWriteMachineSupported: resolved.transactionalFsWriteMachineSupported === true,
       browserControlHttpSupported: resolved.browserControlHttpSupported === true,
       runAsSupported: resolved.runAsSupported === true,
+      githubGatewayProxySupported: resolved.githubGatewayProxySupported === true,
     };
   }
 
@@ -1137,6 +1167,7 @@ export class SelfhostedSession {
       const connectionCurrent = this.connectionCurrentFor(operationAdmission);
       const res = await this.controlRpc.request(operationAdmission.subject, req, {
         timeoutMs,
+        ...(operationAdmission.noWake ? { noWake: true } : {}),
         ...(connectionCurrent ? { connectionCurrent } : {}),
       });
       if (!res.error && res.result) {
@@ -1181,7 +1212,7 @@ export class SelfhostedSession {
         neverSentRetries,
         jitter: this.retryClock.jitter(),
       });
-      if (decision.action === "fail") {
+      if (operationAdmission.noWake || decision.action === "fail") {
         const retries = drainingRetries + timeoutRetries + neverSentRetries;
         const encoded = Number(error.detail.encoded_bytes);
         this.emitOp({
@@ -1373,6 +1404,7 @@ export class SelfhostedSession {
     // earlier attempt keeps its own destination; nothing is rebound.
     for (let readmissions = 0; ; readmissions += 1) {
       let executionTimeoutMs = 0;
+      let ghWithoutProxy = false;
       try {
         // Stopped before this (re-)admission: never started.
         if (stopped.aborted) throw commandCancelledBeforeStart();
@@ -1422,6 +1454,15 @@ export class SelfhostedSession {
           executionTimeoutMs = deadlineAt - Date.now();
           if (executionTimeoutMs <= 0) throw expired();
         }
+        // The person's gh proxy request rides the transient environment; it is
+        // always taken out, and sent only to a runner that advertises it.
+        const gateway = takeGitHubGatewayRequest(transientEnv);
+        // This session told the agent gh acts as the person (or requires it);
+        // a runner without the proxy must not let gh use the machine's login.
+        ghWithoutProxy =
+          gateway.proxy !== undefined &&
+          (this.githubGatewayProxySupported || this.githubGatewayRequired) &&
+          !admission.githubGatewayProxySupported;
         execReq = {
           // An explicit shell is encoded as direct argv so every agent version honors
           // it. With no explicit shell, preserve the existing machine-owned default
@@ -1442,8 +1483,9 @@ export class SelfhostedSession {
           // Git config entries from both layers are kept (see
           // mergeGitConfigEnvironment).
           env: {
-            ...mergeGitConfigEnvironment(secret?.profileEnv ?? {}, transientEnv),
+            ...mergeGitConfigEnvironment(secret?.profileEnv ?? {}, gateway.environment),
             ...(secret?.env ?? {}),
+            ...(ghWithoutProxy ? GH_WITHOUT_PROXY_ENVIRONMENT : {}),
           },
           stdin,
           timeoutMs: executionTimeoutMs,
@@ -1451,6 +1493,7 @@ export class SelfhostedSession {
           // keep running the command as their own account unless this session
           // requires run-as. Decided on the exact admission this command uses.
           runAs: this.execRunAs(args.runAs ?? "", admission.runAsSupported),
+          githubGateway: admission.githubGatewayProxySupported ? gateway.proxy : undefined,
         };
         opStreamClient = this.opStreamClientFor(admission);
         if (!opStreamClient) throw execRequiresOpStream();
@@ -1464,7 +1507,7 @@ export class SelfhostedSession {
         throw neverSentBeforeDispatch(error);
       }
       try {
-        return await this.execViaOpStream(
+        const result = await this.execViaOpStream(
           opStreamClient,
           admission,
           execReq,
@@ -1478,6 +1521,7 @@ export class SelfhostedSession {
           args.cmd,
           opId,
         );
+        return ghWithoutProxy ? { ...result, ghWithoutProxy: true } : result;
       } catch (error) {
         if (error instanceof OpStreamUnavailableError) {
           throw execRequiresOpStream(error);
@@ -2616,7 +2660,7 @@ export class SelfhostedSession {
    * ensure the controller and send again. A body too large for one reply is
    * drained from the runner's spool; the request is never repeated. */
   async browserControlHttp(request: BrowserControlHttpCall): Promise<BrowserControlHttpOutcome> {
-    const admission = await this.admitOperation(false);
+    const admission = await this.admitOperation(false, request.noWake);
     if (!admission.browserControlHttpSupported) return { kind: "unsupported" };
     // The runner bounds the request by timeoutMs; allow the reply to arrive.
     const rpcTimeoutMs = request.timeoutMs + BROWSER_CONTROL_HTTP_REPLY_GRACE_MS;
@@ -2932,6 +2976,7 @@ export class SelfhostedSandboxClient {
   private readonly transactionalFsWriteMachineSupported: boolean | undefined;
   private readonly browserControlHttpSupported: boolean | undefined;
   private readonly runAsSupported: boolean | undefined;
+  private readonly githubGatewayProxySupported: boolean | undefined;
   private readonly resolveOperationAdmission:
     | (() => Promise<SelfhostedOperationAdmission | null>)
     | undefined;
@@ -2977,6 +3022,7 @@ export class SelfhostedSandboxClient {
     transactionalFsWriteMachineSupported?: boolean;
     browserControlHttpSupported?: boolean;
     runAsSupported?: boolean;
+    githubGatewayProxySupported?: boolean;
     resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
     adoptBackgroundCommand?: SelfhostedSessionDeps["adoptBackgroundCommand"];
     abandonCommand?: SelfhostedSessionDeps["abandonCommand"];
@@ -3015,6 +3061,7 @@ export class SelfhostedSandboxClient {
     this.transactionalFsWriteMachineSupported = opts.transactionalFsWriteMachineSupported;
     this.browserControlHttpSupported = opts.browserControlHttpSupported;
     this.runAsSupported = opts.runAsSupported;
+    this.githubGatewayProxySupported = opts.githubGatewayProxySupported;
     this.resolveOperationAdmission = opts.resolveOperationAdmission;
     this.adoptBackgroundCommand = opts.adoptBackgroundCommand;
     this.abandonCommand = opts.abandonCommand;
@@ -3063,6 +3110,7 @@ export class SelfhostedSandboxClient {
       transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported === true,
       browserControlHttpSupported: this.browserControlHttpSupported === true,
       runAsSupported: this.runAsSupported === true,
+      githubGatewayProxySupported: this.githubGatewayProxySupported === true,
       ...(this.resolveOperationAdmission !== undefined
         ? { resolveOperationAdmission: this.resolveOperationAdmission }
         : {}),
@@ -3191,6 +3239,8 @@ export interface SelfhostedSessionBuild {
   browserControlHttpSupported?: boolean;
   /** Exact live runner capability for per-request run-as. */
   runAsSupported?: boolean;
+  /** Exact live runner capability for the per-command GitHub gateway proxy. */
+  githubGatewayProxySupported?: boolean;
   /** Live last-boundary operation admission resolver; see SelfhostedSessionDeps. */
   resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
   adoptBackgroundCommand?: SelfhostedSessionDeps["adoptBackgroundCommand"];
@@ -3251,6 +3301,7 @@ export async function buildSelfhostedBackendSession(
     transactionalFsWriteMachineSupported: deps.transactionalFsWriteMachineSupported === true,
     browserControlHttpSupported: deps.browserControlHttpSupported === true,
     runAsSupported: deps.runAsSupported === true,
+    githubGatewayProxySupported: deps.githubGatewayProxySupported === true,
     ...(deps.resolveOperationAdmission !== undefined
       ? { resolveOperationAdmission: deps.resolveOperationAdmission }
       : {}),

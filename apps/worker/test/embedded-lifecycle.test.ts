@@ -787,7 +787,7 @@ describe("embedded worker lifecycle contract", () => {
             can_execute: true,
             public_execute: false,
             security_definer: true,
-            configuration: ["search_path=pg_catalog"],
+            configuration: ["search_path=pg_catalog, pg_temp"],
           },
           // Migration 0988: the queued-turn hold summary, created without
           // runtime EXECUTE; 1274 granted it.

@@ -1,6 +1,6 @@
 import type { AgentCall, OpenGeniClient } from "@opengeni/sdk";
 import type { ChatClient } from "@opengeni/sdk";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   NativeCallAdapter,
   NativeIncomingCall,
@@ -27,6 +27,10 @@ export function incomingEndReason(call: Pick<AgentCall, "state">): NativeIncomin
 export type IncomingAgentCallsOptions = {
   client: ChatClient<OpenGeniClient>;
   callAdapter: NativeCallAdapter | null;
+  /** Listen during startup, but wait to use the client until it is signed in. Defaults to true. */
+  ready?: boolean | undefined;
+  /** The signed-in person, if known. Explicit null means signed out, not loading. */
+  subjectId?: string | null | undefined;
   /** Prepare without accepting; provider preconnection requires a native silent-audio gate. */
   onRinging?(call: NativeIncomingCall, device: string): void;
   /** Release preparation when the ring or system call ends. */
@@ -44,14 +48,32 @@ export type IncomingAgentCallsOptions = {
  * hands it to `onAnswered`; declining tells the server, which tells the agent.
  */
 export function useIncomingAgentCalls(options: IncomingAgentCallsOptions): void {
-  const { client, callAdapter } = options;
+  const { callAdapter } = options;
   const incoming = callAdapter?.incoming;
   const latest = useRef(options);
-  latest.current = options;
+  const refresh = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    const previous = latest.current;
+    latest.current = options;
+    if (
+      previous.callAdapter === callAdapter &&
+      (previous.client !== options.client ||
+        previous.ready !== options.ready ||
+        previous.subjectId !== options.subjectId)
+    ) {
+      refresh.current?.();
+    }
+  });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!callAdapter || !incoming) return;
     let disposed = false;
+    // Native answer/decline events are delivered once. Keep the listener and
+    // the in-flight launch replay across both server and credential restoration.
+    const pending = new Map<
+      string,
+      { call: NativeIncomingCall; until: number; timer: ReturnType<typeof setTimeout> }
+    >();
     const watchers = new Map<string, ReturnType<typeof setInterval>>();
     /** The last state each call was handled in, so a replay does nothing. */
     const handled = new Map<string, NativeIncomingCall["state"]>();
@@ -80,7 +102,7 @@ export function useIncomingAgentCalls(options: IncomingAgentCallsOptions): void 
       watchers.delete(callId);
     };
 
-    const ringing = (call: NativeIncomingCall) => {
+    const ringing = (call: NativeIncomingCall, client: IncomingAgentCallsOptions["client"]) => {
       if (handled.has(call.callId) || watchers.has(call.callId)) return;
       handled.set(call.callId, "ringing");
       prepare(call);
@@ -103,7 +125,10 @@ export function useIncomingAgentCalls(options: IncomingAgentCallsOptions): void 
       void check();
     };
 
-    const answered = async (call: NativeIncomingCall) => {
+    const answered = async (
+      call: NativeIncomingCall,
+      client: IncomingAgentCallsOptions["client"],
+    ) => {
       if (handled.get(call.callId) === "answered" || handled.get(call.callId) === "declined")
         return;
       handled.set(call.callId, "answered");
@@ -130,7 +155,7 @@ export function useIncomingAgentCalls(options: IncomingAgentCallsOptions): void 
       }
     };
 
-    const declined = (call: NativeIncomingCall) => {
+    const declined = (call: NativeIncomingCall, client: IncomingAgentCallsOptions["client"]) => {
       if (handled.get(call.callId) === "declined") return;
       handled.set(call.callId, "declined");
       stopWatching(call.callId);
@@ -138,17 +163,68 @@ export function useIncomingAgentCalls(options: IncomingAgentCallsOptions): void 
       void client.declineAgentCall(call.workspaceId, call.callId).catch(() => undefined);
     };
 
+    const forget = (id: string) => {
+      const entry = pending.get(id);
+      if (entry) clearTimeout(entry.timer);
+      pending.delete(id);
+    };
+    const finish = (id: string, reason: NativeIncomingCallEndReason) => {
+      forget(id);
+      handled.set(id, "declined");
+      stopWatching(id);
+      release(id);
+      incoming.endIncomingCall(id, reason);
+    };
     const handle = (call: NativeIncomingCall) => {
-      if (call.state === "answered") void answered(call);
-      else if (call.state === "declined") declined(call);
-      else ringing(call);
+      const { callId: id } = call;
+      const prior = handled.get(id);
+      if (prior === "declined" || (prior === "answered" && call.state !== "declined")) return;
+      const { ready, client, subjectId } = latest.current;
+      if (subjectId === null || (subjectId && call.subjectId && subjectId !== call.subjectId)) {
+        finish(id, "failed");
+        return;
+      }
+      const deadline = call.ringUntil ? Date.parse(call.ringUntil) : NaN;
+      if (prior === undefined && deadline <= Date.now()) {
+        finish(id, "unanswered");
+        return;
+      }
+      if (ready === false) {
+        const entry = pending.get(id);
+        // A snapshot taken before the live answer may arrive after it.
+        if (entry) {
+          if (entry.call.state === "ringing" || call.state === "declined") entry.call = call;
+          return;
+        }
+        // Native stops its ring timer on Answer. Do not leave a silent system
+        // call running if the phone never unlocks. Same fallback as CallKit.
+        const until = Number.isFinite(deadline) ? deadline : Date.now() + 40_000;
+        const timer = setTimeout(() => finish(id, "unanswered"), Math.max(0, until - Date.now()));
+        pending.set(id, { call, until, timer });
+        return;
+      }
+      if (call.state === "answered") void answered(call, client);
+      else if (call.state === "declined") declined(call, client);
+      else ringing(call, client);
+    };
+
+    refresh.current = () => {
+      // Never carry a running watch or an in-flight claim to another client.
+      for (const id of preparations) finish(id, "failed");
+      if (latest.current.ready === false && latest.current.subjectId !== null) return;
+      for (const [id, { call, until }] of pending) {
+        forget(id);
+        if (until <= Date.now()) finish(id, "unanswered");
+        else handle(call);
+      }
     };
 
     const unsubscribe = callAdapter.subscribe((event) => {
-      if (event.type === "incoming") ringing(event.call);
-      else if (event.type === "incomingAnswered") void answered(event.call);
-      else if (event.type === "incomingDeclined") declined(event.call);
+      if (event.type === "incoming") handle(event.call);
+      else if (event.type === "incomingAnswered") handle({ ...event.call, state: "answered" });
+      else if (event.type === "incomingDeclined") handle({ ...event.call, state: "declined" });
       else if (event.type === "incomingEnded" || event.type === "ended") {
+        forget(event.callId);
         stopWatching(event.callId);
         handled.set(event.callId, "declined");
         if (preparations.has(event.callId)) release(event.callId);
@@ -156,17 +232,22 @@ export function useIncomingAgentCalls(options: IncomingAgentCallsOptions): void 
       }
     });
     // A push can launch the app into a ringing (or already answered) call.
-    void incoming.takeIncomingCalls().then((calls) => {
-      if (!disposed) calls.forEach(handle);
-    });
+    void Promise.resolve()
+      .then(() => (disposed ? [] : incoming.takeIncomingCalls()))
+      .then((calls) => {
+        if (!disposed) calls.forEach(handle);
+      })
+      .catch(() => undefined);
     return () => {
       disposed = true;
+      refresh.current = null;
       unsubscribe();
+      for (const id of pending.keys()) forget(id);
       for (const timer of watchers.values()) clearInterval(timer);
       for (const callId of preparations) release(callId);
       watchers.clear();
     };
-  }, [callAdapter, client, incoming]);
+  }, [callAdapter, incoming]);
 }
 
 /**

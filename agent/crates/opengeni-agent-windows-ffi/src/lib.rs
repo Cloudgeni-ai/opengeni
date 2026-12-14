@@ -40,6 +40,12 @@ mod process_job;
 #[cfg(windows)]
 pub use process_job::ProcessJob;
 
+/// Non-inheritable AF_UNIX sockets and owner-only directories, for the
+/// GitHub gateway proxy.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod private_socket;
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod registry;
@@ -51,6 +57,26 @@ mod system_info;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod known_folder;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod package;
+
+/// The install directory of the MSIX package this process runs in (where its
+/// `AppxManifest.xml` is), for an agent shipped inside an app's package.
+///
+/// `None` for an ordinary unpackaged process, and on every other platform.
+#[must_use]
+pub fn current_package_path() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        package::current_package_path()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
 
 /// The current account's profile directory (`C:\Users\<name>`) as Windows
 /// records it, independent of the process environment.

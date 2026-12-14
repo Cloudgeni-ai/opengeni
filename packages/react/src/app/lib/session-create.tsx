@@ -594,6 +594,18 @@ function agentExtras(draft: SessionDraft): { agent?: AgentConfigRequest | undefi
   };
 }
 
+/**
+ * Who can see a new chat once its saved draft is shown. A first-time draft
+ * doesn't say, so the workspace's default (Only me or shared), already set
+ * before the draft was read, stays. A saved choice wins.
+ */
+export function newChatVisibilityFromDraft(
+  saved: "private" | "workspace" | undefined,
+  current: "private" | "workspace",
+): "private" | "workspace" {
+  return saved ?? current;
+}
+
 /** Restore server-authoritative create options into the single UI draft form. */
 export function sessionDraftFromNewSessionDraftOptions(
   options: NewSessionDraftOptions,

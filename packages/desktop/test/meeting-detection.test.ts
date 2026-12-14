@@ -328,8 +328,31 @@ describe("prompt words", () => {
   });
 
   test("the page gets the app and a meeting name", () => {
-    expect(promptRequest(record)).toEqual({ kind: "record", app: "Zoom", title: "Zoom meeting" });
+    expect(promptRequest(record)).toEqual({
+      kind: "record",
+      app: "Zoom",
+      title: "Zoom meeting",
+      callApp: "Zoom",
+    });
     expect(promptRequest(stop)).toEqual({ kind: "stop", app: "Google Chrome" });
+  });
+
+  test("a call app's call says which app it is in, so another service's meeting never names it", () => {
+    const slack = identifyCallApp(
+      user({ pid: 300, name: "Slack", bundleId: "com.tinyspeck.slackmacgap" }),
+    )!;
+    expect(promptRequest({ kind: "record", app: slack })).toEqual({
+      kind: "record",
+      app: "Slack",
+      title: "Slack huddle",
+      callApp: "Slack",
+    });
+    // A browser can join any service: it names none.
+    expect(promptRequest(browser)).toEqual({
+      kind: "record",
+      app: "Google Chrome",
+      title: "Meeting",
+    });
   });
 
   test("a recording is named in the host's words", () => {
@@ -526,7 +549,9 @@ describe("MeetingDetection", () => {
     expect(log).toContain("Meeting detection: asked to record a call (zoom).");
     cards[0]!.done("chosen");
     expect(revealed()).toBe(1);
-    expect(page.sent).toEqual([{ kind: "record", app: "Zoom", title: "Zoom meeting" }]);
+    expect(page.sent).toEqual([
+      { kind: "record", app: "Zoom", title: "Zoom meeting", callApp: "Zoom" },
+    ]);
     expect(older.sent).toEqual([]);
     expect(log).toContain("Meeting detection: the person chose it (zoom).");
     subject.stop();
@@ -854,7 +879,9 @@ describe("MeetingDetection", () => {
     subject.listen(page, true);
     call();
     // No question: the page records and the window stays where it is.
-    expect(page.sent).toEqual([{ kind: "record", app: "Zoom", title: "Zoom meeting" }]);
+    expect(page.sent).toEqual([
+      { kind: "record", app: "Zoom", title: "Zoom meeting", callApp: "Zoom" },
+    ]);
     expect(revealed()).toBe(0);
     expect(cards).toEqual([]);
     expect(log).toContain("Meeting detection: recording a call without asking (zoom).");
@@ -1315,7 +1342,7 @@ describe("handleMeetingDetectionIpc", () => {
     cards[0]!.done("chosen");
     expect(page.sent).toContainEqual([
       DESKTOP_IPC.meetingDetectionRequest,
-      { kind: "record", app: "Zoom", title: "Zoom meeting" },
+      { kind: "record", app: "Zoom", title: "Zoom meeting", callApp: "Zoom" },
     ]);
     expect(stranger.sent).toEqual([]);
     handlers.get(DESKTOP_IPC.meetingDetectionUpdate)!({ sender: page }, { enabled: false });

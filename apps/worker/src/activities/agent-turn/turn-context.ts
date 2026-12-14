@@ -30,6 +30,7 @@ import type { AttemptSecretOutputRedaction } from "./secret-output-redaction";
 import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
 import type { GitCredentialRenewalController } from "../git-credential-renewal";
 import type { RunCredentialRenewalController } from "../run-credential-renewal";
+import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { createRuntimeBatcher, startActivityHeartbeat } from "../streaming";
 import type { RunAgentTurnResult } from "../types";
 import type {
@@ -37,7 +38,11 @@ import type {
   TurnOutcome,
   TurnRecoveryCause,
 } from "../../observability-metrics";
-import type { ResumedTurnSandbox, TurnSandboxLeaseHolderId } from "../../sandbox-resume";
+import type {
+  ResumedTurnSandbox,
+  TurnSandboxLeaseHolderId,
+  WarmWorkspaceSnapshotPromise,
+} from "../../sandbox-resume";
 import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
 import type { TurnSandboxProvisioner } from "./sandbox-provision";
 import { InitialModelWireDispatchClock } from "./model-wire-dispatch";
@@ -165,7 +170,7 @@ export type SandboxRuntimeState = {
   leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
   rotationPreemptionInFlight: Promise<void> | null;
   deadlineRotationRequested: boolean;
-  snapshotInFlight: Promise<void> | null;
+  snapshotInFlight: WarmWorkspaceSnapshotPromise["settled"] | null;
   firstProviderRequestStarted: boolean;
   turnEndCaptureInProgress: boolean;
   // Backend label for canonical startup milestones. Null until the route
@@ -184,6 +189,11 @@ export type RenewalState = {
   /** Outcome of the most recent renewal attempt, for on-demand refresh reporting. */
   runCredentialRenewalOutcome: "completed" | "auth_needed" | "error" | null;
   runCredentialSession: RunCredentialCommandSession | null;
+  /**
+   * The latest renewable cloud identity files, which the session's
+   * background commands keep after the turn. Unset without cloud identities.
+   */
+  backgroundCloudIdentities?: (() => BackgroundCloudIdentityMaterial | null) | null;
   codemodeTokenRenewal: CodemodeTokenRenewalController | null;
   codemodeTokenRenewalClosed: boolean;
   publishedRunCredentialNotices: Set<string>;

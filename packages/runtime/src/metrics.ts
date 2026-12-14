@@ -78,12 +78,18 @@ export function mcpServerOriginLabel(value: unknown): McpServerOrigin {
  * expired or revoked, account not usable for this turn), so the connect never
  * reached the server with a credential. The person already sees that the
  * account needs attention; operators should not read it as the server failing.
+ *
+ * `cancelled`: the owner of the setup (a turn's cancellation, or the caller's
+ * request) gave it up before the connect finished, so how the connect then
+ * ended says nothing about the server. A connect timeout is not a
+ * cancellation: it stays `failed`.
  */
 export const MCP_LIFECYCLE_OUTCOMES = [
   "completed",
   "failed",
   "refused_by_policy",
   "auth_needed",
+  "cancelled",
 ] as const;
 
 /**

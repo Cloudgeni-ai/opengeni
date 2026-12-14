@@ -11,7 +11,6 @@ import {
   requestSessionComposerFocus,
 } from "./session-focus";
 import { createPaneScopedStore } from "./pane-scoped-store";
-import { OPEN_PANEL_TOOL_EVENT, requestPanelTool } from "./panel-tools";
 import {
   SESSION_DRAG_TYPE,
   SESSION_WORKSPACE_DRAG_TYPE,
@@ -243,19 +242,6 @@ describe("pane event targets", () => {
     focused = "main";
     page.dispatchEvent(new Event("find"));
     expect(heard).toEqual(["main", "side", "main", "side"]);
-  });
-
-  test("a panel tool shortcut opens the page chat's panel while the chat beside is focused", () => {
-    const page = new EventTarget();
-    const main = new PaneEventTarget(page, "main", () => "side");
-    const side = new PaneEventTarget(page, "side", () => "side");
-    const heard: string[] = [];
-    main.addEventListener(OPEN_PANEL_TOOL_EVENT, () => heard.push("main"));
-    side.addEventListener(OPEN_PANEL_TOOL_EVENT, () => heard.push("side"));
-    // From the page (a shortcut, the desktop menu bar) and from either pane.
-    requestPanelTool(page, 6);
-    requestPanelTool(side, 6);
-    expect(heard).toEqual(["main", "main"]);
   });
 
   test("a pane's `once` listener counts only events the pane hears, and a signal removes it", () => {

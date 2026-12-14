@@ -395,7 +395,8 @@ describe.skipIf(!realDb)("fake API-key connector: production schema is unchanged
       expect(providers.map((row) => row.provider)).toEqual([...productionProviderIds].sort());
       expect(providers.map((row) => row.provider)).not.toContain(FAKE_API_KEY_PROVIDER);
       // The kind lookup answers only owner-run callers: not SECURITY DEFINER,
-      // no PUBLIC EXECUTE, and the runtime role cannot read the registry.
+      // no PUBLIC EXECUTE, and the runtime role cannot read the registry. Its
+      // trigger fires without the runtime role holding EXECUTE (1989).
       const routines = await shared.admin<
         { name: string; definer: boolean; app: boolean; anyone: boolean }[]
       >`
@@ -412,7 +413,7 @@ describe.skipIf(!realDb)("fake API-key connector: production schema is unchanged
         {
           name: "opengeni_private.guard_subscription_provider_connection_kind()",
           definer: false,
-          app: true,
+          app: false,
           anyone: false,
         },
         {

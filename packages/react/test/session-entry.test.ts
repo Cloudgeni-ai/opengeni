@@ -161,6 +161,8 @@ describe("session-only entry", () => {
     // Host-localizable copy: the dependency-free text runtime and its English defaults.
     expect(reactSources.some((id) => id.endsWith("/src/messages/runtime.tsx"))).toBe(true);
     expect(reactSources.some((id) => id.endsWith("/src/messages/en.ts"))).toBe(true);
+    // The provider's context on its own, so lazy parts can read it without the catalog.
+    expect(reactSources.some((id) => id.endsWith("/src/messages/context.ts"))).toBe(true);
     // Pure single-Send wording overrides for embedders; types only from the runtime.
     expect(reactSources.some((id) => id.endsWith("/src/messages/single-send.ts"))).toBe(true);
     // Shared reads: the model catalog store and the deployment config read.
@@ -251,7 +253,13 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/lib/subscription-failure-text.ts"))).toBe(
       true,
     );
-    expect(reactSources.length).toBe(72);
+    // Pasted texts still uploading when their chat closes, kept for its return.
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/pastes-left-uploading.ts"))).toBe(
+      true,
+    );
+    // Stop shows "stopping" until the run is seen to end (React only, no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-settling-stop.ts"))).toBe(true);
+    expect(reactSources.length).toBe(75);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

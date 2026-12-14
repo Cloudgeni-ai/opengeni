@@ -1,5 +1,93 @@
 # @opengeni/desktop
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/agent-host@6.56.0
+- @opengeni/sdk@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+  - @opengeni/sdk@6.55.1
+  - @opengeni/agent-host@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/agent-host@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- d162fe5: Add pictures to a meeting from the Meetings list while it records, not only from the meeting's own page: the live recorder now has an Add image button, and pasting a screenshot works there too. In a desktop app, a line under the recording controls names the screenshot shortcut, or offers to turn it on, and Meetings settings has its switch. Any app that records meetings with these components now adds shortcut screenshots taken during a meeting to that meeting, also when the app has no chats; the desktop notification then only says where the screenshot went.
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+  - @opengeni/sdk@6.54.0
+  - @opengeni/agent-host@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- Updated dependencies [0ff0917]
+  - @opengeni/sdk@6.53.1
+  - @opengeni/agent-host@6.53.1
+
+## 6.53.0
+
+### Patch Changes
+
+- a1bc39f: A meeting is named after a calendar event only when it is that meeting. A recording started before an event begins is named once it ends, after the event at least half of it fell in, so a quick call that ended before the next meeting keeps its own name while a meeting joined a few minutes early still gets its event's. A new optional `callApp` on create (`CreateRecordingRequest`, `createRecorder`, `useRecorder` and the desktop bridge's record request) names the app the call is in, such as "Slack"; a calendar event whose links all join other services then never names the meeting. The desktop app sends it for call apps, not browsers.
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+  - @opengeni/sdk@6.53.0
+  - @opengeni/agent-host@6.53.0
+
+## 6.52.0
+
+### Patch Changes
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+  - @opengeni/sdk@6.52.0
+  - @opengeni/agent-host@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.51.1
+- @opengeni/sdk@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/sdk@6.51.0
+  - @opengeni/agent-host@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/sdk@6.50.0
+  - @opengeni/agent-host@6.50.0
+
 ## 6.49.0
 
 ### Patch Changes

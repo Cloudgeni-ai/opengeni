@@ -1922,8 +1922,8 @@ describe("BrowserSession route discipline", () => {
     const route = source.slice(start, end);
     const stripped = route.indexOf("const { failureReason, ...result } = controllerResult;");
     expect(stripped).toBeGreaterThan(0);
-    expect(route).toContain(
-      "observeBrowserActionResult(deps.observability, startedAtMs, request, result, failureReason);",
+    expect(route.replace(/\s/g, "")).toMatch(
+      /observeBrowserActionResult\(deps\.observability,startedAtMs,request,result,failureReason,context,?\);/,
     );
     expect(route.indexOf("return context.json(result);")).toBeGreaterThan(stripped);
     expect(route).not.toContain("context.json(controllerResult");
@@ -2711,6 +2711,18 @@ test("working copy routes carry the browser record's exact authority, and only a
         provisioned: 1,
         routedThroughChild: true,
       },
+      // The chat that opened it still works there too: the child still goes
+      // by its own route, whose per-chat permission is its own.
+      {
+        scenario: "child-and-opener-on-machine",
+        status: 200,
+        calls: ["POST /working-copy/inspection"],
+        exactAuthority: true,
+        audits: [],
+        adoptable: true,
+        explainsExclusions: true,
+        routedThroughChild: true,
+      },
     ]);
   } finally {
     if (child.exitCode === null) child.kill();
@@ -2807,7 +2819,10 @@ async function workingCopyRoutesFixture() {
             id: sourceSessionId,
             workspaceId,
             activeSandboxId:
-              scenario === "machine-moved" || scenario.includes("child") ? randomUUID() : machineId,
+              scenario === "machine-moved" ||
+              (scenario.includes("child") && scenario !== "child-and-opener-on-machine")
+                ? randomUUID()
+                : machineId,
           },
     touchBrowserSessionController: async () => scenario !== "holder-lost",
     getExpiredBrowserSessionResume: async () =>
@@ -3003,6 +3018,7 @@ async function workingCopyRoutesFixture() {
       "child-on-machine",
       "child-elsewhere",
       "lost-child-on-machine",
+      "child-and-opener-on-machine",
     ]) {
       scenario = next;
       calls = [];

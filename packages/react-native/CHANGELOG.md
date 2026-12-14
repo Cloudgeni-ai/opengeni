@@ -1,5 +1,160 @@
 # @opengeni/react-native
 
+## 6.56.0
+
+### Minor Changes
+
+- f46cb10: Hosts that look up record names can set `showArgumentsWhileLoading={false}` on approval cards to avoid flashing raw identifiers while a review loads. The compact heading prefers the host's action title or formatter over the supplied title. The default still shows the call's arguments. Approve waits and Decline stays available in both modes.
+
+### Patch Changes
+
+- Updated dependencies [f46cb10]
+  - @opengeni/react@6.56.0
+  - @opengeni/contracts@6.56.0
+  - @opengeni/sdk@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- 4303499: Session list totals read with `scheduledRuns: "group"` add `groups[].foldedChats`: the rows the folded project page lists, with each automation's runs counted once, so a project's count can match its rows. `groups[].chats` is unchanged and still counts each run on its own. `scheduledTaskIdOf` and `scheduledRunsOf` move to `@opengeni/react/session-list-model` so native lists fold runs by the web rail's rule, and the native session row shows how many runs an automation's row stands for. The phone app's chats menu now folds automation runs into one row, as the web rail does.
+- cf42fa3: The phone app finds previously opened chats across workspaces as you type. It requests compact results from recently used workspaces first, then continues through the rest without increasing parallel requests. Native session rows can display a summary or a remembered title while the full row is unavailable.
+- f9b4ca2: Approving an update to a Skill now shows what changes instead of the whole new file. The Skill card in a chat, the "Save this Skill?" question and Knowledge > Review show the name and description as old → new. Each added, removed or changed file follows with its added and removed lines, and unchanged lines fold behind "Show N unchanged lines". It scrolls inside the card, so Save stays in reach. If the current version can't be read, the review says so, shows the proposed files and offers Retry. A new Skill still shows its files. These views share one changes view with agent, setting, app and connection update approvals. In that view, an added or removed blank line now shows and counts as a change; only unchanged blank lines are left out. In markdown, lines inside a fenced block show as written in the mono face, a nested bullet keeps its indent, and a change markdown would render the same (such as a heading's level) shows as written. A Skill file whose line endings change says "Line endings change to CRLF" (or LF), so a script converted to CRLF doesn't read as unchanged. In a file that mixes line endings, each CRLF line reads with a ␍ mark, so an ending that changes on any line shows in the diff. A large change draws 400 rows at first, with the rest behind "Show more · N lines left", so a big added file opens quickly; the +N/−N counts still cover the whole change. The diffs in one approval share those 400 rows in order; a file past them shows its name and counts, with "Show changes" to draw it. Opened unchanged lines show 400 at a time in place, with "Hide unchanged lines" to fold them again, so opening them never pushes a change out of view. `DiffView` takes `initialRows` for this. Word highlights are worked out only for the rows drawn (`buildDiffRows(lines, context, { words: false })` with `drawnRowWords`), within a work budget per page; a pair past it, or one that would split into more than 120 highlights, shows as whole lines, and a diff starts over when its text changes. The diffs in one approval share that word work and their line alignment; a file past the alignment budget shows its name and "Show changes", and is compared when opened, so a small edit never reads as a rewrite. The diffs in one approval also share a budget of 100,000 lines built up front; a file past it, such as a large deleted file, shows its counts and is built when opened. A file too large to compare line by line says so next to its counts, and its rows are built only when opened too; `DiffView` takes `stats` to show those counts first. A file that starts with no rows is diffed into rows only when opened. In SKILL.md, the text after the metadata stays as written, so removing a blank line there shows.
+
+  `HumanInputForm`'s `loadSkillReview` is also called for an update, with `revisionId` set to the reference's `expectedRevisionId`. That read is used only when it returns exactly that revision.
+
+  On React Native, the "Save this Skill?" question shows the same preview through the new `HumanInputCard` `loadSkillReview` prop, which `NativeSessionScreen` provides from its client. As on the web, Save waits until that exact proposal has been read and checked. An update approval's Details also show what changes. The details include the "Changed since this was requested" notice and "Also sets …". The values sent stay one tap away. A screen reader hears each changed line as "Added: …" or "Removed: …".
+
+- Updated dependencies [ac8a74f]
+- Updated dependencies [299bbeb]
+- Updated dependencies [4303499]
+- Updated dependencies [cf42fa3]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/react@6.55.1
+  - @opengeni/contracts@6.55.1
+  - @opengeni/sdk@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- 0142964: Keep incoming calls and answers while the host restores sign-in. Never prepare or claim a call with the startup client, and discard calls that ended or expired before the account was ready.
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [999566d]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/react@6.55.0
+  - @opengeni/contracts@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- Updated dependencies [e93f90b]
+- Updated dependencies [8ae883d]
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/react@6.54.0
+  - @opengeni/sdk@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- Updated dependencies [389ca7f]
+- Updated dependencies [9aaab1a]
+- Updated dependencies [0ff0917]
+  - @opengeni/react@6.53.1
+  - @opengeni/sdk@6.53.1
+  - @opengeni/contracts@6.53.1
+
+## 6.53.0
+
+### Patch Changes
+
+- 202ba39: Calmer chats on phones and pages that open at once. On touch screens only the latest reply shows its copy, feedback and time row; tapping another message shows its row and tapping again hides it (web and the iOS app; with VoiceOver on, every row shows). Pages people move between load ahead of time in every browser, not only the desktop app, and a chat you have seen draws at once while it refreshes. A paste over 20 lines or 2,000 characters becomes a "Pasted text · N lines" attachment once who can see the chat is known (a new conversation from `useNewConversation` keeps it as text); tapping it puts the text back in the box to edit, and a paste whose upload fails goes back into the box on its own. Every model reads pasted text in full in the message, as long as it fits comfortably in what the model can take; a longer one stays a file the agent reads, and a briefly unreadable file retries the turn. The standalone composer's model picker (`Composer.ModelPicker`, and `ChatComposer`'s `models` prop) is now the same picker as the app's composer, in its model-only form; the select-style `ModelPicker` stays exported. On a phone's screen keyboard, Return adds a new line and the send button sends; Enter still sends with a hardware keyboard, including a tablet's keyboard case. `@opengeni/contracts` now exports `API_MAX_REQUEST_BODY_BYTES`, the API's request body ceiling. `useFileAttachments` gains `pastedTextFile`, which turns a paste attachment back into its text; `pasteAsFile`, which a host sets to `true` once it knows who will see the chat so the composer makes long pastes attachments (a host that passes `useFileAttachments` straight to the composer keeps long pastes as text); a `draftKey` option that keeps a paste still uploading when its chat closes and brings it back when that chat opens again; and a `pasteUploadsReady` option that holds such a paste's upload until who can see the chat is confirmed (or, when that can't be confirmed, puts its text back in the box). `useChannels` gains `listed`, true once its own read of the project list has succeeded, and a `freshRead` option that reads the list anew on mount instead of reusing a read that finished moments ago.
+- f2c1ceb: The rolling activity line (the one-line "Working · 43s" step under a running turn) always shows its current step on one line. A step whose title could wrap, such as a host tool renderer's title with `whitespace-normal` or a long label shown while a renderer loads, grew taller than the line's window and showed as two half-cut lines. Nothing inside a step on that line wraps now, whatever the renderer draws, and a long title ends in an ellipsis. A title with nothing beside it also uses the whole line instead of stopping at three quarters of it; details that follow a title still keep a quarter. In `@opengeni/react-native`, a long compact title shrinks into the room the icon leaves, so its ellipsis shows inside the line, and a title the renderer drew itself is held to one line.
+- Updated dependencies [202ba39]
+- Updated dependencies [56f0971]
+- Updated dependencies [9e9e597]
+- Updated dependencies [e046b81]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [f2c1ceb]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/react@6.53.0
+  - @opengeni/sdk@6.53.0
+
+## 6.52.0
+
+### Patch Changes
+
+- 2ee259d: On phone web, the chat's jump buttons and Goal and Activity chips float over the conversation instead of taking their own rows, as in the mobile app. Back to your message and Jump to latest stack at the right edge, and the Goal and Activity chips sit at the bottom-left over the messages as their own pills. The wait, the queue, notices and panels stay in the status row, and desktop and wide layouts are unchanged. `MessageTimeline` adds `floatingControls` and `SessionChrome` adds `floatingSignals`; both are off by default.
+
+  On phones, web and the mobile app, the floating chips and Jump to latest sit just above the composer, as close as the chips were when they had their own row. In the mobile app, `SessionComposer` no longer keeps empty room above its surface when its `above` content renders nothing.
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [7f166a4]
+- Updated dependencies [2ee259d]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/react@6.52.0
+  - @opengeni/sdk@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/react@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/sdk@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 21a4479: Messages sent from the phone without a connection wait on the device and go out once each, in order, when the connection is back, also after the app restarts or while the chat is closed. `useComposer` gains an `offlineSendQueue` option (off by default, so the web composer behaves as before) and pending messages report why they wait in `waiting` (`"connection"` for the first, `"earlier"` for the ones behind it, which can be removed: they have never been tried); `listPendingComposerSendTargets` and `subscribeComposerSends` let a host send for chats no screen has open. Under the option, editing a refused message keeps the ones behind it waiting and sends the edit in its place. `useOpenGeniNativeSession` takes the same option (off unless set), `OpenGeniNativePendingSends` sends for closed chats and reports a refused send (`onSendFailed`), and both timelines show "Waiting for connection" or "Waiting to send" in place of such a message's time. The native timeline reports whether its newest messages are in view after the layout or scroll that measured it, with the `throughSequence` that layout was rendered with (`onNewestInView`), `useOpenGeniNativeSession` takes `readThrough` (the newest sequence the person has seen; omitted, everything loaded counts as read as before) and `useSessionReadAcknowledgement` takes `seenThrough`, so replies that arrive while the reader is scrolled up or the screen is covered stay unread. A `NativePersistenceAdapter` may now list its keys (`keys()`, implemented by `createHydratedPersistenceAdapter`), and an optional `network` adapter turns the system's connection changes into `online` and `offline` events. The environment's `window.sessionStorage` is now its own even where the host window has a storage getter. A send or new chat whose answer never came now reads "Couldn't confirm it was sent." everywhere; under `offlineSendQueue` the chat's line leaves out the reference, which stays on the message as `correlationId`.
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [68d6d49]
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/react@6.51.0
+  - @opengeni/contracts@6.51.0
+  - @opengeni/sdk@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- b5cf9bd: Stop ends what a chat is doing without pausing it. The new session control action `stop` (SDK: `stopSession`) ends the running response as stopped, closes open questions and approvals, pauses an active goal, stops the sub-chats and background commands it started and returns waiting messages to the composer of whoever sent them. The chat stays idle and nothing starts again until a new message.
+
+  In `@opengeni/react` the send button is the Stop control: while the chat works and the box is empty it shows a round Stop, typing brings Send back (Send queues), and Escape stops. `StopButton` is deprecated and renders nothing; remove it from custom composers. The composer is rounder, its + and send buttons are round, and it grows to 9 lines on desktop and 5 on phones before it scrolls (`--og-composer-max-lines`). `realtimeVoiceProps.modelMenu` accepts `"context"`: the voice button has no caret and its settings open on right-click or long-press, upward from the button. In `@opengeni/react-native` the one trailing button is Stop while it runs and Send once you type, and Stop uses the new action.
+
+  Default change in `@opengeni/react`: `ChatComposer` and `useChatComposerController` now default `runControl` to `"stop"` (it was `"pause"`). That adds Stop-in-Send and a window-level Escape listener to composers that did not set it; Escape is left alone while a menu, dialog, popover, autocomplete or IME composition is open, or another text field has focus. Pass `runControl: "pause"` to keep the old behaviour.
+
+  New in `@opengeni/react`: `ChatComposer` `idleAction` (takes Send's place while the box is empty and nothing runs, for example voice) and `actionsEnd` (right before Stop and Send); `primary` on the realtime voice controls (a filled round button like Send); `useSettlingStop` (keeps Stop showing "stopping" until the run is seen to end); and optional `EmbeddedSessionClientLike.stopSession` (without it, Stop pauses the conversation instead).
+
+- bfc92f1: On phones, the chat's jump buttons and status chips float over the conversation instead of taking their own rows. Back to your message and Jump to latest are small round buttons stacked at the right edge, and the Goal, agents and commands chips sit at the bottom-left over the messages with no band behind them. `MessageTimeline` adds `floatingLeading` (controls floating at its bottom-left) and `overlayScrollEdge`, and its content keeps a constant bottom inset that clears them. `SessionComposer` adds `scrollEdge` to leave its scroll-edge fade to the host.
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/react@6.50.0
+
 ## 6.49.0
 
 ### Minor Changes

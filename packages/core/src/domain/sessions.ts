@@ -113,6 +113,7 @@ import {
   unservedSandboxBackendMessage,
   resolveFirstPartyMcpToolPolicy,
   policyChargesCreditsForModel,
+  policyPredecessorIdsForModel,
   policyProviderIdForModel,
   resolveTurnExecutionPolicyV1,
   TurnExecutionPolicyModelUnavailableError,
@@ -2200,6 +2201,7 @@ export async function assertWorkspaceModelPolicyAllows(
     providerId,
     modelId: canonicalModel,
     chargesCredits: policyChargesCreditsForModel(settings, canonicalModel),
+    predecessorModelIds: () => policyPredecessorIdsForModel(settings, canonicalModel),
   });
   if (!verdict.allowed) {
     const message =

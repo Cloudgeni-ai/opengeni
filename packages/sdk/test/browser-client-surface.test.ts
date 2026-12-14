@@ -287,6 +287,10 @@ const workspacePageMethods = ["listWorkspacesPage"];
 // product decision). Remove the entry when a browser consumer lands.
 const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
 
+// SDK callers read one agent's usage; the web's agent page no longer shows its
+// cost (Insights > Usage groups by Agent through its own usage source).
+const agentUsageMethods = ["getWorkspaceInsightsUsage"];
+
 function countIdentifier(source: string, identifier: string): number {
   const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return source.match(new RegExp(`\\b${escaped}\\b`, "g"))?.length ?? 0;
@@ -374,6 +378,7 @@ describe("browser client runtime surface", () => {
         ...retiredDeadWebComponentMethods,
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
+        ...agentUsageMethods,
       ].sort(),
     );
   });

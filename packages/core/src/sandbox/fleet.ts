@@ -1109,10 +1109,16 @@ export type RunOnResult = {
   notice?: string;
   /** Exec only: credential profile variables that were skipped and why (never values). */
   credentialProfileNote?: string;
+  /** Exec only: why gh was blocked for this command. */
+  githubNote?: string;
   /** Present only after the session command ledger accepted a running exec. */
   commandId?: string;
   state?: "running";
 };
+
+/** Why gh failed in a `run_on` command with Your GitHub on an older connector. */
+export const GH_BLOCKED_ON_OLDER_CONNECTOR =
+  "gh is blocked in this command (GH_TOKEN and GH_CONFIG_DIR are replaced): this machine's Opengeni connector is too old for gh to act as the person through Your GitHub. Update the connector there to use gh.";
 
 export type RunOnSelfhostedMachine = {
   /** Session-owned commands may yield into the existing durable ledger.
@@ -1149,6 +1155,12 @@ export type RunOnSelfhostedMachine = {
    * the active attempt that owns the one-off operation.
    */
   transientExecEnvironment?: Readonly<Record<string, string>>;
+  /**
+   * Whether the machine ran the gh proxy when the target resolved. A runner
+   * without it that takes over before dispatch then gets gh that fails
+   * instead of using the machine's login.
+   */
+  githubGatewayProxySupported?: boolean;
   /**
    * The calling attempt's secret resolver (W1, DL-9). exec splices
    * `{{secret:…}}` / `{{secretfile:…}}` in the machine's dialect and delivers
@@ -1199,7 +1211,14 @@ export async function createRunOnSecretResolver(
 }
 
 export type RunOnOptions = {
-  transientExecEnvironment?: Readonly<Record<string, string>>;
+  /**
+   * Exact-attempt values for the one child process. A function is called only
+   * once the target resolved to a machine, before anything is sent to it; if
+   * it throws, the operation is not run and the error propagates.
+   */
+  transientExecEnvironment?:
+    | Readonly<Record<string, string>>
+    | (() => Promise<Readonly<Record<string, string>> | undefined>);
   secretResolver?: SecretResolver | null;
   credentials?: CredentialEnvironment | null;
 };
@@ -1230,6 +1249,7 @@ function runOnOperationAdmission(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
+    githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
   };
 }
 
@@ -1294,6 +1314,10 @@ export async function executeRunOnSelfhostedMachine(
     ...(machine.transientExecEnvironment !== undefined
       ? { transientExecEnvironment: () => machine.transientExecEnvironment! }
       : {}),
+    ...(machine.githubGatewayProxySupported === true ? { githubGatewayProxySupported: true } : {}),
+    // Nothing told the agent gh uses this machine's own login, so with Your
+    // GitHub gh acts as the person here or not at all.
+    githubGatewayRequired: true,
     ...(machine.opStream !== undefined ? { opStream: machine.opStream } : {}),
   });
 
@@ -1369,6 +1393,7 @@ export async function executeRunOnSelfhostedMachine(
       // Read after dispatch: the machine may add a delivery note to the same list.
       const profileNote = credentialProfileNoteText(prepared?.notes);
       const credentialProfileNote = profileNote ? { credentialProfileNote: profileNote } : {};
+      const githubNote = res.ghWithoutProxy ? { githubNote: GH_BLOCKED_ON_OLDER_CONNECTOR } : {};
       if (res.backgroundCommandId) {
         return {
           target,
@@ -1384,6 +1409,7 @@ export async function executeRunOnSelfhostedMachine(
           notice:
             "Command is still running. Use command_read or command_wait with this commandId; do not restart it.",
           ...credentialProfileNote,
+          ...githubNote,
         };
       }
       const timedOut = res.timedOut === true;
@@ -1413,6 +1439,7 @@ export async function executeRunOnSelfhostedMachine(
           ? { notice: CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE }
           : {}),
         ...credentialProfileNote,
+        ...githubNote,
       };
     }
     if (op.kind === "read") {
@@ -1652,6 +1679,10 @@ export async function runOnSandbox(
     };
   }
   const { sandbox, enrollment } = resolved.machine;
+  const transientExecEnvironment =
+    typeof options.transientExecEnvironment === "function"
+      ? await options.transientExecEnvironment()
+      : options.transientExecEnvironment;
   const resolveOperationAdmission = async (): Promise<SelfhostedOperationAdmission | null> => {
     try {
       const current =
@@ -1709,9 +1740,8 @@ export async function runOnSandbox(
         enrollment.agentCapabilities.operationResourcePolicy === true,
       operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
       resolveOperationAdmission,
-      ...(options.transientExecEnvironment !== undefined
-        ? { transientExecEnvironment: options.transientExecEnvironment }
-        : {}),
+      ...(transientExecEnvironment !== undefined ? { transientExecEnvironment } : {}),
+      githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
       ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
       ...(options.secretResolver
         ? {

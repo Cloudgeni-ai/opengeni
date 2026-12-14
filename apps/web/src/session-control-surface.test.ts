@@ -62,13 +62,17 @@ describe("session control surface architecture", () => {
     const newSession = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
     const existingSession = await source("../../../packages/react/src/app/routes/session.tsx");
     expect(newSession).not.toContain('expandedPanelPresentation="dialog"');
-    expect(newSession).toContain('menuSide="bottom"');
+    // The composer sits at the bottom of Home, so its menus open upward, as in a chat.
+    expect(newSession).toContain('menuSide="top"');
+    expect(newSession).not.toContain('menuSide="bottom"');
     expect(newSession).toContain("draftChatSettings={{");
     expect(newSession.match(/<ComposerMobilePlus\b/g)).toHaveLength(1);
     expect(newSession).toContain("agentLearning: draft.agentLearning");
     expect(existingSession).not.toContain('expandedPanelPresentation="dialog"');
     expect(newSession).not.toContain("voiceModel={{");
-    expect(newSession).toContain('modelMenu="split"');
+    // Voice has no caret: its settings open from the button itself.
+    expect(newSession).toContain('modelMenu="context"');
+    expect(newSession).not.toContain('modelMenu="split"');
     const plus = await source(
       "../../../packages/react/src/app/components/composer-mobile-plus.tsx",
     );
@@ -230,18 +234,22 @@ describe("session control surface architecture", () => {
 
   test("keeps the folder above the prompt and context actions inside plus on new sessions", async () => {
     const route = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
-    const controls = route.indexOf("controls={");
+    // The quiet row (project, privacy) sits above the composer; inside it the
+    // model picker comes first and voice is the idle main button.
+    const setupRow = route.indexOf("setupRow={");
+    const setup = route.indexOf("<SessionSetupStrip", setupRow);
+    const placement = route.indexOf('placement="above"', setup);
+    const controls = route.indexOf("controls={", setup);
     const model = route.indexOf("<SessionModelControl", controls);
-    const actions = route.indexOf("actions={", model);
-    const voice = route.indexOf("<NewSessionRealtimeControl", model);
-    const header = route.indexOf("header={", voice);
-    const setup = route.indexOf("<SessionSetupStrip", header);
-    expect(controls).toBeGreaterThan(-1);
+    const idle = route.indexOf("idleAction={", model);
+    const voice = route.indexOf("<NewSessionRealtimeControl", idle);
+    expect(setupRow).toBeGreaterThan(-1);
+    expect(setup).toBeGreaterThan(setupRow);
+    expect(placement).toBeGreaterThan(setup);
+    expect(controls).toBeGreaterThan(setup);
     expect(model).toBeGreaterThan(controls);
-    expect(actions).toBeGreaterThan(model);
-    expect(voice).toBeGreaterThan(actions);
-    expect(header).toBeGreaterThan(voice);
-    expect(setup).toBeGreaterThan(header);
+    expect(idle).toBeGreaterThan(model);
+    expect(voice).toBeGreaterThan(idle);
 
     const setupImplementation = await source(
       "../../../packages/react/src/app/components/session/new-session-setup-strip.tsx",

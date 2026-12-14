@@ -1240,9 +1240,9 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
       .waitFor();
     await settleDocumentAnimations(alternatePage);
     // Audit the modal invitation dialog, not the new-session page it covers.
-    // That page keeps loading behind the modal: its composer and starter
-    // suggestions stay disabled (and exempt) until the new-session draft
-    // resolves, then fade from 50% to full opacity. axe does not treat a
+    // That page keeps loading behind the modal: its composer
+    // stays disabled (and exempt) until the new-session draft
+    // resolves, then fades from 50% to full opacity. axe does not treat a
     // Radix modal's aria-hidden background as inactive, and it drops fixed
     // layers such as the 50% backdrop from its contrast stack, so a scan that
     // overlaps that fade reports covered, unreachable text as low contrast.
@@ -1335,29 +1335,25 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
         })}`,
       );
     }
-    // The post-reset landing is the new-session page. Its starter suggestions
-    // mount disabled while the new-session draft loads and then fade from 50%
-    // to full opacity, so audit the settled page rather than a scan that
-    // overlaps that fade.
-    const postResetStarters = registeredPage.locator(
-      'section[aria-label="Starter suggestions"] button',
-    );
-    let postResetStarterStates: boolean[] = [];
+    // The post-reset landing is the new-session page. Its composer mounts
+    // disabled while the new-session draft loads and then fades from 50% to
+    // full opacity, so audit the settled page rather than a scan that overlaps
+    // that fade.
+    const postResetComposer = registeredPage.locator(".og-composer textarea").first();
+    let postResetComposerDisabled: boolean | null = null;
     await waitFor(
       async () => {
-        postResetStarterStates = await postResetStarters.evaluateAll((buttons) =>
-          buttons.map((button) => (button as HTMLButtonElement).disabled),
-        );
-        return (
-          postResetStarterStates.length > 0 && postResetStarterStates.every((disabled) => !disabled)
-        );
+        postResetComposerDisabled = (await postResetComposer.count())
+          ? await postResetComposer.isDisabled()
+          : null;
+        return postResetComposerDisabled === false;
       },
       {
         timeoutMs: 20_000,
         intervalMs: 50,
         describe: () =>
           JSON.stringify({
-            starterDisabledStates: postResetStarterStates,
+            composerDisabled: postResetComposerDisabled,
             url: registeredPage.url(),
           }),
       },

@@ -86,6 +86,7 @@ export {
   bindMcpTelemetry,
   beginMcpPhase,
   measureMcpPhase,
+  recordToolCatalogLimit,
   recordToolApproval,
   MCP_EXECUTION_PHASES,
 } from "./mcp-timing";
@@ -348,6 +349,7 @@ const INTERACTION_OPERATION_REASONS = new Set([
   "frame_stale",
   "locator_not_found",
   "locator_ambiguous",
+  "locator_condition_unmet",
   "unsupported",
   "permission_denied",
   "machine_locked",
@@ -539,6 +541,16 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["mcpCallKey", /^mcp_[0-9a-f]{32}$/],
   ["sandboxLeaseKey", /^slk_[0-9a-f]{32}$/],
   ["correlationId", /^[A-Za-z0-9._:-]{1,128}$/],
+  // Managed account placement (apps/api/src/auth/signup-funnel-metrics.ts):
+  // the new account's user id, the organization it landed in (or "none"), and
+  // a closed "how". Operators read these to see who signed up and where they
+  // went. Never an email address or name. Log only, never a metric label.
+  ["managedAuthUserId", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/],
+  [
+    "placementOrganizationId",
+    /^(?:none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
+  ],
+  ["placementVia", /^(?:default_organization|invitation|entra_sso|self_created|onboarding)$/],
   [
     "writerKinds",
     /^(?:tool_call|shell_session|pending_shell_start|remote_operation)(?:,(?:tool_call|shell_session|pending_shell_start|remote_operation)){0,3}$/,
@@ -573,6 +585,11 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // path or an identifier. Log only, never a metric label.
   ["rejectionTargetKey", /^tgt_[0-9a-f]{32}$/],
   ["rejectionWorkspaceKey", /^wsk_[0-9a-f]{32}$/],
+  // Failed interaction operations, including failed receipts over HTTP 200.
+  // The same lookup scheme as rejected requests; never metric dimensions.
+  ["interactionWorkspaceKey", /^wsk_[0-9a-f]{32}$/],
+  ["interactionTargetKey", /^tgt_[0-9a-f]{32}$/],
+  ["callerSessionKey", /^tgt_[0-9a-f]{32}$/],
   // Web error beacon: a route PATTERN of lowercase literal and `$param`
   // segments (never a concrete path or id) and the bundle revision token, in
   // the exact wire grammar the API route admits.
@@ -671,6 +688,26 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "transcriptCharacters",
   "audioMeasuredMilliseconds",
   "audioDeclaredMilliseconds",
+  // A live speaker scan: how much of the track it reached, from where, and
+  // how long it took, so a scan that goes through more than the new audio
+  // or slows down as a meeting grows stands out.
+  "audioMilliseconds",
+  "previouslyScannedMilliseconds",
+  "scannedMilliseconds",
+  "elapsedMilliseconds",
+  // Where a meeting track's time went after the meeting ended (and in a
+  // scan): decoding, finding its sound, transcribing, telling its speakers
+  // apart, and of that, how much an earlier scan had already gone through
+  // and how long the speaker models waited for memory and then ran.
+  "decodeMilliseconds",
+  "prepareMilliseconds",
+  "soundMilliseconds",
+  "transcribeMilliseconds",
+  "diarizeMilliseconds",
+  "speakerReusedMilliseconds",
+  "speakerModelChunks",
+  "speakerWaitedMilliseconds",
+  "speakerRanMilliseconds",
 ]);
 
 /** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
@@ -754,6 +791,7 @@ const PUBLIC_CHANNEL_A_FAILURE_REASONS = new Set([
   "request_cancelled",
   "provider_read_busy",
   "provider_unavailable",
+  "operation_deadline",
   "lifecycle_conflict",
   "request_rejected",
   "unexpected",
@@ -886,6 +924,7 @@ const PUBLIC_TELEMETRY_ERROR_CODES = new Set([
   "provider_verification_failed",
   "sandbox_channel_a_cancelled",
   "sandbox_channel_a_lifecycle_conflict",
+  "sandbox_channel_a_operation_deadline",
   "sandbox_channel_a_operation_failed",
   "sandbox_channel_a_provider_busy",
   "sandbox_channel_a_provider_unavailable",
@@ -2184,6 +2223,9 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
       Object.entries(attributes).filter(([key, value]) => {
         if (value === undefined) return false;
         if (PUBLIC_TELEMETRY_ATTRIBUTE_KEYS.has(key)) return true;
+        if (key === "interactionReason") {
+          return typeof value === "string" && INTERACTION_OPERATION_REASONS.has(value);
+        }
         if (
           PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
           PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key)

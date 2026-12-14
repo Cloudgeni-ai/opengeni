@@ -82,7 +82,14 @@ async function waitForElement<T extends Element>(find: () => T | null): Promise<
   return find();
 }
 
-async function renderHeader(options?: { calm?: boolean; accessSlot?: ReactNode }) {
+async function renderHeader(options?: {
+  calm?: boolean;
+  accessSlot?: ReactNode;
+  sandboxSlot?: ReactNode;
+  accountSlot?: ReactNode;
+  billingClass?: "claude_subscription";
+  keyAuthRequired?: boolean;
+}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createReactRoot(container);
@@ -94,13 +101,16 @@ async function renderHeader(options?: { calm?: boolean; accessSlot?: ReactNode }
           ancestors={[]}
           connectionState="live"
           status="idle"
-          keyAuthRequired={false}
+          keyAuthRequired={options?.keyAuthRequired ?? false}
           onForgetAccessKey={() => undefined}
           inspectorOpen={false}
           onToggleInspector={() => undefined}
           onRename={async () => null}
           onPin={async () => null}
           accessSlot={options?.accessSlot}
+          sandboxSlot={options?.sandboxSlot}
+          accountSlot={options?.accountSlot}
+          billingClass={options?.billingClass}
         />
       </SessionUiFeaturesProvider>
     </AppContext.Provider>
@@ -176,30 +186,32 @@ test("the header's menu copies the chat's title, after its link", async () => {
   }
 });
 
-test("the calm header's Share is a panel Tab moves through, visibility control included", async () => {
+test("the calm header's Share is a panel of link actions; who can see it sits beside the title", async () => {
   const { container, unmount } = await renderHeader({
     calm: true,
     accessSlot: (
       <button type="button" data-testid="session-access-control">
-        Private
+        Only me
       </button>
     ),
   });
   try {
+    // Who can see it is in the title row, not behind Share.
+    expect(
+      container.querySelector("[data-session-title-row] [data-testid='session-access-control']"),
+    ).not.toBeNull();
     await click(container.querySelector<HTMLElement>("[data-session-share-trigger]")!);
     const panel = document.querySelector<HTMLElement>("[data-session-share-panel]");
     expect(panel).not.toBeNull();
-    // Not a menu: a Radix menu traps Tab and reaches only its own items, so a
-    // visibility dropdown inside it could not be reached from the keyboard.
     expect(panel!.getAttribute("role")).not.toBe("menu");
-    expect(panel!.querySelector("[role='menuitem']")).toBeNull();
+    expect(panel!.querySelector("[data-session-share-access]")).toBeNull();
+    expect(panel!.querySelector("[data-testid='session-access-control']")).toBeNull();
     const tabbable = [...panel!.querySelectorAll<HTMLElement>("button")].filter(
       (button) => button.tabIndex >= 0 && !button.hasAttribute("disabled"),
     );
     const names = tabbable.map((button) => button.textContent?.trim() ?? "");
-    expect(names[0]).toBe("Private");
-    expect(names[1]).toStartWith("Copy link");
-    await click(tabbable[1]!);
+    expect(names[0]).toStartWith("Copy link");
+    await click(tabbable[0]!);
     expect(copied.length).toBe(1);
     expect(document.querySelector("[data-session-share-panel]")).toBeNull();
   } finally {
@@ -207,22 +219,124 @@ test("the calm header's Share is a panel Tab moves through, visibility control i
   }
 });
 
-test("in … on a phone, the access row is a menu item whose choice opens its own control", async () => {
-  let opened = 0;
+test("the calm header's … holds actions only: no model, account, machine or access rows", async () => {
   const { container, unmount } = await renderHeader({
     calm: true,
+    // A subscription chat: its account control is at the top right, not in "…".
+    billingClass: "claude_subscription",
+    accountSlot: <button type="button" data-testid="account-control" />,
     accessSlot: (
-      <button
-        type="button"
-        data-testid="session-access-control"
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown") opened++;
-        }}
-      >
-        Private
+      <button type="button" data-testid="session-access-control">
+        Only me
       </button>
     ),
+    sandboxSlot: <span data-testid="session-machine">on Studio Mac</span>,
   });
+  try {
+    await React.act(async () => {
+      container
+        .querySelector('[aria-label="More session actions"]')!
+        .dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      await settle();
+    });
+    const menu = document.querySelector<HTMLElement>("[role='menu']");
+    expect(menu).not.toBeNull();
+    // The model, who can see it and the machine are information, not actions.
+    expect(menu!.querySelector("[data-session-header-model]")).toBeNull();
+    expect(menu!.querySelector("[data-session-menu-access]")).toBeNull();
+    expect(menu!.querySelector("[data-session-menu-account]")).toBeNull();
+    expect(menu!.querySelector("[data-testid='account-control']")).toBeNull();
+    expect(
+      container.querySelector("[data-session-header-account] [data-testid='account-control']"),
+    ).not.toBeNull();
+    expect(menu!.querySelector("[data-testid='session-access-control']")).toBeNull();
+    expect(menu!.querySelector("[data-testid='session-machine']")).toBeNull();
+    expect(menu!.textContent).not.toContain("High");
+    // Every row is an action.
+    const rows = [...menu!.children].filter((child) => child.getAttribute("role") !== "separator");
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row.getAttribute("role")).toBe("menuitem");
+  } finally {
+    await unmount();
+  }
+});
+
+test("the calm header clears a saved access key from …, with a key: the bar's only lock is who can see it", async () => {
+  const { container, unmount } = await renderHeader({ calm: true, keyAuthRequired: true });
+  try {
+    const header = container.querySelector("header")!;
+    expect(header.querySelector('[aria-label="Clear access key"]')).toBeNull();
+    expect(header.querySelector(".lucide-lock")).toBeNull();
+    await React.act(async () => {
+      container
+        .querySelector('[aria-label="More session actions"]')!
+        .dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      await settle();
+    });
+    const item = menuItems("[role='menu']").find((row) =>
+      row.textContent?.includes("Clear access key"),
+    );
+    expect(item).toBeDefined();
+    expect(item!.querySelector(".lucide-key-round")).not.toBeNull();
+    expect(item!.querySelector(".lucide-lock")).toBeNull();
+  } finally {
+    await unmount();
+  }
+});
+
+/**
+ * "…" with one row that holds its own control (MenuControlRow): the header
+ * uses it for the subscription account and, in a squeezed embedded header,
+ * for who can see the chat.
+ */
+async function renderMenuRow(control: ReactNode) {
+  const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } =
+    await import("../../../ui/dropdown-menu");
+  const { MenuControlRow } = await import("./menu-control-row");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createReactRoot(container);
+  await React.act(async () =>
+    root.render(
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label="More session actions">
+            More
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem>Rename</DropdownMenuItem>
+          <MenuControlRow data-session-menu-access="" className="justify-between">
+            Access
+            {control}
+          </MenuControlRow>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    ),
+  );
+  return {
+    container,
+    unmount: () => React.act(async () => root.unmount()),
+  };
+}
+
+test("a … row holding a control is a menu item whose choice opens that control", async () => {
+  let opened = 0;
+  const { container, unmount } = await renderMenuRow(
+    <button
+      type="button"
+      data-testid="session-access-control"
+      onKeyDown={(event) => {
+        if (event.key === "ArrowDown") opened++;
+      }}
+    >
+      Private
+    </button>,
+  );
   try {
     await React.act(async () => {
       container
@@ -251,29 +365,26 @@ test("in … on a phone, the access row is a menu item whose choice opens its ow
   }
 });
 
-test("in …, the access control's own menu keeps its clicks and focus", async () => {
+test("in a … row, the control's own menu keeps its clicks and focus", async () => {
   const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } =
     await import("../../../ui/dropdown-menu");
   let opened = 0;
   let chosen = 0;
-  const { container, unmount } = await renderHeader({
-    calm: true,
-    accessSlot: (
-      <DropdownMenu onOpenChange={(open) => void (open && opened++)}>
-        <DropdownMenuTrigger asChild>
-          <button type="button" data-testid="session-access-control">
-            Private
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuItem data-testid="access-share">Share with workspace</DropdownMenuItem>
-          <DropdownMenuItem data-testid="access-fork" onSelect={() => chosen++}>
-            Fork session
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    ),
-  });
+  const { container, unmount } = await renderMenuRow(
+    <DropdownMenu onOpenChange={(open) => void (open && opened++)}>
+      <DropdownMenuTrigger asChild>
+        <button type="button" data-testid="session-access-control">
+          Private
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem data-testid="access-share">Share with workspace</DropdownMenuItem>
+        <DropdownMenuItem data-testid="access-fork" onSelect={() => chosen++}>
+          Fork session
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>,
+  );
   try {
     await React.act(async () => {
       container
@@ -318,11 +429,10 @@ test("in …, the access control's own menu keeps its clicks and focus", async (
   }
 });
 
-test("in …, a read-only access label is an inert row the arrow keys skip", async () => {
-  const { container, unmount } = await renderHeader({
-    calm: true,
-    accessSlot: <span data-testid="session-access-control">Private</span>,
-  });
+test("a … row with a read-only label is inert, so the arrow keys skip it", async () => {
+  const { container, unmount } = await renderMenuRow(
+    <span data-testid="session-access-control">Private</span>,
+  );
   try {
     await React.act(async () => {
       container
@@ -341,7 +451,7 @@ test("in …, a read-only access label is an inert row the arrow keys skip", asy
   }
 });
 
-test("in …, an access control busy with its own work stays mounted", async () => {
+test("a … row's control busy with its own work stays mounted", async () => {
   let mounts = 0;
   function BusyAccess() {
     const [busy, setBusy] = React.useState(false);
@@ -361,7 +471,7 @@ test("in …, an access control busy with its own work stays mounted", async () 
       </button>
     );
   }
-  const { container, unmount } = await renderHeader({ calm: true, accessSlot: <BusyAccess /> });
+  const { container, unmount } = await renderMenuRow(<BusyAccess />);
   try {
     await React.act(async () => {
       container

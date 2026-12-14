@@ -113,6 +113,7 @@ import {
   getWorkspaceModelPolicy,
   getWorkspaceModelPolicyLayers,
   getOrganizationModelDefaults,
+  selfModelPickerPreferences,
   deleteWorkspaceModelPolicy,
   grantWorkspaceAccess,
   listWorkspaceMembers,
@@ -168,6 +169,7 @@ import {
   accountScopedApiKeyWorkspaceAuthority,
   organizationWorkspaceInScope,
   hasPermission,
+  managedHumanClientForAccessContext,
   requireAccessContext,
   requireApiKeyDelegationContext,
   requireExplicitPermissionDelegation,
@@ -871,6 +873,14 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       resolvedCatalog.settings,
       grant.accountId,
     ).catch(() => null);
+    // The person's own picker choice; their organization's default applies
+    // without one. Visibility only, so a failed read never fails the catalog.
+    const human = managedHumanClientForAccessContext(await requireAccessContext(c, deps));
+    const ownNewestModelVersionsOnly = human
+      ? selfModelPickerPreferences(deps.db, human.authUserId)
+          .then((preferences) => preferences.newestModelVersionsOnly)
+          .catch(() => null)
+      : Promise.resolve(null);
     const workspaceConnectionsRead = catalogInputs?.then((inputs) => inputs.workspaceConnections);
     // The original promise remains in the catalog batch. On failure the
     // restrictions keep their standalone read rather than mask its error.
@@ -1058,12 +1068,14 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
           {
             allowedProviders: organizationDefaults.allowedProviders,
             allowedModels: organizationDefaults.allowedModels,
+            includeNewerModels: organizationDefaults.includeNewerModels === true,
             allowCreditModels: true,
           },
           {
             providerId: providerByModel.get(model.id) ?? model.provider,
             modelId: model.id,
             chargesCredits: false,
+            predecessorModelIds: model.newerVersionOf ?? [],
           },
         ).allowed;
       }
@@ -1097,9 +1109,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     c.header("cache-control", "private, no-store");
     return c.json(
-      WorkspaceModelCatalogResponse.parse(
-        withOwnSubscriptionPlan(catalog, selections, await ownSubscriptionPlan),
-      ),
+      WorkspaceModelCatalogResponse.parse({
+        ...withOwnSubscriptionPlan(catalog, selections, await ownSubscriptionPlan),
+        newestModelVersionsOnly:
+          (await ownNewestModelVersionsOnly) ??
+          organizationDefaults.newestModelVersionsOnly === true,
+      }),
     );
   });
 
@@ -1729,11 +1744,16 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       accountId: grant.accountId,
       workspaceId,
     });
+    const allowedModels = canonicalWorkspacePolicyModelIds(catalog.settings, payload.allowedModels);
     await upsertWorkspaceModelPolicy(deps.db, {
       accountId: grant.accountId,
       workspaceId,
       allowedProviders: payload.allowedProviders ?? null,
-      allowedModels: canonicalWorkspacePolicyModelIds(catalog.settings, payload.allowedModels),
+      allowedModels,
+      // Allowing every model clears the choice, so a later list saved by a
+      // client that predates it starts exact. Otherwise an omitted choice
+      // keeps the saved one: such a client never turns it off.
+      includeNewerModels: allowedModels === null ? false : payload.includeNewerModels,
     });
     return c.json(await workspaceModelPolicyResponse(deps, workspaceId));
   });
@@ -2089,6 +2109,7 @@ async function workspaceModelPolicyResponse(
   return WorkspaceModelPolicyResponse.parse({
     allowedProviders: effective?.allowedProviders ?? null,
     allowedModels: effective?.allowedModels ?? null,
+    includeNewerModels: effective?.includeNewerModels === true,
     source: layers.workspace ? "workspace" : layers.organization ? "organization" : "none",
     organization: layers.organization,
     allowCreditModels: layers.allowCreditModels,

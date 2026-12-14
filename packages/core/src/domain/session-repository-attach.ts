@@ -1,8 +1,10 @@
 import {
   ResourceRefConflictError,
+  githubRepositoryIdOf,
   mergeResourceRefs,
   resourcesIncludeRepository,
   type RepositoryResourceRef,
+  type ResourceRef,
   type Session,
 } from "@opengeni/contracts";
 import {
@@ -113,6 +115,99 @@ export async function attachSessionRepositoryResource(
     attached,
     reattached,
     session: attached ? await requireSession(deps.db, workspaceId, sessionId) : current,
+    events,
+  };
+}
+
+/**
+ * Move a chat's GitHub App repository to another installation of the same
+ * repository, such as after the App was reinstalled: the held binding keeps
+ * its ref, folder and options and only its installation changes. For the
+ * scheduler, when a chat it continues holds an agent's repository under an
+ * installation the workspace no longer allows. The new pair is checked
+ * against the allowlist here; Your GitHub bindings and repositories the chat
+ * doesn't hold are left alone. Returns no events when nothing changed.
+ */
+export async function rebindSessionGitHubRepositoryInstallation(
+  deps: { db: Database; bus: EventBus },
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    githubRepositoryId: number;
+    githubInstallationId: number;
+  },
+  options: { deferPublication?: boolean } = {},
+): Promise<{ session: Session | null; events: SessionRepositoryAttachResult["events"] }> {
+  const { workspaceId, sessionId, githubRepositoryId, githubInstallationId } = input;
+  // Held through the GitHub App, in either shape: `githubRepositoryId` and
+  // `githubInstallationId`, or a legacy binding's `repositoryId` and
+  // `installationId` under provider `github` (as the selection check reads them).
+  const installationOf = (resource: RepositoryResourceRef): number | null => {
+    const raw =
+      resource.githubInstallationId ??
+      (resource.provider === "github" ? resource.installationId : undefined);
+    const value = typeof raw === "string" && /^\d+$/u.test(raw) ? Number(raw) : raw;
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+  };
+  const heldApp = (resources: readonly ResourceRef[]) =>
+    resources.find(
+      (resource): resource is RepositoryResourceRef =>
+        resource.kind === "repository" &&
+        resource.connectionType !== "github_personal" &&
+        githubRepositoryIdOf(resource) === githubRepositoryId &&
+        installationOf(resource) !== null,
+    );
+  const current = await requireSession(deps.db, workspaceId, sessionId);
+  assertSessionIsNotImported(current);
+  const before = heldApp(current.resources);
+  if (!before || installationOf(before) === githubInstallationId) {
+    return { session: null, events: [] };
+  }
+  // Only when the held installation no longer reaches it: one still allowed stays.
+  const stillAllowed = await validateGitHubRepositorySelection(deps.db, workspaceId, [before]).then(
+    () => true,
+    (error: unknown) => {
+      if (error instanceof HTTPException && error.status === 422) return false;
+      throw error;
+    },
+  );
+  if (stillAllowed) return { session: null, events: [] };
+  const moved = (resource: RepositoryResourceRef): RepositoryResourceRef => {
+    const {
+      credentialBindingId: _binding,
+      installationId: _alias,
+      repositoryId: _legacyId,
+      connectionId: _connection,
+      ...rest
+    } = resource;
+    // The GitHub App's own shape, bound through the allowlisted installation.
+    return { ...rest, githubRepositoryId, githubInstallationId };
+  };
+  await validateGitHubRepositorySelection(deps.db, workspaceId, [moved(before)]);
+  const events = await appendSessionEventsWithLockedSessionUpdate(
+    deps.db,
+    workspaceId,
+    sessionId,
+    (session) => {
+      const held = heldApp(session.resources);
+      if (!held || installationOf(held) === githubInstallationId) return { events: [] };
+      const next = moved(held);
+      return {
+        events: [
+          { type: SESSION_RESOURCES_ADDED_EVENT, payload: { resources: [next], rebound: true } },
+        ],
+        update: {
+          resources: session.resources.map((resource) => (resource === held ? next : resource)),
+        },
+      };
+    },
+    { activity: "semantic" },
+  );
+  if (events.length > 0 && !options.deferPublication) {
+    await publishDurableSessionEvents(deps.bus, workspaceId, sessionId, events);
+  }
+  return {
+    session: events.length > 0 ? await requireSession(deps.db, workspaceId, sessionId) : null,
     events,
   };
 }

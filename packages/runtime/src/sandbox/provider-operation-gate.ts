@@ -28,12 +28,28 @@ function gateFor(session: object): ProviderOperationGate {
   return created;
 }
 
-async function enterOperation(gate: ProviderOperationGate): Promise<boolean> {
+async function enterOperation(gate: ProviderOperationGate, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
   if (!gate.captureActive && gate.captureWaiters.length === 0) {
     gate.activeOperations += 1;
     return false;
   }
-  await new Promise<void>((resolve) => gate.operationWaiters.push(resolve));
+  await new Promise<void>((resolve, reject) => {
+    const admit = () => {
+      signal?.removeEventListener("abort", abandon);
+      resolve();
+    };
+    // An abandoned waiter was never admitted: remove it, so it neither holds
+    // the gate nor is counted when the capture ends.
+    const abandon = () => {
+      const index = gate.operationWaiters.indexOf(admit);
+      if (index < 0) return;
+      gate.operationWaiters.splice(index, 1);
+      reject(signal!.reason);
+    };
+    gate.operationWaiters.push(admit);
+    signal?.addEventListener("abort", abandon, { once: true });
+  });
   return true;
 }
 
@@ -99,15 +115,18 @@ function leaveCapture(gate: ProviderOperationGate): void {
  * Coordinate every command/filesystem/control call against one in-process
  * provider session. Ordinary operations may overlap; once a capture queues,
  * later operations wait until its exclusive provider pause completes.
+ * An aborted `signal` stops an operation still waiting for the gate (it then
+ * never runs); it never interrupts one that already entered.
  */
 export async function withSandboxProviderOperation<T>(
   session: unknown,
   operation: () => Promise<T>,
   onCaptureWait?: (observation: { durationMs: number; outcome: "completed" }) => void,
+  signal?: AbortSignal,
 ): Promise<T> {
   const gate = gateFor(sessionIdentity(session));
   const waitStartedAt = performance.now();
-  const waitedForCapture = await enterOperation(gate);
+  const waitedForCapture = await enterOperation(gate, signal);
   if (waitedForCapture && onCaptureWait) {
     try {
       onCaptureWait({

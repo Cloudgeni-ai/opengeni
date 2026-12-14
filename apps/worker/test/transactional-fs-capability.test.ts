@@ -34,6 +34,22 @@ test("live admission projection never retains a prior transactional write advert
   expect(connectionBindingFor(services, null)).toBeNull();
 });
 
+test("the live GitHub gateway proxy capability follows the connected agent", () => {
+  const services = { db: null as never, settings: testSettings() };
+  const enrollment = {
+    workspaceId: "workspace",
+    connectionInstanceId: "runner-a",
+    workspaceRoot: "/workspace",
+    opStream: false,
+    agentCapabilities: { githubGatewayProxy: true },
+  } as unknown as EnrollmentRecord;
+  expect(connectionBindingFor(services, enrollment)?.githubGatewayProxySupported).toBe(true);
+  // An older agent reconnecting in its place never inherits it.
+  enrollment.agentCapabilities = {};
+  enrollment.connectionInstanceId = "runner-b";
+  expect(connectionBindingFor(services, enrollment)?.githubGatewayProxySupported).toBe(false);
+});
+
 test("a real session does not start transactional writes after live capability revocation", async () => {
   setSelfhostedApplyDiff(applyDiff);
   const services = { db: null as never, settings: testSettings() };

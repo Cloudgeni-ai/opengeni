@@ -178,6 +178,86 @@ function decide(
   });
 }
 
+describe("lists that include newer versions keep their derived default", () => {
+  // A catalog whose newer Codex versions supersede older ones, in either order:
+  // a newer version listed first must not become the derived default.
+  function newerCatalog(order: "newer-first" | "older-first") {
+    const base = hostedSettings();
+    const capabilities = configuredModels(withCodexCatalogProvider(base))[0]!.capabilities;
+    const codexModel = (slug: string, supersedes?: string) => ({
+      id: `codex/${slug}`,
+      upstreamModelId: slug,
+      label: slug,
+      capabilities,
+      ...(supersedes ? { supersedes: `codex/${supersedes}` } : {}),
+    });
+    const models = [
+      codexModel("gpt-6.2-astra", "gpt-6-astra"),
+      codexModel("gpt-6.1-sol"),
+      codexModel("gpt-6-astra"),
+    ];
+    return applyModelCatalogDocument(base, {
+      schemaVersion: 1,
+      builtInModels: ["gpt-6-sol"],
+      codexModels: order === "newer-first" ? models : models.toReversed(),
+    });
+  }
+  const astraOnly = (includeNewerModels: boolean): WorkspaceModelPolicyContract => ({
+    allowedProviders: null,
+    allowedModels: ["codex/gpt-6-astra"],
+    includeNewerModels,
+  });
+
+  for (const order of ["newer-first", "older-first"] as const) {
+    test(`the listed model stays the default (${order})`, () => {
+      const settings = newerCatalog(order);
+      const exact = decide(settings, { codex: true, policy: astraOnly(false) });
+      const newer = decide(settings, { codex: true, policy: astraOnly(true) });
+      expect(exact).toMatchObject({ model: "codex/gpt-6-astra", source: "subscription" });
+      expect(newer).toEqual(exact);
+      // The newer version is allowed and marked, so pickers still offer it.
+      const astra62 = selections(settings, { codex: true, policy: astraOnly(true) }).find(
+        (selection) => selection.model.id === "codex/gpt-6.2-astra",
+      );
+      expect(astra62).toMatchObject({
+        policyAllowed: true,
+        allowedOnlyAsNewerVersion: true,
+        newerVersionOf: ["codex/gpt-6-astra"],
+      });
+    });
+  }
+
+  test("a newer version becomes the default only when nothing listed can run", () => {
+    const settings = newerCatalog("newer-first");
+    const catalog = selections(settings, { codex: true, policy: astraOnly(true) }).map(
+      (selection) =>
+        selection.model.id === "codex/gpt-6-astra"
+          ? {
+              ...selection,
+              credentialReadiness: {
+                ...selection.credentialReadiness,
+                status: "not_ready" as const,
+              },
+              availability: {
+                status: "unavailable" as const,
+                selectable: false as const,
+                reason: "credential_not_ready" as const,
+                checkedAt: null,
+              },
+            }
+          : selection,
+    );
+    expect(
+      selectDefaultSessionModel({
+        settings,
+        selections: catalog,
+        workspaceDefaults: null,
+        creditsAvailable: false,
+      }),
+    ).toMatchObject({ model: "codex/gpt-6.2-astra", source: "subscription" });
+  });
+});
+
 describe("an agent's own model", () => {
   const settings = testSettings({});
   const choose = (agent: { model: string | null; reasoningEffort: string | null } | null) =>
@@ -333,7 +413,7 @@ describe("default model precedence", () => {
 
   test("a connected ChatGPT/Codex subscription makes its default model the default", () => {
     expect(decide(hostedSettings(), { codex: true })).toEqual({
-      model: "codex/gpt-6.2-astra",
+      model: "codex/gpt-6.3-astra",
       reasoningEffort: "high",
       source: "subscription",
     });
@@ -567,7 +647,7 @@ beforeAll(async () => {
   const modelsProbe = spyOn(codex, "fetchCodexModels").mockResolvedValue({
     ok: true,
     status: 200,
-    slugs: ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
+    slugs: ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
   });
   restoreModelsProbe = () => modelsProbe.mockRestore();
   shared = await acquireSharedTestDatabase("core-default-session-model");
@@ -818,7 +898,7 @@ describe("server-side default model resolution", () => {
     });
     await connectCodex(settings, grant);
     expect(await resolveDefaultSessionModel(db, settings, context)).toEqual({
-      model: "codex/gpt-6.2-astra",
+      model: "codex/gpt-6.3-astra",
       reasoningEffort: "high",
       source: "subscription",
     });
@@ -1023,7 +1103,7 @@ describe("server-side default model resolution", () => {
     // A connected subscription still wins over the trial.
     await connectCodex(settings, grant);
     expect(await resolveDefaultSessionModel(db, settings, context)).toMatchObject({
-      model: "codex/gpt-6.2-astra",
+      model: "codex/gpt-6.3-astra",
       source: "subscription",
     });
   }, 180_000);
@@ -1222,7 +1302,7 @@ describe("server-side default model resolution", () => {
     await connectCodex(settings, grant);
     expect(await getActorNewSessionDraft(draftDeps, grant, grant.workspaceId)).toMatchObject({
       revision: saved.revision,
-      model: "codex/gpt-6.2-astra",
+      model: "codex/gpt-6.3-astra",
       reasoningEffort: "high",
       modelProvided: false,
     });

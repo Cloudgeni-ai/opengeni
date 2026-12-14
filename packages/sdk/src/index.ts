@@ -81,6 +81,10 @@ export type {
   AgentSlackIntroResponse,
   AgentSummary,
   AgentSkillRef,
+  AgentCloudIdentities,
+  AgentCloudIdentityChoice,
+  AgentRepository,
+  AgentRepositoryInput,
   AgentTemplate,
   AgentTemplateTrigger,
   AgentToolPermission,
@@ -95,6 +99,7 @@ export type {
   SetupReadiness,
   SetupReadinessResponse,
   AgentReadinessListResponse,
+  ListAgentCloudIdentitiesResponse,
   AgentViewerAccess,
   AgentVisibility,
   CreateAgentRequest,
@@ -1261,6 +1266,8 @@ export type {
   SessionRealtimeState,
   WorkspaceModelCatalogModel,
   WorkspaceModelCatalogResponse,
+  ModelPickerPreferences,
+  UpdateModelPickerPreferencesRequest,
   OwnSubscriptionPlan,
   DefaultModelSelection,
   DefaultModelSelectionSource,
@@ -2179,4 +2186,9 @@ export type {
   UpdateSessionMcpToolPermissionsRequest,
 } from "./types";
 
-export { sessionListEntry } from "./session-list-entries";
+export {
+  sessionActivity,
+  sessionListEntry,
+  type SessionActivity,
+  type SessionActivityInput,
+} from "./session-list-entries";

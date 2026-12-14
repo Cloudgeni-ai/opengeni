@@ -673,6 +673,32 @@ describe("OpenGeniClient", () => {
     await expect(request).rejects.toHaveProperty("name", "AbortError");
   });
 
+  test("an event list read forwards AbortSignal cancellation", async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const client = new OpenGeniClient({
+      baseUrl: "https://api.example.test",
+      fetch: async (_input, init) => {
+        receivedSignal = init?.signal ?? undefined;
+        return await new Promise<Response>((_resolve, reject) => {
+          receivedSignal?.addEventListener(
+            "abort",
+            () => reject(receivedSignal?.reason ?? new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      },
+    });
+    const abort = new AbortController();
+    const request = client.listEvents(WORKSPACE_ID, SESSION_ID, {
+      includeTypes: ["user.message"],
+      signal: abort.signal,
+    });
+    abort.abort();
+
+    expect(receivedSignal).toBe(abort.signal);
+    await expect(request).rejects.toHaveProperty("name", "AbortError");
+  });
+
   test("a viewer attach forwards AbortSignal cancellation", async () => {
     let receivedSignal: AbortSignal | undefined;
     let receivedBody: unknown;

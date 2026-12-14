@@ -1285,6 +1285,105 @@ function draftAnnotationsFromTurn(value: unknown): DraftTimelineAnnotation[] {
   }));
 }
 
+/**
+ * Put a person's own queued prompts back in their composer for this chat, as
+ * a Stop does: each prompt's text follows what the composer already holds,
+ * separated by a blank line, with its annotations and resources. An empty
+ * composer that receives one prompt keeps the settings it was sent with,
+ * exactly like queue Edit. The caller holds the canonical session and turn
+ * locks, runs inside the person's own RLS subject (drafts are per person),
+ * withdraws the turns and records the queue events.
+ */
+export async function restoreQueuedPromptsToDraftInTransaction(
+  db: SessionActivityDatabase,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    subjectId: string;
+    /** In queue order. */
+    turns: Array<
+      Pick<
+        QueuedTurnRow,
+        "prompt" | "annotations" | "resources" | "model" | "reasoningEffort" | "latencyMode"
+      >
+    >;
+  },
+): Promise<ComposerDraftRow | null> {
+  if (input.turns.length === 0) return null;
+  const existing = await getComposerDraftInTransaction(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    subjectId: input.subjectId,
+    lock: true,
+  });
+  const existingAnnotations = existing ? DraftTimelineAnnotations.parse(existing.annotations) : [];
+  const text = [existing?.text ?? "", ...input.turns.map((turn) => turn.prompt)]
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
+  const annotations = [
+    ...existingAnnotations,
+    ...input.turns.flatMap((turn) => draftAnnotationsFromTurn(turn.annotations)),
+  ];
+  const resources = withCanonicalResourceMountPaths([
+    ...(existing?.resources ?? []),
+    ...input.turns.flatMap((turn) => turn.resources),
+  ]);
+  const [first] = input.turns;
+  const takesPromptSettings = input.turns.length === 1 && (!existing || !draftIsNonEmpty(existing));
+  const settings =
+    existing && !takesPromptSettings
+      ? {}
+      : {
+          model: first!.model,
+          reasoningEffort: first!.reasoningEffort,
+          latencyMode: first!.latencyMode,
+          // One prompt keeps the settings it was sent with; several follow the chat.
+          policyFollowsSession: !takesPromptSettings,
+        };
+  const now = new Date();
+  const [draft] = existing
+    ? await db
+        .update(schema.composerDrafts)
+        .set({
+          revision: existing.revision + 1,
+          text,
+          annotations,
+          resources,
+          ...settings,
+          updatedAt: now,
+        })
+        .where(eq(schema.composerDrafts.id, existing.id))
+        .returning()
+    : await db
+        .insert(schema.composerDrafts)
+        .values({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          subjectId: input.subjectId,
+          revision: 1,
+          text,
+          annotations,
+          resources,
+          tools: [],
+          toolsProvided: false,
+          model: first!.model,
+          reasoningEffort: first!.reasoningEffort,
+          latencyMode: first!.latencyMode,
+          policyFollowsSession: !takesPromptSettings,
+          updatedAt: now,
+        })
+        .returning();
+  if (!draft) throw new Error("Stop did not persist the composer draft");
+  await notifyActorDraftChanged(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    sessionId: input.sessionId,
+  });
+  return draft;
+}
+
 function withCanonicalResourceMountPaths(resources: readonly unknown[]): unknown[] {
   const seen = new Set<string>();
   const canonical: unknown[] = [];

@@ -435,6 +435,7 @@ export {
   type ComputerControlFrame,
   type ComputerControlFrameMetadata,
   type ComputerFrameEvidenceMismatchReason,
+  type ControllerRequestTracker,
   type ExpectedComputerFrameEvidence,
   type ProvisionBrowserControlClientInput,
   type ProvisionBrowserControlClientResult,
@@ -446,10 +447,13 @@ export {
 export {
   RunCredentialValidationError,
   RUN_CREDENTIAL_FILES_DIRECTORY,
+  RUN_CREDENTIAL_EXPIRY_FILE,
   normalizeRunCredentialsResolution,
   runCredentialRoot,
   runCredentialPointerFile,
   materializeRunCredentials,
+  materializeBackgroundRunCredentials,
+  renewableRunCredentialMaterial,
   clearRunCredentials,
   clearRunCredentialsForAttempt,
   withRunCredentialEnvironment,
@@ -461,6 +465,7 @@ export {
   type RunCredentialCommandRunner,
   type RunCredentialSessionReady,
   type MaterializeRunCredentialsOptions,
+  type RunCredentialKeptDirectory,
 } from "./run-credentials";
 
 // Secret references delivered at the physical exec boundary (W1). Values ride
@@ -510,6 +515,12 @@ export {
   type CredentialEnvironmentResult,
 } from "./credential-profile-delivery";
 export { mergeGitConfigEnvironment } from "./git-config-environment";
+export {
+  GITHUB_GATEWAY_REQUEST_ENV,
+  githubGatewayRequestEnvironment,
+  takeGitHubGatewayRequest,
+  type GitHubGatewayRequest,
+} from "./selfhosted/github-gateway";
 
 // Attempt-specific Codemode token routing. The manifest retains one stable
 // legacy pointer for warm-box env parity; every command selects the hashed
@@ -603,6 +614,7 @@ export {
 export { SynchronousCommandOutcomeUnknownError } from "./synchronous-command";
 export {
   SandboxChannelAService,
+  WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
   ChannelAPartialMutationError,
   ChannelAValidationError,
   ChannelASymlinkPathError,
@@ -897,6 +909,8 @@ export {
   type RoutingSandboxFirstOperationPhaseObservation,
   type RoutingSandboxOperationObservation,
   type RoutingSandboxOperationObserver,
+  type RoutingSandboxProviderCallAdmission,
+  type RoutingSandboxMutationTracker,
   type RoutingSandboxCaptureWaitObserver,
   type RoutingSandboxPhaseOutcome,
   type RoutingSandboxWaitObservation,
@@ -906,6 +920,14 @@ export {
   type RoutingSandboxSessionDeps,
   type RoutingTransitionEvent,
 } from "./routing/routing-session";
+export {
+  DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
+  DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES,
+  DirectSandboxOperationBudget,
+  SandboxDirectOperationAbandonedError,
+  type DirectOperationAbandonReason,
+  type DirectOperationBudgetOptions,
+} from "./direct-operation-budget";
 export {
   makeActiveBackendResolver,
   ActiveBackendUnresolvableError,

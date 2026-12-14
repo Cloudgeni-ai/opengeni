@@ -4,9 +4,15 @@ import { getSettings, imageGenerationCreditCostMicros } from "../src";
 describe("image generation credit pricing", () => {
   test("prices the default image model and accepts an operator price", () => {
     const settings = withEnv({}, getSettings);
-    expect(settings.imageGenerationModel).toBe("openai/gpt-image-2");
+    expect(settings.imageGenerationModel).toBe("openai/gpt-image-2.6-sunburst");
     expect(settings.imageGenerationCreditMicrosPerImage).toBeUndefined();
     expect(imageGenerationCreditCostMicros(settings)).toBe(250_000);
+
+    const pinnedPrevious = withEnv(
+      { OPENGENI_IMAGE_GENERATION_MODEL: "openai/gpt-image-2" },
+      getSettings,
+    );
+    expect(imageGenerationCreditCostMicros(pinnedPrevious)).toBe(250_000);
 
     const priced = withEnv(
       {

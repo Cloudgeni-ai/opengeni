@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
+  type ReactElement,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -75,6 +76,7 @@ import {
   realtimeMicrophoneFailureText,
 } from "./microphone-failure-text";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/tooltip";
 import { errorMessage } from "@opengeni/contracts/values";
 import { isRegionRestricted, regionRestrictedText } from "../inference-region";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
@@ -98,7 +100,7 @@ export type {
 } from "./session-realtime";
 export type { MicrophoneAccess } from "./microphone-access";
 
-type RealtimeVoiceMenuMode = "split" | "split-desktop" | "settings-only" | "none";
+type RealtimeVoiceMenuMode = "split" | "split-desktop" | "context" | "settings-only" | "none";
 
 /** Short status label for a credit/availability refusal (shared with the model menu). */
 function realtimeRefusalLabel(
@@ -201,6 +203,12 @@ export function SessionRealtimeControl(props: {
    * `none` never attaches a model menu to the bar button.
    */
   modelMenu?: RealtimeVoiceMenuMode | undefined;
+  /**
+   * The composer's primary button: filled and round, like Send. `when-empty`:
+   * filled only while the composer has nothing to send, so Send stays the one
+   * filled button once there is.
+   */
+  primary?: boolean | "when-empty" | undefined;
   /** Expose controller diagnostics; disabled by default and ignored in `settings-only`. */
   showDiagnostics?: boolean | undefined;
   /**
@@ -291,6 +299,7 @@ export function SessionRealtimeControl(props: {
       loadState={selection.loadState}
       menuSide="top"
       modelMenu={props.modelMenu ?? "split"}
+      primary={props.primary}
       showDiagnostics={props.showDiagnostics}
       selectedModel={selectedModel}
       models={selection.models}
@@ -345,6 +354,12 @@ type NewSessionRealtimeControlProps = {
    * `none` never attaches a model menu to the bar button.
    */
   modelMenu?: RealtimeVoiceMenuMode | undefined;
+  /**
+   * The composer's primary button: filled and round, like Send. `when-empty`:
+   * filled only while the composer has nothing to send, so Send stays the one
+   * filled button once there is.
+   */
+  primary?: boolean | "when-empty" | undefined;
 };
 
 type NewSessionRealtimeSelection = {
@@ -423,6 +438,7 @@ function NewSessionRealtimeControlView(
       selectionDisabled={starting}
       menuSide="bottom"
       modelMenu={props.modelMenu ?? "split"}
+      primary={props.primary}
       showDiagnostics={false}
       selectedModel={selection.selectedModel}
       models={selection.models}
@@ -460,6 +476,12 @@ export function RealtimeVoiceControl(props: {
    * `none` = start button only.
    */
   modelMenu?: RealtimeVoiceMenuMode | undefined;
+  /**
+   * The composer's primary button: filled and round, like Send. `when-empty`:
+   * filled only while the composer has nothing to send, so Send stays the one
+   * filled button once there is.
+   */
+  primary?: boolean | "when-empty" | undefined;
   /** Ignored in `settings-only` because diagnostics can include provider details. */
   showDiagnostics?: boolean | undefined;
   /** Extra classes on the in-bar mute cluster (e.g. `max-sm:hidden` when mutes live in “+”). */
@@ -555,7 +577,10 @@ export function RealtimeVoiceControl(props: {
         ? props.onStop
         : props.onStart;
   const diagnosticsVisible = !settingsOnly && props.showDiagnostics;
-  const showAttachedModelMenu = modelMenu !== "none";
+  // `context`: no caret. Right-click (or Shift+F10) and a long press on the
+  // button open the same voice menu, so the bar keeps one round button.
+  const contextModelMenu = modelMenu === "context";
+  const showAttachedModelMenu = modelMenu !== "none" && !contextModelMenu;
   const desktopOnlyModelMenu = modelMenu === "split-desktop";
   const menuLabel = t(
     settingsOnly
@@ -564,6 +589,14 @@ export function RealtimeVoiceControl(props: {
   );
   const languages = modelsKnown ? selectedModel.languages : undefined;
   const showLanguage = settingsOnly && !!languages?.length;
+  const longPressRef = useRef<{ timer: number | null; fired: boolean }>({
+    timer: null,
+    fired: false,
+  });
+  const cancelLongPress = () => {
+    if (longPressRef.current.timer !== null) window.clearTimeout(longPressRef.current.timer);
+    longPressRef.current.timer = null;
+  };
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerProvider, setPickerProvider] = useState<RealtimeModelProvider | null>(
     selectedModel.provider,
@@ -732,69 +765,136 @@ export function RealtimeVoiceControl(props: {
           <span className="line-clamp-2 max-w-40 text-right">{status.label}</span>
         </span>
       ) : null}
-      <div className="inline-flex shrink-0 items-center">
-        <motion.button
-          type="button"
-          data-testid="realtime-primary-action"
-          data-phase={status.phase}
-          aria-label={mainLabel}
-          aria-pressed={modeOwned}
-          title={mainLabel}
-          disabled={mainDisabled}
-          {...(reduceMotion ? {} : { whileTap: { scale: 0.92 } })}
-          transition={{ type: "spring", stiffness: 520, damping: 30 }}
-          onClick={() => void runMainAction().catch(() => undefined)}
-          className={cn(
-            // Match transcription mic: ghost icon when idle; filled only when live.
-            // Public contract: coarse pointers keep a 44px target; split menu uses
-            // left-only rounding at `sm+` where the chevron attaches.
-            "og-realtime-primary relative inline-flex size-8 items-center justify-center outline-hidden",
-            "rounded-og-md transition-[background-color,border-color,color,box-shadow] duration-200 ease-og-out",
-            "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
-            "disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:size-11",
-            showAttachedModelMenu &&
-              (desktopOnlyModelMenu
-                ? "sm:rounded-l-og-md sm:rounded-r-none"
-                : "rounded-l-og-md rounded-r-none"),
-            voiceButtonTone(status.phase),
-          )}
+      <div className="relative inline-flex shrink-0 items-center">
+        <VoiceSettingsTip
+          enabled={contextModelMenu && modelsKnown && status.phase === "idle" && !mainDisabled}
+          label={mainLabel}
+          hint={t("realtime.realtimeControl.voiceSettingsHint")}
+          model={selectedModel.label}
         >
-          <RealtimeActionGlyph
-            phase={status.phase}
-            audioBlocked={audioBlocked}
-            reduceMotion={reduceMotion === true}
-          />
-        </motion.button>
+          <motion.button
+            type="button"
+            data-testid="realtime-primary-action"
+            data-phase={status.phase}
+            aria-label={mainLabel}
+            aria-pressed={modeOwned}
+            // The context-menu variant explains itself in a tooltip instead.
+            title={
+              contextModelMenu && modelsKnown && status.phase === "idle" && !mainDisabled
+                ? undefined
+                : mainLabel
+            }
+            disabled={mainDisabled}
+            {...(reduceMotion ? {} : { whileTap: { scale: 0.92 } })}
+            transition={{ type: "spring", stiffness: 520, damping: 30 }}
+            onClick={() => {
+              if (longPressRef.current.fired) {
+                longPressRef.current.fired = false;
+                return;
+              }
+              void runMainAction().catch(() => undefined);
+            }}
+            {...(contextModelMenu
+              ? {
+                  // The settings are a menu of this button: say so, and open
+                  // them from the keyboard too (Shift+F10 or the Menu key).
+                  "aria-haspopup": "menu" as const,
+                  "aria-expanded": pickerOpen,
+                  "aria-keyshortcuts": "Shift+F10",
+                  onKeyDown: (event: {
+                    key: string;
+                    shiftKey: boolean;
+                    preventDefault: () => void;
+                  }) => {
+                    const opensMenu =
+                      event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+                    if (!opensMenu || props.selectionDisabled) return;
+                    event.preventDefault();
+                    setPickerOpen(true);
+                  },
+                  onContextMenu: (event: { preventDefault: () => void }) => {
+                    event.preventDefault();
+                    if (!props.selectionDisabled) setPickerOpen(true);
+                  },
+                  onPointerDown: (event: { pointerType: string }) => {
+                    if (event.pointerType !== "touch" || props.selectionDisabled) return;
+                    cancelLongPress();
+                    longPressRef.current.fired = false;
+                    longPressRef.current.timer = window.setTimeout(() => {
+                      longPressRef.current.fired = true;
+                      setPickerOpen(true);
+                    }, 500);
+                  },
+                  onPointerUp: cancelLongPress,
+                  onPointerLeave: cancelLongPress,
+                  onPointerCancel: cancelLongPress,
+                }
+              : {})}
+            className={cn(
+              // Match transcription mic: ghost icon when idle; filled only when live.
+              // Public contract: coarse pointers keep a 44px target; split menu uses
+              // left-only rounding at `sm+` where the chevron attaches.
+              "og-realtime-primary relative inline-flex size-8 items-center justify-center outline-hidden",
+              showAttachedModelMenu ? "rounded-og-md" : "rounded-full",
+              "transition-[background-color,border-color,color,box-shadow] duration-200 ease-og-out",
+              "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
+              "disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:size-11",
+              showAttachedModelMenu &&
+                (desktopOnlyModelMenu
+                  ? "sm:rounded-l-og-md sm:rounded-r-none"
+                  : "rounded-l-og-md rounded-r-none"),
+              props.primary === true && status.phase === "idle"
+                ? "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover"
+                : voiceButtonTone(status.phase),
+              props.primary === "when-empty" &&
+                status.phase === "idle" &&
+                "group-data-[og-composer-empty]/og-composer:border group-data-[og-composer-empty]/og-composer:border-og-primary-border group-data-[og-composer-empty]/og-composer:bg-og-primary group-data-[og-composer-empty]/og-composer:text-og-primary-fg group-data-[og-composer-empty]/og-composer:hover:bg-og-primary-hover",
+            )}
+          >
+            <RealtimeActionGlyph
+              phase={status.phase}
+              audioBlocked={audioBlocked}
+              reduceMotion={reduceMotion === true}
+            />
+          </motion.button>
+        </VoiceSettingsTip>
 
-        {showAttachedModelMenu ? (
+        {showAttachedModelMenu || contextModelMenu ? (
           <DropdownMenu open={pickerOpen} onOpenChange={setPickerOpen}>
             <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={menuLabel}
-                title={
-                  !settingsOnly && modelsKnown
-                    ? t("realtime.realtimeControl.voiceModelLabel", {
-                        label: selectedModel.label,
-                      })
-                    : menuLabel
-                }
-                disabled={props.selectionDisabled}
-                className={cn(
-                  // Keep the split trigger compact on desktop while preserving a
-                  // full 44px mobile target independent of pointer-media support.
-                  "og-realtime-model-trigger inline-flex h-11 w-11 items-center justify-center rounded-r-og-md outline-hidden sm:h-8 sm:w-6",
-                  "transition-[background-color,border-color,color] duration-200 ease-og-out",
-                  "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
-                  desktopOnlyModelMenu && "hidden sm:inline-flex",
-                  voiceChevronTone(status.phase),
-                )}
-              >
-                <ChevronDownIcon className="size-3" aria-hidden />
-              </button>
+              {contextModelMenu ? (
+                // Anchor only: the button above opens this menu.
+                <span aria-hidden tabIndex={-1} className="pointer-events-none absolute inset-0" />
+              ) : (
+                <button
+                  type="button"
+                  aria-label={menuLabel}
+                  title={
+                    !settingsOnly && modelsKnown
+                      ? t("realtime.realtimeControl.voiceModelLabel", {
+                          label: selectedModel.label,
+                        })
+                      : menuLabel
+                  }
+                  disabled={props.selectionDisabled}
+                  className={cn(
+                    // Keep the split trigger compact on desktop while preserving a
+                    // full 44px mobile target independent of pointer-media support.
+                    "og-realtime-model-trigger inline-flex h-11 w-11 items-center justify-center rounded-r-og-md outline-hidden sm:h-8 sm:w-6",
+                    "transition-[background-color,border-color,color] duration-200 ease-og-out",
+                    "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
+                    desktopOnlyModelMenu && "hidden sm:inline-flex",
+                    voiceChevronTone(status.phase),
+                  )}
+                >
+                  <ChevronDownIcon className="size-3" aria-hidden />
+                </button>
+              )}
             </DropdownMenuTrigger>
             <DropdownMenuContent
-              side={props.menuSide ?? "top"}
+              // The context menu belongs to the voice button: it always grows
+              // up from it, its right edge on the button's.
+              side={contextModelMenu ? "top" : (props.menuSide ?? "top")}
               align="end"
               sideOffset={8}
               collisionPadding={12}
@@ -818,6 +918,7 @@ export function RealtimeVoiceControl(props: {
                     models={models}
                     selectedModel={selectedModel}
                     provider={pickerProvider}
+                    rootProvider={contextModelMenu ? selectedModel.provider : undefined}
                     direction={pickerDirection}
                     disabled={
                       props.selectionDisabled === true || props.snapshot.mode?.state === "active"
@@ -962,6 +1063,32 @@ function RealtimeVoiceLanguageMenu({
   );
 }
 
+/**
+ * Without a caret, the voice button says where its settings are: a tooltip
+ * with the action, the voice model and "Right-click for voice settings" (a
+ * long press on touch opens the same menu).
+ */
+function VoiceSettingsTip(props: {
+  enabled: boolean;
+  label: string;
+  hint: string;
+  model: string;
+  children: ReactElement;
+}) {
+  if (!props.enabled) return props.children;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{props.children}</TooltipTrigger>
+      <TooltipContent side="top" className="text-left">
+        <span className="block font-medium">{props.label}</span>
+        <span className="block opacity-75">
+          {props.model} · {props.hint}
+        </span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 /** Drill-in body for the mobile composer “+” menu — same catalog as the desktop chevron. */
 export function RealtimeVoiceModelPanel(props: {
   models: readonly RealtimeModelOption[];
@@ -1062,6 +1189,11 @@ export function RealtimeModelPickerMenu(props: {
   models: readonly RealtimeModelOption[];
   selectedModel: RealtimeModelOption;
   provider: RealtimeModelProvider | null;
+  /**
+   * Opens on this provider's voices as the menu's root: no back arrow, and
+   * the other providers one row away under "Other voices".
+   */
+  rootProvider?: RealtimeModelProvider | undefined;
   direction: 1 | -1;
   disabled: boolean;
   onProviderChange: (provider: RealtimeModelProvider | null, direction: 1 | -1) => void;
@@ -1081,6 +1213,7 @@ export function RealtimeModelPickerMenu(props: {
   const providers = REALTIME_MODEL_PROVIDERS.filter((provider) =>
     props.models.some((model) => model.provider === provider),
   );
+  const atRoot = props.rootProvider !== undefined && props.provider === props.rootProvider;
   const providerLanguages = props.provider
     ? props.models.find((model) => model.provider === props.provider && model.languages?.length)
         ?.languages
@@ -1169,16 +1302,26 @@ export function RealtimeModelPickerMenu(props: {
       </div>
     ) : props.provider ? (
       <div data-testid="realtime-model-picker-models">
-        <PickerBackHeader
-          label={realtimeProviderLabel(t, props.provider)}
-          icon={
+        {atRoot ? (
+          <div className="flex min-h-8 items-center gap-2 px-2.5 pb-1 text-og-sm text-og-fg-muted">
             <BillingClassMark
               billingClass={REALTIME_PROVIDER_META(t)[props.provider].billingClass}
               aria-label=""
             />
-          }
-          onBack={() => changeProvider(null, -1)}
-        />
+            <span className="min-w-0 truncate">{realtimeProviderLabel(t, props.provider)}</span>
+          </div>
+        ) : (
+          <PickerBackHeader
+            label={realtimeProviderLabel(t, props.provider)}
+            icon={
+              <BillingClassMark
+                billingClass={REALTIME_PROVIDER_META(t)[props.provider].billingClass}
+                aria-label=""
+              />
+            }
+            onBack={() => changeProvider(null, -1)}
+          />
+        )}
         <div className="flex flex-col gap-0.5">
           {props.models
             .filter((model) => model.provider === props.provider)
@@ -1234,9 +1377,25 @@ export function RealtimeModelPickerMenu(props: {
             />
           </div>
         ) : null}
+        {atRoot && providers.length > 1 ? (
+          <div className={cn(!providerLanguages && "mt-1.5 border-t border-og-border pt-1.5")}>
+            <PickerNavRow
+              label={t("realtime.realtimeControl.otherVoices")}
+              disabled={props.disabled}
+              testId="realtime-other-voices-row"
+              onClick={() => changeProvider(null, 1)}
+            />
+          </div>
+        ) : null}
       </div>
     ) : (
       <div className="flex flex-col gap-0.5" data-testid="realtime-model-picker-providers">
+        {props.rootProvider !== undefined ? (
+          <PickerBackHeader
+            label={t("realtime.realtimeControl.otherVoices")}
+            onBack={() => changeProvider(props.rootProvider ?? null, -1)}
+          />
+        ) : null}
         {providers.map((provider) => {
           const meta = REALTIME_PROVIDER_META(t)[provider];
           return (

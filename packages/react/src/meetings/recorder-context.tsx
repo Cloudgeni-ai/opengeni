@@ -31,7 +31,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { getDesktopMeetingDetection } from "@opengeni/sdk/desktop-bridge";
+import { getDesktopBridge, getDesktopMeetingDetection } from "@opengeni/sdk/desktop-bridge";
 import type { UseRecorderResult } from "../recordings";
 import { canStartRecording, capturing } from "./recorder-state";
 
@@ -45,11 +45,14 @@ export type MeetingRecorder = UseRecorderResult;
  * a title the app guessed (the call app's name), which a calendar event or
  * the conversation replaces. `calendarEvent` is the owner's calendar event
  * the meeting is of, such as one joined from a reminder; it names the meeting.
+ * `callApp` is the app the call is in (not a browser), so a calendar event
+ * whose link joins another service never names it.
  */
 export type MeetingStartRequest = {
   title: string;
   titleSource?: "person" | "app";
   calendarEvent?: { provider: "google" | "microsoft"; id: string };
+  callApp?: string;
 };
 
 export type MeetingRecorderStore = {
@@ -136,6 +139,8 @@ const MeetingRecorderContext = createContext<MeetingRecorderStore | null>(null);
 export const MeetingRecorderStoreProvider = MeetingRecorderContext.Provider;
 
 const LazyRecorderHost = lazy(() => import("./recorder-host"));
+// Screenshots from the desktop app's shortcut during a meeting, only where the app has it.
+const LazyDesktopMeetingShots = lazy(() => import("./desktop-meeting-shots-listener"));
 
 const RECORDING_DATABASE = "opengeni-recordings";
 
@@ -232,6 +237,8 @@ export function MeetingRecorderProvider({
     signedOut: scope === null,
     onOpenMeetings,
   });
+  const recordingAt = useRecordingAtOf(store);
+  const [appShots] = useState(() => getDesktopBridge()?.appShots !== undefined);
   // A start someone asked for belongs to who was signed in then.
   useEffect(() => {
     store.takeStart();
@@ -244,6 +251,11 @@ export function MeetingRecorderProvider({
   return (
     <MeetingRecorderContext.Provider value={store}>
       {children}
+      {appShots ? (
+        <Suspense fallback={null}>
+          <LazyDesktopMeetingShots recordingAt={recordingAt} client={client} />
+        </Suspense>
+      ) : null}
       {active && scope !== null && hostWorkspaceId ? (
         <Suspense fallback={null}>
           <LazyRecorderHost
@@ -300,6 +312,9 @@ function useDesktopMeetingRequests(
           title: request.title,
           titleSource: "app",
           ...(request.calendarEvent ? { calendarEvent: request.calendarEvent } : {}),
+          ...(typeof request.callApp === "string" && request.callApp.trim()
+            ? { callApp: request.callApp.trim().slice(0, 100) }
+            : {}),
         };
         // Already recording shows that recording rather than start a second
         // one, unless the person chose to switch to recording the next meeting:
@@ -398,6 +413,20 @@ export function useMeetingRecorderState(): MeetingRecorder["state"] | null {
   );
 }
 
+/**
+ * The workspace the recorder's recording is in, which may not be the one
+ * shown; null outside a recorder provider or before it records. Doesn't
+ * load the capture code.
+ */
+export function useMeetingRecorderWorkspaceId(): string | null {
+  const store = useContext(MeetingRecorderContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? noopSubscribe,
+    store?.workspaceId ?? nullSnapshot,
+    nullSnapshot,
+  );
+}
+
 /** A meeting this tab recorded, from when to when (null while it still records). */
 type RecordedStretch = {
   recordingId: string;
@@ -419,7 +448,12 @@ const RECORDED_STRETCHES_KEPT = 4;
 export function useMeetingRecordingAt(): (
   at: number,
 ) => { recordingId: string; workspaceId: string } | null {
-  const store = useContext(MeetingRecorderContext);
+  return useRecordingAtOf(useContext(MeetingRecorderContext));
+}
+
+function useRecordingAtOf(
+  store: MeetingRecorderStore | null,
+): (at: number) => { recordingId: string; workspaceId: string } | null {
   const stretches = useRef<RecordedStretch[]>([]);
   useEffect(() => {
     if (!store) return;

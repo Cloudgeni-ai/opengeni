@@ -1,4 +1,6 @@
 import {
+  agentCloudIdentitiesFrom,
+  agentRepositoriesFrom,
   AgentSkillRef,
   AgentToolPermissionRule,
   ReasoningEffort,
@@ -278,6 +280,8 @@ export function agentSummaryView(agent: AgentRecord, context: AgentViewContext):
     },
     toolPermissions: agentToolPermissionsOf(agent),
     skills: agentSkillsOf(agent),
+    repositories: agentRepositoriesFrom(agent.repositories),
+    cloudIdentities: agentCloudIdentitiesFrom(agent.cloudIdentities),
     templateKey: agent.templateKey,
     slack: context.installs
       .filter((install) => install.agentId === agent.id)

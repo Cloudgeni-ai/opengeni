@@ -2291,14 +2291,21 @@ export function buildTimeline(
         takeAgentResponse(turnId);
         takePendingWaitOutcome(turnId);
         const hadActivity = hasTurnActivity(items, turnId);
+        // Stop (the button or Escape) says so calmly, where it happened.
+        const stopped = event.type === "turn.cancelled" && payload.reason === "stopped";
         finalizeOpen(turnId, "cancelled", event.occurredAt);
-        items.push(turnEndItem(event, "cancelled", null));
+        items.push({
+          ...turnEndItem(event, "cancelled", null),
+          ...(stopped ? { stopped: true as const } : {}),
+        });
+        // A stopped turn says so in its own header; only a turn stopped
+        // before it did anything needs a line of its own.
         if (!hadActivity) {
           items.push({
             kind: "notice",
             id: event.id,
             tone: "cancelled",
-            text: t("timeline.projection.interrupted"),
+            text: stopped ? t("timeline.projection.stopped") : t("timeline.projection.interrupted"),
             occurredAt: event.occurredAt,
           });
         }
@@ -3441,7 +3448,13 @@ function groupReadableTurns(
   const seenTurns = new Set<string>();
   const settlements = new Map<
     string,
-    { endedAt: string; outcome?: Work["outcome"]; failureText?: string; failureDetail?: string }
+    {
+      endedAt: string;
+      outcome?: Work["outcome"];
+      stopped?: true;
+      failureText?: string;
+      failureDetail?: string;
+    }
   >();
   const compactionTurns = new Map<ContextCompactionItem, string>();
   // Turns that handed over to a Steer instead of finishing.
@@ -3532,6 +3545,7 @@ function groupReadableTurns(
         if (settlement) {
           group.work!.endedAt = settlement.endedAt;
           if (settlement.outcome) group.outcome = settlement.outcome;
+          if (settlement.stopped) group.stopped = true;
           if (settlement.failureText) group.failureText = settlement.failureText;
           if (settlement.failureDetail) group.failureDetail = settlement.failureDetail;
         }
@@ -3595,6 +3609,7 @@ function groupReadableTurns(
         settlements.set(key, {
           endedAt: item.occurredAt,
           outcome: item.outcome,
+          ...(item.stopped ? { stopped: true as const } : {}),
           ...(item.failureText ? { failureText: item.failureText } : {}),
           ...(item.failureDetail ? { failureDetail: item.failureDetail } : {}),
         });
@@ -3609,6 +3624,7 @@ function groupReadableTurns(
           continue;
         }
         group.outcome = item.outcome;
+        if (item.stopped) group.stopped = true;
         if (item.failureText) group.failureText = item.failureText;
         if (item.failureDetail) group.failureDetail = item.failureDetail;
         group.work.endedAt = item.occurredAt;
@@ -4270,6 +4286,7 @@ function applyTurnOutcome(
     (item) => "status" in item && item.status === "cancelled",
   );
   group.outcome = hasFailed ? "failed" : hasInterrupted ? "cancelled" : "complete";
+  if (group.outcome === "cancelled" && turnEnd.stopped) group.stopped = true;
   if (turnEnd.failureText && hasFailed) {
     group.failureText = turnEnd.failureText;
     if (turnEnd.failureDetail) group.failureDetail = turnEnd.failureDetail;
@@ -4378,6 +4395,7 @@ function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
     kind: "turn",
     id: `turn-${turnEnd.turnId ?? turnEnd.id}`,
     outcome: turnEnd.outcome,
+    ...(turnEnd.stopped ? { stopped: true as const } : {}),
     startedAt: firstOccurredAt,
     endedAt: turnEnd.occurredAt,
     groups: body,

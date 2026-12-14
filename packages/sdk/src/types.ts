@@ -1,6 +1,7 @@
 import type { WorkspaceTranscriptionPolicy } from "./transcription";
 import type { BillingCreditNotification } from "@opengeni/contracts/billing-credit-notifications";
 import type { SessionUsageLimit } from "@opengeni/contracts/session-usage-limits";
+import type { SessionActivity } from "@opengeni/contracts/session-activity";
 export type {
   SessionUsageLimit,
   SessionUsageLimitHistory,
@@ -2573,6 +2574,12 @@ export type SessionListEntry = Pick<
    * turn; absent from older servers and SDK-projected full pages.
    */
   latestTurn?: SessionListLatestTurn | null | undefined;
+  /**
+   * What the chat is doing (`sessionActivity()` over this row's status,
+   * effectiveControl and waits); a paused chat reads `paused` even while
+   * a turn is held for Resume. Absent from older servers.
+   */
+  activity?: SessionActivity | undefined;
 };
 
 export type SessionListLatestTurn = {
@@ -2593,6 +2600,21 @@ export type SessionListTotals = {
   groups: Array<{
     channelId: string | null;
     total: number;
+    /**
+     * Active, unpinned top-level chats in the group: what its page
+     * (`channelId`) lists of active chats with the same filters, except that
+     * each automation run counts on its own and Site conversations count one
+     * by one when `siteConversations` lists them. Archived chats never count,
+     * whatever the page lists. `total` also counts sub-agent chats. Absent
+     * from older servers.
+     */
+    chats?: number;
+    /**
+     * Only with `scheduledRuns: "group"`: the rows its page lists when it
+     * folds runs, which is `chats` with each automation's runs counted once.
+     * Absent otherwise, and from older servers.
+     */
+    foldedChats?: number;
     attention: number;
     attentionSince: string | null;
     failed: number;
@@ -3383,6 +3405,8 @@ type SessionEventListCommonOptions = {
    * option ignore it and return exact outputs.
    */
   toolOutputs?: "preview";
+  /** Stop this read when the caller stops waiting for it. */
+  signal?: AbortSignal | undefined;
 };
 
 /**
@@ -5265,6 +5289,13 @@ export type WorkspaceModelCatalogModel = ClientModel & {
    * every model, and from older servers. Ignores the credit switch.
    */
   organizationAllowed?: boolean | undefined;
+  /**
+   * The older models on the same route this model is a newer version of,
+   * nearest first, as the catalog declares them. A model list that includes
+   * newer models and lists one of them allows this model too. Absent when
+   * none, and from older servers.
+   */
+  newerVersionOf?: string[] | undefined;
   availability: ModelAvailabilityV1;
 };
 
@@ -5308,7 +5339,23 @@ export type WorkspaceModelCatalogResponse = {
    * older servers.
    */
   ownSubscriptionPlan?: OwnSubscriptionPlan | undefined;
+  /**
+   * Whether model pickers show only the newest version of each model for the
+   * caller: their own choice, else their organization's default. Absent from
+   * older servers; treat as false.
+   */
+  newestModelVersionsOnly?: boolean | undefined;
 };
+
+/**
+ * The signed-in person's own model picker choice: true or false, or null to
+ * follow their organization's default.
+ */
+export type ModelPickerPreferences = {
+  newestModelVersionsOnly: boolean | null;
+};
+
+export type UpdateModelPickerPreferencesRequest = ModelPickerPreferences;
 
 export type WorkspaceGatewayCustomModel = {
   id: string;
@@ -5698,6 +5745,12 @@ export type WorkspaceModelAccessPolicy = {
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
   /**
+   * Whether a listed model also allows its newer versions on the same route
+   * (`newerVersionOf` on catalog models). Absent from older servers; treat as
+   * false.
+   */
+  includeNewerModels?: boolean | undefined;
+  /**
    * Where the policy comes from: the workspace's own, the organization's
    * default it follows, or no restriction. Absent from older servers.
    */
@@ -5709,6 +5762,7 @@ export type WorkspaceModelAccessPolicy = {
   organization?: {
     allowedProviders: string[] | null;
     allowedModels: string[] | null;
+    includeNewerModels?: boolean | undefined;
   } | null;
   /**
    * The workspace's credit switch (its `allowCreditModels` setting). False
@@ -5733,6 +5787,11 @@ export type OrganizationModelDefaults = {
   sessionDefaults: { model: string; reasoningEffort: ReasoningEffort } | null;
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
+  /**
+   * Whether a listed model also allows its newer versions on the same route.
+   * Absent from older servers; treat as false.
+   */
+  includeNewerModels?: boolean | undefined;
   modelCompactionThresholds: Record<string, number>;
   /** Voice settings by realtime model id, for workspaces without their own. */
   realtimeVoice: Record<string, RealtimeVoiceSettings>;
@@ -5741,6 +5800,12 @@ export type OrganizationModelDefaults = {
    * their own choice, until the person picks one; null leaves it automatic.
    */
   realtimeDefaultModel: string | null;
+  /**
+   * Whether model pickers show only the newest version of each model for
+   * people who haven't chosen for themselves. Absent from older servers;
+   * treat as false.
+   */
+  newestModelVersionsOnly?: boolean | undefined;
   updatedAt: string | null;
 };
 
@@ -5755,12 +5820,16 @@ export type UpdateOrganizationModelDefaultsRequest = {
     | {
         allowedProviders?: string[] | null | undefined;
         allowedModels?: string[] | null;
+        /** Omitted keeps the saved choice. */
+        includeNewerModels?: boolean | undefined;
       }
     | null
     | undefined;
   modelCompactionThresholds?: Record<string, number | null> | undefined;
   realtimeVoice?: Record<string, RealtimeVoiceSettings | null> | undefined;
   realtimeDefaultModel?: SessionRealtimeModel | null | undefined;
+  /** The pickers' default for people who haven't chosen for themselves. */
+  newestModelVersionsOnly?: boolean | undefined;
 };
 
 /** A model-account setting an organization sets, and may lock for every workspace. */
@@ -6151,6 +6220,11 @@ export type GrantSessionAdminAccessRequest = {
 export type UpdateWorkspaceModelAccessPolicyRequest = {
   allowedProviders?: string[] | null | undefined;
   allowedModels?: string[] | null | undefined;
+  /**
+   * True: a listed model also allows its newer versions on the same route.
+   * Omitted keeps the saved choice.
+   */
+  includeNewerModels?: boolean | undefined;
 };
 
 /**

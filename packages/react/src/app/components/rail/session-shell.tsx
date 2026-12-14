@@ -31,7 +31,10 @@ import { useLastStartedTurnPolicy } from "../../../hooks/use-last-started-turn-p
 import { useSessionLineage } from "../../../hooks/use-session-lineage";
 import { Wordmark, WordmarkMark } from "../brand-mark";
 import { SessionHeader } from "./session-header";
+import { SessionAccessSlot } from "./session-access-slot";
 import { SessionStartupProvider } from "../../../lib/session-startup";
+import { inertProps } from "../../../lib/inert";
+import { useWindowLayerIsOpen } from "../../../lib/window-layer";
 import {
   requestSessionUsageLimitEditor,
   sessionUsageLimitCapability,
@@ -55,7 +58,6 @@ export {
 import { SessionComputeIndicator } from "../session/sandbox-switcher";
 import { SubscriptionAccountIndicator } from "../session/subscription-account-indicator";
 import { subscriptionAccountProvider } from "../session/subscription-account";
-import { PrivateSessionIndicator } from "../session/private-session-indicator";
 import { Button } from "../../../ui/button";
 import { segmentedOptionClassName, segmentedTrackClassName } from "../../../ui/segmented-styles";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "../../../ui/sheet";
@@ -66,7 +68,6 @@ import { desktopPlatform } from "../../lib/desktop";
 import { chatHeaderInWindowBar, isSessionRoutePath } from "../../lib/window-bar-row";
 import { useWindowBarRow, WindowBarPageTitle, windowBarRowActive } from "../window-bar";
 import { useAppContext } from "../../app-context";
-import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { isIntelligenceEffort } from "../../lib/session-tools";
 import { useSessionRepliesMute } from "../../lib/inbox";
 import { appViewerKey } from "../../lib/viewer-key";
@@ -89,12 +90,6 @@ import {
   type Workbench,
 } from "../../lib/workbench";
 import { userErrorText } from "../../../ui/api-error";
-
-const LazySessionTenancyRouteControl = lazy(() =>
-  import("../session/session-tenancy-control").then(({ SessionTenancyRouteControl }) => ({
-    default: SessionTenancyRouteControl,
-  })),
-);
 
 const SideChatPane = lazy(() => import("./side-chat-pane"));
 
@@ -515,7 +510,9 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
                 focusedPane={workbench?.focusedPaneRef ?? mainPaneFocused}
               >
                 <CanvasTopStrip hamburgerRef={hamburgerRef} />
-                {canvasBanners}
+                {canvasBanners ? (
+                  <CoveredByWindowLayer>{canvasBanners}</CoveredByWindowLayer>
+                ) : null}
                 {canvas}
               </PaneUiEvents>
             </SessionStartupProvider>
@@ -678,6 +675,20 @@ export function SideDropZone({
 }
 
 /**
+ * The host's banners sit under the top strip, outside the workspace dock, so
+ * like the strip they take no tap or focus while a full-window layer covers
+ * them. `contents` keeps the wrapper out of the layout.
+ */
+function CoveredByWindowLayer({ children }: { children: ReactNode }) {
+  const covered = useWindowLayerIsOpen();
+  return (
+    <div className="contents" aria-hidden={covered || undefined} {...inertProps(covered)}>
+      {children}
+    </div>
+  );
+}
+
+/**
  * The slim canvas top strip. On mobile it always shows (hamburger + brand). On
  * session routes it also carries the session title/status, the connection and
  * lock pills, and the inspector toggle — moved here from the old top header.
@@ -706,6 +717,8 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
     viewer: appViewerKey(context),
   });
   const ancestors = lineage.lineage?.ancestors ?? [];
+  // Under a full-window layer the phone strip takes no tap or focus either.
+  const coveredByWindowLayer = useWindowLayerIsOpen();
 
   // On desktop, the strip only renders when there is something to show.
   if (!rail.isMobile && !showSessionActions) {
@@ -753,7 +766,11 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
   // Opengeni's brand keeps only the menu button, or no strip at all.
   if (!brand && !hamburger) return null;
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-canvas/75 px-3 backdrop-blur sm:px-4">
+    <header
+      aria-hidden={coveredByWindowLayer || undefined}
+      {...inertProps(coveredByWindowLayer)}
+      className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-canvas/75 px-3 backdrop-blur sm:px-4"
+    >
       {hamburger}
       {brand ? (
         <Link
@@ -913,20 +930,7 @@ function SessionRouteHeader({
       modelLabel={selectedRow?.label}
       modelLogoUrl={selectedRow?.catalog.logoUrl}
       policyLoading={policyLoading}
-      accessSlot={
-        session.tenancy ? (
-          <Suspense fallback={null}>
-            <LazySessionTenancyRouteControl session={session} events={events} />
-          </Suspense>
-        ) : isPersonalWorkspace(
-            context.workspaces.find((candidate) => candidate.id === session.workspaceId) ?? null,
-            context.managedSelfContext,
-          ) ? (
-          // Without a tenancy record there is no access control to show, but a
-          // Personal workspace chat is still private: say so, read-only.
-          <PrivateSessionIndicator />
-        ) : null
-      }
+      accessSlot={<SessionAccessSlot session={session} events={events} />}
       sandboxSlot={
         <SessionComputeIndicator sessionId={session.id} sandboxBackend={session.sandboxBackend} />
       }

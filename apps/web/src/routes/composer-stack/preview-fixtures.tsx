@@ -1,10 +1,15 @@
 // Deterministic session states and a production composer for /dev/composer-stack.
-import { ChatComposer, type ComposerState, type UseFileAttachmentsResult } from "@opengeni/react";
+import {
+  ChatComposer,
+  type ComposerState,
+  type FileAttachment,
+  type UseFileAttachmentsResult,
+} from "@opengeni/react";
 import { ComposerMobilePlus } from "@opengeni/react/app/components/composer-mobile-plus";
 import { ModelPicker } from "@opengeni/react/app/components/pickers";
 import type { IntelligenceEffort } from "@opengeni/react/app/lib/session-tools";
 import type { ClientVoiceInputConfig, ChatSession as Session } from "@opengeni/sdk";
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 
 import {
   emptyAttachments,
@@ -75,6 +80,56 @@ export function previewAttachments(withAttachment: boolean): UseFileAttachmentsR
       },
     ],
   };
+}
+
+/**
+ * `?interactive=1`: the composer keeps what you type and paste, and files added
+ * (picked, dropped or pasted) show as ready chips at once. Preview-only wiring:
+ * nothing is uploaded or sent.
+ */
+export function useInteractivePreview(
+  composer: ComposerState,
+  attachments: UseFileAttachmentsResult,
+): { composer: ComposerState; attachments: UseFileAttachmentsResult } {
+  const interactive = new URLSearchParams(window.location.search).get("interactive") === "1";
+  const [value, setValue] = useState("");
+  const [files, setFiles] = useState<FileAttachment[]>([]);
+  const liveComposer = useMemo<ComposerState>(
+    () =>
+      interactive
+        ? {
+            ...composer,
+            value,
+            setValue,
+            canSend: value.trim().length > 0 || files.length > 0,
+            hasDraftContent: () => value.length > 0 || files.length > 0,
+          }
+        : composer,
+    [composer, files.length, interactive, value],
+  );
+  const liveAttachments = useMemo<UseFileAttachmentsResult>(() => {
+    if (!interactive) return attachments;
+    const add = (incoming: Iterable<File>, extra: Partial<FileAttachment> = {}) =>
+      setFiles((current) => [
+        ...current,
+        ...[...incoming].map((file, index) => ({
+          id: `preview-file-${current.length + index}`,
+          name: file.name,
+          contentType: file.type || "application/octet-stream",
+          sizeBytes: file.size,
+          status: "ready" as const,
+          ...extra,
+        })),
+      ]);
+    return {
+      ...emptyAttachments(),
+      attachments: files,
+      addFiles: add,
+      remove: (id) => setFiles((current) => current.filter((file) => file.id !== id)),
+      clear: () => setFiles([]),
+    };
+  }, [attachments, files, interactive]);
+  return { composer: liveComposer, attachments: liveAttachments };
 }
 
 /** When the paused preview's pause began: its frozen clock reads 2m 14s. */

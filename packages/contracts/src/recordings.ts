@@ -389,6 +389,14 @@ export const CreateRecordingRequest = /* @__PURE__ */ defineSchema(() =>
        * kept in the recording's `metadata.calendarEvent`.
        */
       calendarEvent: RecordingCalendarEventRef.optional(),
+      /**
+       * The app the recorded call is in, when your app noticed it, such as
+       * "Slack", "Zoom" or "Microsoft Teams"; leave it out for a browser,
+       * which can join any service. A calendar event whose links all join
+       * other services then never names the meeting. Opengeni keeps it with
+       * the recording, apart from its `metadata`.
+       */
+      callApp: z.string().trim().min(1).max(100).optional(),
     })
     .strict(),
 );
@@ -1628,15 +1636,26 @@ export type RecordingEventType = (typeof RECORDING_EVENT_TYPES)[number];
  * The `data` of a recording webhook event. Events carry ids, states and
  * numbers only, never a title, audio or transcript text, so a receiver reads
  * the recording through the API with its own authority.
+ *
+ * It names every key a recording event's data can carry: the database
+ * writes events only through this type, and "This workspace" event triggers
+ * refuse a condition on any other `data` field, since it could never match.
  */
 export type RecordingEventData = {
   recordingId: string;
   ownerSubjectId: string;
   visibility: RecordingVisibility;
   externalRef: string | null;
-  state: RecordingState;
+  purpose: RecordingPurpose;
+  /** `deleting` on `recording.deleted`. */
+  state: RecordingState | "deleting";
+  /** `recording.started`: when it started and how many tracks it records. */
+  startedAt?: string;
+  trackCount?: number;
   durationMilliseconds?: number;
-  versionId?: string;
+  /** `recording.finished`: null, with `interrupted`, when no audio reached the server. */
+  versionId?: string | null;
+  interrupted?: boolean;
   versionNumber?: number;
   providerId?: string;
   model?: string;

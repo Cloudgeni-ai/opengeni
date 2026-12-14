@@ -30,7 +30,6 @@ import { requestSessionComposerFocus } from "../session-focus";
 import { useSessionUiFeature } from "../session-ui-features";
 import { useUiEventTarget } from "../ui-events";
 import { useWorkbench } from "../workbench";
-import { requestPanelTool } from "../panel-tools";
 import { t } from "../console-text";
 import { isPersonalWorkspace, navigableWorkspaces } from "../managed-self-context";
 import { workspacesByOrganization } from "../org";
@@ -48,7 +47,6 @@ import {
 } from "./chat-switcher";
 import {
   applicableChords,
-  chordAccelerator,
   chordAriaKeys,
   chordLabel,
   currentPlatform,
@@ -56,7 +54,6 @@ import {
   matchesChord,
   type ActionSurface,
   type Chord,
-  type ChordPlatform,
 } from "./chords";
 import { copyLink } from "../copy-link";
 import { useChatOperations } from "./chat-operations";
@@ -69,6 +66,8 @@ import {
   appActions,
   actionTitle,
   findAction,
+  menuChord,
+  menuOwnedChord,
   type ActionEnv,
   type AppAction,
   type WorkspaceChoice,
@@ -128,20 +127,6 @@ function insideOtherOverlay(target: EventTarget | null): boolean {
     '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]',
   );
   return Boolean(overlay && !overlay.closest("[data-og-command-menu],[data-og-shortcut-sheet]"));
-}
-
-/** The chord the desktop menu bar shows and owns for an action. */
-function menuOwnedChord(action: AppAction, platform: ChordPlatform): Chord | undefined {
-  // ⌥ chords stay with the page: a menu would take ⌥↑ from the composer's caret.
-  // Formatting keys stay with the page too, so ⌘B can still bold rich text.
-  return applicableChords(action.chords, "desktop", platform).find(
-    (chord) => (!chord.alt || chord.mod) && !chord.formatting,
-  );
-}
-
-function menuChord(action: AppAction, platform: ChordPlatform): string | null {
-  const chord = menuOwnedChord(action, platform);
-  return chord ? chordAccelerator(chord) : null;
 }
 
 function insideCommandMenu(target: EventTarget | null): boolean {
@@ -223,9 +208,6 @@ export function ActionsProvider(props: { children: ReactNode }) {
     workbench.sideSession.workspaceId === workspaceId
       ? workbench.sideSession
       : null;
-  // The panel's tools by number, always for the page's chat (a chat beside it
-  // has no panel), whichever pane is focused.
-  const panelTools = useSessionUiFeature("workbench") && workspacePanel && !rail.isMobile;
   const pageChat =
     app.session && app.session.id === routeChatId && app.session.workspaceId === workspaceId
       ? app.session
@@ -431,7 +413,6 @@ export function ActionsProvider(props: { children: ReactNode }) {
       ops,
       chatList,
       workspacePanel,
-      panelTools,
       workspaces,
       canForkCurrentChat,
       toggleModelPicker,
@@ -458,10 +439,6 @@ export function ActionsProvider(props: { children: ReactNode }) {
       toggleWorkspacePanel: () => {
         if (!inspectorOpen && rail.isMobile) rail.setDrawerOpen(false);
         setInspectorOpen((open) => !open);
-      },
-      openPanelTool: (index) => {
-        setInspectorOpen(true);
-        requestPanelTool(uiEvents, index);
       },
       findInChat: () => requestConversationFind(uiEvents),
       searchMessages: (query) => requestSessionSearch(windowEvents, workspaceId, undefined, query),
@@ -511,7 +488,6 @@ export function ActionsProvider(props: { children: ReactNode }) {
       ops,
       chatList,
       workspacePanel,
-      panelTools,
       workspaces,
       canForkCurrentChat,
       toggleModelPicker,

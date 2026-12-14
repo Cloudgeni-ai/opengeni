@@ -282,8 +282,10 @@ kube-prometheus-stack:
       - kube_horizontalpodautoscaler_labels
       - kube_horizontalpodautoscaler_spec_max_replicas
       - kube_horizontalpodautoscaler_spec_min_replicas
+      - kube_horizontalpodautoscaler_spec_target_metric
       - kube_horizontalpodautoscaler_status_current_replicas
       - kube_horizontalpodautoscaler_status_desired_replicas
+      - kube_horizontalpodautoscaler_status_target_metric
       - kube_cronjob_status_last_successful_time
       - kube_job_failed
       - kube_job_owner

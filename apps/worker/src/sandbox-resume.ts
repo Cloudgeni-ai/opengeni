@@ -43,6 +43,7 @@ import {
   adoptLegacyModalCheckpointArtifact,
   signalBackgroundCommandWakes,
   beginSandboxRematerialization,
+  type BeginSandboxRematerializationResult,
   sessionHoldsFreshWorkspaceRecovery,
   claimWorkspaceArchiveCapture,
   commitWarmingToWarm,
@@ -98,6 +99,7 @@ import {
   verifySandboxExecReadiness,
   withoutSandboxProviderIdentity,
   workspaceArchiveDownloadTemporaryDirectory,
+  workspaceTarStreamSession,
   type EstablishedSandboxSession,
   type RuntimeMetricsHooks,
   type WorkspaceCaptureSkipReason,
@@ -115,6 +117,7 @@ export { safeSnapshotError } from "./sandbox-snapshot-diagnostics";
 import { parseWorkspaceArchiveObjectRef } from "@opengeni/contracts";
 import {
   persistWorkspaceArchiveCandidate,
+  startModalTarReader,
   putVersion1TarArchiveOrInline,
 } from "./sandbox-archive-storage";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -811,14 +814,16 @@ export async function persistSandboxDeadlineRotationCheckpoint(
 export type WarmWorkspaceSnapshotPromise = Promise<boolean> & {
   /** Settles only after any provider capture continuation has published or
    * failed and released its exact workspace-capture admission. */
-  readonly settled: Promise<void>;
+  readonly settled: Promise<void> & {
+    readonly tarProgress?: { readonly startedAt: number; readonly lastWriteAt: number | null };
+  };
 };
 
 /** Who owns a warm checkpoint: the exact turn attempt holding the box, or
  * (`idleCheckpoint`) the reaper checkpointing a box that no turn holds and
  * viewers, interactions or running background commands keep warm. The idle
- * owner is fenced by its exact capture claim alone and is limited to
- * point-in-time Modal captures. */
+ * owner is fenced by its exact capture claim alone. Modal tar allows only
+ * interactions, not the full native snapshot writer set. */
 export type WarmWorkspaceSnapshotOwner = {
   accountId: string;
   workspaceId: string;
@@ -841,6 +846,9 @@ export function maybePersistWarmWorkspaceSnapshot(
   const physicalSettlement = new Promise<void>((resolve) => {
     resolvePhysicalSettlement = resolve;
   });
+  // Progress belongs to this exact continuation, not to the turn or to the
+  // bounded caller wait. Both heartbeat and turn-end captures are joined.
+  const tarProgress = { startedAt: performance.now(), lastWriteAt: null as number | null };
   const result = persistWarmWorkspaceSnapshot(
     services,
     ids,
@@ -848,6 +856,9 @@ export function maybePersistWarmWorkspaceSnapshot(
     leaseEpoch,
     signal,
     force,
+    () => {
+      tarProgress.lastWriteAt = performance.now();
+    },
     (continuation) => {
       continuationRegistered = true;
       void continuation.then(resolvePhysicalSettlement, resolvePhysicalSettlement);
@@ -861,7 +872,7 @@ export function maybePersistWarmWorkspaceSnapshot(
       if (!continuationRegistered) resolvePhysicalSettlement();
     },
   );
-  return Object.assign(result, { settled: physicalSettlement });
+  return Object.assign(result, { settled: Object.assign(physicalSettlement, { tarProgress }) });
 }
 
 async function persistWarmWorkspaceSnapshot(
@@ -871,6 +882,7 @@ async function persistWarmWorkspaceSnapshot(
   leaseEpoch: number,
   signal: AbortSignal | undefined,
   force: boolean,
+  onTarWrite: () => void,
   registerOwnedContinuation: (continuation: Promise<void>) => void,
 ): Promise<boolean> {
   const { db, settings } = services;
@@ -988,9 +1000,8 @@ async function persistWarmWorkspaceSnapshot(
     const nativeModalPersistence =
       workspacePersistence === "snapshot_filesystem" ||
       workspacePersistence === "snapshot_directory";
-    if (!turnOwner && !nativeModalPersistence) {
-      // Only a paused-box image may run around the commands keeping an idle
-      // box warm; a file-by-file read of the running box could tear.
+    const modalTarCapture = lease.backend === "modal" && workspacePersistence === "tar";
+    if (!turnOwner && !nativeModalPersistence && !modalTarCapture) {
       reportSkipped(lease.backend, "capture_policy");
       return false;
     }
@@ -1016,6 +1027,7 @@ async function persistWarmWorkspaceSnapshot(
       // Modal pauses the box for a native snapshot, so the image is one
       // instant even while background commands run.
       pointInTimeCapture: nativeModalPersistence,
+      modalTarCapture,
       ...(captureLiveness !== "warm"
         ? {}
         : turnOwner
@@ -1104,20 +1116,35 @@ async function persistWarmWorkspaceSnapshot(
       let archive: VerifiedWorkspaceArchivePayload | undefined;
       let candidate: { id: string } | null = null;
       let publicationAttempted = false;
+      let reader: Awaited<ReturnType<typeof startModalTarReader>> = null;
       try {
+        if (modalTarCapture && !force && captureLiveness === "warm") {
+          reader = await startModalTarReader(
+            db,
+            ids.accountId,
+            ids.workspaceId,
+            claimed.lease,
+            captureId,
+            session,
+            services.objectStorage,
+          );
+        }
         archive = await captureWorkspaceArchiveForStorage(
           session,
           capturedAtMs,
           {
             requestId: claimed.claim.providerRequestId,
             strategy: capturePolicy.strategy,
+            ...(reader ? { modalTarReader: { ...reader.options, onWrite: onTarWrite } } : {}),
             signal: captureAbort.signal,
           },
           Boolean(services.objectStorage),
         );
         clearTimeout(captureAbortTimer);
+        if (reader && !(await reader.current())) return false;
         candidate = await registerCandidate(archive);
         const archiveDescriptor = archive.descriptor;
+        const revalidated = archive.kind === "host_spool" ? archive.revalidated : undefined;
         const published = await putVersion1TarArchiveOrInline({
           backend: lease.backend,
           objectStorage: services.objectStorage,
@@ -1130,7 +1157,9 @@ async function persistWarmWorkspaceSnapshot(
         publicationAttempted = true;
         const { wrote } = await persistWorkspaceArchiveCandidate({
           ...(services.objectStorage ? { objectStorage: services.objectStorage } : {}),
-          ...(published.workspaceArchiveRef ? { ref: published.workspaceArchiveRef } : {}),
+          ...(published.workspaceArchiveRef && !revalidated
+            ? { ref: published.workspaceArchiveRef }
+            : {}),
           persist: () =>
             persistWarmSnapshot(db, {
               accountId: ids.accountId,
@@ -1148,6 +1177,7 @@ async function persistWarmWorkspaceSnapshot(
               expectedWorkspaceGeneration: claimed.claim.workspaceGeneration,
               captureId,
               workspaceArchiveMeta: archiveDescriptor,
+              ...(revalidated ? { revalidatedAt: revalidated.at } : {}),
               ...published,
               checkpointArtifactId: candidate?.id ?? null,
               minIntervalMs: force ? 0 : intervalMs,
@@ -1168,6 +1198,7 @@ async function persistWarmWorkspaceSnapshot(
         await disposeWorkspaceArchive(archive).catch(() => {
           console.warn("workspace archive spool cleanup failed");
         });
+        await reader?.finish();
         await releaseWorkspaceArchiveCapture(db, {
           accountId: ids.accountId,
           workspaceId: ids.workspaceId,
@@ -1681,6 +1712,10 @@ async function resumeBoxForTurnOnce(
     let published = false;
     let providerCreateOperationId: string | undefined;
     let providerCreateBindingKey: string | undefined;
+    let portable: Extract<
+      BeginSandboxRematerializationResult,
+      { status: "started" }
+    >["portableCopy"];
     let rematerialization: {
       id: string;
       selectedRevision: string;
@@ -1766,6 +1801,7 @@ async function resumeBoxForTurnOnce(
           );
         }
         spawnEnvelope = begun.lease.resumeState ?? spawnEnvelope;
+        portable = begun.portableCopy;
         const selectedRevision = begun.lease.recovery.restore.selectedRevision;
         if (!selectedRevision) {
           throw new WorkspaceArchiveIntegrityError(
@@ -1808,7 +1844,16 @@ async function resumeBoxForTurnOnce(
           ? (spawnEnvelope as Record<string, unknown>)
           : null;
       const hydrateEnvelopeRaw = await materializeSpawnEnvelopeArchive(
-        persistArchiveSource,
+        // Never serialize an independent recovery copy into managed CURRENT.
+        portable
+          ? {
+              backendId: "modal",
+              sessionState: {
+                workspaceArchiveRef: portable.ref,
+                workspaceArchiveMeta: portable.descriptor,
+              },
+            }
+          : persistArchiveSource,
         services.objectStorage,
       );
       const hydrateEnvelope =
@@ -1831,11 +1876,23 @@ async function resumeBoxForTurnOnce(
           ? {
               loadHostWorkspaceArchive: async (ref) => {
                 try {
+                  if (
+                    portable &&
+                    (services.objectStorage!.backend !== portable.ref.backend ||
+                      ref.key !== portable.ref.key)
+                  )
+                    throw new WorkspaceArchiveIntegrityError(
+                      "archive_metadata_invalid",
+                      "Workspace archive storage identity changed",
+                    );
                   return await downloadWorkspaceArchiveSpool(
                     services.objectStorage!,
                     ref.key,
                     { bytes: ref.bytes, sha256: ref.sha256 },
-                    { temporaryDirectory: workspaceArchiveDownloadTemporaryDirectory },
+                    {
+                      temporaryDirectory: workspaceArchiveDownloadTemporaryDirectory,
+                      ...(portable ? { versionTokenSha256: portable.versionTokenSha256 } : {}),
+                    },
                   );
                 } catch (error) {
                   if (error instanceof WorkspaceArchiveStorageError) {
@@ -1974,6 +2031,19 @@ async function resumeBoxForTurnOnce(
           if (!recorded.recorded) {
             throw new SandboxLeaseSupersededError(ids.sandboxGroupId, expectedEpoch);
           }
+          // Require the real create receipt before the runtime can start tar
+          // extraction. Never fall back to buffering an entire operator copy.
+          if (
+            portable &&
+            (created.backendId !== "modal" ||
+              !providerCreateOperationId ||
+              created.instanceId === portable.lostInstanceId ||
+              !workspaceTarStreamSession(created.session))
+          )
+            throw new WorkspaceArchiveIntegrityError(
+              "archive_hydration_failed",
+              "A new streaming Modal destination is required",
+            );
           if (created.backendId === "modal") {
             await tagModalSandbox(settings, created.instanceId, {
               leaseId: acquired.lease.id,
@@ -2106,6 +2176,7 @@ async function resumeBoxForTurnOnce(
                   rematerialization: {
                     id: rematerialization.id,
                     verifiedRevision: rematerialization.selectedRevision,
+                    ...(portable ? { portableOperationId: portable.operationId } : {}),
                   },
                 }
               : {}),

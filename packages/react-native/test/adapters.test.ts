@@ -42,6 +42,36 @@ describe("createHydratedPersistenceAdapter", () => {
     expect(values.get("other:two")).toBe("2");
   });
 
+  test("lists its own keys once hydrated, following every write", async () => {
+    const values = new Map([
+      ["opengeni-native:one", "1"],
+      ["other:two", "2"],
+    ]);
+    const adapter = createHydratedPersistenceAdapter(
+      {
+        getAllKeys: async () => [...values.keys()],
+        multiGet: async (keys: readonly string[]) =>
+          keys.map((key) => [key, values.get(key) ?? null] as const),
+        setItem: async (key: string, value: string) => void values.set(key, value),
+        removeItem: async (key: string) => void values.delete(key),
+      },
+      "opengeni-native",
+    );
+    expect(adapter.keys?.()).toEqual([]);
+    await adapter.hydrate();
+    expect(adapter.keys?.()).toEqual(["one"]);
+    adapter.setItem("three", "3");
+    expect(adapter.keys?.()).toEqual(["one", "three"]);
+    adapter.setItem("three", "4");
+    adapter.removeItem("one");
+    expect(adapter.keys?.()).toEqual(["three"]);
+    adapter.clear();
+    expect(adapter.keys?.()).toEqual([]);
+    adapter.setItem("five", "5");
+    await adapter.invalidate();
+    expect(adapter.keys?.()).toEqual([]);
+  });
+
   test("invalidates before draining writes so logout cleanup cannot be recreated", async () => {
     const values = new Map<string, string>();
     let releaseWrite!: () => void;

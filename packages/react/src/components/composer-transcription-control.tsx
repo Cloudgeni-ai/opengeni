@@ -508,7 +508,7 @@ export function ComposerTranscriptionControl({
                     aria-pressed={false}
                     aria-disabled={unavailableMessage !== null}
                     className={cn(
-                      "inline-flex size-8 shrink-0 items-center justify-center rounded-og-md pointer-coarse:size-11",
+                      "inline-flex size-8 shrink-0 items-center justify-center rounded-full pointer-coarse:size-11",
                       "text-og-fg-muted transition-colors duration-150 motion-reduce:transition-none",
                       unavailableMessage
                         ? "cursor-not-allowed opacity-45"

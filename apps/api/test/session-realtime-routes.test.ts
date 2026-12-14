@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { encodeCodexRealtimeV3SessionContextAppend } from "@opengeni/codex/realtime-v3";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { freezeSessionRealtimeConnectionAccounts } from "@opengeni/core";
 import {
@@ -276,8 +277,8 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
     const callId = crypto.randomUUID();
     const [session] =
       await shared.admin`select account_id from sessions where id=${value.sessionId}`;
-    await shared.admin`insert into agent_calls(id, account_id, workspace_id, session_id, callee_subject_id, reason, ring_until)
-      values (${callId}, ${session!.account_id}, ${value.workspaceId}, ${value.sessionId}, ${value.subjectId}, 'Opening reason', now() + interval '40 seconds')`;
+    await shared.admin`insert into agent_calls(id, account_id, workspace_id, session_id, callee_subject_id, caller_label, reason, ring_until)
+      values (${callId}, ${session!.account_id}, ${value.workspaceId}, ${value.sessionId}, ${value.subjectId}, 'Shipping assistant', 'Collect the order: blue maple', now() + interval '40 seconds')`;
     const base = `http://x/v1/workspaces/${value.workspaceId}/sessions/${value.sessionId}/realtime`;
     const proof = {
       operationId: crypto.randomUUID(),
@@ -362,8 +363,21 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
       providerStarted: { providerSessionId: "prepared-provider" },
     });
     expect(synced.status).toBe(200);
-    const ledger = (await synced.json()) as { outbound: Array<{ payload: { source: string } }> };
-    expect(ledger.outbound[0]!.payload.source).toBe("agent_call");
+    const ledger = (await synced.json()) as {
+      outbound: Array<{ payload: { source: string; channel: string }; text: string }>;
+    };
+    const opening = ledger.outbound[0]!;
+    expect(opening.payload).toMatchObject({ source: "agent_call", channel: "speakable" });
+    expect(ledger.outbound.filter((entry) => entry.payload.source === "agent_call")).toHaveLength(
+      1,
+    );
+    expect(opening.text).toContain('Name or role: "Shipping assistant"');
+    expect(opening.text).toContain('Reason: "Collect the order: blue maple"');
+    // A typical call still fits one context append on earlier clients.
+    expect(
+      encodeCodexRealtimeV3SessionContextAppend({ text: opening.text, channel: "speakable" }),
+    ).toHaveLength(1);
+    expect(opening.text).not.toContain("</agent_call>");
   });
   test("verified human voice admission freezes personal accounts; delegated bearers cannot borrow them", async () => {
     const userId = `voice-personal-${crypto.randomUUID()}`;

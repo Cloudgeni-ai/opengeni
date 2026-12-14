@@ -74,8 +74,10 @@ test("the iOS model picker keeps the choice without naming the paid plan", async
   try {
     const page = await context.newPage();
     await page.goto(origin + modelPicker);
-    const row = page.getByTestId("model-picker-choice-codex/gpt-6.2-astra");
+    const row = page.getByTestId("model-picker-choice-codex/gpt-6.3-astra");
+    const previous = page.getByTestId("model-picker-choice-codex/gpt-6.2-astra");
     await row.getByText("Needs Pro", { exact: true }).waitFor();
+    expect(await previous.isEnabled()).toBe(true);
     expect(await page.getByText("ChatGPT / Codex plan", { exact: true }).count()).toBe(1);
     expect(await row.isEnabled()).toBe(true);
     await capture(page, "model-picker-unmarked");

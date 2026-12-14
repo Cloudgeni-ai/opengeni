@@ -15,6 +15,37 @@ export function wrongInteractionPlacementMessage(targetSandboxId: string): strin
 }
 
 /**
+ * An agent can use a browser or computer that another chat opened on a
+ * Connected Machine (a child given its parent's, say). When the agent's own
+ * chat is not working on that machine, its request reaches the machine
+ * through the other chat's route, where a personal machine refuses the
+ * agent's attempt because its per-chat permission belongs to its own chat.
+ * That is not the machine being offline: while the machine is connected,
+ * answer with how this agent gets there. Null keeps the offline answer.
+ * Checked only after the route found no connection, so successful requests
+ * pay nothing.
+ */
+export async function otherChatRouteRefusal(input: {
+  /** The agent chat the request's grant acts for, if any. */
+  callerSessionId: unknown;
+  /** The chat whose route the request took. */
+  routeSessionId: string;
+  /** Whether the request's machine access needs an agent attempt's per-chat permission. */
+  agentAttempt: boolean;
+  machineSandboxId: string;
+  machineConnected: () => Promise<boolean>;
+}): Promise<HTTPException | null> {
+  if (!input.agentAttempt) return null;
+  if (typeof input.callerSessionId !== "string" || input.callerSessionId === input.routeSessionId) {
+    return null;
+  }
+  if (!(await input.machineConnected().catch(() => false))) return null;
+  return new HTTPException(422, {
+    message: wrongInteractionPlacementMessage(input.machineSandboxId),
+  });
+}
+
+/**
  * The chat's current machine could not be resolved before anything was sent
  * to it: offline, no longer usable from this chat, or not able to serve this
  * request. That is the chat's state, not a server failure, so it is a 409

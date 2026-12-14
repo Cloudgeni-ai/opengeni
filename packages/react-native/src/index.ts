@@ -4,6 +4,7 @@ export type {
   NativeFileAdapter,
   NativeLifecycleAdapter,
   NativeLinkAdapter,
+  NativeNetworkAdapter,
   NativeLifecycleState,
   NativePersistenceAdapter,
   NativePickedFile,
@@ -27,6 +28,11 @@ export {
   type NativeAttachmentStatus,
   type NativeFileAttachmentsResult,
 } from "./attachments";
+export {
+  OpenGeniNativePendingSends,
+  useNativeOpenChat,
+  type OpenGeniNativePendingSendsProps,
+} from "./pending-sends";
 export {
   useOpenGeniNativeSession,
   type OpenGeniNativeSessionClient,
