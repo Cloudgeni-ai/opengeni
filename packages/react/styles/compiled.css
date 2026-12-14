@@ -1813,6 +1813,9 @@
 :where(.og-root).h-\[22px\],:where(.og-root) .h-\[22px\] {
     height: 22px;
   }
+:where(.og-root).h-\[55\%\],:where(.og-root) .h-\[55\%\] {
+    height: 55%;
+  }
 :where(.og-root).h-\[72px\],:where(.og-root) .h-\[72px\] {
     height: 72px;
   }

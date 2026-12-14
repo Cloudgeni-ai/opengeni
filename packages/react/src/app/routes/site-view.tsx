@@ -343,9 +343,6 @@ export function SiteViewRoute({
   }, [navigate, publishingSearch, setFullScreen, siteId, siteKey, workspaceId]);
   // Back from the form returns focus to the control that opened it.
   const siteColumn = useRef<HTMLDivElement>(null);
-  // In a narrow pane the chat goes below the Site, as in a narrow window.
-  const frame = useRef<HTMLDivElement>(null);
-  const stacked = useSiteChatStacked(frame);
   const returnFocus = useRef(false);
   // Opened from this Site in this tab: going back is the browser's Back, so
   // the history doesn't keep the form. Opened by link: back replaces it.
@@ -387,10 +384,14 @@ export function SiteViewRoute({
   // Open or closed per person and app. Until the person chooses, every app
   // offers its chat beside it where there is room for both (a wide window);
   // a narrower one, where the chat stacks under the app, opens it only for
-  // an app they have chatted with (`useSiteChatOpen`).
+  // an app they have chatted with (`useSiteChatOpen`). A narrow pane of a
+  // split counts as narrower.
   const chat = useSiteChatOpen(accessContext.subjectId, siteId);
   const wide = useWideWindow();
-  const chatOpen = chat.chosen ? chat.open : chat.open || wide;
+  // In a narrow pane the chat goes below the Site, as in a narrow window.
+  const frame = useRef<HTMLDivElement>(null);
+  const stacked = useSiteChatStacked(frame);
+  const chatOpen = chat.chosen ? chat.open : chat.open || (wide && !stacked);
   const setChatOpen = chat.setOpen;
   // Hiding and showing move focus to the control that undoes it.
   const [chatFocus, setChatFocus] = useState<"show" | "hide" | null>(null);

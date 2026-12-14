@@ -44,7 +44,10 @@ export default function WorkbenchItemPane({
         <ChatPane paneId={paneId} sessionId={item.sessionId} workbench={workbench} />
       ) : (
         <Suspense fallback={<PaneLoading />}>
+          {/* Keyed by app: another app dropped here starts fresh (its chat
+              closed), while moving the pane keeps the same element. */}
           <AppPage
+            key={item.appId}
             workspaceId={workbench.workspaceId}
             appId={item.appId}
             siteHref="/"

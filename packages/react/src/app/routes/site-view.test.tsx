@@ -1815,15 +1815,22 @@ test("an app page offers no chat to people who can't start one, or for an archiv
 });
 
 test("in a pane too narrow for both, the app's chat goes below the app, even in a wide window", async () => {
-  conversations = [conversation(1, "Time filters across all graphs", 2)];
   const measure = HTMLElement.prototype.getBoundingClientRect;
   let frameWidth = 320;
   HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
     return { ...measure.call(this).toJSON(), width: frameWidth } as DOMRect;
   };
   try {
-    // The Site view in a 320px pane: stacked, with no side controls.
+    // A first visit to an app no one has chatted with: in a narrow pane the
+    // chat isn't opened for them, as in a narrow window.
+    conversations = [];
     let view = await render();
+    expect(panel(view.container).hidden).toBe(true);
+    expect(localStorage.getItem(openKey)).toBeNull();
+    act(() => root?.unmount());
+    conversations = [conversation(1, "Time filters across all graphs", 2)];
+    // The Site view in a 320px pane: stacked, with no side controls.
+    view = await render();
     expect(layoutRoot(view.container).className).toContain("flex-col");
     expect(layoutRoot(view.container).className).not.toContain("lg:flex-row-reverse");
     expect(panel(view.container).hasAttribute("data-stacked")).toBe(true);
