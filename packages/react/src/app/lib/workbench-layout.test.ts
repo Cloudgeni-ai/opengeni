@@ -574,6 +574,17 @@ describe("remembering", () => {
       JSON.parse(JSON.stringify({ v: 2, byWorkspace: { [W]: nested, "not-an-id": nested } })),
     );
     expect(Object.keys(stored.byWorkspace)).toEqual([W]);
+    // An app pane keeps the page it opened at; a bad one reads as the root.
+    const atPage = splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", {
+      type: "pane",
+      id: "c",
+      item: { kind: "app", appId: APP, href: "/reports?tab=monthly" },
+    })!;
+    expect(parseLayout(JSON.parse(JSON.stringify(atPage)))).toEqual(atPage);
+    const badPage = JSON.parse(
+      JSON.stringify(atPage).replace("/reports?tab=monthly", "https://evil.example/"),
+    );
+    expect(leaves(parseLayout(badPage))[1]!.item).toEqual({ kind: "app", appId: APP });
   });
 
   test("anything unreadable is the page alone; bad panes drop out", () => {

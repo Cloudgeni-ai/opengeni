@@ -20,6 +20,7 @@ import {
 import {
   PAGE_PANE_ID,
   SINGLE_PAGE,
+  appItem,
   canAddPane,
   closePagePane,
   findLeaf,
@@ -55,6 +56,8 @@ export const SESSION_DRAG_TYPE = "application/x-opengeni-session";
 export const SESSION_WORKSPACE_DRAG_TYPE = "application/x-opengeni-session-workspace";
 /** What an app's sidebar row carries while it is dragged: its id. */
 export const APP_DRAG_TYPE = "application/x-opengeni-app";
+/** And, for a sidebar entry of one of the app's pages, that page (`/reports?tab=2`). */
+export const APP_HREF_DRAG_TYPE = "application/x-opengeni-app-href";
 /** What a pane's header carries while it is dragged: the pane's id. */
 export const PANE_DRAG_TYPE = "application/x-opengeni-pane";
 
@@ -105,7 +108,14 @@ export function readWorkbenchDrag(
     }
   }
   return isEntityId(appId)
-    ? { kind: "item", item: { kind: "app", appId: appId.toLowerCase() }, workspaceId }
+    ? {
+        kind: "item",
+        item: appItem(
+          appId,
+          types.includes(APP_HREF_DRAG_TYPE) ? dataTransfer.getData(APP_HREF_DRAG_TYPE) : undefined,
+        ),
+        workspaceId,
+      }
     : null;
 }
 

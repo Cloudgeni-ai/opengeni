@@ -8,9 +8,9 @@ import type { PaneItem, Workbench } from "../../lib/workbench";
 // Each AppPage instance gets its own id, as its state (an open chat) would.
 let instances = 0;
 mock.module("../../routes/app-page-view", () => ({
-  AppPage: (props: { appId: string }) => {
+  AppPage: (props: { appId: string; siteHref: string }) => {
     const [instance] = useState(() => (instances += 1));
-    return <div data-app={props.appId} data-instance={instance} />;
+    return <div data-app={props.appId} data-href={props.siteHref} data-instance={instance} />;
   },
 }));
 
@@ -47,11 +47,15 @@ test("another app dropped on an app pane starts fresh; the same app keeps its st
   };
   const first = await show({ kind: "app", appId: APP_A });
   const instance = first.getAttribute("data-instance");
+  expect(first.getAttribute("data-href")).toBe("/");
   // Shown again (as when the pane moves): the same page, its state kept.
   expect((await show({ kind: "app", appId: APP_A })).getAttribute("data-instance")).toBe(instance);
   // Another app in its place: a new page, nothing carried over.
   const next = await show({ kind: "app", appId: APP_B });
   expect(next.getAttribute("data-app")).toBe(APP_B);
   expect(next.getAttribute("data-instance")).not.toBe(instance);
+  // An app opened at one of its pages shows that page.
+  const atPage = await show({ kind: "app", appId: APP_B, href: "/reports?tab=monthly" });
+  expect(atPage.getAttribute("data-href")).toBe("/reports?tab=monthly");
   act(() => root.unmount());
 });

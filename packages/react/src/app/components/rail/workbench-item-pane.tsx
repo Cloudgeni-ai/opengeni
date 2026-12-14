@@ -50,7 +50,7 @@ export default function WorkbenchItemPane({
             key={item.appId}
             workspaceId={workbench.workspaceId}
             appId={item.appId}
-            siteHref="/"
+            siteHref={item.href ?? "/"}
             active={false}
             inPane
           />

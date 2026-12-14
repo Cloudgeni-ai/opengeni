@@ -35,7 +35,11 @@ import {
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
 import { useAppBadge } from "@opengeni/react/app/lib/app-badges";
-import { APP_DRAG_TYPE, SESSION_WORKSPACE_DRAG_TYPE } from "@opengeni/react/app/lib/workbench";
+import {
+  APP_DRAG_TYPE,
+  APP_HREF_DRAG_TYPE,
+  SESSION_WORKSPACE_DRAG_TYPE,
+} from "@opengeni/react/app/lib/workbench";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { cn } from "@opengeni/react/app/lib/utils";
 import {
@@ -554,6 +558,9 @@ function AppRow({
         data-app-drag={appId}
         onDragStart={(event) => {
           event.dataTransfer.setData(APP_DRAG_TYPE, appId);
+          // An entry for one of the app's pages opens that page in a pane too.
+          const page = `/${location.splat}${location.at ?? ""}`;
+          if (page !== "/") event.dataTransfer.setData(APP_HREF_DRAG_TYPE, page);
           event.dataTransfer.setData(SESSION_WORKSPACE_DRAG_TYPE, workspaceId);
           event.dataTransfer.effectAllowed = "move";
         }}

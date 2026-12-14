@@ -3,8 +3,14 @@
 // of its own, and splits lay their children side by side ("row") or one above
 // the other ("column"), nested any way. Pure, so every change is testable.
 
-/** What a pane other than the page shows. Its workspace is its tree's. */
-export type PaneItem = { kind: "chat"; sessionId: string } | { kind: "app"; appId: string };
+/**
+ * What a pane other than the page shows. Its workspace is its tree's. An
+ * app may open at one of its own pages (`href`, app-relative such as
+ * `/reports?tab=monthly`), as the sidebar entry it came from does.
+ */
+export type PaneItem =
+  | { kind: "chat"; sessionId: string }
+  | { kind: "app"; appId: string; href?: string };
 
 /** The pane that shows the routed page. */
 export const PAGE_PANE_ID = "main";
@@ -37,6 +43,27 @@ const NODE_ID = /^[a-z0-9-]{1,40}$/i;
 
 export function isEntityId(value: unknown): value is string {
   return typeof value === "string" && ENTITY_ID.test(value);
+}
+
+/**
+ * An app-relative address an app pane may open at: a path from the app's
+ * root (`/`, never `//`), at most 2 KB, no control characters. Anything else
+ * is no address, and the app opens at its root.
+ */
+export function appHref(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 2048) return undefined;
+  if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return undefined;
+  // oxlint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(value)) return undefined;
+  return value === "/" ? undefined : value;
+}
+
+/** An app item, with its page when it has one other than the root. */
+export function appItem(appId: string, href?: unknown): PaneItem {
+  const page = appHref(href);
+  return page
+    ? { kind: "app", appId: appId.toLowerCase(), href: page }
+    : { kind: "app", appId: appId.toLowerCase() };
 }
 
 let counter = 0;
@@ -707,8 +734,7 @@ function parseItem(value: unknown): PaneItem | null {
   const record = value as Record<string, unknown>;
   if (record.kind === "chat" && isEntityId(record.sessionId))
     return { kind: "chat", sessionId: record.sessionId.toLowerCase() };
-  if (record.kind === "app" && isEntityId(record.appId))
-    return { kind: "app", appId: record.appId.toLowerCase() };
+  if (record.kind === "app" && isEntityId(record.appId)) return appItem(record.appId, record.href);
   return null;
 }
 

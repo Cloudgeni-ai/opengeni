@@ -13,6 +13,7 @@ import {
 import { createPaneScopedStore } from "./pane-scoped-store";
 import {
   APP_DRAG_TYPE,
+  APP_HREF_DRAG_TYPE,
   PANE_DRAG_TYPE,
   SESSION_DRAG_TYPE,
   SESSION_WORKSPACE_DRAG_TYPE,
@@ -427,6 +428,32 @@ describe("dragging onto the workbench", () => {
       ),
     ).toEqual({ kind: "item", item: { kind: "app", appId: APP }, workspaceId: null });
     expect(readWorkbenchDrag(drop({ "application/x-opengeni-site": "{" }))).toBeNull();
+    // A sidebar entry for one of the app's pages carries that page.
+    expect(
+      readWorkbenchDrag(
+        drop({ [APP_DRAG_TYPE]: APP, [APP_HREF_DRAG_TYPE]: "/reports?tab=monthly" }),
+      ),
+    ).toEqual({
+      kind: "item",
+      item: { kind: "app", appId: APP, href: "/reports?tab=monthly" },
+      workspaceId: null,
+    });
+    // Anything but an app-relative path opens the app at its root.
+    for (const href of [
+      "https://evil.example/",
+      "//evil.example",
+      "/\\evil",
+      "reports",
+      "/a\nb",
+      "/",
+    ])
+      expect(readWorkbenchDrag(drop({ [APP_DRAG_TYPE]: APP, [APP_HREF_DRAG_TYPE]: href }))).toEqual(
+        {
+          kind: "item",
+          item: { kind: "app", appId: APP },
+          workspaceId: null,
+        },
+      );
     expect(readWorkbenchDrag(drop({ [PANE_DRAG_TYPE]: "p1" }))).toEqual({
       kind: "pane",
       paneId: "p1",

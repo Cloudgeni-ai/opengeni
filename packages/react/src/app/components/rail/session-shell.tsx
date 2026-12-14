@@ -417,11 +417,18 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
           to: "/workspaces/$workspaceId/sessions/$sessionId",
           params: { workspaceId, sessionId: item.sessionId },
         });
-      else
+      else {
+        // The app's own page, if it has one: `/reports?tab=2` → path and rest.
+        const href = item.href ?? "/";
+        const cut = href.search(/[?#]/u);
+        const splat = (cut < 0 ? href : href.slice(0, cut)).replace(/^\/+/u, "");
+        const at = cut < 0 ? undefined : href.slice(cut);
         void navigate({
           to: "/workspaces/$workspaceId/apps/$appId/$",
-          params: { workspaceId, appId: item.appId, _splat: "" },
+          params: { workspaceId, appId: item.appId, _splat: splat },
+          search: at ? { at } : {},
         });
+      }
     },
     [navigate, workspaceId],
   );
