@@ -38,7 +38,6 @@ type StageResult = {
   metadata: unknown[];
   canUseAgentsRead: Promise<unknown>;
   toolRouterHistoryRead: Promise<unknown>;
-  initiatingHumanRead: Promise<unknown>;
 };
 const stage = new Function(
   "ports",
@@ -71,7 +70,6 @@ const stage = new Function(
       metadata: [workspaceResult.value, skillConfiguration, sharedSkillDescriptors],
       canUseAgentsRead,
       toolRouterHistoryRead,
-      initiatingHumanRead,
     };
   })();
 `,
@@ -97,15 +95,11 @@ const metadataReaders = [
 ];
 // Read once per attempt further down; started here because nothing between
 // this stage and their use writes what they read.
-const earlyReaders = [
-  "getSessionAgentChain",
-  "sessionHasToolRouterHistory",
-  "resolveInitiatingHuman",
-];
+const earlyReaders = ["getSessionAgentChain", "sessionHasToolRouterHistory"];
 const readers = [...metadataReaders, ...earlyReaders];
-// The initiating human is awaited under the turn's cancellation wait instead,
-// so the join, which cannot be cancelled, does not wait for it.
-const joinedReaders = readers.filter((name) => name !== "resolveInitiatingHuman");
+// The initiating human is read under the turn's cancellation wait, after this
+// stage. The stage is still handed the reader, so a start here would be seen.
+const attributionReader = "resolveInitiatingHuman";
 const everyBranch: StageOptions = {
   skills: "read",
   video: true,
@@ -150,7 +144,6 @@ for (const first of readers.keys()) {
     expect(result.metadata).toEqual([0, 1, 2]);
     expect(await result.canUseAgentsRead).toBe(3);
     expect(await result.toolRouterHistoryRead).toBe(4);
-    expect(await result.initiatingHumanRead).toBe(5);
     const argsOf = (name: string) => calls.find((call) => call.name === name)!.args;
     expect(argsOf("requireWorkspace")[1]).toBe("workspace");
     expect(argsOf("getWorkspaceVideoGenerationPolicy")[1]).toBe("workspace");
@@ -169,11 +162,6 @@ for (const first of readers.keys()) {
       workspaceId: "workspace",
       sessionId: "session",
     });
-    expect(argsOf("resolveInitiatingHuman").slice(1)).toEqual([
-      { accountId: "account", workspaceId: "workspace" },
-      "human",
-      "turn",
-    ]);
   });
 }
 
@@ -193,14 +181,13 @@ for (const failed of metadataReaders.keys()) {
     reads[failed]!.reject(failure);
     await flush();
     expect(settled).toBe(false);
-    // Each of the other joined scopes holds the failure back until it settles.
+    // Each of the other scopes holds the failure back until it settles.
     for (const [i, read] of reads.entries()) {
-      if (i === failed || !joinedReaders.includes(readers[i]!)) continue;
+      if (i === failed) continue;
       expect(settled).toBe(false);
       read.resolve(null);
       await flush();
     }
-    // The initiating human read is still held: the join does not wait for it.
     expect(await observed).toBe(failure);
   });
 }
@@ -226,11 +213,7 @@ for (const failed of earlyReaders.keys()) {
     // The stage itself succeeds: an earlier step's failure would still win.
     const result = await running;
     expect(result.metadata).toEqual(["value", "value", "value"]);
-    const early = [
-      result.canUseAgentsRead,
-      result.toolRouterHistoryRead,
-      result.initiatingHumanRead,
-    ];
+    const early = [result.canUseAgentsRead, result.toolRouterHistoryRead];
     for (const [i, read] of early.entries()) {
       if (i === failed) await expect(read).rejects.toBe(failure);
       else expect(await read).toBe("value");
@@ -238,33 +221,64 @@ for (const failed of earlyReaders.keys()) {
   });
 }
 
-test("a held initiating-human read holds neither the join nor Stop", async () => {
-  const reads = readers.map(deferred);
-  const running = stage(
-    Object.fromEntries(readers.map((name, i) => [name, () => reads[i]!.promise])),
-    everyBranch,
-  );
-  for (const [i, read] of reads.entries()) {
-    if (joinedReaders.includes(readers[i]!)) read.resolve(i);
-  }
-  // The stage finishes, so the tools phase receipt that follows is not held.
+// One database pool serves every read of the turn. A read that has not been
+// asked for yet cannot be holding one of its connections.
+function sharedPool(slots: number) {
+  let free = slots;
+  const waiting: Array<() => void> = [];
+  const started: string[] = [];
+  const read = (name: string, work: () => Promise<unknown>) => async () => {
+    started.push(name);
+    if (free > 0) free -= 1;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await work();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else free += 1;
+    }
+  };
+  return { read, started };
+}
+
+test("a held initiating-human read cannot take the pool's last connection from the join", async () => {
+  const pool = sharedPool(1);
+  const attribution = deferred();
+  const ports = {
+    ...Object.fromEntries(readers.map((name) => [name, pool.read(name, async () => name)])),
+    [attributionReader]: pool.read(attributionReader, () => attribution.promise),
+  };
+  let settled = false;
+  const running = stage(ports, everyBranch).finally(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  // Every joined read took its turn on the one connection: the stage finished
+  // and the tools phase receipt that follows it is not held.
+  expect(settled).toBe(true);
   const result = await running;
-  expect(result.metadata).toEqual([0, 1, 2]);
-  // The read is consumed only here, as before, where Stop can end the wait.
+  expect(result.metadata).toEqual(metadataReaders);
+  expect(await result.canUseAgentsRead).toBe("getSessionAgentChain");
+  expect(await result.toolRouterHistoryRead).toBe("sessionHasToolRouterHistory");
+  expect(pool.started).not.toContain(attributionReader);
+  // The read starts where it is awaited, and there Stop ends the wait even
+  // though it holds the connection and never answers.
   const stop = new AbortController();
   let ended = false;
-  const waited = waitForTurnOperation(result.initiatingHumanRead, stop.signal, undefined).catch(
+  const waited = waitForTurnOperation(ports[attributionReader]!(), stop.signal, undefined).catch(
     (error: unknown) => {
       ended = true;
       return error;
     },
   );
   await flush();
+  expect(pool.started).toContain(attributionReader);
   expect(ended).toBe(false);
   stop.abort(new Error("stopped"));
   expect(await waited).toBeInstanceOf(TurnOperationCancelledError);
   // The read answering after the stop changes nothing.
-  reads[readers.indexOf("resolveInitiatingHuman")]!.resolve("late");
+  attribution.resolve("late");
   await flush();
 });
 
@@ -296,18 +310,17 @@ test("scheduled and disabled metadata branches remain absent", async () => {
       },
     ]),
   );
-  const human = "resolveInitiatingHuman";
   expect((await stage(ports, { skills: false, video: false, scheduled: true })).metadata).toEqual([
     null,
     null,
     [],
   ]);
-  expect(calls).toEqual([human]);
+  expect(calls).toEqual([]);
   calls.length = 0;
   expect((await stage(ports, { skills: "read", video: false, scheduled: false })).metadata).toEqual(
     [metadataReaders[0], null, metadataReaders[2]],
   );
-  expect(calls.sort()).toEqual([human, metadataReaders[0]!, metadataReaders[2]!].sort());
+  expect(calls.sort()).toEqual([metadataReaders[0]!, metadataReaders[2]!].sort());
 });
 
 test("a chat without an agent reads no agent chain and no router history", async () => {
@@ -324,8 +337,7 @@ test("a chat without an agent reads no agent chain and no router history", async
   const plain = await stage(ports, { skills: false, video: false, scheduled: true });
   expect(await plain.canUseAgentsRead).toEqual([]);
   expect(await plain.toolRouterHistoryRead).toBe(false);
-  expect(await plain.initiatingHumanRead).toBe("resolveInitiatingHuman");
-  expect(calls).toEqual(["resolveInitiatingHuman"]);
+  expect(calls).toEqual([]);
   for (const chained of [{ agentId: "agent" }, { child: true }, { slackAgent: true }]) {
     calls.length = 0;
     const result = await stage(ports, {
@@ -336,7 +348,7 @@ test("a chat without an agent reads no agent chain and no router history", async
     });
     expect(await result.canUseAgentsRead).toBe("getSessionAgentChain");
     expect(await result.toolRouterHistoryRead).toBe(false);
-    expect(calls.sort()).toEqual(["getSessionAgentChain", "resolveInitiatingHuman"]);
+    expect(calls).toEqual(["getSessionAgentChain"]);
   }
   calls.length = 0;
   const configured = await stage(ports, {
@@ -347,7 +359,7 @@ test("a chat without an agent reads no agent chain and no router history", async
   });
   expect(await configured.canUseAgentsRead).toEqual([]);
   expect(await configured.toolRouterHistoryRead).toBe("sessionHasToolRouterHistory");
-  expect(calls.sort()).toEqual(["resolveInitiatingHuman", "sessionHasToolRouterHistory"]);
+  expect(calls).toEqual(["sessionHasToolRouterHistory"]);
 });
 
 test("workspace error retains precedence and no independent read escapes the join", async () => {
@@ -369,7 +381,7 @@ test("workspace error retains precedence and no independent read escapes the joi
 });
 
 test("each early read is made once and joined where it was read before", () => {
-  for (const name of earlyReaders) {
+  for (const name of [...earlyReaders, attributionReader]) {
     expect(source.match(new RegExp(`\\b${name}\\(`, "g"))).toHaveLength(1);
   }
   const at = (text: string, from = 0) => {
@@ -385,17 +397,15 @@ test("each early read is made once and joined where it was read before", () => {
   expect(agentChainJoin).toBeLessThan(routerJoin);
   const revision = at("await settleSessionFirstRequestToolsRevision(");
   expect(routerJoin).toBeLessThan(revision);
-  // The initiating human is still joined, cancellably, after the tools phase
-  // starts and before any tool is prepared.
+  // The initiating human is not started early: it is still read, cancellably,
+  // after the tools phase starts and before any tool is prepared.
   const toolsPhase = at('payload: { phase: "tools" }', revision);
-  const humanJoin = at(
-    "const initiatingHuman = await waitForTurnOperation(\n    initiatingHumanRead,\n    cancellationSignal,",
+  const humanRead = at(
+    "const initiatingHuman = await waitForTurnOperation(\n    resolveInitiatingHuman(",
   );
-  expect(toolsPhase).toBeLessThan(humanJoin);
-  expect(humanJoin).toBeLessThan(at("runtime.prepareTools("));
-  // It is not part of the metadata join, which cannot be cancelled.
-  const join = source.slice(at("await Promise.allSettled([", start), end);
-  expect(join.slice(0, join.indexOf("]);"))).not.toContain("initiatingHumanRead");
+  expect(toolsPhase).toBeLessThan(humanRead);
+  expect(humanRead).toBeLessThan(at("runtime.prepareTools("));
+  expect(source.slice(start, end)).not.toContain(attributionReader);
 });
 
 test("linked authority precedes metadata; catalog history and live video checks stay ordered", () => {

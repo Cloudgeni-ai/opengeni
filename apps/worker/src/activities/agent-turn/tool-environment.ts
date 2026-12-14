@@ -800,12 +800,14 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // linked-identity guard. No selection, credential or authority is cached.
   // Join every scope before proceeding or failing; executable preparation and
   // the ordered, fenced history writes still happen at their original boundary.
-  // The agent chain, the tool-router history fact and the initiating human
-  // (attribution only) read nothing the steps between here and their use
-  // write, so they start with the metadata instead of each waiting for the
-  // step before it. Each is used, and its failure raised, where it was read
-  // before: an earlier step's failure still wins. The first two join the
-  // metadata; the initiating human does not, see below.
+  // The agent chain and the tool-router history fact read nothing the steps
+  // between here and their use write, so they start with the metadata instead
+  // of each waiting for the step before it. Each is used, and its failure
+  // raised, where it was read before: an earlier step's failure still wins.
+  // The initiating human is not started here. It is read under the turn's
+  // cancellation wait further down, and started early it could take the last
+  // free pool connection ahead of a read this join waits for, which would
+  // hold Stop behind a join that cannot be cancelled.
   const canUseAgentsRead =
     session.agentId ||
     session.rootSessionId !== session.id ||
@@ -822,17 +824,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         sessionId: input.sessionId,
       })
     : Promise.resolve(false);
-  const initiatingHumanRead = resolveInitiatingHuman(
-    db,
-    deps.connectionScope,
-    turn.initiatingHumanSubjectId ?? null,
-    turn.id,
-  );
-  // Kept out of the join below: the join cannot be cancelled, and this read is
-  // awaited under the turn's cancellation wait, so a slow one must not hold
-  // Stop or the tools phase receipt. Its failure is raised at that await;
-  // observing it here only keeps one that arrives first from being unhandled.
-  void initiatingHumanRead.catch(() => undefined);
   const [workspaceResult, skillConfigurationResult, sharedSkillsResult] = await Promise.allSettled([
     scheduledTurnMcpServerIds(turn) === null
       ? requireWorkspace(db, input.workspaceId)
@@ -1614,7 +1605,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     };
   };
   const initiatingHuman = await waitForTurnOperation(
-    initiatingHumanRead,
+    resolveInitiatingHuman(
+      db,
+      deps.connectionScope,
+      turn.initiatingHumanSubjectId ?? null,
+      turn.id,
+    ),
     cancellationSignal,
     undefined,
   );
