@@ -504,16 +504,18 @@ export type ProcessGroupMember = {
 };
 
 /**
- * The program, plus its first argument only when that is a subcommand word or
- * a script path ("docker-compose compose", "bun scripts/x.ts"). Like the rest
- * of the profile, never the full command line, which may carry credentials.
+ * The program, plus its first argument only when that is a subcommand word
+ * (letters, at most three hyphenated parts) or a script path
+ * ("docker-compose compose", "bun scripts/x.ts"). Like the rest of the
+ * profile, never the full command line, which may carry credentials; a word
+ * with digits is left out because short tokens and passwords often have them.
  */
 export function describeLeftoverCommand(args: string): string {
   const [program = "", first] = args.trim().split(/\s+/);
   const name = program.slice(program.lastIndexOf("/") + 1).slice(0, 64) || "?";
   const named =
     first !== undefined &&
-    (/^[a-z][a-z0-9-]{0,23}$/.test(first) ||
+    (/^[a-z]{1,16}(?:-[a-z]{1,16}){0,2}$/.test(first) ||
       /^[\w./-]{1,120}\.(?:[cm]?[jt]sx?|sh|py)$/.test(first));
   return named ? `${name} ${first}` : name;
 }

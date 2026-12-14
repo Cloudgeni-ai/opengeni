@@ -736,6 +736,12 @@ wait
     ]);
     expect(describeLeftoverCommand("sleep 300")).toBe("sleep");
     expect(describeLeftoverCommand("tool ghp0123456789abcdef0123456789abcdef")).toBe("tool");
+    expect(describeLeftoverCommand("mytool hunter2")).toBe("mytool");
+    expect(describeLeftoverCommand("deploy-cli s3cr3tpassw0rd")).toBe("deploy-cli");
+    expect(describeLeftoverCommand("tool 0123456789abcdef01234567")).toBe("tool");
+    expect(describeLeftoverCommand("tool a1b2c3d4e5f6")).toBe("tool");
+    expect(describeLeftoverCommand("docker buildx version")).toBe("docker buildx");
+    expect(describeLeftoverCommand("bun run-script")).toBe("bun run-script");
   });
 
   test("a successful leader permits bounded natural descendant teardown", async () => {
