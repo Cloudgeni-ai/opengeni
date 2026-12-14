@@ -1,6 +1,7 @@
-// The guided setup in a real browser (agent-setup-fixture.tsx): checks that a
-// press on Turn on right after typing a focus lands, by mouse, touch and
-// keyboard, with a slow, an instant and a failing save, and that a run now
+// The guided setup in a real browser (agent-setup-fixture.tsx): checks that
+// Turn on lands by mouse, touch and keyboard with no focus in the review,
+// that Incident responder's Alerts / Schedule / When asked stay in view and
+// keep their details, that a run now
 // starts once, that cloud lines use the tool rows' 24px tile, and that every
 // row of the access list (tools, clouds, Slack) has the same hairline. Then
 // screenshots of the card and the review (skipped with
@@ -58,15 +59,6 @@ const calls = (page: Page, name: string) =>
       ).length,
     name,
   );
-const lastRequest = (page: Page, name: string) =>
-  page.evaluate(
-    (wanted) =>
-      (window as unknown as { __setupCalls: unknown[][] }).__setupCalls
-        .filter((call) => call[0] === wanted)
-        .at(-1)?.[1] as { expectedRevision?: number; choice?: { scope?: string | null } },
-    name,
-  );
-
 type Input = "mouse" | "touch" | "keyboard";
 
 async function press(page: Page, input: Input) {
@@ -79,70 +71,149 @@ async function press(page: Page, input: Input) {
   }
 }
 
-/** Type a focus, then press Turn on at once, the way the input does it. */
-async function focusThenTurnOn(input: Input, save: string, width: number) {
-  const label = `${input}, save ${save}, ${width}px`;
-  const page = await open(`view=review&save=${save}`, width, input === "touch");
-  await page.locator("[data-review-focus-edit]").click();
-  await page.locator("[data-review-focus] input").fill("Payments API");
-  const turnOn = page.locator("[data-turn-on]");
-  const before = await turnOn.boundingBox();
-  if (!before) throw new Error("Turn on isn't shown");
-  const x = before.x + before.width / 2;
-  const y = before.y + before.height / 2;
-  if (input === "mouse") {
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    // The field's blur has run by now; Turn on must still be under the pointer.
-    await page.waitForTimeout(80);
-    const during = await turnOn.boundingBox();
-    check(during?.y === before.y, `${label}: Turn on doesn't move between press and release`);
-    await page.mouse.up();
-  } else if (input === "touch") {
-    await page.touchscreen.tap(x, y);
-  } else {
-    await turnOn.focus();
-    await page.keyboard.press("Enter");
-  }
-  if (save === "fail" || save === "fail-once") {
-    await page.waitForTimeout(1200);
-    check((await calls(page, "activateAgentSetup")) === 0, `${label}: nothing turns on`);
-    check(
-      (await page.locator("[data-review-focus] input").inputValue()) === "Payments API",
-      `${label}: the focus stays as typed`,
-    );
-    // Pressed again, without going back into the field: the focus is saved
-    // first, and it turns on only once the server has it.
-    await press(page, input);
-    await page.waitForTimeout(1200);
-    check((await calls(page, "updateAgentSetup")) === 2, `${label}, again: the focus is saved`);
-    if (save === "fail") {
-      check((await calls(page, "activateAgentSetup")) === 0, `${label}, again: nothing turns on`);
-    } else {
-      await page.locator("[data-agent-setup-done]").waitFor({ timeout: 5000 });
-      check((await calls(page, "activateAgentSetup")) === 1, `${label}, again: turned on once`);
-      const activation = await lastRequest(page, "activateAgentSetup");
-      check(activation?.expectedRevision === 2, `${label}, again: on the revision with the focus`);
-    }
-  } else {
-    await page
-      .locator("[data-agent-setup-done]")
-      .waitFor({ timeout: 5000 })
-      .catch(() => undefined);
-    check((await calls(page, "activateAgentSetup")) === 1, `${label}: Turn on turns it on once`);
-    check((await calls(page, "updateAgentSetup")) === 1, `${label}: the focus is saved first`);
-  }
+/** Turn on by mouse, touch or keyboard turns it on once, with no focus field in the review. */
+async function turnOnBy(input: Input, width: number) {
+  const label = `${input}, ${width}px`;
+  const page = await open("view=review", width, input === "touch");
+  check(
+    (await page.locator("[data-review-focus]").count()) === 0,
+    `${label}: the review has no focus`,
+  );
+  await press(page, input);
+  await page
+    .locator("[data-agent-setup-done]")
+    .waitFor({ timeout: 5000 })
+    .catch(() => undefined);
+  check((await calls(page, "activateAgentSetup")) === 1, `${label}: Turn on turns it on once`);
+  check((await calls(page, "updateAgentSetup")) === 0, `${label}: nothing else is saved first`);
   await page.context().close();
 }
 
 try {
   for (const width of process.env.OPENGENI_AGENT_SETUP_SCREENSHOTS_ONLY === "1" ? [] : [900, 390]) {
-    for (const input of ["mouse", "touch", "keyboard"] as const) {
-      for (const save of ["1200", "0", "fail", "fail-once"]) {
-        await focusThenTurnOn(input, save, width);
-      }
-    }
+    for (const input of ["mouse", "touch", "keyboard"] as const) await turnOnBy(input, width);
   }
+
+  // Incident responder: Alerts, Schedule and When asked stay in view. Each
+  // keeps its own time or event when another is picked; nothing is hidden
+  // behind a link, and every option can be reached and picked.
+  for (const width of [1280, 390]) {
+    const page = await open("view=card&template=incident-responder&clouds=none", width);
+    const what = `when ${width}`;
+    const segments = page.locator("[data-setup-when] [role='radio']");
+    await segments.first().waitFor();
+    check(
+      (await segments.allTextContents()).join("/") === "Alerts/Schedule/When asked",
+      `${what}: Alerts, Schedule and When asked are in view`,
+    );
+    const summary = page.locator("[data-setup-when-summary]");
+    const selected = async () =>
+      page.locator("[data-setup-when] [role='radio'][aria-checked='true']").textContent();
+    check(
+      (await selected()) === "Alerts" && (await summary.textContent()) === "When an alert arrives",
+      `${what}: it starts on an alert`,
+    );
+    check(
+      (await page.locator("[data-setup-when-note], [data-setup-when-alternative]").count()) === 0 &&
+        !(await page.locator("[data-setup-when-section]").textContent())?.includes("webhook"),
+      `${what}: no webhook paragraph or link`,
+    );
+    // Its event, then another one; then Schedule with a new time.
+    await page.locator("[aria-label='Change its event']").click();
+    const eventCards = page.locator("[data-setup-events] [role='radio']");
+    check((await eventCards.count()) === 3, `${what}: its event choices are reachable`);
+    await eventCards.nth(1).click();
+    await page.locator("[aria-label='Done: its event']").click();
+    const slackEvent = await summary.textContent();
+    check(slackEvent === "When someone posts in a Slack channel", `${what}: another event is kept`);
+    await segments.nth(1).click();
+    check(
+      (await selected()) === "Schedule" &&
+        /every day at 08:00/i.test((await summary.textContent()) ?? ""),
+      `${what}: Schedule shows its daily 08:00 log check`,
+    );
+    check(
+      (await page
+        .locator("[data-setup-when-section] input, [data-setup-when-section] select")
+        .count()) === 0,
+      `${what}: its time opens only on demand`,
+    );
+    await page.locator("[aria-label='Change its time']").click();
+    await page.locator("[data-setup-when-section] input[placeholder='08:00']").fill("07:30");
+    await page.locator("[aria-label='Done: its time']").click();
+    const scheduled = await summary.textContent();
+    check(/07:30/.test(scheduled ?? ""), `${what}: the new time shows`);
+    // Back and forth: each keeps its own details, in the same place.
+    const box = await page.locator("[data-setup-when]").boundingBox();
+    await segments.nth(0).click();
+    check((await summary.textContent()) === slackEvent, `${what}: back to Alerts keeps its event`);
+    await segments.nth(2).click();
+    check(
+      (await selected()) === "When asked" &&
+        /when you ask/.test((await summary.textContent()) ?? ""),
+      `${what}: When asked says how it runs`,
+    );
+    await segments.nth(1).click();
+    check((await summary.textContent()) === scheduled, `${what}: back to Schedule keeps its time`);
+    const after = await page.locator("[data-setup-when]").boundingBox();
+    check(
+      box?.y === after?.y && box?.width === after?.width,
+      `${what}: the choice stays in the same place`,
+    );
+    // Every segment is a visible, enabled radio a keyboard reaches.
+    for (let index = 0; index < 3; index += 1) {
+      const segment = segments.nth(index);
+      check(
+        (await segment.isVisible()) && (await segment.isEnabled()),
+        `${what}: segment ${index + 1} can be picked`,
+      );
+    }
+    // From the keyboard: back from its pencil into the choice, on to the next, and pick it.
+    await page.locator("[aria-label='Change its time']").focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("ArrowRight");
+    // The control moves focus on the next tick.
+    await page.waitForTimeout(100);
+    await page.keyboard.press("Space");
+    check(
+      (await selected()) === "When asked",
+      `${what}: a keyboard reaches and picks the next one`,
+    );
+    await page.context().close();
+  }
+  // Without event triggers on this server, Alerts says why and can't be picked.
+  const off = await open("view=card&template=incident-responder&clouds=none&events=off", 1280);
+  const alerts = off.locator("[data-setup-when] [role='radio']").first();
+  await alerts.waitFor();
+  check(
+    (await alerts.isDisabled()) || (await alerts.getAttribute("aria-disabled")) === "true",
+    "when, events off: Alerts can't be picked",
+  );
+  check(
+    (await off.locator("[data-setup-events-off]").count()) === 1,
+    "when, events off: it says why",
+  );
+  await off.context().close();
+  // The review says once that the webhook comes when it's turned on; nothing claims it's on.
+  const cueReview = await open("view=review&template=incident-responder&when=alerts", 900);
+  await cueReview.locator("[data-review-when]").waitFor();
+  check(
+    ((await cueReview.locator("[data-agent-setup-review]").textContent()) ?? "").split("webhook")
+      .length === 2,
+    "when, review: one short webhook cue before Turn on",
+  );
+  check(
+    !/Uses [^.]* · /.test((await cueReview.locator("body").textContent()) ?? ""),
+    "when, review: no model line",
+  );
+  await cueReview.context().close();
+  const modelCard = await open("view=card&template=incident-responder&clouds=none", 1280);
+  await modelCard.locator("[data-setup-continue]").waitFor();
+  check(
+    !/Uses [^.]* · /.test((await modelCard.locator("body").textContent()) ?? ""),
+    "card: no model line",
+  );
+  await modelCard.context().close();
 
   // Run now: only when asked, once, for a schedule.
   const runNow = await open("view=review", 900);
@@ -352,9 +423,44 @@ try {
         fullPage: true,
       });
       await card.context().close();
+      // Incident responder's When: Alerts (its event open), Schedule (its time open), When asked.
+      const when = await open(
+        `view=card&template=incident-responder&clouds=none&theme=${theme}`,
+        width,
+      );
+      const segments = when.locator("[data-setup-when] [role='radio']");
+      await segments.first().waitFor();
+      const shot = async (name: string) => {
+        await when.mouse.move(0, 0);
+        await when.waitForTimeout(300);
+        await when.locator("[data-agent-setup-card]").screenshot({
+          path: `${output}/when-${name}-${width}-${theme}.png`,
+        });
+      };
+      await shot("alerts");
+      await when.locator("[aria-label='Change its event']").click();
+      await shot("alerts-event");
+      await when.locator("[aria-label='Done: its event']").click();
+      await segments.nth(1).click();
+      await shot("schedule");
+      await when.locator("[aria-label='Change its time']").click();
+      await shot("schedule-time");
+      await when.locator("[aria-label='Done: its time']").click();
+      await segments.nth(2).click();
+      await shot("manual");
+      await when.context().close();
+      const alertReview = await open(
+        `view=review&template=incident-responder&when=alerts&theme=${theme}`,
+        width,
+      );
+      await alertReview.locator("[data-review-when]").waitFor();
+      await alertReview.waitForTimeout(300);
+      await alertReview.screenshot({
+        path: `${output}/review-alerts-${width}-${theme}.png`,
+        fullPage: true,
+      });
+      await alertReview.context().close();
       const review = await open(`view=review&tools=none&theme=${theme}`, width);
-      await review.locator("[data-review-focus-edit]").click();
-      await review.locator("[data-review-focus] input").fill("Payments API");
       await review.locator("[data-turn-on-run-now]").click();
       await review.waitForTimeout(300);
       await review.screenshot({ path: `${output}/review-${width}-${theme}.png`, fullPage: true });

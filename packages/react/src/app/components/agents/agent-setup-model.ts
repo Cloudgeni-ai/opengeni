@@ -254,17 +254,22 @@ export function agentSetupScheduleSuggestion(
 }
 
 /**
- * What its schedule does instead, for a job that waits on a webhook (alerts):
- * the schedule suggestion's name ("Check the logs every morning"), offered to
- * someone without alerts to send it. Null otherwise.
+ * A job that starts on an alert (a webhook) and can check its logs on a
+ * schedule instead (the Incident responder): its card keeps Alerts, Schedule
+ * and When asked in view, each with its own details.
  */
-export function agentSetupScheduleAlternative(
+export function agentSetupStartsOnAlerts(
   template: Pick<AgentTemplate, "suggestedTriggers"> | null,
-): string | null {
+): boolean {
   const waitsOnWebhook = (template?.suggestedTriggers[0]?.triggers ?? []).some(
     (trigger) => trigger.source.kind === "webhook",
   );
-  return waitsOnWebhook ? (agentSetupScheduleSuggestion(template)?.name ?? null) : null;
+  return waitsOnWebhook && agentSetupScheduleSuggestion(template) !== null;
+}
+
+/** An event that comes in through a webhook: its URL is made in the trigger step after Turn on. */
+export function agentSetupEventIsWebhook(event: AgentSetupEvent | undefined): boolean {
+  return (event?.suggestion?.triggers ?? []).some((trigger) => trigger.source.kind === "webhook");
 }
 
 /** A template schedule (which has no time zone of its own) in the viewer's zone. */
@@ -507,8 +512,9 @@ function connectLines(missing: readonly AgentSetupTool[]): string[] {
 /**
  * The setup chat's hidden instructions for a ready-made agent: connect only
  * what is missing, ask nothing about scope or priorities, take a read-only
- * first look with only the chosen tools, point to the review's focus after
- * that, and leave turning it on to the review.
+ * first look with only the chosen tools (or say there is nothing to look at),
+ * then propose its plan to refine together, and leave turning it on to the
+ * review. Nothing the chat says is claimed as saved.
  */
 export function agentSetupTemplateInstructions(input: {
   template: Pick<AgentTemplate, "name" | "instructions">;
@@ -528,7 +534,7 @@ export function agentSetupTemplateInstructions(input: {
     `- They chose that it runs ${whenForModel(choice, input.events)}.`,
     names.length > 0
       ? `- They chose the tools it uses: ${namesList(names)}. Use only these.`
-      : "- They chose no tools: this is an ordinary chat. Ask them to paste or attach what to look at, and work from that.",
+      : "- They chose no tools, so there is nothing to look at: its plan comes from its job and anything they share here.",
     ...(choice.updates
       ? [`- After each run it posts a short update to ${choice.updates.channel} in Slack.`]
       : []),
@@ -539,12 +545,13 @@ export function agentSetupTemplateInstructions(input: {
           repositories.length > 0
             ? `- It looks at these repositories: ${namesList(repositories)}.`
             : "",
-          choice.scope ? `- They asked it to focus on: ${choice.scope}` : "",
+          choice.scope ? `- It looks at: ${choice.scope}` : "",
           "- Don't ask about its scope or priorities: it works on everything its tools reach. The review under this chat is where they pick its repositories.",
-          "- Then take a first look as this agent and report what you found in a short message. Read only: open no pull requests or issues, post no messages and change nothing, even where its job says it does; it does that once it's turned on.",
-          "- After the first look, say in one sentence that they can add a focus in the review under this chat; only what is saved there is kept.",
+          "- Then take a first look as this agent. Read only: open no pull requests or issues, post no messages and change nothing, even where its job says it does; it does that once it's turned on.",
         ]
       : []),
+    "- Then, in one short message, say what you found (or that there was nothing to look at) and propose its plan: three to five concrete things it will do on its runs here, from what you found and its job. Ask whether that sounds right, and refine it with them in this chat.",
+    "- Its runs follow its own instructions and the choices in the review under this chat. Never say a change made only in this chat is saved.",
     "- Don't create agents, automations, schedules or triggers, and don't turn anything on: the app shows the person a review with Turn on when you finish.",
     "- If they change their choices later in this chat, connect only what is newly missing, and take a new look only when the tools changed.",
   ]

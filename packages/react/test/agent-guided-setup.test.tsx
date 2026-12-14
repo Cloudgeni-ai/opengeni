@@ -403,12 +403,13 @@ test("setup asks when it runs in one sentence and what it has access to, with mo
           starts.push(start);
           return true;
         }}
-        footer="Uses Model · Opengeni credits"
       />
     </AgentsTestHost>,
   );
   const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
   expect(card).not.toBeNull();
+  // No model line: it can't be changed here.
+  expect(card.textContent).not.toMatch(/Uses /u);
   // The job's description shows once, in the header.
   expect(
     (container.textContent ?? "").split("Finds cost, performance and CI improvements").length - 1,
@@ -1685,7 +1686,7 @@ test("an event whose trigger isn't added says so after a reload, and Add its tri
   expect(dialog!.querySelector("[data-agent-trigger-full-form]")).toBeNull();
 });
 
-test("the setup chat asks nothing about scope, and points to the review's focus after the first look", () => {
+test("the setup chat asks nothing about scope, looks first and proposes its plan, never claiming it saved", () => {
   const instructions = model.agentSetupTemplateInstructions({
     template: { name: "Optimizer", instructions: "Find improvements." },
     choice: { ...(WEEKLY as object), tools: ["github.com"] } as never,
@@ -1695,20 +1696,31 @@ test("the setup chat asks nothing about scope, and points to the review's focus 
   expect(instructions).not.toContain("request_human_input");
   expect(instructions).toContain("Don't ask about its scope or priorities");
   expect(instructions).toContain("The review under this chat is where they pick its repositories");
-  // Only the review saves a focus: the chat points there, and doesn't offer to tune it itself.
-  expect(instructions).toContain(
-    "they can add a focus in the review under this chat; only what is saved there is kept.",
-  );
-  expect(instructions).not.toContain("offer in one sentence to tune");
-  expect(instructions).not.toContain("focus on:");
-  // A focus saved in the review (and kept through Change) reaches the next chat.
-  const focused = model.agentSetupTemplateInstructions({
+  expect(instructions).toContain("take a first look as this agent. Read only");
+  expect(instructions).toContain("propose its plan: three to five concrete things it will do");
+  expect(instructions).toContain("Never say a change made only in this chat is saved.");
+  // No focus anywhere.
+  expect(instructions).not.toMatch(/focus/iu);
+  // A scope saved before (an older setup) is still said, and kept.
+  const scoped = model.agentSetupTemplateInstructions({
     template: { name: "Optimizer", instructions: "Find improvements." },
     choice: { ...(WEEKLY as object), tools: ["github.com"], scope: "Payments" } as never,
     events: [],
     tools: [],
   });
-  expect(focused).toContain("- They asked it to focus on: Payments");
+  expect(scoped).toContain("- It looks at: Payments");
+  expect(scoped).not.toMatch(/focus/iu);
+  // Without tools: nothing to look at, said truthfully, and a plan from its job.
+  const none = model.agentSetupTemplateInstructions({
+    template: { name: "Optimizer", instructions: "Find improvements." },
+    choice: { ...(WEEKLY as object), tools: [] } as never,
+    events: [],
+    tools: [],
+  });
+  expect(none).toContain("They chose no tools, so there is nothing to look at");
+  expect(none).toContain("(or that there was nothing to look at) and propose its plan");
+  expect(none).not.toContain("take a first look");
+  expect(none).not.toMatch(/focus/iu);
   // A reviewer's posting level is said once.
   const reviewing = model.agentSetupTemplateInstructions({
     template: { name: "PR reviewer", instructions: "Review." },
@@ -1719,69 +1731,50 @@ test("the setup chat asks nothing about scope, and points to the review's focus 
   expect(reviewing).toContain("- It posts critical issues and bugs.");
 });
 
-test("after the first look the review offers a focus, closed until asked, saved when left", async () => {
-  const client = fakeAgentsClient([], { templates: [optimizer] });
-  const server = withSetupServer(client, WEEKLY);
-  const container = await render(
-    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
-      <AgentSetupReview
-        session={setupSession(WEEKLY)}
-        events={[{ type: "turn.completed" } as never]}
-        onSend={async () => null}
-      />
-    </AgentsTestHost>,
-  );
-  const focus = container.querySelector<HTMLElement>("[data-review-focus]")!;
-  expect(focus.querySelector("h3")?.textContent).toBe("Focus");
-  expect(focus.querySelector("[data-review-focus-summary]")?.textContent).toBe(
-    "Everything it can reach",
-  );
-  expect(focus.querySelector("input")).toBeNull();
-  const edit = () => focus.querySelector<HTMLElement>("[data-review-focus-edit]")!;
-  expect(edit().textContent).toBe("Add focus");
-  // Escape leaves it as it was, and saves nothing.
-  await act(async () => edit().click());
-  let input = focus.querySelector<HTMLInputElement>("input")!;
-  await act(async () => setInputValue(input, "Ignored"));
-  await act(async () => {
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  });
-  await flush();
-  expect(client.calls.some((call) => call[0] === "updateAgentSetup")).toBe(false);
-  expect(focus.querySelector("[data-review-focus-summary]")?.textContent).toBe(
-    "Everything it can reach",
-  );
-  // Enter saves it once, on the server, as the choice's scope.
-  await act(async () => edit().click());
-  input = focus.querySelector<HTMLInputElement>("input")!;
-  expect(input.value).toBe("");
-  await act(async () => setInputValue(input, "  Payments API  "));
-  await act(async () => {
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  });
-  await flush();
-  const saves = client.calls.filter((call) => call[0] === "updateAgentSetup");
-  expect(saves).toHaveLength(1);
-  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
-  expect(focus.querySelector("[data-review-focus-summary]")?.textContent).toBe("Payments API");
-  expect(edit().textContent).toBe("Edit");
+test("the review shows when it runs and what it uses, with no focus, with or without tools", async () => {
+  for (const tools of [["github.com"], []]) {
+    const client = fakeAgentsClient([], { templates: [optimizer] });
+    const choice = { ...WEEKLY, tools };
+    withSetupServer(client, choice);
+    const container = await render(
+      <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+        <AgentSetupReview
+          session={setupSession(choice)}
+          events={[{ type: "turn.completed" } as never]}
+          onSend={async () => null}
+        />
+      </AgentsTestHost>,
+    );
+    const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+    expect(panel).not.toBeNull();
+    expect(panel.querySelector("[data-review-when]")).not.toBeNull();
+    expect(panel.querySelector("[data-review-focus]")).toBeNull();
+    expect(panel.textContent).not.toMatch(/focus|Everything it can reach/iu);
+    expect(panel.querySelector("input[placeholder*='look at first']")).toBeNull();
+    container.remove();
+  }
 });
 
-test("a chat without tools (or that went on without them) still offers a focus in its review", async () => {
+test("a scope saved before is kept through a change in the review and Turn on", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
-  const none = { ...WEEKLY, tools: [] };
-  withSetupServer(client, none);
+  const scoped = { ...WEEKLY, scope: "Payments API" };
+  const server = withSetupServer(client, scoped);
   const container = await render(
     <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
-        session={setupSession(none)}
+        session={setupSession(scoped)}
         events={[{ type: "turn.completed" } as never]}
         onSend={async () => null}
       />
     </AgentsTestHost>,
   );
-  expect(container.querySelector("[data-agent-setup-review]")).not.toBeNull();
-  expect(container.querySelector("[data-review-focus-edit]")?.textContent).toBe("Add focus");
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  expect(panel.textContent).not.toContain("Payments API");
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
+  expect(server.state.agentAdded).toBe(true);
 });
 
 /** A weekly setup's review, with Turn on's run-now trigger answering as `outcome`. */
@@ -1896,163 +1889,7 @@ test("a run now asked for whose schedule can't be found says it didn't start, an
 
 type AccessContextLike = { workspaceGrants: { permissions: string[] }[] };
 
-/**
- * A review whose first save waits until `release`, then saves, fails, or
- * fails once or twice (later saves go through).
- */
-async function focusThenTurnOn(
-  outcome: "saved" | "failed" | "failed-once" | "failed-twice",
-  initial: Record<string, unknown> = WEEKLY,
-  typed = "Payments API",
-) {
-  const client = fakeAgentsClient([], { templates: [optimizer] });
-  const server = withSetupServer(client, initial);
-  const fake = client as typeof client & Record<string, unknown>;
-  const update = fake.updateAgentSetup as (...args: unknown[]) => Promise<unknown>;
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let failures = 0;
-  const allowed = { saved: 0, failed: Infinity, "failed-once": 1, "failed-twice": 2 }[outcome];
-  fake.updateAgentSetup = async (...args: unknown[]) => {
-    await gate;
-    if (failures < allowed) {
-      failures += 1;
-      client.calls.push(["updateAgentSetup", ...args]);
-      throw setupError(503, "unavailable", "The server is busy.");
-    }
-    return update(...args);
-  };
-  const container = await render(
-    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
-      <AgentSetupReview
-        session={setupSession(initial)}
-        events={[{ type: "turn.completed" } as never]}
-        onSend={async () => null}
-      />
-    </AgentsTestHost>,
-  );
-  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
-  const focus = panel.querySelector<HTMLElement>("[data-review-focus]")!;
-  await act(async () => focus.querySelector<HTMLElement>("[data-review-focus-edit]")!.click());
-  const input = focus.querySelector<HTMLInputElement>("input")!;
-  await act(async () => setInputValue(input, typed));
-  // Pressing Turn on first leaves the field (its save starts), then clicks.
-  const turnOn = button(panel, "Turn on");
-  const before = focus.innerHTML;
-  await act(async () => input.blur());
-  // Leaving by pointer keeps the field as it is, so Turn on hasn't moved
-  // between the press and its release.
-  expect(focus.innerHTML).toBe(before);
-  expect(focus.querySelector("input")).toBe(input);
-  expect(button(panel, "Turn on")).toBe(turnOn);
-  await act(async () => turnOn.click());
-  await flush();
-  const activations = () => client.calls.filter((call) => call[0] === "activateAgentSetup");
-  // Nothing is turned on while the change is still saving.
-  expect(activations()).toHaveLength(0);
-  await act(async () => release());
-  await flush();
-  await flush();
-  const saves = () => client.calls.filter((call) => call[0] === "updateAgentSetup");
-  return { client, server, panel, focus, activations, saves };
-}
-
-test("Turn on right after a focus waits for its save, and names the revision that save made", async () => {
-  const { server, activations } = await focusThenTurnOn("saved");
-  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
-  expect(activations()).toHaveLength(1);
-  expect((activations()[0]![3] as { expectedRevision: number }).expectedRevision).toBe(2);
-  expect(server.state.agentAdded).toBe(true);
-});
-
-test("Turn on right after a focus that couldn't be saved turns nothing on, and keeps it as typed", async () => {
-  const { server, focus, activations } = await focusThenTurnOn("failed");
-  expect(activations()).toHaveLength(0);
-  expect(server.state.agentAdded).toBe(false);
-  expect(server.state.revision).toBe(1);
-  expect(focus.querySelector<HTMLInputElement>("input")?.value).toBe("Payments API");
-});
-
-test("pressing Turn on again after a focus couldn't be saved saves it first, then turns it on with it", async () => {
-  const { server, panel, focus, activations, saves } = await focusThenTurnOn("failed-once");
-  expect(activations()).toHaveLength(0);
-  // Pressed again without going back into the field.
-  expect(document.activeElement).not.toBe(focus.querySelector("input"));
-  await act(async () => button(panel, "Turn on").click());
-  await flush();
-  await flush();
-  const last = saves().at(-1)![3] as { choice: { scope: string | null } };
-  expect(last.choice.scope).toBe("Payments API");
-  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
-  expect(activations()).toHaveLength(1);
-  expect((activations()[0]![3] as { expectedRevision: number }).expectedRevision).toBe(2);
-  expect(server.state.agentAdded).toBe(true);
-});
-
-test("pressing Turn on again while the focus still can't be saved turns nothing on", async () => {
-  const { server, panel, focus, activations, saves } = await focusThenTurnOn("failed");
-  // Every press tries the save once more: a failure already reported never
-  // stops the next press without trying.
-  for (const expected of [2, 3, 4]) {
-    await act(async () => button(panel, "Turn on").click());
-    await flush();
-    await flush();
-    expect(saves()).toHaveLength(expected);
-  }
-  expect(activations()).toHaveLength(0);
-  expect(server.state.agentAdded).toBe(false);
-  expect(focus.querySelector<HTMLInputElement>("input")?.value).toBe("Payments API");
-});
-
-test("a focus whose retry also failed is saved and turned on by the next press", async () => {
-  const { server, panel, activations, saves } = await focusThenTurnOn("failed-twice");
-  await act(async () => button(panel, "Turn on").click());
-  await flush();
-  await flush();
-  expect(saves()).toHaveLength(2);
-  expect(activations()).toHaveLength(0);
-  await act(async () => button(panel, "Turn on").click());
-  await flush();
-  await flush();
-  expect(saves()).toHaveLength(3);
-  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
-  expect(activations()).toHaveLength(1);
-  expect((activations()[0]![3] as { expectedRevision: number }).expectedRevision).toBe(2);
-  expect(server.state.agentAdded).toBe(true);
-});
-
-test("a cleared focus that couldn't be saved is cleared by the next Turn on, not kept", async () => {
-  const { server, panel, activations, saves } = await focusThenTurnOn(
-    "failed-once",
-    { ...WEEKLY, scope: "Payments API" },
-    "",
-  );
-  await act(async () => button(panel, "Turn on").click());
-  await flush();
-  await flush();
-  const last = saves().at(-1)![3] as { choice: { scope: string | null } };
-  expect(last.choice.scope).toBeNull();
-  expect((server.state.choice as { scope: string | null }).scope).toBeNull();
-  expect(activations()).toHaveLength(1);
-  expect(server.state.agentAdded).toBe(true);
-});
-
-test("a change from another view stops the Turn on that saves a focus left unsaved", async () => {
-  const { server, panel, activations } = await focusThenTurnOn("failed-once");
-  // Another device changes it before this view hears about it.
-  server.state.choice = { ...WEEKLY, when: { kind: "manual" } };
-  server.state.revision = 2;
-  await act(async () => button(panel, "Turn on").click());
-  await flush();
-  await flush();
-  expect(activations()).toHaveLength(0);
-  expect(server.state.agentAdded).toBe(false);
-  expect((server.state.choice as { when: { kind: string } }).when.kind).toBe("manual");
-});
-
-test("a change from another view still stops a Turn on that follows this view's own save", async () => {
+test("a change from another view stops Turn on, which then shows the latest", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const server = withSetupServer(client, WEEKLY);
   const container = await render(
@@ -2065,23 +1902,18 @@ test("a change from another view still stops a Turn on that follows this view's 
     </AgentsTestHost>,
   );
   const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
-  const focus = panel.querySelector<HTMLElement>("[data-review-focus]")!;
-  await act(async () => focus.querySelector<HTMLElement>("[data-review-focus-edit]")!.click());
-  const input = focus.querySelector<HTMLInputElement>("input")!;
-  await act(async () => setInputValue(input, "Payments API"));
-  await act(async () => input.blur());
-  await flush();
-  expect(server.state.revision).toBe(2);
   // Another device changes it before this view hears about it.
   server.state.choice = { ...WEEKLY, when: { kind: "manual" } };
-  server.state.revision = 3;
+  server.state.revision = 2;
   await act(async () => button(panel, "Turn on").click());
+  await flush();
   await flush();
   const activation = client.calls.find((call) => call[0] === "activateAgentSetup")?.[3] as {
     expectedRevision: number;
   };
-  expect(activation.expectedRevision).toBe(2);
+  expect(activation.expectedRevision).toBe(1);
   expect(server.state.agentAdded).toBe(false);
+  expect(container.querySelector("[data-review-when]")?.textContent).toBe("Only when you ask");
 });
 
 test("tools that fit a source only by a word in their name are suggested, never chosen", () => {
@@ -2201,15 +2033,90 @@ test("a chosen tool that isn't connected connects from the card, and the choices
   window.sessionStorage.clear();
 });
 
-test("without alerts to send it, the incident responder can check the logs every morning", async () => {
-  expect(model.agentSetupScheduleAlternative(incident as never)).toBe(
-    "Check the logs every morning",
-  );
-  expect(model.agentSetupScheduleAlternative(optimizer as never)).toBeNull();
+test("the incident responder keeps Alerts, Schedule and When asked in view, each with its own details", async () => {
+  expect(model.agentSetupStartsOnAlerts(incident as never)).toBe(true);
+  expect(model.agentSetupStartsOnAlerts(optimizer as never)).toBe(false);
+  expect(model.agentSetupStartsOnAlerts(reviewer as never)).toBe(false);
   const client = fakeAgentsClient([], { templates: [incident] });
+  let continued: Record<string, unknown> | null = null;
   const container = await render(
     <AgentsTestHost
       context={setupContext(client, { clientConfig: { eventTriggers: { enabled: true } } })}
+    >
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="incident-responder"
+        startChat={async (start) => {
+          continued = start.metadata as Record<string, unknown>;
+          return true;
+        }}
+      />
+    </AgentsTestHost>,
+  );
+  const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  const segments = () => [
+    ...card.querySelectorAll<HTMLElement>("[data-setup-when] [role='radio']"),
+  ];
+  const summary = () => card.querySelector("[data-setup-when-summary]")?.textContent;
+  // In view from the start, not behind a pencil or a link.
+  expect(segments().map((segment) => segment.textContent)).toEqual([
+    "Alerts",
+    "Schedule",
+    "When asked",
+  ]);
+  expect(segments()[0]!.getAttribute("aria-checked")).toBe("true");
+  expect(summary()).toBe("When an alert arrives");
+  expect(card.querySelector("[data-setup-when-note], [data-setup-when-alternative]")).toBeNull();
+  expect(card.querySelector("[data-setup-when-section]")!.textContent).not.toMatch(/webhook/i);
+  // Its other events are one pencil away.
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change its event']")!.click(),
+  );
+  const eventCards = [...card.querySelectorAll<HTMLElement>("[data-setup-events] [role='radio']")];
+  expect(eventCards.map((entry) => entry.textContent)).toEqual([
+    "When an alert arrives",
+    "When someone posts in a Slack channel",
+    expect.stringContaining("Another event"),
+  ]);
+  await act(async () => eventCards[1]!.click());
+  await act(async () => card.querySelector<HTMLElement>("[aria-label='Done: its event']")!.click());
+  expect(summary()).toBe("When someone posts in a Slack channel");
+  // Schedule: its daily 08:00 log check, its time open only on demand.
+  await act(async () => segments()[1]!.click());
+  expect(summary()).toMatch(/^Every day at 08:00, /u);
+  expect(card.querySelector("[data-setup-when-section] input")).toBeNull();
+  await act(async () => card.querySelector<HTMLElement>("[aria-label='Change its time']")!.click());
+  const time = card.querySelector<HTMLInputElement>(
+    "[data-setup-when-section] input[placeholder='08:00']",
+  )!;
+  await act(async () => setInputValue(time, "07:30"));
+  await act(async () => card.querySelector<HTMLElement>("[aria-label='Done: its time']")!.click());
+  expect(summary()).toMatch(/^Every day at 07:30, /u);
+  // Back and forth: each keeps its own details.
+  await act(async () => segments()[0]!.click());
+  expect(summary()).toBe("When someone posts in a Slack channel");
+  await act(async () => segments()[2]!.click());
+  expect(summary()).toBe("It runs when you ask in its chat, or mention it in another.");
+  expect(
+    card.querySelector("[aria-label='Change its time'], [aria-label='Change its event']"),
+  ).toBeNull();
+  await act(async () => segments()[1]!.click());
+  expect(summary()).toMatch(/^Every day at 07:30, /u);
+  // No model line beside Continue.
+  expect(card.textContent).not.toMatch(/Uses /u);
+  await act(async () => button(card, "Continue").click());
+  await flush();
+  const chosen = (continued as { agentSetup?: { choice?: { when?: unknown } } } | null)?.agentSetup
+    ?.choice?.when as { kind: string; cadence?: { rule: { time: string } } } | undefined;
+  expect(chosen?.kind).toBe("schedule");
+  expect(chosen?.cadence?.rule.time).toBe("07:30");
+});
+
+test("without event triggers, the incident responder's Alerts says why and can't be picked", async () => {
+  const client = fakeAgentsClient([], { templates: [incident] });
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, { clientConfig: { eventTriggers: { enabled: false } } })}
     >
       <AgentSetupPage
         workspaceId={WORKSPACE_ID}
@@ -2219,16 +2126,37 @@ test("without alerts to send it, the incident responder can check the logs every
     </AgentsTestHost>,
   );
   const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
-  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toBe(
-    "When an alert arrives",
+  const alerts = card.querySelector<HTMLElement>("[data-setup-when] [role='radio']")!;
+  expect(alerts.textContent).toBe("Alerts");
+  expect(alerts.hasAttribute("disabled") || alerts.getAttribute("aria-disabled") === "true").toBe(
+    true,
   );
-  const alternative = card.querySelector<HTMLElement>("[data-setup-when-alternative]")!;
-  expect(alternative.textContent).toBe("No alerts to send it? Check the logs every morning");
-  await act(async () => alternative.querySelector<HTMLElement>("button")!.click());
-  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toMatch(
-    /^Every day at 08:00, /u,
+  expect(alerts.getAttribute("aria-checked")).toBe("false");
+  expect(card.querySelector("[data-setup-events-off]")).not.toBeNull();
+});
+
+test("the review says once that an alert's webhook comes when it's turned on", async () => {
+  const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
+  const client = fakeAgentsClient([], { templates: [incident] });
+  withSetupServer(client, alert, "incident-responder");
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        ...GITHUB_ON,
+        clientConfig: { eventTriggers: { enabled: true } },
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(alert, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
   );
-  expect(card.querySelector("[data-setup-when-alternative]")).toBeNull();
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  expect(panel.querySelector("[data-review-when]")?.textContent).toBe("When an alert arrives");
+  expect(panel.textContent).toContain("You get its webhook URL when you turn it on.");
+  expect(panel.textContent!.split("webhook")).toHaveLength(2);
 });
 
 test("a trigger's failure reads as the server's sentence, never a raw API error", () => {

@@ -6,7 +6,7 @@
  * chat, where only the missing connections it uses are asked for and, for
  * a ready-made agent, a review turns it on.
  */
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { ArrowUpIcon, BotIcon } from "lucide-react";
 import {
   agentInitialsAvatar,
@@ -42,7 +42,7 @@ import {
   agentSetupDefaultCadence,
   agentSetupDescribedInstructions,
   agentSetupEvents,
-  agentSetupScheduleAlternative,
+  agentSetupStartsOnAlerts,
   agentSetupTemplatePosts,
   agentSetupTemplateInstructions,
   agentSuggestedWhen,
@@ -227,7 +227,6 @@ export function AgentSetupPage({
   templateKey,
   describe,
   startChat,
-  footer,
   startUnavailable,
   onConnect,
 }: {
@@ -236,8 +235,6 @@ export function AgentSetupPage({
   describe?: string | undefined;
   /** Starts the setup chat and opens it; false when it couldn't (and said why). */
   startChat: (start: AgentSetupStart) => Promise<boolean>;
-  /** Quiet words beside Continue: the model the chat uses and who pays. */
-  footer?: ReactNode | undefined;
   /** Why a chat can't start here (no model), if so. */
   startUnavailable?: string | null | undefined;
   /** Connects one tool and comes back to this page (its usual sign-in); the card keeps its draft. */
@@ -298,7 +295,6 @@ export function AgentSetupPage({
             template={template}
             addedId={addedId}
             startChat={startChat}
-            footer={footer}
             startUnavailable={startUnavailable}
             onConnect={onConnect}
           />
@@ -315,7 +311,6 @@ export function AgentSetupPage({
         template={null}
         addedId={null}
         startChat={startChat}
-        footer={footer}
         startUnavailable={startUnavailable}
         onConnect={onConnect}
       />
@@ -329,7 +324,6 @@ function AgentSetupSubject({
   describe,
   addedId,
   startChat,
-  footer,
   startUnavailable,
   onConnect,
 }: {
@@ -338,7 +332,6 @@ function AgentSetupSubject({
   describe?: string | undefined;
   addedId: string | null;
   startChat: (start: AgentSetupStart) => Promise<boolean>;
-  footer?: ReactNode | undefined;
   startUnavailable?: string | null | undefined;
   onConnect?: ((tool: AgentSetupTool) => void) | undefined;
 }) {
@@ -482,7 +475,7 @@ function AgentSetupSubject({
             eventsEnabled={eventsEnabled}
             tools={tools}
             defaultCadence={defaultCadence}
-            scheduleAlternative={agentSetupScheduleAlternative(template)}
+            startsOnAlerts={agentSetupStartsOnAlerts(template)}
             postsDefault={agentSetupTemplatePosts(template)}
             suggested={(template?.setup?.connections ?? []).map((connection) =>
               connection.provider.trim().toLowerCase(),
@@ -490,7 +483,7 @@ function AgentSetupSubject({
             sources={template?.setup?.sources}
             busy={busy}
             disabled={Boolean(startUnavailable)}
-            footer={startUnavailable ?? footer}
+            footer={startUnavailable}
             onConnect={
               onConnect
                 ? (tool, next) => {

@@ -1,8 +1,10 @@
 /**
  * Set up an agent in a few short questions, each one sentence with a pencil
  * that opens its editor. When should it run? The job's own start (a pull
- * request opening, every Monday at 09:00 in the person's time zone, an alert
- * arriving; without alerts, the logs every morning). What should it have
+ * request opening, every Monday at 09:00 in the person's time zone). A job
+ * that starts on an alert keeps Alerts, Schedule (its daily log check) and
+ * When asked in view, each keeping its own details when another is picked;
+ * its webhook is made in the trigger step after Turn on. What should it have
  * access to? Only what matters for its job: its own connections (its
  * repositories right under GitHub), the tools connected here that fit its
  * sources (suggested, off until chosen), and the clouds it reads through the
@@ -68,8 +70,6 @@ const NO_SUGGESTIONS: readonly string[] = [];
 const NO_SOURCES: readonly SetupSource[] = [];
 const MANUAL_NOTE = "It runs when you ask in its chat, or mention it in another.";
 const OTHER_EVENT_NOTE = "Pick its source, event and filters when you turn it on.";
-const WEBHOOK_NOTE =
-  "Needs a webhook: you get its URL when you turn it on, to add in the tool that sends the alerts.";
 
 /** The card's choices as they stand, and the rows it shows: kept while the person connects a tool. */
 export interface AgentSetupDraft {
@@ -163,7 +163,7 @@ export function AgentSetupCard({
   eventsEnabled = true,
   tools,
   defaultCadence,
-  scheduleAlternative = null,
+  startsOnAlerts = false,
   postsDefault = null,
   suggested = NO_SUGGESTIONS,
   sources = NO_SOURCES,
@@ -185,10 +185,10 @@ export function AgentSetupCard({
   /** Where Schedule starts when the choice has none. */
   defaultCadence: CadenceValue;
   /**
-   * What its schedule does instead of a webhook it waits on ("Check the logs
-   * every morning"): offered under the webhook note, for someone without alerts.
+   * A job that starts on an alert and can check its logs on a schedule
+   * instead: Alerts, Schedule and When asked stay in view, not behind a pencil.
    */
-  scheduleAlternative?: string | null | undefined;
+  startsOnAlerts?: boolean | undefined;
   /** What a reviewer posts by default; null when its job offers no such choice. */
   postsDefault?: AgentSetupPosts | null | undefined;
   /** Its job's own connections (a template's), shown first, switched off unless chosen. */
@@ -198,7 +198,7 @@ export function AgentSetupCard({
   busy?: boolean | undefined;
   /** Continue can't run yet (the footer says why). */
   disabled?: boolean | undefined;
-  /** Quiet words beside Continue (the model the chat uses). */
+  /** Beside Continue: why it can't start yet, or a way back (Cancel). */
   footer?: ReactNode | undefined;
   /**
    * Connect a chosen tool here, before the chat starts: the page keeps the
@@ -292,7 +292,7 @@ export function AgentSetupCard({
   const kinds = [
     {
       value: "event" as const,
-      label: "Event",
+      label: startsOnAlerts ? "Alerts" : "Event",
       ...(eventsEnabled ? {} : { disabled: true, disabledReason: AGENT_SETUP_EVENTS_OFF }),
     },
     { value: "schedule" as const, label: "Schedule" },
@@ -311,17 +311,44 @@ export function AgentSetupCard({
     when.kind === "schedule"
       ? `${agentSetupWhenSentence(when, events)}, ${timeZoneLabel(when.cadence.timeZone)}`
       : agentSetupWhenSentence(when, events);
-  const webhook =
-    when.kind === "event" &&
-    (event?.suggestion?.triggers ?? []).some((trigger) => trigger.source.kind === "webhook");
   const whenNote =
-    when.kind === "manual"
+    when.kind === "manual" && !startsOnAlerts
       ? MANUAL_NOTE
-      : webhook
-        ? WEBHOOK_NOTE
-        : when.kind === "event" && event?.key === AGENT_SETUP_OTHER_EVENT && !editingWhen
-          ? OTHER_EVENT_NOTE
-          : null;
+      : when.kind === "event" && event?.key === AGENT_SETUP_OTHER_EVENT && !editingWhen
+        ? OTHER_EVENT_NOTE
+        : null;
+  const pickKind = (next: Kind) => {
+    setKind(next);
+    if (next === "event" && event) pickEvent(event.key);
+  };
+  const whenEditor =
+    kind === "event" ? (
+      <div data-setup-events="">
+        <ChoiceCards
+          variant="list"
+          aria-label="Event"
+          value={event?.key ?? ""}
+          onValueChange={pickEvent}
+        >
+          {events.map((entry) => (
+            <ChoiceCard
+              key={entry.key}
+              value={entry.key}
+              title={entry.name}
+              description={entry.key === AGENT_SETUP_OTHER_EVENT ? OTHER_EVENT_NOTE : undefined}
+            />
+          ))}
+        </ChoiceCards>
+      </div>
+    ) : kind === "schedule" ? (
+      <CadencePicker
+        aria-labelledby={headingId}
+        value={cadence}
+        onChange={setCadence}
+        frequencies={["daily", "weekdays", "weekly", "monthly"]}
+        previewCount={1}
+      />
+    ) : null;
   // The job's own event (a pull request opening), said when events can't run here.
   const jobEvent = events.find((entry) => entry.key.startsWith("template:")) ?? null;
 
@@ -493,34 +520,13 @@ export function AgentSetupCard({
       className="overflow-hidden rounded-[14px] border border-border bg-surface"
     >
       <div className="flex flex-col gap-3 px-4 pt-3.5 pb-4" data-setup-when-section="">
-        <div className="flex min-w-0 items-start gap-2">
-          <div className="min-w-0 flex-1">
+        {startsOnAlerts ? (
+          // Its three ways to run stay in view; each keeps its own time or
+          // event while another is picked, and only its details open on demand.
+          <>
             <h3 id={headingId} className="m-0 text-xs font-medium text-fg-muted">
               When should it run?
             </h3>
-            {editingWhen ? null : (
-              <p
-                className="m-0 pt-1 text-sm leading-5 font-medium text-fg"
-                data-setup-when-summary=""
-              >
-                {whenSentence}
-              </p>
-            )}
-          </div>
-          {editingWhen ? (
-            <DoneButton label="Done: When should it run?" onDone={() => setEditingWhen(false)} />
-          ) : (
-            <IconButton
-              label="Change when it runs"
-              data-setup-when-change=""
-              onClick={() => setEditingWhen(true)}
-            >
-              <PencilIcon />
-            </IconButton>
-          )}
-        </div>
-        {editingWhen ? (
-          <>
             <SegmentedControl<Kind>
               aria-labelledby={headingId}
               size="sm"
@@ -528,61 +534,89 @@ export function AgentSetupCard({
               options={kinds}
               value={kind}
               onValueChange={(next) => {
-                setKind(next);
-                if (next === "event" && event) pickEvent(event.key);
+                setEditingWhen(false);
+                pickKind(next);
               }}
               data-setup-when=""
             />
-            {kind === "event" ? (
-              <div data-setup-events="">
-                <ChoiceCards
-                  variant="list"
-                  aria-label="Event"
-                  value={event?.key ?? ""}
-                  onValueChange={pickEvent}
+            <div className="flex min-h-8 min-w-0 items-center gap-2">
+              {editingWhen ? (
+                <span className="min-w-0 flex-1" />
+              ) : (
+                <p
+                  className={`m-0 min-w-0 flex-1 text-sm leading-5 ${kind === "manual" ? "text-fg-muted" : "font-medium text-fg"}`}
+                  data-setup-when-summary=""
                 >
-                  {events.map((entry) => (
-                    <ChoiceCard
-                      key={entry.key}
-                      value={entry.key}
-                      title={entry.name}
-                      description={
-                        entry.key === AGENT_SETUP_OTHER_EVENT ? OTHER_EVENT_NOTE : undefined
-                      }
-                    />
-                  ))}
-                </ChoiceCards>
+                  {kind === "manual" ? MANUAL_NOTE : whenSentence}
+                </p>
+              )}
+              {kind === "manual" ? null : editingWhen ? (
+                <DoneButton
+                  label={kind === "event" ? "Done: its event" : "Done: its time"}
+                  onDone={() => setEditingWhen(false)}
+                />
+              ) : (
+                <IconButton
+                  label={kind === "event" ? "Change its event" : "Change its time"}
+                  data-setup-when-change=""
+                  onClick={() => setEditingWhen(true)}
+                >
+                  <PencilIcon />
+                </IconButton>
+              )}
+            </div>
+            {editingWhen ? whenEditor : null}
+          </>
+        ) : (
+          <>
+            <div className="flex min-w-0 items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <h3 id={headingId} className="m-0 text-xs font-medium text-fg-muted">
+                  When should it run?
+                </h3>
+                {editingWhen ? null : (
+                  <p
+                    className="m-0 pt-1 text-sm leading-5 font-medium text-fg"
+                    data-setup-when-summary=""
+                  >
+                    {whenSentence}
+                  </p>
+                )}
               </div>
-            ) : kind === "schedule" ? (
-              <CadencePicker
-                aria-labelledby={headingId}
-                value={cadence}
-                onChange={setCadence}
-                frequencies={["daily", "weekdays", "weekly", "monthly"]}
-                previewCount={1}
-              />
+              {editingWhen ? (
+                <DoneButton
+                  label="Done: When should it run?"
+                  onDone={() => setEditingWhen(false)}
+                />
+              ) : (
+                <IconButton
+                  label="Change when it runs"
+                  data-setup-when-change=""
+                  onClick={() => setEditingWhen(true)}
+                >
+                  <PencilIcon />
+                </IconButton>
+              )}
+            </div>
+            {editingWhen ? (
+              <>
+                <SegmentedControl<Kind>
+                  aria-labelledby={headingId}
+                  size="sm"
+                  fullWidth
+                  options={kinds}
+                  value={kind}
+                  onValueChange={pickKind}
+                  data-setup-when=""
+                />
+                {whenEditor}
+              </>
             ) : null}
           </>
-        ) : null}
+        )}
         {whenNote ? (
           <p className="m-0 text-xs leading-[18px] text-fg-muted" data-setup-when-note="">
             {whenNote}
-          </p>
-        ) : null}
-        {webhook && scheduleAlternative ? (
-          // Someone without alerts to send can have it read the logs on a schedule instead.
-          <p className="m-0 text-xs leading-[18px] text-fg-muted" data-setup-when-alternative="">
-            No alerts to send it?{" "}
-            <button
-              type="button"
-              className="cursor-pointer rounded-sm font-medium text-fg underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-hidden"
-              onClick={() => {
-                setKind("schedule");
-                setCadence(defaultCadence);
-              }}
-            >
-              {scheduleAlternative}
-            </button>
           </p>
         ) : null}
         {!eventsEnabled && jobEvent ? (

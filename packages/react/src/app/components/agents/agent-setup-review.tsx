@@ -69,8 +69,9 @@ import {
   agentSetupOf,
   agentSetupPostsSentence,
   agentSetupRepositories,
-  agentSetupScheduleAlternative,
+  agentSetupEventIsWebhook,
   agentSetupScheduleSuggestion,
+  agentSetupStartsOnAlerts,
   agentSetupTemplatePosts,
   agentSetupToConnect,
   agentSetupWhenSentence,
@@ -233,9 +234,12 @@ function whenDetail(choice: AgentSetupChoice, events: readonly AgentSetupEvent[]
   if (choice.when.kind === "event") {
     const key = choice.when.key;
     const event = events.find((entry) => entry.key === key);
-    const confirm = event?.suggestion
-      ? "You confirm the event's details when you turn it on."
-      : "You pick its source, event and filters when you turn it on.";
+    // An alert's webhook is made in the trigger step right after Turn on.
+    const confirm = agentSetupEventIsWebhook(event)
+      ? "You get its webhook URL when you turn it on."
+      : event?.suggestion
+        ? "You confirm the event's details when you turn it on."
+        : "You pick its source, event and filters when you turn it on.";
     return [reports, confirm].filter(Boolean).join(" ");
   }
   return reports;
@@ -298,19 +302,9 @@ function AgentSetupChatParts({
   // this window comes back into view; a stale save still gets a 409.
   const setupKey = JSON.stringify(session.metadata?.[AGENT_SETUP_METADATA_KEY] ?? null);
   const [setup, setSetup] = useState<AgentSetup | null | undefined>(undefined);
-  // The newest setup the server confirmed, readable at once (before a render),
-  // so Turn on can check what was really saved.
-  const confirmed = useRef<AgentSetup | null>(null);
   const keep = useCallback((next: AgentSetup) => {
-    if (!confirmed.current || confirmed.current.revision <= next.revision) {
-      confirmed.current = next;
-    }
     setSetup((current) => (current && current.revision > next.revision ? current : next));
   }, []);
-  const confirmedChoice = useCallback(
-    () => (confirmed.current ? parseAgentSetupChoice(confirmed.current.choice) : null),
-    [],
-  );
   const refetch = useCallback(
     () => client.getAgentSetup(workspaceId, session.id).then(keep),
     [client, keep, session.id, workspaceId],
@@ -506,7 +500,6 @@ function AgentSetupChatParts({
       onSetup={keep}
       saveChoice={saveChoice}
       settledRevision={settledRevision}
-      confirmedChoice={confirmedChoice}
     />
   );
 }
@@ -601,7 +594,6 @@ function AgentSetupReviewBody({
   onSetup,
   saveChoice,
   settledRevision,
-  confirmedChoice,
 }: {
   session: SetupSession;
   events: readonly Pick<SessionEvent, "type">[];
@@ -615,8 +607,6 @@ function AgentSetupReviewBody({
   onSetup: (next: AgentSetup) => void;
   saveChoice: (next: AgentSetupChoice) => Promise<void>;
   settledRevision: (base: number) => Promise<number>;
-  /** The choice as the server last confirmed it, after this view's saves. */
-  confirmedChoice: () => AgentSetupChoice | null;
 }) {
   const context = useAppContext();
   const { client, accessContext } = context;
@@ -630,25 +620,6 @@ function AgentSetupReviewBody({
   const [nameIssue, setNameIssue] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState("");
   const [addedName, setAddedName] = useState<string | null>(null);
-  // Its focus (the choice's scope), offered quietly after the first look:
-  // closed until Add focus or Edit, saved when the field is left.
-  const [focusOpen, setFocusOpen] = useState(false);
-  const [focusDraft, setFocusDraftState] = useState(choice.scope ?? "");
-  // The same, readable by Turn on without waiting for a render.
-  const focusEdit = useRef<{ open: boolean; draft: string }>({
-    open: false,
-    draft: choice.scope ?? "",
-  });
-  const setFocusDraft = (draft: string) => {
-    focusEdit.current.draft = draft;
-    setFocusDraftState(draft);
-  };
-  const showFocus = (open: boolean) => {
-    focusEdit.current.open = open;
-    setFocusOpen(open);
-  };
-  const focusCancelled = useRef(false);
-  const focusClosing = useRef(false);
   // What turning it on did, in this view; null when it was found already added.
   const [outcome, setOutcome] = useState<"on" | "no_trigger" | null>(null);
   // A new schedule can also run once right away, only when the person asks.
@@ -815,7 +786,7 @@ function AgentSetupReviewBody({
           eventsEnabled={eventsEnabled}
           tools={tools}
           defaultCadence={defaultCadence}
-          scheduleAlternative={agentSetupScheduleAlternative(template)}
+          startsOnAlerts={agentSetupStartsOnAlerts(template)}
           postsDefault={agentSetupTemplatePosts(template)}
           suggested={(template.setup?.connections ?? []).map((connection) =>
             connection.provider.trim().toLowerCase(),
@@ -885,21 +856,11 @@ function AgentSetupReviewBody({
     turning.current = true;
     setBusy(true);
     try {
-      // A change still saving (a field left by this very click) goes first;
-      // if it couldn't be saved, nothing is turned on.
+      // A change still saving (repositories, an approval) goes first; if it
+      // couldn't be saved, nothing is turned on.
       let expectedRevision: number;
       try {
         expectedRevision = await settledRevision(setup.revision);
-        // A focus typed but not saved (its save failed, or it was cleared)
-        // is saved first, and Turn on goes ahead only once the server has it.
-        const edit = focusEdit.current;
-        const saved = confirmedChoice() ?? choice;
-        const typed = edit.draft.trim() || null;
-        if (edit.open && typed !== saved.scope) {
-          await saveChoice({ ...saved, scope: typed });
-          expectedRevision = await settledRevision(setup.revision);
-          if ((confirmedChoice()?.scope ?? null) !== typed) throw new Error("focus not saved");
-        }
       } catch {
         // This message reports the failure, so it doesn't stop the next
         // press too: that one tries the save again.
@@ -1022,28 +983,6 @@ function AgentSetupReviewBody({
 
   const usesGitHub = choice.tools.includes(AGENT_SETUP_GITHUB);
   const slack = toolOf(AGENT_SETUP_SLACK);
-  const saveFocus = () => {
-    // Enter and Escape close the field. Leaving it by pointer keeps it open,
-    // so nothing moves under a press (on Turn on, say) before it lands.
-    if (focusClosing.current) {
-      focusClosing.current = false;
-      showFocus(false);
-    }
-    if (focusCancelled.current) {
-      focusCancelled.current = false;
-      setFocusDraft(choice.scope ?? "");
-      return;
-    }
-    const next = focusDraft.trim() || null;
-    if (next === choice.scope) return;
-    const typed = focusDraft;
-    void saveChoice({ ...choice, scope: next }).catch((failure) => {
-      // Kept as typed, to try again.
-      toast.error("Couldn't save its focus", { description: userErrorText(failure) });
-      setFocusDraft(typed);
-      showFocus(true);
-    });
-  };
   return (
     <>
       <section
@@ -1157,62 +1096,6 @@ function AgentSetupReviewBody({
             </div>
           </div>
         ) : null}
-        <div className="border-t border-border px-4 pt-3 pb-3" data-review-focus="">
-          <div className="flex min-w-0 items-start gap-2">
-            <div className="min-w-0 flex-1">
-              <h3 className="m-0 text-xs font-medium text-fg-muted">
-                {focusOpen ? (
-                  <label htmlFor={`agent-setup-focus-${session.id}`}>Focus</label>
-                ) : (
-                  "Focus"
-                )}
-              </h3>
-              {focusOpen ? null : (
-                <p
-                  className={`m-0 pt-1 text-sm ${choice.scope ? "text-fg" : "text-fg-muted"}`}
-                  data-review-focus-summary=""
-                >
-                  {choice.scope ?? "Everything it can reach"}
-                </p>
-              )}
-            </div>
-            {focusOpen ? null : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="pointer-coarse:h-11"
-                data-review-focus-edit=""
-                onClick={() => {
-                  setFocusDraft(choice.scope ?? "");
-                  showFocus(true);
-                }}
-              >
-                {choice.scope ? "Edit" : "Add focus"}
-              </Button>
-            )}
-          </div>
-          {focusOpen ? (
-            <Input
-              id={`agent-setup-focus-${session.id}`}
-              className="mt-2"
-              autoFocus
-              value={focusDraft}
-              placeholder="Projects, services or areas to look at first"
-              maxLength={500}
-              onChange={(event) => setFocusDraft(event.target.value)}
-              onKeyDown={(event) => {
-                // Leaving the field saves it (once); Escape leaves it unchanged.
-                if (event.key === "Escape") focusCancelled.current = true;
-                if (event.key === "Enter" || event.key === "Escape") {
-                  focusClosing.current = true;
-                  event.currentTarget.blur();
-                }
-              }}
-              onBlur={saveFocus}
-            />
-          ) : null}
-        </div>
         {guardrails.length > 0 ? (
           <div className="border-t border-border px-4 pt-3 pb-2">
             <h3 className="m-0 text-xs font-medium text-fg-muted">Approvals</h3>

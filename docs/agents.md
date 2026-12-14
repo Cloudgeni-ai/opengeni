@@ -1001,20 +1001,24 @@ should do" box, then the Ready-made cards). Code:
   does and looks at. **When should it
   run?** is one sentence for its first suggested trigger ("When a pull
   request opens", "Every Monday at 09:00, Oslo time" in the viewer's time
-  zone, "When an alert arrives"), with a pencil (**Change when it runs**)
+  zone), with a pencil (**Change when it runs**)
   that opens the editor: Event / Schedule / When asked. Event lists the
   template's own event suggestions (PR reviewer: a pull request opening, or
   being mentioned on one), or the common triggers when it has none (and for
   a described agent), then **Another event**, as one radio list. Starting on
-  an event turns on the app it listens to (GitHub for a pull request). An
-  event that comes in through a webhook says so: its URL is made when the
-  agent is turned on, to add in the tool that sends the alerts. Where the
+  an event turns on the app it listens to (GitHub for a pull request). Where the
   server doesn't run event triggers (`OPENGENI_EVENT_TRIGGERS_ENABLED` off),
   Event can't be picked and says why, and a job whose first suggestion is an
   event says it can't start on it there; it never quietly becomes When
-  asked. Incident responder, which starts on an alert, also offers **No
-  alerts to send it? Check the logs every morning** (its daily 08:00
-  suggestion). A described agent starts on the schedule its words name ("every
+  asked. Incident responder, which starts on an alert and can check its logs
+  daily instead, keeps **Alerts / Schedule / When asked** in view: Alerts
+  shows its event ("When an alert arrives") with a pencil for its other
+  events, Schedule its daily 08:00 log check with a pencil for the time, and
+  each keeps its own details when another is picked. Its webhook is made in
+  the trigger step right after Turn on, which shows its URL; the review says
+  so once ("You get its webhook URL when you turn it on."), and closing that
+  step leaves it added with **Add its trigger** to try again. The card shows
+  no model line. A described agent starts on the schedule its words name ("every
   Friday" is every Friday at 09:00), else When asked.
 - **What should it have access to?** lists only what matters for the job:
   its template's own connections (off unless already connected), with
@@ -1074,9 +1078,11 @@ should do" box, then the Ready-made cards). Code:
   ask first), whatever its instructions say. That floor covers connections,
   not cloud access: the chat can use the workspace's default cloud identity,
   and only its instructions ask it to change nothing there. The chat doesn't ask
-  about scope or priorities: the review is where repositories are chosen, and
-  after its first look it says in one sentence that a focus can be added in
-  the review (only what is saved there is kept). A
+  about scope or priorities: the review is where repositories are chosen.
+  After its first look (or, without tools, saying there was nothing to look
+  at) it proposes its plan, three to five concrete things it will do on its
+  runs, and refines it with the person in the chat; it never says a change
+  made only in the chat is saved. A
   described agent follows the bundled `agents` Skill with exactly the chosen
   trigger; it is saved when the person confirms there, as before. Its tools
   reach that Skill as words: only the setup chat itself runs under the
@@ -1086,17 +1092,14 @@ should do" box, then the Ready-made cards). Code:
   creator sees a review under the chat: **How <agent> runs**, when it runs,
   what it uses (Connected or Not connected, Slack updates as their own row),
   **Repositories it looks at** when it uses GitHub, **What it posts** for PR
-  reviewer, **Focus** (closed, "Everything it can reach", until **Add focus**;
-  saved as `scope` when the field is left, kept through Change, and written
-  as "What to look at" at Turn on; for every chat, also one that went on
-  without its tools; leaving the field by pointer keeps it open, so nothing
-  moves under a press on Turn on, while Enter and Escape close it), its
+  reviewer, its
   template's **Approvals** for the tools it uses
   (Allow / Ask first / Block, from `setup.wontDoWithoutAsking`, kept per
   guardrail), and **Turn on**. Each change there is saved on the server.
   A view's saves run one after another, each on the revision its last save
-  returned; **Turn on** waits for a change still saving (a field left by that
-  click) and turns nothing on if it couldn't be saved.
+  returned; **Turn on** waits for a change still saving and turns nothing on
+  if it couldn't be saved. There is no Focus: a `scope` saved by an older
+  setup is kept and still written as "What to look at" at Turn on.
   For a schedule, **Also run it now** (off by default) turns the button into
   **Turn on and run now**: once the agent and its schedule are on, it calls
   `triggerScheduledTask` on that schedule with the fixed `triggerId`

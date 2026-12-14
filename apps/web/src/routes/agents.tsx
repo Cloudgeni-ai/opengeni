@@ -138,13 +138,6 @@ export function AgentSetupRoute({
             connectVia: tool.connectVia ?? null,
           })
         }
-        footer={
-          model ? (
-            <>
-              Uses {model.label} · {model.paymentSource}
-            </>
-          ) : undefined
-        }
       />
     </ContentPage>
   );

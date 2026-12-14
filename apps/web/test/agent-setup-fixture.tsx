@@ -2,7 +2,7 @@
 // the setup chat's review, with an in-memory client. Nothing reaches a server.
 // `?view=card|review`, `&template=<key>`, `&theme=light|dark`,
 // `&save=<ms>|fail|fail-once` (how a review save answers), `&tools=none`,
-// `&when=manual`, `&events=off` (a server without event triggers),
+// `&when=manual|alerts` (alerts: its first event), `&events=off` (a server without event triggers),
 // `&clouds=<comma-separated clouds with a default identity>` (or `none`), as
 // seen by an admin.
 // `window.__setupCalls` lists the client calls.
@@ -57,13 +57,15 @@ const choice = {
   when:
     params.get("when") === "manual"
       ? { kind: "manual" }
-      : {
-          kind: "schedule",
-          cadence: {
-            rule: { frequency: "weekly", days: ["mon"], time: "09:00" },
-            timeZone: "Europe/Oslo",
+      : params.get("when") === "alerts"
+        ? { kind: "event", key: "template:0" }
+        : {
+            kind: "schedule",
+            cadence: {
+              rule: { frequency: "weekly", days: ["mon"], time: "09:00" },
+              timeZone: "Europe/Oslo",
+            },
           },
-        },
   tools: params.get("tools") === "none" ? [] : ["github.com"],
   updates: null,
   repositories: [],
@@ -201,7 +203,6 @@ function Screen() {
       workspaceId={WORKSPACE_ID}
       templateKey={template.key}
       startChat={async () => true}
-      footer="Uses GPT-6.3 Astra · ChatGPT plan"
     />
   );
 }
