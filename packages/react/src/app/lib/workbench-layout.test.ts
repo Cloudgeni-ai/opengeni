@@ -6,21 +6,26 @@ import {
   PANE_MIN_WIDTH,
   SINGLE_PAGE,
   closePagePane,
+  canAddPane,
   dragDivider,
   fitShares,
   fits,
+  fitToRoom,
   followRoute,
   layoutRects,
   leaves,
+  MAX_PANES,
   minimumSize,
   movePane,
   neighbourOf,
+  panesInPageOrder,
   parseLayout,
   parseStoredWorkbench,
   removePane,
   replaceItem,
   resizeSplit,
   splitPane,
+  swapPanes,
   zoneAt,
   zoneRect,
   type LayoutNode,
@@ -62,9 +67,9 @@ describe("splitting", () => {
     expect(shape(splitPane(SINGLE_PAGE, PAGE_PANE_ID, "top", leaf("a", chat(CHAT_A)))!)).toBe(
       "col(a,P)",
     );
-    expect(sizesOf(splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!)).toEqual(
-      [0.5, 0.5],
-    );
+    expect(
+      sizesOf(splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!),
+    ).toEqual([0.5, 0.5]);
   });
 
   test("splits nest any way, and a split in its parent's direction joins the parent", () => {
@@ -95,7 +100,10 @@ describe("closing", () => {
     // The one before it takes the room.
     expect(sizesOf(closedMiddle)).toEqual([0.8, 0.2]);
     // The first takes from the one after it.
-    const firstGone = removePane({ ...three, children: [leaf("a", chat(CHAT_A)), SINGLE_PAGE, leaf("b", chat(CHAT_B))] }, "a");
+    const firstGone = removePane(
+      { ...three, children: [leaf("a", chat(CHAT_A)), SINGLE_PAGE, leaf("b", chat(CHAT_B))] },
+      "a",
+    );
     expect(sizesOf(firstGone)).toEqual([0.8, 0.2]);
     expect(removePane(removePane(three, "a"), "b")).toEqual(SINGLE_PAGE);
     // The page's pane can't be removed this way.
@@ -206,7 +214,11 @@ describe("sizes", () => {
     expect(wider.map((size) => Math.round(size * 1500))).toEqual([600, 400, 500]);
     // Past the next pane's minimum it stops there.
     const far = dragDivider(three, 0, 990, 1500);
-    expect(far.map((size) => Math.round(size * 1500))).toEqual([1000 - PANE_MIN_WIDTH, PANE_MIN_WIDTH, 500]);
+    expect(far.map((size) => Math.round(size * 1500))).toEqual([
+      1000 - PANE_MIN_WIDTH,
+      PANE_MIN_WIDTH,
+      500,
+    ]);
   });
 
   test("an arrangement fits only where every pane has its minimum", () => {
@@ -219,6 +231,56 @@ describe("sizes", () => {
     expect(minimumSize(nested)).toEqual({ width: 2 * PANE_MIN_WIDTH, height: 2 * PANE_MIN_HEIGHT });
     expect(fits(nested, 2 * PANE_MIN_WIDTH, 2 * PANE_MIN_HEIGHT)).toBe(true);
     expect(fits(nested, 2 * PANE_MIN_WIDTH - 1, 900)).toBe(false);
+  });
+
+  test("a layout too big for the window shows what fits: its last panes close first", () => {
+    const three = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "right",
+      leaf("b", chat(CHAT_B)),
+    )!;
+    expect(fitToRoom(three, 3 * PANE_MIN_WIDTH, 800)).toBe(three);
+    expect(shape(fitToRoom(three, 2 * PANE_MIN_WIDTH, 800))).toBe("row(P,a)");
+    expect(shape(fitToRoom(three, PANE_MIN_WIDTH, 800))).toBe("P");
+    // Closed panes give their room to their neighbours, whatever the page's place.
+    const pageLast = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "left", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "top",
+      leaf("b", chat(CHAT_B)),
+    )!;
+    expect(shape(fitToRoom(pageLast, 2 * PANE_MIN_WIDTH, PANE_MIN_HEIGHT))).toBe("row(b,P)");
+  });
+
+  test("another pane can be added only below the cap and where it fits", () => {
+    const room = { width: 10_000, height: 10_000 };
+    let layout: LayoutNode = SINGLE_PAGE;
+    for (let index = 1; index < MAX_PANES; index += 1) {
+      layout = splitPane(layout, PAGE_PANE_ID, "right", leaf(`p${index}`, chat(CHAT_A)))!;
+    }
+    expect(leaves(layout)).toHaveLength(MAX_PANES);
+    expect(canAddPane(layout, room)).toBe(true);
+    const seventh = splitPane(layout, PAGE_PANE_ID, "bottom", leaf("p7", chat(CHAT_B)));
+    expect(canAddPane(seventh, room)).toBe(false);
+    const second = splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)));
+    expect(canAddPane(second, { width: 2 * PANE_MIN_WIDTH - 1, height: 800 })).toBe(false);
+    expect(canAddPane(second, null)).toBe(false);
+    expect(canAddPane(null, room)).toBe(false);
+  });
+
+  test("the page holds the panes in one order however they're arranged, so none reloads", () => {
+    const app = leaf("b", { kind: "app", appId: APP });
+    const layout = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "bottom",
+      app,
+    )!;
+    const order = (node: LayoutNode) => panesInPageOrder(node).map((each) => each.id);
+    expect(order(layout)).toEqual(["a", "b", PAGE_PANE_ID]);
+    expect(order(swapPanes(layout, "a", "b"))).toEqual(order(layout));
+    expect(order(movePane(layout, "b", PAGE_PANE_ID, "left"))).toEqual(order(layout));
   });
 });
 

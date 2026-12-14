@@ -29,6 +29,7 @@ import {
   type Workbench,
 } from "../../lib/workbench";
 import {
+  canAddPane,
   findLeaf,
   fits,
   layoutRects,
@@ -53,7 +54,12 @@ export function paneFrameProps(rect: PaneRect | null | undefined): {
   if (!rect) return { style: undefined, className: undefined };
   return {
     style: { left: rect.x, top: rect.y, width: rect.width, height: rect.height },
-    className: cn("absolute", rect.x > 0.5 && "border-l", rect.y > 0.5 && "border-t", "border-border"),
+    className: cn(
+      "absolute",
+      rect.x > 0.5 && "border-l",
+      rect.y > 0.5 && "border-t",
+      "border-border",
+    ),
   };
 }
 
@@ -310,7 +316,8 @@ export function WorkbenchDropZone({
   }, []);
   const room = workbench.room;
   const panes: PaneRect[] =
-    rects ?? (room ? [{ id: PAGE_PANE_ID, x: 0, y: 0, width: room.width, height: room.height }] : []);
+    rects ??
+    (room ? [{ id: PAGE_PANE_ID, x: 0, y: 0, width: room.width, height: room.height }] : []);
   // While the panes aren't shown, the page alone is the arrangement.
   const current: LayoutNode = splitShown ? layout : { type: "pane", id: PAGE_PANE_ID, item: null };
   const targetAt = (clientX: number, clientY: number): Target | null => {
@@ -338,7 +345,7 @@ export function WorkbenchDropZone({
       id: "probe",
       item: { kind: "chat", sessionId: "00000000-0000-4000-8000-000000000000" },
     });
-    return probe !== null && fits(probe, room.width, room.height);
+    return canAddPane(probe, room);
   };
   const movingDuringDrag = (types: readonly string[]): string | null =>
     types.includes(PANE_DRAG_TYPE) ? draggedPane.current : null;
@@ -351,8 +358,11 @@ export function WorkbenchDropZone({
       className="absolute inset-0 z-40"
       onDragOver={(event) => {
         const at = targetAt(event.clientX, event.clientY);
-        const moving = movingDuringDrag(Array.from(event.dataTransfer.types));
-        if (!at || !allowed(at, moving)) {
+        const types = Array.from(event.dataTransfer.types);
+        const moving = movingDuringDrag(types);
+        // Another window's pane header has nothing to move here.
+        const foreignPane = types.includes(PANE_DRAG_TYPE) && moving === null;
+        if (!at || foreignPane || !allowed(at, moving)) {
           setTarget(null);
           event.dataTransfer.dropEffect = "none";
           return;
@@ -376,7 +386,10 @@ export function WorkbenchDropZone({
         if (!at || !dragged) return;
         event.preventDefault();
         if (dragged.kind === "pane") {
-          if (findLeaf(current, dragged.paneId)) workbench.movePane(dragged.paneId, at.paneId, at.zone);
+          // Only a pane of this window: every window has a page pane with
+          // the same id, and another window's header says nothing here.
+          if (draggedPane.current === dragged.paneId && findLeaf(current, dragged.paneId))
+            workbench.movePane(dragged.paneId, at.paneId, at.zone);
           return;
         }
         // Something from another workspace (dragged in from another window)

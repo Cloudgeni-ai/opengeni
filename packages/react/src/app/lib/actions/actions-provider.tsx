@@ -217,7 +217,9 @@ export function ActionsProvider(props: { children: ReactNode }) {
     app.session && app.session.id === routeChatId && app.session.workspaceId === workspaceId
       ? app.session
       : null;
-  const currentChat = sideChat ?? pageChat;
+  // An app pane in use has no chat: chat actions then act on none, never on
+  // the page's chat the person isn't working in.
+  const currentChat = focusedLeaf ? sideChat : pageChat;
 
   // Every workspace open to the person, in the workspace picker's order (so
   // not a Personal one the organization turned off, unless the person is in it).

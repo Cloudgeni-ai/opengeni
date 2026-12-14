@@ -99,7 +99,10 @@ function tidy(node: LayoutNode): LayoutNode {
   return { ...node, children, sizes: normalize(sizes) };
 }
 
-function mapNode(node: LayoutNode, visit: (node: LayoutNode) => LayoutNode | null): LayoutNode | null {
+function mapNode(
+  node: LayoutNode,
+  visit: (node: LayoutNode) => LayoutNode | null,
+): LayoutNode | null {
   const replaced = visit(node);
   if (replaced !== node) return replaced;
   if (node.type === "pane") return node;
@@ -287,6 +290,46 @@ export function fits(node: LayoutNode, width: number, height: number): boolean {
   return need.width <= width && need.height <= height;
 }
 
+/**
+ * The arrangement as it can show in `width` × `height`: the panes last in
+ * order (the newest placements, furthest from the page) close until the
+ * rest fits, down to the page alone. A layout arranged on a big monitor
+ * then opens on a laptop with what fits, and splitting works from there.
+ */
+export function fitToRoom(root: LayoutNode, width: number, height: number): LayoutNode {
+  let current = root;
+  while (!isSingle(current) && !fits(current, width, height)) {
+    const last = leaves(current)
+      .filter((leaf) => leaf.id !== PAGE_PANE_ID)
+      .at(-1);
+    if (!last) return SINGLE_PAGE;
+    current = removePane(current, last.id);
+  }
+  return current;
+}
+
+/** Whether another pane can be added: below the cap and still fitting. */
+export function canAddPane(
+  next: LayoutNode | null,
+  room: { width: number; height: number } | null,
+): next is LayoutNode {
+  return (
+    next !== null &&
+    room !== null &&
+    leaves(next).length <= MAX_PANES &&
+    fits(next, room.width, room.height)
+  );
+}
+
+/**
+ * The panes in the order the page holds them: by id, whatever the
+ * arrangement, so moving a pane changes only where it shows and never moves
+ * its element (which would reload an app's frame).
+ */
+export function panesInPageOrder(root: LayoutNode): PaneLeaf[] {
+  return leaves(root).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
 export type PaneRect = { id: string; x: number; y: number; width: number; height: number };
 export type DividerRect = {
   splitId: string;
@@ -455,7 +498,8 @@ export function parseLayout(value: unknown): LayoutNode {
   const read = (node: unknown, depth: number): LayoutNode | null => {
     if (!node || typeof node !== "object" || depth > MAX_DEPTH) return null;
     const record = node as Record<string, unknown>;
-    if (typeof record.id !== "string" || !NODE_ID.test(record.id) || seen.has(record.id)) return null;
+    if (typeof record.id !== "string" || !NODE_ID.test(record.id) || seen.has(record.id))
+      return null;
     seen.add(record.id);
     if (record.type === "pane") {
       if (record.id === PAGE_PANE_ID) {

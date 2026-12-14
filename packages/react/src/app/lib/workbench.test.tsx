@@ -60,7 +60,9 @@ beforeEach(() => {
 function shape(node: LayoutNode): string {
   if (node.type === "pane") {
     if (node.id === PAGE_PANE_ID) return "P";
-    return node.item?.kind === "chat" ? node.item.sessionId.slice(0, 2) : `app:${node.item?.appId.slice(0, 2)}`;
+    return node.item?.kind === "chat"
+      ? node.item.sessionId.slice(0, 2)
+      : `app:${node.item?.appId.slice(0, 2)}`;
   }
   return `${node.direction === "row" ? "row" : "col"}(${node.children.map(shape).join(",")})`;
 }
@@ -150,6 +152,44 @@ describe("the workbench", () => {
     await view.unmount();
   });
 
+  test("in a smaller window it shows the panes that fit, and splitting still works there", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const first = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "right"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,1a,2b)");
+    // Arranged on a big monitor, opened on a laptop: the last pane waits.
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    expect(canOpenToSide(view.workbench())).toBe(true);
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_C }, PAGE_PANE_ID, "bottom"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(col(P,3c),1a)");
+    expect(shape(readStoredWorkbench("me").byWorkspace[WORKSPACE]!)).toBe("row(col(P,3c),1a)");
+    await view.unmount();
+  });
+
+  test("two windows keep each other's workspaces' arrangements", async () => {
+    const other = await mountWorkbench({ subjectId: "me", workspaceId: OTHER_WORKSPACE });
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    await other.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, PAGE_PANE_ID, "bottom"),
+    );
+    const stored = readStoredWorkbench("me").byWorkspace;
+    expect(shape(stored[WORKSPACE]!)).toBe("row(P,1a)");
+    expect(shape(stored[OTHER_WORKSPACE]!)).toBe("col(P,2b)");
+    await other.unmount();
+    await view.unmount();
+  });
+
   test("open to the side splits beside the pane in use, shows a chat already open, and reuses a pane without room", async () => {
     const view = await mountWorkbench({ room: { width: 700, height: 900 } });
     expect(canOpenToSide(view.workbench())).toBe(true);
@@ -182,9 +222,7 @@ describe("the workbench", () => {
       workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
     );
     const a = leaves(view.workbench().layout)[1]!.id;
-    await view.run((workbench) =>
-      workbench.open({ kind: "chat", sessionId: CHAT_B }, a, "bottom"),
-    );
+    await view.run((workbench) => workbench.open({ kind: "chat", sessionId: CHAT_B }, a, "bottom"));
     const b = leaves(view.workbench().layout)[2]!.id;
     expect(view.workbench().focused).toBe(b);
     await view.run((workbench) => workbench.closePane(b));
@@ -238,7 +276,11 @@ describe("the workbench", () => {
 
     window.localStorage.setItem(
       "opengeni.workbench:old",
-      JSON.stringify({ side: { workspaceId: WORKSPACE, sessionId: CHAT_B }, swapped: false, width: 520 }),
+      JSON.stringify({
+        side: { workspaceId: WORKSPACE, sessionId: CHAT_B },
+        swapped: false,
+        width: 520,
+      }),
     );
     const migrated = await mountWorkbench({ subjectId: "old" });
     expect(shape(migrated.workbench().layout)).toBe("row(P,2b)");
@@ -280,7 +322,9 @@ describe("dragging onto the workbench", () => {
       workspaceId: null,
     });
     expect(
-      readWorkbenchDrag(drop({ [SESSION_DRAG_TYPE]: CHAT_A, [SESSION_WORKSPACE_DRAG_TYPE]: WORKSPACE })),
+      readWorkbenchDrag(
+        drop({ [SESSION_DRAG_TYPE]: CHAT_A, [SESSION_WORKSPACE_DRAG_TYPE]: WORKSPACE }),
+      ),
     ).toEqual({ kind: "item", item: { kind: "chat", sessionId: CHAT_A }, workspaceId: WORKSPACE });
     expect(readWorkbenchDrag(drop({ [SESSION_DRAG_TYPE]: "x/../y" }))).toBeNull();
     expect(readWorkbenchDrag(drop({ [APP_DRAG_TYPE]: APP }))).toEqual({
@@ -294,7 +338,10 @@ describe("dragging onto the workbench", () => {
       ),
     ).toEqual({ kind: "item", item: { kind: "app", appId: APP }, workspaceId: null });
     expect(readWorkbenchDrag(drop({ "application/x-opengeni-site": "{" }))).toBeNull();
-    expect(readWorkbenchDrag(drop({ [PANE_DRAG_TYPE]: "p1" }))).toEqual({ kind: "pane", paneId: "p1" });
+    expect(readWorkbenchDrag(drop({ [PANE_DRAG_TYPE]: "p1" }))).toEqual({
+      kind: "pane",
+      paneId: "p1",
+    });
     expect(readWorkbenchDrag(drop({ [PANE_DRAG_TYPE]: "<script>" }))).toBeNull();
   });
 

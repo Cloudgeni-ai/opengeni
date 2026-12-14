@@ -65,12 +65,14 @@ function dragEvent(
 
 type Call = [string, ...unknown[]];
 
-function fakeWorkbench(calls: Call[]): Workbench {
+function fakeWorkbench(calls: Call[], room = ROOM): Workbench {
   return {
     workspaceId: WORKSPACE,
-    room: ROOM,
-    open: (item: PaneItem, target: string, zone: DropZone) => calls.push(["open", item, target, zone]),
-    movePane: (id: string, target: string, zone: DropZone) => calls.push(["move", id, target, zone]),
+    room,
+    open: (item: PaneItem, target: string, zone: DropZone) =>
+      calls.push(["open", item, target, zone]),
+    movePane: (id: string, target: string, zone: DropZone) =>
+      calls.push(["move", id, target, zone]),
   } as unknown as Workbench;
 }
 
@@ -78,10 +80,19 @@ async function mountDropZone(options: {
   calls: Call[];
   layout?: LayoutNode;
   routeItem?: PaneItem | null;
+  room?: { width: number; height: number };
 }) {
+  const room = options.room ?? ROOM;
   const canvas = document.createElement("div");
   canvas.getBoundingClientRect = () =>
-    ({ left: 0, top: 0, width: ROOM.width, height: ROOM.height, right: ROOM.width, bottom: ROOM.height }) as DOMRect;
+    ({
+      left: 0,
+      top: 0,
+      width: room.width,
+      height: room.height,
+      right: room.width,
+      bottom: room.height,
+    }) as DOMRect;
   const layout = options.layout ?? SINGLE_PAGE;
   const split = layout.type === "split";
   const container = document.createElement("div");
@@ -90,9 +101,9 @@ async function mountDropZone(options: {
   await act(async () =>
     root.render(
       <WorkbenchDropZone
-        workbench={fakeWorkbench(options.calls)}
+        workbench={fakeWorkbench(options.calls, room)}
         layout={layout}
-        rects={split ? layoutRects(layout, ROOM.width, ROOM.height).panes : null}
+        rects={split ? layoutRects(layout, room.width, room.height).panes : null}
         canvasRef={{ current: canvas }}
         routeItem={options.routeItem ?? { kind: "chat", sessionId: PAGE_CHAT }}
         splitShown={split}
@@ -153,6 +164,57 @@ test("a chat dragged onto a pane's edge shows that half and splits it there", as
   await view.unmount();
 });
 
+test("with six panes open, an edge offers no seventh, though a centre still opens there", async () => {
+  const calls: Call[] = [];
+  const room = { width: 3000, height: 1200 };
+  const layout: LayoutNode = {
+    type: "split",
+    id: "s",
+    direction: "row",
+    children: [
+      SINGLE_PAGE,
+      ...[1, 2, 3, 4, 5].map((index) => ({
+        type: "pane" as const,
+        id: `p${index}`,
+        item: { kind: "chat" as const, sessionId: CHAT_TWO.replace(/.$/, String(index)) },
+      })),
+    ],
+    sizes: [1, 1, 1, 1, 1, 1].map(() => 1 / 6),
+  };
+  const view = await mountDropZone({ calls, layout, room });
+  const appDrag = { [APP_DRAG_TYPE]: APP };
+  await view.start(appDrag);
+  // The page's right edge has room, but six panes are the most.
+  await view.over({ x: 480, y: 600 }, appDrag);
+  expect(view.preview()).toBeNull();
+  await view.over({ x: 250, y: 600 }, appDrag);
+  expect(view.preview()?.getAttribute("data-workbench-drop-preview")).toBe("center");
+  await view.unmount();
+});
+
+test("another window's pane header moves nothing here", async () => {
+  const calls: Call[] = [];
+  const layout: LayoutNode = {
+    type: "split",
+    id: "s",
+    direction: "row",
+    children: [
+      SINGLE_PAGE,
+      { type: "pane", id: "p1", item: { kind: "chat", sessionId: CHAT_TWO } },
+    ],
+    sizes: [0.5, 0.5],
+  };
+  const view = await mountDropZone({ calls, layout });
+  // Every window's page pane has the same id; this drag started elsewhere.
+  const foreign = { [PANE_DRAG_TYPE]: PAGE_PANE_ID };
+  await view.start(foreign);
+  await view.over({ x: 750, y: 20 }, foreign);
+  expect(view.preview()).toBeNull();
+  await view.drop({ x: 750, y: 20 }, foreign);
+  expect(calls).toEqual([]);
+  await view.unmount();
+});
+
 test("the page's centre opens it on the page; an app's drag opens the app", async () => {
   const calls: Call[] = [];
   const view = await mountDropZone({ calls });
@@ -171,7 +233,10 @@ test("a pane's header dragged elsewhere moves the pane; onto itself it goes nowh
     type: "split",
     id: "s",
     direction: "row",
-    children: [SINGLE_PAGE, { type: "pane", id: "p1", item: { kind: "chat", sessionId: CHAT_TWO } }],
+    children: [
+      SINGLE_PAGE,
+      { type: "pane", id: "p1", item: { kind: "chat", sessionId: CHAT_TWO } },
+    ],
     sizes: [0.5, 0.5],
   };
   const view = await mountDropZone({ calls, layout });
@@ -235,7 +300,10 @@ test("a divider resizes its two panes by keyboard and shares the room evenly on 
     type: "split",
     id: "s",
     direction: "row",
-    children: [SINGLE_PAGE, { type: "pane", id: "p1", item: { kind: "chat", sessionId: CHAT_TWO } }],
+    children: [
+      SINGLE_PAGE,
+      { type: "pane", id: "p1", item: { kind: "chat", sessionId: CHAT_TWO } },
+    ],
     sizes: [0.5, 0.5],
   };
   const { dividers } = layoutRects(layout, 1000, 600);

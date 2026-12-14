@@ -88,6 +88,13 @@ import { sessionSiteOrigin } from "../lib/session-site-origin";
 import { SessionUiFeaturesOff, useSessionUiFeature } from "../lib/session-ui-features";
 import { useWorkbench } from "../lib/workbench";
 import {
+  PaneChromeContext,
+  paneDragProps,
+  usePaneChrome,
+  type PaneChrome,
+} from "../lib/workbench-pane";
+import { PaneCloseButton } from "../components/rail/pane-close-button";
+import {
   SITE_CHAT_DEFAULT_WIDTH,
   SITE_CHAT_MAX_WIDTH,
   SITE_CHAT_MIN_WIDTH,
@@ -404,6 +411,8 @@ export function SiteViewRoute({
   const [liveState, setLiveState] = useState<SiteLiveState | undefined>(undefined);
   const [reloadToken, setReloadToken] = useState(0);
   const reload = useCallback(() => setReloadToken((value) => value + 1), []);
+  // In a split the page's header is its pane's, as every pane's.
+  const pane = usePaneChrome();
   if (embedded) {
     return (
       <div
@@ -433,7 +442,12 @@ export function SiteViewRoute({
       {/* Focusable, so the menu key or Shift+F10 opens its menu. */}
       <span
         tabIndex={0}
-        className="min-w-0 truncate rounded-sm text-sm font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden"
+        className={cn(
+          "min-w-0 truncate rounded-sm text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+          pane
+            ? "text-[15px] leading-6 font-semibold tracking-[-0.01em] transition-opacity group-data-[pane-unfocused]/pane:opacity-55"
+            : "text-sm font-medium",
+        )}
         title={artifact.title}
       >
         {artifact.title}
@@ -493,7 +507,12 @@ export function SiteViewRoute({
         className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       >
         {publishing || fullScreen ? null : (
-          <SiteHeader inWindowBar={titleInWindowBar} column={siteColumn} side={layout.position}>
+          <SiteHeader
+            inWindowBar={titleInWindowBar}
+            column={siteColumn}
+            side={layout.position}
+            pane={pane}
+          >
             {/* In the macOS app these sit on the bar's right; the back link
                 stays (it keeps the list's filters, or the chat it came from)
                 until the bar's own crumb carries them. */}
@@ -519,6 +538,7 @@ export function SiteViewRoute({
             ) : null}
             {siteControls}
             {layout.position === "left" && !titleInWindowBar ? null : showChatButton}
+            {pane ? <PaneCloseButton onClose={pane.close} /> : null}
           </SiteHeader>
         )}
         {publishingSite ? (
@@ -594,32 +614,35 @@ export function SiteViewRoute({
         <ChatFileDropCover relay={relay} enabled={chatOpen} />
       </div>
       <ChatFileDropRelayProvider relay={relay}>
-        <SiteChatPanel
-          key={`${workspaceId}:${siteId}`}
-          workspaceId={workspaceId}
-          siteId={siteId}
-          site={site}
-          retrySite={live.retry}
-          canPublish={canPublish}
-          conversation={conversation}
-          startNew={startNew}
-          page={page}
-          publishing={publishingRequested}
-          artifactsReturn={back}
-          layout={layout}
-          updateLayout={updateLayout}
-          open={chatOpen}
-          onOpen={setChatOpen}
-          onHide={hideChat}
-          onHasConversations={chat.setFallback}
-          agentModel={
-            publication.load.state === "ready" ? (publication.load.link.agentModel ?? null) : null
-          }
-          onEvent={(event) => {
-            // A publish or restore from this conversation shows at once.
-            if (siteMayHaveChanged(event)) check();
-          }}
-        />
+        {/* The app's own chat isn't the pane's header or a pane of its own. */}
+        <PaneChromeContext.Provider value={null}>
+          <SiteChatPanel
+            key={`${workspaceId}:${siteId}`}
+            workspaceId={workspaceId}
+            siteId={siteId}
+            site={site}
+            retrySite={live.retry}
+            canPublish={canPublish}
+            conversation={conversation}
+            startNew={startNew}
+            page={page}
+            publishing={publishingRequested}
+            artifactsReturn={back}
+            layout={layout}
+            updateLayout={updateLayout}
+            open={chatOpen}
+            onOpen={setChatOpen}
+            onHide={hideChat}
+            onHasConversations={chat.setFallback}
+            agentModel={
+              publication.load.state === "ready" ? (publication.load.link.agentModel ?? null) : null
+            }
+            onEvent={(event) => {
+              // A publish or restore from this conversation shows at once.
+              if (siteMayHaveChanged(event)) check();
+            }}
+          />
+        </PaneChromeContext.Provider>
       </ChatFileDropRelayProvider>
     </div>
   );
@@ -716,12 +739,15 @@ function SiteHeader({
   inWindowBar,
   column,
   side,
+  pane,
   children,
 }: {
   inWindowBar: boolean;
   column: RefObject<HTMLElement | null>;
   /** The chat's side: moving it moves the column without resizing it. */
   side: SiteChatPanelLayout["position"];
+  /** In a split: the pane's header, the same as every pane's. */
+  pane: PaneChrome | null;
   children: ReactNode;
 }) {
   const [right, setRight] = useState<number | null>(null);
@@ -751,7 +777,12 @@ function SiteHeader({
   return (
     <div
       data-site-header=""
-      className="flex h-11 shrink-0 items-center gap-1.5 bg-canvas pr-2 pl-3 sm:pl-4"
+      {...paneDragProps(pane)}
+      className={
+        pane
+          ? "flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
+          : "flex h-11 shrink-0 items-center gap-1.5 bg-canvas pr-2 pl-3 sm:pl-4"
+      }
     >
       {children}
     </div>

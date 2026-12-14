@@ -20,9 +20,11 @@ import {
 import {
   PAGE_PANE_ID,
   SINGLE_PAGE,
+  canAddPane,
   closePagePane,
   findLeaf,
   fits,
+  fitToRoom,
   followRoute,
   isEntityId,
   isSingle,
@@ -219,16 +221,30 @@ export function WorkbenchProvider(props: {
   }, [subjectId]);
   const workspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
-  const layout = stored.byWorkspace[workspaceId] ?? SINGLE_PAGE;
+  const [room, setRoomState] = useState<{ width: number; height: number } | null>(null);
+  const roomRef = useRef(room);
+  roomRef.current = room;
+  const saved = stored.byWorkspace[workspaceId] ?? SINGLE_PAGE;
+  // What shows is what fits the room: a layout arranged in a bigger window
+  // opens with its last panes closed, so every action works on what's seen.
+  const layout = useMemo(
+    () => (room ? fitToRoom(saved, room.width, room.height) : saved),
+    [room, saved],
+  );
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const change = useCallback((next: (current: LayoutNode) => LayoutNode) => {
     const workspace = workspaceRef.current;
     setStored((current) => {
-      const before = current.byWorkspace[workspace] ?? SINGLE_PAGE;
+      const size = roomRef.current;
+      const savedBefore = current.byWorkspace[workspace] ?? SINGLE_PAGE;
+      const before = size ? fitToRoom(savedBefore, size.width, size.height) : savedBefore;
       const after = next(before);
       if (after === before) return current;
-      const byWorkspace = { ...current.byWorkspace };
+      // Other windows keep their own workspaces' arrangements: start from
+      // what is stored now and replace only this workspace's.
+      const latest = readStoredWorkbench(loadedFor.current);
+      const byWorkspace = { ...latest.byWorkspace };
       if (isSingle(after)) delete byWorkspace[workspace];
       else byWorkspace[workspace] = after;
       const updated: StoredWorkbench = { v: 2, byWorkspace };
@@ -253,9 +269,6 @@ export function WorkbenchProvider(props: {
     });
   }, []);
   const [splitShown, setSplitShown] = useState(false);
-  const [room, setRoomState] = useState<{ width: number; height: number } | null>(null);
-  const roomRef = useRef(room);
-  roomRef.current = room;
   const setRoom = useCallback((next: { width: number; height: number } | null) => {
     setRoomState((current) =>
       current?.width === next?.width && current?.height === next?.height ? current : next,
@@ -268,6 +281,10 @@ export function WorkbenchProvider(props: {
     const size = roomRef.current;
     return next !== null && size !== null && fits(next, size.width, size.height);
   }, []);
+  const roomForAnother = useCallback(
+    (next: LayoutNode | null): next is LayoutNode => canAddPane(next, roomRef.current),
+    [],
+  );
   const open = useCallback(
     (item: PaneItem, target: string, zone: DropZone) => {
       const current = layoutRef.current;
@@ -292,11 +309,11 @@ export function WorkbenchProvider(props: {
       }
       const id = newNodeId();
       const next = splitPane(current, target, zone, { type: "pane", id, item });
-      if (!roomFor(next) || leaves(next).length > 6) return;
+      if (!roomForAnother(next)) return;
       change(() => next);
       focusPane(id);
     },
-    [change, focusPane, roomFor],
+    [change, focusPane, roomFor, roomForAnother],
   );
   const openToSide = useCallback(
     (chat: SideChat) => {
@@ -312,21 +329,19 @@ export function WorkbenchProvider(props: {
       const id = newNodeId();
       const leaf = { type: "pane" as const, id, item };
       const beside = splitPane(current, from.id, "right", leaf);
-      if (roomFor(beside) && leaves(beside).length <= 6) {
+      if (roomForAnother(beside)) {
         change(() => beside);
         focusPane(id);
         return;
       }
       // No room for another pane: the chat takes the place of the one beside.
       const other =
-        from.id !== PAGE_PANE_ID
-          ? from
-          : leaves(current).find((each) => each.id !== PAGE_PANE_ID);
+        from.id !== PAGE_PANE_ID ? from : leaves(current).find((each) => each.id !== PAGE_PANE_ID);
       if (!other) return;
       change((latest) => replaceItem(latest, other.id, item));
       focusPane(other.id);
     },
-    [change, focusPane, roomFor],
+    [change, focusPane, roomForAnother],
   );
   const closePane = useCallback(
     (id: string) => {
@@ -445,14 +460,15 @@ export function canOpenToSide(
   const room = workbench.room;
   if (!room) return false;
   if (!isSingle(workbench.layout) && !workbench.splitShown) return false;
-  const from = findLeaf(workbench.layout, workbench.focused) ?? findLeaf(workbench.layout, PAGE_PANE_ID);
+  const from =
+    findLeaf(workbench.layout, workbench.focused) ?? findLeaf(workbench.layout, PAGE_PANE_ID);
   if (!from) return false;
   const probe = splitPane(workbench.layout, from.id, "right", {
     type: "pane",
     id: "probe",
     item: { kind: "chat", sessionId: "00000000-0000-4000-8000-000000000000" },
   });
-  return (probe !== null && fits(probe, room.width, room.height)) || !isSingle(workbench.layout);
+  return canAddPane(probe, room) || !isSingle(workbench.layout);
 }
 
 /** The item a page address shows: a chat, an app (or its Site view). */
@@ -470,9 +486,7 @@ export function routeItemOf(pathname: string): PaneItem | null {
  * arrangement comes back with the next chat or app.
  */
 export function pageCanSplit(pathname: string): boolean {
-  return (
-    /^\/workspaces\/[^/]+\/sessions\/?$/.test(pathname) || routeItemOf(pathname) !== null
-  );
+  return /^\/workspaces\/[^/]+\/sessions\/?$/.test(pathname) || routeItemOf(pathname) !== null;
 }
 
 const SIDE_RETURN_KEY = "opengeni:workbench:side-return";

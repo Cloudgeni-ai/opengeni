@@ -18,9 +18,8 @@ import {
   type PaneItem,
   type Workbench,
 } from "../../lib/workbench";
-import { paneDragProps, usePaneChrome } from "../../lib/workbench-pane";
 import type { Session } from "../../types";
-import { PaneCloseButton } from "./pane-close-button";
+import { PANE_TITLE_CLASS, PaneTitleHeader } from "./pane-title-header";
 import { ChatPaneHeader } from "./session-route-header";
 
 const SessionRoute = lazy(() =>
@@ -151,23 +150,14 @@ function PaneHeaderPlaceholder({
   const title = subjectId
     ? (readChatDirectory(subjectId, workspaceId).rows.get(sessionId)?.title ?? null)
     : null;
-  const chrome = usePaneChrome();
   return (
-    <header
-      {...paneDragProps(chrome)}
-      className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
-    >
-      <h2 className="flex min-w-0 flex-1 items-center">
-        {title ? (
-          <span className="min-w-0 truncate text-[15px] leading-6 font-semibold tracking-[-0.01em] text-fg transition-opacity group-data-[pane-unfocused]/pane:opacity-55">
-            {title}
-          </span>
-        ) : (
-          <Skeleton className="h-3.5 w-40" aria-label="Loading chat" />
-        )}
-      </h2>
-      {chrome ? <PaneCloseButton onClose={chrome.close} /> : null}
-    </header>
+    <PaneTitleHeader>
+      {title ? (
+        <span className={PANE_TITLE_CLASS}>{title}</span>
+      ) : (
+        <Skeleton className="h-3.5 w-40" aria-label="Loading chat" />
+      )}
+    </PaneTitleHeader>
   );
 }
 

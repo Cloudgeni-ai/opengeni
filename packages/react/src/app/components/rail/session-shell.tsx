@@ -67,7 +67,13 @@ import {
   type PaneItem,
   type Workbench,
 } from "../../lib/workbench";
-import { fits, isSingle, leaves, SINGLE_PAGE, type PaneRect } from "../../lib/workbench-layout";
+import {
+  fits,
+  isSingle,
+  panesInPageOrder,
+  SINGLE_PAGE,
+  type PaneRect,
+} from "../../lib/workbench-layout";
 import { PaneChromeContext, type PaneChrome } from "../../lib/workbench-pane";
 import { SessionRouteHeader } from "./session-route-header";
 import {
@@ -500,9 +506,7 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
             ref={pagePaneRef}
             data-pane={PAGE_PANE_ID}
             {...windowBarRow}
-            data-pane-unfocused={
-              splitShown && workbench?.focused !== PAGE_PANE_ID ? "" : undefined
-            }
+            data-pane-unfocused={splitShown && workbench?.focused !== PAGE_PANE_ID ? "" : undefined}
             style={pageFrame.style}
             className={cn(
               "group/pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
@@ -538,7 +542,7 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
             </PaneChromeContext.Provider>
           </div>
           {workbench && rects
-            ? leaves(live).map((leaf) => {
+            ? panesInPageOrder(live).map((leaf) => {
                 const rect = rects.panes.find((pane) => pane.id === leaf.id);
                 if (!leaf.item || !rect) return null;
                 return (
