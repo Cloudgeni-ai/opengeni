@@ -157,15 +157,37 @@ Optional `textChoices` settings:
   strings. Resolve any labels and targets under the current viewer's rights.
   The result goes on the projected call/result payload or the individual
   approval. The hook must be read-only: live delivery and replay both run it.
+- For `approval`, return `review` as a public `ToolActionReview` with `id`
+  equal to `input.callId`. The web and native `loadReview` hooks can read it
+  from the individual `PendingApproval.raw.presentation.review`. Use the
+  normal review loader where you don't supply a card. The relay keeps your
+  wording, consequences, labeled previews and subjects, never account labels,
+  private policy or links into the original argument details. It reads the
+  current user's saved review once per distinct card per event page, scoped
+  to the originating turn (`expectedTurnId`). The server owns status and
+  decision rights: your actions may only narrow the available buttons.
+  A mismatched or missing review or an access upgrade gets no host card.
+  Use the normal pending fold, not historical requests as a list of decisions.
 - Results can also supply `refresh: {all, records, jobs}` (boolean, string
   list, target list), `highlights` (target list), and `open` (one target).
-  A target is `{kind, id, parentId?}` with public string values. For a known
+  A target is `{kind, id, domain?, parentKind?, parentId?, related?}` with
+  public string values and an optional list of `{kind, id}` references for
+  additional context, such as a collection and a focused item. For a known
   write with incomplete change details, refresh broadly. Preserve invalidation
   after a partial write even if it failed. Only return highlights or navigation
   for a confirmed success. The relay drops both on error, and drops `open`
   unless `toolPresentation.initiatedHere({sessionId, turnId, eventId, callId},
-  context)` confirms the initiating device using host records. In the client,
-  deduplicate by event ID and don't navigate on initial history load.
+  context)` confirms the initiating device using host records.
+- When only a particular screen should open a link, return `show: {link,
+  forMessage, onCall?}` **instead of** `open`. Supply a public link your app
+  validates and the originating message's `clientEventId` from a trusted
+  result. This is inert data on both event pages and streams, not a command.
+  In the client, mark initial history as seen and deduplicate later results by
+  event ID, including on reconnect. Only act if this tab remembers sending
+  `forMessage` in memory, or, for `onCall: true`, if this screen is on the
+  call for this chat. Resolve links through the app's own allowed routes;
+  never send an arbitrary tool string to a URL opener. A failed call gets
+  no link, and `show` never falls back to device-wide `open`.
 
 Use this mount for client config and catalog, session creation/list/detail,
 attention, pins, archive, existing-chat drafts, queue, turns, control, retry,

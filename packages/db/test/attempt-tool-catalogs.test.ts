@@ -960,6 +960,14 @@ describe("durable programmatic review", () => {
     expect(await getToolActionReview(client.db, input)).toMatchObject({
       availableActions: ["approve", "reject"],
     });
+    expect(
+      await getToolActionReview(client.db, { ...input, expectedTurnId: scope.turnId }),
+    ).toMatchObject({
+      availableActions: ["approve", "reject"],
+    });
+    expect(
+      await getToolActionReview(client.db, { ...input, expectedTurnId: crypto.randomUUID() }),
+    ).toBeNull();
   });
   for (const crash of [
     // Lost before its worker claimed or prepared it: no effect digest is bound yet.

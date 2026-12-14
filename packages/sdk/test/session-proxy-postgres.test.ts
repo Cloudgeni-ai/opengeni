@@ -456,6 +456,13 @@ describe("session proxy real PostgreSQL", () => {
       }
       expect(frames).toEqual(page.events);
       const bindingPath = `/v1/workspaces/${workspaceId}/sessions/${session.id}/tool-event-bindings`;
+      const reviewPath = `/v1/workspaces/${workspaceId}/sessions/${session.id}/tool-reviews/missing`;
+      await expect(
+        f.actor.requestJson("GET", reviewPath, undefined, { expectedTurnId: "invalid" }),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(
+        f.actor.requestJson("GET", reviewPath, undefined, { expectedTurnId: crypto.randomUUID() }),
+      ).rejects.toMatchObject({ status: 404 });
       const lookup = {
         eventIds: [page.events[0]!.id],
         connections: [{ serverId: "records", connectionId: crypto.randomUUID() }],

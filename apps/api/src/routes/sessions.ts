@@ -1652,7 +1652,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-reviews/:approvalId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const { expectedTurnId } = parseRequestQuery(
+      z.object({ expectedTurnId: z.string().uuid().optional() }),
+      c.req.query(),
+      { status: 400, message: "Invalid review request" },
+    );
     const input = {
+      expectedTurnId,
       accountId: grant.accountId,
       workspaceId,
       sessionId: c.req.param("sessionId"),

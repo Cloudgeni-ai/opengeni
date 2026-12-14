@@ -1,18 +1,31 @@
+import { OpenGeniApiError } from "./errors";
 import type { SessionProxyContext } from "./session-proxy";
+import type { ToolActionReview } from "./types";
 
 type Row = Record<string, unknown>;
 type MaybePromise<T> = T | Promise<T>;
 type Connection = { serverId: string; connectionId: string };
-type Target = { kind: string; id: string; parentId?: string };
+type Reference = { kind: string; id: string };
+type Target = Reference & {
+  domain?: string;
+  parentKind?: string;
+  parentId?: string;
+  related?: readonly Reference[];
+};
 type Presentation = {
   title?: string;
   action?: string;
   target?: string;
+  /** Public wording for this approval only. The current viewer's decision rights still apply. */
+  review?: ToolActionReview;
   refresh?: { all?: boolean; records?: readonly string[]; jobs?: readonly Target[] };
   highlights?: readonly Target[];
   open?: Target;
+  /** Inert, host-validated link. Only the sending tab or active call can act on a new event. */
+  show?: { link: string; forMessage: string; onCall?: boolean };
 };
 type Identity = { sessionId: string; turnId: string; eventId: string; callId: string };
+type ReviewProjector = (wording: ToolActionReview, saved: ToolActionReview) => Row;
 type Binding = Omit<Identity, "sessionId"> & {
   connectionIndex: number;
   toolName: string;
@@ -42,13 +55,19 @@ function record(value: unknown): Row {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Row) : {};
 }
 
-function target(value: Target): Target {
+function reference(value: Reference): Reference {
   if (typeof value.kind !== "string" || typeof value.id !== "string")
     throw new Error("Invalid target");
+  return { kind: value.kind, id: value.id };
+}
+
+function target(value: Target): Target {
   return {
-    kind: value.kind,
-    id: value.id,
+    ...reference(value),
+    ...(typeof value.domain === "string" ? { domain: value.domain } : {}),
+    ...(typeof value.parentKind === "string" ? { parentKind: value.parentKind } : {}),
     ...(typeof value.parentId === "string" ? { parentId: value.parentId } : {}),
+    ...(value.related ? { related: value.related.map(reference) } : {}),
   };
 }
 
@@ -78,9 +97,47 @@ async function presentation(
   }
   if (output && !failed) {
     if (value.highlights) result.highlights = value.highlights.map(target);
-    if (value.open && (await here())) result.open = target(value.open);
+    // The server can recognize a device, not which of its tabs sent a
+    // message. Never turn a tab-scoped hint into a device-wide open.
+    if (value.show !== undefined) {
+      const { link, forMessage, onCall } = record(value.show);
+      if (
+        typeof link === "string" &&
+        link.trim() &&
+        typeof forMessage === "string" &&
+        forMessage.trim() &&
+        (onCall === undefined || typeof onCall === "boolean")
+      )
+        result.show = { link, forMessage, ...(onCall ? { onCall: true } : {}) };
+    } else if (value.open && (await here())) result.open = target(value.open);
   }
   return result;
+}
+
+// One review per distinct approval on this page, even when a pause was
+// re-emitted. Never share a decision snapshot across viewers or requests.
+function pageReviews({ client, request }: SessionProxyContext, path: string) {
+  const reviews = new Map<string, ToolActionReview | null>();
+  return async (turnId: string, id: string) => {
+    const key = `${turnId}:${id}`;
+    if (!reviews.has(key)) {
+      const saved = await client
+        .withSessionResponse("full")
+        .requestJson<ToolActionReview>(
+          "GET",
+          `${path}/tool-reviews/${encodeURIComponent(id)}`,
+          undefined,
+          { expectedTurnId: turnId },
+          { signal: request.signal },
+        )
+        .catch((error: unknown) => {
+          if (error instanceof OpenGeniApiError && error.status === 404) return null;
+          throw error;
+        });
+      reviews.set(key, saved);
+    }
+    return reviews.get(key);
+  };
 }
 
 /** Same path for an HTTP page and an individual SSE frame. No cross-request state. */
@@ -89,6 +146,7 @@ export async function presentTextChoiceTools(
   context: SessionProxyContext,
   source: Row[],
   projected: Row[],
+  projectReview: ReviewProjector,
 ) {
   const { workspaceId, client, request } = context;
   const sessionId = context.route?.sessionId;
@@ -113,6 +171,7 @@ export async function presentTextChoiceTools(
   }));
   if (!connections.length) return;
   const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}`;
+  const savedReview = pageReviews(context, path);
   const ids = [...selected.keys()];
   for (let i = 0; i < ids.length; i += 64) {
     const bindings = await client
@@ -201,13 +260,19 @@ export async function presentTextChoiceTools(
         },
         context,
       );
-      if (view)
-        destination.presentation = await presentation(
-          view,
-          kind === "output",
-          failed,
-          async () => (await tools.initiatedHere?.(identity, context)) === true,
-        );
+      if (!view) continue;
+      const fields: Row = await presentation(
+        view,
+        kind === "output",
+        failed,
+        async () => (await tools.initiatedHere?.(identity, context)) === true,
+      );
+      if (kind === "approval" && view.review?.id === id && !view.review.accessNeeded) {
+        const saved = await savedReview(turnId, id);
+        if (saved?.id === id && !saved.accessNeeded)
+          fields.review = projectReview(view.review, saved);
+      }
+      destination.presentation = fields;
     }
   }
 }

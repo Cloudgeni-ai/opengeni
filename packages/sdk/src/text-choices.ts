@@ -1,5 +1,5 @@
 import type { SessionProxyContext } from "./session-proxy";
-import type { ComposerDraft } from "./types";
+import type { ComposerDraft, ToolActionReview } from "./types";
 import { parseSseStream } from "./sse";
 import { projectTextChoiceEvent, textChoiceQuestion } from "./text-choice-event";
 import { presentTextChoiceTools, type TextChoiceTools } from "./text-choice-tools";
@@ -208,6 +208,29 @@ function review(r: Row) {
         ? undefined
         : records(r.changes).map((c) => pick(c, "key", "label", "format", "before", "after")),
   };
+}
+
+// The host names the action and its subjects, not who may decide it. Never
+// copy native argument previews onto a host-written card or enable drill-down
+// into different fields. A host can further narrow the offered decisions.
+function hostReview(wording: ToolActionReview, saved: ToolActionReview) {
+  return review({
+    ...wording,
+    version: saved.version,
+    id: saved.id,
+    actionDigest: saved.actionDigest,
+    revision: saved.revision,
+    createdAt: saved.createdAt,
+    updatedAt: saved.updatedAt,
+    status: saved.status,
+    approvedBy: saved.approvedBy,
+    changedSinceRequested: saved.changedSinceRequested,
+    consequenceKind: saved.consequenceKind ?? wording.consequenceKind,
+    availableActions: saved.availableActions.filter((action) =>
+      wording.availableActions.includes(action),
+    ),
+    detailsAvailable: false,
+  });
 }
 
 const publicErrors = new Set([
@@ -656,7 +679,13 @@ export class TextChoiceRequest {
   private async events(source: Row[]) {
     const events = source.map((value) => this.event(value));
     if (this.hooks.toolPresentation)
-      await presentTextChoiceTools(this.hooks.toolPresentation, this.context, source, events);
+      await presentTextChoiceTools(
+        this.hooks.toolPresentation,
+        this.context,
+        source,
+        events,
+        hostReview,
+      );
     return events;
   }
 

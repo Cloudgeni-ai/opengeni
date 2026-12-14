@@ -3,6 +3,7 @@ import {
   SaveComposerDraftRequest,
   SessionEvent,
   SubmitComposerDraftRequest,
+  ToolActionReview,
 } from "@opengeni/contracts";
 import { OpenGeniBrowserClient, createTextChoiceFetch } from "../src/browser";
 import { OpenGeniEmbeddingClient } from "../src/embedding-client";
@@ -78,7 +79,7 @@ const choices = [
 type Row = Record<string, unknown>;
 
 function setup(
-  answer: (path: string, body: Row) => Response,
+  answer: (path: string, body: Row, query: URLSearchParams) => Response,
   overrides: Partial<TextChoices> = {},
   options: Partial<SessionProxyHandlerOptions> = {},
 ) {
@@ -92,7 +93,8 @@ function setup(
       const request = new Request(input, init);
       const body = JSON.parse((await request.text()) || "{}");
       upstream.push(body);
-      return answer(new URL(request.url).pathname, body);
+      const url = new URL(request.url);
+      return answer(url.pathname, body, url.searchParams);
     },
   });
   const handler = createSessionProxyHandler(service, {
@@ -491,6 +493,141 @@ describe("text choices relay", () => {
     checkPublic(f.wire.join("\n"));
   });
 
+  test("host cards retain public previews and warnings but never replace the viewer's decision rights", async () => {
+    const connection = { serverId: "records", connectionId: crypto.randomUUID() };
+    const fields = [{ path: "/to", label: "Recipient", preview: "Sam", truncated: false }];
+    const samples = [
+      { id: "/item", title: "Record 42", subtitle: "Subject", provenance: "host" as const },
+    ];
+    const wording: ToolActionReview = {
+      version: 1,
+      id: "c",
+      title: "Send record to Sam",
+      fields,
+      samples,
+      actionDigest: "",
+      revision: "legacy",
+      status: "pending",
+      effects: [],
+      moreFields: 0,
+      reason: "",
+      createdAt: "",
+      updatedAt: "",
+      approveLabel: "Send",
+      consequenceKind: "external",
+      consequence: "Sends a copy outside the team.",
+      availableActions: ["approve", "reject"],
+      approvedBy: "you",
+      detailsAvailable: true,
+    };
+    const events = [1, 2].map((i) => ({
+      ...makeEvent(i, "session.requiresAction", { approvals: [{ id: "c", arguments: internal }] }),
+      turnId,
+    }));
+    let reads = 0;
+    let hostId = "c";
+    let savedId = "c";
+    let savedWarning: ToolActionReview["consequenceKind"];
+    let settled = false;
+    const f = setup(
+      (path, body, query) => {
+        if (path.endsWith("/tool-event-bindings"))
+          return Response.json(
+            (body.eventIds as string[]).map((eventId) => ({
+              eventId,
+              turnId,
+              callId: "c",
+              toolName: "send",
+              connectionIndex: 0,
+              created: null,
+            })),
+          );
+        if (path.endsWith("/tool-reviews/c")) {
+          reads++;
+          expect(query.get("expectedTurnId")).toBe(turnId);
+          if (!savedId) return Response.json({ message: hidden }, { status: 404 });
+          return Response.json({
+            ...wording,
+            ...internal,
+            id: savedId,
+            actionDigest: "a".repeat(64),
+            revision: "2",
+            status: settled ? "rejected" : "pending",
+            title: hidden,
+            fields: [{ ...fields[0], preview: hidden }],
+            consequence: hidden,
+            consequenceKind: savedWarning,
+            approvedBy: "account_owner",
+            accountOwnerLabel: hidden,
+            availableActions: settled ? [] : ["reject"],
+          });
+        }
+        if (path.endsWith("/stream"))
+          return new Response(sseBlock(events[0]!), {
+            headers: { "content-type": "text/event-stream" },
+          });
+        return Response.json(events);
+      },
+      {
+        toolPresentation: {
+          connections: () => [connection],
+          project: () => ({
+            review: {
+              ...wording,
+              ...internal,
+              id: hostId,
+              accountLabel: hidden,
+              fields: fields.map((field) => ({ ...field, ...internal })),
+              samples: samples.map((sample) => ({ ...sample, ...internal })),
+            },
+          }),
+        },
+      },
+    );
+    const page = async () => {
+      const text = await (await f.call(`${chat}/events`)).text();
+      checkPublic(text);
+      const pauseEvents = JSON.parse(text);
+      expect(pauseEvents[1].payload).toEqual(pauseEvents[0].payload);
+      return pauseEvents[0].payload.approvals[0].presentation.review;
+    };
+    const card = await page();
+    expect(reads).toBe(1);
+    expect(ToolActionReview.parse(card)).toEqual({
+      ...wording,
+      actionDigest: "a".repeat(64),
+      revision: "2",
+      availableActions: ["reject"],
+      approvedBy: "account_owner",
+      detailsAvailable: false,
+    });
+    const frames = [];
+    for await (const frame of parseSseStream((await f.call(`${chat}/events/stream`)).body!)) {
+      checkPublic(frame.data);
+      frames.push(JSON.parse(frame.data).payload.approvals[0].presentation.review);
+    }
+    expect(frames).toEqual([card]);
+    savedWarning = "irreversible";
+    delete wording.consequenceKind;
+    delete wording.consequence;
+    const warned = await page();
+    expect(warned.consequenceKind).toBe("irreversible");
+    expect(warned).not.toHaveProperty("consequence");
+    wording.availableActions = ["approve"];
+    expect(await page()).toMatchObject({ status: "pending", availableActions: [] });
+    wording.availableActions = ["approve", "reject"];
+    settled = true;
+    expect(await page()).toMatchObject({ status: "rejected", availableActions: [] });
+    hostId = "other";
+    expect(await page()).toBeUndefined();
+    expect(reads).toBe(5);
+    hostId = "c";
+    savedId = "other";
+    expect(await page()).toBeUndefined();
+    savedId = "";
+    expect(await page()).toBeUndefined();
+  });
+
   test("error and hook responses keep conflicts, never upstream details or arbitrary headers", async () => {
     const f = setup(() =>
       Response.json(
@@ -755,6 +892,18 @@ describe("text choices relay", () => {
       { ...makeEvent(5, "agent.toolCall.output", { id: "c", output: internal }), turnId },
     ];
     const target = { kind: "record", id: "42" };
+    const highlight = {
+      ...target,
+      domain: "library",
+      parentKind: "folder",
+      parentId: "12",
+      related: [
+        { kind: "collection", id: "3" },
+        { kind: "item", id: "4" },
+      ],
+    };
+    const show = { link: "example:record/42", forMessage: "sender-tab" };
+    let linkFields: Row = {};
     let here = false;
     let batches = 0;
     const f = setup(
@@ -799,7 +948,14 @@ describe("text choices relay", () => {
               target: "Record 42",
               action: "Edit",
               refresh: { records: ["record"], jobs: [{ ...target, ...internal }] },
-              highlights: [{ ...target, ...internal }],
+              highlights: [
+                {
+                  ...highlight,
+                  ...internal,
+                  related: highlight.related.map((r) => ({ ...r, ...internal })),
+                },
+              ],
+              ...linkFields,
               open: { ...target, ...internal },
             };
           },
@@ -826,7 +982,7 @@ describe("text choices relay", () => {
     });
     expect(page[2].payload.presentation).not.toHaveProperty("highlights");
     expect(page[3].payload).toEqual({ id: "other" });
-    expect(page[4].payload.presentation.highlights).toEqual([target]);
+    expect(page[4].payload.presentation.highlights).toEqual([highlight]);
     expect(page[4].payload.presentation).not.toHaveProperty("open");
     const frames = [];
     for await (const frame of parseSseStream((await f.call(`${chat}/events/stream`)).body!))
@@ -836,6 +992,24 @@ describe("text choices relay", () => {
     const mine = JSON.parse(await (await f.call(`${chat}/events`)).text());
     expect(mine[4].payload.presentation.open).toEqual(target);
     expect(mine[2].payload.presentation).not.toHaveProperty("open");
+    // Two tabs on one device get the same inert data. A replay is not a
+    // navigation instruction, even when the device check would have passed.
+    for (const hint of [show, { ...show, onCall: true }, { ...show, forMessage: "" }, null]) {
+      linkFields = { show: hint && { ...hint, ...internal } };
+      const history = await (await f.call(`${chat}/events`)).text();
+      checkPublic(history);
+      const items = JSON.parse(history);
+      expect(items[0].payload.presentation).not.toHaveProperty("show");
+      expect(items[2].payload.presentation).not.toHaveProperty("show");
+      expect(items[4].payload.presentation).not.toHaveProperty("open");
+      expect(items[4].payload.presentation.show).toEqual(hint?.forMessage ? hint : undefined);
+      here = false;
+      const live = [];
+      for await (const frame of parseSseStream((await f.call(`${chat}/events/stream`)).body!))
+        live.push(JSON.parse(frame.data));
+      expect(live).toEqual(items.slice(1));
+      here = true;
+    }
   });
 
   test("related chats and workspace changes also respect host session access", async () => {
