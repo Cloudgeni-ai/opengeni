@@ -389,13 +389,15 @@ has.
     wait doubles. GitHub also
     answers 422 when it throttles, so a refusal counts toward giving the
     delivery up (at three) only when GitHub takes a later request of the
-    pass, or a short batch had nothing after it; two refusals in a row
-    stop the pass. A delivery GitHub no longer has (404 or 410) is given
-    up at once. A failed
+    pass; two refusals in a row stop the pass. A delivery GitHub no longer
+    has (404 or 410) is given up at once. A failed redelivery that someone
+    else asked for, of a delivery whose first attempt succeeded, is not
+    repeated. A failed
     pass logs its step (`dependency`), the error kind and HTTP status, and
     keeps the step and message in the row's `last_error`. Only the
     deployment's own App, and only
-    while it sends its webhooks here; a host that provides the App
+    while it sends its webhooks here (while it sends them elsewhere, what
+    was pending is dropped and the next scan starts then); a host that provides the App
     (`githubAppApi`) owns its redelivery. A delivery that fails for one of
     its workspaces still reaches the others and then answers 5xx, so that
     workspace gets it again.
