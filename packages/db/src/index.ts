@@ -56771,14 +56771,21 @@ async function acquireLeaseOnce(
                   planLimit.runningBoxesPerOrganization + 1e-9),
           );
           const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
-          const casRows = await tx.execute<{ id: string }>(sql`
-          update sandbox_leases set
-            liveness = 'warming',
-            backend = ${backend},
-            compute_unpaid = ${unpaidBox},
-            ${
-              input.warmBilling
-                ? sql`resume_state = coalesce(resume_state, '{}'::jsonb) ||
+          // Cold transitions can select the retained archive again, even after
+          // a failed empty create. Bind this election to the empty spawner's
+          // null identity, without dropping the archive or its failure verdict.
+          let warmingState =
+            freshWorkspaceRecoveryId !== null &&
+            recovery.restore.status !== "restoring" &&
+            recovery.restore.status !== "verifying" &&
+            (recovery.restore.selectedRevision !== null ||
+              recovery.restore.rematerializationId !== null)
+              ? sql`jsonb_set(resume_state, '{opengeniRecovery,restore}',
+                  (resume_state #> '{opengeniRecovery,restore}') ||
+                  '{"rematerializationId":null,"selectedRevision":null}'::jsonb)`
+              : undefined;
+          if (input.warmBilling) {
+            warmingState = sql`coalesce(${warmingState ?? sql`resume_state`}, '{}'::jsonb) ||
               jsonb_build_object('opengeniWarmBilling', ${JSON.stringify({
                 mode: warmPolicy.mode,
                 rateMicrosPerSecond: warmPolicy.rateMicrosPerSecond,
@@ -56786,9 +56793,14 @@ async function acquireLeaseOnce(
                 workspaceId,
                 attribution: await resolveAdmittedAttribution(),
                 ...(admittedLarge ? { sizeAdmitted: "large" } : {}),
-              })}::jsonb),`
-                : sql``
-            }
+              })}::jsonb)`;
+          }
+          const casRows = await tx.execute<{ id: string }>(sql`
+          update sandbox_leases set
+            liveness = 'warming',
+            backend = ${backend},
+            compute_unpaid = ${unpaidBox},
+            ${warmingState ? sql`resume_state = ${warmingState},` : sql``}
             ${image !== null ? sql`image = ${image},` : sql``}
             ${rigVersionId !== null ? sql`rig_version_id = ${rigVersionId},` : sql``}
             updated_at = now()
