@@ -66,7 +66,7 @@ import {
 import { observeSessionBackgroundCommandCompletion } from "@opengeni/db/session-background-commands";
 import { appendSessionCommandOutput } from "@opengeni/db/session-command-output";
 import type { EventBus } from "@opengeni/events";
-import type { Observability } from "@opengeni/observability";
+import { sandboxRoutedOperationMetricObserver, type Observability } from "@opengeni/observability";
 import { publishDurableSessionEvents } from "./session-event-fanout";
 import {
   buildSelfhostedBackendSession,
@@ -96,6 +96,7 @@ import {
   type RoutingMutationSettlementResult,
   type RoutingSandboxFirstOperationObserver,
   type RoutingSandboxOperationObserver,
+  type RoutingSandboxSessionDeps,
   type RoutingSandboxCaptureWaitObserver,
   type RoutingSandboxWaitObservation,
   type RoutingRetainedProcess,
@@ -169,8 +170,22 @@ export type RoutingWiringServices = {
   wakeSessionWorkflow?: WakeSessionWorkflowSignal | null | undefined;
   /** Logs a refused Connected Machine authority check with the database's own
    * reason. Absent: the refusal is still thrown unchanged, just not logged. */
-  observability?: Pick<Observability, "warn">;
+  observability?: Pick<Observability, "warn"> & Partial<Pick<Observability, "observeHistogram">>;
 };
+
+/** Phase metrics for every routed operation, where the turn has a metrics sink. */
+function routedOperationPhaseObserver(
+  services: Pick<RoutingWiringServices, "observability">,
+): Pick<RoutingSandboxSessionDeps, "onRoutedOperation"> {
+  const observability = services.observability;
+  return observability?.observeHistogram
+    ? {
+        onRoutedOperation: sandboxRoutedOperationMetricObserver({
+          observeHistogram: observability.observeHistogram.bind(observability),
+        }),
+      }
+    : {};
+}
 
 /** Worker-turn routing may final-ack streamed command output, so it must always
  * carry the turn's durable frontier journal. Non-turn helpers may still omit it
@@ -1234,6 +1249,7 @@ export function wrapTurnBoxWithRouting(
     resolveActiveBackend: resolver,
     ...(services.onSandboxOperation ? { onOperation: services.onSandboxOperation } : {}),
     ...(services.onSandboxCaptureWait ? { onCaptureWait: services.onSandboxCaptureWait } : {}),
+    ...routedOperationPhaseObserver(services),
     providerCommandHandle: admittedCommandHandle,
     providerSupervisionReady: async () =>
       settings.modalCommandSupervisionEnabled && (await supervisedCommandProtocolReady(db)),
@@ -1536,6 +1552,7 @@ export function wrapLazyTurnBoxWithRouting(
     },
     ...(services.onSandboxOperation ? { onOperation: services.onSandboxOperation } : {}),
     ...(services.onSandboxCaptureWait ? { onCaptureWait: services.onSandboxCaptureWait } : {}),
+    ...routedOperationPhaseObserver(services),
     ...(args.onFirstOperation ? { onFirstOperation: args.onFirstOperation } : {}),
     providerCommandHandle: admittedCommandHandle,
     providerSupervisionReady: async () =>

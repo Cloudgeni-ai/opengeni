@@ -29,6 +29,11 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { noteRoutedCallRouteResolved, resolveRoutedCallRoute } from "./routed-call-scope";
+import {
+  hasToolCallSandboxTiming,
+  noteRoutedSandboxOperation,
+  type ToolCallSandboxPhase,
+} from "./tool-call-sandbox-timing";
 import type { ExposedPortEndpoint } from "../stream-port";
 import {
   ModalCommandStartPreDispatchUnavailableError,
@@ -305,6 +310,10 @@ export interface RoutingSandboxSessionDeps {
    * actually ran. Child durations are exclusive; capture waits are removed
    * from their enclosing admission/provider spans. */
   onFirstOperation?: RoutingSandboxFirstOperationObserver;
+  /** Observe every complete routed operation with the same exclusive
+   * subphases, measured from dispatch (including provider-call admission and
+   * mutation tracking) to settlement. Diagnostics only. */
+  onRoutedOperation?: RoutingSandboxFirstOperationObserver;
   /** Admit a filesystem-writing operation after resolving its exact route but
    * before invoking the provider. A rejection fails closed and is deliberately
    * outside provider fence-retry/error handling, so it can never replay the op
@@ -498,6 +507,17 @@ export type RoutingSandboxFirstOperationObserver = (
 ) => void;
 
 type RoutingSandboxFirstOperationTiming = Pick<RoutingSandboxFirstOperationObservation, "phases">;
+
+const TOOL_CALL_SANDBOX_PHASE: Record<
+  RoutingSandboxFirstOperationPhase,
+  Exclude<ToolCallSandboxPhase, "other">
+> = {
+  resolution: "route",
+  snapshotWait: "snapshot_wait",
+  mutationAdmission: "admission",
+  providerOperation: "provider",
+  mutationSettlement: "settlement",
+};
 
 function recordFirstOperationPhase(
   timing: RoutingSandboxFirstOperationTiming | undefined,
@@ -1969,6 +1989,9 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     pinnedBackend?: ResolvedActiveBackend,
     retainedProcessPurpose?: RetainedProcessPurpose,
   ): Promise<T> {
+    const observeRouted = this.deps.onRoutedOperation;
+    const timing: RoutingSandboxFirstOperationTiming | undefined =
+      observeRouted || hasToolCallSandboxTiming() ? { phases: {} } : undefined;
     const dispatchOnce = async (): Promise<T> =>
       await this.withEarlyProviderCallAdmission(
         mutatesWorkspace ? op : null,
@@ -1982,10 +2005,52 @@ export class RoutingSandboxSession implements RoutableBackendSession {
             pinnedBackend,
             retainedProcessPurpose,
             earlyAdmission,
+            timing,
           ),
       );
     const track = mutatesWorkspace ? this.deps.trackWorkspaceMutation : undefined;
-    return track ? await track(dispatchOnce) : await dispatchOnce();
+    if (!timing) return track ? await track(dispatchOnce) : await dispatchOnce();
+    const startedAt = performance.now();
+    let outcome: RoutingSandboxPhaseOutcome = "failed";
+    try {
+      const result = track ? await track(dispatchOnce) : await dispatchOnce();
+      outcome = "completed";
+      return result;
+    } catch (error) {
+      if (isReadOnlyPathProbeMiss(op, error) || isCallerPathRejection(op, error)) {
+        outcome = "completed";
+      }
+      throw error;
+    } finally {
+      this.reportRoutedOperation(op, outcome, performance.now() - startedAt, timing);
+    }
+  }
+
+  /** Diagnostics for one complete routed operation; never affects it. */
+  private reportRoutedOperation(
+    op: string,
+    outcome: RoutingSandboxPhaseOutcome,
+    elapsedMs: number,
+    timing: RoutingSandboxFirstOperationTiming,
+  ): void {
+    const durationMs = Math.max(0, elapsedMs);
+    try {
+      const phasesMs: Partial<Record<Exclude<ToolCallSandboxPhase, "other">, number>> = {};
+      for (const [phase, observed] of Object.entries(timing.phases) as Array<
+        [RoutingSandboxFirstOperationPhase, RoutingSandboxFirstOperationPhaseObservation]
+      >) {
+        const name = TOOL_CALL_SANDBOX_PHASE[phase];
+        if (name) phasesMs[name] = (phasesMs[name] ?? 0) + observed.durationMs;
+      }
+      noteRoutedSandboxOperation({ durationMs, phasesMs });
+    } catch {
+      // Diagnostics never participate in routing or settlement authority.
+    }
+    try {
+      this.deps.onRoutedOperation?.({ op, outcome, durationMs, phases: timing.phases });
+    } catch {
+      // Diagnostics never participate in routing or settlement authority.
+    }
   }
 
   /**
@@ -2056,6 +2121,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     pinnedBackend?: ResolvedActiveBackend,
     retainedProcessPurpose?: RetainedProcessPurpose,
     earlyAdmission?: EarlyProviderCallAdmission,
+    routedTiming?: RoutingSandboxFirstOperationTiming,
   ): Promise<T> {
     const firstOperationObserver = this.deps.onFirstOperation;
     if (this.firstOperationClaimed || !firstOperationObserver) {
@@ -2063,7 +2129,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         op,
         mutatesWorkspace,
         fn,
-        undefined,
+        routedTiming,
         supervisionEligible,
         onMutationAdmissionRefused,
         pinnedBackend,
@@ -2073,7 +2139,8 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     }
     this.firstOperationClaimed = true;
     const startedAt = performance.now();
-    const timing: RoutingSandboxFirstOperationTiming = { phases: {} };
+    // The first operation's phases are also the routed observation's.
+    const timing: RoutingSandboxFirstOperationTiming = routedTiming ?? { phases: {} };
     let outcome: RoutingSandboxPhaseOutcome = "failed";
     try {
       const result = await this.dispatchWithRetries(

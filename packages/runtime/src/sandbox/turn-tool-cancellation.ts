@@ -24,6 +24,7 @@ import {
   settleRoutedCallNotStarted,
   type RoutedCallScope,
 } from "./routing/routed-call-scope";
+import { runToolCallWithSandboxTiming } from "./routing/tool-call-sandbox-timing";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { sendCommandInput } from "./command-input";
@@ -1234,11 +1235,13 @@ function withRouteMoveContainment(
   return {
     ...tool,
     invoke: (runContext, input, details) =>
-      runRoutedToolCall(
-        () => tool.invoke(runContext, input, details),
-        isRouteMoveRefusal,
-        () => ROUTE_MOVED_CALL_NOT_STARTED,
-        scopeFor(details),
+      runToolCallWithSandboxTiming(details?.toolCall?.callId, () =>
+        runRoutedToolCall(
+          () => tool.invoke(runContext, input, details),
+          isRouteMoveRefusal,
+          () => ROUTE_MOVED_CALL_NOT_STARTED,
+          scopeFor(details),
+        ),
       ),
   };
 }

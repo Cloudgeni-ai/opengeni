@@ -178,6 +178,10 @@ export {
   type AwsCredentialProvider,
 } from "./aws-sts";
 export * from "./cloud-identity";
+import {
+  takeToolCallSandboxTiming,
+  type ToolCallSandboxTiming,
+} from "./sandbox/routing/tool-call-sandbox-timing";
 export * from "./anthropic-request-size";
 export * from "./prompt-epoch";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
@@ -13092,6 +13096,12 @@ export type RunAgentStreamOptions = {
    */
   beforeToolExecution?: (items: readonly RunItem[]) => Promise<void> | void;
   /**
+   * Nonblocking: a tool call of the run started or ended (the runner's
+   * `agent_tool_start` / `agent_tool_end`). An end carries the call's routed
+   * sandbox time when it ran sandbox operations. Must not throw or block.
+   */
+  onToolCallTiming?: (event: AgentToolCallTimingEvent) => void;
+  /**
    * Called when the run ends at a model-step boundary because the previous
    * response had no text and no tool call (see contentlessModelResponseGuard).
    * The run then finishes with an empty final output.
@@ -13700,11 +13710,12 @@ async function runAgentStreamInternal(
                 (agentSession as { state?: { manifest?: Manifest } }).state?.manifest,
               );
               deliverHeldSandboxSetupNotices(agent, prepared);
-              return runScopedRunner(settings, agent, inputWaitYield).run(
+              return runScopedRunner(
+                settings,
                 agent,
-                prepared.input,
-                ownedRunOptions,
-              );
+                inputWaitYield,
+                overrides.onToolCallTiming,
+              ).run(agent, prepared.input, ownedRunOptions);
             },
             overrides.onModelTransportDispatched,
           ),
@@ -13889,7 +13900,7 @@ async function runAgentStreamInternal(
               (agent as { defaultManifest?: Manifest }).defaultManifest,
             );
             deliverHeldSandboxSetupNotices(agent, prepared);
-            return runScopedRunner(settings, agent, inputWaitYield).run(
+            return runScopedRunner(settings, agent, inputWaitYield, overrides.onToolCallTiming).run(
               agent,
               prepared.input,
               runOptions,
@@ -14285,6 +14296,7 @@ function runScopedRunner(
   settings: Settings,
   agent: Agent<any, any>,
   inputWaitYield?: InputWaitYieldStream,
+  onToolCallTiming?: (event: AgentToolCallTimingEvent) => void,
 ): Runner {
   const baseProvider = new MultiProviderModelProvider(settings);
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
@@ -14299,7 +14311,45 @@ function runScopedRunner(
     runner.on("agent_tool_start", inputWaitYield.beginToolExecution);
     runner.on("agent_end", inputWaitYield.closeStream);
   }
+  if (onToolCallTiming) observeAgentToolCallTiming(runner, onToolCallTiming);
   return runner;
+}
+
+export type AgentToolCallTimingEvent =
+  | { kind: "start"; callId: string; toolName: string }
+  | { kind: "end"; callId: string; toolName: string; sandbox?: ToolCallSandboxTiming };
+
+/** Report each tool call's start and end on `runner`, the end with the call's
+ * routed sandbox time. Listener failures never reach the run. */
+export function observeAgentToolCallTiming(
+  runner: Runner,
+  observe: (event: AgentToolCallTimingEvent) => void,
+): void {
+  const callOf = (tool: unknown, details: unknown) => {
+    const callId = (details as { toolCall?: { callId?: unknown } } | undefined)?.toolCall?.callId;
+    const toolName = (tool as { name?: unknown } | undefined)?.name;
+    return typeof callId === "string" && callId.length > 0
+      ? { callId, toolName: typeof toolName === "string" ? toolName : "" }
+      : null;
+  };
+  runner.on("agent_tool_start", (_context, _agent, tool, details) => {
+    try {
+      const call = callOf(tool, details);
+      if (call) observe({ kind: "start", ...call });
+    } catch {
+      // Timing diagnostics never affect a tool call.
+    }
+  });
+  runner.on("agent_tool_end", (_context, _agent, tool, _output, details) => {
+    try {
+      const call = callOf(tool, details);
+      if (!call) return;
+      const sandbox = takeToolCallSandboxTiming(call.callId);
+      observe({ kind: "end", ...call, ...(sandbox ? { sandbox } : {}) });
+    } catch {
+      // Timing diagnostics never affect a tool call.
+    }
+  });
 }
 
 export { restoreGenericDispatchHistoryItems } from "./lazy-tool-transport";

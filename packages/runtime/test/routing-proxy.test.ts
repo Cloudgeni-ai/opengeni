@@ -28,6 +28,10 @@ import { createObservability, sandboxOperationMetricObserver } from "@opengeni/o
 import { SandboxFilesystemNotFoundError } from "modal";
 import { discoverWorkspaceSkills } from "../src/workspace-skills";
 import {
+  runToolCallWithSandboxTiming,
+  takeToolCallSandboxTiming,
+} from "../src/sandbox/routing/tool-call-sandbox-timing";
+import {
   ChannelANotFoundError,
   SandboxChannelAService,
   RoutingBackendRecoveryRequiredError,
@@ -459,6 +463,60 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     expect(
       Object.values(phases).reduce((total, phase) => total + phase.durationMs, 0),
     ).toBeLessThanOrEqual(observations[0]!.durationMs + 2);
+  });
+
+  test("observes every routed operation's phases and adds them to the running tool call", async () => {
+    const backend = new FakeBackend("timed");
+    const routed: Parameters<NonNullable<RoutingSandboxSessionDeps["onRoutedOperation"]>>[0][] = [];
+    const first: Parameters<NonNullable<RoutingSandboxSessionDeps["onFirstOperation"]>>[0][] = [];
+    const proxy = new RoutingSandboxSession({
+      readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
+      resolveActiveBackend: async () => ({ session: backend, sandboxId: null, kind: "modal" }),
+      beforeMutation: async () => {
+        await Bun.sleep(5);
+        return { admission: "exact" };
+      },
+      afterMutation: async () => {
+        await Bun.sleep(5);
+        return undefined;
+      },
+      onFirstOperation: (observation) => first.push(observation),
+      onRoutedOperation: (observation) => routed.push(observation),
+    });
+
+    await runToolCallWithSandboxTiming("call-a", async () => {
+      await proxy.exec({ cmd: "first" });
+      await proxy.exec({ cmd: "second" });
+    });
+    await proxy.exec({ cmd: "outside a call" });
+
+    // Every operation, not only the first; the first one's phases are shared.
+    expect(routed.map((observation) => observation.op)).toEqual(["exec", "exec", "exec"]);
+    expect(first).toHaveLength(1);
+    expect(first[0]!.phases).toBe(routed[0]!.phases);
+    for (const observation of routed) {
+      expect(observation).toMatchObject({
+        outcome: "completed",
+        phases: {
+          resolution: { outcome: "completed" },
+          mutationAdmission: { outcome: "completed" },
+          providerOperation: { outcome: "completed" },
+          mutationSettlement: { outcome: "completed" },
+        },
+      });
+      expect(observation.phases.mutationAdmission!.durationMs).toBeGreaterThanOrEqual(4);
+      expect(observation.phases.mutationSettlement!.durationMs).toBeGreaterThanOrEqual(4);
+    }
+
+    const call = takeToolCallSandboxTiming("call-a");
+    expect(call?.operations).toBe(2);
+    expect(call!.routedMs).toBeCloseTo(routed[0]!.durationMs + routed[1]!.durationMs, 5);
+    expect(call!.phasesMs.admission).toBeGreaterThanOrEqual(8);
+    expect(call!.phasesMs.settlement).toBeGreaterThanOrEqual(8);
+    const named = Object.values(call!.phasesMs).reduce((total, ms) => total + (ms ?? 0), 0);
+    expect(named).toBeCloseTo(call!.routedMs, 5);
+    // Taken once; the operation outside any call was attributed to none.
+    expect(takeToolCallSandboxTiming("call-a")).toBeUndefined();
   });
 
   test("observes capture admission waits after startup without counting them as provider calls", async () => {
