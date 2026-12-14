@@ -1,0 +1,97 @@
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { act } from "react";
+
+// The card confirmation's toast with the real Toaster: what stays on screen
+// after Try again is pressed.
+GlobalRegistrator.register();
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean | undefined }).IS_REACT_ACT_ENVIRONMENT = true;
+afterAll(() => {
+  mock.restore();
+  GlobalRegistrator.unregister();
+});
+
+mock.module("../lib/navigation", () => ({
+  usePage: () => ({ readQuery: () => new URLSearchParams(), replaceQuery: () => undefined }),
+}));
+const verifiedStatus = {
+  accountId: "account-card",
+  required: true,
+  verified: true,
+  canVerify: true,
+  card: { brand: "visa", last4: "4242" },
+};
+const confirmBillingCardVerification = mock(async (_request: unknown) => verifiedStatus);
+mock.module("../app-context", () => ({
+  useAppContext: () => ({ client: { confirmBillingCardVerification }, workspaces: [] }),
+}));
+
+const { OpenGeniApiError } = await import("@opengeni/sdk");
+const { createRoot } = await import("react-dom/client");
+const { Toaster, toast } = await import("sonner");
+const { CardRequiredGate } = await import("./add-card");
+const { heldCardConfirmation, holdCardConfirmation } = await import("../lib/card-verification");
+
+beforeEach(() => {
+  document.body.replaceChildren();
+  window.sessionStorage.clear();
+  confirmBillingCardVerification.mockClear();
+  toast.dismiss();
+});
+
+const settle = (ms: number) =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+const tryAgain = () =>
+  [...document.body.querySelectorAll("button")].find(
+    (button) => button.textContent === "Try again",
+  );
+
+test("Try again stays after a second fast failure, and goes once the card is confirmed", async () => {
+  // A checkout whose confirmation got no definite answer before this load.
+  holdCardConfirmation({
+    accountId: "account-card",
+    checkoutSessionId: "cs_test_kept",
+    attempt: null,
+  });
+  confirmBillingCardVerification.mockImplementation(async () => {
+    throw new OpenGeniApiError(500, "", { mutation: true });
+  });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () =>
+    root.render(
+      <>
+        <Toaster />
+        <CardRequiredGate />
+      </>,
+    ),
+  );
+  await settle(50);
+  expect(confirmBillingCardVerification).toHaveBeenCalledTimes(1);
+  expect(tryAgain()).toBeDefined();
+
+  // Pressed, and the server fails again at once: longer than a dismissed
+  // toast takes to leave, Try again is still there for the same checkout.
+  await act(async () => tryAgain()!.click());
+  await settle(600);
+  expect(confirmBillingCardVerification).toHaveBeenCalledTimes(2);
+  expect(heldCardConfirmation()?.checkoutSessionId).toBe("cs_test_kept");
+  expect(tryAgain()).toBeDefined();
+  expect(document.body.textContent).toContain("Couldn't verify the card");
+
+  // The server answers: the same toast says so, with nothing left to retry.
+  confirmBillingCardVerification.mockImplementation(async () => verifiedStatus);
+  await act(async () => tryAgain()!.click());
+  await settle(600);
+  expect(confirmBillingCardVerification.mock.calls).toEqual([
+    [{ accountId: "account-card", checkoutSessionId: "cs_test_kept" }],
+    [{ accountId: "account-card", checkoutSessionId: "cs_test_kept" }],
+    [{ accountId: "account-card", checkoutSessionId: "cs_test_kept" }],
+  ]);
+  expect(heldCardConfirmation()).toBeNull();
+  expect(document.body.textContent).toContain("Card added");
+  expect(document.body.textContent).not.toContain("Couldn't verify the card");
+  expect(tryAgain()).toBeUndefined();
+  await act(async () => root.unmount());
+});

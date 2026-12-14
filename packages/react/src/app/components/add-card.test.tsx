@@ -11,19 +11,21 @@ afterAll(() => {
 
 const toasts: string[] = [];
 /** The action the newest error toast offered, if any, and that toast's id. */
-let offered: { label: string; onClick: () => void } | undefined;
+let offered: { label: string; onClick: (event: Event) => void } | undefined;
 let offeredId: string | undefined;
 mock.module("../lib/toast", () => ({
   toast: {
     success: (title: string) => void toasts.push(`success: ${title}`),
     error: (
       title: string,
-      options?: { id?: string; action?: { label: string; onClick: () => void } },
+      options?: { id?: string; action?: { label: string; onClick: (event: Event) => void } },
     ) => {
       toasts.push(`error: ${title}`);
       offered = options?.action;
       offeredId = options?.id;
     },
+    loading: () => undefined,
+    dismiss: () => undefined,
   },
 }));
 
@@ -270,7 +272,7 @@ test("a rejected card is final, and a server failure keeps the checkout with Try
     expect(heldCardConfirmation()?.attempt).toBe(attempt);
     // Try again from that load confirms the same checkout, not a new one.
     await act(async () => {
-      offered!.onClick();
+      offered!.onClick(new Event("click", { cancelable: true }));
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
     expect(confirmBillingCardVerification.mock.calls.at(-1)).toEqual([
@@ -300,7 +302,7 @@ test("Try again confirms the same checkout without another one", async () => {
   await mountGate();
   expect(offered?.label).toBe("Try again");
   await act(async () => {
-    offered!.onClick();
+    offered!.onClick(new Event("click", { cancelable: true }));
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
   expect(confirmBillingCardVerification).toHaveBeenCalledTimes(2);

@@ -81,7 +81,13 @@ function useCardVerificationReturn(): void {
     // verified, or refused) ends it. A request that never arrived or a server
     // failure decides nothing: the checkout stays kept, Try again confirms
     // that same one, and so does the next page load.
-    const confirm = (returned: CardConfirmation) => {
+    const confirm = (returned: CardConfirmation, retrying = false) => {
+      // One toast per checkout, replaced as its confirmation moves on, so
+      // Try again is always there for the same checkout and never stacks.
+      const id = `card-confirm:${returned.checkoutSessionId}`;
+      // A retry keeps its toast up as a progress note: the answer replaces
+      // it, instead of landing in a toast that is already on its way out.
+      if (retrying) toast.loading("Verifying the card…", { id, ...NO_TOAST_EXTRAS });
       client
         .confirmBillingCardVerification({
           accountId: returned.accountId,
@@ -91,24 +97,35 @@ function useCardVerificationReturn(): void {
           releaseCardConfirmation(returned.checkoutSessionId);
           // Before the event: the chat reads this when it hears the card is verified.
           settleCardContinue(returned.attempt, status.verified);
-          if (!status.verified) return;
-          toast.success("Card added");
+          if (!status.verified) {
+            toast.dismiss(id);
+            return;
+          }
+          toast.success("Card added", { id, ...NO_TOAST_EXTRAS });
           noteCardVerified();
         })
         .catch((error: unknown) => {
           if (cardConfirmationRefused(error)) {
             releaseCardConfirmation(returned.checkoutSessionId);
             settleCardContinue(returned.attempt, false);
-            toast.error("Couldn't verify the card", { description: userErrorText(error) });
+            toast.error("Couldn't verify the card", {
+              id,
+              ...NO_TOAST_EXTRAS,
+              description: userErrorText(error),
+            });
             return;
           }
-          // One toast per checkout, replaced by each failed try (a try the
-          // page made by itself on load included), so Try again is always
-          // there for the same checkout and never stacks.
           toast.error("Couldn't verify the card", {
-            id: `card-confirm:${returned.checkoutSessionId}`,
+            id,
             description: userErrorText(error),
-            action: { label: "Try again", onClick: () => confirm(returned) },
+            action: {
+              label: "Try again",
+              onClick: (event) => {
+                // Keep the toast: the retry reports in it.
+                event.preventDefault();
+                confirm(returned, true);
+              },
+            },
           });
         });
     };
@@ -137,3 +154,7 @@ function useCardVerificationReturn(): void {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 }
+
+// A toast replaced under the same id keeps what the new one leaves out, so
+// each replacement says that it has no description and no Try again.
+const NO_TOAST_EXTRAS = { description: undefined, action: undefined };
