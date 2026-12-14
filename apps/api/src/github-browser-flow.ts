@@ -47,9 +47,10 @@ export function continuedGitHubBrowserGrantClaims(
 
 /**
  * GitHub may return only to the session that initiated setup, or to the
- * same workspace's Get started or Enable page (their Connect step returns to
- * the step it came from). This rejects absolute/protocol-relative URLs and
- * paths for another workspace before the value is signed into provider state.
+ * same workspace's Get started, Enable or agents setup page, or one agent's
+ * page (their Connect step returns to the step it came from). This rejects
+ * absolute/protocol-relative URLs and paths for another workspace before the
+ * value is signed into provider state.
  */
 export function githubSessionReturnPath(
   value: string | undefined | null,
