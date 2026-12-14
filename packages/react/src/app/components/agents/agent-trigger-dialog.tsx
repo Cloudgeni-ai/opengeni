@@ -145,6 +145,12 @@ export interface AgentTriggerDialogProps {
   /** Saving it turns the agent on with it (a guided setup's last step): it reads Turn on. */
   turnsOn?: boolean | undefined;
   /**
+   * A webhook the suggestion still needs is created right here (Create
+   * webhook, then its URL and secret) rather than on the Add a source page,
+   * so a guided setup never leaves its chat for it.
+   */
+  webhookHere?: boolean | undefined;
+  /**
    * The full New automation form, for settings this dialog doesn't show,
    * starting at the source picked here when there is one, with the note,
    * chat choice and chosen repositories.
@@ -213,6 +219,7 @@ function AgentTriggerDialogBody({
   onCreated,
   createTask,
   turnsOn,
+  webhookHere,
   onOpenFullForm,
   onAddSource,
 }: AgentTriggerDialogProps) {
@@ -386,7 +393,9 @@ function AgentTriggerDialogBody({
     pick?.kind === "new"
       ? (option?.setup ?? "add_source")
       : missing
-        ? agentTriggerSourceStep(missing, { githubConnected })
+        ? webhookHere && missingChoice === "webhook"
+          ? "create_webhook"
+          : agentTriggerSourceStep(missing, { githubConnected })
         : undefined;
   // A suggestion's GitHub, Slack or This workspace source is added when it saves.
   const setupReady = !setup || (activeSuggestion !== undefined && setup === "create");
@@ -473,6 +482,32 @@ function AgentTriggerDialogBody({
     }
     if (setup === "add_source") {
       leave(() => onAddSource(setupChoice));
+      return false;
+    }
+    if (setup === "create_webhook" && missing && missingChoice) {
+      // Only on this press: the webhook is added to the workspace and its
+      // URL and secret show; the agent and its trigger wait for Turn on.
+      try {
+        const created = await addSourceHere(missingChoice);
+        setWebhook({
+          sourceId: created.source.id,
+          url: created.source.webhookUrl ?? "",
+          secret: created.signingSecret,
+        });
+        setDraft((current) => ({
+          ...current,
+          events: {
+            ...current.events,
+            triggers: current.events.triggers.map((trigger) =>
+              !trigger.sourceId && trigger.templateSource?.kind === missing.kind
+                ? { ...trigger, sourceId: created.source.id }
+                : trigger,
+            ),
+          },
+        }));
+      } catch (caught) {
+        setError(userErrorText(caught));
+      }
       return false;
     }
     if (
@@ -627,7 +662,13 @@ function AgentTriggerDialogBody({
         ? "Turn on"
         : "Add automation";
   const shownWebhook =
-    webhook && pick?.kind === "source" && pick.sourceId === webhook.sourceId ? webhook : null;
+    webhook &&
+    webhook.url &&
+    ((pick?.kind === "source" && pick.sourceId === webhook.sourceId) ||
+      (activeSuggestion &&
+        draft.events.triggers.some((trigger) => trigger.sourceId === webhook.sourceId)))
+      ? webhook
+      : null;
   // The full form can start at a source the person has (not a stand-in).
   const fullFormSourceId =
     !activeSuggestion &&
@@ -787,6 +828,7 @@ function AgentTriggerDialogBody({
             setup={setup}
             name={setupName}
             ownSecret={setupChoice ? eventSourceChoiceSecretIsOwn(setupChoice) : false}
+            stays={webhookHere === true && pick?.kind !== "new"}
           />
         ) : awaitingSecret && pickedSource && pasted ? (
           <div data-agent-trigger-secret="" className="min-w-0">
@@ -828,14 +870,17 @@ function AgentTriggerDialogBody({
           !showEvents &&
           // An outcome asks for its source only while it has none.
           (!outcomeSuggestion || draft.events.triggers.some((trigger) => !trigger.sourceId)) ? (
-          <SuggestionSources
-            draft={draft}
-            sources={formSources}
-            pendingSource={missing && setup === "create" ? setupName : undefined}
-            onChange={(events) => update({ events })}
-            onEdit={outcomeSuggestion ? undefined : () => setShowEvents(true)}
-            sourceIssue={issues.events ? "Choose a source." : undefined}
-          />
+          <div className="flex min-w-0 flex-col gap-4">
+            {shownWebhook ? <WebhookCreated {...shownWebhook} /> : null}
+            <SuggestionSources
+              draft={draft}
+              sources={formSources}
+              pendingSource={missing && setup === "create" ? setupName : undefined}
+              onChange={(events) => update({ events })}
+              onEdit={outcomeSuggestion ? undefined : () => setShowEvents(true)}
+              sourceIssue={issues.events ? "Choose a source." : undefined}
+            />
+          </div>
         ) : outcomeSuggestion && !showEvents ? null : (
           <div className="flex min-w-0 flex-col gap-2">
             {shownWebhook ? <WebhookCreated {...shownWebhook} /> : null}
@@ -958,11 +1003,14 @@ function SetupStep({
   setup,
   name,
   ownSecret,
+  stays,
 }: {
   setup: AgentTriggerSetup;
   name: string;
   /** The app can't sign: the person adds a secret of their own to the URL. */
   ownSecret: boolean;
+  /** A guided setup's webhook: it stays in the workspace whether or not the agent is turned on. */
+  stays?: boolean | undefined;
 }) {
   if (setup === "connect_github") {
     return (
@@ -975,7 +1023,9 @@ function SetupStep({
     setup === "create"
       ? `Opengeni adds ${name} to this workspace.`
       : setup === "create_webhook"
-        ? "Opengeni creates a URL that apps can send events to."
+        ? stays
+          ? "Opengeni adds a webhook to this workspace and shows its URL. It stays there even if you don't turn this on."
+          : "Opengeni creates a URL that apps can send events to."
         : setup === "create_pasted"
           ? ownSecret
             ? `Opengeni creates a webhook URL for ${name}, then takes the secret you add to it.`

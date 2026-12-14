@@ -474,9 +474,9 @@ try {
   }
 
   // An event's trigger is set up before anything is added: closing it (Escape
-  // or Cancel) adds nothing and keeps the review; without a webhook its step
-  // goes to add one, still adding nothing; with one, its Turn on adds the agent
-  // and the trigger together, once.
+  // or Cancel) adds nothing and keeps the review; without a webhook, Create
+  // webhook adds one and shows its URL, still adding no agent; its Turn on adds
+  // the agent and the trigger together, once.
   for (const theme of ["light", "dark"]) {
     for (const width of [1280, 390]) {
       for (const close of ["Escape", "Cancel"] as const) {
@@ -524,30 +524,23 @@ try {
         );
         await action.click();
         await dialog.waitFor();
-        await dialog.getByRole("button", { name: "Add a webhook", exact: true }).click();
-        await dialog.waitFor({ state: "detached", timeout: 3000 }).catch(() => undefined);
         check(
-          (await calls(page, "activateAgentSetup")) === 0 &&
-            (await calls(page, "createEventSource")) === 0 &&
-            (await page.locator("[data-agent-setup-done]").count()) === 0,
-          `${what}: going to add its webhook adds nothing`,
+          (await dialog.locator("[data-agent-trigger-setup]").innerText()).includes(
+            "It stays there even if you don't turn this on.",
+          ) && (await calls(page, "createEventSource")) === 0,
+          `${what}: its webhook is created only on its own press, and says it stays`,
         );
-        await page.context().close();
-
-        // Back with the webhook added: its Turn on is the last step.
-        page = await open(
-          `view=review&template=incident-responder&when=alerts&webhook=1&theme=${theme}`,
-          width,
-        );
-        action = page.locator("[data-turn-on]");
-        dialog = page.locator("[role='dialog']");
-        await action.click();
-        await dialog.waitFor();
-        await dialog.getByRole("button", { name: "Turn on", exact: true }).waitFor();
-        await shot(page, "turn-on");
+        await dialog.getByRole("button", { name: "Create webhook", exact: true }).click();
+        await dialog.locator("[data-agent-trigger-webhook]").waitFor({ timeout: 5000 });
+        await shot(page, "webhook");
         check(
-          (await calls(page, "activateAgentSetup")) === 0,
-          `${what}: its trigger with a webhook still adds nothing before Turn on`,
+          (await calls(page, "createEventSource")) === 1 &&
+            (await calls(page, "activateAgentSetup")) === 0 &&
+            (await page.locator("[data-agent-setup-done]").count()) === 0 &&
+            (
+              await dialog.locator("[data-agent-trigger-webhook] input").first().inputValue()
+            ).startsWith("https://hooks.example.com/"),
+          `${what}: its webhook URL shows in the dialog, with nothing else added`,
         );
         await dialog.getByRole("button", { name: "Turn on", exact: true }).dblclick();
         await page
@@ -562,8 +555,27 @@ try {
         );
         check(
           activations.join(",") === "true" &&
+            (await calls(page, "createEventSource")) === 1 &&
             (await page.locator("[data-agent-setup-done]").innerText()).includes("is on."),
           `${what}: its Turn on adds the agent and its trigger together, once`,
+        );
+        await page.context().close();
+
+        // A workspace that already has a webhook: the dialog goes straight to Turn on.
+        page = await open(
+          `view=review&template=incident-responder&when=alerts&webhook=1&theme=${theme}`,
+          width,
+        );
+        action = page.locator("[data-turn-on]");
+        dialog = page.locator("[role='dialog']");
+        await action.click();
+        await dialog.waitFor();
+        await dialog.getByRole("button", { name: "Turn on", exact: true }).waitFor();
+        await shot(page, "turn-on");
+        check(
+          (await calls(page, "activateAgentSetup")) === 0 &&
+            (await calls(page, "createEventSource")) === 0,
+          `${what}: with a webhook in place nothing is created or added before Turn on`,
         );
         await page.context().close();
       }

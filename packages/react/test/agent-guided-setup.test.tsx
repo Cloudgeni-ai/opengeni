@@ -1534,6 +1534,82 @@ test("a trigger that fails after the agent is added says so, and closing offers 
   expect(button(done, "Add its trigger")).toBeTruthy();
 });
 
+test("a first alert's webhook is created in the trigger step, only on its own press, and Turn on adds the rest", async () => {
+  const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
+  const options: { templates: unknown[]; createSourceError?: unknown } = {
+    templates: [incident],
+    createSourceError: new Error("You can't add sources here."),
+  };
+  const client = fakeAgentsClient([], options as never);
+  const server = withSetupServer(client, alert, "incident-responder");
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        ...GITHUB_ON,
+        clientConfig: { eventTriggers: { enabled: true } },
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(alert, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const count = (name: string) => client.calls.filter((call) => call[0] === name).length;
+  const open = async () => {
+    const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+    await act(async () => button(panel, "Set up its trigger").click());
+    await flush();
+    return document.querySelector<HTMLElement>("[role='dialog']")!;
+  };
+  let dialog = await open();
+  // Opening it creates nothing, says what Create webhook does, and never leaves the chat.
+  expect(dialog.querySelector("[data-agent-trigger-setup]")?.textContent).toBe(
+    "Opengeni adds a webhook to this workspace and shows its URL. It stays there even if you don't turn this on.",
+  );
+  expect(button(dialog, "Create webhook")).toBeTruthy();
+  expect(count("createEventSource")).toBe(0);
+  // Closed: nothing is created or added.
+  await act(async () => button(dialog, "Cancel").click());
+  await flush();
+  expect(count("createEventSource")).toBe(0);
+  expect(count("activateAgentSetup")).toBe(0);
+  expect(container.querySelector("[data-agent-setup-done]")).toBeNull();
+  // A refused webhook says why and adds nothing; the next press tries again.
+  dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  expect(dialog.textContent).toContain("You can't add sources here.");
+  expect(dialog.querySelector("[data-agent-trigger-webhook]")).toBeNull();
+  expect(count("activateAgentSetup")).toBe(0);
+  delete options.createSourceError;
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  expect(count("createEventSource")).toBe(2);
+  // Its URL and secret show; the agent still isn't added.
+  const shown = dialog.querySelector<HTMLElement>("[data-agent-trigger-webhook]")!;
+  const values = [...shown.querySelectorAll("input")].map((input) => input.value).join(" ");
+  expect(values).toContain("https://hooks.example.com/");
+  expect(values).toContain("whsec_test");
+  expect(count("activateAgentSetup")).toBe(0);
+  expect(server.state.agentAdded).toBe(false);
+  // Turn on adds the agent and the trigger listening to that webhook, once.
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  const sourceId = values.match(/hooks\.example\.com\/([0-9a-f-]+)/)![1];
+  const activations = client.calls.filter((call) => call[0] === "activateAgentSetup");
+  expect(activations).toHaveLength(1);
+  expect((activations[0]![3] as { trigger: unknown }).trigger).toMatchObject({
+    events: { triggers: [expect.objectContaining({ sourceId })] },
+  });
+  expect(server.state.agentAdded).toBe(true);
+  expect(server.state.triggerAdded).toBe(true);
+  expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain("is on.");
+});
+
 test("someone else's setup chat shows no review", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   withSetupServer(client, WEEKLY);

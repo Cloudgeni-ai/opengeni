@@ -1130,9 +1130,10 @@ should do" box, then the Ready-made cards). Code:
   on**, sends the trigger with activate at the revision and plan the review
   showed, so the agent and its trigger are added together and a setup adds at
   most one trigger. Closing the dialog adds nothing and keeps the review. A
-  source the suggestion still needs (a webhook for alerts) is added on its
-  own page first, which shows its URL and secret; that source stays in the
-  workspace even if the setup is never turned on. A refusal before anything
+  webhook the suggestion still needs (Incident's alerts) is created in the
+  dialog, only when **Create webhook** is pressed, which then shows its URL and
+  signing secret; it stays in the workspace's sources even if the setup is
+  never turned on, and the step says so. A refusal before anything
   is added (a plan saved since, a stale revision) returns to the review, which
   says why. Once a trigger was added (even if removed since), the dialog
   doesn't open again. If the agent is added but its trigger fails, the agent

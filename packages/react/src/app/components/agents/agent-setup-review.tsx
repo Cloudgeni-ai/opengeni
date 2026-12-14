@@ -1315,6 +1315,7 @@ function AgentSetupReviewBody({
           repositories={repositories.map((repository) => repository.fullName)}
           open
           turnsOn={pendingTrigger.turnsOn !== null}
+          webhookHere
           onOpenChange={(open) => {
             if (open || triggerSaved.current) return;
             setPendingTrigger(null);
