@@ -1377,6 +1377,64 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     }
   });
 
+  test("usage that raced a grant, both committing before its expiry, keeps spending it however late the first fold", async () => {
+    // Main: the usage waited for the grant's lock and counted right after
+    // its commit, while the grant was valid.
+    const scope = await fixture(1);
+    const stamp = async () => {
+      const [row] = await shared.admin`select edit_xid::text as xid, edit_committed_at as at
+        from opengeni_private.usage_allowance_fold_state where workspace_id=${scope.workspaceId}`;
+      return row as { xid: string | null; at: Date | null };
+    };
+    // A rolled-back edit stamps nothing and leaves the last edit as it was.
+    const before = await stamp();
+    await expect(
+      withRlsContext(app.db, scope, async (tx) => {
+        await setWorkspaceAllowance(tx, {
+          ...scope,
+          includedCredits: 1,
+          period: "monthly",
+          unbilledUsage: "list_price",
+          expectedVersion: 1,
+        });
+        throw new Error("rolled back");
+      }),
+    ).rejects.toThrow("rolled back");
+    expect(await stamp()).toEqual(before);
+    const expiresAt = new Date(Date.now() + 2_000);
+    const commitGrant = await holdApp(scope, (tx) =>
+      grantWorkspaceCredits(tx, {
+        ...scope,
+        operationId: "expiring",
+        credits: 100,
+        expiresAt: expiresAt.toISOString(),
+      }),
+    );
+    const commitUsage = await holdUsage(scope, 101);
+    const committing = Date.now();
+    await commitGrant();
+    const committed = Date.now();
+    await commitUsage();
+    // The edit stamped its own commit, before any fold.
+    const edit = await stamp();
+    expect(edit.xid).not.toBeNull();
+    expect(edit.at).not.toBeNull();
+    expect(edit.at!.getTime()).toBeGreaterThanOrEqual(committing - 5);
+    expect(edit.at!.getTime()).toBeLessThanOrEqual(committed + 5);
+    const expected = { used: 101, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 };
+    const beforeExpiry = await rawUsage(scope);
+    expect(Date.now()).toBeLessThan(expiresAt.getTime());
+    await until(expiresAt);
+    const afterExpiry = await rawUsage(scope);
+    expect(await pendingRows(scope.workspaceId)).toBe(1);
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect({ beforeExpiry, afterExpiry, folded: await rawUsage(scope) }).toMatchObject({
+      beforeExpiry: expected,
+      afterExpiry: { used: 101, includedUsed: 1, grantsUsed: 100 },
+      folded: { used: 101, includedUsed: 1, grantsUsed: 100 },
+    });
+  });
+
   test("usage that settles while a refund restores credit to a grant expiring before the refund commits does not spend it", async () => {
     const scope = await fixture(1);
     const expiresAt = new Date(Date.now() + 2_000);
@@ -1509,110 +1567,135 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     // between those two reads must not be taken. A queue of dead rows makes
     // the reads long, and another connection holding the second refund's
     // ledger key (without triggers) holds that refund just before its fold,
-    // so the usage commits while the fold is reading.
-    const scope = await fixture(1);
-    const expiresAt = new Date(Date.now() + 8_000);
-    await grantWorkspaceCredits(app.db, {
-      ...scope,
-      operationId: "expiring",
-      credits: 100,
-      expiresAt: expiresAt.toISOString(),
-    });
-    const videos = [crypto.randomUUID(), crypto.randomUUID()];
-    for (const [index, operationId] of videos.entries()) {
-      await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
-          source_type,source_id,idempotency_key)
-        values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${index === 0 ? -50 : -10},
-          'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
-    }
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    const refund = async (tx: AppDb, index: number) =>
-      await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
-          source_type,source_id,idempotency_key)
-        values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${index === 0 ? 50 : 10},
-          'video_generation_operation',${videos[index]!},${`credit:video_generation_refund:${videos[index]!}`})`);
+    // so the usage commits while the fold is reading. Where the reads fall
+    // after the refund is released varies, so the usage commits after a
+    // sweep of delays, one workspace each; the transactions stay open until
+    // every grant has expired.
     const side = postgres(shared.adminUrl, { max: 3, onnotice: () => undefined });
+    const raced: Array<{ delay: number; scope: Scope; release: () => Promise<void> }> = [];
+    let lastExpiry = Date.now();
     try {
-      const firstEdit = Promise.withResolvers<{ pid: number }>();
-      const go = Promise.withResolvers<void>();
-      const secondEdit = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const edits = withRlsContext(app.db, scope, async (tx) => {
-        await refund(tx, 0);
-        const rows = await tx.execute(sql`select pg_backend_pid() as pid`);
-        firstEdit.resolve((rows as unknown as Array<{ pid: number }>)[0]!);
-        await go.promise;
-        await refund(tx, 1);
-        secondEdit.resolve();
-        await release.promise;
-      });
-      edits.catch((error: unknown) => {
-        firstEdit.reject(error);
-        secondEdit.reject(error);
-      });
-      const edit = await firstEdit.promise;
-      // Dead rows the fold's reads walk: deleted after the transaction
-      // began, so no reader may skip them yet.
-      const [span] = await shared.admin`with added as (
-          insert into opengeni_private.usage_allowance_pending
-            (data_schema,account_id,workspace_id,kind,amount,settled_at,transaction_at)
-          select 'public',${scope.accountId},${scope.workspaceId},'debit',1,now(),now()
-          from generate_series(1, 300000) returning id)
-        select min(id)::text as low, max(id)::text as high from added`;
-      await shared.admin`delete from opengeni_private.usage_allowance_pending
-        where workspace_id=${scope.workspaceId} and id between ${span!.low} and ${span!.high}`;
-      const usageCommitted = Promise.withResolvers<void>();
-      const commitUsage = Promise.withResolvers<void>();
-      const usage = side.begin(async (tx) => {
-        await tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
-          ${scope.subjectId},60,'public')`;
-        usageCommitted.resolve();
-        await commitUsage.promise;
-      });
-      usage.catch(usageCommitted.reject);
-      await usageCommitted.promise;
-      const holdRelease = Promise.withResolvers<void>();
-      const holding = Promise.withResolvers<void>();
-      const holder = side
-        .begin(async (tx) => {
-          await tx`set local session_replication_role = replica`;
-          await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+      for (const delay of [0, 10, 20, 30, 40, 50]) {
+        const scope = await fixture(1);
+        const expiresAt = new Date(Date.now() + 5_000);
+        lastExpiry = expiresAt.getTime();
+        await grantWorkspaceCredits(app.db, {
+          ...scope,
+          operationId: "expiring",
+          credits: 100,
+          expiresAt: expiresAt.toISOString(),
+        });
+        const videos = [crypto.randomUUID(), crypto.randomUUID()];
+        for (const [index, operationId] of videos.entries()) {
+          await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
               source_type,source_id,idempotency_key)
-            values (${scope.accountId},${scope.workspaceId},'video_generation_refund',10,
-              'video_generation_operation',${videos[1]!},${`credit:video_generation_refund:${videos[1]!}`})`;
-          holding.resolve();
-          await holdRelease.promise;
-          throw new Error("release");
-        })
-        .catch(() => undefined);
-      await holding.promise;
-      go.resolve();
-      for (;;) {
-        const [state] =
-          await side`select wait_event_type from pg_stat_activity where pid=${edit.pid}`;
-        if (state?.wait_event_type === "Lock") break;
-        await Bun.sleep(2);
+            values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${index === 0 ? -50 : -10},
+              'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
+        }
+        await foldUsageAllowances(shared.admin, scope.workspaceId);
+        const refund = async (tx: AppDb, index: number) =>
+          await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+              source_type,source_id,idempotency_key)
+            values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${index === 0 ? 50 : 10},
+              'video_generation_operation',${videos[index]!},${`credit:video_generation_refund:${videos[index]!}`})`);
+        const firstEdit = Promise.withResolvers<{ pid: number }>();
+        const go = Promise.withResolvers<void>();
+        const secondEdit = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const edits = withRlsContext(app.db, scope, async (tx) => {
+          await refund(tx, 0);
+          const rows = await tx.execute(sql`select pg_backend_pid() as pid`);
+          firstEdit.resolve((rows as unknown as Array<{ pid: number }>)[0]!);
+          await go.promise;
+          await refund(tx, 1);
+          secondEdit.resolve();
+          await release.promise;
+        });
+        edits.catch((error: unknown) => {
+          firstEdit.reject(error);
+          secondEdit.reject(error);
+        });
+        raced.push({
+          delay,
+          scope,
+          release: async () => {
+            release.resolve();
+            await edits;
+          },
+        });
+        const edit = await firstEdit.promise;
+        // Dead rows the fold's reads walk: deleted after the transaction
+        // began, so no reader may skip them yet.
+        const [span] = await shared.admin`with added as (
+            insert into opengeni_private.usage_allowance_pending
+              (data_schema,account_id,workspace_id,kind,amount,settled_at,transaction_at)
+            select 'public',${scope.accountId},${scope.workspaceId},'debit',1,now(),now()
+            from generate_series(1, 300000) returning id)
+          select min(id)::text as low, max(id)::text as high from added`;
+        await shared.admin`delete from opengeni_private.usage_allowance_pending
+          where workspace_id=${scope.workspaceId} and id between ${span!.low} and ${span!.high}`;
+        const usageCommitted = Promise.withResolvers<void>();
+        const commitUsage = Promise.withResolvers<void>();
+        const usage = side.begin(async (tx) => {
+          await tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
+            ${scope.subjectId},60,'public')`;
+          usageCommitted.resolve();
+          await commitUsage.promise;
+        });
+        usage.catch(usageCommitted.reject);
+        await usageCommitted.promise;
+        const holdRelease = Promise.withResolvers<void>();
+        const holding = Promise.withResolvers<void>();
+        const holder = side
+          .begin(async (tx) => {
+            await tx`set local session_replication_role = replica`;
+            await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+                source_type,source_id,idempotency_key)
+              values (${scope.accountId},${scope.workspaceId},'video_generation_refund',10,
+                'video_generation_operation',${videos[1]!},${`credit:video_generation_refund:${videos[1]!}`})`;
+            holding.resolve();
+            await holdRelease.promise;
+            throw new Error("release");
+          })
+          .catch(() => undefined);
+        await holding.promise;
+        go.resolve();
+        for (;;) {
+          const [state] =
+            await side`select wait_event_type from pg_stat_activity where pid=${edit.pid}`;
+          if (state?.wait_event_type === "Lock") break;
+          await Bun.sleep(2);
+        }
+        holdRelease.resolve();
+        await holder;
+        if (delay > 0) await Bun.sleep(delay);
+        commitUsage.resolve();
+        await usage;
+        await secondEdit.promise;
       }
-      holdRelease.resolve();
-      await holder;
-      await Bun.sleep(40);
-      commitUsage.resolve();
-      await usage;
-      await secondEdit.promise;
-      await until(expiresAt);
-      release.resolve();
-      await edits;
+      await until(new Date(lastExpiry));
+      for (const { release } of raced) await release();
     } finally {
+      await Promise.allSettled(raced.map(async ({ release }) => await release()));
       await side.end();
     }
     const expected = { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 };
-    const read = await rawUsage(scope);
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    expect({ read, folded: await rawUsage(scope) }).toMatchObject({
-      read: expected,
-      folded: expected,
+    const totals = ({ used, includedUsed, grantsUsed, grantsRemaining }: RawUsage) => ({
+      used,
+      includedUsed,
+      grantsUsed,
+      grantsRemaining,
     });
-  });
+    const outcomes = [];
+    for (const { delay, scope } of raced) {
+      const read = totals(await rawUsage(scope));
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      outcomes.push({ delay, read, folded: totals(await rawUsage(scope)) });
+    }
+    expect(outcomes).toEqual(
+      raced.map(({ delay }) => ({ delay, read: expected, folded: expected })),
+    );
+  }, 300_000);
 
   test("a refund of a debit still queued behind its own transaction's earlier edit cancels it", async () => {
     const scope = await fixture(1_000);

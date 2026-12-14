@@ -268,12 +268,16 @@ const rollback = new Error("roll the fold back");
  * With `editsTwice`, the usage commits at once and the grant's transaction
  * then grants again before it is held, so that second edit folds while the
  * first is uncommitted and must leave the usage queued.
+ * With `commitsEarly`, both commit at once, before the expiry, and the usage
+ * read right after is returned: reads after the expiry, before any fold,
+ * must not change it.
  */
 async function grantOpenAcross(
   run: Run,
   expiresAt: Date,
   racer: postgres.Sql,
   editsTwice: boolean,
+  commitsEarly = false,
 ) {
   const { scope } = run;
   const opened = Promise.withResolvers<void>();
@@ -324,11 +328,37 @@ async function grantOpenAcross(
     raced.resolve();
     await edited.promise;
   }
-  return async () => {
+  const commit = async () => {
     releaseGrant.resolve();
     await grant;
     releaseUsage.resolve();
     await usage;
+  };
+  if (!commitsEarly) return { commit, early: undefined };
+  await commit();
+  return { commit, early: { run, read: await usageRead(run) } };
+}
+
+/**
+ * What the workspace's usage read says was spent, without the lock (the
+ * credit left on grants falls at their expiry by itself).
+ */
+async function usageRead(run: Run) {
+  const { accountId, workspaceId } = run.scope;
+  const [row] =
+    await shared.admin`select usage_allowance_read(${shared.admin.json({ action: "usage", accountId, workspaceId })}::jsonb,
+      ${accountId}::uuid,${workspaceId}::uuid) as r`;
+  const read = row!.r as {
+    used: number;
+    includedUsed: number;
+    grantsUsed: number;
+    members: Array<{ subjectId: string; used: number }>;
+  };
+  return {
+    used: read.used,
+    includedUsed: read.includedUsed,
+    grantsUsed: read.grantsUsed,
+    members: read.members.map(({ subjectId, used }) => ({ subjectId, used })),
   };
 }
 
@@ -423,14 +453,23 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
   // others keep their queued rows across the expiry). Every race holds a
   // connection of its own until it commits. On every fourth, the usage
   // commits while the grant is open and the grant's transaction edits again.
+  // On two of the others, both commit before the expiry: what they read then
+  // stays what they read after it, however late the first fold.
   const racing = runs.filter((run) => run.seed % 2 === 0);
   const racer = postgres(shared.adminUrl, { max: racing.length, onnotice: () => undefined });
   const races = await Promise.all(
-    racing.map((run) => grantOpenAcross(run, expiry, racer, run.seed % 4 === 0)),
+    racing.map((run) =>
+      grantOpenAcross(run, expiry, racer, run.seed % 4 === 0, run.seed % 8 === 2),
+    ),
   );
   await Bun.sleep(Math.max(0, expiry.getTime() - Date.now() + 100));
-  for (const commit of races) await commit();
+  for (const { commit } of races) await commit();
   await racer.end();
+  const committedEarly = races.flatMap(({ early }) => (early ? [early] : []));
+  expect(committedEarly.length).toBeGreaterThanOrEqual(1);
+  for (const { run, read } of committedEarly) {
+    expect({ seed: run.seed, read: await usageRead(run) }).toEqual({ seed: run.seed, read });
+  }
   // Each race queued its debit and usage without seeing the grant committed.
   const [raced] = await shared.admin`select count(*)::int as n
     from opengeni_private.usage_allowance_pending q

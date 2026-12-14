@@ -38,29 +38,48 @@
 --   that edit, as it would have under the lock.
 --   And no earlier than the commit of an edit it did not see: an edit (set,
 --   clear, member, grant, or a refund that restores grant credit) holds the
---   lock until it commits, so the next holder of the lock (any fold, edit,
---   refund or maintenance) records when it first saw the edit, an upper
---   bound on its commit (usage_allowance_fold_state.edit_seen_at). Each row
---   records the latest edit its writer saw committed; a row that did not see
---   the latest edit settled before that edit committed, and counts no
---   earlier than that bound, as a trigger that waited for the edit's lock
---   counted after the commit. So usage that settles while a grant is open
---   across its expiry never spends it, and usage that settles while an edit
---   is open across a period end counts in the new period (except for an
---   edit already running the previous release's code when this migration
---   commits; see Rolling). A transaction that edits twice (two video refunds
---   in one transaction) folds before its second edit while its first is
---   still uncommitted: that fold stops before the first row that did not
---   see the first edit and leaves it, and the rows after it, to the next
---   lock holder after the commit, so they too count no earlier than the
---   commit. It reads that first row and the rows it takes in one statement,
---   so a row committing meanwhile is never taken past a cutoff that missed
---   it. A read replays with the same bound, taking now for an edit no
---   lock holder has seen yet (its own included, which is folded later
---   still), as a fold now would. Only rows that raced an edit move, and only
---   to the next lock holder after its commit: maintenance visits a workspace
---   after a policy or grant edit on its next pass, and the queued row's own
---   fold takes the lock too.
+--   lock until it commits, and stamps its own commit: a deferred constraint
+--   trigger (usage_allowance_edit_committed) sets
+--   usage_allowance_fold_state.edit_committed_at to the clock when the
+--   edit's transaction starts to commit, in the same commit, so the stamp
+--   becomes visible with the edit and never depends on when a fold runs. A
+--   rolled-back edit (or one in a rolled-back subtransaction) stamps
+--   nothing. Each row records the latest edit its writer saw committed; a
+--   row that did not see the latest edit settled before that edit
+--   committed, and counts no earlier than the stamp, as a trigger that
+--   waited for the edit's lock counted after the commit. So usage that
+--   settles while a grant is open across its expiry never spends it, usage
+--   that settles while an edit is open across a period end counts in the
+--   new period, and usage that raced a grant both committing before its
+--   expiry spends it however late the fold. Two exceptions, each bounded:
+--   an edit already running the previous release's code when this
+--   migration commits (see Rolling), and the edit's own commit sequence.
+--   The stamp is taken when the commit starts; until the edit is visible
+--   and its lock released the transaction still fires the deferred
+--   triggers queued after its last edit, writes and flushes its commit
+--   record and waits for any synchronous standby. A trigger that waited for
+--   the lock counted after all that; a row that did not see the edit counts
+--   at the stamp or its settlement, if later. So only a grant expiry or a
+--   period end inside that commit sequence differs from waiting: usage
+--   settling in it before the boundary can spend the expiring grant or
+--   count in the old period, which waiting would not, and only that usage.
+--   (SET CONSTRAINTS ALL IMMEDIATE inside the edit's transaction would stamp
+--   at the end of the edit's statement instead; nothing in the app sets
+--   constraint timing.) A committed edit with no stamp (triggers disabled
+--   by session_replication_role) is stamped by the next holder of the lock,
+--   an upper bound on its commit, as before the trigger. A transaction that
+--   edits twice (two video refunds in one transaction) folds before its
+--   second edit while its first is still uncommitted and unstamped: that
+--   fold stops before the first row that did not see the first edit and
+--   leaves it, and the rows after it, to a fold after the commit, so they
+--   too count no earlier than the stamp. It reads that first row and the
+--   rows it takes in one statement, so a row committing meanwhile is never
+--   taken past a cutoff that missed it. A read replays with the same
+--   stamp, taking now for an edit with none yet (its own uncommitted edit,
+--   which is folded later still), as a fold now would. Only rows that raced
+--   an edit move, and only to the edit's commit: maintenance visits a
+--   workspace after a policy or grant edit on its next pass, and the queued
+--   row's own fold takes the lock too.
 -- * Readers stay exact against committed debits without the lock. usage and
 --   check (usage_allowance_read) add the unfolded rows in the same snapshot:
 --   the amount to used and to its member, and the included/grant split in
@@ -138,7 +157,8 @@
 -- are consumed in expiry order, and a video refund needs each debit's exact
 -- split, so escrowed shards cannot give the same results.
 --
--- Rolling: new owner-only tables, new owner-only helpers, and new bodies with
+-- Rolling: new owner-only tables, new owner-only helpers, a deferred trigger
+-- on the new fold-state table, and new bodies with
 -- the same signatures, owners and grants for the triggers,
 -- usage_allowance_command, maintain_usage_allowances,
 -- reverse_video_allowance_refund, usage_allowance_effective_period and
@@ -201,6 +221,9 @@ CREATE TABLE opengeni_private.usage_allowance_pending (
 );
 CREATE INDEX usage_allowance_pending_workspace_idx
   ON opengeni_private.usage_allowance_pending (workspace_id, id);
+-- A refund looks up its video debit when the debit is still queued.
+CREATE INDEX usage_allowance_pending_ledger_idx
+  ON opengeni_private.usage_allowance_pending (ledger_id) WHERE ledger_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
   'Allowance debits and unbilled usage not folded into the allowance counters yet (2008).';
 
@@ -219,11 +242,12 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     -- holds, as its last capture wrote it.
     roster_period_key text,
     roster_revision bigint,
-    -- The latest allowance edit (set, clear, member, grant, refund) and an
-    -- upper bound on its commit: when the next holder of the lock, which the
-    -- edit held until it committed, first saw it (NULL until then).
+    -- The latest allowance edit (set, clear, member, grant, refund) and when
+    -- its transaction started to commit, stamped in that commit by the
+    -- deferred trigger usage_allowance_edit_committed (NULL until it
+    -- commits).
     edit_xid xid8,
-    edit_seen_at timestamp with time zone,
+    edit_committed_at timestamp with time zone,
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
@@ -539,18 +563,20 @@ BEGIN
       WHERE workspace_id=p_workspace AND data_schema=v_data_schema;
     RETURN n;
   END IF;
-  -- The latest edit, if another transaction made it, has committed: it held
-  -- the lock this fold holds until then. Now is an upper bound on its commit.
-  UPDATE opengeni_private.usage_allowance_fold_state SET edit_seen_at=clock_timestamp()
-    WHERE workspace_id=p_workspace AND edit_xid IS NOT NULL AND edit_seen_at IS NULL
+  -- The latest edit, if another transaction made it, has committed (it held
+  -- the lock this fold holds until then) and stamped its commit
+  -- (usage_allowance_edit_committed). Only an edit committed with triggers
+  -- disabled has no stamp; now is an upper bound on its commit.
+  UPDATE opengeni_private.usage_allowance_fold_state SET edit_committed_at=clock_timestamp()
+    WHERE workspace_id=p_workspace AND edit_xid IS NOT NULL AND edit_committed_at IS NULL
       AND edit_xid IS DISTINCT FROM pg_current_xact_id_if_assigned();
   -- The latest edit is this transaction's own and not committed yet (a
   -- second refund or edit in one transaction): a row that did not see it
-  -- raced it and counts after its commit, which nothing bounds yet. The fold
-  -- stops before the first such row; the first lock holder after the commit
-  -- stamps the edit and folds the rest. The cutoff and the rows are read in
-  -- one statement, so in one snapshot: a row that commits meanwhile is in
-  -- neither or in both, never taken with a cutoff that missed it.
+  -- raced it and counts no earlier than its commit stamp, which does not
+  -- exist yet. The fold stops before the first such row; a fold after the
+  -- commit folds the rest against the stamp. The cutoff and the rows are
+  -- read in one statement, so in one snapshot: a row that commits meanwhile
+  -- is in neither or in both, never taken with a cutoff that missed it.
   own := (SELECT state.edit_xid FROM opengeni_private.usage_allowance_fold_state state
     WHERE state.workspace_id=p_workspace AND state.edit_xid=pg_current_xact_id_if_assigned());
   SELECT array_agg(q.id ORDER BY q.id),array_agg(q.kind ORDER BY q.id),array_agg(q.amount ORDER BY q.id),
@@ -575,7 +601,7 @@ BEGIN
   cfg := saved.config;
   list_price := coalesce(cfg->>'unbilledUsage'='list_price',false);
   cur_key := saved.active_period_key; cur_start := saved.active_start_at; cur_end := saved.active_end_at;
-  SELECT watermark,edit_xid,edit_seen_at INTO wm,f_edit,f_seen
+  SELECT watermark,edit_xid,edit_committed_at INTO wm,f_edit,f_seen
     FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
   IF cfg IS NOT NULL THEN
     -- Only the fold, under the lock, changes these until it is done.
@@ -976,11 +1002,13 @@ BEGIN
     -- and the members its last row saw), so it too reads what the fold
     -- leaves without folding.
     s_cur_key := prior.active_period_key; s_cur_start := prior.active_start_at; s_cur_end := prior.active_end_at;
-    -- The fold's watermark and latest edit. An edit no lock holder has seen
-    -- yet commits no later than now if another transaction made it; if it is
-    -- this transaction's own, a row that did not see it is folded after the
-    -- commit, later than now. Either way the row counts no earlier than now.
-    SELECT state.watermark,state.edit_xid,coalesce(state.edit_seen_at,CASE WHEN state.edit_xid IS NOT NULL
+    -- The fold's watermark and latest edit with its commit stamp. A
+    -- committed edit without one (triggers disabled) committed no later than
+    -- now, which the next fold stamps; this transaction's own uncommitted
+    -- edit is stamped at its commit, later than now, and a row that did not
+    -- see it is folded after that. Either way the row counts no earlier than
+    -- now.
+    SELECT state.watermark,state.edit_xid,coalesce(state.edit_committed_at,CASE WHEN state.edit_xid IS NOT NULL
         THEN read_at END)
       INTO s_wm,s_edit,s_seen
       FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=w;
@@ -1190,9 +1218,34 @@ BEGIN
   RETURN result;
 END $body$
 $create$, data_schema);
+
+  -- Stamps an allowance edit's commit: fired by the deferred constraint
+  -- trigger usage_allowance_edit_committed when the edit's transaction
+  -- starts to commit, so the stamp commits, and becomes visible, with the
+  -- edit. Later events for the same edit find it stamped and do nothing.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION stamp_usage_allowance_edit()
+  RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+BEGIN
+  UPDATE opengeni_private.usage_allowance_fold_state SET edit_committed_at=clock_timestamp()
+    WHERE workspace_id=NEW.workspace_id AND edit_xid=pg_current_xact_id() AND edit_committed_at IS NULL;
+  RETURN NULL;
+END $body$
+$create$, data_schema);
 END
 $install$;
 
+CREATE CONSTRAINT TRIGGER usage_allowance_edit_committed
+  AFTER UPDATE ON opengeni_private.usage_allowance_fold_state
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  WHEN (NEW.edit_xid IS NOT NULL AND NEW.edit_committed_at IS NULL)
+  EXECUTE FUNCTION stamp_usage_allowance_edit();
+
+REVOKE ALL ON FUNCTION stamp_usage_allowance_edit() FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_effective_period(uuid, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, bigint) FROM PUBLIC;
@@ -1456,8 +1509,8 @@ BEGIN
   IF action IN ('set','clear','member','grant') THEN
     PERFORM usage_allowance_fold_mark(a,w,clock_timestamp());
     -- Rows that do not see this edit committed count no earlier than its
-    -- commit, which the next holder of the lock bounds.
-    UPDATE opengeni_private.usage_allowance_fold_state SET edit_xid=pg_current_xact_id(),edit_seen_at=NULL
+    -- commit, which usage_allowance_edit_committed stamps.
+    UPDATE opengeni_private.usage_allowance_fold_state SET edit_xid=pg_current_xact_id(),edit_committed_at=NULL
       WHERE workspace_id=w;
   END IF;
   IF opened = 1 THEN
@@ -1580,8 +1633,9 @@ BEGIN
       PERFORM capture_usage_allowance_period(NEW.account_id,NEW.workspace_id,cfg,clock_timestamp());
       PERFORM usage_allowance_fold_mark(NEW.account_id,NEW.workspace_id,clock_timestamp());
       -- Restored grant credit is an edit: rows that do not see it committed
-      -- count no earlier than its commit (fold_usage_allowance_pending).
-      UPDATE opengeni_private.usage_allowance_fold_state SET edit_xid=pg_current_xact_id(),edit_seen_at=NULL
+      -- count no earlier than its commit, which usage_allowance_edit_committed
+      -- stamps (fold_usage_allowance_pending).
+      UPDATE opengeni_private.usage_allowance_fold_state SET edit_xid=pg_current_xact_id(),edit_committed_at=NULL
         WHERE workspace_id=NEW.workspace_id;
     END IF;
   ELSE
@@ -1589,15 +1643,17 @@ BEGIN
     -- for after the commit (fold_usage_allowance_pending), so it has not
     -- counted. The refund cancels it: without the row, the counters and
     -- grants end as a debit counted and then refunded leaves them.
+    -- The debit by its idempotency key, then its queued row by ledger id:
+    -- two index lookups, whatever the queue holds.
     SELECT q.id,q.amount INTO queued_id,queued_amount
       FROM opengeni_private.usage_allowance_pending q
-      JOIN credit_ledger_entries queued_debit ON queued_debit.id=q.ledger_id
-      WHERE q.workspace_id=NEW.workspace_id AND q.data_schema=TG_TABLE_SCHEMA
-        AND q.video_operation_id::text=NEW.source_id
-        AND queued_debit.account_id=NEW.account_id AND queued_debit.workspace_id=NEW.workspace_id
-        AND queued_debit.type='video_generation_debit'
-        AND queued_debit.source_type='video_generation_operation' AND queued_debit.source_id=NEW.source_id
-        AND queued_debit.idempotency_key='credit:video_generation_debit:'||NEW.source_id;
+      WHERE q.ledger_id=(SELECT queued_debit.id FROM credit_ledger_entries queued_debit
+          WHERE queued_debit.idempotency_key='credit:video_generation_debit:'||NEW.source_id
+            AND queued_debit.account_id=NEW.account_id AND queued_debit.workspace_id=NEW.workspace_id
+            AND queued_debit.type='video_generation_debit'
+            AND queued_debit.source_type='video_generation_operation' AND queued_debit.source_id=NEW.source_id)
+        AND q.workspace_id=NEW.workspace_id AND q.data_schema=TG_TABLE_SCHEMA
+        AND q.video_operation_id::text=NEW.source_id;
     IF FOUND THEN
       IF queued_amount IS DISTINCT FROM NEW.amount_micros THEN
         RAISE EXCEPTION 'Video allowance refund does not match its original debit' USING ERRCODE='23514';
@@ -1886,12 +1942,12 @@ $create$, data_schema);
 END
 $install$;
 
--- The two trigger functions this migration replaces begin with the owner
--- trigger guard again, as 1968 wrapped them: each refuses to run for a table
--- whose owner lacks the function owner's rights. The body is otherwise
--- unchanged and runs as a nested block; owner, grants, SET clauses and
--- triggers stay as they are. A body that cannot be wrapped fails the
--- migration.
+-- The two trigger functions this migration replaces, and its new edit
+-- stamp, begin with the owner trigger guard, as 1968 wrapped them: each
+-- refuses to run for a table whose owner lacks the function owner's rights.
+-- The body is otherwise unchanged and runs as a nested block; owner, grants,
+-- SET clauses and triggers stay as they are. A body that cannot be wrapped
+-- fails the migration.
 DO $guard$
 DECLARE
   guard constant text :=
@@ -1917,7 +1973,8 @@ BEGIN
     SELECT p.oid, p.oid::pg_catalog.regprocedure::text AS signature, p.prosrc AS source
     FROM pg_catalog.pg_proc p
     WHERE p.pronamespace = data_namespace
-      AND p.proname IN ('count_workspace_allowance_debit', 'reverse_video_allowance_refund')
+      AND p.proname IN ('count_workspace_allowance_debit', 'reverse_video_allowance_refund',
+        'stamp_usage_allowance_edit')
       AND p.prosecdef AND p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype
     ORDER BY 2
   LOOP
