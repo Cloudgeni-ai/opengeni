@@ -91,3 +91,16 @@ export function upsertWorkspace(workspaces: Workspace[], workspace: Workspace): 
   }
   return [...workspaces, workspace];
 }
+
+/**
+ * A freshly listed set of workspaces, keeping any copy already in state that
+ * is newer (a rename saved while the list was in flight). The list decides
+ * which workspaces there are.
+ */
+export function mergeListedWorkspaces(current: Workspace[], listed: Workspace[]): Workspace[] {
+  const known = new Map(current.map((workspace) => [workspace.id, workspace]));
+  return listed.map((workspace) => {
+    const held = known.get(workspace.id);
+    return held && Date.parse(held.updatedAt) > Date.parse(workspace.updatedAt) ? held : workspace;
+  });
+}

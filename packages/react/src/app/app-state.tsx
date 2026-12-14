@@ -132,7 +132,7 @@ import { useCapabilityToolDefaults } from "./lib/use-capability-tool-defaults";
 import { useSimplifiedInterface } from "./lib/simplified-interface";
 import { simplifiedInterfaceModelPolicy } from "./lib/simplified-interface-model";
 import { useManualRepositoryCatalogReconciliation } from "./lib/use-manual-repository-catalog-reconciliation";
-import { upsertWorkspace } from "./lib/workspaces";
+import { mergeListedWorkspaces, upsertWorkspace } from "./lib/workspaces";
 import { deleteWorkspaceWithReconciliation } from "./lib/workspace-deletion";
 import {
   beginWorkspaceOperation,
@@ -2894,7 +2894,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     accessPrincipalIdRef.current = nextAccessContext.subjectId;
     claimHumanInputDraftOwner(nextAccessContext.subjectId);
     setAccessContext(nextAccessContext);
-    setWorkspaces(nextWorkspaces);
+    setWorkspaces((current) => mergeListedWorkspaces(current, nextWorkspaces));
     setManagedSelfContext(nextManagedSelfContext);
     return true;
   }
