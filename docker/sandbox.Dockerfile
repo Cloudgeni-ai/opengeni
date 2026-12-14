@@ -784,6 +784,13 @@ RUN set -eux; \
 RUN git config --system user.name "Opengeni Agent" \
     && git config --system user.email agent@opengeni.invalid
 
+# Git asking for github.com credentials in a chat that has none says why (the
+# repository isn't attached) instead of failing on a prompt nobody can answer.
+# A chat with repositories resets this list with its own helper.
+COPY --chmod=0755 docker/opengeni-git-credential-missing /usr/local/bin/opengeni-git-credential-missing
+RUN git config --system credential.https://github.com.helper /usr/local/bin/opengeni-git-credential-missing \
+    && sh -n /usr/local/bin/opengeni-git-credential-missing
+
 ENV HOME=/workspace
 ENV OPENGENI_TERMINAL_STREAM_PORT=7681
 ENV OPENGENI_ARTIFACT_RASTER_FONT_FILES="[\"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf\",\"/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf\",\"/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf\",\"/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf\"]"

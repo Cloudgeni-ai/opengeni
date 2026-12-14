@@ -17673,6 +17673,14 @@ export const GH_GATEWAY_KIT_FILE_NAME = `gh-gateway-${createHash("sha256")
   .digest("hex")
   .slice(0, 16)}.sh`;
 
+/**
+ * The sandbox image's credential helper for github.com requests a chat has no
+ * access for (docker/opengeni-git-credential-missing): it says the repository
+ * isn't attached and what attaches it, instead of Git's raw prompt failure.
+ */
+export const SANDBOX_GIT_CREDENTIAL_MISSING_HELPER =
+  "/usr/local/bin/opengeni-git-credential-missing";
+
 function gitCredentialHelperCommandLines(
   resources: Extract<ResourceRef, { kind: "repository" }>[] = [],
   bindings: GitCredentialBindingSeed[] = [],
@@ -17864,6 +17872,9 @@ function gitCredentialHelperCommandLines(
     "username= token_file=",
     'case "$protocol|$host|$path" in',
     ...bindingCases,
+    // A github.com repository this chat has no binding for: the image's
+    // helper says why Git has no access (an older image stays silent).
+    `  "https|github.com|"*) [ ! -x ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} ] || printf 'path=%s\\n' "$path" | ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} get; exit 0 ;;`,
     "  *) exit 0 ;;",
     "esac",
     '[ -r "$token_file" ] || exit 0',
