@@ -29,6 +29,7 @@ import {
   swapPanes,
   zoneAt,
   zoneRect,
+  type Edge,
   type LayoutNode,
   type PaneItem,
   type PaneLeaf,
@@ -358,6 +359,91 @@ describe("sizes", () => {
       expect(shape(back)).toBe("row(s,h,P)");
       expect(sizesOf(fitToRoom(back, 900, 800))).toEqual(asked);
     }
+  });
+
+  test("any arrangement resized in any smaller window shows as set, its hidden panes kept", () => {
+    // A small fixed generator, so a failure is the same on every run.
+    let seed = 7;
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed / 2_147_483_648;
+    };
+    const zones: Edge[] = ["left", "right", "top", "bottom"];
+    let checked = 0;
+    for (let round = 0; round < 400; round += 1) {
+      let layout: LayoutNode = SINGLE_PAGE;
+      const count = 2 + Math.floor(random() * 6);
+      for (let index = 1; index < count; index += 1) {
+        const all = leaves(layout);
+        const target = all[Math.floor(random() * all.length)]!.id;
+        const zone = zones[Math.floor(random() * zones.length)]!;
+        layout = splitPane(layout, target, zone, leaf(`p${index}`, chat(CHAT_A))) ?? layout;
+      }
+      const width = 400 + Math.floor(random() * 1600);
+      const height = 300 + Math.floor(random() * 900);
+      const shown = fitToRoom(layout, width, height);
+      if (shown.type !== "split") continue;
+      const splits: PaneSplit[] = [];
+      const collect = (node: LayoutNode) => {
+        if (node.type !== "split") return;
+        splits.push(node);
+        node.children.forEach(collect);
+      };
+      collect(shown);
+      const split = splits[Math.floor(random() * splits.length)]!;
+      const asked = split.children.map(() => 0.1 + random());
+      const resized = resizeSplit(shown, split.id, asked);
+      const back = carrySizes(layout, resized);
+      expect(leaves(back).map((each) => each.id)).toEqual(leaves(layout).map((each) => each.id));
+      const again = layoutRects(fitToRoom(back, width, height), width, height).panes;
+      const expected = layoutRects(resized, width, height).panes;
+      expect(again.map((pane) => pane.id)).toEqual(expected.map((pane) => pane.id));
+      again.forEach((pane, index) => {
+        const want = expected[index]!;
+        expect(Math.abs(pane.x - want.x) + Math.abs(pane.width - want.width)).toBeLessThan(0.5);
+        expect(Math.abs(pane.y - want.y) + Math.abs(pane.height - want.height)).toBeLessThan(0.5);
+      });
+      checked += 1;
+    }
+    expect(checked).toBeGreaterThan(100);
+  });
+
+  test("a pane hidden after its group merged into the outer split still gives its share inside the group", () => {
+    // A column of p0, p4 and a row holding (p3 over the page) beside p5 and p6.
+    const saved: LayoutNode = {
+      type: "split",
+      id: "outer",
+      direction: "column",
+      children: [
+        leaf("p0", chat(CHAT_A)),
+        leaf("p4", chat(CHAT_B)),
+        {
+          type: "split",
+          id: "row",
+          direction: "row",
+          children: [
+            {
+              type: "split",
+              id: "inner",
+              direction: "column",
+              children: [leaf("p3", chat(CHAT_C)), SINGLE_PAGE],
+              sizes: [0.5, 0.5],
+            },
+            leaf("p5", { kind: "app", appId: APP }),
+            leaf("p6", chat(CHAT_A)),
+          ],
+          sizes: [0.4, 0.3, 0.3],
+        },
+      ],
+      sizes: [0.2, 0.3, 0.5],
+    };
+    const shown = fitToRoom(saved, 500, 700);
+    expect(shape(shown)).toBe("col(p0,p4,P)");
+    expect(sizesOf(shown)).toEqual([0.2, 0.3, 0.5]);
+    const asked = [0.15, 0.35, 0.5];
+    const back = carrySizes(saved, resizeSplit(shown, shown.id, asked));
+    expect(shape(back)).toBe(shape(saved));
+    expect(sizesOf(fitToRoom(back, 500, 700))).toEqual(asked);
   });
 });
 

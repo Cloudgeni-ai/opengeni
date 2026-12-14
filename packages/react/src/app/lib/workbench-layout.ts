@@ -303,9 +303,13 @@ export function fitToRoom(root: LayoutNode, width: number, height: number): Layo
       .filter((leaf) => leaf.id !== PAGE_PANE_ID)
       .at(-1);
     if (!last) return SINGLE_PAGE;
-    current = removePane(current, last.id);
+    // Tidied once at the end, so each closed pane's share stays in its own
+    // split (what `carrySizes` takes back out).
+    current =
+      mapNode(current, (node) => (node.type === "pane" && node.id === last.id ? null : node)) ??
+      SINGLE_PAGE;
   }
-  return current;
+  return current === root ? root : tidy(current);
 }
 
 /** Whether another pane can be added: below the cap and still fitting. */
