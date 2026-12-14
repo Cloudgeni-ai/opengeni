@@ -998,7 +998,7 @@ test("maintenance and reads stay keyed for an organization new to the table stat
   // primary key. With the organization in the index condition, this
   // organization looks like one row, and an organization-led index such as
   // knowledge_entries_scope_idx looks as cheap while it reads every entry of
-  // the organization to find one (migration 2013). PostgreSQL plans its own
+  // the organization to find one (migration 2019). PostgreSQL plans its own
   // foreign-key checks.
   const byId = plans
     .filter((p) => !p["Query Text"].trimStart().startsWith("SELECT 1 FROM ONLY"))
