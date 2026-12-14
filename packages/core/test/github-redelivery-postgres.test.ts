@@ -739,6 +739,13 @@ describe("GitHub webhook reconciler", () => {
     await shared!.admin`insert into github_webhook_reconciliations
         (app_id, next_run_at, settled_before, scanned_through_at)
       values (${late.port.appId}, now(), ${boundary}, ${boundary})`;
+    // A quiet App whose receiver changed: its only failure, just before the
+    // change, stays before the cutoff on every later scan too.
+    const quiet = fakeGitHub();
+    quiet.add("former", 32 * MINUTE, 502);
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before, last_success_at)
+      values (${quiet.port.appId}, now(), ${changedAt}, ${changedAt})`;
 
     // Replay 2013 on this database as it was before it.
     const drizzle = new URL("../../db/drizzle/", import.meta.url).pathname;
@@ -767,10 +774,10 @@ describe("GitHub webhook reconciler", () => {
     expect(await scanFrom(moved.port.appId)).toEqual(changedAt);
     expect(await scanFrom(late.port.appId)).toEqual(new Date(boundary.getTime() - 5 * MINUTE));
 
-    // A replica of the release before, still running, moves its own state on.
+    // A replica of the release before, still running, finishes a pass.
     await shared!.admin`update github_webhook_reconciliations
       set scanned_through_at = now() + interval '1 hour', scan_cursor = 'stale', scan_failures = 2,
-        scan_top_at = now(), settled_before = now()
+        scan_top_at = now(), settled_before = now() - interval '6 minutes', last_success_at = now()
       where app_id = ${appId}`;
     await shared!.admin`update github_webhook_delivery_states set settled = true
       where app_id = ${appId}`;
@@ -798,6 +805,41 @@ describe("GitHub webhook reconciler", () => {
     expect(moved.redeliverCalls).toEqual([ours.id]);
     expect(await pass(late)).toMatchObject({ caughtUp: true, redelivered: 1 });
     expect(late.redeliverCalls).toEqual([listedLate.id]);
+    for (let round = 0; round < 2; round += 1) {
+      expect(await pass(quiet)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 0 });
+      quiet.advance(5 * MINUTE);
+    }
+    expect(quiet.redeliverCalls).toEqual([]);
+  });
+
+  test("a receiver change a replica of the release before records is this release's cutoff too", async () => {
+    const github = fakeGitHub();
+    const appId = github.port.appId;
+    const pending = github.add("pending", 20 * MINUTE, 502);
+    github.hooks.redeliver = () => new FakeGitHubError(429);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    github.hooks.redeliver = () => null;
+    // That release finishes an ordinary pass: nothing changes for this one.
+    await shared!.admin`update github_webhook_reconciliations
+      set settled_before = ${new Date(github.now().getTime() - 6 * MINUTE)}, last_success_at = now()
+      where app_id = ${appId}`;
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 1 });
+    // The App's webhooks went elsewhere, where one failed; a replica of the
+    // release before saw it and recorded the change, then they came back.
+    const elsewhere = github.add("elsewhere", MINUTE, 502);
+    await shared!.admin`update github_webhook_reconciliations
+      set settled_before = ${github.now()}, last_success_at = now(),
+        scanned_through_at = ${new Date(github.now().getTime() + 5 * MINUTE)}
+      where app_id = ${appId}`;
+    await shared!.admin`delete from github_webhook_delivery_states where app_id = ${appId}`;
+    github.add("pending", 0, 502, true);
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(github.redeliverCalls).toEqual([pending.id, pending.id]);
+    expect(github.redeliverCalls).not.toContain(elsewhere.id);
   });
 
   test("folding pages is order-free and idempotent", async () => {

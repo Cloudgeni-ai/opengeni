@@ -28,6 +28,11 @@
 --    listing delay after it); 2011's states are cleared at one, so
 --    failures sent to the App's former receiver are not repeated. NULL
 --    (an App with no pass yet) reads all three days GitHub keeps.
+--    A receiver change a replica of an earlier release records later (it
+--    sets settled_before to the moment it saw the App's webhooks go
+--    elsewhere) moves it on too, when this release next claims a pass;
+--    redelivery_settled_before is the settled_before this release last
+--    wrote, so it can tell that from its own.
 -- 2. github_webhook_redelivery_states: like github_webhook_delivery_states.
 --
 -- No existing data changes.
@@ -39,7 +44,8 @@ ALTER TABLE github_webhook_reconciliations
   ADD COLUMN IF NOT EXISTS redelivery_scanned_through_at timestamptz,
   ADD COLUMN IF NOT EXISTS redelivery_scan_cursor text,
   ADD COLUMN IF NOT EXISTS redelivery_scan_top_at timestamptz,
-  ADD COLUMN IF NOT EXISTS redelivery_scan_failures integer NOT NULL DEFAULT 0;
+  ADD COLUMN IF NOT EXISTS redelivery_scan_failures integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS redelivery_settled_before timestamptz;
 
 ALTER TABLE github_webhook_reconciliations
   ADD CONSTRAINT github_webhook_reconciliations_redelivery_scan_cursor_chk CHECK (
@@ -51,7 +57,8 @@ ALTER TABLE github_webhook_reconciliations
 ALTER TABLE github_webhook_reconciliations NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE github_webhook_delivery_states NO FORCE ROW LEVEL SECURITY;
 UPDATE github_webhook_reconciliations reconciliation
-SET redelivery_scan_from = least(
+SET redelivery_settled_before = reconciliation.settled_before,
+  redelivery_scan_from = least(
   reconciliation.settled_before,
   reconciliation.scanned_through_at - interval '5 minutes',
   (

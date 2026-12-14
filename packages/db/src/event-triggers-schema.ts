@@ -383,6 +383,7 @@ export const githubWebhookReconciliations = pgTable("github_webhook_reconciliati
   redeliveryScanCursor: text("redelivery_scan_cursor"),
   redeliveryScanTopAt: timestamp("redelivery_scan_top_at", { withTimezone: true }),
   redeliveryScanFailures: integer("redelivery_scan_failures").notNull().default(0),
+  redeliverySettledBefore: timestamp("redelivery_settled_before", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -26,8 +26,9 @@ export type GitHubWebhookReconciliationClaim = {
   /** Every delivery GitHub recorded before this is settled; null before the first pass. */
   settledBefore: Date | null;
   /**
-   * How far back the first scan reads: where the release before had settled
-   * everything when this release's state was added; null to read all GitHub keeps.
+   * No scan reads back before this: where the release before had settled
+   * everything when this release's state was added, or the App's latest
+   * receiver change; null to read all GitHub keeps.
    */
   scanFrom: Date | null;
   /** The newest attempt a finished scan covered; null before the first one. */
@@ -46,6 +47,13 @@ function timestamp(value: Date | string | null): Date | null {
 /**
  * Lease the App's next reconciler pass when it is due and no other replica
  * runs one; null otherwise. The first claim for an App creates its row.
+ *
+ * A receiver change a replica of an earlier release recorded since this
+ * release's last pass becomes this release's cutoff too: its states are
+ * dropped and no scan reads back before it, as after one it sees itself.
+ * That release sets settled_before to the moment it saw the App's webhooks
+ * go elsewhere, where its finished passes set it at least a listing delay
+ * before they end.
  */
 export async function claimGitHubWebhookReconciliation(
   db: Database,
@@ -53,7 +61,7 @@ export async function claimGitHubWebhookReconciliation(
   leaseMs: number,
 ): Promise<GitHubWebhookReconciliationClaim | null> {
   const lease = sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`;
-  const [row] = await rawRows<{
+  type Row = {
     claim_generation: string | number;
     settled_before: Date | string | null;
     redelivery_scan_from: Date | string | null;
@@ -61,21 +69,45 @@ export async function claimGitHubWebhookReconciliation(
     redelivery_scan_cursor: string | null;
     redelivery_scan_top_at: Date | string | null;
     redelivery_scan_failures: string | number | null;
-  }>(
-    db,
-    sql`insert into github_webhook_reconciliations (app_id, lease_until, claim_generation)
-      values (${appId}, ${lease}, 1)
-      on conflict (app_id) do update
-        set lease_until = excluded.lease_until,
-          claim_generation = github_webhook_reconciliations.claim_generation + 1,
-          updated_at = now()
-        where github_webhook_reconciliations.next_run_at <= now()
-          and (github_webhook_reconciliations.lease_until is null
-            or github_webhook_reconciliations.lease_until <= now())
-      returning claim_generation, settled_before, redelivery_scan_from,
-        redelivery_scanned_through_at, redelivery_scan_cursor, redelivery_scan_top_at,
-        redelivery_scan_failures`,
-  );
+  };
+  const columns = sql.raw(`claim_generation, settled_before, redelivery_scan_from,
+    redelivery_scanned_through_at, redelivery_scan_cursor, redelivery_scan_top_at,
+    redelivery_scan_failures`);
+  const row = await db.transaction(async (tx) => {
+    const [claimed] = await rawRows<Row>(
+      tx,
+      sql`insert into github_webhook_reconciliations (app_id, lease_until, claim_generation)
+        values (${appId}, ${lease}, 1)
+        on conflict (app_id) do update
+          set lease_until = excluded.lease_until,
+            claim_generation = github_webhook_reconciliations.claim_generation + 1,
+            updated_at = now()
+          where github_webhook_reconciliations.next_run_at <= now()
+            and (github_webhook_reconciliations.lease_until is null
+              or github_webhook_reconciliations.lease_until <= now())
+        returning ${columns}`,
+    );
+    if (!claimed) return null;
+    // Like the reset a pass makes when it sees the receiver change itself.
+    const [reset] = await rawRows<Row>(
+      tx,
+      sql`update github_webhook_reconciliations
+        set redelivery_scan_from = settled_before,
+          redelivery_settled_before = settled_before,
+          redelivery_scanned_through_at = settled_before + interval '5 minutes',
+          redelivery_scan_cursor = null,
+          redelivery_scan_top_at = null,
+          redelivery_scan_failures = 0
+        where app_id = ${appId} and claim_generation = ${claimed.claim_generation}
+          and settled_before is distinct from redelivery_settled_before
+          and settled_before > last_success_at - interval '150 seconds'
+          and settled_before > coalesce(redelivery_scan_from, '-infinity'::timestamptz)
+        returning ${columns}`,
+    );
+    if (!reset) return claimed;
+    await tx.execute(sql`delete from github_webhook_redelivery_states where app_id = ${appId}`);
+    return reset;
+  });
   if (!row) return null;
   const scanTopAt = timestamp(row.redelivery_scan_top_at);
   return {
@@ -437,6 +469,10 @@ export async function finishGitHubWebhookReconciliation(
           next_run_at = ${result.nextRunAt.toISOString()}::timestamptz,
           settled_before = case when ${success}
             then ${settledBefore}::timestamptz else settled_before end,
+          redelivery_settled_before = case when ${success}
+            then ${settledBefore}::timestamptz else redelivery_settled_before end,
+          redelivery_scan_from = case when ${restart}::timestamptz is null
+            then redelivery_scan_from else ${settledBefore}::timestamptz end,
           redelivery_scanned_through_at = coalesce(${restart}::timestamptz, redelivery_scanned_through_at),
           redelivery_scan_cursor = case when ${restart}::timestamptz is null and ${keepScan}
             then redelivery_scan_cursor end,

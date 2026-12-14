@@ -251,14 +251,13 @@ export async function reconcileGitHubWebhookDeliveries(
     const keptSince = started - GITHUB_DELIVERY_RETENTION_MS;
     const scannedThrough = claim.scannedThroughAt ?? claim.scanFrom;
     // A listing delay before the newest attempt the last finished scan
-    // covered. Before the first one, from the snapshot migration 2013 took
+    // covered, but never before the App's cutoff: migration 2013's snapshot
     // of where the release before would read from next (it allows for the
-    // delay), or after a receiver change that moment exactly.
+    // delay), or the App's latest receiver change exactly.
     const floor = Math.max(
       keptSince,
-      claim.scannedThroughAt
-        ? claim.scannedThroughAt.getTime() - LISTING_DELAY_MS
-        : (claim.scanFrom?.getTime() ?? keptSince),
+      claim.scanFrom?.getTime() ?? keptSince,
+      claim.scannedThroughAt ? claim.scannedThroughAt.getTime() - LISTING_DELAY_MS : keptSince,
     );
     let scan = claim.scan;
     let restarted = false;
