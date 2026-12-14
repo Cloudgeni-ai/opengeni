@@ -142,6 +142,25 @@ describe("SessionRowHoverDetails", () => {
     expect(text).toContain("Waiting on you for 24 min");
   });
 
+  test("a session that needs your approval says what its card asks", () => {
+    const text =
+      render(
+        entry({
+          status: "requires_action",
+          requiresActionSince: minutesAgo(24),
+          waitingOn: {
+            source: "input",
+            person: null,
+            subjectId: "user:markus",
+            reason: "Attach acme/api to this chat (GitHub)",
+            since: minutesAgo(24),
+          },
+        }),
+      ).textContent ?? "";
+    expect(text).toContain("Waiting on you for 24 min");
+    expect(text).toContain("Attach acme/api to this chat (GitHub)");
+  });
+
   test("a session the runtime could not start is stuck, not waiting on you", () => {
     const text =
       render(

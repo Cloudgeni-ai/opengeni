@@ -7,6 +7,12 @@ export {
   withAgentRepositoryResources,
 } from "./agent-session-repositories";
 export * from "./account-denial";
+export {
+  approvalReviewTitles,
+  readableApprovalToolName,
+  sessionInputWaitReason,
+} from "./session-input-wait-reason";
+import { sessionInputWaitFacts } from "./session-input-wait-reason";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
@@ -38094,10 +38100,11 @@ async function withCurrentSessionInputWait<Row extends SessionRow>(
 
 /**
  * Who each chat waits on now. An open question or approval waits on the
- * person its turn works for; otherwise the agent's own `set_waiting_on` holds
- * while the chat is idle and the turn that said it is still its latest, so a
- * reply, an approval or the agent continuing clears it without a write. Two
- * bounded queries, only for rows that could be waiting.
+ * person its turn works for, with what its card asks of them as the reason;
+ * otherwise the agent's own `set_waiting_on` holds while the chat is idle and
+ * the turn that said it is still its latest, so a reply, an approval or the
+ * agent continuing clears it without a write. Two bounded queries, only for
+ * rows that could be waiting.
  */
 async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   db: Database,
@@ -38113,22 +38120,7 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   if (inputTurnIds.length === 0 && agentCandidates.length === 0) {
     return rows.map((row) => ({ ...row, currentWaitingOn: null }));
   }
-  const initiators = new Map<string, string | null>();
-  if (inputTurnIds.length > 0) {
-    const turns = await db
-      .select({
-        id: schema.sessionTurns.id,
-        subjectId: schema.sessionTurns.initiatingHumanSubjectId,
-      })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          anyOf(schema.sessionTurns.id, [...new Set(inputTurnIds)]),
-        ),
-      );
-    for (const turn of turns) initiators.set(turn.id, turn.subjectId ?? null);
-  }
+  const inputWaits = await sessionInputWaitFacts(db, workspaceId, inputTurnIds);
   const latestTurnBySession = new Map<string, string>();
   if (agentCandidates.length > 0) {
     const latest = db
@@ -38161,26 +38153,35 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   return rows.map((row) => ({
     ...row,
     currentWaitingOn: currentSessionWaitingOn(row, {
-      initiatorSubjectId: row.activeTurnId ? (initiators.get(row.activeTurnId) ?? null) : null,
+      initiatorSubjectId: row.activeTurnId
+        ? (inputWaits.get(row.activeTurnId)?.subjectId ?? null)
+        : null,
       latestTurnId: latestTurnBySession.get(row.id) ?? null,
+      inputReason: row.activeTurnId ? (inputWaits.get(row.activeTurnId)?.reason ?? null) : null,
     }),
   }));
 }
 
 /**
- * Who one chat waits on, from its row and two facts read for it: the subject
- * its active turn works for and its latest turn. Exported for tests.
+ * Who one chat waits on, from its row and the facts read for it: the subject
+ * its active turn works for, what that turn's open card asks of them, and its
+ * latest turn. Exported for tests.
  */
 export function currentSessionWaitingOn(
   row: Pick<SessionRow, "status" | "activeTurnId" | "waitingOn" | "updatedAt">,
-  facts: { initiatorSubjectId: string | null; latestTurnId: string | null },
+  facts: {
+    initiatorSubjectId: string | null;
+    latestTurnId: string | null;
+    /** What the open approval or question asks, from its card; null when unknown. */
+    inputReason?: string | null | undefined;
+  },
 ): SessionWaitingOn | null {
   if (row.status === "requires_action" && row.activeTurnId) {
     return {
       source: "input",
       person: null,
       subjectId: facts.initiatorSubjectId,
-      reason: null,
+      reason: facts.inputReason ?? null,
       since: row.updatedAt.toISOString(),
     };
   }

@@ -147,6 +147,7 @@ import {
   MessageTimeline,
   ToolReviewHistoryProvider,
   SessionChrome,
+  type SessionChromeNeedsYou,
   KnowledgeActivityProvider,
   LearningRefusalActionsProvider,
   OpenGeniLinkProvider,
@@ -393,9 +394,11 @@ import { resolveWorkspaceBusySend, stableJson } from "@opengeni/contracts";
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
 import { findConnectRecoveryTarget } from "../lib/connect-recovery-account";
 import type { CardStepUpOutcome } from "../lib/connection-step-up";
-import type {
-  ApprovalSurfaceProps,
-  ToolReviewAccessNeeded,
+import {
+  approvalCardTitle,
+  approvalReviewTitle,
+  type ApprovalSurfaceProps,
+  type ToolReviewAccessNeeded,
 } from "../../components/approval-surface";
 import { useFollowUpRepositories } from "../lib/use-follow-up-repositories";
 import type { ChatSendContext } from "../components/capabilities/session-github-repositories";
@@ -3144,9 +3147,24 @@ function SessionChatPane(props: {
     path: string;
     origin?: string | undefined;
   } | null>(null);
+  // The title each approval's card shows once its review loads, so the
+  // status row says what the card says (no second read).
+  const [reviewTitles, setReviewTitles] = useState<Record<string, string>>({});
   const loadToolReview = useCallback(
-    (approval: PendingApproval) =>
-      context.client.getToolActionReview(props.session.workspaceId, props.session.id, approval.id),
+    async (approval: PendingApproval) => {
+      const review = await context.client.getToolActionReview(
+        props.session.workspaceId,
+        props.session.id,
+        approval.id,
+      );
+      const title = review ? approvalReviewTitle(t, review) : null;
+      if (title) {
+        setReviewTitles((current) =>
+          current[approval.id] === title ? current : { ...current, [approval.id]: title },
+        );
+      }
+      return review;
+    },
     [context.client, props.session.workspaceId, props.session.id],
   );
   const loadRecordedToolReview = useCallback(
@@ -3228,6 +3246,106 @@ function SessionChatPane(props: {
       }
     },
     [approvalPending, approvalSettled, props],
+  );
+  // What the chat waits on the person for, in the composer's status row: the
+  // first waiting approval's card title (or the open question), which opens
+  // that card. The sidebar says the same from `waitingOn.reason`; the inbox
+  // and phone push from the pause's display title.
+  const timelineNodeRef = useRef<HTMLElement | null>(null);
+  const [timelineNode, setTimelineNode] = useState<HTMLElement | null>(null);
+  const timelineRef = useCallback(
+    (node: HTMLElement | null) => {
+      timelineNodeRef.current = node;
+      setTimelineNode(node);
+      timelineBoxRef(node);
+    },
+    [timelineBoxRef],
+  );
+  const waitingApprovals = approvalsDecidable(props.session.status)
+    ? props.approvals.filter((approval) => !approvalSettled[approvalDecisionKey(approval)])
+    : [];
+  const firstWaitingApproval = waitingApprovals[0];
+  const firstQuestion =
+    props.session.status === "requires_action"
+      ? props.humanInput.requests[0]?.questions[0]
+      : undefined;
+  const needsYouTitle = firstWaitingApproval
+    ? (reviewTitles[firstWaitingApproval.id] ?? approvalCardTitle(t, firstWaitingApproval))
+    : firstQuestion
+      ? (firstQuestion.label ?? firstQuestion.prompt)
+      : null;
+  const needsYouKind: SessionChromeNeedsYou["kind"] | null = firstWaitingApproval
+    ? "approval"
+    : firstQuestion
+      ? "question"
+      : null;
+  const needsYouCount = firstWaitingApproval
+    ? waitingApprovals.length
+    : props.humanInput.requests.length;
+  const needsYouCardSelector =
+    needsYouKind === "approval"
+      ? "[data-og-approval-surface]"
+      : needsYouKind === "question"
+        ? "[data-human-input-timeline-surface]"
+        : null;
+  // The row speaks only while the card itself is out of view (scrolled
+  // away), so it never repeats a card the person is looking at. Unknown
+  // until the card is measured, so it doesn't flash on open.
+  const [needsYouCardInView, setNeedsYouCardInView] = useState<boolean | null>(null);
+  useEffect(() => {
+    const root = timelineNode;
+    if (!needsYouCardSelector || !root) {
+      setNeedsYouCardInView(null);
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      setNeedsYouCardInView(false);
+      return;
+    }
+    let observed: Element | null = null;
+    const visibility = new IntersectionObserver(
+      (entries) => {
+        const latest = entries[entries.length - 1];
+        if (latest) setNeedsYouCardInView(latest.isIntersecting);
+      },
+      { threshold: 0.2 },
+    );
+    const attach = () => {
+      const card = root.querySelector(needsYouCardSelector);
+      if (card === observed) return;
+      if (observed) visibility.unobserve(observed);
+      observed = card;
+      if (card) visibility.observe(card);
+      else setNeedsYouCardInView(null);
+    };
+    attach();
+    const changes = new MutationObserver(attach);
+    changes.observe(root, { childList: true, subtree: true });
+    return () => {
+      changes.disconnect();
+      visibility.disconnect();
+    };
+  }, [needsYouCardSelector, timelineNode]);
+  const needsYou = useMemo(
+    () =>
+      needsYouKind && needsYouCardSelector && needsYouTitle !== null && needsYouCardInView === false
+        ? {
+            kind: needsYouKind,
+            title: needsYouTitle,
+            count: needsYouCount,
+            onOpen: () => {
+              const card =
+                timelineNodeRef.current?.querySelector<HTMLElement>(needsYouCardSelector);
+              if (!card) return;
+              // Centered, so its buttons clear the composer below the list.
+              card.scrollIntoView({ block: "center", behavior: "smooth" });
+              card.querySelector<HTMLElement>("h3, [role=heading], button")?.focus({
+                preventScroll: true,
+              });
+            },
+          }
+        : null,
+    [needsYouKind, needsYouCardSelector, needsYouTitle, needsYouCount, needsYouCardInView],
   );
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.
@@ -5008,7 +5126,7 @@ function SessionChatPane(props: {
           {
             <>
               <div
-                ref={timelineBoxRef}
+                ref={timelineRef}
                 data-testid="session-timeline"
                 className="min-h-0 min-w-0 flex-1"
               >
@@ -5394,6 +5512,7 @@ function SessionChatPane(props: {
               ) : null}
               <SessionChrome
                 sessionStatus={props.session.status}
+                needsYou={needsYou}
                 // Same rule as the header's Waiting badge, plus the merged admission control.
                 wait={admissionControl.state === "active" ? sessionInputWait(props.session) : null}
                 onOpenSession={props.onOpenSession}

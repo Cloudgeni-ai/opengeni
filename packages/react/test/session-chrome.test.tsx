@@ -8,6 +8,7 @@ import {
   sessionChromeGoalPillLabel,
   sessionChromeGoalPillState,
   sessionChromeInitialActive,
+  sessionChromeNeedsYouPresentation,
   sessionChromeShouldOfferQueue,
   sessionChromeWaitPresentation,
 } from "../src/components/session-chrome";
@@ -3046,5 +3047,65 @@ describe("Steer on a just-sent queued message", () => {
     await mounted.rerender(render(landed, [sentTurn], steered, 2));
     await flush();
     expect(steered).toEqual([SENT_TURN_ID]);
+  });
+});
+
+describe("SessionChrome needs you", () => {
+  test("says what the waiting approval asks and opens its card, with no panel", async () => {
+    const opened: string[] = [];
+    mounted = await renderComponent(
+      <SessionChrome
+        sessionStatus="requires_action"
+        queue={queue({ queue: [] })}
+        needsYou={{
+          kind: "approval",
+          title: "Attach acme/api to this chat",
+          count: 1,
+          onOpen: () => opened.push("card"),
+        }}
+      />,
+    );
+    const chip = mounted.container.querySelector<HTMLButtonElement>(
+      '[data-og-session-chrome-signal="needs"]',
+    )!;
+    expect(chip).not.toBeNull();
+    expect(chip.textContent).toBe("Needs your approvalAttach acme/api to this chat");
+    expect(chip.getAttribute("aria-label")).toBe(
+      "Needs your approval: Attach acme/api to this chat",
+    );
+    expect(chip.hasAttribute("aria-expanded")).toBe(false);
+    await act(async () => chip.click());
+    await flush(50);
+    expect(opened).toEqual(["card"]);
+    expect(mounted.container.querySelector('[data-og-session-chrome-open="true"]')).toBeNull();
+  });
+
+  test("names several approvals and an open question in their own words", () => {
+    expect(
+      sessionChromeNeedsYouPresentation(englishText, {
+        kind: "approval",
+        title: "Send a message",
+        count: 3,
+      }),
+    ).toMatchObject({ title: "Send a message" });
+    const several = sessionChromeNeedsYouPresentation(englishText, {
+      kind: "approval",
+      title: "Send a message",
+      count: 3,
+    });
+    expect(several.label).toBe(englishText("sessionChrome.needsYouApprovals", { count: 3 }));
+    expect(several.label).toContain("approvals need you");
+    expect(several.accessibleLabel).toBe(`${several.label}: Send a message`);
+    expect(
+      sessionChromeNeedsYouPresentation(englishText, {
+        kind: "question",
+        title: "Which\nregion?",
+        count: 1,
+      }),
+    ).toEqual({
+      label: "Needs your answer",
+      title: "Which region?",
+      accessibleLabel: "Needs your answer: Which region?",
+    });
   });
 });
