@@ -12,8 +12,8 @@
 --    attempt a finished scan covered (scanned_through_at), and the GitHub
 --    cursor and starting point of the scan in progress (scan_cursor,
 --    scan_top_at). A pass resumes there, and the next scan reads back only to
---    the last finished one. scan_failures counts passes in a row that failed,
---    so a cursor GitHub keeps refusing is given up only after several.
+--    the last finished one. scan_failures counts passes in a row on which
+--    GitHub refused the saved cursor, so it is given up only after several.
 -- 2. github_webhook_delivery_states keeps, per delivery that failed or was
 --    redelivered, what the attempts read so far say: the latest attempt and
 --    its status, whether one succeeded, the redeliveries asked for and how

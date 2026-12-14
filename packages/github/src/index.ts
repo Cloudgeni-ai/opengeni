@@ -289,7 +289,7 @@ export class GitHubAppConfigurationError extends Error {
 }
 
 export class GitHubAppApiError extends Error {
-  override readonly name = "GitHubAppApiError";
+  override name = "GitHubAppApiError";
 
   constructor(
     message: string,

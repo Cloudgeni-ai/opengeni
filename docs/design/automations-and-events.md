@@ -382,10 +382,12 @@ has.
     finished scan has read past the last request. At most 40 per pass;
     when 40 were due the next pass follows a minute later, so a delivery
     lost while Opengeni was down arrives soon after it is back, and stored
-    deliveries skip a redelivery by its id. GitHub refusing a redelivery
-    (400 or 422) stops the pass's redeliveries; the delivery is given up
-    after three such refusals, or at once when GitHub no longer has it
-    (404 or 410). A failed
+    deliveries skip a redelivery by its id. GitHub also answers 422 when
+    it throttles, so after a refused redelivery (400 or 422) the pass asks
+    for the next one: if GitHub takes it, the refusal counts against the
+    first delivery and starts its wait, and three refusals give it up; if
+    GitHub refuses that too, the pass stops and counts nothing. A delivery
+    GitHub no longer has (404 or 410) is given up at once. A failed
     pass logs its step (`dependency`), the error kind and HTTP status, and
     keeps the step and message in the row's `last_error`. Only the
     deployment's own App, and only

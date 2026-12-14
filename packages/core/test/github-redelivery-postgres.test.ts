@@ -115,7 +115,7 @@ function fakeGitHub(startMs = Date.now()) {
 type Fake = ReturnType<typeof fakeGitHub>;
 
 /** Run one pass now, whatever its due time. */
-async function pass(github: Fake) {
+async function pass(github: Fake, warnings: string[] = []) {
   await shared!.admin`update github_webhook_reconciliations
     set next_run_at = now() - interval '1 second' where app_id = ${github.port.appId}`;
   return await reconcileGitHubWebhookDeliveries({
@@ -123,6 +123,13 @@ async function pass(github: Fake) {
     settings,
     github: github.port,
     now: github.now,
+    observability: {
+      info: () => {},
+      warn: (message: string) => {
+        warnings.push(message);
+      },
+      error: () => {},
+    } as never,
   });
 }
 
@@ -267,6 +274,15 @@ describe("GitHub webhook reconciler", () => {
     const stale = (await reconciliation(github)).scan_cursor;
     expect(stale).not.toBeNull();
     github.hooks.pageMs = 1_000;
+    // Passes failing for other reasons don't count toward dropping the cursor.
+    const getWebhookUrl = github.port.getWebhookUrl;
+    github.port.getWebhookUrl = async () => {
+      throw new FakeGitHubError(502);
+    };
+    for (let round = 0; round < 2; round += 1) {
+      await expect(pass(github)).rejects.toThrow("webhook_config: GitHub answered 502");
+    }
+    github.port.getWebhookUrl = getWebhookUrl;
     // GitHub refuses the saved cursor; the cursors it hands out after a fresh start work.
     let refusing = true;
     github.hooks.failList = (_call, cursor) => {
@@ -347,22 +363,43 @@ describe("GitHub webhook reconciler", () => {
     expect(github.redeliverCalls.length).toBe(5);
   });
 
-  test("a 422 on a redelivery stops the pass's redeliveries; a delivery is given up only when GitHub keeps refusing it", async () => {
+  test("GitHub throttling redeliveries with 422s stops the pass and gives nothing up", async () => {
+    const github = fakeGitHub();
+    const deliveries = Array.from({ length: 5 }, (_, index) =>
+      github.add(`lost-${index}`, 10 * MINUTE - index * 1_000, 0),
+    );
+    // "Validation failed, or the endpoint has been spammed", for every request.
+    github.hooks.redeliver = () => new FakeGitHubError(422);
+    for (let round = 0; round < 4; round += 1) {
+      expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 5 });
+    }
+    // Each pass asked for two: the oldest, and the next one to tell why.
+    expect(github.redeliverCalls).toEqual(
+      Array.from({ length: 4 }, () => [deliveries[0]!.id, deliveries[1]!.id]).flat(),
+    );
+    github.hooks.redeliver = () => null;
+    expect(await pass(github)).toMatchObject({ redelivered: 5, unsettled: 5 });
+  });
+
+  test("a delivery GitHub keeps refusing doesn't hold up the others and is given up after three refusals", async () => {
     const github = fakeGitHub();
     const refused = github.add("refused", 10 * MINUTE, 0);
-    const second = github.add("second", 9 * MINUTE, 0);
-    // "Validation failed, or the endpoint has been spammed": throttling for everyone.
-    github.hooks.redeliver = () => new FakeGitHubError(422);
-    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 2 });
-    expect(github.redeliverCalls).toEqual([refused.id]);
-    // GitHub keeps refusing only the first one.
+    for (let index = 0; index < 4; index += 1) github.add(`fine-${index}`, 9 * MINUTE, 0);
     github.hooks.redeliver = (attempt) =>
-      attempt.guid === "refused" ? new FakeGitHubError(422) : null;
-    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 2 });
-    // The third refusal gives it up.
+      attempt.guid === "refused" ? new FakeGitHubError(400) : null;
+    const warnings: string[] = [];
+    expect(await pass(github, warnings)).toMatchObject({ redelivered: 4, unsettled: 5 });
+    // Its wait has started, like a redelivery's: asked again once a scan read past it.
+    github.advance(MINUTE);
     expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
-    expect(await pass(github)).toMatchObject({ redelivered: 1, unsettled: 1 });
-    expect(github.redeliverCalls).toEqual([refused.id, refused.id, refused.id, second.id]);
+    github.advance(10 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    github.advance(11 * MINUTE);
+    expect(await pass(github, warnings)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(github.redeliverCalls.filter((id) => id === refused.id).length).toBe(3);
+    expect(warnings.filter((message) => message.includes("giving it up"))).toEqual([
+      "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
+    ]);
   });
 
   test("a rate-limited redelivery stops the pass's redeliveries", async () => {

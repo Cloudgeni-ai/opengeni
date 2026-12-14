@@ -259,9 +259,10 @@ export async function listDueGitHubWebhookRedeliveries(
 
 /**
  * Record what came of asking GitHub to redeliver a delivery, while this pass
- * still holds its claim: `requested` (its wait doubles), `refused` (counted;
- * given up at the `giveUpAfter`th refusal) or `gone` (GitHub no longer has
- * it; given up).
+ * still holds its claim: `requested` (its wait doubles), `refused` (counted,
+ * and its wait starts; given up at the `giveUpAfter`th refusal) or `gone`
+ * (GitHub no longer has it; given up). `settled` tells whether it is given up
+ * or settled now.
  */
 export async function recordGitHubWebhookRedelivery(
   db: Database,
@@ -269,14 +270,16 @@ export async function recordGitHubWebhookRedelivery(
   generation: number,
   input:
     | { guid: string; outcome: "requested"; at: Date }
-    | { guid: string; outcome: "refused"; giveUpAfter: number }
+    | { guid: string; outcome: "refused"; giveUpAfter: number; at: Date }
     | { guid: string; outcome: "gone" },
-): Promise<boolean> {
+): Promise<{ recorded: boolean; settled: boolean }> {
   const requested = input.outcome === "requested";
   const refused = input.outcome === "refused";
-  const at = input.outcome === "requested" ? input.at.toISOString() : null;
+  // A refusal also starts the delivery's wait, so the next ones are asked for first.
+  const at =
+    input.outcome === "requested" || input.outcome === "refused" ? input.at.toISOString() : null;
   const giveUpAfter = input.outcome === "refused" ? Math.max(1, input.giveUpAfter) : 1;
-  const rows = await rawRows<{ guid: string }>(
+  const rows = await rawRows<{ guid: string; settled: boolean }>(
     db,
     sql`update github_webhook_delivery_states
       set redeliveries = case when ${requested} then redeliveries + 1 else redeliveries end,
@@ -291,9 +294,9 @@ export async function recordGitHubWebhookRedelivery(
           where reconciliation.app_id = ${appId}
             and reconciliation.claim_generation = ${generation}
             and reconciliation.lease_until is not null)
-      returning guid`,
+      returning guid, settled`,
   );
-  return rows.length > 0;
+  return { recorded: rows.length > 0, settled: rows[0]?.settled === true };
 }
 
 /**
@@ -342,11 +345,17 @@ export async function finishGitHubWebhookReconciliation(
           restartScanThrough?: Date | undefined;
           forgetBefore?: Date | undefined;
         }
-      | { kind: "failure"; error: string };
+      | {
+          kind: "failure";
+          error: string;
+          /** GitHub refused the saved cursor: counts toward dropping it. */
+          cursorRefused?: boolean | undefined;
+        };
   },
 ): Promise<boolean> {
   const outcome = result.outcome;
   const success = outcome.kind === "success";
+  const cursorRefused = outcome.kind === "failure" && outcome.cursorRefused === true;
   const settledBefore = outcome.kind === "success" ? outcome.settledBefore.toISOString() : null;
   const restart =
     outcome.kind === "success" && outcome.restartScanThrough
@@ -367,7 +376,8 @@ export async function finishGitHubWebhookReconciliation(
           scan_cursor = case when ${restart}::timestamptz is null then scan_cursor end,
           scan_top_at = case when ${restart}::timestamptz is null then scan_top_at end,
           last_success_at = case when ${success} then now() else last_success_at end,
-          scan_failures = case when ${success} then 0 else scan_failures + 1 end,
+          scan_failures = case when ${success} then 0
+            when ${cursorRefused} then scan_failures + 1 else scan_failures end,
           last_error = ${error},
           updated_at = now()
         where app_id = ${appId} and claim_generation = ${generation}

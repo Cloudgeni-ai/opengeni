@@ -57,9 +57,12 @@ const PASS_BUDGET_MS = 4 * 60_000;
 const MAX_REDELIVERIES_PER_PASS = 40;
 /** Failed redelivery requests (no answer, 5xx) after which a pass stops asking. */
 const MAX_REDELIVERY_FAILURES_PER_PASS = 3;
-/** Passes in which GitHub refused (400 or 422) to redeliver a delivery before it is given up. */
+/**
+ * Passes in which GitHub refused (400 or 422) to redeliver a delivery, while
+ * taking the next one, before it is given up.
+ */
 const REDELIVERY_REFUSALS_TO_GIVE_UP = 3;
-/** Passes in a row that failed before a saved cursor GitHub refuses is dropped. */
+/** Passes in a row on which GitHub refused the saved cursor before it is dropped. */
 const SCAN_FAILURES_TO_RESTART = 3;
 /** Delivery states are kept this long after GitHub stops keeping their attempts. */
 const FORGET_MARGIN_MS = 60 * 60_000;
@@ -191,6 +194,7 @@ export async function reconcileGitHubWebhookDeliveries(
   let step: GitHubWebhookReconcileStep = "webhook_config";
   let attemptsRead = 0;
   let redelivered = 0;
+  let cursorRefused = false;
   try {
     const baseUrl = inboundWebhookBaseUrl(deps.settings);
     const receiver = baseUrl ? githubWebhookUrl(baseUrl) : null;
@@ -235,13 +239,12 @@ export async function reconcileGitHubWebhookDeliveries(
           // 422 can be throttling), so the pass fails and keeps it; when the
           // passes before failed on it too, scan again from the newest page,
           // back to the same place. Pages already folded in fold in again unchanged.
-          const staleCursor =
-            scan !== null &&
-            !restarted &&
-            pagesSaved === 0 &&
-            refusedRequest(error) &&
-            claim.scanFailures >= SCAN_FAILURES_TO_RESTART - 1;
-          if (!staleCursor) throw error;
+          const refusedSaved =
+            scan !== null && !restarted && pagesSaved === 0 && refusedRequest(error);
+          if (!refusedSaved || claim.scanFailures < SCAN_FAILURES_TO_RESTART - 1) {
+            cursorRefused = refusedSaved;
+            throw error;
+          }
           scan = null;
           topAt = null;
           restarted = true;
@@ -328,7 +331,7 @@ export async function reconcileGitHubWebhookDeliveries(
     try {
       await finishGitHubWebhookReconciliation(db, appId, claim.generation, {
         nextRunAt: new Date(clock().getTime() + GITHUB_RECONCILE_INTERVAL_MS),
-        outcome: { kind: "failure", error: failure.message },
+        outcome: { kind: "failure", error: failure.message, cursorRefused },
       });
     } catch {
       // The lease runs out by itself; the pass's own failure is the one to report.
@@ -358,6 +361,25 @@ async function redeliverDue(
   let redelivered = 0;
   let failures = 0;
   let stopped = false;
+  // A delivery GitHub refused (400 or 422), held until the next request
+  // tells whether GitHub refuses that one delivery or everything (throttling).
+  let refused: string | null = null;
+  const countRefusal = async () => {
+    if (refused === null) return;
+    const outcome = await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+      guid: refused,
+      outcome: "refused",
+      giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
+      at: clock(),
+    });
+    refused = null;
+    if (outcome.settled) {
+      deps.observability?.warn(
+        "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
+        { op: "github_webhook_redelivery" },
+      );
+    }
+  };
   for (const delivery of due) {
     if (elapsed() >= PASS_BUDGET_MS) {
       stopped = true;
@@ -388,13 +410,14 @@ async function redeliverDue(
         attributes,
       );
       if (status === 400 || status === 422) {
-        // Refused, which can also mean too many requests: stop for this pass,
-        // and give the delivery up only when GitHub keeps refusing it.
-        await recordGitHubWebhookRedelivery(db, github.appId, generation, {
-          guid: delivery.guid,
-          outcome: "refused",
-          giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
-        });
+        // GitHub also answers 422 when it throttles: ask for the next one
+        // to tell which it is.
+        if (refused === null) {
+          refused = delivery.guid;
+          continue;
+        }
+        // Refused too: throttling, most likely. Neither counts; stop for this pass.
+        refused = null;
         stopped = true;
         break;
       }
@@ -410,6 +433,8 @@ async function redeliverDue(
       }
       continue;
     }
+    // GitHub took this one, so the refusal before it was about that delivery.
+    await countRefusal();
     redelivered += 1;
     await recordGitHubWebhookRedelivery(db, github.appId, generation, {
       guid: delivery.guid,
@@ -417,5 +442,7 @@ async function redeliverDue(
       at: clock(),
     });
   }
+  // Nothing after the refused delivery to tell by: count the refusal.
+  if (!stopped) await countRefusal();
   return { redelivered, more: !stopped && due.length >= MAX_REDELIVERIES_PER_PASS };
 }
