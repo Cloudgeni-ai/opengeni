@@ -7,7 +7,7 @@ import {
 import { testSettings } from "@opengeni/testing/settings";
 import { createDb, ensureManagedAccessForUser, type DbClient } from "@opengeni/db";
 import { stampDelegatedHumanAuthorization, type ApiRouteDeps } from "@opengeni/core";
-import type { Permission } from "@opengeni/contracts";
+import { cardVerificationConfirmationSettled, type Permission } from "@opengeni/contracts";
 
 // Card verification started by an agent acting as the organization's owner
 // (an app action the server runs in process: no cookie, no bearer). Stripe is
@@ -16,12 +16,19 @@ import type { Permission } from "@opengeni/contracts";
 const createSession = mock(async (_params: Record<string, unknown>, _options?: unknown) => ({
   url: "https://checkout.stripe.test/c/pay/cs_test_agent",
 }));
+/** What Stripe answers for the checkout being confirmed. */
+const returned: {
+  session: Record<string, unknown> | null;
+  setupIntent: (() => Record<string, unknown>) | null;
+} = { session: null, setupIntent: null };
 class FakeStripe {
   customers = {
     create: async (params: { email?: string }) => ({ id: "cus_agent", email: params.email }),
     update: async (id: string, params: { email?: string }) => ({ id, email: params.email }),
   };
-  checkout = { sessions: { create: createSession } };
+  checkout = { sessions: { create: createSession, retrieve: async () => returned.session } };
+  setupIntents = { retrieve: async () => returned.setupIntent!() };
+  paymentMethods = { retrieve: async () => ({ id: "pm_1", type: "card", livemode: false }) };
 }
 mock.module("stripe", () => ({ default: FakeStripe }));
 const { registerBillingCardVerificationRoutes } =
@@ -153,4 +160,57 @@ test("an agent whose access leaves out billing changes cannot start it", async (
   });
   expect(refused.status).toBe(403);
   expect(createSession).not.toHaveBeenCalled();
+}, 180_000);
+
+test("confirming answers a rejected card for good, and a Stripe failure as one to try again", async () => {
+  if (!client) return;
+  const owner = await organization();
+  const confirm = async () => {
+    const request = new Request("http://api.test/v1/billing/card-verification/confirm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ accountId: owner.accountId, checkoutSessionId: "cs_test_agent" }),
+    });
+    stampDelegatedHumanAuthorization(request, {
+      organizationId: owner.accountId,
+      subjectId: owner.subjectId,
+      permissions: ["billing:read", "billing:manage"],
+      workspaceScope: { kind: "all" },
+    });
+    return (await app().fetch(request)).status;
+  };
+  returned.session = {
+    id: "cs_test_agent",
+    mode: "setup",
+    status: "complete",
+    livemode: false,
+    setup_intent: "seti_1",
+    customer: "cus_agent",
+    metadata: {
+      opengeni_card_verification: "1",
+      opengeni_account_id: owner.accountId,
+      opengeni_setup_subject: owner.subjectId,
+    },
+  };
+
+  // Stripe does not confirm the card: refused for good, so the page drops the checkout.
+  returned.setupIntent = () => ({
+    id: "seti_1",
+    status: "requires_payment_method",
+    livemode: false,
+    customer: "cus_agent",
+    payment_method: "pm_1",
+    metadata: { opengeni_account_id: owner.accountId },
+  });
+  const rejected = await confirm();
+  expect(rejected).toBe(409);
+  expect(cardVerificationConfirmationSettled(rejected)).toBe(true);
+
+  // Stripe could not be read: a server failure, so the page keeps the checkout and tries again.
+  returned.setupIntent = () => {
+    throw new Error("Stripe is unavailable");
+  };
+  const failed = await confirm();
+  expect(failed).toBe(500);
+  expect(cardVerificationConfirmationSettled(failed)).toBe(false);
 }, 180_000);

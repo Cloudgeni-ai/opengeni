@@ -1,10 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
-import { apiErrorFacts, userErrorText } from "../../ui/api-error";
+import { userErrorText } from "../../ui/api-error";
 import { useAppContext } from "../app-context";
 import {
   CARD_REQUIRED_EVENT,
   CARD_RETURN_QUERY,
+  cardConfirmationRefused,
   forgetCardVerificationReturn,
   heldCardConfirmation,
   holdCardConfirmation,
@@ -80,7 +81,7 @@ function useCardVerificationReturn(): void {
     // verified, or refused) ends it. A request that never arrived or a server
     // failure decides nothing: the checkout stays kept, Try again confirms
     // that same one, and so does the next page load.
-    const confirm = (returned: CardConfirmation) => {
+    const confirm = (returned: CardConfirmation, quiet = false) => {
       client
         .confirmBillingCardVerification({
           accountId: returned.accountId,
@@ -101,6 +102,8 @@ function useCardVerificationReturn(): void {
             toast.error("Couldn't verify the card", { description: userErrorText(error) });
             return;
           }
+          // A try the page made by itself on load does not interrupt again.
+          if (quiet) return;
           toast.error("Couldn't verify the card", {
             description: userErrorText(error),
             action: { label: "Try again", onClick: () => confirm(returned) },
@@ -111,7 +114,7 @@ function useCardVerificationReturn(): void {
       // No return in this address: a checkout whose confirmation got no
       // definite answer before (a reload after a failure) is confirmed now.
       const held = heldCardConfirmation();
-      if (held) confirm(held);
+      if (held) confirm(held, true);
       return;
     }
     forgetCardVerificationReturn();
@@ -131,14 +134,4 @@ function useCardVerificationReturn(): void {
     // Once per mount: the return is in the address the page opened with.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-}
-
-/**
- * Whether the server answered a confirmation with a refusal that another try
- * cannot change. A request that never arrived, a timeout, a rate limit or a
- * server failure is not one.
- */
-function cardConfirmationRefused(error: unknown): boolean {
-  const { status } = apiErrorFacts(error);
-  return status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
 }

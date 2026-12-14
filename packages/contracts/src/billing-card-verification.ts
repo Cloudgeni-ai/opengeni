@@ -72,3 +72,17 @@ export const ConfirmBillingCardVerificationRequest = z.strictObject({
 export type ConfirmBillingCardVerificationRequest = z.infer<
   typeof ConfirmBillingCardVerificationRequest
 >;
+
+/**
+ * Whether the HTTP answer to a confirmation settles that checkout. An
+ * answered 2xx does, and so does a refusal another try cannot change: the
+ * card was rejected (409), or the request was wrong or not allowed (another
+ * 4xx). No answer at all, a timeout (408), a rate limit (429) and a server
+ * failure (5xx) settle nothing: the same checkout is confirmed again. The
+ * confirm route and the page that calls it both follow this rule.
+ */
+export function cardVerificationConfirmationSettled(status: number | undefined): boolean {
+  if (status === undefined) return false;
+  if (status >= 200 && status < 300) return true;
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}

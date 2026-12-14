@@ -1,6 +1,12 @@
 import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
-import { CARD_VERIFICATION_RETURN_QUERY, SANDBOX_CARD_REQUIRED_CODE } from "@opengeni/contracts";
+import {
+  CARD_VERIFICATION_RETURN_QUERY,
+  cardVerificationConfirmationSettled,
+  SANDBOX_CARD_REQUIRED_CODE,
+} from "@opengeni/contracts";
+
+import { apiErrorFacts } from "../../ui/api-error";
 
 // Card verification (docs/signup-abuse-protection.md, "Card verification"):
 // a Free organization's owner adds a card through Stripe Checkout (no
@@ -312,6 +318,16 @@ export function heldCardConfirmation(): CardConfirmation | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a failed confirmation is the server's final word on that checkout
+ * (a rejected card, a request it will not take). A request that never
+ * arrived, a timeout, a rate limit or a server failure is not: the checkout
+ * stays kept and is confirmed again.
+ */
+export function cardConfirmationRefused(error: unknown): boolean {
+  return cardVerificationConfirmationSettled(apiErrorFacts(error).status);
 }
 
 /** That checkout's confirmation got a definite answer: nothing is left to retry. */

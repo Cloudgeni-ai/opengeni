@@ -315,6 +315,11 @@ export function registerBillingCardVerificationRoutes(app: Hono, deps: ApiRouteD
       try {
         await completeCardVerificationSession(deps, stripe, session, accountId);
       } catch (error) {
+        // Only a card Stripe does not confirm, or one that is not accepted,
+        // is refused for good. A Stripe or database failure is a server
+        // error, so the page keeps the checkout and confirms it again
+        // (`cardVerificationConfirmationSettled`).
+        if (!(error instanceof CardVerificationRejectedError)) throw error;
         throw new HTTPException(409, {
           message: "The card couldn't be verified. Try another card.",
           cause: error,

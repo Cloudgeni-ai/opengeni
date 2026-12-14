@@ -585,10 +585,13 @@ live owner role is checked exactly as for the browser. A caller that names no
 return page is returned to `/billing` with the query the console confirms the
 card from; the console then opens the Billing page of the organization that
 query names, not the person's default one (on a Console host, that
-organization's Usage page). A confirmation that gets no definite answer (the
-request never arrived, or the server failed) keeps the returned checkout in
-the tab: Try again, or the next page load, confirms that same checkout, and
-the chat it was started from still continues. A member whose card status read is
+organization's Usage page). The confirm route answers 409 only for a
+card Stripe does not confirm or that is not accepted; a Stripe or database
+failure is a server error. A confirmation that gets no definite answer (the
+request never arrived, a timeout, a rate limit, or a server error) keeps the
+returned checkout in the tab: Try again, or the next page load, confirms that
+same checkout, and the chat it was started from still continues
+(`cardVerificationConfirmationSettled` is the one rule both sides follow). A member whose card status read is
 refused for permission is told to ask the owner instead of being offered Add
 a card.
 

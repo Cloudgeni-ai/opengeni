@@ -225,6 +225,50 @@ test("a confirmation that never reached the server is kept, and the next load co
   expect(confirmBillingCardVerification).toHaveBeenCalledTimes(2);
 });
 
+test("a rejected card is final, and a server failure keeps the checkout without asking again on load", async () => {
+  // 409: the route's answer for a card Stripe does not confirm or that is not accepted.
+  address = await pressInChat("success");
+  confirmBillingCardVerification.mockImplementationOnce(async () => {
+    throw new OpenGeniApiError(
+      409,
+      JSON.stringify({ error: { code: "conflict", message: "Try another card." } }),
+      { mutation: true },
+    );
+  });
+  await mountGate();
+  expect(offered).toBeUndefined();
+  expect(heldCardConfirmation()).toBeNull();
+
+  // 500: the route's answer when Stripe or the database failed.
+  address = await pressInChat("success");
+  const attempt = address.get("cardAttempt");
+  confirmBillingCardVerification.mockImplementation(async () => {
+    throw new OpenGeniApiError(500, "", { mutation: true });
+  });
+  toasts.length = 0;
+  try {
+    await mountGate();
+    expect(toasts).toEqual(["error: Couldn't verify the card"]);
+    expect(offered?.label).toBe("Try again");
+    expect(heldCardConfirmation()?.checkoutSessionId).toBe("cs_test_chat");
+    // The next load tries again by itself, without another error.
+    await mountGate();
+    expect(toasts).toEqual(["error: Couldn't verify the card"]);
+    expect(heldCardConfirmation()?.attempt).toBe(attempt);
+  } finally {
+    confirmBillingCardVerification.mockImplementation(async () => ({
+      accountId: "account-card",
+      required: true,
+      verified: true,
+      canVerify: true,
+      card: { brand: "visa", last4: "4242" },
+    }));
+  }
+  await mountGate();
+  expect(toasts).toEqual(["error: Couldn't verify the card", "success: Card added"]);
+  expect(takeCardContinue(chat)).toBe(attempt);
+});
+
 test("Try again confirms the same checkout without another one", async () => {
   address = await pressInChat("success");
   const attempt = address.get("cardAttempt");
