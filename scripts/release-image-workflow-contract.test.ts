@@ -679,7 +679,7 @@ describe("release image workflow contract", () => {
     const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
     const patchCopy = dockerfile.indexOf("COPY patches patches");
     const frozenInstall = dockerfile.indexOf(
-      "RUN timeout --kill-after=10 300 bun install --frozen-lockfile",
+      "RUN timeout --kill-after=10 180 bun install --frozen-lockfile",
     );
 
     expect(patchCopy).toBeGreaterThan(-1);
@@ -690,7 +690,7 @@ describe("release image workflow contract", () => {
     const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
     const installPrefix = dockerfile.slice(
       0,
-      dockerfile.indexOf("RUN timeout --kill-after=10 300 bun install --frozen-lockfile"),
+      dockerfile.indexOf("RUN timeout --kill-after=10 180 bun install --frozen-lockfile"),
     );
     const stagedPaths = new Set([
       "package.json",
@@ -761,7 +761,7 @@ describe("release image workflow contract", () => {
       const sandboxStaged = staged(manifests, manifests.length);
       const workloadStaged = staged(
         workload,
-        workload.indexOf("RUN timeout --kill-after=10 300 bun install --frozen-lockfile"),
+        workload.indexOf("RUN timeout --kill-after=10 180 bun install --frozen-lockfile"),
       );
       expect(sandboxStaged).toEqual(workloadStaged);
       expect(sandboxStaged).toEqual([...(await workspaceManifestPaths()).values()].sort());

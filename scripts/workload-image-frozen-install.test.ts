@@ -11,7 +11,7 @@ const sourceBase = dockerfile
   .split("FROM oven/bun:${BUN_VERSION} AS source-base\n")[1]!
   .split("\nFROM ")[0]!;
 const sourceLines = sourceBase.split("\n");
-const attemptLimit = "timeout --kill-after=10 300 bun install --frozen-lockfile";
+const attemptLimit = "timeout --kill-after=10 180 bun install --frozen-lockfile";
 const runIndex = sourceLines.findIndex((line) => line.startsWith(`RUN ${attemptLimit} `));
 if (runIndex < 0) throw new Error("source-base install instruction is missing");
 const runLines = [sourceLines[runIndex]!.slice(4)];
@@ -21,14 +21,21 @@ for (let index = runIndex; sourceLines[index]!.endsWith("\\"); index += 1) {
 // Execute the actual Docker RUN recipe with its default POSIX shell. Only Bun
 // and sleep are replaced; timeout, mktemp and shell control flow remain real.
 const installRecipe = runLines.join("\n");
-const retryNotice = /^bun install exited with status (\d+); retrying with a fresh cache$/;
+const retryNotice =
+  /^bun install (exited with status \d+|did not finish within 180 seconds); retrying with a fresh cache$/;
+const finalNotice = /^bun install failed 3 times; last status \d+$/;
+// Install statuses that hang instead of exiting, as the install has under
+// ARM64 emulation; the second one also ignores SIGTERM.
 const stalled = -1;
+const stalledIgnoringTerm = -2;
+// The recipe needs GNU timeout, which stock macOS lacks.
+const hasTimeout = Bun.which("timeout") !== null;
 
 type Trace = { installs: Array<{ args: string[]; cache: string | null }>; sleeps: string[][] };
 
-// A status of `stalled` makes that install hang, as it has under ARM64
-// emulation; attemptSeconds shortens the recipe's per-attempt limit for it.
-async function executeInstall(statuses: number[], sleepStatus = 0, attemptSeconds = 300) {
+// attemptSeconds shortens the recipe's per-attempt limit (and its kill grace)
+// for the stalled cases.
+async function executeInstall(statuses: number[], sleepStatus = 0, attemptSeconds = 180) {
   const fixture = await mkdtemp(join(tmpdir(), "opengeni-frozen-install-"));
   const bin = join(fixture, "bin");
   const existingCache = join(fixture, "existing-cache");
@@ -53,7 +60,8 @@ if (command === 'bun') {
   status = Number(process.env.OPENGENI_INSTALL_TEST_SLEEP_STATUS);
 }
 await Bun.write(path, JSON.stringify(trace));
-if (status === ${stalled}) await Bun.sleep(600_000);
+if (status === ${stalledIgnoringTerm}) process.on("SIGTERM", () => {});
+if (status === ${stalled} || status === ${stalledIgnoringTerm}) await Bun.sleep(600_000);
 process.exit(status);
 `;
     for (const command of ["bun", "sleep"]) {
@@ -62,7 +70,9 @@ process.exit(status);
     }
     const recipe = installRecipe.replaceAll(
       attemptLimit,
-      attemptLimit.replace(" 300 ", ` ${attemptSeconds} `),
+      attemptSeconds === 180
+        ? attemptLimit
+        : attemptLimit.replace("--kill-after=10 180 ", `--kill-after=1 ${attemptSeconds} `),
     );
     const child = Bun.spawn(["/bin/sh", "-c", recipe], {
       cwd: fixture,
@@ -80,9 +90,12 @@ process.exit(status);
     const exitCode = await child.exited;
     const stderr = await new Response(child.stderr).text();
     const trace = JSON.parse(await readFile(tracePath, "utf8")) as Trace;
-    const notices = stderr.split("\n").filter(Boolean);
-    for (const notice of notices) expect(notice).toMatch(retryNotice);
-    expect(notices).toHaveLength(trace.sleeps.length);
+    // The shell itself reports an attempt that timeout had to SIGKILL.
+    const notices = stderr.split("\n").filter((line) => line && line !== "Killed");
+    const retries = exitCode !== 0 && trace.installs.length === 3 ? notices.slice(0, -1) : notices;
+    for (const notice of retries) expect(notice).toMatch(retryNotice);
+    expect(retries).toHaveLength(trace.sleeps.length);
+    if (retries !== notices) expect(notices.at(-1)).toMatch(finalNotice);
     for (const call of trace.installs) expect(call.args).toEqual(["install", "--frozen-lockfile"]);
     expect(trace.installs[0]!.cache).toBe(existingCache);
     expect(await readFile(join(existingCache, "preserve"), "utf8")).toBe("existing cache survives");
@@ -99,7 +112,7 @@ process.exit(status);
   }
 }
 
-describe("workload source-base frozen install recovery", () => {
+describe.skipIf(!hasTimeout)("workload source-base frozen install recovery", () => {
   test("successful first install exits immediately without retry or delay", async () => {
     const { exitCode, trace } = await executeInstall([0]);
     expect(exitCode).toBe(0);
@@ -122,8 +135,9 @@ describe("workload source-base frozen install recovery", () => {
   });
 
   test("persistent failure stops after three attempts and preserves terminal status", async () => {
-    const { exitCode, trace } = await executeInstall([1, 7, 42, 0]);
+    const { exitCode, trace, notices } = await executeInstall([1, 7, 42, 0]);
     expect(exitCode).toBe(42);
+    expect(notices.at(-1)).toBe("bun install failed 3 times; last status 42");
     expect(trace.installs).toHaveLength(3);
     expect(trace.sleeps).toEqual([["5"], ["10"]]);
   });
@@ -133,7 +147,18 @@ describe("workload source-base frozen install recovery", () => {
     expect(exitCode).toBe(0);
     expect(trace.installs).toHaveLength(2);
     expect(trace.sleeps).toEqual([["5"]]);
-    expect(notices).toEqual(["bun install exited with status 124; retrying with a fresh cache"]);
+    expect(notices).toEqual([
+      "bun install did not finish within 180 seconds; retrying with a fresh cache",
+    ]);
+  });
+
+  test("a stalled install that ignores SIGTERM is killed and retried", async () => {
+    const { exitCode, trace, notices } = await executeInstall([stalledIgnoringTerm, 0], 0, 1);
+    expect(exitCode).toBe(0);
+    expect(trace.installs).toHaveLength(2);
+    expect(notices).toEqual([
+      "bun install did not finish within 180 seconds; retrying with a fresh cache",
+    ]);
   });
 
   test("a failed backoff fails closed before another install", async () => {
