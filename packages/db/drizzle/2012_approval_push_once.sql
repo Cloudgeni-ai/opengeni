@@ -74,8 +74,9 @@ BEGIN
     ) THEN
       v_rule := NULL;
     END IF;
-    -- 2012: approvals every one of which an earlier pause of this session
-    -- already named were pushed then.
+    -- 2012: approvals every one of which an earlier pause of this turn
+    -- already named were pushed then. Per turn: a provider may reuse call ids
+    -- across turns.
     IF NEW.type = 'session.requiresAction' AND v_question_kind IS NULL
       AND jsonb_typeof(NEW.payload -> 'approvals') = 'array'
       AND jsonb_array_length(NEW.payload -> 'approvals') > 0
@@ -87,6 +88,7 @@ BEGIN
             AND earlier.session_id = NEW.session_id
             AND earlier.type = 'session.requiresAction'
             AND earlier.sequence < NEW.sequence
+            AND earlier.turn_id IS NOT DISTINCT FROM NEW.turn_id
             AND jsonb_typeof(earlier.payload -> 'approvals') = 'array'
             AND earlier.payload -> 'approvals' @> jsonb_build_array(
               jsonb_build_object('id', approval.value ->> 'id'))

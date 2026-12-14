@@ -20,6 +20,7 @@ import {
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 
 const MIGRATION = "2012_approval_push_once.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -109,7 +110,7 @@ async function person(label: string) {
     token: "f".repeat(64),
     rules: ["needs_input"],
   });
-  return { scope, session, authSessionId };
+  return { scope, session, authSessionId, subjectId };
 }
 
 type Person = Awaited<ReturnType<typeof person>>;
@@ -124,10 +125,31 @@ function approval(id: string, extra: Record<string, unknown> = {}) {
   };
 }
 
-async function pause(owner: Person, approvals: unknown[]) {
+async function pause(owner: Person, approvals: unknown[], turnId?: string) {
   await appendSessionEvents(db(), owner.scope.workspaceId, owner.session.id, [
-    { type: "session.requiresAction", payload: { approvals } },
+    { type: "session.requiresAction", payload: { approvals }, ...(turnId ? { turnId } : {}) },
   ]);
+}
+
+/** A turn of the owner's session, as a later message starts one. */
+async function turn(owner: Person): Promise<string> {
+  const queued = await enqueueSessionTurnForTest(db(), {
+    ...owner.scope,
+    sessionId: owner.session.id,
+    triggerEventId: crypto.randomUUID(),
+    temporalWorkflowId: `session-${owner.session.id}`,
+    source: "user",
+    prompt: "send it again",
+    resources: [],
+    tools: [],
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    metadata: {},
+    initiator: { kind: "subject", subjectId: owner.subjectId },
+  });
+  return queued.id;
 }
 
 async function bodies(owner: Person) {
@@ -187,6 +209,21 @@ describe("2012 one phone push per approval", () => {
       "Needs your approval: Send message (Messages)",
       "Needs your approval: Send message (Messages)",
       "Messages asks: Send it to Design team?",
+    ]);
+  });
+
+  test("a later turn's approval alerts even when the provider reuses the call id", async () => {
+    if (!client) return;
+    const owner = await person("reused");
+    // Some providers number calls per response (functions.send_message:0).
+    const first = await turn(owner);
+    const second = await turn(owner);
+    await pause(owner, [approval("functions.send_message:0")], first);
+    await pause(owner, [approval("functions.send_message:0")], first);
+    await pause(owner, [approval("functions.send_message:0")], second);
+    expect(await bodies(owner)).toEqual([
+      "Needs your approval: Send message (Messages)",
+      "Needs your approval: Send message (Messages)",
     ]);
   });
 });

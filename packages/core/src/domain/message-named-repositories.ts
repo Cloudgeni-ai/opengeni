@@ -41,10 +41,12 @@ export type MessageNamedRepositoryResolver = (
 /**
  * The repositories a person's message names that it attaches to the chat for
  * its turn, as if picked in the composer: naming one is the person asking for
- * it, so there is no approval. Only a person's own message does this: one
- * an agent, schedule, event trigger, service or API key sends attaches
- * nothing this way, whatever its text names. Best effort: a failure or a slow
- * GitHub sends the message without them.
+ * it, so there is no approval. Only the person's own messages do this,
+ * including through Slack, Teams or an embedding product acting for a linked
+ * person, who could pick the same repositories themselves. One an agent,
+ * schedule, event trigger, service or API key sends attaches nothing this
+ * way, whatever its text names. Best effort: a failure or a slow GitHub sends
+ * the message without them.
  */
 /** A person's own signed-in session, not a program acting for them. */
 function sentByPerson(grant: AccessGrant): boolean {
