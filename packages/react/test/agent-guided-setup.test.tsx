@@ -1894,6 +1894,52 @@ test("Create webhook uses one another tab made since the step opened, without it
   expect(server.state.triggerAdded).toBe(true);
 });
 
+test("Create webhook names the setup, so two tabs pressing it together make one webhook", async () => {
+  const { client, count, open, webhookUrl } = await renderFirstAlert();
+  // Both tabs read the sources before either made one.
+  (client as { listEventSources: () => Promise<unknown[]> }).listEventSources = async () => [];
+  const dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  const request = client.calls.find((call) => call[0] === "createEventSource")![2] as {
+    idempotencyKey?: string;
+  };
+  expect(request.idempotencyKey).toMatch(new RegExp(`^agent-setup:${SESSION_ID}:`));
+  expect(dialog.textContent).toContain("Signing secret");
+  // The other tab, with the same key, gets that webhook back, without its secret.
+  const other = (await client.createEventSource(WORKSPACE_ID, request)) as {
+    source: { webhookUrl: string };
+    signingSecret?: string;
+  };
+  expect(other.source.webhookUrl).toBe(webhookUrl(dialog));
+  expect(other.signingSecret).toBeUndefined();
+  expect(count("createEventSource")).toBe(2);
+});
+
+test("a keyed Create webhook that gets another tab's webhook shows its URL, not a secret", async () => {
+  const { client, open, webhookUrl } = await renderFirstAlert();
+  (client as { listEventSources: () => Promise<unknown[]> }).listEventSources = async () => [];
+  // The other tab pressed it first, with this setup's key.
+  let key = "";
+  let firstUrl = "";
+  const create = client.createEventSource.bind(client);
+  (client as { createEventSource: typeof create }).createEventSource = async (ws, request) => {
+    key = String((request as { idempotencyKey?: string }).idempotencyKey ?? "");
+    (client as { createEventSource: typeof create }).createEventSource = create;
+    const first = (await create(ws, request)) as { source: { webhookUrl: string } };
+    firstUrl = first.source.webhookUrl;
+    return create(ws, request);
+  };
+  const dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  expect(key).toMatch(new RegExp(`^agent-setup:${SESSION_ID}:`));
+  expect(webhookUrl(dialog)).toBe(firstUrl);
+  expect(dialog.textContent).not.toContain("Signing secret");
+});
+
 test("an alert setup with a webhook already in the workspace shows its URL before Turn on", async () => {
   const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
   const client = fakeAgentsClient([], {

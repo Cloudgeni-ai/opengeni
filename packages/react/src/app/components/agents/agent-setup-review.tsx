@@ -1377,6 +1377,7 @@ function AgentSetupReviewBody({
           keepWhileClosed={pendingTrigger.turnsOn !== null}
           turnsOn={pendingTrigger.turnsOn !== null}
           webhookHere
+          webhookKey={`agent-setup:${session.id}`}
           newChatEachRun
           onOpenChange={(open) => {
             if (open || triggerSaved.current) return;

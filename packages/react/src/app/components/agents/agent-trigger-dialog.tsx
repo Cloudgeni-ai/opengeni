@@ -156,6 +156,12 @@ export interface AgentTriggerDialogProps {
    */
   webhookHere?: boolean | undefined;
   /**
+   * Names the webhook Create webhook makes (with its kind) so the server
+   * makes it once for this caller: another tab or a retry gets the same
+   * source and URL, without its secret. A guided setup passes its chat.
+   */
+  webhookKey?: string | undefined;
+  /**
    * Each run starts a new chat with the agent (a guided setup's trigger,
    * which the server saves that way): it offers no Chat choice.
    */
@@ -231,6 +237,7 @@ function AgentTriggerDialogBody({
   createTask,
   turnsOn,
   webhookHere,
+  webhookKey,
   newChatEachRun,
   onOpenFullForm,
   onAddSource,
@@ -476,10 +483,12 @@ function AgentTriggerDialogBody({
   const connectGitHub = () => leave(() => void navigate({ href: githubConnectHref(workspaceId) }));
 
   /** Adds a source of the chosen kind; its events can start the agent right away. */
-  const addSourceHere = async (choice: EventSourceChoice) => {
+  const addSourceHere = async (choice: EventSourceChoice, idempotencyKey?: string) => {
     const created = await client.createEventSource(
       workspaceId,
-      createEventSourceRequest(t, { choice, name: "", visibility }),
+      idempotencyKey
+        ? { ...createEventSourceRequest(t, { choice, name: "", visibility }), idempotencyKey }
+        : createEventSourceRequest(t, { choice, name: "", visibility }),
     );
     setAdded((current) => [...current, created.source]);
     return created;
@@ -522,7 +531,12 @@ function AgentTriggerDialogBody({
           );
           setWebhook({ sourceId: existing.id, url: existing.webhookUrl ?? "" });
         } else {
-          const created = await addSourceHere(missingChoice);
+          // Keyed, so two tabs pressing it together still make one webhook;
+          // the one that didn't make it gets no secret.
+          const created = await addSourceHere(
+            missingChoice,
+            webhookKey ? `${webhookKey}:${missing.kind}` : undefined,
+          );
           source = created.source;
           setWebhook({
             sourceId: created.source.id,

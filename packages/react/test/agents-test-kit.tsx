@@ -138,6 +138,7 @@ export function fakeAgentsClient(
   const agents = new Map(initial.map((agent) => [agent.id, agent]));
   const calls: unknown[][] = [];
   const createdSources = new Map<string, Record<string, unknown>>();
+  const sourceKeys = new Map<string, string>();
   const held: Array<() => void> = [];
   const find = (id: string) => {
     const agent = agents.get(id);
@@ -339,6 +340,10 @@ export function fakeAgentsClient(
     async createEventSource(workspaceId: string, request: Record<string, unknown>) {
       calls.push(["createEventSource", workspaceId, request]);
       if (options.createSourceError) throw options.createSourceError;
+      // Same key, still active: the server returns that one, without its secret.
+      const key = request.idempotencyKey as string | undefined;
+      const keyed = key ? createdSources.get(sourceKeys.get(key) ?? "") : undefined;
+      if (keyed && keyed.status === "active") return { source: keyed };
       const id = uuid();
       const kind = String(request.kind);
       // An app's webhook (Linear, Sentry) waits for the secret that app shows.
@@ -359,6 +364,7 @@ export function fakeAgentsClient(
         webhookUrl: kind === "webhook" ? `https://hooks.example.com/${id}` : null,
       };
       createdSources.set(id, source);
+      if (key) sourceKeys.set(key, id);
       return {
         source,
         ...(kind === "webhook" && !pasted ? { signingSecret: "whsec_test" } : {}),
