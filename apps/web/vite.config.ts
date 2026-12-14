@@ -596,6 +596,16 @@ const config = defineConfig({
               priority: 21,
             },
             {
+              // Card verification: the chat (its Add a card row, banner and
+              // dialog) and the Console's Billing page both offer Add a card.
+              // Left to entry-aware grouping the button sat in a chat chunk,
+              // and the Console pages downloaded the chat (about 3 MB).
+              name: "card-verification",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/](?:add-card-button|card-verification-row)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
               // Credit balance events: the chat and the Usage page both listen.
               // Kept apart from the models UI so the chat doesn't load it.
               name: "credit-balance-events",

@@ -178,3 +178,9 @@ test("a return from another checkout does not continue the chat", async () => {
   expect(toasts).toEqual(["success: Card added"]);
   expect(takeCardContinue(chat)).toBeNull();
 });
+
+test("the launch leaf reads the same key the contract names", async () => {
+  const { CARD_RETURN_OUTCOME_KEY } = await import("../lib/card-verification-return");
+  const { CARD_VERIFICATION_RETURN_QUERY } = await import("@opengeni/contracts");
+  expect(CARD_RETURN_OUTCOME_KEY).toBe(CARD_VERIFICATION_RETURN_QUERY.outcome);
+});
