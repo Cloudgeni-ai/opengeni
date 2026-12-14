@@ -29,6 +29,13 @@ const STOP_GRACE_MS = 3_000;
  * call. Silence, and a call whose others are muted or gone, stay below it.
  */
 export const SOUND_RMS = 0.001;
+/**
+ * Seconds of sound, short pauses included, before it counts as someone
+ * heard: a notification's chime or a message ping is shorter.
+ */
+export const HEARD_SECONDS = 2;
+/** A pause longer than this (seconds) ends a stretch of sound. */
+const PAUSE_SECONDS = 1;
 
 export interface SystemAudioTarget {
   readonly id: number;
@@ -113,8 +120,11 @@ interface Capture {
   ended: boolean;
   /** When audio started flowing, or null before. */
   flowingAt: number | null;
-  /** When a batch last had sound in it, or null for never. */
+  /** When someone was last heard (a stretch of sound long enough), or null for never. */
   heardAt: number | null;
+  /** Seconds of the stretch of sound going on, and of quiet since its last sound. */
+  sound: number;
+  pause: number;
 }
 
 export class SystemAudioCaptures {
@@ -187,6 +197,8 @@ export class SystemAudioCaptures {
       ended: false,
       flowingAt: null,
       heardAt: null,
+      sound: 0,
+      pause: Number.POSITIVE_INFINITY,
     };
     this.captures.set(capture.id, capture);
     return new Promise((resolve, reject) => {
@@ -305,9 +317,8 @@ export class SystemAudioCaptures {
       samples[index] = sample;
       energy += sample * sample;
     }
-    if (samples.length > 0 && Math.sqrt(energy / samples.length) > SOUND_RMS) {
-      capture.heardAt = this.now();
-    }
+    if (samples.length > 0)
+      this.listen(capture, Math.sqrt(energy / samples.length), samples.length);
     const rest = joined.subarray(whole);
     capture.pending = rest.length > 0 ? [Buffer.from(rest)] : [];
     capture.pendingBytes = rest.length;
@@ -324,6 +335,19 @@ export class SystemAudioCaptures {
     if (!capture.target.isDestroyed()) {
       capture.target.send(this.channels.ended, capture.id, error);
     }
+  }
+
+  /** Count a batch's sound towards someone being heard. */
+  private listen(capture: Capture, rms: number, length: number): void {
+    const seconds = length / (capture.sampleRate || 1);
+    if (rms <= SOUND_RMS) {
+      capture.pause += seconds;
+      return;
+    }
+    capture.sound =
+      capture.pause > PAUSE_SECONDS ? seconds : capture.sound + capture.pause + seconds;
+    capture.pause = 0;
+    if (capture.sound >= HEARD_SECONDS) capture.heardAt = this.now();
   }
 
   private now(): number {
