@@ -510,7 +510,10 @@ function AgentTriggerDialogBody({
         // One made since this opened (another tab or view) is used, with its
         // URL; its secret was shown where it was made.
         const listed = await client.listEventSources(workspaceId).catch(() => null);
-        const existing = listed?.find((source) => eventSourceFitsTemplate(missing, source));
+        // Only one that delivers: a turned-off webhook is no use to an alert.
+        const existing = listed?.find(
+          (source) => source.status === "active" && eventSourceFitsTemplate(missing, source),
+        );
         let source: EventSource;
         if (existing) {
           source = existing;

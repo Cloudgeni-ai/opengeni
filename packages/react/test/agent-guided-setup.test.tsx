@@ -1760,6 +1760,24 @@ test("a webhook created before a cancel is used again, not created twice", async
   expect(server.state.triggerAdded).toBe(true);
 });
 
+test("Create webhook doesn't use a turned-off one another tab made: it creates a working one", async () => {
+  const { client, count, open, webhookUrl } = await renderFirstAlert();
+  const dialog = await open();
+  // Another tab creates a webhook, then turns it off.
+  const other = (await client.createEventSource(WORKSPACE_ID, {
+    kind: "webhook",
+    name: "",
+  })) as { source: { id: string; status: string; webhookUrl: string } };
+  other.source.status = "disabled";
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  // A new, working webhook: its own URL and its secret, shown once.
+  expect(count("createEventSource")).toBe(2);
+  expect(webhookUrl(dialog)).not.toBe(other.source.webhookUrl);
+  expect(dialog.textContent).toContain("Signing secret");
+});
+
 test("a plan changed before Turn on keeps the trigger step's picks for the plan now shown", async () => {
   const { client, server, container, count, open, webhookUrl } = await renderFirstAlert();
   let dialog = await open();
