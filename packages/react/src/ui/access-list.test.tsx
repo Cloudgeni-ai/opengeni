@@ -166,6 +166,12 @@ describe("AccessList", () => {
     expect(html).toContain("You can&#x27;t change your own role. Ask another admin.");
   });
 
+  test("a locked role offers no Reset, inline or in the menu", () => {
+    const html = render({ members: [{ ...tom, roleLockedReason: "Needs one admin." }] });
+    expect(html).toContain("Hand-picked permissions");
+    expect(html).not.toContain("Reset to Member");
+  });
+
   test("read-only lists say why and render roles as text", () => {
     const html = render({ readOnlyReason: "Only workspace admins can change access." });
     expect(html).toContain("Only workspace admins can change access.");

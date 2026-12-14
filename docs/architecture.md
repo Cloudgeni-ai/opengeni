@@ -746,7 +746,11 @@ sessions, files, credentials, integrations, or other content. A shared workspace
 Members page is narrower: `members:manage` may add an already-active
 same-organization human and change or revoke access only there. Personal or
 cross-organization targets, self-demotion, and removing the final administrator
-fail closed. Candidate inventory shows only active same-organization humans
+fail closed. The one exception: an organization owner or administrator may
+change their own grant there, since their organization role keeps them in
+control; the database re-checks that role under the organization fence. The
+same authority lists and decides Slack requests to join the workspace.
+Candidate inventory shows only active same-organization humans
 lacking access, not their other workspace grants.
 
 Managed browser login slots are explicit session-set actors, not tenant hints.

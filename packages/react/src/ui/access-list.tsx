@@ -264,7 +264,7 @@ function MemberIdentity({
         // dot is left dangling when it wraps under the text on narrow rows).
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4.5 text-fg-muted">
           <span className="whitespace-nowrap">Hand-picked permissions</span>
-          {resetTo && onResetToRole && !readOnly ? (
+          {resetTo && onResetToRole && !readOnly && roleMenuActions(member).reset ? (
             <button
               type="button"
               onClick={() => void onResetToRole(member)}

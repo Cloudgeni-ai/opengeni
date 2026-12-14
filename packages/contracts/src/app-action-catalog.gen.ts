@@ -363,8 +363,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "SlackUserLinkAccessRequest"
-    ],
-    "permission": "members:manage"
+    ]
   },
   {
     "id": "approveWorkspaceSkill",
@@ -2348,8 +2347,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "SlackUserLinkAccessRequest"
-    ],
-    "permission": "members:manage"
+    ]
   },
   {
     "id": "designateCodexAppsAccount",
@@ -7306,8 +7304,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListSlackUserLinkAccessRequestsResponse",
       "SlackUserLinkAccessRequest"
-    ],
-    "permission": "members:manage"
+    ]
   },
   {
     "id": "listSocialConnections",

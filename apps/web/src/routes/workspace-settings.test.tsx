@@ -406,6 +406,23 @@ describe("workspace access settings convergence", () => {
     }
   });
 
+  test("a bookmarked Custom permissions link for the only admin opens the list instead", async () => {
+    listWorkspaceMembers.mockImplementation(async () => [
+      { ...callerMember, subjectId: "user:admin", subjectLabel: "Only admin" },
+      { ...collaboratorMember },
+    ]);
+    const rendered = await renderMembers(true, workspaceA, {
+      kind: "custom",
+      subjectId: "user:admin",
+    });
+    try {
+      expect(rendered.container.textContent).not.toContain("Custom permissions for Only admin");
+      expect(rendered.container.textContent).toContain("This workspace needs at least one admin.");
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
   test("a refused Slack request list leaves the section out, with no error", async () => {
     const { OpenGeniApiError } = await import("@opengeni/sdk");
     listSlackUserLinkAccessRequests.mockImplementation(async () => {

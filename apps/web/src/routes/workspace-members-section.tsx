@@ -8,7 +8,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { toast } from "sonner";
 
 import { SettingsHeaderActions } from "@/components/settings/settings-header-actions";
-import { AccessList, type AccessMember } from "@opengeni/react/ui/access-list";
+import { AccessList, roleMenuActions, type AccessMember } from "@opengeni/react/ui/access-list";
 import { Avatar, AvatarFallback } from "@opengeni/react/ui/avatar";
 import { Button } from "@opengeni/react/ui/button";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
@@ -642,6 +642,7 @@ function MembersSectionContent({
   const [savingIds, setSavingIds] = useState<string[]>([]);
   const [removeTarget, setRemoveTarget] = useState<WorkspaceMember | null>(null);
   const [reviewing, setReviewing] = useState<SlackUserLinkAccessRequest | null>(null);
+  const ownAccessRefreshRef = useRef<Promise<void>>(Promise.resolve());
   const [localView, setLocalView] = useState<AccessView>(null);
   const view = controlledView !== undefined ? controlledView : localView;
   const setView = (next: AccessView) => {
@@ -699,9 +700,13 @@ function MembersSectionContent({
     setMembersLoaded(true);
     if (slackResult.status === "fulfilled") {
       setSlackAccessRequests(slackResult.value);
-    } else if (!isPermissionDenied(slackResult.reason)) {
-      // Optional: a refusal just leaves the section out. Anything else says
-      // so, with a retry.
+    } else if (isPermissionDenied(slackResult.reason)) {
+      // Optional: a refusal just leaves the section out, with nothing stale
+      // still offered for review.
+      setSlackAccessRequests([]);
+      setReviewing(null);
+    } else {
+      // Anything else says so, with a retry.
       setSlackAccessRequestsError(
         slackResult.reason instanceof Error
           ? slackResult.reason
@@ -806,13 +811,20 @@ function MembersSectionContent({
   }
 
   // Your own rights changed: the rest of the app reads them from the access
-  // context. A failed refresh warns softly, as after creating a workspace.
+  // context. Refreshes run one after another, so the last one (started after
+  // the last change) is the one that lands. A failure warns softly, as after
+  // creating a workspace.
   function refreshOwnAccess() {
-    context.refreshPrincipalAccess().catch(() => {
-      toast.warning("Permissions may be out of date", {
-        description: "Reload if something looks off.",
-      });
-    });
+    ownAccessRefreshRef.current = ownAccessRefreshRef.current
+      .then(() => context.refreshPrincipalAccess())
+      .then(
+        () => undefined,
+        () => {
+          toast.warning("Permissions may be out of date", {
+            description: "Reload if something looks off.",
+          });
+        },
+      );
   }
 
   async function changeMemberRole(member: WorkspaceMember, role: WorkspaceAccessLevel) {
@@ -974,9 +986,20 @@ function MembersSectionContent({
       />
     );
   }
+  const lastManagerSubjectId = lastWorkspaceManager(members);
+  const rowOf = (member: WorkspaceMember) =>
+    toAccessMember(member, selfSubjectId, {
+      changesOwnAccess: canManage && changesOwnAccess,
+      lastManagerSubjectId,
+    });
+  // The editor follows the row's own rule (a bookmarked link included); a
+  // locked role shows the list instead.
   const customMember =
     view?.kind === "custom" && canManage
-      ? members.find((member) => member.subjectId === view.subjectId)
+      ? members.find(
+          (member) =>
+            member.subjectId === view.subjectId && roleMenuActions(rowOf(member)).customize,
+        )
       : undefined;
   if (customMember) {
     return (
@@ -989,16 +1012,10 @@ function MembersSectionContent({
     );
   }
 
-  const lastManagerSubjectId = lastWorkspaceManager(members);
   const accessMembers = members
     // Every person and service with a grant is listed, owners included.
     .filter((member) => !isApiKeySubject(member.subjectId))
-    .map((member) =>
-      toAccessMember(member, selfSubjectId, {
-        changesOwnAccess: canManage && changesOwnAccess,
-        lastManagerSubjectId,
-      }),
-    );
+    .map(rowOf);
   const bySubject = (entry: AccessMember<WorkspaceRoleId>) =>
     members.find((member) => member.subjectId === entry.id);
   const showRequests = canManage && slackAccessRequests.length > 0;
