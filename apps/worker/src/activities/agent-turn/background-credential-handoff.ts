@@ -1,6 +1,9 @@
 import type { Database } from "@opengeni/db";
 import { sessionHasRunningBackgroundCommandOnBox } from "@opengeni/db/session-background-commands";
-import { OrchestratorWorkspaceStartsNotReadyError } from "@opengeni/orchestrator";
+import {
+  ORCHESTRATOR_ACTIVATION_RECHECK_MS,
+  OrchestratorWorkspaceStartsNotReadyError,
+} from "@opengeni/orchestrator";
 import {
   sandboxBackendForSdkBackendId,
   type NormalizedRunCredentialMaterial,
@@ -15,12 +18,31 @@ import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { StartBackgroundCommandCredentialRenewal } from "../types";
 
 /**
- * Waits between attempts to start the renewal while the workspace's starts
- * are not routed yet (OrchestratorWorkspaceStartsNotReadyError, a Postgres
- * engine starting in this process): about 8 s in all. Nothing else starts
- * the renewal later.
+ * How long a refused renewal start (OrchestratorWorkspaceStartsNotReadyError:
+ * this process does not route the workspace's starts yet) is retried: one
+ * activation recheck, after which the engine starts here, plus time for the
+ * engine and its job lanes to open. Nothing else starts the renewal later.
  */
-export const BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000] as const;
+export const BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS =
+  ORCHESTRATOR_ACTIVATION_RECHECK_MS + 15_000;
+
+/** Waits doubling from 250 ms, at most 5 s each, adding up to `budgetMs`. */
+export function backgroundCredentialStartRetryDelaysMs(
+  budgetMs: number = BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS,
+): number[] {
+  const delays: number[] = [];
+  let total = 0;
+  for (let next = 250; total < budgetMs; next *= 2) {
+    const delay = Math.min(next, 5_000, budgetMs - total);
+    delays.push(delay);
+    total += delay;
+  }
+  return delays;
+}
+
+/** The waits between refused starts (BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS in all). */
+export const BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS: readonly number[] =
+  backgroundCredentialStartRetryDelaysMs();
 
 /**
  * At turn end, hand this attempt's renewable cloud identity files (Azure,

@@ -724,9 +724,11 @@ still in flight. A worker counts as routed only once its in-place job
 lanes are open. Until a process routes its starts (its engine not
 started, still opening, or failing to start), its start of work of a
 workspace its own last check found held (on Postgres, acknowledged to
-switch there, or moving back) fails with a retryable
+switch there, or moving back and not settled, since its Postgres work may
+still run) fails with a retryable
 `OrchestratorWorkspaceStartsNotReadyError` instead of going to Temporal;
-a background-credential renewal retries it for about 8 s, and the video,
+a background-credential renewal retries it for one activation check
+plus 15 s (45 s), and the video,
 title and recording sweeps and the next turn's rig refresh start the
 others again. A move still waiting for acknowledgement is not held: it
 cannot switch before this process acknowledges it, after its tracked

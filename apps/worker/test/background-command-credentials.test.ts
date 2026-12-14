@@ -3,7 +3,10 @@ import type { Settings } from "@opengeni/config";
 import type { RunCredentialsRequest } from "@opengeni/contracts";
 import type { LeaseSnapshot } from "@opengeni/db";
 import * as backgroundCommands from "@opengeni/db/session-background-commands";
-import { OrchestratorWorkspaceStartsNotReadyError } from "@opengeni/orchestrator";
+import {
+  ORCHESTRATOR_ACTIVATION_RECHECK_MS,
+  OrchestratorWorkspaceStartsNotReadyError,
+} from "@opengeni/orchestrator";
 import {
   createSandboxClientForBackend,
   materializeBackgroundRunCredentials,
@@ -23,7 +26,10 @@ import {
   renewBackgroundCommandCredentialsStep,
   type BackgroundCommandCredentialDeps,
 } from "../src/activities/background-command-credentials";
-import { handOffCloudIdentitiesToBackgroundCommands } from "../src/activities/agent-turn/background-credential-handoff";
+import {
+  BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS,
+  handOffCloudIdentitiesToBackgroundCommands,
+} from "../src/activities/agent-turn/background-credential-handoff";
 import {
   finalizeTurnAttempt,
   type TurnFinalizationDeps,
@@ -815,6 +821,59 @@ describe("turn end handoff", () => {
       }),
     ).toBe(false);
     expect(attempts).toBe(3);
+    expect(failures).toEqual(["start"]);
+  });
+
+  // Review (PR #8574 round 10, r4908617389): the retries ended after about
+  // 8 s, well before the next activation check (30 s) could start the engine.
+  test("a refused renewal start is retried through one activation check, then fails as before", async () => {
+    const delays = BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS;
+    const total = delays.reduce((sum, ms) => sum + ms, 0);
+    expect(total).toBeGreaterThan(ORCHESTRATOR_ACTIVATION_RECHECK_MS);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(5_000);
+    const base = {
+      db: {} as never,
+      target: handoffTarget(),
+      background: () => background,
+      hasRunningCommand: async () => true,
+      write: async () => "written" as const,
+    };
+    // Refused for longer than the old window, shorter than one check: started.
+    let elapsed = 0;
+    let attempts = 0;
+    expect(
+      await handOffCloudIdentitiesToBackgroundCommands({
+        ...base,
+        start: async () => {
+          attempts += 1;
+          if (elapsed < 20_000) {
+            throw new OrchestratorWorkspaceStartsNotReadyError("start", "workspace-1");
+          }
+          return "started";
+        },
+        sleep: async (ms) => void (elapsed += ms),
+      }),
+    ).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(20_000);
+    expect(elapsed).toBeLessThan(ORCHESTRATOR_ACTIVATION_RECHECK_MS);
+
+    // Refused past the bound: removal, as for any failed start.
+    elapsed = 0;
+    attempts = 0;
+    const failures: string[] = [];
+    expect(
+      await handOffCloudIdentitiesToBackgroundCommands({
+        ...base,
+        start: async () => {
+          attempts += 1;
+          throw new OrchestratorWorkspaceStartsNotReadyError("start", "workspace-1");
+        },
+        sleep: async (ms) => void (elapsed += ms),
+        onFailure: (stage) => failures.push(stage),
+      }),
+    ).toBe(false);
+    expect(elapsed).toBe(total);
+    expect(attempts).toBe(delays.length + 1);
     expect(failures).toEqual(["start"]);
   });
 });

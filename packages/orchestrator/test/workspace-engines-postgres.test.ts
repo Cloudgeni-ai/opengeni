@@ -188,15 +188,18 @@ describe("orchestrator workspace engines", () => {
       await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("temporal");
       expect(routing.postgresWorkspaces()).toEqual([]);
-      // Back on Temporal: listed until forgotten, no longer held.
+      // Switched back but not settled: its Postgres work may still run, so
+      // still held (review round 10, r4909518469).
+      expect((await orchestratorEngineActivation(db)).heldWorkspaceIds).toEqual([workspaceId]);
+      // Forgotten only once settled and past the grace period.
+      expect(await forgetSettledOrchestratorWorkspaces(db, 0)).toBe(0);
+      expect(await settleOrchestratorWorkspaceEngine(db, back)).toBe(true);
+      // Settled back on Temporal: listed until forgotten, no longer held.
       expect(await orchestratorEngineActivation(db)).toEqual({
         marker: false,
         workspaceIds: [workspaceId],
         heldWorkspaceIds: [],
       });
-      // Forgotten only once settled and past the grace period.
-      expect(await forgetSettledOrchestratorWorkspaces(db, 0)).toBe(0);
-      expect(await settleOrchestratorWorkspaceEngine(db, back)).toBe(true);
       expect(await forgetSettledOrchestratorWorkspaces(db, 60_000)).toBe(0);
       expect(await forgetSettledOrchestratorWorkspaces(db, 0)).toBe(1);
       expect((await listOrchestratorWorkspaceEngines(db)).rows).toEqual([]);

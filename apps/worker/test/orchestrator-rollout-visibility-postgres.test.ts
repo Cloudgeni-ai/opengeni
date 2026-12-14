@@ -12,7 +12,11 @@ import {
 } from "@opengeni/orchestrator";
 import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
-import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
+import {
+  orchestratorJobsSchema,
+  orchestratorPgBossOptions,
+  settleOrchestratorWorkspaceEngine,
+} from "@opengeni/orchestrator/testing";
 import { waitFor } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -410,14 +414,21 @@ describe("Postgres orchestrator rollout visibility", () => {
     );
     const effective = crypto.randomUUID();
     const waiting = crypto.randomUUID();
+    const back = crypto.randomUUID();
     const other = crypto.randomUUID();
-    for (const workspaceId of [effective, waiting]) {
+    for (const workspaceId of [effective, waiting, back]) {
       await requestOrchestratorWorkspaceEngine(operator.db, { workspaceId, engine: "postgres" });
     }
     // One move already switched (every process acknowledged it earlier).
+    // Another moved back: switched to Temporal, not settled yet (its
+    // Postgres work may still run).
+    const backMove = await requestOrchestratorWorkspaceEngine(operator.db, {
+      workspaceId: back,
+      engine: "temporal",
+    });
     await shared.admin.unsafe(
-      `update ${SCHEMA}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = $1`,
-      [effective],
+      `update ${SCHEMA}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = any($1::uuid[])`,
+      [[effective, back]],
     );
     const seen = capture();
     const runtime = await createOrchestratorWorkerRuntime({
@@ -473,6 +484,9 @@ describe("Postgres orchestrator rollout visibility", () => {
       expect(await title(effective).catch((error: unknown) => error)).toBeInstanceOf(
         OrchestratorWorkspaceStartsNotReadyError,
       );
+      expect(await title(back).catch((error: unknown) => error)).toBeInstanceOf(
+        OrchestratorWorkspaceStartsNotReadyError,
+      );
       expect(started).toEqual([]);
       // The waiting move cannot switch before this process acknowledges it,
       // after the starts it tracks: its start goes to Temporal, counted.
@@ -485,6 +499,12 @@ describe("Postgres orchestrator rollout visibility", () => {
       expect(inFlight.count()).toBe(0);
       expect(await title(other)).toBe("started");
       expect(started).toHaveLength(2);
+      // Once the move back settles (Postgres has nothing left), its starts
+      // go to Temporal from the next check.
+      expect(await settleOrchestratorWorkspaceEngine(db, backMove)).toBe(true);
+      await waitFor(() => !runtime!.startsHeld!(back), { timeoutMs: 10_000 });
+      expect(await title(back)).toBe("started");
+      expect(started).toHaveLength(3);
     } finally {
       release();
       await runtime!.close();

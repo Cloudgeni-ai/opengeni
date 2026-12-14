@@ -392,9 +392,11 @@ export type OrchestratorEngineActivationState = {
   /**
    * Listed workspaces whose new work must not start on Temporal unrouted:
    * on Postgres or acknowledged to switch there, or moving back and not
-   * switched yet. A move to Postgres still waiting for acknowledgement is
-   * not held: it cannot switch before this process acknowledges it, after
-   * the starts it tracks (OrchestratorStartsInFlight).
+   * settled yet (switched or not: its Postgres work may still run until it
+   * settles, and only a routed start checks it). A move to Postgres still
+   * waiting for acknowledgement is not held: it cannot switch before this
+   * process acknowledges it, after the starts it tracks
+   * (OrchestratorStartsInFlight).
    */
   heldWorkspaceIds: string[];
 };
@@ -417,7 +419,7 @@ export async function orchestratorEngineActivation(
   const list = sql`(select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines)`;
   const heldList = sql`(select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines
     where not ((engine = 'postgres' and not isfinite(effective_at))
-      or (engine = 'temporal' and effective_at <= now())))`;
+      or (engine = 'temporal' and state = 'settled')))`;
   const both = sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
       ${list} as workspace_ids, ${heldList} as held_ids`;
   const state = (row: Row | undefined): OrchestratorEngineActivationState => ({
