@@ -850,7 +850,6 @@ import {
 import {
   workspaceSkills,
   repositorySkillReaderOf,
-  type RepositorySkillReaderMode,
   type RepositorySkillReaderOption,
   type RepositorySkillsIndex,
   type WorkspaceSkillSearchPath,
