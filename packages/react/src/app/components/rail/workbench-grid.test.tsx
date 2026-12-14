@@ -276,8 +276,10 @@ test("a pane's header dragged elsewhere moves the pane; onto itself it goes nowh
   document.body.append(header);
   const paneDrag = { [PANE_DRAG_TYPE]: "p1" };
   await view.start(paneDrag, header);
-  // Over its own pane: no target.
+  // Over its own pane, edge or middle: no target.
   await view.over({ x: 900, y: 300 }, paneDrag);
+  expect(view.preview()).toBeNull();
+  await view.over({ x: 750, y: 300 }, paneDrag);
   expect(view.preview()).toBeNull();
   // The page's top edge: the pane goes above it.
   await view.over({ x: 250, y: 20 }, paneDrag);

@@ -354,11 +354,15 @@ export function WorkbenchDropZone({
   const allowed = (at: Target, moving: string | null): boolean => {
     if (!room) return false;
     if (moving !== null) {
-      // Onto its own pane: only another page of the app, at the centre.
+      // Onto its own pane: only a sidebar entry for another page of the
+      // app, at the centre. A pane's header carries no item, so it never
+      // targets itself.
       if (moving === at.paneId) {
+        const dragged = draggedItem.current;
+        if (at.zone !== "center" || dragged?.kind !== "app") return false;
         const shown =
           at.paneId === PAGE_PANE_ID ? pageItem.current : findLeaf(current, at.paneId)?.item;
-        return at.zone === "center" && !samePage(draggedItem.current, shown ?? null);
+        return !samePage(dragged, shown ?? null);
       }
       const moved = movePane(current, moving, at.paneId, at.zone);
       return moved !== current && fits(moved, room.width, room.height);
