@@ -1128,13 +1128,14 @@ routes in `apps/api/src/routes/agents.ts`.
 
 - `GET /v1/workspaces/:id/sessions/:sessionId/agent-setup` (SDK
   `getAgentSetup`) returns the `choice` (`when`, `tools`, `updates`,
-  `repositories`, `scope`, `approvals`), its `revision`, `active` (turned
+  `repositories`, `scope`, `approvals`, `posts`), its `revision`, `active` (turned
   on), the `agentId` the chat fixes (null for a described setup),
   `agentAdded`, `triggerAdded` and `triggerTaskId` (while the trigger
   exists); 404 `agent_setup_not_found` for any other chat. A stored choice
   is read leniently: what can't be read is left out.
 - `PUT` (SDK `updateAgentSetup`) with `{expectedRevision, choice}` saves a
-  change for every view; a stale revision is 409
+  change for every view (a choice without `posts` keeps the stored one, so
+  older clients don't clear it; null resets it); a stale revision is 409
   `agent_setup_revision_conflict`, a setup already on 409
   `agent_setup_already_on`, and choices making more Can use rules than an
   agent keeps 422 `agent_setup_too_many_rules`. Only the person who started
@@ -1148,7 +1149,10 @@ routes in `apps/api/src/routes/agents.ts`.
   from it, and later changes happen on the agent's page. It adds the agent
   once, under the id the chat fixes and the ready-made name unless `name`
   gives another: `editAccess: everyone`, the chosen
-  repositories, the scope as "What to look at: …" in its Instructions, and
+  repositories, the scope as "What to look at: …" in its Instructions, what
+  it posts as "What to post: …" when the template's `setup.posts` offers a
+  choice (`critical`, `bugs` or `all`) and the person chose other than that
+  default (the template's Instructions already describe the default), and
   Can use made of the template's rules with the person's approvals, every
   unchosen connection blocked and the chosen ones allowed (Slack too when
   updates post through the person's Slack); a rule for any connection

@@ -4,8 +4,10 @@ import { signDelegatedAccessToken } from "@opengeni/contracts";
 import {
   agentSetupAgentId,
   agentSetupCanUseRuleSets,
+  agentSetupInstructions,
   agentSetupPreviewRules,
   agentSetupTriggerTaskId,
+  agentTemplateByKey,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
@@ -589,6 +591,74 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     );
     expect(pendingPut.status).toBe(409);
     expect(pendingPut.json.error.details.code).toBe("agent_setup_already_on");
+  });
+
+  test("what a reviewer posts is kept, changed and written into its Instructions at Turn on", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup posts");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const reviewer = agentTemplateByKey("pr-reviewer")!;
+    const triage = agentTemplateByKey("triage")!;
+    // The PR reviewer offers the choice with "bugs" by default. The template
+    // JSON comes with the UX change; until then the test sets it.
+    const offered = reviewer.setup!.posts;
+    reviewer.setup!.posts = offered ?? "bugs";
+    expect(reviewer.setup!.posts).toBe("bugs");
+    try {
+      // `change` is a PUT before Turn on; a change without `posts` leaves it out.
+      const turnOn = async (
+        templateKey: string,
+        posts: string | null,
+        change?: { posts?: string | null; scope?: string },
+      ) => {
+        const chat = await setupChat(workspace, alice, {
+          v: 1,
+          templateKey,
+          choice: { when: { kind: "manual" }, tools: ["github.com"], posts },
+        });
+        const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+        expect((await call(alice, "GET", path)).json.setup.choice.posts).toBe(posts);
+        const kept = change && "posts" in change ? change.posts : posts;
+        let revision = 0;
+        if (change) {
+          const put = await call(alice, "PUT", path, {
+            expectedRevision: 0,
+            choice: { when: { kind: "manual" }, tools: ["github.com"], ...change },
+          });
+          expect(put.status, JSON.stringify(put.json)).toBe(200);
+          expect(put.json.setup.choice.posts).toBe(kept);
+          expect((await call(alice, "GET", path)).json.setup.choice.posts).toBe(kept);
+          revision = 1;
+        }
+        const on = await call(alice, "POST", `${path}/activate`, {
+          expectedRevision: revision,
+          name: `${templateKey} ${posts ?? "default"} ${JSON.stringify(change ?? null)}`,
+        });
+        expect(on.status, JSON.stringify(on.json)).toBe(200);
+        expect(on.json.setup.choice.posts).toBe(kept);
+        return on.json.agent.instructions as string;
+      };
+      // The exact words are checked in core; here, which level reaches the agent.
+      const posted = (posts: "critical" | "all", scope: string | null = null) =>
+        agentSetupInstructions(reviewer.instructions, scope, posts);
+      expect(await turnOn("pr-reviewer", "critical")).toBe(posted("critical"));
+      expect(await turnOn("pr-reviewer", "critical", { posts: "all" })).toBe(posted("all"));
+      expect(await turnOn("pr-reviewer", "all", { posts: "critical" })).toBe(posted("critical"));
+      // A client that predates `posts` keeps it; null goes back to the default.
+      expect(await turnOn("pr-reviewer", "all", { scope: "the API" })).toBe(
+        posted("all", "the API"),
+      );
+      expect(await turnOn("pr-reviewer", "critical", { posts: null })).toBe(reviewer.instructions);
+      // The template's default, chosen or not, is what its Instructions already
+      // say, so the agent matches one added straight from the template.
+      expect(await turnOn("pr-reviewer", "bugs")).toBe(reviewer.instructions);
+      expect(await turnOn("pr-reviewer", null)).toBe(reviewer.instructions);
+      // A template that offers no choice ignores one.
+      expect(await turnOn("triage", "all")).toBe(triage.instructions);
+    } finally {
+      reviewer.setup!.posts = offered;
+    }
   });
 
   test("a first record with odd server keys still changes and turns on", async () => {

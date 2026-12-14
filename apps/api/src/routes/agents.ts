@@ -87,6 +87,7 @@ import {
   agentSetupAgentId,
   agentSetupAgentRules,
   agentSetupInstructions,
+  agentSetupPosts,
   agentSetupRunPrompt,
   agentSetupTriggerTaskId,
   agentModelSettingForSave,
@@ -128,7 +129,7 @@ import { agentCloudIdentitiesForSave, agentCloudIdentityChoices } from "../agent
 import { agentRepositoriesForSave, workspaceRepositoryCatalog } from "../agent-repositories";
 import { ApiHttpError } from "../http/api-error";
 import { personLabel } from "../mcp/notification-tools";
-import { parseRequestJson } from "../http/request-body";
+import { parseRequestJson, readRequestJson } from "../http/request-body";
 import { ensureAgentMemoryCollection } from "../integrations/agent-memory-collection";
 import {
   agentHomeIsPersonalWorkspace,
@@ -914,6 +915,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requestContext(c, "sessions:create");
     const { sessionId, record } = await requireSetupChat(c, context, true);
     const request = await parseRequestJson(c, UpdateAgentSetupRequest);
+    // A client that predates `posts` leaves it out: keep the stored one.
+    const sent = (await readRequestJson(c)) as { choice: object };
     const alreadyOn = () =>
       setupError(
         409,
@@ -926,11 +929,14 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (record.templateKey && (await getAgent(db, context.home, agentSetupAgentId(sessionId)))) {
       throw alreadyOn();
     }
+    const choice: AgentSetupChoice = Object.hasOwn(sent.choice, "posts")
+      ? request.choice
+      : { ...request.choice, posts: record.choice.posts };
     const template = record.templateKey ? agentTemplateByKey(record.templateKey) : undefined;
-    if (template) setupAgentRules(template, request.choice);
+    if (template) setupAgentRules(template, choice);
     const next: AgentSetupRecord = {
       ...record,
-      choice: request.choice,
+      choice,
       revision: request.expectedRevision + 1,
     };
     const saved =
@@ -1026,7 +1032,11 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
             visibility: "workspace",
             // Shared agents added in the app stay editable by everyone (docs/agents.md).
             editAccess: "everyone",
-            instructions: agentSetupInstructions(template.instructions, choice.scope),
+            instructions: agentSetupInstructions(
+              template.instructions,
+              choice.scope,
+              agentSetupPosts(template.setup?.posts, choice.posts),
+            ),
             memoryEnabled: template.memoryEnabled,
             toolPermissions: setupAgentRules(template, choice),
             skills: template.skills,

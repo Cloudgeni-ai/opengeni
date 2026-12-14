@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   ActivateAgentSetupRequest,
+  AgentSetupChoice,
+  ReadyMadeSetup,
   UpdateAgentSetupRequest,
   agentSetupRecordOf,
 } from "../src/index";
@@ -36,6 +38,7 @@ describe("agent setup records", () => {
         repositories: [],
         scope: null,
         approvals: [],
+        posts: null,
       },
     });
   });
@@ -95,11 +98,53 @@ describe("agent setup records", () => {
     });
   });
 
+  test("what it posts is kept through a strict and a lenient read; anything else is null", () => {
+    const read = (choice: Record<string, unknown>) =>
+      agentSetupRecordOf({ agentSetup: { v: 1, templateKey: "pr-reviewer", choice } })?.choice
+        .posts;
+    for (const posts of ["critical", "bugs", "all"] as const) {
+      expect(read({ when: { kind: "manual" }, tools: [], posts })).toBe(posts);
+      // Read leniently (a tool list past its limit), it is still kept.
+      expect(
+        read({
+          when: { kind: "manual" },
+          tools: Array.from({ length: 25 }, (_, i) => `t${i}.com`),
+          posts,
+        }),
+      ).toBe(posts);
+      expect(
+        UpdateAgentSetupRequest.parse({
+          expectedRevision: 0,
+          choice: { when: { kind: "manual" }, tools: [], posts },
+        }).choice.posts,
+      ).toBe(posts);
+    }
+    expect(read({ when: { kind: "manual" }, tools: [] })).toBeNull();
+    expect(read({ when: { kind: "manual" }, tools: [], posts: "nits" })).toBeNull();
+    expect(
+      AgentSetupChoice.safeParse({ when: { kind: "manual" }, tools: [], posts: "nits" }).success,
+    ).toBe(false);
+  });
+
+  test("a ready-made item's posting default is null unless it sets one", () => {
+    expect(ReadyMadeSetup.parse({}).posts).toBeNull();
+    expect(ReadyMadeSetup.parse({ posts: "bugs" }).posts).toBe("bugs");
+    expect(ReadyMadeSetup.safeParse({ posts: "everything" }).success).toBe(false);
+  });
+
   test("requests name the revision they were made at", () => {
     const choice = { when: { kind: "manual" }, tools: [], updates: "" };
     expect(
       UpdateAgentSetupRequest.parse({ expectedRevision: 0, choice }).choice.updates,
     ).toBeNull();
+    expect(
+      UpdateAgentSetupRequest.parse({ expectedRevision: 0, choice: { ...choice, posts: null } })
+        .choice.posts,
+    ).toBeNull();
+    expect(
+      UpdateAgentSetupRequest.safeParse({ expectedRevision: 0, choice: { ...choice, posts: "x" } })
+        .success,
+    ).toBe(false);
     expect(UpdateAgentSetupRequest.safeParse({ choice }).success).toBe(false);
     expect(ActivateAgentSetupRequest.safeParse({ expectedRevision: 1, extra: 1 }).success).toBe(
       false,

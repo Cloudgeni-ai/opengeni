@@ -340,6 +340,7 @@ describe("setup readiness", () => {
       wontDoWithoutAsking: [],
       firstMessage: null,
       firstJob: null,
+      posts: null,
     });
     expect(ReadyMadeSetup.safeParse({ requiredAgents: ["pr-reviewer"] }).success).toBe(false);
   });

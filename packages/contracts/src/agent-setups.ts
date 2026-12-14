@@ -8,6 +8,7 @@ import {
   AgentToolPermissionRule,
 } from "./agents";
 import type { CreateScheduledTaskRequest } from "./index";
+import { AgentSetupPosts } from "./ready-made-setup";
 
 /** What a client passes to create a trigger, as `createScheduledTask` accepts it. */
 type CreateScheduledTaskInput = z.input<typeof CreateScheduledTaskRequest>;
@@ -127,6 +128,11 @@ export const AgentSetupChoice = /* @__PURE__ */ defineSchema(() =>
     scope: z.string().trim().max(AGENT_SETUP_SCOPE_MAX_LENGTH).nullable().default(null),
     /** Changed approvals, as Can use rules per connector and tool; they replace the template's rule for that tool. */
     approvals: z.array(AgentToolPermissionRule).max(AGENT_SETUP_APPROVALS_MAX).default([]),
+    /**
+     * What it posts, for a ready-made agent whose `setup.posts` offers the
+     * choice; null (the default) keeps that default. Ignored otherwise.
+     */
+    posts: AgentSetupPosts.nullable().default(null),
   }),
 );
 export type AgentSetupChoice = z.output<typeof AgentSetupChoice>;
@@ -190,6 +196,7 @@ function readAgentSetupChoice(value: unknown): AgentSetupChoice | null {
         ? raw.scope.trim().slice(0, AGENT_SETUP_SCOPE_MAX_LENGTH) || null
         : null,
     approvals: validItems(AgentToolPermissionRule, raw.approvals, AGENT_SETUP_APPROVALS_MAX),
+    posts: AgentSetupPosts.safeParse(raw.posts).data ?? null,
   });
   return lenient.success ? lenient.data : null;
 }
@@ -276,6 +283,10 @@ export const UpdateAgentSetupRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       expectedRevision: z.number().int().nonnegative(),
+      /**
+       * The whole choice. One without `posts` keeps the stored value, so a
+       * client that predates it doesn't clear it; null resets it.
+       */
       choice: AgentSetupChoice,
     })
     .strict(),

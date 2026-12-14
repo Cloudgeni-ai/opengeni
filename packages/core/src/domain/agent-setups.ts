@@ -12,6 +12,7 @@ import {
   GITHUB_REST_WRITE_TOOL_NAMES,
   agentSetupRecordOf,
   type AgentSetupChoice,
+  type AgentSetupPosts,
   type AgentSetupUpdates,
   type AgentToolPermissionRule,
   type Permission,
@@ -210,13 +211,45 @@ export function agentSetupPreviewRules(
   return rules;
 }
 
-/** The agent's Instructions with the setup's scope in words, when it has one. */
-export function agentSetupInstructions(instructions: string, scope: string | null): string {
+/**
+ * What a ready-made agent is told to post, beyond its template's own
+ * Instructions: the person's choice when the template offers one
+ * (`setup.posts`) and it differs from that default, which the template's
+ * Instructions already describe. Null otherwise, so the default is the same
+ * however the agent is added.
+ */
+export function agentSetupPosts(
+  templateDefault: AgentSetupPosts | null | undefined,
+  chosen: AgentSetupPosts | null,
+): AgentSetupPosts | null {
+  return templateDefault && chosen && chosen !== templateDefault ? chosen : null;
+}
+
+const POSTS_WORDS: Record<AgentSetupPosts, string> = {
+  critical: "only Critical findings",
+  bugs: "only Critical and Bug findings, no nits",
+  all: "every finding, with nits in the Nits block",
+};
+
+/**
+ * The agent's Instructions with what it posts (see `agentSetupPosts`) and
+ * the setup's scope in words, each when it has one.
+ */
+export function agentSetupInstructions(
+  instructions: string,
+  scope: string | null,
+  posts: AgentSetupPosts | null = null,
+): string {
+  const paragraphs = [instructions.trim()];
+  if (posts) {
+    paragraphs.push(
+      `What to post: review as thoroughly as always, then post ${POSTS_WORDS[posts]}, in inline comments and the summary alike. The verdict and counts cover only those findings, on re-reviews too. Don't mention the ones you left out, and don't approve while one is still open.`,
+    );
+  }
   const words = scope?.trim();
-  if (!words) return instructions;
-  const paragraph = `What to look at: ${words}`;
-  const base = instructions.trim();
-  return base ? `${base}\n\n${paragraph}` : paragraph;
+  if (words) paragraphs.push(`What to look at: ${words}`);
+  if (paragraphs.length === 1) return instructions;
+  return paragraphs.filter(Boolean).join("\n\n");
 }
 
 /** A trigger run's prompt with where it posts its update, when it does. */

@@ -104,6 +104,16 @@ export const SetupSource = /* @__PURE__ */ defineSchema(() =>
 );
 export type SetupSource = z.output<typeof SetupSource>;
 
+/**
+ * What a reviewing agent posts of the findings it verifies: only Critical
+ * ones, Critical and Bug ones (no nits), or all of them. It reviews as
+ * thoroughly either way.
+ */
+export const AgentSetupPosts = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["critical", "bugs", "all"]),
+);
+export type AgentSetupPosts = z.infer<typeof AgentSetupPosts>;
+
 /** The optional, display-and-readiness facts of a ready-made item. */
 export const ReadyMadeSetup = /* @__PURE__ */ defineSchema(() =>
   z
@@ -134,6 +144,13 @@ export const ReadyMadeSetup = /* @__PURE__ */ defineSchema(() =>
       firstMessage: z.string().trim().min(1).max(2000).nullable().default(null),
       /** One small first job to suggest at the end of Enable. */
       firstJob: z.string().trim().min(1).max(200).nullable().default(null),
+      /**
+       * What it posts by default, when guided setup lets the person choose.
+       * Only for agents whose Instructions rate findings Critical, Bug and
+       * Nit, describe a Nits block, and post exactly this level unprompted
+       * (for `bugs`, "Leave nits out."). Null: no choice offered.
+       */
+      posts: AgentSetupPosts.nullable().default(null),
     })
     .strict(),
 );
