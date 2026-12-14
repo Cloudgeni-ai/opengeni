@@ -6,8 +6,9 @@
 // Each file's weight is the lower median of its observed times. A time is the
 // runner's `[unit-shard] finished:` record for a single-file process that
 // passed. Logs from before that record match bun's `Ran N tests across 1 file.
-// [T]` line to the one start line T earlier; when two starts are that close,
-// the time is dropped rather than guessed. A killed file is never counted.
+// [T]` line to the start line T earlier, only when no other file started
+// within the longest startup delay seen; otherwise the time is dropped rather
+// than guessed. A killed or failed file is never counted.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -19,10 +20,12 @@ const REPOSITORY = "Cloudgeni-ai/opengeni";
 const START = /\[unit-shard\] [A-Za-z-]+: .*files=(\S+)/;
 const RAN = /Ran \d+ tests? across 1 file\. \[([\d.]+)(ms|s)\]/;
 const FINISHED = /\[unit-shard\] finished: exitCode=(\d+) elapsedMs=(\d+) files=(\S+)$/;
+const FAILED = /\[unit-shard\] failed: exitCode=\d+ files=(.+)$/;
 // Bun's own clock starts just after the runner logs the start line: within
-// 50 ms in 99% and 100 ms in 99.9% of 26,626 Batch CI files. Times print to
-// 10 ms, so the window also reaches a little past the start.
-const STARTUP_MS = 250;
+// 50 ms in 99% and 100 ms in 99.9% of 26,626 Batch CI files, and at most
+// 1,972 ms. Times print to 10 ms, so the window also reaches a little past
+// the start.
+const STARTUP_MS = 2000;
 const ROUNDING_MS = 60;
 
 /** File times in milliseconds from one unit shard job log. */
@@ -38,7 +41,13 @@ export function unitShardLogTimes(log: string): Map<string, number> {
   }
   const starts: { path: string; at: number; matched: boolean }[] = [];
   const times = new Map<string, number>();
+  const failed = new Set<string>();
   for (const line of lines) {
+    const failure = line.match(FAILED);
+    if (failure) {
+      for (const path of failure[1]!.split(", ")) failed.add(path);
+      continue;
+    }
     const at = Date.parse(line.slice(0, line.indexOf(" ")));
     const start = line.match(START);
     if (start) {
@@ -51,14 +60,13 @@ export function unitShardLogTimes(log: string): Map<string, number> {
     const startedAt = at - milliseconds;
     const candidates = starts.filter(
       (candidate) =>
-        !candidate.matched &&
-        candidate.at <= startedAt + ROUNDING_MS &&
-        candidate.at >= startedAt - STARTUP_MS,
+        candidate.at <= startedAt + ROUNDING_MS && candidate.at >= startedAt - STARTUP_MS,
     );
-    if (candidates.length !== 1) continue;
+    if (candidates.length !== 1 || candidates[0]!.matched) continue;
     candidates[0]!.matched = true;
     times.set(candidates[0]!.path, milliseconds);
   }
+  for (const path of failed) times.delete(path);
   return times;
 }
 

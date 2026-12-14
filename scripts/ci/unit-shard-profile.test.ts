@@ -99,11 +99,11 @@ test("a lock change keeps the measured times, and a unit profile needs no browse
 
 test("a file's time is its own Ran line, matched to the line that started it", () => {
   const log = [
-    "2026-12-14T01:19:17.100Z [unit-shard] batch: processPool=4 files=packages/db/test/slow.test.ts",
+    "2026-12-14T01:19:10.100Z [unit-shard] batch: processPool=4 files=packages/db/test/slow.test.ts",
     "2026-12-14T01:19:18.000Z [unit-shard] batch: processPool=4 files=packages/db/test/quick.test.ts",
-    "2026-12-14T01:19:19.000Z [unit-shard] batch: processPool=4 files=packages/db/test/killed.test.ts",
+    "2026-12-14T01:19:23.000Z [unit-shard] batch: processPool=4 files=packages/db/test/killed.test.ts",
     "2026-12-14T01:19:20.500Z Ran 3 tests across 1 file. [2.50s]",
-    "2026-12-14T01:26:11.170Z Ran 2 tests across 1 file. [414.07s]",
+    "2026-12-14T01:26:04.170Z Ran 2 tests across 1 file. [414.07s]",
   ].join("\n");
   const times = unitShardLogTimes(log);
   expect(times.get("packages/db/test/quick.test.ts")).toBe(2500);
@@ -111,13 +111,28 @@ test("a file's time is its own Ran line, matched to the line that started it", (
   expect(times.has("packages/db/test/killed.test.ts")).toBe(false);
 });
 
-test("two files that start milliseconds apart get no guessed time", () => {
+test("files that start within the startup delay of each other get no guessed time", () => {
   // The first file's Ran line, minus its time, lands on the second file's
-  // start; the second never finishes. Neither may be credited.
+  // start, or past it after a slow startup; the second never finishes.
+  for (const [second, ran] of [
+    ["00.004", "30.008"],
+    ["00.004", "30.314"],
+    ["01.500", "31.600"],
+  ]) {
+    const log = [
+      "2026-12-14T01:00:00.000Z [unit-shard] batch: processPool=4 files=packages/a/test/first.test.ts",
+      `2026-12-14T01:00:${second}Z [unit-shard] batch: processPool=4 files=packages/a/test/second.test.ts`,
+      `2026-12-14T01:00:${ran}Z Ran 1 test across 1 file. [30.00s]`,
+    ].join("\n");
+    expect(unitShardLogTimes(log).size).toBe(0);
+  }
+});
+
+test("a file the runner reports as failed is not timed", () => {
   const log = [
-    "2026-12-14T01:00:00.000Z [unit-shard] batch: processPool=4 files=packages/a/test/first.test.ts",
-    "2026-12-14T01:00:00.004Z [unit-shard] batch: processPool=4 files=packages/a/test/second.test.ts",
-    "2026-12-14T01:00:30.008Z Ran 1 test across 1 file. [30.00s]",
+    "2026-12-14T01:00:00.000Z [unit-shard] batch: processPool=4 files=packages/a/test/flaky.test.ts",
+    "2026-12-14T01:00:08.380Z Ran 4 tests across 1 file. [8.38s]",
+    "2026-12-14T01:00:08.400Z [unit-shard] failed: exitCode=1 files=packages/a/test/flaky.test.ts",
   ].join("\n");
   expect(unitShardLogTimes(log).size).toBe(0);
 });
