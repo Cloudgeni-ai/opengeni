@@ -185,6 +185,85 @@ describe("a sent message's attachments", () => {
     expect(opened).toEqual([PDF_ID]);
   });
 
+  test("a host can open a sent image in place without losing the thumbnail or opening the lightbox", async () => {
+    const { client, signed } = filesClient();
+    const opened: string[] = [];
+    const container = await renderTimeline(historyMessage([image]), {
+      client,
+      resolveLink: (target) =>
+        target.kind === "file" && target.workspaceId === WORKSPACE_ID
+          ? { openImageAttachments: true, open: () => void opened.push(target.fileId) }
+          : null,
+    });
+    const chip = button(container, "Open screenshot.png")!;
+    expect(chip).not.toBeNull();
+    expect(chip.querySelector("img")?.getAttribute("src")).toStartWith(
+      `https://files.example/${IMAGE_ID}`,
+    );
+    expect(chip.querySelector("button, a")).toBeNull();
+    expect(opened).toEqual([]);
+    await act(async () => chip.click());
+    await flush();
+    expect(opened).toEqual([IMAGE_ID]);
+    expect(lightboxOpens).toEqual([]);
+    expect(signed).toEqual([{ fileId: IMAGE_ID, sessionId: SESSION_ID }]);
+  });
+
+  test("a sent image can link to a host page with native modified clicks", async () => {
+    const opened: string[] = [];
+    const container = await renderTimeline(historyMessage([image]), {
+      resolveLink: (target) =>
+        target.kind === "file"
+          ? {
+              href: `/files/${target.fileId}`,
+              openImageAttachments: true,
+              open: () => void opened.push(target.fileId),
+            }
+          : null,
+    });
+    const link = container.querySelector<HTMLAnchorElement>('a[aria-label="Open screenshot.png"]')!;
+    expect(link?.getAttribute("href")).toBe(`/files/${IMAGE_ID}`);
+    expect(link.querySelector("img")).not.toBeNull();
+    expect(link.querySelector("button")).toBeNull();
+    const click = (ctrlKey: boolean) =>
+      link.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          ctrlKey,
+        }),
+      );
+    expect(click(true)).toBe(true);
+    expect(opened).toEqual([]);
+    expect(click(false)).toBe(false);
+    expect(opened).toEqual([IMAGE_ID]);
+    expect(lightboxOpens).toEqual([]);
+  });
+
+  test("a failed image action stays retryable and never falls back to another opener", async () => {
+    let calls = 0;
+    const container = await renderTimeline(historyMessage([image]), {
+      resolveLink: () => ({
+        openImageAttachments: true,
+        open: async () => {
+          if (++calls === 1) throw new Error("unavailable");
+        },
+      }),
+    });
+    const chip = button(container, "Open screenshot.png")!;
+    expect(chip).not.toBeNull();
+    await act(async () => chip.click());
+    await flush();
+    expect(chip.textContent).toContain("Couldn't open it");
+    expect(chip.disabled).toBe(false);
+    await act(async () => chip.click());
+    await flush();
+    expect(chip.textContent).not.toContain("Couldn't open it");
+    expect(calls).toBe(2);
+    expect(lightboxOpens).toEqual([]);
+  });
+
   test("without a host resolver a file downloads through a short-lived link", async () => {
     const { client, signed } = filesClient();
     const clicks: string[] = [];

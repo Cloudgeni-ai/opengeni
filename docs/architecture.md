@@ -746,7 +746,11 @@ sessions, files, credentials, integrations, or other content. A shared workspace
 Members page is narrower: `members:manage` may add an already-active
 same-organization human and change or revoke access only there. Personal or
 cross-organization targets, self-demotion, and removing the final administrator
-fail closed. Candidate inventory shows only active same-organization humans
+fail closed. The one exception: an organization owner or administrator may
+change their own grant there, since their organization role keeps them in
+control; the database re-checks that role under the organization fence. The
+same authority lists and decides Slack requests to join the workspace.
+Candidate inventory shows only active same-organization humans
 lacking access, not their other workspace grants.
 
 Managed browser login slots are explicit session-set actors, not tenant hints.
@@ -1273,6 +1277,13 @@ and `scripts/public-api/`.
 narrow. `/session-proxy` adds grants, transactional source authorization, session-bound
 tickets, bounded streaming, and `toolServer` tokens for `/tool-auth`
 ([embedding](embedding.md)).
+Its optional [text choices](embedding.md#public-text-choices) contract uses
+`text-choice-routes.ts` for route admission, `text-choices.ts` for server-owned
+policy and responses, and `text-choice-event.ts` for both history and streams.
+`text-choice-tools.ts` projects optional host effects after a server-only
+event read (`packages/db/src/session-tool-event-bindings.ts`) matches the
+accepted connection and the exact attempt's catalog, including resumed approvals.
+Only `text-choice-fetch.ts` adapts this wire format for the existing composer.
 
 ### 3.11 Work discovery remains advisory and permission-first
 

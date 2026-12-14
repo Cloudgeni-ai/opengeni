@@ -160,6 +160,22 @@ export function removeBlockedReason(member: AccessMember): string | null {
   return null;
 }
 
+/**
+ * Whether a member's ⋯ menu offers Reset to role and Custom permissions. Both
+ * change the role, so they follow its rule: a locked role locks them, and your
+ * own only when you manage your own access.
+ */
+export function roleMenuActions(member: AccessMember): { reset: boolean; customize: boolean } {
+  const editable =
+    !member.roleLockedReason &&
+    !member.isOwner &&
+    (!member.isYou || Boolean(member.managesOwnAccess));
+  return {
+    reset: editable && member.role === "custom" && Boolean(member.resetRole),
+    customize: editable,
+  };
+}
+
 function isInvite(member: AccessMember): boolean {
   return member.status === "invited" || member.status === "invite_failed";
 }
@@ -248,7 +264,7 @@ function MemberIdentity({
         // dot is left dangling when it wraps under the text on narrow rows).
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4.5 text-fg-muted">
           <span className="whitespace-nowrap">Hand-picked permissions</span>
-          {resetTo && onResetToRole && !readOnly ? (
+          {resetTo && onResetToRole && !readOnly && roleMenuActions(member).reset ? (
             <button
               type="button"
               onClick={() => void onResetToRole(member)}
@@ -285,10 +301,9 @@ function RowMenu({
 }) {
   const invite = isInvite(member);
   const blocked = removeBlockedReason(member);
-  const canReset = member.role === "custom" && member.resetRole && onResetToRole;
-  // Custom permissions follow the same rule as the role: never your own.
-  const canCustomize =
-    Boolean(onCustomize) && (!member.isYou || member.managesOwnAccess) && !member.isOwner;
+  const actions = roleMenuActions(member);
+  const canReset = actions.reset && Boolean(onResetToRole);
+  const canCustomize = actions.customize && Boolean(onCustomize);
   const hasItems = invite
     ? Boolean(onResendInvite || onRevokeInvite)
     : Boolean((onRemove && !blocked) || canReset || canCustomize);
@@ -443,6 +458,7 @@ function InlineRow({ member, props }: RowProps) {
             roles={roles}
             value={member.role}
             subjectName={member.name}
+            subjectIsYou={member.isYou}
             noAccessLabel={noAccessLabel}
             disabledReason={lockReason}
             pending={props.savingIds?.includes(member.id)}
@@ -583,6 +599,7 @@ function MatrixVariant({ props }: { props: AccessListProps<string> }) {
                   value={value}
                   noAccessLabel={noAccessLabel}
                   subjectName={member.name}
+                  subjectIsYou={member.isYou}
                   aria-label={`${member.name} in ${scope.label}`}
                   disabledReason={lockReason}
                   align="start"

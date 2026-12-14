@@ -191,6 +191,7 @@ import {
   requireAccessGrant,
   requireSessionAuthorization,
   requireSessionAuthorizationListScope,
+  requireWorkspaceMemberManagementAuthority,
   SessionAuthorizationDeniedError,
   resolveWorkspaceCatalogSettings,
   type ApiRouteDeps,
@@ -1277,9 +1278,11 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     },
   );
 
+  // Requests to join are part of managing the workspace's people: the same
+  // authority as the Members routes, organization owners and admins included.
   app.get("/v1/workspaces/:workspaceId/members/access-requests/slack", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    await requireAccessGrant(c, deps, workspaceId, "members:manage");
+    await requireWorkspaceMemberManagementAuthority(c, deps, workspaceId, "members:manage");
     const workspace = await getWorkspace(deps.db, workspaceId);
     const requests = await listPendingSlackUserLinkAccessRequests(deps.db, workspaceId);
     return c.json(
@@ -1296,7 +1299,12 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     "/v1/workspaces/:workspaceId/members/access-requests/slack/:requestId/approve",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "members:manage");
+      const { grant } = await requireWorkspaceMemberManagementAuthority(
+        c,
+        deps,
+        workspaceId,
+        "members:manage",
+      );
       const payload = await parseRequestJson(c, ApproveSlackUserLinkAccessRequest);
       // The identity link belongs to the installation, which for a routed
       // request is a different workspace from the one being granted. The
@@ -1353,7 +1361,12 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     "/v1/workspaces/:workspaceId/members/access-requests/slack/:requestId/deny",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "members:manage");
+      const { grant } = await requireWorkspaceMemberManagementAuthority(
+        c,
+        deps,
+        workspaceId,
+        "members:manage",
+      );
       const payload = await parseRequestJson(c, SlackUserLinkAccessMutationRequest);
       try {
         const request = await denySlackUserLinkAccessRequest(deps.db, {

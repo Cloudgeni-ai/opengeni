@@ -296,7 +296,11 @@ import {
   type ModelAllowlist,
 } from "@opengeni/contracts";
 import { workspaceModelAllowlists } from "./workspace-model-allowlists";
-import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
+import {
+  API_CREDITS_REQUIRED_MESSAGE,
+  grantManagesWorkspaceMembers,
+  WORKSPACE_OWNER_PERMISSIONS,
+} from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
 import {
   agentRepositoriesToAttach,
@@ -4256,6 +4260,11 @@ export class WorkspaceMemberManagementError extends Error {
  * The SECURITY DEFINER candidate check runs after the fence is held, so a
  * concurrent lifecycle transition cannot invalidate authority between the
  * check and the membership write.
+ *
+ * Changing your own grant is refused unless `selfAsOrganizationAdministrator`
+ * is set and the actor is, under that same fence, an active owner or admin of
+ * the organization (`changesOwnWorkspaceAccess`). The last member who manages
+ * people stays one either way.
  */
 export async function upsertWorkspaceMemberAsWorkspaceManager(
   db: Database,
@@ -4265,6 +4274,7 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     actorSubjectId: string;
     targetSubjectId: string;
     mode: "add" | "update";
+    selfAsOrganizationAdministrator?: boolean;
     subjectLabel?: string;
     role: string;
     permissions: Permission[];
@@ -4279,7 +4289,20 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     );
     await assertWorkspaceMemberManagementCandidate(tx, input);
     if (input.targetSubjectId === input.actorSubjectId) {
-      throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_SELF_UPDATE");
+      if (input.mode !== "update" || !input.selfAsOrganizationAdministrator) {
+        throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_SELF_UPDATE");
+      }
+      // Re-derives the organization role under the fence held above (42501
+      // when it was lost in the meantime).
+      await withOrganizationSharedWorkspaceAdministration(
+        tx,
+        {
+          organizationId: input.accountId,
+          workspaceId: input.workspaceId,
+          actorSubjectId: input.actorSubjectId,
+        },
+        async () => undefined,
+      );
     }
     if (!input.targetSubjectId.startsWith("user:")) {
       throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_NOT_FOUND");
@@ -4301,10 +4324,8 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     if (input.mode === "update" && !target) {
       throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_NOT_FOUND");
     }
-    const administers = (permissions: unknown): boolean => {
-      const normalized = normalizeWorkspaceMembershipPermissions(permissions);
-      return normalized.includes("workspace:admin") || normalized.includes("members:manage");
-    };
+    const administers = (permissions: unknown): boolean =>
+      grantManagesWorkspaceMembers(normalizeWorkspaceMembershipPermissions(permissions));
     if (
       target &&
       administers(target.permissions) &&
@@ -40072,6 +40093,9 @@ function scheduledRunFoldPage(input: {
  * runs themselves: each automation's first matching run in `order`, kept when
  * `withinPage` admits it (runs are in page order, so an automation whose first
  * matching run lies beyond the page has none within it).
+ * The `sessions` run check repeats the source's (the cursor copies it) so a
+ * project page can find its runs on `sessions_channel_scheduled_task_idx`
+ * instead of reading every chat in the project.
  */
 function scheduledRunMatchingHeads(input: {
   workspaceId: string;
@@ -40085,6 +40109,7 @@ function scheduledRunMatchingHeads(input: {
     from ${input.source.from}
     where ${input.source.workspaceId} = ${input.workspaceId}::uuid
       and ${input.source.taskId} is not null
+      and ${sessionScheduledTaskIdSql} is not null
       and ${input.matching}
       and ${input.withinPage}
     order by ${input.source.taskId}, ${sql.join([...input.order], sql`, `)}`;
@@ -41128,6 +41153,9 @@ async function readSessionListForSubject(
         // over all of them. A date window keeps the walk: a recent one ("from")
         // matches the newest runs, which the walk reaches first, and an upper
         // bound ("before") skips the newer runs inside the run index.
+        // A project page is one of these: few runs are filed in a project, so
+        // a walk would step over every automation's runs to find none of them.
+        // Chats outside any project (`channelId: null`) keep the walk.
         const foldSelective = Boolean(
           options.mineOnly ||
           options.needsYouOnly ||
@@ -41136,6 +41164,7 @@ async function readSessionListForSubject(
           options.sessionIds ||
           options.originSiteId ||
           options.siteAccessId ||
+          (options.channelId !== undefined && options.channelId !== null) ||
           // A scoped caller sees few runs: take heads from those, not from
           // every automation row security lets the walk visit.
           options.authorizationScope?.kind === "scoped" ||
@@ -67176,6 +67205,39 @@ export async function listMeterableWarmLeases(db: Database): Promise<MeterableWa
     leaseEpoch: Number(r.lease_epoch),
     backend: r.backend,
   }));
+}
+
+/**
+ * Of one workspace's listed warm leases, the groups whose box is asleep with
+ * its awake time before the sleep already metered: {@link accrueWarmSeconds}
+ * bounds a tick at `compute_asleep_since`, so for these it would lock the row
+ * and return nothing. Waking moves the cursor (recordComputeSandboxPower), so
+ * a group leaves this set when its box runs again. The 999 ms bound keeps
+ * every group that could still have a whole second to meter, including the
+ * millisecond its timestamps lose in JavaScript. One read, no row lock.
+ */
+export async function listAsleepMeteredWarmLeaseGroups(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sandboxGroupIds: readonly string[] },
+): Promise<Set<string>> {
+  if (input.sandboxGroupIds.length === 0) return new Set();
+  const rows = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      await rawRows<{ sandbox_group_id: string }>(
+        scopedDb,
+        sql`
+        select sandbox_group_id
+        from sandbox_leases
+        where workspace_id = ${input.workspaceId}
+          and sandbox_group_id = any(${`{${input.sandboxGroupIds.join(",")}}`}::uuid[])
+          and compute_asleep_since is not null
+          and last_meter_at > compute_asleep_since - interval '999 milliseconds'
+      `,
+      ),
+  );
+  return new Set(rows.map((row) => String(row.sandbox_group_id)));
 }
 
 /** Workspaces whose durable viewer-drain admission intent must be reevaluated
@@ -107823,6 +107885,7 @@ export * from "./session-unattended";
 export * from "./codemode-operations";
 export * from "./codemode-approvals";
 export * from "./tool-action-reviews";
+export * from "./session-tool-event-bindings";
 export * from "./browser-sessions";
 export * from "./browser-deadline-checkpoints";
 export * from "./sandbox-interaction-idle";

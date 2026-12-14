@@ -6012,6 +6012,11 @@ export const sessions = pgTable(
     scheduledTaskCreated: index("sessions_scheduled_task_created_idx")
       .on(table.workspaceId, table.scheduledTaskId, table.createdAt.desc(), table.id.desc())
       .where(sql`${table.scheduledTaskId} is not null`),
+    // Migration 2012 (concurrent): automation runs filed in a project, so a
+    // folded project page finds its runs without reading the project's chats.
+    channelScheduledTask: index("sessions_channel_scheduled_task_idx")
+      .on(table.workspaceId, table.channelId, table.scheduledTaskId)
+      .where(sql`${table.channelId} is not null and ${table.scheduledTaskId} is not null`),
     // Migration 1244 (NOT VALID; enforced for new and changed rows).
     agentPromptRevisionValid: check(
       "sessions_agent_prompt_revision_check",

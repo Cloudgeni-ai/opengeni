@@ -73,6 +73,7 @@ const cases: Array<[string, string, SessionAuthorizationOperation]> = [
   ["POST", "/context/clear", "session.context.write"],
   ["POST", "/context/compact", "session.context.write"],
   ["GET", "/events", "session.events.read"],
+  ["POST", "/tool-event-bindings", "session.events.read"],
   ["POST", "/events", "session.append"],
   ["GET", "/events/stream", "session.stream.read"],
   ["GET", "/turns", "session.turns.read"],
