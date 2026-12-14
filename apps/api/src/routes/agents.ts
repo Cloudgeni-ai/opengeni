@@ -79,7 +79,7 @@ import {
   requestSetupConnection,
   updateAgent,
   updateSessionAgentSetupWithEvent,
-  withSessionAgentSetupTriggerLock,
+  withSessionAgentSetupTriggerClaim,
   type AgentRecord,
   type AgentSlackInstallRecord,
 } from "@opengeni/db";
@@ -864,7 +864,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   /**
    * Adds a setup's trigger from `attempt`'s id. Call it only under the setup's
-   * trigger lock (withSessionAgentSetupTriggerLock), so no other Turn on is
+   * trigger claim (withSessionAgentSetupTriggerClaim), so no other Turn on is
    * saving or registering one. `added` when the task stands: its schedule is
    * registered, or saved with a registration entry the scheduler completes.
    * Otherwise nothing of it is left live, and the next Turn on tries again
@@ -942,7 +942,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       }
       const triggerError = agentSetupTriggerError(error);
       // Its task is gone. Should another Turn on have noted it meanwhile
-      // (possible only if this one lost its lock), take the note back, so the
+      // (possible only if its claim ran out first), take the note back, so the
       // next Turn on adds the trigger again.
       await saveSetup(
         context,
@@ -1231,28 +1231,32 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       // One Turn on at a time adds the trigger and notes how it went. A task
       // another view has just saved may still be registering its schedule,
       // and a registration that fails removes the task again, so it is never
-      // noted as added from outside: under the lock, every earlier Turn on
+      // noted as added from outside: under the claim, every earlier Turn on
       // has finished, and what the setup notes is settled.
       try {
-        await withSessionAgentSetupTriggerLock(db, sessionId, async () => {
-          const current = (await requireSetupChat(c, context, true)).record;
-          record = {
-            ...record,
-            triggerAdded: current.triggerAdded,
-            triggerAttempt: current.triggerAttempt,
-          };
-          if (!record.triggerAdded) {
-            const added = await addSetupTrigger(c, context, {
-              sessionId,
-              attempt: record.triggerAttempt,
-              request: agentSetupTriggerRequest(triggerRequest, { agent, sessionId, choice }),
-            });
-            record = { ...record, triggerAttempt: added.attempt };
-            ({ trigger, triggerCreated, triggerError } = added);
-            if (added.added) marks.triggerAdded = true;
-          }
-          await noteMarks();
-        });
+        await withSessionAgentSetupTriggerClaim(
+          db,
+          { workspaceId: context.home.workspaceId, sessionId },
+          async () => {
+            const current = (await requireSetupChat(c, context, true)).record;
+            record = {
+              ...record,
+              triggerAdded: current.triggerAdded,
+              triggerAttempt: current.triggerAttempt,
+            };
+            if (!record.triggerAdded) {
+              const added = await addSetupTrigger(c, context, {
+                sessionId,
+                attempt: record.triggerAttempt,
+                request: agentSetupTriggerRequest(triggerRequest, { agent, sessionId, choice }),
+              });
+              record = { ...record, triggerAttempt: added.attempt };
+              ({ trigger, triggerCreated, triggerError } = added);
+              if (added.added) marks.triggerAdded = true;
+            }
+            await noteMarks();
+          },
+        );
       } catch (error) {
         // The agent is added either way: note it before saying why the trigger wasn't.
         await noteMarks().catch(() => undefined);

@@ -20,7 +20,7 @@ import {
   createSession,
   getSessionCanUseChain,
   sessionToolFacts,
-  withSessionAgentSetupTriggerLock,
+  withSessionAgentSetupTriggerClaim,
   withSessionRlsActorContext,
   type DbClient,
 } from "@opengeni/db";
@@ -858,9 +858,9 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(await savedTask(added)).toEqual(saved);
   });
 
-  test("a Turn on waits for another's trigger without holding a connection, then gives up retryably", async () => {
+  test("a Turn on waits for another's trigger claim, takes one that ran out, and gives up retryably", async () => {
     if (!shared) return;
-    const workspace = await freshWorkspace("agent setup trigger lock");
+    const workspace = await freshWorkspace("agent setup trigger claim");
     await member(workspace, "user:alice");
     const alice = await bearer(workspace, "user:alice");
     const chat = await setupChat(workspace, alice, {
@@ -868,69 +868,99 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       templateKey: "triage",
       choice: { when: schedule, tools: ["linear.app"] },
     });
-    // Another Turn on (here, a held transaction) is adding the trigger.
-    let release!: () => void;
-    let locked!: () => void;
-    const isLocked = new Promise<void>((resolve) => (locked = resolve));
-    let holderPid = 0;
-    const holder = shared.admin.begin(async (tx) => {
-      const [backend] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
-      holderPid = backend!.pid;
-      await tx`select pg_advisory_xact_lock(hashtextextended(${`agent-setup-trigger:${chat}`}, 0))`;
-      locked();
-      await new Promise<void>((resolve) => (release = resolve));
-    });
-    await isLocked;
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    const claimFor = async (ms: number) => {
+      await shared!.admin`
+        update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerClaim}',
+          jsonb_build_object('id', 'another-view',
+            'until', floor(extract(epoch from clock_timestamp()) * 1000) + ${ms}::bigint))
+        where id = ${chat}`;
+    };
+    const claimOf = async () => {
+      const [row] = await shared!.admin<{ claim: unknown }[]>`
+        select metadata -> 'agentSetup' -> 'triggerClaim' as claim from sessions where id = ${chat}`;
+      return row?.claim ?? null;
+    };
+
+    // Another Turn on holds the claim: this one waits, adding nothing.
+    await claimFor(60_000);
     const waiting = turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
-    let blocked: number;
-    try {
-      await Bun.sleep(1_500);
-      // While it waits, no connection is blocked on the lock its holder has.
-      const [waits] = await shared.admin<{ count: number }[]>`
-        select count(*)::int as count from pg_stat_activity
-        where ${holderPid}::int = any(pg_blocking_pids(pid))`;
-      blocked = waits!.count;
-      expect(await liveTasks(workspace)).toEqual([]);
-    } finally {
-      release();
-      await holder;
-    }
-    expect(blocked).toBe(0);
+    await Bun.sleep(1_000);
+    expect(await liveTasks(workspace)).toEqual([]);
+    // The holder finishes (releases): the waiting one adds the trigger, then
+    // releases its own claim. The claim never reaches the setup's views.
+    await shared.admin`
+      update sessions set metadata = metadata #- '{agentSetup,triggerClaim}' where id = ${chat}`;
     const turnedOn = await waiting;
     expect(turnedOn.json).toMatchObject({
       triggerCreated: true,
       triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: agentSetupTriggerTaskId(chat) },
     });
+    expect(JSON.stringify(turnedOn.json)).not.toContain("triggerClaim");
+    expect(await claimOf()).toBeNull();
 
-    // Held past the wait, it gives up without running the work.
-    let ran = false;
-    let releaseAgain!: () => void;
-    let lockedAgain!: () => void;
-    const isLockedAgain = new Promise<void>((resolve) => (lockedAgain = resolve));
-    const holderAgain = shared.admin.begin(async (tx) => {
-      await tx`select pg_advisory_xact_lock(hashtextextended(${`agent-setup-trigger:${chat}`}, 0))`;
-      lockedAgain();
-      await new Promise<void>((resolve) => (releaseAgain = resolve));
+    // A holder that stopped without releasing: its claim runs out, and the
+    // next Turn on takes it over.
+    await shared.admin`
+      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'false')
+      where id = ${chat}`;
+    await claimFor(-1);
+    const takenOver = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
+    expect(takenOver.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: agentSetupTriggerTaskId(chat) },
     });
-    await isLockedAgain;
-    let gaveUp: unknown;
-    try {
-      gaveUp = await withSessionAgentSetupTriggerLock(
-        client.db,
-        chat,
-        async () => {
-          ran = true;
-        },
-        { waitMs: 300, pollMs: 50 },
-      ).catch((error: unknown) => error);
-    } finally {
-      releaseAgain();
-      await holderAgain;
-    }
+    expect(await claimOf()).toBeNull();
+    expect((await call(alice, "GET", path)).json.setup).not.toHaveProperty("triggerClaim");
+
+    // Held past the wait, it gives up without running the work, and the
+    // other's claim stays.
+    await claimFor(60_000);
+    let ran = false;
+    const gaveUp = await withSessionAgentSetupTriggerClaim(
+      client.db,
+      { workspaceId: workspace.workspaceId, sessionId: chat },
+      async () => {
+        ran = true;
+      },
+      { waitMs: 300, pollMs: 50 },
+    ).catch((error: unknown) => error);
     expect(gaveUp).toBeInstanceOf(AgentSetupTriggerBusyError);
     expect(ran).toBe(false);
+    expect(await claimOf()).toMatchObject({ id: "another-view" });
   });
+
+  test("Turn on adds its trigger with a database pool of one connection", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger pool of one");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const single = createDb(shared.appUrl, { max: 1 });
+    try {
+      const singleApp = createApp({ ...deps, db: single.db });
+      const turnedOn = await Promise.race([
+        turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger }, { via: singleApp }),
+        Bun.sleep(15_000).then(() => ({ status: 0, json: "stalled for 15 seconds" })),
+      ]);
+      expect(turnedOn.status, JSON.stringify(turnedOn.json)).toBe(200);
+      expect(turnedOn.json).toMatchObject({
+        agentCreated: true,
+        triggerCreated: true,
+        triggerError: null,
+        setup: { triggerAdded: true, triggerTaskId: agentSetupTriggerTaskId(chat) },
+      });
+      expect(await liveTasks(workspace)).toEqual([agentSetupTriggerTaskId(chat)]);
+    } finally {
+      await single.close().catch(() => undefined);
+    }
+  }, 60_000);
 
   test("a registration that fails takes back a note another Turn on made of its task", async () => {
     if (!shared) return;
