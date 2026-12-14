@@ -104,7 +104,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_296_168, gzip: 1_567_100, files: 155 },
+    // 14 Dec 2026: the shared session view's guided setup card and review (job
+    // sources, cloud lines, Focus, run now) and the agent setup SDK calls (#8916):
+    // about 25 KB raw, 13 KB gzip and 3 files over main.
+    measured: { raw: 5_352_848, gzip: 1_586_656, files: 159 },
   },
   {
     name: "new chat in a workspace",
@@ -113,7 +116,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_583_284, gzip: 1_660_746, files: 174 },
+    // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
+    measured: { raw: 5_642_287, gzip: 1_681_316, files: 178 },
   },
   {
     name: "sign-in page",

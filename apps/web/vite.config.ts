@@ -730,6 +730,16 @@ const config = defineConfig({
               priority: 21,
             },
             {
+              // The meetings theme wrapper reads the host theme, which lives
+              // in the embedded chat chunk. Left to entry-aware merging it can
+              // join the shared Switch chunk a direct session loads, and the
+              // session then downloads the embedded chat for nothing.
+              name: "meetings-overlay-scope",
+              test: /packages[\\/]react[\\/]src[\\/]meetings[\\/]overlay-scope\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
               // The window bar (with the actions provider behind it) serves
               // settings and full pages, not a direct session. Left to
               // entry-aware merging it can join the small chunk a direct
