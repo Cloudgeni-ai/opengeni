@@ -277,7 +277,7 @@ blocked by I/O flushes when it settles; fast reads keep the normal cadence.
 More than 512 dirty IDs becomes the existing
 content-free reconcile-all hint; reconnect generations still discard stale reads.
 
-Session-list hints stay out of the writers' transactions (migration 2015). A
+Session-list hints stay out of the writers' transactions (migration 2016). A
 transaction that calls `pg_notify` takes a database-wide lock at commit and
 holds it until its commit record is flushed, so notifying in every list write
 made all such commits in the cluster run one at a time: the first limit on

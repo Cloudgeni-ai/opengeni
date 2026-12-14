@@ -896,7 +896,10 @@ async function runServerCodeForSync(
       );
   const { versionId = null, ...answer } = await (
     await appServer()
-  ).appServerRunAnswer(deps, grant, action.siteId, request, { chainDepth: context.chainDepth });
+  ).appServerRunAnswer(deps, grant, action.siteId, request, {
+    chainDepth: context.chainDepth,
+    ...(context.runId ? { syncRunId: context.runId } : {}),
+  });
   // The code's error and body stay in its server runs, where only managers
   // who may use its tools read them; the sync's status is seen more widely.
   if (answer.error || answer.response.status >= 400)

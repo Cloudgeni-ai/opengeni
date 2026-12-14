@@ -15,6 +15,7 @@ import {
   menuRefusal,
   namedOperation,
 } from "../src/cua/backend";
+import { desktopInputLease } from "../src/cua/desktop-input-lease";
 import { ComputerDriver } from "../src/computer-driver";
 import {
   callDesktop,
@@ -1600,6 +1601,58 @@ describe("CUA desktop boundary", () => {
       ).rejects.toMatchObject({ code: "unsupported", dispatched: false });
     } finally {
       await backend.close();
+    }
+  });
+
+  test("Sessions on one Windows desktop send foreground input one at a time, from fronting the window to giving it back", async () => {
+    // One desktop: one window in front, whichever session fronted it last.
+    let inFront = 0;
+    const typedInto: { session: number; inFront: number }[] = [];
+    const desktopInput = desktopInputLease(null);
+    const open = async (session: number) => {
+      class SessionFixture extends WindowsFixture {
+        async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+          if (name === "type_text") {
+            // Typing takes a while; the keystrokes go to the window in front.
+            await Bun.sleep(20);
+            typedInto.push({ session, inFront });
+          }
+          return await super.callTool(name, argumentsJson);
+        }
+      }
+      const fixture = new SessionFixture();
+      const backend = await CuaComputerBackend.open(fixture, "windows", {
+        desktopInput,
+        frontWindow: {
+          front: async () => {
+            await Bun.sleep(5);
+            inFront = session;
+            return { front: true, previous: 7 };
+          },
+          giveBack: async () => {
+            await Bun.sleep(5);
+            inFront = 7;
+          },
+        },
+      });
+      return backend;
+    };
+    const sessions = [await open(1), await open(2)];
+    try {
+      await Promise.all(
+        sessions.map(async (backend) => {
+          const target = (await backend.targets())[0]!;
+          for (let round = 0; round < 3; round++)
+            await backend.dispatch({
+              ...command(await backend.observe(target.id)),
+              action: { type: "keyboard", action: "type", value: "Hello" },
+            });
+        }),
+      );
+      expect(typedInto).toHaveLength(6);
+      for (const typed of typedInto) expect(typed.inFront).toBe(typed.session);
+    } finally {
+      await Promise.all(sessions.map((backend) => backend.close()));
     }
   });
 
