@@ -1,5 +1,7 @@
 # @opengeni/subscriptions
 
+## 6.55.1
+
 ## 6.55.0
 
 ## 6.54.0

@@ -92,6 +92,8 @@ export type ApprovalSurfaceProps = {
   loadReview?:
     | ((approval: PendingApproval) => Promise<ToolActionReview | null | undefined>)
     | undefined;
+  /** Set false to show only the heading and account until the review arrives. Defaults to true. */
+  showArgumentsWhileLoading?: boolean | undefined;
   loadDetails?: ToolReviewDetailsLoader | undefined;
   /**
    * The action's account lacks access it needs (`review.accessNeeded`):
@@ -177,6 +179,7 @@ export function ApprovalSurface({
   messages: overrides,
   renderApproval,
   loadReview,
+  showArgumentsWhileLoading = true,
   loadDetails,
   onAllowAccess,
   onViewDetails,
@@ -749,6 +752,8 @@ export function ApprovalSurface({
                     key={approval.id}
                     approval={approval}
                     loadReview={sharedLoadReview}
+                    showArgumentsWhileLoading={showArgumentsWhileLoading}
+                    hasHostFormatter={Boolean(overrides?.formatToolName)}
                     loadDetails={loadDetails}
                     messages={messages}
                     statusLabel={statusLabel}
@@ -822,6 +827,8 @@ export function ApprovalSurface({
 function ApprovalRequest({
   approval,
   loadReview,
+  showArgumentsWhileLoading,
+  hasHostFormatter,
   loadDetails,
   messages,
   custom,
@@ -835,6 +842,8 @@ function ApprovalRequest({
 }: {
   approval: PendingApproval;
   loadReview: ApprovalSurfaceProps["loadReview"];
+  showArgumentsWhileLoading: boolean;
+  hasHostFormatter: boolean;
   messages: ApprovalSurfaceMessages;
   /** The card's status line: the host's words, or how many wait in the stack. */
   statusLabel: string;
@@ -952,14 +961,16 @@ function ApprovalRequest({
   const { formatToolName, approve: approveLabel } = messages;
   const toolName = approvalToolName(stableApproval);
   const answer = approvalAnswerLabels(t, toolName);
-  const fallback = useMemo<ToolActionReview>(
-    () =>
-      wordedToolActionReview(
-        pendingApprovalReview(stableApproval, { formatToolName, approveLabel }),
-        t,
-      ),
-    [stableApproval, formatToolName, approveLabel, t],
-  );
+  const loading = Boolean(reviewLoader && !loaded && !failed && !legacy);
+  const titleOnly = loading && !showArgumentsWhileLoading;
+  const fallback = useMemo<ToolActionReview>(() => {
+    const review = pendingApprovalReview(stableApproval, {
+      formatToolName,
+      approveLabel,
+      titleOnly: titleOnly ? { t, hasHostFormatter } : undefined,
+    });
+    return titleOnly ? review : wordedToolActionReview(review, t);
+  }, [stableApproval, formatToolName, approveLabel, titleOnly, hasHostFormatter, t]);
   const loadLegacyDetails = useCallback<ToolReviewDetailsLoader>(
     async (value, path, offset) => ({
       version: 1,
@@ -969,9 +980,8 @@ function ApprovalRequest({
     }),
     [stableApproval, toolName],
   );
-  if (reviewLoader && !loaded && !failed && !legacy)
-    // While the review is read, the card shows only what the call itself
-    // says; Approve waits for the review, Decline does not.
+  if (loading)
+    // Approve waits for the review, Decline does not.
     return (
       <div
         className="flex min-h-0 flex-col"

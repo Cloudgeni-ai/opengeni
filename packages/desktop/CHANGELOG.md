@@ -1,5 +1,13 @@
 # @opengeni/desktop
 
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+  - @opengeni/sdk@6.55.1
+  - @opengeni/agent-host@6.55.1
+
 ## 6.55.0
 
 ### Patch Changes
