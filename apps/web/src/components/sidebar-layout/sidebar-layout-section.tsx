@@ -551,6 +551,7 @@ function AppRow({
         // Dragged onto the canvas, the app opens beside what's there; the
         // row around it adds where it goes in the sidebar.
         draggable
+        data-app-drag={appId}
         onDragStart={(event) => {
           event.dataTransfer.setData(APP_DRAG_TYPE, appId);
           event.dataTransfer.setData(SESSION_WORKSPACE_DRAG_TYPE, workspaceId);

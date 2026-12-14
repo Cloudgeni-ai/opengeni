@@ -330,42 +330,85 @@ export function panesInPageOrder(root: LayoutNode): PaneLeaf[] {
   return leaves(root).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-function holds(node: LayoutNode, id: string): boolean {
-  return node.id === id || (node.type === "split" && node.children.some((c) => holds(c, id)));
+type Span = { x: number; y: number; width: number; height: number };
+
+/** Where each pane sits in a unit square, from the shares alone. */
+function unitSpans(node: LayoutNode, at: Span, out: Map<string, Span>): void {
+  if (node.type === "pane") {
+    out.set(node.id, at);
+    return;
+  }
+  let offset = 0;
+  node.children.forEach((child, index) => {
+    const share = node.sizes[index] ?? 0;
+    unitSpans(
+      child,
+      node.direction === "row"
+        ? { x: at.x + offset * at.width, y: at.y, width: share * at.width, height: at.height }
+        : { x: at.x, y: at.y + offset * at.height, width: at.width, height: share * at.height },
+      out,
+    );
+    offset += share;
+  });
 }
 
 /**
  * The saved arrangement with the shares set on `shown` (the same arrangement
- * fitted to a smaller window): each split keeps its hidden children's
- * shares, and the children on screen divide the rest as shown, so a resize
- * in a small window loses no pane.
+ * fitted to a smaller window, then resized): each split keeps its hidden
+ * children's shares, and its children on screen take the room they have on
+ * screen. Fitting gives a hidden child's share to its nearest child on
+ * screen (the one before, or else after), so that is taken back out: the
+ * saved arrangement fits back to exactly what is shown, and a resize in a
+ * small window loses no pane and never jumps.
  */
 export function carrySizes(saved: LayoutNode, shown: LayoutNode): LayoutNode {
-  const splits = new Map<string, PaneSplit>();
-  const collect = (node: LayoutNode) => {
-    if (node.type !== "split") return;
-    splits.set(node.id, node);
-    node.children.forEach(collect);
+  const spans = new Map<string, Span>();
+  unitSpans(shown, { x: 0, y: 0, width: 1, height: 1 }, spans);
+  /** The room `node`'s panes on screen take along `direction`, or null when none shows. */
+  const extent = (node: LayoutNode, direction: PaneSplit["direction"]): [number, number] | null => {
+    let start = Infinity;
+    let end = -Infinity;
+    for (const leaf of leaves(node)) {
+      const span = spans.get(leaf.id);
+      if (!span) continue;
+      const [from, size] = direction === "row" ? [span.x, span.width] : [span.y, span.height];
+      start = Math.min(start, from);
+      end = Math.max(end, from + size);
+    }
+    return end > start ? [start, end] : null;
   };
-  collect(shown);
   const carry = (node: LayoutNode): LayoutNode => {
     if (node.type === "pane") return node;
     const children = node.children.map(carry);
-    const seen = splits.get(node.id);
-    if (!seen) return { ...node, children };
-    // A shown child is this child, or what is left of it when fitting
-    // collapsed it to one of its own.
-    const at = node.children.map((child) =>
-      seen.children.findIndex((each) => holds(child, each.id)),
-    );
-    const shownShare = node.sizes.reduce((sum, size, i) => (at[i]! >= 0 ? sum + size : sum), 0);
-    const sizes = node.sizes.map((size, i) =>
-      at[i]! >= 0 ? (seen.sizes[at[i]!] ?? 0) * shownShare : size,
-    );
+    const each = node.children.map((child) => extent(child, node.direction));
+    const onScreen = each.filter((span): span is [number, number] => span !== null);
+    if (onScreen.length === 0) return { ...node, children };
+    const from = Math.min(...onScreen.map(([start]) => start));
+    const room = Math.max(...onScreen.map(([, end]) => end)) - from;
+    // What each child on screen took from its hidden siblings when fitted.
+    const absorbed = node.sizes.map(() => 0);
+    node.children.forEach((_, index) => {
+      if (each[index]) return;
+      let to = index - 1;
+      while (to >= 0 && !each[to]) to -= 1;
+      if (to < 0) {
+        to = index + 1;
+        while (to < each.length && !each[to]) to += 1;
+      }
+      if (to < each.length) absorbed[to]! += node.sizes[index] ?? 0;
+    });
+    const sizes = node.sizes.map((size, index) => {
+      const span = each[index];
+      if (!span || room <= 0) return size;
+      return Math.max(MIN_CARRIED_SHARE, (span[1] - span[0]) / room - absorbed[index]!);
+    });
     return { ...node, children, sizes: normalize(sizes) };
   };
   return carry(saved);
 }
+
+/** The least share a pane on screen keeps when its hidden neighbour took more. */
+const MIN_CARRIED_SHARE = 0.02;
 
 export type PaneRect = { id: string; x: number; y: number; width: number; height: number };
 export type DividerRect = {

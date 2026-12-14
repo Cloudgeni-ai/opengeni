@@ -297,8 +297,9 @@ describe("sizes", () => {
     const resized = resizeSplit(shown, shown.id, [0.3, 0.7]);
     const carried = carrySizes(saved, resized);
     expect(shape(carried)).toBe("row(P,a,b)");
-    // b keeps its third; P and a share the other two thirds as shown.
-    expect(sizesOf(carried)).toEqual([0.2, 0.47, 0.33]);
+    // b keeps its third, which fitting gives a again: the window shows what was set.
+    expect(sizesOf(carried)).toEqual([0.3, 0.37, 0.33]);
+    expect(sizesOf(fitToRoom(carried, 2 * PANE_MIN_WIDTH, 800))).toEqual([0.3, 0.7]);
     // A split fitting collapsed to one of its panes still takes its share.
     const nested = splitPane(
       splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
@@ -311,6 +312,32 @@ describe("sizes", () => {
     const outer = carrySizes(nested, resizeSplit(low, low.id, [0.3, 0.7]));
     expect(shape(outer)).toBe("row(P,col(a,b))");
     expect(sizesOf(outer)).toEqual([0.3, 0.7]);
+    // A group fitting merges into its parent (page above, Y over Z beside X;
+    // X hidden): a resize that changes nothing changes nothing, and a
+    // resize shows as set, however often.
+    const grouped = splitPane(
+      splitPane(
+        splitPane(SINGLE_PAGE, PAGE_PANE_ID, "bottom", leaf("y", chat(CHAT_A)))!,
+        "y",
+        "right",
+        leaf("x", chat(CHAT_B)),
+      )!,
+      "y",
+      "bottom",
+      leaf("z", chat(CHAT_C)),
+    )!;
+    expect(shape(grouped)).toBe("col(P,row(col(y,z),x))");
+    const narrow = fitToRoom(grouped, 500, 1000);
+    expect(shape(narrow)).toBe("col(P,y,z)");
+    const same = carrySizes(grouped, narrow);
+    expect(same).toEqual(grouped);
+    let current = grouped;
+    for (let step = 0; step < 5; step += 1) {
+      const view = fitToRoom(current, 500, 1000);
+      current = carrySizes(current, resizeSplit(view, view.id, [0.4, 0.3, 0.3]));
+      expect(sizesOf(fitToRoom(current, 500, 1000))).toEqual([0.4, 0.3, 0.3]);
+    }
+    expect(shape(current)).toBe("col(P,row(col(y,z),x))");
   });
 });
 
