@@ -375,7 +375,8 @@ has.
     `github_webhook_delivery_states`, migration 2009), a pass reads for at
     most two minutes, and the next pass continues a minute later. A page
     that fails loses nothing read before it, and the pass still asks for
-    the redeliveries due. A saved position GitHub refuses is kept until
+    the redeliveries due, unless it hasn't read the scan's newest page (a
+    delivery may have succeeded since). A saved position GitHub refuses is kept until
     GitHub refused it on three passes in a row, since a 422 can mean
     throttling.
     A delivery's wait is one minute after the latest attempt, doubling with
