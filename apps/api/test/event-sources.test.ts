@@ -1342,7 +1342,8 @@ describe("event sources", () => {
       const ours = await shared.admin<{ id: string }[]>`
         select id from event_sources
         where workspace_id = ${f.workspace.id} and kind = 'webhook'
-          and external_key = ${`idempotency:${createHash("sha256").update(key).digest("hex")}`}`;
+          and created_by_subject_id = ${f.owner.subjectId}
+          and starts_with(external_key, ${`idempotency:${createHash("sha256").update(key).digest("hex")}:`})`;
       return ours.map((row) => row.id);
     };
 
@@ -1369,27 +1370,40 @@ describe("event sources", () => {
     expect(again.body.signingSecret).toBeUndefined();
     expect(again.body.source).toMatchObject({ id: source.id, status: "active" });
 
-    // Webhooks made on purpose stay separate: no key, another key, another
-    // person with the same key, or another kind of webhook.
+    // Webhooks made on purpose stay separate: no key, another key, or another
+    // person with the same key.
     const plain = [
       await create(f.owner.headers, standard()),
       await create(f.owner.headers, standard()),
     ];
     const otherKey = await create(f.owner.headers, standard(`${key}:2`));
     const otherPerson = await create(f.other.headers, standard(key));
-    const custom = await create(f.owner.headers, alerts(key));
-    const separate = [...plain, otherKey, otherPerson, custom];
+    const separate = [...plain, otherKey, otherPerson];
     for (const entry of separate) {
       expect(entry.status).toBe(201);
       expect(entry.body.source.id).not.toBe(source.id);
-    }
-    for (const entry of [...plain, otherKey, otherPerson]) {
       expect(entry.body.signingSecret).toStartWith("whsec_");
     }
     expect(otherPerson.body.source.ownerSubjectId).toBe(f.other.subjectId);
-    expect(new Set(separate.map((entry) => entry.body.source.id)).size).toBe(5);
+    expect(new Set(separate.map((entry) => entry.body.source.id)).size).toBe(4);
+
+    // The same key asking for something else is a conflict, never a second
+    // source: another kind of webhook, another name, or another visibility.
+    for (const changed of [
+      alerts(key),
+      { ...standard(key), name: "Other name" },
+      { ...standard(key), visibility: "workspace" },
+    ]) {
+      const refused = await create(f.owner.headers, changed);
+      expect(refused.status).toBe(409);
+      expect(refused.body.signingSecret).toBeUndefined();
+    }
+    expect(await rows(key)).toEqual([source.id]);
+
     // A custom webhook waiting for its app's secret is returned while it waits.
-    const customAgain = await create(f.owner.headers, alerts(key));
+    const custom = await create(f.owner.headers, alerts(`${key}:custom`));
+    expect(custom.status).toBe(201);
+    const customAgain = await create(f.owner.headers, alerts(`${key}:custom`));
     expect(customAgain.status).toBe(200);
     expect(customAgain.body.source).toMatchObject({
       id: custom.body.source.id,
@@ -1413,7 +1427,7 @@ describe("event sources", () => {
     expect(
       (
         await create(f.owner.headers, {
-          ...alerts(key),
+          ...alerts(`${key}:custom`),
           signingSecret: "first-secret-value-0123456789",
         })
       ).status,

@@ -716,12 +716,14 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
           /** Required for, and only for, the `custom` adapter. */
           format: WebhookFormat.optional(),
           /**
-           * Repeating a create with the same key (same person, adapter and
-           * format) returns the source the first one made, with 200 and no
-           * `signingSecret`, while it isn't disabled or deleted. Concurrent
-           * creates with one key make one source. A repeat returns that source
-           * as it is now, so its `name` and `visibility` stay; one sending a
-           * `signingSecret` the source doesn't hold is refused with 409.
+           * The same person repeating this create with the same key gets the
+           * source the first one made, with 200 and no `signingSecret`, while
+           * it isn't disabled or deleted; concurrent creates with one key make
+           * one source. The source comes back as it is now, so a rename since
+           * stays. A repeat that asks for another adapter, format, name or
+           * visibility, or sends a `signingSecret` the source doesn't hold, is
+           * refused with 409. The secret is shown only to the create that made
+           * it; after a lost response, rotate it.
            */
           idempotencyKey: EventSourceIdempotencyKey.optional(),
         })

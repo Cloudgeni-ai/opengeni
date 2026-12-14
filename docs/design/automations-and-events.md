@@ -171,13 +171,16 @@ answer 401; a body the adapter cannot read is stored as `failed` and answers
 delivery as `ignored`.
 
 A webhook create may carry an `idempotencyKey` (the guided agent setup sends
-one per setup and source). The same person's create with the same key,
-adapter and format returns the source the first one made, with 200 and no
-secret, while that source isn't disabled or deleted; otherwise it makes a new
-one. The key is stored hashed in the source's `external_key`, and creates with
-one key are serialized by a transaction advisory lock, so concurrent requests
-make one source and only its maker sees the secret. Without a key every create
-makes a new source.
+one per setup and source). The same person repeating the create with the same
+key gets the source the first one made, with 200 and no secret, while that
+source isn't disabled or deleted; after that the key makes a new one. As with
+the other idempotent creates, the same key with a different request (owner,
+adapter, format, name, visibility, or a pasted secret the source doesn't hold)
+is a 409. `external_key` holds the key's hash followed by the request's hash,
+and creates with one key are serialized by a transaction advisory lock, so
+concurrent requests make one source and only its maker sees the secret; after
+a lost response the secret is rotated. Without a key every create makes a new
+source.
 
 A body digest key (a delivery whose sender gave it no id of its own) only
 tells a retry from its original: it deduplicates within 24 hours

@@ -14,6 +14,7 @@ import {
 } from "@opengeni/contracts";
 import {
   createEventSource,
+  EventSourceIdempotencyConflictError,
   decryptEnvironmentValue,
   deleteEventSource,
   encryptEnvironmentValue,
@@ -292,6 +293,14 @@ export async function createEventSourceForViewer(
     // A secret, or the format that says how deliveries are verified and read.
     ...(secret || format !== null ? secretHolder(input.billingOrigin) : {}),
     ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
+  }).catch((error: unknown) => {
+    if (error instanceof EventSourceIdempotencyConflictError) {
+      throw new HTTPException(409, {
+        message:
+          "This idempotency key already made a webhook from a different request. Send the same request again, or use another key.",
+      });
+    }
+    throw error;
   });
   // A repeated create returns the source its key made; its secret was shown
   // only to the create that made it. It returns the source as it is now, so a
