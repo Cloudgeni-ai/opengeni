@@ -1133,9 +1133,12 @@ should do" box, then the Ready-made cards). Code:
   webhook the suggestion still needs (Incident's alerts) is created in the
   dialog, only when **Create webhook** is pressed, which then shows its URL and
   signing secret; it stays in the workspace's sources even if the setup is
-  never turned on, and the step says so. A refusal before anything
+  never turned on, and the step says so, and opening the step again uses it
+  rather than creating another. A refusal before anything
   is added (a plan saved since, a stale revision) returns to the review, which
-  says why. Once a trigger was added (even if removed since), the dialog
+  says why; when only the plan changed and the choice is the same, the next
+  **Set up its trigger** reopens the step with its picks kept, approving the
+  plan now shown, and a changed choice starts the step again. Once a trigger was added (even if removed since), the dialog
   doesn't open again. If the agent is added but its trigger fails, the agent
   stays added and the card under the chat says its trigger isn't on yet, from
   the server's record, so also after a reload; it offers **Add its trigger**,

@@ -279,7 +279,12 @@ export function fakeAgentsClient(
     },
     async listEventSources(workspaceId: string) {
       calls.push(["listEventSources", workspaceId]);
-      return options.eventSources ?? [];
+      // Sources created through this client are listed too, as the server does.
+      const listed = options.eventSources ?? [];
+      const created = [...createdSources.values()].filter(
+        (source) => !listed.some((entry) => (entry as { id?: unknown }).id === source.id),
+      );
+      return [...listed, ...created];
     },
     catalogAssetUrl(path: string | null) {
       return path ? `/assets/${path}` : null;

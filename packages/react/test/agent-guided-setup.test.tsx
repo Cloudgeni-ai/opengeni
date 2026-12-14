@@ -1369,6 +1369,36 @@ test("a missing connection shows its Connect card; Continue without drops it fro
   expect(panel.querySelector("[data-review-updates]")).toBeNull();
 });
 
+test("Continue without access its plan counted on clears the plan and asks the chat for one that fits", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  server.state.plan = "Post the weekly summary to #eng.";
+  const sent: string[] = [];
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        githubStatus: { status: "bound" },
+        workspaceCapabilityCatalog: [slackItem(false)],
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async (text) => {
+          sent.push(text);
+          return null;
+        }}
+      />
+    </AgentsTestHost>,
+  );
+  const connect = container.querySelector<HTMLElement>("[data-agent-setup-connect]")!;
+  await act(async () => button(connect, "Continue without Slack").click());
+  await flush();
+  expect(sent).toEqual(["Continue without Slack. Update its plan to fit."]);
+  expect(server.state.plan).toBeNull();
+  expect((server.state.choice as { updates: unknown }).updates).toBeNull();
+});
+
 const ANOTHER_EVENT = {
   when: { kind: "event", key: "other" },
   tools: [],
@@ -1608,6 +1638,117 @@ test("a first alert's webhook is created in the trigger step, only on its own pr
   expect(server.state.agentAdded).toBe(true);
   expect(server.state.triggerAdded).toBe(true);
   expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain("is on.");
+});
+
+/** A first alert's setup chat, with the trigger step's opening helper. */
+async function renderFirstAlert() {
+  const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
+  const client = fakeAgentsClient([], { templates: [incident] });
+  const server = withSetupServer(client, alert, "incident-responder");
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        ...GITHUB_ON,
+        clientConfig: { eventTriggers: { enabled: true } },
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(alert, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const count = (name: string) => client.calls.filter((call) => call[0] === name).length;
+  const open = async () => {
+    const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+    await act(async () => button(panel, "Set up its trigger").click());
+    await flush();
+    await flush();
+    return document.querySelector<HTMLElement>("[role='dialog']")!;
+  };
+  const webhookUrl = (dialog: HTMLElement) =>
+    [...(dialog.querySelector("[data-agent-trigger-webhook]")?.querySelectorAll("input") ?? [])]
+      .map((input) => input.value)
+      .find((value) => value.startsWith("https://"));
+  return { client, server, container, count, open, webhookUrl };
+}
+
+test("a webhook created before a cancel is used again, not created twice", async () => {
+  const { server, count, open } = await renderFirstAlert();
+  let dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  expect(count("createEventSource")).toBe(1);
+  await act(async () => button(dialog, "Cancel").click());
+  await flush();
+  expect(count("activateAgentSetup")).toBe(0);
+  // Opened again: the webhook it made is there, so it goes straight to Turn on.
+  dialog = await open();
+  expect(
+    [...dialog.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Create webhook"),
+  ).toBe(false);
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  expect(count("createEventSource")).toBe(1);
+  expect(count("activateAgentSetup")).toBe(1);
+  expect(server.state.triggerAdded).toBe(true);
+});
+
+test("a plan changed before Turn on keeps the trigger step's picks for the plan now shown", async () => {
+  const { client, server, container, count, open, webhookUrl } = await renderFirstAlert();
+  let dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  const url = webhookUrl(dialog);
+  expect(url).toContain("https://hooks.example.com/");
+  // The chat saved a plan meanwhile: Turn on is refused and nothing is added.
+  server.state.plan = "Check the failing service's logs first.";
+  server.state.revision += 1;
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  expect(server.state.agentAdded).toBe(false);
+  expect(document.querySelector("[role='dialog']")).toBeNull();
+  // The review shows the new plan before anything is turned on.
+  expect(container.querySelector("[data-review-plan]")?.textContent).toContain(
+    "Check the failing service's logs first.",
+  );
+  // Opened again: the same webhook and picks, now approving the plan shown.
+  dialog = await open();
+  expect(webhookUrl(dialog)).toBe(url);
+  expect(dialog.textContent).not.toContain("isn't on yet");
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  const activations = client.calls.filter((call) => call[0] === "activateAgentSetup");
+  expect(activations).toHaveLength(2);
+  expect(activations[1]![3]).toMatchObject({ plan: "Check the failing service's logs first." });
+  expect(count("createEventSource")).toBe(1);
+  expect(server.state.agentAdded).toBe(true);
+  expect(server.state.triggerAdded).toBe(true);
+});
+
+test("a choice changed after a refused Turn on starts the trigger step again", async () => {
+  const { server, count, open } = await renderFirstAlert();
+  let dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  // Another view changed its choice (no GitHub now): refused, and the picks aren't kept.
+  server.state.choice = { ...(server.state.choice as object), tools: [] };
+  server.state.revision += 1;
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  expect(server.state.agentAdded).toBe(false);
+  dialog = await open();
+  // A fresh step: its webhook is read again from the workspace, nothing is created twice.
+  expect(dialog.querySelector("[data-agent-trigger-webhook]")).toBeNull();
+  expect(count("createEventSource")).toBe(1);
 });
 
 test("someone else's setup chat shows no review", async () => {

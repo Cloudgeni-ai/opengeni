@@ -101,6 +101,11 @@ function setupErrorCode(error: unknown): string | null {
 }
 
 /** The setup changed in another view since this one read it. */
+/** A choice compared as the server keeps it, whatever order its fields came in. */
+function setupChoiceKey(value: unknown): string {
+  return JSON.stringify(parseAgentSetupChoice(value));
+}
+
 function isRevisionConflict(error: unknown): boolean {
   return setupErrorCode(error) === "agent_setup_revision_conflict";
 }
@@ -487,23 +492,24 @@ function AgentSetupChatParts({
         missing={missing}
         agentName={template?.name ?? "the agent"}
         onSkip={async (dropped) => {
+          const without = agentSetupWithout(
+            choice,
+            dropped.map((tool) => tool.key),
+          );
+          // A plan that counted on what it goes without is cleared, and the
+          // chat is asked for one that fits.
+          const clears = !!setup?.plan && agentSetupRemovesAccess(choice, without);
           const error = await onSend(
-            `Continue without ${namesList(dropped.map((tool) => tool.name))}.`,
+            `Continue without ${namesList(dropped.map((tool) => tool.name))}.${
+              clears ? " Update its plan to fit." : ""
+            }`,
           );
           if (error) {
             toast.error("Couldn't continue", { description: error });
             return;
           }
           skipping.current = true;
-          const without = agentSetupWithout(
-            choice,
-            dropped.map((tool) => tool.key),
-          );
-          // A plan that counted on what it goes without is cleared; the chat
-          // was just told, and saves one that fits.
-          await saveChoice(without, {
-            clearPlan: !!setup?.plan && agentSetupRemovesAccess(choice, without),
-          })
+          await saveChoice(without, { clearPlan: clears })
             .catch((failure) =>
               toast.error("Couldn't save the change", { description: userErrorText(failure) }),
             )
@@ -663,6 +669,12 @@ function AgentSetupReviewBody({
     agent: Pick<Agent, "id" | "name" | "visibility" | "repositories">;
     suggestion: AgentTemplateTrigger | null;
     turnsOn: { plan: string | null } | null;
+    /**
+     * Kept closed after a refused Turn on (its plan changed): reopening it
+     * for the same choice keeps its picks; a changed choice starts again.
+     */
+    hidden?: boolean;
+    choiceKey?: string;
   } | null>(null);
   // The dialog also closes after it saves; that close isn't a cancel.
   const triggerSaved = useRef(false);
@@ -720,7 +732,9 @@ function AgentSetupReviewBody({
       params: { workspaceId, agentId: id },
     });
 
-  if (agentId && !pendingTrigger) {
+  // A trigger step kept closed after a refused Turn on counts as closed.
+  const triggerOpen = !!pendingTrigger && !pendingTrigger.hidden;
+  if (agentId && !triggerOpen) {
     const shown = addedName ?? name;
     // This view's own result, else the server's record (a reload, another view).
     const shownOutcome =
@@ -790,7 +804,7 @@ function AgentSetupReviewBody({
       </section>
     );
   }
-  if (setup?.active && !setup.agentAdded && !pendingTrigger) {
+  if (setup?.active && !setup.agentAdded && !triggerOpen) {
     // Turned on, then its agent was deleted: nothing here can bring it back.
     return (
       <section
@@ -976,8 +990,24 @@ function AgentSetupReviewBody({
         // An event is set up first, in the trigger dialog (its source, event
         // type, filters and webhook); the dialog's Turn on adds the agent and
         // the trigger together, with the plan shown here. Closing it adds nothing.
-        const event = agentEvents.find((entry) => entry.key === when.key);
+        const choiceKey = setupChoiceKey(choice);
         triggerSaved.current = false;
+        if (
+          pendingTrigger?.hidden &&
+          pendingTrigger.turnsOn &&
+          pendingTrigger.choiceKey === choiceKey
+        ) {
+          // Refused only for its plan, which the review now shows: the same
+          // picks again, approving that plan.
+          setPendingTrigger({
+            ...pendingTrigger,
+            agent: { ...pendingTrigger.agent, name: nameToGive() ?? name },
+            turnsOn: { plan: shownPlan },
+            hidden: false,
+          });
+          return;
+        }
+        const event = agentEvents.find((entry) => entry.key === when.key);
         setPendingTrigger({
           agent: {
             id: setupAgentId,
@@ -987,6 +1017,7 @@ function AgentSetupReviewBody({
           },
           suggestion: event?.suggestion ?? null,
           turnsOn: { plan: shownPlan },
+          choiceKey,
         });
         return;
       }
@@ -1309,11 +1340,14 @@ function AgentSetupReviewBody({
       </section>
       {pendingTrigger ? (
         <AgentTriggerDialog
+          // A new trigger step (another choice) starts with nothing kept.
+          key={pendingTrigger.choiceKey ?? "added"}
           agent={pendingTrigger.agent}
           workspaceId={workspaceId}
           suggestion={pendingTrigger.suggestion ?? undefined}
           repositories={repositories.map((repository) => repository.fullName)}
-          open
+          open={!pendingTrigger.hidden}
+          keepWhileClosed={pendingTrigger.turnsOn !== null}
           turnsOn={pendingTrigger.turnsOn !== null}
           webhookHere
           onOpenChange={(open) => {
@@ -1350,7 +1384,14 @@ function AgentSetupReviewBody({
                 if (latest?.agentAdded) throw error;
                 // Refused before anything was added: back to the review, which says why.
                 await refused(error, turnsOn.plan);
-                setPendingTrigger(null);
+                // Only its plan changed (the choice is the one picked for):
+                // its picks are kept for the next Turn on, which shows the
+                // plan first. Anything else starts the trigger step again.
+                const keep =
+                  isRevisionConflict(error) &&
+                  !!latest &&
+                  setupChoiceKey(latest.choice) === pendingTrigger.choiceKey;
+                setPendingTrigger((step) => (keep && step ? { ...step, hidden: true } : null));
                 throw new Error(`${name} isn't on yet.`, { cause: error });
               } finally {
                 turning.current = false;

@@ -134,6 +134,11 @@ export interface AgentTriggerDialogProps {
   repositories?: readonly string[] | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * Keeps its picks (source, event, filters, a webhook made here) while
+   * closed, for a caller that opens it again for the same choice.
+   */
+  keepWhileClosed?: boolean | undefined;
   /** The automation it saved. */
   /** `unconfirmed`: it was saved, but whether it's on couldn't be read. */
   onCreated: (task: ScheduledTask, options?: { unconfirmed?: boolean }) => void;
@@ -188,8 +193,9 @@ export function agentTriggerFullFormState(start: AgentTriggerFullFormStart) {
 }
 
 export function AgentTriggerDialog(props: AgentTriggerDialogProps) {
-  // Each opening starts again, and nothing is read while closed.
-  if (!props.open) return null;
+  // Each opening starts again, and nothing is read while closed, unless the
+  // caller keeps it for reopening.
+  if (!props.open && !props.keepWhileClosed) return null;
   return <AgentTriggerDialogBody key={props.suggestion?.name ?? ""} {...props} />;
 }
 
@@ -319,6 +325,10 @@ function AgentTriggerDialogBody({
   const [chat, setChat] = useState<AgentTriggerChat>(AGENT_TRIGGER_NEW_CHAT);
   const [chatIssue, setChatIssue] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  // Opened again after it was kept closed: what went wrong then was reported.
+  useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
   // A pasted webhook's secret: typed here, read once on save, never kept in
   // state or shown again. The field is uncontrolled, so the value isn't
   // mirrored into the page's HTML.

@@ -542,6 +542,19 @@ try {
             ).startsWith("https://hooks.example.com/"),
           `${what}: its webhook URL shows in the dialog, with nothing else added`,
         );
+        // Closed and opened again: the webhook it made is used, not made twice.
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await dialog.waitFor({ state: "detached", timeout: 3000 }).catch(() => undefined);
+        await action.click();
+        await dialog.waitFor();
+        await dialog.getByRole("button", { name: "Turn on", exact: true }).waitFor();
+        check(
+          (await dialog.getByRole("button", { name: "Create webhook", exact: true }).count()) ===
+            0 &&
+            (await calls(page, "createEventSource")) === 1 &&
+            (await calls(page, "activateAgentSetup")) === 0,
+          `${what}: reopened after a cancel, its webhook is used again, not created twice`,
+        );
         await dialog.getByRole("button", { name: "Turn on", exact: true }).dblclick();
         await page
           .locator("[data-agent-setup-done]")
