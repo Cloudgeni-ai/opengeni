@@ -903,6 +903,7 @@ export async function refreshScheduledTaskAccess(input: {
     authorizationSurface: input.authorizationSurface,
   });
   update.expectedExecutionDigest = existing.executionDigest;
+  update.accessRefreshOnly = true;
   if (plan.creatorFirstPartyPolicy) {
     if (plan.creatorFirstPartyPolicy.firstPartyMcpPermissions.length === 0) {
       throw new HTTPException(403, {

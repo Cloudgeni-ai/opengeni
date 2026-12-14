@@ -70,6 +70,11 @@ import {
   syncGitHubEventRoutes,
   wakeScheduledTaskEventSubscriptions,
 } from "./event-triggers";
+import { enqueueScheduledTaskScheduleReconciliation } from "./scheduled-task-lifecycle";
+import {
+  ObsoleteScheduledTaskFire,
+  requireCurrentScheduledTaskClock,
+} from "./scheduled-task-fire-state";
 export {
   listExhaustedScheduledTasks,
   retireExhaustedScheduledTask,
@@ -785,6 +790,7 @@ export {
 } from "./scheduled-task-start-pacing";
 export {
   claimScheduledTaskFire,
+  ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,
   SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
   type ScheduledTaskFireClaim,
@@ -8554,6 +8560,8 @@ export type CreateScheduledTaskInput = {
 };
 
 export type UpdateScheduledTaskInput = Partial<{
+  /** The explicit access refresh never synchronizes a Temporal schedule. */
+  accessRefreshOnly: true;
   name: string;
   vaultPolicy: import("@opengeni/contracts").VaultPolicy;
   status: ScheduledTaskStatus;
@@ -22220,6 +22228,7 @@ export async function createScheduledTask(
       ]);
 
       await input.captureLinkAuthority?.(scopedDb, mapScheduledTask(row));
+      await enqueueScheduledTaskScheduleReconciliation(scopedDb, row.workspaceId, row.id);
       return mapScheduledTask(row);
     },
   );
@@ -22621,7 +22630,17 @@ export async function updateScheduledTask(
         mapped,
         input.clonePersonalResourceAuthorityFromRevision ?? previousLinkRevision.authorityRevision,
       );
-
+    // Every save, including a prompt-only edit or compensation, has its own
+    // receipt. Access-only refreshes never write Temporal fields.
+    if (
+      !input.accessRefreshOnly ||
+      input.name !== undefined ||
+      input.schedule !== undefined ||
+      input.status !== undefined ||
+      input.overlapPolicy !== undefined
+    ) {
+      await enqueueScheduledTaskScheduleReconciliation(scopedDb, workspaceId, taskId);
+    }
     return mapped;
   });
 }
@@ -22644,6 +22663,37 @@ export async function getScheduledTask(
       )
       .limit(1);
     return row ? mapScheduledTask(row) : null;
+  });
+}
+
+/** Read the exact clock and pending write with its task in one MVCC snapshot. */
+export async function getScheduledTaskForTemporalSync(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+) {
+  return withWorkspaceRls(db, workspaceId, async (tx) => {
+    const task = schema.scheduledTasks;
+    const pending = schema.scheduledTaskScheduleOutbox;
+    const [row] = await tx
+      .select({
+        task,
+        receiptId: pending.id,
+        clockRevision: sql<number>`coalesce((select clock_revision from scheduled_task_fire_state
+        where task_id = ${task.id}), 0)`,
+      })
+      .from(task)
+      .leftJoin(pending, eq(pending.taskId, task.id))
+      .where(and(eq(task.workspaceId, workspaceId), eq(task.id, taskId)))
+      .limit(1);
+    return row
+      ? {
+          task: mapScheduledTask(row.task),
+          deleted: row.task.deletedAt !== null,
+          clockRevision: row.clockRevision,
+          receiptId: row.receiptId,
+        }
+      : null;
   });
 }
 
@@ -23494,6 +23544,7 @@ export async function recordScheduledTaskAdmissionFailure(
     taskId: string;
     taskAuthorityRevision: number;
     taskExecutionDigest: string;
+    clockRevision?: number;
     triggerType: ScheduledTaskTriggerType;
     producerKey: string;
     scheduledAt?: Date | null;
@@ -23535,6 +23586,7 @@ export async function recordScheduledTaskAdmissionFailure(
     };
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
+    await requireCurrentScheduledTaskClock(tx, task.id, input.clockRevision);
     if (
       task.status !== "active" ||
       task.deletedAt ||
@@ -23591,6 +23643,7 @@ export type ScheduledTaskAdmissionRefusalReason =
 export const SCHEDULED_TASK_DISPATCH_EXHAUSTED = "scheduled_dispatch_exhausted";
 
 type ScheduledTaskRefusalIdentity = {
+  clockRevision?: number;
   workspaceId: string;
   taskId: string;
   producerKey: string;
@@ -23677,6 +23730,7 @@ export async function recordScheduledTaskAdmissionRefusal(
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
     if (dispatchExhausted && (task.status !== "active" || task.deletedAt)) return null;
+    await requireCurrentScheduledTaskClock(tx, task.id, input.clockRevision);
     if (
       !dispatchExhausted &&
       (task.status !== "active" ||
@@ -23724,6 +23778,7 @@ export async function createScheduledTaskRun(
   db: Database,
   input: {
     runId?: string;
+    clockRevision?: number;
     workspaceId: string;
     taskId: string;
     /** Exact task snapshot read by the dispatching worker. */
@@ -23884,6 +23939,12 @@ export async function createScheduledTaskRun(
             ${JSON.stringify(acceptedExecutionSnapshot)}::jsonb
           ) as id`,
         );
+        // SQL admission takes the task lock and checks the execution digest.
+        // Check the clock in its transaction, with a fresh post-lock snapshot,
+        // before any usage, session or handoff. A mismatch rolls back the run.
+        // Do not take the lock earlier: a competing cold producer must still be
+        // able to bind a reusable session before this snapshot is submitted.
+        await requireCurrentScheduledTaskClock(scopedDb, taskRow.id, input.clockRevision);
         if (created) {
           [inserted] = await scopedDb
             .select()
@@ -23892,6 +23953,17 @@ export async function createScheduledTaskRun(
             .limit(1);
         }
       } else {
+        // Direct inserts (including App sync) have no SQL admission routine.
+        if (input.clockRevision !== undefined) {
+          const [locked] = await scopedDb
+            .select({ id: schema.scheduledTasks.id })
+            .from(schema.scheduledTasks)
+            .where(taskFilter)
+            .for("update")
+            .limit(1);
+          if (!locked) throw new ObsoleteScheduledTaskFire();
+          await requireCurrentScheduledTaskClock(scopedDb, locked.id, input.clockRevision);
+        }
         [inserted] = input.producerKey
           ? await scopedDb
               .insert(schema.scheduledTaskRuns)
