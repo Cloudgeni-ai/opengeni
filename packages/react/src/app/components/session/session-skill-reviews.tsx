@@ -8,6 +8,11 @@ import { Button } from "../../../ui/button";
 import { DecisionButton, DecisionMark, decisionCardClass } from "../../../components/decision-card";
 import { cn } from "../../../lib/cn";
 import { userErrorText } from "../../../ui/api-error";
+import {
+  readSkillBase,
+  SkillRevisionFiles,
+  SkillUpdateChanges,
+} from "../../../ui/skill-revision-changes";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import { canAdministerOrganization } from "../../lib/workspaces";
 import { sessionSkillReviews } from "../../lib/session-skill-reviews";
@@ -242,6 +247,10 @@ function SkillReview({
   onDecided: (name: string, removal: boolean, decision: Decision) => void;
 }) {
   const [record, setRecord] = useState<SkillRecord | null>(null);
+  // The live revision an update replaces, read when the card opens. A
+  // proposal is always made against it: the server stops offering one for
+  // review once a newer revision exists.
+  const [base, setBase] = useState<SkillRecord | "failed" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<Decision | null>(null);
   const [settled, setSettled] = useState(false);
@@ -266,6 +275,7 @@ function SkillReview({
   useEffect(() => {
     let live = true;
     setRecord(null);
+    setBase(null);
     setError(null);
     setSettled(false);
     void client
@@ -305,9 +315,27 @@ function SkillReview({
     reload,
   ]);
 
-  if (settled) return null;
   const removal = Boolean(reference.removalOperationId);
   const update = Boolean(reference.expectedRevisionId);
+  // The revision this was proposed against.
+  const baseRevisionId = reference.expectedRevisionId ?? null;
+  const needsBase = open && update && !removal && record !== null && base === null;
+  useEffect(() => {
+    if (!needsBase || !record) return;
+    let live = true;
+    void readSkillBase(
+      (revisionId) => client.readWorkspaceSkill(workspaceId, record.id, revisionId),
+      record.id,
+      baseRevisionId,
+    ).then((value) => {
+      if (live) setBase(value);
+    });
+    return () => {
+      live = false;
+    };
+  }, [needsBase, record, baseRevisionId, client, workspaceId]);
+
+  if (settled) return null;
   const name = record?.title || record?.stableKey || "Skill";
   const grant = context.accessContext.workspaceGrants.find(
     (entry) => entry.workspaceId === workspaceId,
@@ -462,7 +490,7 @@ function SkillReview({
         <div
           id={detailsId}
           hidden={!open}
-          className="space-y-2 border-t border-og-border px-3 py-3 text-og-sm leading-relaxed"
+          className="max-h-[min(28rem,60vh)] space-y-3 overflow-y-auto border-t border-og-border px-3 py-3 text-og-sm leading-relaxed"
         >
           {open && record ? (
             <>
@@ -471,24 +499,26 @@ function SkillReview({
                   Permanently deletes this Skill and all stored revisions. This cannot be undone;
                   conversations remain unchanged.
                 </p>
-              ) : record.description ? (
-                <p className="m-0 text-og-fg">{record.description}</p>
               ) : null}
               {canManage ? null : (
                 <p className="m-0 text-og-fg-muted">
                   Someone who can manage Skills can approve it.
                 </p>
               )}
-              {record.files.map((file) => (
-                <details key={file.path}>
-                  <summary className="cursor-pointer break-all text-og-sm text-og-fg-muted">
-                    {file.path}
-                  </summary>
-                  <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-og-md bg-og-fg/[0.035] p-2 text-og-xs">
-                    {file.content}
-                  </pre>
-                </details>
-              ))}
+              {removal ? null : update ? (
+                <SkillUpdateChanges
+                  proposal={record}
+                  base={base ?? "loading"}
+                  onRetry={() => setBase(null)}
+                />
+              ) : (
+                <>
+                  {record.description ? (
+                    <p className="m-0 text-og-fg">{record.description}</p>
+                  ) : null}
+                  <SkillRevisionFiles files={record.files} />
+                </>
+              )}
             </>
           ) : null}
         </div>

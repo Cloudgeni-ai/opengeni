@@ -14,20 +14,28 @@
    -------------------------------------------------------------------------- */
 
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
-import { ChevronsUpDownIcon } from "lucide-react";
+import { ChevronUpIcon, ChevronsUpDownIcon } from "lucide-react";
 
 import { cn } from "../lib/cn";
+import { useOpenGeniText } from "../messages/runtime";
 import { Button } from "./button";
 import { ErrorMessage, type ErrorDetail } from "./error-message";
 import { Skeleton } from "./skeleton";
 import { apiErrorTechnicalFacts, userErrorTextWithoutReference } from "./api-error";
 import {
+  DIFF_ROW_PAGE,
+  DIFF_WORD_CELLS,
+  buildDiffRows,
   diffLines,
   diffStats,
   diffWords,
+  drawnRowWords,
+  pageDiffRows,
   type DiffLine,
   type DiffLineKind,
+  type DiffRow,
   type DiffSegment,
+  type PagedDiffRow,
 } from "@opengeni/contracts/text-diff";
 
 /* ============================================================================
@@ -75,77 +83,8 @@ export function failedLoadParts(failure: Pick<FailedLoad, "detail" | "cause">): 
 
 // The pure diff lives in contracts, so a card that counts changed lines and
 // this view that draws them always agree.
-export { diffLines, diffStats, diffWords };
-export type { DiffLine, DiffLineKind, DiffSegment };
-
-/** A row the views render: a single line, a changed pair, or a run of hidden context. */
-export type DiffRow =
-  | { type: "line"; line: DiffLine; words?: DiffSegment[] | undefined }
-  | { type: "collapsed"; lines: DiffLine[]; id: string };
-
-/**
- * Pairs removed and added lines one to one for word highlights, and hides
- * long runs of unchanged lines, keeping `context` lines around each change.
- */
-export function buildDiffRows(lines: readonly DiffLine[], context = 3): DiffRow[] {
-  const rows: DiffRow[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index]!;
-    if (line.kind === "context") {
-      let end = index;
-      while (end < lines.length && lines[end]!.kind === "context") end += 1;
-      const run = lines.slice(index, end);
-      const atStart = index === 0;
-      const atEnd = end === lines.length;
-      const keepBefore = atStart ? 0 : context;
-      const keepAfter = atEnd ? 0 : context;
-      // With no context asked for, even one unchanged line folds.
-      const least = context === 0 ? 0 : 1;
-      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + least) {
-        for (const each of run.slice(0, keepBefore)) rows.push({ type: "line", line: each });
-        rows.push({
-          type: "collapsed",
-          id: `collapsed-${index}`,
-          lines: run.slice(keepBefore, run.length - keepAfter),
-        });
-        for (const each of run.slice(run.length - keepAfter))
-          rows.push({ type: "line", line: each });
-      } else {
-        for (const each of run) rows.push({ type: "line", line: each });
-      }
-      index = end;
-      continue;
-    }
-    // A changed block: removed lines, then added lines.
-    let end = index;
-    while (end < lines.length && lines[end]!.kind !== "context") end += 1;
-    const block = lines.slice(index, end);
-    const removed = block.filter((each) => each.kind === "removed");
-    const added = block.filter((each) => each.kind === "added");
-    const paired = removed.length === added.length;
-    removed.forEach((each, at) =>
-      rows.push({
-        type: "line",
-        line: each,
-        words: paired
-          ? diffWords(each.text, added[at]!.text).filter((s) => s.kind !== "added")
-          : undefined,
-      }),
-    );
-    added.forEach((each, at) =>
-      rows.push({
-        type: "line",
-        line: each,
-        words: paired
-          ? diffWords(removed[at]!.text, each.text).filter((s) => s.kind !== "removed")
-          : undefined,
-      }),
-    );
-    index = end;
-  }
-  return rows;
-}
+export { buildDiffRows, diffLines, diffStats, diffWords };
+export type { DiffLine, DiffLineKind, DiffRow, DiffSegment };
 
 /* ============================================================================
    Rendering
@@ -170,6 +109,17 @@ export interface DiffViewProps {
   size?: "sm" | "md" | undefined;
   /** Unchanged lines kept around each change before the rest collapses. Infinity shows all. */
   context?: number | undefined;
+  /**
+   * Rows drawn at first (default 400); "Show more" draws more. An approval
+   * with several diffs shares one page between them; with 0 the diff shows
+   * its title and counts, and its rows a click away.
+   */
+  initialRows?: number | undefined;
+  /**
+   * Word-highlight work for the first rows (default one page's worth). An
+   * approval with several diffs shares one page's worth between them.
+   */
+  wordCells?: number | undefined;
   /** A heading inside the frame, for example the entry's name. */
   title?: ReactNode | undefined;
   /** Quiet line under the title: "From schedule Weekly dependency update PR". */
@@ -178,6 +128,11 @@ export interface DiffViewProps {
   actions?: ReactNode | undefined;
   /** Hide the added and removed counts. */
   hideStats?: boolean | undefined;
+  /**
+   * Counts to show while a diff given no lines waits to be compared, with
+   * `initialRows` 0. Without them, it shows no counts until it's opened.
+   */
+  stats?: { added: number; removed: number } | undefined;
   /** Accessible name when there is no title. */
   label?: string | undefined;
   loading?: boolean | undefined;
@@ -201,17 +156,104 @@ function isBlank(text: string) {
   return text.trim() === "";
 }
 
-/** Headings and bullets read as text, not as markdown syntax. */
+/** Headings and bullets read as text, not as markdown syntax; a nested bullet keeps its indent. */
 function renderText(
   text: string,
   format: DiffFormat,
-): { node: ReactNode; heading: boolean; bullet: boolean } {
-  if (format !== "markdown") return { node: text, heading: false, bullet: false };
+): { node: ReactNode; heading: boolean; bullet: boolean; indent: number } {
+  if (format !== "markdown") return { node: text, heading: false, bullet: false, indent: 0 };
   const heading = /^(#{1,6})\s+(.*)$/.exec(text);
-  if (heading) return { node: heading[2], heading: true, bullet: false };
-  const bullet = /^\s*[-*+]\s+(.*)$/.exec(text);
-  if (bullet) return { node: bullet[1], heading: false, bullet: true };
-  return { node: text, heading: false, bullet: false };
+  if (heading) return { node: heading[2], heading: true, bullet: false, indent: 0 };
+  const bullet = /^(\s*)[-*+]\s+(.*)$/.exec(text);
+  if (bullet)
+    return {
+      node: bullet[2],
+      heading: false,
+      bullet: true,
+      indent: bullet[1]!.replace(/\t/gu, "    ").length,
+    };
+  return { node: text, heading: false, bullet: false, indent: 0 };
+}
+
+/**
+ * Lines a markdown diff shows as written rather than rendered: those inside
+ * a fenced block (and its fences), where indentation and markers are the
+ * content, in the mono face; and a removed and added line that would render
+ * the same (a heading's level, a bullet's marker), so the change still shows.
+ */
+function literalLines(lines: readonly DiffLine[]): Map<DiffLine, DiffFormat> {
+  const literal = new Map<DiffLine, DiffFormat>();
+  // Each side has its own fences: a removed line is on the old text, an added one on the new.
+  const open = { before: null as string | null, after: null as string | null };
+  for (const line of lines) {
+    // A Skill file that mixes line endings marks a CRLF line end ␍␊, a CR one ␍.
+    const text = line.text.replace(/\u240d\u240a?$/u, "");
+    const fence = /^\s*(`{3,}|~{3,})/u.exec(text)?.[1];
+    // A closing fence has nothing after it; "```bash" inside a block is content.
+    // Like an opener, it may be indented, as in a list item.
+    const closer = /^\s*(`{3,}|~{3,})\s*$/u.exec(text)?.[1];
+    const sides =
+      line.kind === "removed"
+        ? (["before"] as const)
+        : line.kind === "added"
+          ? (["after"] as const)
+          : (["before", "after"] as const);
+    let inside = false;
+    for (const side of sides) {
+      const current = open[side];
+      if (current !== null) {
+        inside = true;
+        if (closer && closer[0] === current[0] && closer.length >= current.length) {
+          open[side] = null;
+        }
+      } else if (fence) {
+        inside = true;
+        open[side] = fence;
+      }
+    }
+    if (inside) literal.set(line, "code");
+  }
+  const shown = (line: DiffLine) => {
+    const { node, heading, indent } = renderText(line.text, "markdown");
+    return `${heading ? "#" : ""}${" ".repeat(indent)}${String(node)}`;
+  };
+  // One pass per block: removed lines grouped by how they render, then by
+  // what they say, so a large rewrite stays linear.
+  let index = 0;
+  while (index < lines.length) {
+    if (lines[index]!.kind === "context") {
+      index += 1;
+      continue;
+    }
+    let end = index;
+    while (end < lines.length && lines[end]!.kind !== "context") end += 1;
+    const block = lines.slice(index, end).filter((line) => !literal.has(line));
+    const removed = new Map<string, Map<string, DiffLine[]>>();
+    for (const line of block) {
+      if (line.kind !== "removed") continue;
+      const key = shown(line);
+      const byText = removed.get(key) ?? new Map<string, DiffLine[]>();
+      const same = byText.get(line.text) ?? [];
+      same.push(line);
+      byText.set(line.text, same);
+      removed.set(key, byText);
+    }
+    for (const line of block) {
+      if (line.kind !== "added") continue;
+      const byText = removed.get(shown(line));
+      if (!byText) continue;
+      // A heading's levels or a bullet's markers: a handful of texts at most.
+      for (const [text, matches] of byText) {
+        if (text === line.text) continue;
+        literal.set(line, "text");
+        for (const match of matches) literal.set(match, "text");
+        // Marked once; later added lines only need marking themselves.
+        matches.length = 0;
+      }
+    }
+    index = end;
+  }
+  return literal;
 }
 
 /** Strip the markdown marker from the first segment so word highlights line up. */
@@ -262,7 +304,8 @@ function LineRow({
   /** In split view, which column this row is in. */
   side?: "before" | "after" | undefined;
 }) {
-  const { node, heading, bullet } = renderText(line.text, format);
+  const t = useOpenGeniText();
+  const { node, heading, bullet, indent } = renderText(line.text, format);
   const blank = isBlank(line.text);
   return (
     <div
@@ -301,6 +344,7 @@ function LineRow({
           heading && line.kind === "context" && "text-fg",
           bullet && "relative pl-3.5",
         )}
+        style={indent > 0 ? { marginLeft: `${indent}ch` } : undefined}
       >
         {bullet ? (
           <span aria-hidden="true" className="absolute left-0.5 text-fg-subtle">
@@ -308,20 +352,26 @@ function LineRow({
           </span>
         ) : null}
         {SR_LABEL[line.kind] ? <span className="sr-only">{SR_LABEL[line.kind]}</span> : null}
+        {blank && line.kind !== "context" ? (
+          <span className="sr-only">{t("reviewChanges.blankLine")}</span>
+        ) : null}
         {words ? <Words words={stripMarker(words, format)} kind={line.kind} /> : node}
       </span>
     </div>
   );
 }
 
-function CollapsedRow({
-  count,
+function FoldButton({
+  label,
   onExpand,
   size,
+  hide,
 }: {
-  count: number;
+  label: string;
   onExpand: () => void;
   size: "sm" | "md";
+  /** Closes an opened fold instead of opening one. */
+  hide?: boolean | undefined;
 }) {
   return (
     <button
@@ -332,11 +382,18 @@ function CollapsedRow({
         size === "sm" ? "h-7 text-xs" : "h-8 text-xs",
       )}
     >
-      <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
-      Show {count} unchanged {count === 1 ? "line" : "lines"}
+      {hide ? (
+        <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      ) : (
+        <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      )}
+      {label}
     </button>
   );
 }
+
+/** A fold of unchanged lines, or a control on one the person opened. */
+type FoldRow = Extract<PagedDiffRow, { type: "collapsed" | "fold" }>;
 
 function Stats({ added, removed }: { added: number; removed: number }) {
   return (
@@ -360,36 +417,33 @@ function Stats({ added, removed }: { added: number; removed: number }) {
 function InlineBody({
   rows,
   format,
+  literal,
   size,
-  expanded,
-  expand,
+  fold,
 }: {
-  rows: DiffRow[];
+  rows: PagedDiffRow[];
   format: DiffFormat;
+  /** Lines shown as written instead of in `format`. */
+  literal: ReadonlyMap<DiffLine, DiffFormat>;
   size: "sm" | "md";
-  expanded: Set<string>;
-  expand: (id: string) => void;
+  fold: (row: FoldRow) => ReactNode;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 py-2">
       {rows.map((row, index) =>
-        row.type === "collapsed" ? (
-          expanded.has(row.id) ? (
-            row.lines.map((line, at) => (
-              // oxlint-disable-next-line react/no-array-index-key -- lines never reorder
-              <LineRow key={`${row.id}-${at}`} line={line} format={format} size={size} />
-            ))
-          ) : (
-            <CollapsedRow
-              key={row.id}
-              count={row.lines.length}
-              size={size}
-              onExpand={() => expand(row.id)}
-            />
-          )
+        row.type !== "line" ? (
+          <Fragment key={row.type === "fold" ? `${row.id}-${row.action}` : row.id}>
+            {fold(row)}
+          </Fragment>
         ) : (
-          // oxlint-disable-next-line react/no-array-index-key -- rows never reorder
-          <LineRow key={index} line={row.line} words={row.words} format={format} size={size} />
+          <LineRow
+            // oxlint-disable-next-line react/no-array-index-key -- rows never reorder
+            key={index}
+            line={row.line}
+            words={row.words}
+            format={literal.get(row.line) ?? format}
+            size={size}
+          />
         ),
       )}
     </div>
@@ -399,15 +453,16 @@ function InlineBody({
 function SplitBody({
   rows,
   format,
+  literal,
   size,
-  expanded,
-  expand,
+  fold,
 }: {
-  rows: DiffRow[];
+  rows: PagedDiffRow[];
   format: DiffFormat;
+  /** Lines shown as written instead of in `format`. */
+  literal: ReadonlyMap<DiffLine, DiffFormat>;
   size: "sm" | "md";
-  expanded: Set<string>;
-  expand: (id: string) => void;
+  fold: (row: FoldRow) => ReactNode;
 }) {
   // Align each changed block: removed on the left, added on the right.
   type Pair =
@@ -416,19 +471,14 @@ function SplitBody({
         before?: (DiffRow & { type: "line" }) | undefined;
         after?: (DiffRow & { type: "line" }) | undefined;
       }
-    | { collapsed: DiffRow & { type: "collapsed" } };
+    | { key: string; fold: FoldRow };
   const pairs: Pair[] = [];
   const key = () => `row-${pairs.length}`;
   let index = 0;
   while (index < rows.length) {
     const row = rows[index]!;
-    if (row.type === "collapsed") {
-      if (expanded.has(row.id)) {
-        for (const line of row.lines) {
-          const each = { type: "line" as const, line };
-          pairs.push({ key: key(), before: each, after: each });
-        }
-      } else pairs.push({ collapsed: row });
+    if (row.type !== "line") {
+      pairs.push({ key: key(), fold: row });
       index += 1;
       continue;
     }
@@ -456,16 +506,7 @@ function SplitBody({
         {side === "before" ? "Before" : "After"}
       </div>
       {pairs.map((pair) => {
-        if ("collapsed" in pair) {
-          return (
-            <CollapsedRow
-              key={pair.collapsed.id}
-              count={pair.collapsed.lines.length}
-              size={size}
-              onExpand={() => expand(pair.collapsed.id)}
-            />
-          );
-        }
+        if ("fold" in pair) return <Fragment key={pair.key}>{fold(pair.fold)}</Fragment>;
         const row = side === "before" ? pair.before : pair.after;
         if (!row) {
           return (
@@ -481,7 +522,7 @@ function SplitBody({
             key={pair.key}
             line={row.line}
             words={row.words}
-            format={format}
+            format={literal.get(row.line) ?? format}
             size={size}
             side={side}
           />
@@ -634,10 +675,13 @@ export function DiffView({
   format = "markdown",
   size = "md",
   context = 3,
+  initialRows = DIFF_ROW_PAGE,
+  wordCells = DIFF_WORD_CELLS,
   title,
   meta,
   actions,
   hideStats,
+  stats: pendingStats,
   label,
   loading,
   error,
@@ -646,20 +690,85 @@ export function DiffView({
   className,
 }: DiffViewProps) {
   const titleId = useId();
+  // A large change draws a page of rows at a time, so it opens quickly; with
+  // none to draw yet, its rows wait until the person opens it. Given no
+  // lines, it isn't compared until then either.
+  const [limit, setLimit] = useState(initialRows);
+  const deferred = limit <= 0;
+  const pending = deferred && linesProp === undefined;
   const lines = useMemo(() => {
+    if (pending) return [];
     const all = linesProp ?? diffLines(before, after);
-    // Blank lines only space out prose; as diff rows they'd be empty "+" rows.
-    return format === "code" ? all : all.filter((line) => !isBlank(line.text));
-  }, [after, before, format, linesProp]);
-  const rows = useMemo(() => buildDiffRows(lines, context), [context, lines]);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const expand = (id: string) => setExpanded((current) => new Set(current).add(id));
-  const stats = diffStats(lines);
-  const failure = error ? failedLoadParts(error) : undefined;
-  const unchanged = !loading && !error && stats.added === 0 && stats.removed === 0;
-  const hasHeader = Boolean(
-    title || meta || actions || (!hideStats && !loading && !error && !unchanged),
+    if (format === "code") return all;
+    // Flowing prose has no rows to show a blank line in, so it drops them all.
+    if (variant === "prose") return all.filter((line) => !isBlank(line.text));
+    // Unchanged blank lines only space out prose, so they're dropped; an
+    // added or removed one is part of what saves, so it stays and counts.
+    return all.filter((line) => line.kind !== "context" || !isBlank(line.text));
+  }, [after, before, format, linesProp, pending, variant]);
+  // Word highlights wait until a row is drawn, so a long diff opens quickly.
+  const rows = useMemo(
+    () => (deferred ? [] : buildDiffRows(lines, context, { words: false })),
+    [context, deferred, lines],
   );
+  const literal = useMemo(
+    () =>
+      format === "markdown" && !deferred ? literalLines(lines) : new Map<DiffLine, DiffFormat>(),
+    [deferred, format, lines],
+  );
+  // An opened fold shows a page of its lines at a time, and can close again.
+  const [opened, setOpened] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const openMore = (id: string) =>
+    setOpened((current) => new Map(current).set(id, (current.get(id) ?? 0) + DIFF_ROW_PAGE));
+  const close = (id: string) =>
+    setOpened((current) => {
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
+  const page = useMemo(() => {
+    const paged = pageDiffRows(rows, opened, limit);
+    // Each "Show more" brings its own page's worth of word-highlight work.
+    const pages = Math.max(0, Math.ceil((limit - initialRows) / DIFF_ROW_PAGE));
+    const budget = wordCells + DIFF_WORD_CELLS * pages;
+    return { rows: drawnRowWords(paged.rows, budget), hidden: paged.hidden };
+  }, [opened, limit, rows, initialRows, wordCells]);
+  const proseHidden = Math.max(0, lines.length - limit);
+  const hidden = variant === "prose" ? proseHidden : deferred ? 1 : page.hidden;
+  const nothingShown = deferred || page.rows.length === 0;
+  const t = useOpenGeniText();
+  const fold = (row: FoldRow) => {
+    const count = row.type === "collapsed" ? row.lines.length : row.count;
+    if (row.type === "fold" && row.action === "hide") {
+      return (
+        <FoldButton
+          hide
+          size={size}
+          onExpand={() => close(row.id)}
+          label={t("reviewChanges.hideUnchangedLines")}
+        />
+      );
+    }
+    return (
+      <FoldButton
+        size={size}
+        onExpand={() => openMore(row.id)}
+        label={
+          count === 1
+            ? t("reviewChanges.showOneUnchangedLine")
+            : count > DIFF_ROW_PAGE
+              ? t("reviewChanges.showSomeUnchangedLines", { shown: DIFF_ROW_PAGE, count })
+              : t("reviewChanges.showUnchangedLines", { count })
+        }
+      />
+    );
+  };
+  const stats = pending && pendingStats ? pendingStats : diffStats(lines);
+  const failure = error ? failedLoadParts(error) : undefined;
+  const unchanged = !loading && !error && !pending && stats.added === 0 && stats.removed === 0;
+  const showStats =
+    !hideStats && !loading && !error && !unchanged && (!pending || pendingStats !== undefined);
+  const hasHeader = Boolean(title || meta || actions || showStats);
 
   return (
     <figure
@@ -685,9 +794,9 @@ export function DiffView({
             {title ? (
               <div id={titleId} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="min-w-0 text-sm font-semibold text-fg">{title}</span>
-                {!hideStats && !loading && !error && !unchanged ? <Stats {...stats} /> : null}
+                {showStats ? <Stats {...stats} /> : null}
               </div>
-            ) : !hideStats && !loading && !error && !unchanged ? (
+            ) : showStats ? (
               <Stats {...stats} />
             ) : null}
             {meta ? <div className="mt-0.5 text-xs leading-4.5 text-fg-muted">{meta}</div> : null}
@@ -727,13 +836,30 @@ export function DiffView({
         </ErrorMessage>
       ) : unchanged ? (
         <p className="px-4 py-4 text-sm text-fg-muted">{emptyMessage}</p>
-      ) : variant === "prose" ? (
-        <ProseBody lines={lines} format={format} size={size} />
+      ) : nothingShown ? null : variant === "prose" ? (
+        <ProseBody
+          lines={proseHidden > 0 ? lines.slice(0, limit) : lines}
+          format={format}
+          size={size}
+        />
       ) : variant === "split" ? (
-        <SplitBody rows={rows} format={format} size={size} expanded={expanded} expand={expand} />
+        <SplitBody rows={page.rows} format={format} literal={literal} size={size} fold={fold} />
       ) : (
-        <InlineBody rows={rows} format={format} size={size} expanded={expanded} expand={expand} />
+        <InlineBody rows={page.rows} format={format} literal={literal} size={size} fold={fold} />
       )}
+      {!loading && !error && !unchanged && hidden > 0 ? (
+        <FoldButton
+          size={size}
+          onExpand={() => setLimit((current) => current + DIFF_ROW_PAGE)}
+          label={
+            nothingShown
+              ? t("reviewChanges.showChanges")
+              : hidden === 1
+                ? t("reviewChanges.showOneMoreLine")
+                : t("reviewChanges.showMoreLines", { count: hidden })
+          }
+        />
+      ) : null}
     </figure>
   );
 }

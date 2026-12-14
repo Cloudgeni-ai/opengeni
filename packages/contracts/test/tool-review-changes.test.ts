@@ -15,10 +15,194 @@ import {
   toolReviewOtherFields,
   TOOL_REVIEW_CHANGE_TEXT_LIMIT,
 } from "../src/tool-review-changes";
-import { diffLines, diffStats } from "../src/text-diff";
+import {
+  buildDiffRows,
+  countDiffRows,
+  diffContentKey,
+  diffLines,
+  drawnRowWords,
+  diffStats,
+  pageDiffRows,
+  planDiffLines,
+  shareDiffRowPage,
+  shareDiffWordCells,
+} from "../src/text-diff";
 import { ToolActionReview, ToolReviewContext } from "../src/tool-action-review";
 
 const here = { workspaceId: "ws-1", sessionId: "chat-1" };
+
+test("pageDiffRows keeps the first rows and counts the lines left out", () => {
+  const before = Array.from({ length: 30 }, (_, index) => `same ${index}`).join("\n");
+  const after = `${before}\nnew 1\nnew 2\nnew 3`;
+  const rows = buildDiffRows(diffLines(before, after), 2);
+  // One fold of 28 unchanged lines, 2 kept for context, then 3 added lines.
+  expect(rows.map((row) => row.type)).toEqual([
+    "collapsed",
+    "line",
+    "line",
+    "line",
+    "line",
+    "line",
+  ]);
+  expect(countDiffRows(diffLines(before, after), 2)).toBe(rows.length);
+  const folded = pageDiffRows(rows, new Map(), 4);
+  expect(folded.rows).toHaveLength(4);
+  expect(folded.hidden).toBe(2);
+});
+
+test("pageDiffRows opens a fold in place without pushing changes out of view", () => {
+  // A 25,000-line file whose only edit is its last line.
+  const same = Array.from({ length: 25_000 }, (_, index) => `row ${index}`);
+  const lines = diffLines([...same, "last"].join("\n"), [...same, "last, edited"].join("\n"));
+  const rows = buildDiffRows(lines, 2);
+  const fold = rows[0]!;
+  if (fold.type !== "collapsed") throw new Error("expected a leading fold");
+  const opened = pageDiffRows(rows, new Map([[fold.id, 400]]), 400);
+  expect(opened.rows[0]).toEqual({
+    type: "fold",
+    id: fold.id,
+    action: "hide",
+    count: fold.lines.length,
+  });
+  expect(
+    opened.rows.filter((row) => row.type === "line" && row.line.kind === "context").length,
+  ).toBe(402);
+  expect(opened.rows).toContainEqual({
+    type: "fold",
+    id: fold.id,
+    action: "more",
+    count: fold.lines.length - 400,
+  });
+  // The edit is still drawn, and nothing is left behind Show more.
+  expect(opened.rows.some((row) => row.type === "line" && row.line.text === "last, edited")).toBe(
+    true,
+  );
+  expect(opened.hidden).toBe(0);
+});
+
+test("word highlights can wait until a row is drawn, and content keys tell texts apart", () => {
+  const lines = diffLines("Keep it short.\nSame.", "Keep it brief.\nSame.");
+  const eager = buildDiffRows(lines, 2);
+  const lazy = buildDiffRows(lines, 2, { words: false });
+  expect(lazy.every((row) => row.type !== "line" || row.words === undefined)).toBe(true);
+  expect(drawnRowWords(lazy).map((row) => (row.type === "line" ? row.words : undefined))).toEqual(
+    eager.map((row) => (row.type === "line" ? row.words : undefined)),
+  );
+  const long = "word ".repeat(500);
+  const wide = buildDiffRows(diffLines(long, `${long}more`), 2, { words: false });
+  expect(drawnRowWords(wide).every((row) => row.type !== "line" || !row.words)).toBe(true);
+  expect(diffContentKey("", "a\nb")).not.toBe(diffContentKey("", "c\nd"));
+  expect(diffContentKey("x", "y")).toBe(diffContentKey("x", "y"));
+});
+
+test("drawnRowWords bounds word matching across a page and skips lines that split too finely", () => {
+  // 400 rows of 800 one-digit columns, every value changed.
+  const row = (value: number) => Array.from({ length: 800 }, () => String(value)).join(",");
+  const before = Array.from({ length: 400 }, () => row(1)).join("\n");
+  const after = Array.from({ length: 400 }, () => row(2)).join("\n");
+  const rows = buildDiffRows(diffLines(before, after), 2, { words: false });
+  const start = performance.now();
+  const drawn = drawnRowWords(rows.slice(0, 400));
+  expect(performance.now() - start).toBeLessThan(2_000);
+  // Every row is still drawn, as whole lines: 800 changed cells is too many highlights.
+  expect(drawn).toHaveLength(400);
+  expect(drawn.every((each) => each.type !== "line" || !each.words)).toBe(true);
+});
+
+test("drawnRowWords highlights both sides of an edit or neither", () => {
+  const words = Array.from({ length: 100 }, (_, index) => `w${index}`);
+  const before = words.join(" ");
+  // 20 words replaced near the start, and a word inserted after each of the rest.
+  const after = words
+    .map((word, index) => (index < 20 ? `x${index}` : `${word} new${index}`))
+    .join(" ");
+  const drawn = drawnRowWords(buildDiffRows(diffLines(before, after), 2, { words: false }));
+  const highlighted = drawn.map((row) => row.type === "line" && row.words !== undefined);
+  expect(new Set(highlighted).size).toBe(1);
+});
+
+test("diffs share one alignment budget; past it, a diff waits until it's opened", () => {
+  // The shared first line needs no alignment; the middle b, c, d against x, c, y does.
+  const middle = "a\nb\nc\nd";
+  const spend = { cells: 1_000, lines: 1_000 };
+  const exact = planDiffLines(middle, "a\nx\nc\ny", spend);
+  expect(exact.kind).toBe("exact");
+  expect(exact.kind === "exact" ? diffStats(exact.lines) : undefined).toEqual({
+    added: 2,
+    removed: 2,
+  });
+  expect(spend.cells).toBe(1_000 - 16);
+  expect(spend.lines).toBe(1_000 - 7);
+  // What's left doesn't fit: no rough guess, and nothing spent.
+  const left = { cells: 15, lines: 1_000 };
+  expect(planDiffLines(middle, "a\nx\nc\ny", left)).toEqual({ kind: "later" });
+  expect(left.cells).toBe(15);
+  // Too large to align on its own: its middle reads as removed and added lines.
+  const many = (tag: string) =>
+    Array.from({ length: 2_001 }, (_, index) => `${tag}${index}`).join("\n");
+  const huge = { cells: 1, lines: 1 };
+  // It builds no lines up front; its counts match the lines it reads as once opened.
+  expect(planDiffLines(many("a"), many("b"), huge)).toEqual({
+    kind: "rough",
+    stats: { added: 2_001, removed: 2_001 },
+  });
+  expect(diffStats(diffLines(many("a"), many("b")))).toEqual({ added: 2_001, removed: 2_001 });
+  expect(huge.cells).toBe(1);
+});
+
+test("past the line budget, a diff is built when opened, with its counts when they're cheap", () => {
+  const rows = (count: number, tag = "row") =>
+    Array.from({ length: count }, (_, index) => `${tag} ${index}`).join("\n");
+  // A deleted file: counted as it is, aligning nothing, building nothing.
+  const deleted = { cells: 10, lines: 100 };
+  expect(planDiffLines(rows(500), "", deleted)).toEqual({
+    kind: "later",
+    stats: { added: 0, removed: 500 },
+  });
+  expect(deleted).toEqual({ cells: 10, lines: 100 });
+  // An edit that aligns but has too many lines to build: aligned, counted, built when opened.
+  const before = rows(500);
+  const after = rows(500).replace("row 0\n", "row 0, edited\n").replace("row 250\n", "");
+  const edited = { cells: 100_000, lines: 100 };
+  expect(planDiffLines(before, after, edited)).toEqual({
+    kind: "later",
+    stats: diffStats(diffLines(before, after)),
+  });
+  expect(edited.lines).toBe(100);
+});
+
+test("counts a diff isn't built for match the diff it opens to", () => {
+  let seed = 7;
+  const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648);
+  const text = (length: number) => Array.from({ length }, () => "abcd"[next() % 4]).join("\n");
+  for (let round = 0; round < 300; round += 1) {
+    const before = text(next() % 30);
+    const after = text(next() % 30);
+    const plan = planDiffLines(before, after, { cells: 1_000_000, lines: 0 });
+    const expected = diffStats(diffLines(before, after));
+    if (plan.kind === "exact") expect(diffStats(plan.lines)).toEqual(expected);
+    else expect(plan.stats).toEqual(expected);
+  }
+});
+
+test("shareDiffWordCells splits one page of word work by the rows each diff draws", () => {
+  expect(shareDiffWordCells([2, 2], [400, 398], 1_000)).toEqual([500, 500]);
+  expect(shareDiffWordCells([400, 50], [400, 0], 1_000)).toEqual([1_000, 0]);
+  expect(shareDiffWordCells([], [], 1_000)).toEqual([]);
+});
+
+test("countDiffRows matches buildDiffRows, and shareDiffRowPage splits one page in order", () => {
+  const before = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n");
+  const after = before.replace("line 5", "line five").replace("line 30", "line thirty");
+  for (const context of [0, 2, 3, Number.POSITIVE_INFINITY]) {
+    const lines = diffLines(before, after);
+    expect(countDiffRows(lines, context)).toBe(buildDiffRows(lines, context).length);
+  }
+  expect(countDiffRows([], 2)).toBe(0);
+  expect(shareDiffRowPage([300, 300, 5], 400)).toEqual([400, 100, 0]);
+  expect(shareDiffRowPage([0, 10], 400)).toEqual([400, 400]);
+});
+
 const agentId = "2fee105a-c49b-410f-b85b-8f793d00bf54";
 const instructions = [
   "You build and change Opengeni for Bendik.",
