@@ -7,6 +7,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -371,5 +372,36 @@ export const githubWebhookReconciliations = pgTable("github_webhook_reconciliati
   settledBefore: timestamp("settled_before", { withTimezone: true }),
   lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
   lastError: text("last_error"),
+  scannedThroughAt: timestamp("scanned_through_at", { withTimezone: true }),
+  scanCursor: text("scan_cursor"),
+  scanTopAt: timestamp("scan_top_at", { withTimezone: true }),
+  scanFailures: integer("scan_failures").notNull().default(0),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// Migration 2011: per delivery that failed or was redelivered, what the
+// GitHub webhook reconciler has read of its attempts, deployment-wide.
+export const githubWebhookDeliveryStates = pgTable(
+  "github_webhook_delivery_states",
+  {
+    appId: text("app_id").notNull(),
+    guid: text("guid").notNull(),
+    firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
+    latestAttemptId: bigint("latest_attempt_id", { mode: "number" }).notNull(),
+    latestAt: timestamp("latest_at", { withTimezone: true }).notNull(),
+    latestStatus: integer("latest_status").notNull(),
+    settled: boolean("settled").notNull().default(false),
+    awaitingFirstAttempt: boolean("awaiting_first_attempt").notNull().default(false),
+    redeliveries: integer("redeliveries").notNull().default(0),
+    refusals: integer("refusals").notNull().default(0),
+    lastRequestedAt: timestamp("last_requested_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "github_webhook_delivery_states_pkey",
+      columns: [table.appId, table.guid],
+    }),
+    latest: index("github_webhook_delivery_states_latest_idx").on(table.appId, table.latestAt),
+  }),
+);

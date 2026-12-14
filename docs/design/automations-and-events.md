@@ -366,14 +366,45 @@ has.
     three days and redelivers one on request, with its original
     `X-GitHub-Delivery`. Every 5 minutes one API replica (a lease in
     `github_webhook_reconciliations`, migration 1915) reads the App's
-    attempts back to where its last pass found everything settled and asks
-    again for each delivery none of whose attempts succeeded and whose
-    latest one got no answer, a 408, a 429 or a 5xx; a refusal (another 4xx)
-    is not repeated. Its wait is one minute after the latest attempt,
-    doubling with each attempt GitHub lists, so a delivery lost while
-    Opengeni was down arrives soon after it is back, and stored deliveries
-    skip a redelivery by its id. Only the deployment's own App, and only
-    while it sends its webhooks here; a host that provides the App
+    attempts, newest first, back to a little before the newest attempt its
+    last finished scan covered, and asks again for each delivery none of
+    whose attempts succeeded and whose latest one got no answer, a 408, a
+    429 or a 5xx; a receiver's refusal (another 4xx) is not repeated. A busy App
+    records tens of thousands of attempts a day, so the first scan can be
+    hundreds of pages: each page is saved as it is read (the scan position,
+    and per failed or redelivered delivery what its attempts say, in
+    `github_webhook_delivery_states`, migration 2011), a pass reads for at
+    most two minutes, and the next pass continues a minute later. A page
+    that fails loses nothing read before it, and the pass still asks for
+    the redeliveries due, unless it hasn't read the scan's newest page (a
+    delivery may have succeeded since). A saved position GitHub refuses is kept until
+    GitHub refused it on three passes in a row, since a 422 can mean
+    throttling.
+    A delivery's wait is one minute after the latest attempt, doubling with
+    each redelivery asked for, and it is asked for again only once a
+    finished scan has read past the last request. At most 40 per pass,
+    never-asked deliveries first (oldest first), then the ones asked for
+    longest ago;
+    when 40 were due the next pass follows a minute later, so a delivery
+    lost while Opengeni was down arrives soon after it is back, and stored
+    deliveries skip a redelivery by its id. A request that got no answer, a
+    408 or a 5xx (GitHub may have taken it) and a refused one (400 or 422)
+    wait like any other request, so the others go first and its wait
+    doubles. GitHub also
+    answers 422 when it throttles, so a refusal counts toward giving the
+    delivery up (at three) only when GitHub takes a later request of the
+    pass; two refusals in a row stop the pass. A delivery GitHub no longer
+    has (404 or 410) is given up at once. A failed redelivery that someone
+    else asked for waits until the scan reads the delivery's first
+    attempt, so one whose first attempt succeeded is not repeated (on the
+    first scan, one whose first attempt is before the range read is). A
+    failed
+    pass logs its step (`dependency`), the error kind and HTTP status, and
+    keeps the step and message in the row's `last_error`. Only the
+    deployment's own App, and only
+    while it sends its webhooks here (while it sends them elsewhere, what
+    was pending is dropped and later scans never read back before then); a
+    host that provides the App
     (`githubAppApi`) owns its redelivery. A delivery that fails for one of
     its workspaces still reaches the others and then answers 5xx, so that
     workspace gets it again.

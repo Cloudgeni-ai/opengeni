@@ -723,6 +723,11 @@ const PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS = new Set([
   "concurrentActivities",
 ]);
 
+/** GitHub webhook redelivery passes (packages/core github-redelivery.ts):
+ * how many deliveries a pass asked GitHub for again and how many are still
+ * unsettled. Non-negative numbers only. */
+const PUBLIC_GITHUB_REDELIVERY_NUMBER_FIELDS = new Set(["redelivered", "unsettled"]);
+
 /**
  * A failed provider request's own error message, the one other free-text
  * field, reviewed as a deliberate exception so a failed speech-to-text call
@@ -2231,7 +2236,8 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
         }
         if (
           PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
-          PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key)
+          PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key) ||
+          PUBLIC_GITHUB_REDELIVERY_NUMBER_FIELDS.has(key)
         ) {
           return typeof value === "number" && Number.isFinite(value) && value >= 0;
         }
