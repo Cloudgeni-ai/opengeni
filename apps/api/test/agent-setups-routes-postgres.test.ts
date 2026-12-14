@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import type { Permission } from "@opengeni/contracts";
 import { signDelegatedAccessToken } from "@opengeni/contracts";
 import {
@@ -8,6 +9,7 @@ import {
   agentSetupPreviewRules,
   agentSetupTriggerTaskId,
   agentTemplateByKey,
+  ScheduledTaskScheduleUnavailableError,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
@@ -38,6 +40,8 @@ const DELEGATION_SECRET = "agent-setups-api-test-secret";
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
 let app: ReturnType<typeof createApp>;
+/** The same API with event triggers on, for setups whose trigger is an event. */
+let eventApp: ReturnType<typeof createApp>;
 let settings: Settings;
 let deps: ApiRouteDeps;
 
@@ -46,6 +50,29 @@ type Workspace = { accountId: string; workspaceId: string };
 const noop = async () => undefined;
 /** Schedule syncs to fail (as Temporal rejecting a schedule) before the next one succeeds. */
 let failingScheduleSyncs = 0;
+type ScheduleSyncOutcome = "registered" | "rejected" | "unreachable";
+/** What the next schedule syncs do, in order, once each (then `failingScheduleSyncs`). */
+const scheduleSyncPlan: (() => ScheduleSyncOutcome | Promise<ScheduleSyncOutcome>)[] = [];
+/** The task id of every schedule sync. */
+const scheduleSyncs: string[] = [];
+/** Runs started by hand; Temporal starts each workflow id once. */
+const runStarts: { taskId: string; workflowId: string }[] = [];
+
+/** Holds the next schedule sync until it is settled, and says when it has started. */
+function holdNextScheduleSync(): {
+  started: Promise<void>;
+  settle: (outcome: ScheduleSyncOutcome) => void;
+} {
+  let start!: () => void;
+  let settle!: (outcome: ScheduleSyncOutcome) => void;
+  const started = new Promise<void>((resolve) => (start = resolve));
+  const outcome = new Promise<ScheduleSyncOutcome>((resolve) => (settle = resolve));
+  scheduleSyncPlan.push(() => {
+    start();
+    return outcome;
+  });
+  return { started, settle };
+}
 
 async function freshWorkspace(name: string): Promise<Workspace> {
   const admin = shared!.admin;
@@ -97,8 +124,9 @@ async function call(
   method: string,
   path: string,
   body?: unknown,
+  via: ReturnType<typeof createApp> = app,
 ): Promise<{ status: number; json: any }> {
-  const response = await app.request(path, {
+  const response = await via.request(path, {
     method,
     headers: { "content-type": "application/json", authorization: auth },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -160,17 +188,39 @@ beforeAll(async () => {
       signalApprovalDecision: noop,
       signalSessionControl: noop,
       syncScheduledTask: async ({
+        task,
         onFailure,
       }: {
+        task: { id: string };
         onFailure?: (tx: unknown, error: unknown) => Promise<Error | null>;
       }) => {
-        if (failingScheduleSyncs <= 0 || !onFailure) return;
-        failingScheduleSyncs -= 1;
-        const failure = await onFailure(client.db, new Error("schedule rejected"));
+        scheduleSyncs.push(task.id);
+        const planned = scheduleSyncPlan.shift();
+        let outcome: ScheduleSyncOutcome = "registered";
+        if (planned) outcome = await planned();
+        else if (failingScheduleSyncs > 0 && onFailure) {
+          failingScheduleSyncs -= 1;
+          outcome = "rejected";
+        }
+        if (outcome === "registered" || !onFailure) return;
+        const failure = await onFailure(
+          client.db,
+          outcome === "unreachable"
+            ? new ScheduledTaskScheduleUnavailableError(new Error("scheduler unreachable"))
+            : new Error("schedule rejected"),
+        );
         if (failure) throw failure;
       },
       deleteScheduledTaskSchedule: noop,
-      triggerScheduledTask: noop,
+      triggerScheduledTask: async ({
+        task,
+        triggerWorkflowId,
+      }: {
+        task: { id: string };
+        triggerWorkflowId: string;
+      }) => {
+        runStarts.push({ taskId: task.id, workflowId: triggerWorkflowId });
+      },
     },
     objectStorage: null,
     githubStateSecret: "agent-setups-test-state",
@@ -183,6 +233,18 @@ beforeAll(async () => {
     },
   } as unknown as ApiRouteDeps;
   app = createApp(deps);
+  eventApp = createApp({
+    ...deps,
+    settings: testSettings({
+      databaseUrl: shared.appUrl,
+      productAccessMode: "managed",
+      delegationSecret: DELEGATION_SECRET,
+      sandboxBackend: "none",
+      eventTriggersEnabled: true,
+      publicBaseUrl: "https://opengeni.example",
+      environmentsEncryptionKey: randomBytes(32).toString("base64"),
+    }),
+  });
 }, 180_000);
 
 afterAll(async () => {
@@ -484,6 +546,289 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${retriedId}`,
     );
     expect(task.json.agentConfig.prompt).toBe("Triage what came in today.");
+  });
+
+  /** Turn on as the review does, then (when asked, and its trigger is on) start its first run. */
+  async function turnOnAndRun(
+    workspace: Workspace,
+    auth: string,
+    chat: string,
+    body: Record<string, unknown>,
+    options: { runNow?: boolean; via?: ReturnType<typeof createApp> } = {},
+  ): Promise<{ status: number; json: any }> {
+    const via = options.via ?? app;
+    const base = `/v1/workspaces/${workspace.workspaceId}`;
+    const turnedOn = await call(
+      auth,
+      "POST",
+      `${base}/sessions/${chat}/agent-setup/activate`,
+      body,
+      via,
+    );
+    const taskId = turnedOn.json?.setup?.triggerTaskId;
+    if (options.runNow && turnedOn.status === 200 && !turnedOn.json.triggerError && taskId) {
+      const run = await call(
+        auth,
+        "POST",
+        `${base}/scheduled-tasks/${taskId}/trigger`,
+        { triggerId: `agent-setup-first-run:${chat}` },
+        via,
+      );
+      expect(run.status, JSON.stringify(run.json)).toBe(202);
+    }
+    return turnedOn;
+  }
+
+  /**
+   * Turn on in two views while the first one's trigger schedule is still
+   * registering: the second starts once the first's task is saved, then the
+   * first's registration ends with `outcome`. `next` is what later syncs do.
+   */
+  async function raceTurnOn<T>(
+    turnOn: () => Promise<T>,
+    outcome: ScheduleSyncOutcome,
+    next: ScheduleSyncOutcome[] = [],
+  ): Promise<[T, T]> {
+    scheduleSyncPlan.length = 0;
+    const held = holdNextScheduleSync();
+    for (const later of next) scheduleSyncPlan.push(() => later);
+    const first = turnOn();
+    await held.started;
+    const second = turnOn();
+    // Long enough for the second view to read the task the first has saved.
+    await Bun.sleep(500);
+    held.settle(outcome);
+    return await Promise.all([first, second]);
+  }
+
+  async function liveTasks(workspace: Workspace): Promise<string[]> {
+    const rows = await shared!.admin<{ id: string }[]>`
+      select id::text from scheduled_tasks
+      where workspace_id = ${workspace.workspaceId} and deleted_at is null order by id`;
+    return rows.map((row) => row.id);
+  }
+
+  /** The task as saved, with what its next run is computed from. */
+  async function savedTask(taskId: string): Promise<unknown> {
+    const [row] = await shared!.admin<{ task: unknown }[]>`
+      select to_jsonb(t) as task from scheduled_tasks t where id = ${taskId}`;
+    return row?.task;
+  }
+
+  test("a Turn on racing one whose schedule can't be registered adds the trigger, once, and runs it once", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger race");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    runStarts.length = 0;
+    const turnOn = () =>
+      turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger }, { runNow: true });
+
+    const [failed, raced] = await raceTurnOn(turnOn, "rejected");
+    // The view whose registration failed says so, and nothing of its task stands.
+    expect(failed.status, JSON.stringify(failed.json)).toBe(200);
+    expect(failed.json).toMatchObject({
+      agentCreated: true,
+      triggerCreated: false,
+      triggerError: { code: "schedule_sync_failed" },
+      setup: { triggerAdded: false, triggerTaskId: null },
+    });
+    // The other waited for it, then added the trigger under the next id.
+    const added = agentSetupTriggerTaskId(chat, 1);
+    expect(raced.status, JSON.stringify(raced.json)).toBe(200);
+    expect(raced.json).toMatchObject({
+      agentCreated: false,
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: added },
+    });
+    expect(await liveTasks(workspace)).toEqual([added]);
+    const read = await call(alice, "GET", path);
+    expect(read.json.setup).toMatchObject({ triggerAdded: true, triggerTaskId: added });
+    // Its first run started once, on the trigger that stands.
+    expect(runStarts.map((run) => run.taskId)).toEqual([added]);
+
+    // Again, from two views: no second task, no schedule written again (its
+    // next run stays where it was) and no second first run.
+    const saved = await savedTask(added);
+    const syncs = scheduleSyncs.length;
+    const again = await Promise.all([turnOn(), turnOn()]);
+    for (const result of again) {
+      expect(result.json).toMatchObject({
+        triggerCreated: false,
+        triggerError: null,
+        setup: { triggerAdded: true, triggerTaskId: added },
+      });
+    }
+    expect(scheduleSyncs).toHaveLength(syncs);
+    expect(await savedTask(added)).toEqual(saved);
+    expect(await liveTasks(workspace)).toEqual([added]);
+    expect(new Set(runStarts.map((run) => run.taskId))).toEqual(new Set([added]));
+    expect(new Set(runStarts.map((run) => run.workflowId)).size).toBe(1);
+
+    // A Turn on that saved its trigger but stopped before noting it: the
+    // next one notes the saved trigger, without saving or writing it again.
+    await shared.admin`
+      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'false')
+      where id = ${chat}`;
+    expect((await call(alice, "GET", path)).json.setup.triggerAdded).toBe(false);
+    const noted = await turnOn();
+    expect(noted.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: added },
+    });
+    expect(scheduleSyncs).toHaveLength(syncs);
+    expect(await savedTask(added)).toEqual(saved);
+    expect(new Set(runStarts.map((run) => run.workflowId)).size).toBe(1);
+  });
+
+  test("racing Turn ons whose registrations both fail leave the trigger to the next one; a queued one is added", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger race fails");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    runStarts.length = 0;
+    const turnOn = () =>
+      turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger }, { runNow: true });
+
+    const both = await raceTurnOn(turnOn, "rejected", ["rejected"]);
+    for (const result of both) {
+      expect(result.status, JSON.stringify(result.json)).toBe(200);
+      expect(result.json).toMatchObject({
+        triggerCreated: false,
+        triggerError: { code: "schedule_sync_failed" },
+        setup: { active: true, agentAdded: true, triggerAdded: false, triggerTaskId: null },
+      });
+    }
+    expect(await liveTasks(workspace)).toEqual([]);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerAdded: false,
+      triggerTaskId: null,
+    });
+    expect(runStarts).toEqual([]);
+
+    // The next Turn on adds it, under the next unspent id, and runs it once.
+    const retried = await turnOn();
+    const added = agentSetupTriggerTaskId(chat, 2);
+    expect(retried.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: added },
+    });
+    expect(await liveTasks(workspace)).toEqual([added]);
+    expect(runStarts.map((run) => run.taskId)).toEqual([added]);
+
+    // With the scheduler unreachable, the saved task is queued for it: both
+    // views have it, and it is registered later, not added again.
+    const queuedWorkspace = await freshWorkspace("agent setup trigger queued");
+    await member(queuedWorkspace, "user:alice");
+    const queuedAlice = await bearer(queuedWorkspace, "user:alice");
+    const queuedChat = await setupChat(queuedWorkspace, queuedAlice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const queued = await raceTurnOn(
+      () =>
+        turnOnAndRun(queuedWorkspace, queuedAlice, queuedChat, { expectedRevision: 0, trigger }),
+      "unreachable",
+    );
+    const queuedId = agentSetupTriggerTaskId(queuedChat);
+    for (const result of queued) {
+      expect(result.json).toMatchObject({
+        triggerError: null,
+        setup: { triggerAdded: true, triggerTaskId: queuedId },
+      });
+    }
+    expect(queued.filter((result) => result.json.triggerCreated)).toHaveLength(1);
+    expect(await liveTasks(queuedWorkspace)).toEqual([queuedId]);
+    const pending = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${queuedId}`;
+    expect(pending[0]!.count).toBeGreaterThan(0);
+  });
+
+  test("a Turn on racing one whose event trigger can't be saved adds it, once", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup event trigger race");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: { kind: "event", key: "github:issues.opened" }, tools: ["linear.app"] },
+    });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    const source = await call(
+      alice,
+      "POST",
+      `/v1/workspaces/${workspace.workspaceId}/event-sources`,
+      { kind: "webhook", adapter: "standard", name: "Orders", visibility: "workspace" },
+      eventApp,
+    );
+    expect(source.status, JSON.stringify(source.json)).toBe(201);
+    const eventTrigger = {
+      name: "New orders",
+      schedule: { type: "manual" },
+      agentConfig: trigger.agentConfig,
+      events: { triggers: [{ sourceId: source.json.source.id, eventTypes: ["order.created"] }] },
+    };
+    const turnOn = () =>
+      turnOnAndRun(
+        workspace,
+        alice,
+        chat,
+        { expectedRevision: 0, trigger: eventTrigger },
+        { via: eventApp },
+      );
+
+    const [failed, raced] = await raceTurnOn(turnOn, "rejected");
+    expect(failed.status, JSON.stringify(failed.json)).toBe(200);
+    expect(failed.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: { code: "schedule_sync_failed" },
+      setup: { triggerAdded: false, triggerTaskId: null },
+    });
+    const added = agentSetupTriggerTaskId(chat, 1);
+    expect(raced.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: added },
+    });
+    expect(await liveTasks(workspace)).toEqual([added]);
+    expect((await call(alice, "GET", path, undefined, eventApp)).json.setup).toMatchObject({
+      triggerAdded: true,
+      triggerTaskId: added,
+    });
+    // Only the trigger that stands listens for the event.
+    const listening = await shared.admin<{ taskId: string }[]>`
+      select t.task_id::text as "taskId" from event_triggers t
+      join scheduled_tasks s on s.id = t.task_id and s.deleted_at is null
+      where t.workspace_id = ${workspace.workspaceId}`;
+    expect(listening).toEqual([{ taskId: added }]);
+
+    const saved = await savedTask(added);
+    const syncs = scheduleSyncs.length;
+    const again = await turnOn();
+    expect(again.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: added },
+    });
+    expect(scheduleSyncs).toHaveLength(syncs);
+    expect(await savedTask(added)).toEqual(saved);
   });
 
   test("a Turn on whose agent can't be added leaves the choice open to change", async () => {
