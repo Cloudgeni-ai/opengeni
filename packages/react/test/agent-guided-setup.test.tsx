@@ -1716,7 +1716,11 @@ test("the setup chat asks nothing about scope, looks first and proposes its plan
     events: [],
     tools: [],
   });
-  expect(scoped).toContain("- It looks at: Payments");
+  expect(scoped).toContain(
+    "- Earlier they asked that it looks at: Payments. Keep its plan to that.",
+  );
+  // No contradiction: an older scope isn't "everything its tools reach".
+  expect(scoped).not.toContain("everything its tools reach");
   expect(scoped).not.toMatch(/focus/iu);
   // Without tools: nothing to look at, said truthfully, and a plan from its job.
   const none = model.agentSetupTemplateInstructions({
@@ -1778,6 +1782,10 @@ test("a scope saved before is kept through a change in the review and Turn on", 
   );
   const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
   expect(panel.textContent).not.toContain("Payments API");
+  // It shows with the plan, above the review, never silently.
+  expect(container.querySelector("[data-review-scope]")?.textContent).toContain(
+    "It looks at: Payments API",
+  );
   await act(async () => button(panel, "Turn on").click());
   await flush();
   await flush();
@@ -1975,6 +1983,55 @@ test("without a saved plan nothing shows above the review, and Turn on sends non
   await flush();
   expect(activations()).toHaveLength(1);
   expect("plan" in activations()[0]!).toBe(false);
+  expect(server.state.agentAdded).toBe(true);
+});
+
+test("an older setup's scope shows with the new plan, and Remove takes it out before Turn on", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const scoped = { ...WEEKLY, scope: "Payments API" };
+  const server = withSetupServer(client, scoped);
+  server.state.plan = "Rank the biggest cost savings first";
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(scoped)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const shown = container.querySelectorAll<HTMLElement>("[data-review-plan]");
+  expect(shown).toHaveLength(1);
+  expect(shown[0]!.textContent).toContain("It looks at: Payments API");
+  expect(shown[0]!.textContent).toContain("Rank the biggest cost savings first");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>("[aria-label='Remove what it looks at']")!.click(),
+  );
+  await flush();
+  await flush();
+  const update = client.calls.find((call) => call[0] === "updateAgentSetup")?.[3] as {
+    expectedRevision: number;
+    choice: { scope: string | null };
+  };
+  expect(update.expectedRevision).toBe(1);
+  expect(update.choice.scope).toBeNull();
+  expect(container.querySelector("[data-review-scope]")).toBeNull();
+  expect(container.querySelector("[data-review-plan]")?.textContent).toContain(
+    "Rank the biggest cost savings first",
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  const activation = client.calls.find((call) => call[0] === "activateAgentSetup")?.[3] as {
+    expectedRevision: number;
+    plan?: string;
+  };
+  expect(activation).toMatchObject({
+    expectedRevision: 2,
+    plan: "Rank the biggest cost savings first",
+  });
+  expect((server.state.choice as { scope: string | null }).scope).toBeNull();
   expect(server.state.agentAdded).toBe(true);
 });
 

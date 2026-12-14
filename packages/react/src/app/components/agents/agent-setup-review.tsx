@@ -994,12 +994,35 @@ function AgentSetupReviewBody({
   const usesGitHub = choice.tools.includes(AGENT_SETUP_GITHUB);
   const slack = toolOf(AGENT_SETUP_SLACK);
   const plan = setup?.plan ?? null;
+  // A scope an older setup saved still applies at Turn on: it shows with the
+  // plan, where it can be removed before turning it on.
+  const scope = choice.scope;
   return (
     <>
-      {plan ? (
+      {plan || scope ? (
         <section aria-label="Its plan" data-review-plan="" className="mb-3 px-1">
           <h2 className="m-0 text-xs font-medium text-fg-muted">Its plan</h2>
-          <p className="m-0 pt-1 text-sm leading-[22px] whitespace-pre-wrap text-fg">{plan}</p>
+          {scope ? (
+            <div className="flex min-w-0 items-center gap-2 pt-1" data-review-scope="">
+              <p className="m-0 min-w-0 flex-1 text-sm leading-[22px] text-fg">
+                It looks at: {scope}
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="pointer-coarse:h-11"
+                aria-label="Remove what it looks at"
+                disabled={busy}
+                onClick={() => save({ ...choice, scope: null }, "the change")}
+              >
+                Remove
+              </Button>
+            </div>
+          ) : null}
+          {plan ? (
+            <p className="m-0 pt-1 text-sm leading-[22px] whitespace-pre-wrap text-fg">{plan}</p>
+          ) : null}
         </section>
       ) : null}
       <section

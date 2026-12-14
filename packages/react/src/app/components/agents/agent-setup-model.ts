@@ -540,13 +540,18 @@ export function agentSetupTemplateInstructions(input: {
       : []),
     ...(choice.posts ? [`- It posts ${lowerFirst(agentSetupPostsSentence(choice.posts))}.`] : []),
     ...connectLines(agentSetupToConnect(choice, input.tools)),
+    // A scope saved by an older setup still applies at Turn on, so the plan keeps to it.
+    choice.scope
+      ? `- Earlier they asked that it looks at: ${choice.scope}. Keep its plan to that.`
+      : "",
     ...(names.length > 0
       ? [
           repositories.length > 0
             ? `- It looks at these repositories: ${namesList(repositories)}.`
             : "",
-          choice.scope ? `- It looks at: ${choice.scope}` : "",
-          "- Don't ask about its scope or priorities: it works on everything its tools reach. The review under this chat is where they pick its repositories.",
+          choice.scope
+            ? "- Don't ask about its scope or priorities. The review under this chat is where they pick its repositories."
+            : "- Don't ask about its scope or priorities: it works on everything its tools reach. The review under this chat is where they pick its repositories.",
           "- Then take a first look as this agent. Read only: open no pull requests or issues, post no messages and change nothing, even where its job says it does; it does that once it's turned on.",
         ]
       : []),

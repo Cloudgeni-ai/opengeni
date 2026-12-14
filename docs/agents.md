@@ -1103,7 +1103,9 @@ should do" box, then the Ready-made cards). Code:
   if it couldn't be saved. **Turn on** sends the plan it shows (`plan`), so a
   plan the chat saved since gets a 409: the review then shows the new plan and
   turns nothing on until the next press. There is no Focus: a `scope` saved by an older
-  setup is kept and still written as "What to look at" at Turn on.
+  setup is kept, shown with the plan as "It looks at: …" with **Remove**,
+  told to the chat (its plan keeps to it) and still written as "What to look
+  at" at Turn on unless removed first.
   For a schedule, **Also run it now** (off by default) turns the button into
   **Turn on and run now**: once the agent and its schedule are on, it calls
   `triggerScheduledTask` on that schedule with the fixed `triggerId`

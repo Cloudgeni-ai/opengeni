@@ -69,7 +69,8 @@ const choice = {
   tools: params.get("tools") === "none" ? [] : ["github.com"],
   updates: null,
   repositories: [],
-  scope: null,
+  // `scope=`: what an older setup saved to look at.
+  scope: params.get("scope"),
   approvals: [],
   posts: null,
 };

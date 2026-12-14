@@ -161,6 +161,72 @@ try {
     }
   }
 
+  // The picked option reads clearly in both themes: its own border and text
+  // colour, not only a faint fill on the track.
+  for (const theme of ["light", "dark"]) {
+    const page = await open(
+      `view=card&template=incident-responder&clouds=none&theme=${theme}`,
+      390,
+    );
+    const segments = page.locator("[data-setup-when] [role='radio']");
+    await segments.first().waitFor();
+    const looks = await segments.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const style = getComputedStyle(node);
+        return `${style.color}|${style.borderTopColor}|${style.backgroundColor}`;
+      }),
+    );
+    const [on, ...off] = looks;
+    check(
+      off.every((look) => {
+        const [color, border, background] = look.split("|");
+        const [onColor, onBorder, onBackground] = on!.split("|");
+        return color !== onColor && border !== onBorder && background !== onBackground;
+      }),
+      `when ${theme}: the picked option has its own text, border and fill`,
+    );
+    await page.context().close();
+  }
+
+  // An older setup's scope shows with the plan, and Remove takes it out before Turn on.
+  for (const width of [900, 390]) {
+    const page = await open(
+      `view=review&scope=${encodeURIComponent("Payments API")}&plan=${encodeURIComponent(PLAN)}`,
+      width,
+    );
+    const scope = page.locator("[data-review-scope]");
+    await scope.waitFor();
+    check(
+      (await page.locator("[data-review-plan]").count()) === 1 &&
+        (await scope.innerText()).includes("It looks at: Payments API"),
+      `scope ${width}: an older scope shows with the plan`,
+    );
+    await page.locator("[aria-label='Remove what it looks at']").click();
+    await scope.waitFor({ state: "detached", timeout: 5000 }).catch(() => undefined);
+    await press(page, "mouse");
+    await page
+      .locator("[data-agent-setup-done]")
+      .waitFor({ timeout: 5000 })
+      .catch(() => undefined);
+    const sent = await page.evaluate(() =>
+      (window as unknown as { __setupCalls: unknown[][] }).__setupCalls
+        .filter((call) => call[0] === "updateAgentSetup" || call[0] === "activateAgentSetup")
+        .map((call) => {
+          const request = call[1] as {
+            expectedRevision: number;
+            plan?: string;
+            choice?: { scope: string | null };
+          };
+          return `${call[0]}:${request.expectedRevision}:${request.choice?.scope ?? ""}:${request.plan ?? ""}`;
+        }),
+    );
+    check(
+      sent.join(",") === `updateAgentSetup:1::,activateAgentSetup:2::${PLAN}`,
+      `scope ${width}: Remove saves first, then Turn on approves the plan without it`,
+    );
+    await page.context().close();
+  }
+
   // Incident responder: Alerts, Schedule and When asked stay in view. Each
   // keeps its own time or event when another is picked; nothing is hidden
   // behind a link, and every option can be reached and picked.
@@ -538,6 +604,17 @@ try {
         fullPage: true,
       });
       await planned.context().close();
+      const scoped = await open(
+        `view=review&scope=${encodeURIComponent("Payments API")}&plan=${encodeURIComponent(PLAN)}&theme=${theme}`,
+        width,
+      );
+      await scoped.locator("[data-review-scope]").waitFor();
+      await scoped.waitForTimeout(300);
+      await scoped.screenshot({
+        path: `${output}/review-scope-plan-${width}-${theme}.png`,
+        fullPage: true,
+      });
+      await scoped.context().close();
       const review = await open(`view=review&tools=none&theme=${theme}`, width);
       await review.locator("[data-turn-on-run-now]").click();
       await review.waitForTimeout(300);

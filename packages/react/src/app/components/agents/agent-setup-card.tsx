@@ -529,6 +529,7 @@ export function AgentSetupCard({
             </h3>
             <SegmentedControl<Kind>
               aria-labelledby={headingId}
+              variant="outlined"
               size="sm"
               fullWidth
               options={kinds}
@@ -602,6 +603,7 @@ export function AgentSetupCard({
               <>
                 <SegmentedControl<Kind>
                   aria-labelledby={headingId}
+                  variant="outlined"
                   size="sm"
                   fullWidth
                   options={kinds}
