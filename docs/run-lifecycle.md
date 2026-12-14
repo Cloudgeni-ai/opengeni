@@ -6618,6 +6618,26 @@ and losing it does so only as described below. Active image bytes still require
 current authorized metadata and checksum-valid content; compacted attachment
 catalogs remain receipt-only.
 
+Only uploads marked as pasted text qualify for inline text. At first projection
+the worker allocates half the effective input threshold at three bytes per
+token per message, subject to the inline limit. New pastes use the remaining
+history allowance (four such budgets) in message and attachment order. A
+paste that does not fit gets the existing read-from-file receipt. Neither a
+newer paste nor a changed threshold can displace or promote a prior choice.
+After verifying bytes and before returning model input, the worker pins just
+`inline`, `receipt` or `file` (ordinary file fallback) by attachment index in
+`session_history_items.pasted_text_projection` under the live attempt fence.
+Pins are not grants. Replay checks access and integrity again; a failed read of
+previously inlined bytes must not silently substitute a different message.
+
+New attachment rows start with an empty map. Rows with null metadata predate
+pinning: the worker adopts the old newest-first allocation over those rows
+alone, before admitting new pastes. This retains the previous rendering under
+unchanged settings and access; the old worker stored no decision from which to
+recover a different historical threshold. Old workers do not honor pins during
+a mixed rollout. Revision 1's wire formats are unchanged; only admission for
+new occurrences changes. See [prompt epochs](prompt-epochs.md).
+
 Per-turn file attachments never change the system instructions. The modular
 contract has no attachment module, and the SDK renders nothing from the
 sandbox manifest into them (`manifestInstructions: false`), so neither the

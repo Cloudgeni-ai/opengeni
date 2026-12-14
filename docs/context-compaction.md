@@ -597,6 +597,14 @@ byte-prefix contract across consecutive requests: new turn, steer and
 recovery, a checkpoint after a tool disclosure, a lazy tool load, a resized
 image, a goal or governance update, and a file attachment.
 
+Pasted text is measured with the same per-occurrence choices as the send,
+including when measuring one message or a proposed retained suffix. Both
+portable and remote checkpoints carry those choices to the retained rows;
+the attachment catalog remains reference-only. Rebuilding a portable
+checkpoint from a remote model's full transcript combines multiple former
+histories, so it uses one bounded newest-first allocation for that new
+checkpoint without updating the archived rows.
+
 Responses providers use the Agents SDK's structured Responses conversion, so
 tool calls/results remain real protocol items on the wire. Chat providers use a
 request-local transcript adapter because Chat Completions has a different item

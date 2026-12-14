@@ -240,7 +240,7 @@ async function runTransition(wire: Wire, transition: Transition) {
   // screenshots and reads a large output; the third follows a long pause, so
   // some images are already omitted: every transition must also keep history
   // images, omission notes and whole tool output in place.
-  await chat.turn(before, { kind: "message", text: "Hello." });
+  await chat.turn(before, { kind: "message", text: "Hello.", paste: "Log entry\n".repeat(31) });
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-1-${index}`);
   chat.addToolResult("call-read-1", "exec_command", "line 1\n".repeat(2_000));
   await chat.turn(before, MESSAGE);
@@ -314,6 +314,24 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("a fifth paste and lower and higher thresholds preserve every previous wire item", async () => {
+      const chat = prefixChat(wire);
+      const paste = "Log entry\n".repeat(31);
+      for (const factor of [1, 1, 1, 1, 1, 0.5, 2]) {
+        const previous = chat.requests.at(-1);
+        await chat.turn(
+          INITIAL_STATE,
+          factor === 1 ? { kind: "message", text: "Read this", paste } : MESSAGE,
+          { pasteBudget: paste.length * factor },
+        );
+        const next = chat.requests.at(-1)!;
+        if (previous) expect(prefixBreaks(previous, next)).toEqual([]);
+        expect(next.prefix.items.join("\n")).not.toContain("opengeni_attachment_occurrence");
+      }
+      const text = chat.requests.at(-1)!.prefix.items.join("\n");
+      expect(text.split("[End of pasted text]")).toHaveLength(5);
+      expect(text).toContain("too long to show here in full");
+    }, 60_000);
     test("material gaps are covered once in the stable system prompt, not per turn", async () => {
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the integration." });

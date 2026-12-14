@@ -27,6 +27,7 @@ import {
   readSubscriptionHistoryProvenance,
   type ActiveSessionHistoryFootprint,
   type ActiveSessionHistoryRead,
+  type PasteProjection,
   type ActiveSessionHistoryRecovery,
   type Database,
 } from "@opengeni/db";
@@ -291,8 +292,8 @@ export const MAX_RETAINED_MODEL_ATTACHMENT_BYTES = 64 * 1024 * 1024;
  * never more than the longest message the box can send as text (the API's
  * request ceiling). A longer paste stays a file the agent reads with its tools,
  * where typed text that long would overflow the model.
- * The pastes of one message share this budget in order, so how a paste renders
- * depends only on its own message and never changes on a later turn.
+ * Pastes share this budget in message order. Admission depends on earlier
+ * pastes, never later messages; replay reads the original choice.
  */
 export const MAX_INLINE_PASTED_TEXT_BYTES = API_MAX_REQUEST_BODY_BYTES;
 // Logs, code, JSON and non-English text run nearer 3 bytes a token than 4.
@@ -303,12 +304,8 @@ const PASTED_TEXT_SHARE_OF_INPUT = 0.5;
 // Used only when neither the model nor the run settings name a context budget.
 const FALLBACK_INPUT_TOKENS = 1_000_000;
 /**
- * Pasted text a turn holds across its whole history, newest message first.
- * Four message budgets are twice the turn's input at three bytes a token, so
- * anything past it could never be sent in full anyway; older pastes past it
- * keep their file receipt instead of all being read into memory at once (for
- * example after a switch to a model with a larger window). Never more than
- * retained images may use.
+ * Admission budget for NEW pastes. Previously sent text remains part of
+ * history even after lowering the threshold; compaction measures it in full.
  */
 const PASTED_TEXT_HISTORY_BUDGETS = 4;
 // Pasted texts read from storage at once.
@@ -781,6 +778,7 @@ export function createModelHistoryAttachmentProjector(
   policy: ModelAttachmentInputPolicy,
   readFileBytes?: (file: FileAsset) => Promise<Uint8Array>,
   loadAuthorizedFiles?: (fileIds: readonly string[]) => Promise<readonly FileAsset[]>,
+  pinProjections?: (additions: ReadonlyMap<string, PasteProjection>) => Promise<void>,
 ): ModelHistoryAttachmentProjector {
   const contentById = new Map<string, ModelAttachmentContent>();
   const attemptedContentIds = new Set<string>();
@@ -795,21 +793,8 @@ export function createModelHistoryAttachmentProjector(
     MAX_RETAINED_MODEL_ATTACHMENT_BYTES,
     pastedBudget * PASTED_TEXT_HISTORY_BUDGETS,
   );
-  // References the history budget left out this turn, keyed by their message,
-  // their place in it and their file. A part of that history (compaction
-  // measuring one message, a prefix or the kept tail) leaves them out too,
-  // without reading them, even when a newer reference to the same file is
-  // shown. The message is its history row where the caller marks it
-  // (`withAttachmentOccurrence`), so each sent copy of a message keeps its own
-  // decision; otherwise its content, which carries when it was sent.
-  const pastedLeftOut = new Set<string>();
-  const messageKey = (item: Record<string, unknown>) => {
-    const occurrence = item[MODEL_ATTACHMENT_OCCURRENCE_FIELD];
-    if (typeof occurrence === "string" && occurrence.length > 0) return `row:${occurrence}`;
-    return createHash("sha256")
-      .update(JSON.stringify([item.role ?? null, item.content ?? null]))
-      .digest("hex");
-  };
+  // Compaction remeasures slices of the same rows before the next DB read.
+  const decisions = new Map<string | object, PasteProjection>();
 
   return async (items, options = {}) => {
     for (const file of options.inlineFiles ?? []) {
@@ -853,54 +838,55 @@ export function createModelHistoryAttachmentProjector(
       modelAttachmentDescriptor(file.contentType)?.kind === "image" ||
       (heifFileIds.has(file.id) && (item === undefined || convertsHeifAttachments(item)));
 
-    // Each message's pastes share the budget in order, like that much typed
-    // text; one that doesn't fit stays a file, the same on every later turn.
-    // History as a whole is measured with the text inlined, so compaction
-    // still sees what is sent.
-    const pastedTooLong = new Set<string>();
-    const occurrence = (index: number, refIndex: number) => `${index}:${refIndex}`;
-    const pastedFits: Array<{ key: string; reference: string; file: FileAsset }> = [];
+    const projectionByIndex = new Map<number, PasteProjection>();
+    const additions = new Map<string, PasteProjection>();
+    const pastedToShow = new Map<string, FileAsset>();
+    type Candidate = { index: number; refIndex: number; file: FileAsset };
+    const legacy: Candidate[] = [];
+    const fresh: Candidate[] = [];
+    let historyBytes = 0;
     for (const [index, refs] of refsByIndex) {
-      if (items[index]![MODEL_ATTACHMENT_CATALOG_MARKER] === true) continue;
+      const item = items[index]!;
+      if (item[MODEL_ATTACHMENT_CATALOG_MARKER] === true) continue;
+      const row = item[MODEL_ATTACHMENT_OCCURRENCE_FIELD] as AttachmentOccurrence | undefined;
+      const key = row?.transcript ? row : (row?.id ?? item);
+      const projection: PasteProjection = { ...(decisions.get(key) ?? row?.projection) };
+      projectionByIndex.set(index, projection);
       let messageBytes = 0;
-      let message: string | undefined;
       refs.forEach((ref, refIndex) => {
         const file = fileById.get(ref.fileId);
         if (!file || !inlinesPastedText(file)) return;
+        if (projection[refIndex] !== undefined) {
+          if (projection[refIndex] === "inline") {
+            messageBytes += file.sizeBytes;
+            historyBytes += file.sizeBytes;
+            pastedToShow.set(file.id, file);
+          }
+          return;
+        }
+        if (row && !row.transcript) additions.set(row.id, projection);
         if (messageBytes + file.sizeBytes > pastedBudget) {
-          pastedTooLong.add(occurrence(index, refIndex));
+          projection[refIndex] = "receipt";
           return;
         }
         messageBytes += file.sizeBytes;
-        pastedFits.push({
-          key: occurrence(index, refIndex),
-          reference: `${(message ??= messageKey(items[index]!))}:${refIndex}:${file.id}`,
-          file,
-        });
+        (row?.projection === null ? legacy : fresh).push({ index, refIndex, file });
       });
     }
-    // Across the history, newest first, the text shown stays within
-    // `pastedHistoryBudget`, each repeat counted; older pastes past it keep
-    // their file receipt, so newer pastes can push older ones out. The newest
-    // message's pastes always fit, as one message budget is less. Without a
-    // row, copies of a message resent unchanged share a key: one shown newer
-    // is never recorded as left out, so the newest copy keeps its paste.
-    const pastedToShow = new Map<string, FileAsset>();
-    const shownReferences = new Set<string>();
-    let historyBytes = 0;
-    for (const { key, reference, file } of [...pastedFits].reverse()) {
-      if (pastedLeftOut.has(reference)) {
-        pastedTooLong.add(key);
-        continue;
-      }
+    // Adopt the previous worker's last layout over its rows alone. A new
+    // message must never participate in that replay. Then admit in order.
+    for (const { index, refIndex, file } of [...legacy.reverse(), ...fresh]) {
+      const projection = projectionByIndex.get(index)!;
       if (historyBytes + file.sizeBytes > pastedHistoryBudget) {
-        pastedTooLong.add(key);
-        if (!shownReferences.has(reference)) pastedLeftOut.add(reference);
+        projection[refIndex] = "receipt";
         continue;
       }
+      projection[refIndex] = "inline";
       historyBytes += file.sizeBytes;
-      shownReferences.add(reference);
       pastedToShow.set(file.id, file);
+    }
+    if (historyBytes > MAX_RETAINED_MODEL_ATTACHMENT_BYTES) {
+      throw new Error("Retained pasted text exceeds the inline transport limit");
     }
 
     if (readFileBytes) {
@@ -992,6 +978,30 @@ export function createModelHistoryAttachmentProjector(
       pasted.forEach((file, index) => pastedTextById.set(file.id, pastedTexts[index] ?? null));
     }
 
+    // Only remember a verified render. A later storage failure is not a
+    // reason to replace text already sent with a different receipt.
+    for (const [index, projection] of projectionByIndex) {
+      const row = items[index]![MODEL_ATTACHMENT_OCCURRENCE_FIELD] as
+        | AttachmentOccurrence
+        | undefined;
+      for (const [refIndex, ref] of refsByIndex.get(index)!.entries()) {
+        if (projection[refIndex] !== "inline" || !fileById.has(ref.fileId)) continue;
+        if (typeof pastedTextById.get(ref.fileId) === "string") continue;
+        if (row?.projection?.[refIndex] === "inline")
+          throw new RetainedAttachmentUnavailableError([ref.fileId]);
+        projection[refIndex] = "file";
+      }
+    }
+    if (additions.size && pinProjections) await pinProjections(additions);
+    for (const [index, projection] of projectionByIndex) {
+      const item = items[index]!;
+      const row = item[MODEL_ATTACHMENT_OCCURRENCE_FIELD] as AttachmentOccurrence | undefined;
+      decisions.set(row?.transcript ? row : (row?.id ?? item), projection);
+      // This is the temporary marker, never a canonical item or DB row.
+      // Retention consumes this exact choice even on a first projection.
+      if (row) row.projection = projection;
+    }
+
     for (const [index, refs] of refsByIndex) {
       const item = items[index]!;
       if (item[MODEL_ATTACHMENT_CATALOG_MARKER] === true) continue;
@@ -1023,7 +1033,7 @@ export function createModelHistoryAttachmentProjector(
       const attachmentParts = refs.flatMap((ref, refIndex) => {
         const catalog = original[MODEL_ATTACHMENT_CATALOG_MARKER] === true;
         const currentFile = catalog ? undefined : fileById.get(ref.fileId);
-        const tooLong = pastedTooLong.has(occurrence(index, refIndex));
+        const paste = projectionByIndex.get(index)?.[refIndex];
         // Only an authority lookup that actually ran can exclude a reference.
         // Legacy callers without a resolver and compacted catalogs, which never
         // look up authority, keep the reference-only receipt.
@@ -1039,11 +1049,12 @@ export function createModelHistoryAttachmentProjector(
         const appShot = currentFile?.appShot
           ? [{ type: "input_text", text: renderAppShotForModel(ref.fileId, currentFile.appShot) }]
           : [];
-        const pastedText = currentFile && !tooLong ? pastedTextById.get(ref.fileId) : undefined;
+        const pastedText =
+          currentFile && paste === "inline" ? pastedTextById.get(ref.fileId) : undefined;
         if (typeof pastedText === "string") {
           return [{ type: "input_text", text: pastedTextForModel(ref, pastedText) }, ...appShot];
         }
-        if (currentFile && tooLong) {
+        if (currentFile && paste === "receipt") {
           return [{ type: "input_text", text: pastedTextTooLongReceiptText(ref) }, ...appShot];
         }
         if (
@@ -1081,6 +1092,13 @@ export function createModelHistoryAttachmentProjector(
   };
 }
 
+export type AttachmentOccurrence = {
+  id: string;
+  projection: PasteProjection | null;
+  /** A new portable checkpoint over multiple former histories, not a live replay. */
+  transcript?: boolean;
+};
+
 /**
  * A projection copy of a user message with attachments, marked with its
  * history row so the attachment projector tells apart copies of a message
@@ -1088,10 +1106,14 @@ export function createModelHistoryAttachmentProjector(
  */
 export function withAttachmentOccurrence<T extends Record<string, unknown>>(
   item: T,
-  rowId: string,
+  row: string | AttachmentOccurrence,
+  projection: PasteProjection | null = {},
 ): T {
   if (attachmentRefsFromItem(item).length === 0) return item;
-  return { ...item, [MODEL_ATTACHMENT_OCCURRENCE_FIELD]: rowId };
+  return {
+    ...item,
+    [MODEL_ATTACHMENT_OCCURRENCE_FIELD]: typeof row === "string" ? { id: row, projection } : row,
+  };
 }
 
 /** Add current trigger refs only when older/local history predates durable stamping. */
@@ -1429,7 +1451,7 @@ async function messageInput(
     // projector, the same way compaction marks it.
     const rows = projectModelHistory
       ? storedRows.map((row) => {
-          const item = withAttachmentOccurrence(row.item, row.id);
+          const item = withAttachmentOccurrence(row.item, row.id, row.pastedTextProjection);
           return item === row.item ? row : { ...row, item };
         })
       : storedRows;
