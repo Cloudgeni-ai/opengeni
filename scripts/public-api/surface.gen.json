@@ -47765,7 +47765,8 @@
       "AccessMemberStatus": "type",
       "AccessScope": "type",
       "groupAccessMembers": "value",
-      "removeBlockedReason": "value"
+      "removeBlockedReason": "value",
+      "roleMenuActions": "value"
     },
     "@opengeni/react/ui/analytics-actions": {
       "ANALYTICS_ACTIONS": "value",
@@ -48243,6 +48244,7 @@
     },
     "@opengeni/react/ui/role-select": {
       "CUSTOM_ROLE_LABEL": "value",
+      "escalationConfirmCopy": "value",
       "needsEscalationConfirm": "value",
       "roleLabel": "value",
       "RoleOption": "type",

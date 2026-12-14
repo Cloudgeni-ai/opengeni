@@ -289,7 +289,7 @@ describe("principal transition contract", () => {
     );
     expect(refreshWorkspace).toContain("captureWorkspaceInvocation(workspaceId)");
     expect(refreshWorkspace.indexOf("ownsWorkspaceInvocation(")).toBeLessThan(
-      refreshWorkspace.indexOf("setWorkspaces("),
+      refreshWorkspace.indexOf("changeWorkspaces("),
     );
   });
 

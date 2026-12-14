@@ -1029,6 +1029,11 @@ const config = defineConfig({
     // that allowance grew by 8 KB.
     // Main alone then measured 194,934 unused bytes for those pages, over
     // its own 176 KB; this branch measured 193,338, so it grew to 192 KB.
+    // On 14 Dec 2026 (#8959) the shared access list and role select learned
+    // that your own row can be yours to change (self-addressed confirm, the
+    // row's lock covering Reset and Custom permissions). The API keys and
+    // Members and Usage pages load those primitives but don't render them:
+    // 137 and 662 bytes over, so both allowances grew by 8 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1058,7 +1063,7 @@ const config = defineConfig({
         {
           name: "Console API keys opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-          allowanceBytes: 240 * 1024,
+          allowanceBytes: 248 * 1024,
         },
         {
           name: "Console session opened directly",
@@ -1073,7 +1078,7 @@ const config = defineConfig({
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 192 * 1024,
+          allowanceBytes: 200 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,
