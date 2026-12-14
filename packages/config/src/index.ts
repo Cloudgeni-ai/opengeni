@@ -965,6 +965,11 @@ const SettingsSchema = z.object({
   // search answers with no results and the API never contacts the registry;
   // the stored catalog and configured connections are unaffected.
   mcpRegistryDiscoveryEnabled: EnvBoolean.default(true),
+  // Keep remote MCP servers' tool lists across turns in each worker, keyed by
+  // workspace, person, server configuration and the exact credential used, for
+  // at most ten minutes (refreshed in the background after one). Off, every
+  // turn lists every remote server live, as before.
+  mcpToolListCacheEnabled: EnvBoolean.default(true),
   // Optional independent beta-channel pointer. When unset, the beta update
   // manifest route is unavailable rather than silently serving stable.
   agentBetaVersion: z
@@ -7423,6 +7428,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     desktopStableVersion: optional("OPENGENI_DESKTOP_STABLE_VERSION"),
     desktopReleaseLookupEnabled: optional("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED"),
     mcpRegistryDiscoveryEnabled: optional("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED"),
+    mcpToolListCacheEnabled: optional("OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED"),
     agentAutoUpdate: optional("OPENGENI_AGENT_AUTO_UPDATE"),
     productAccessMode: optional("OPENGENI_PRODUCT_ACCESS_MODE"),
     billingMode: optional("OPENGENI_BILLING_MODE"),

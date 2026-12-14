@@ -33,7 +33,11 @@ authoritative when a script outlives a catalog generation.
 When submission receives the structured `codemode_catalog_stale` response, the
 client refreshes the catalog once, re-resolves the requested identity or
 namespace path, and retries with the same caller-owned operation id. The API
-emits that code only before creating an operation. Ambiguous transport failures
+emits that code only before creating an operation. A catalog read answered
+`codemode_catalog_not_ready` (a sandbox command can
+start before the worker stores its attempt's catalog) is asked again for up to
+30 seconds in all, counting any time the API itself waited.
+Ambiguous transport failures
 may be reconciled by operation id only when the recovered row exactly matches
 the requested attempt scope, catalog digest, tool identity, and canonical
 arguments. Deterministic HTTP conflicts are returned directly and never adopt an

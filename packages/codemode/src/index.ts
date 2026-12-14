@@ -276,10 +276,12 @@ export class CodemodeClient {
     options: { refresh?: boolean; signal?: AbortSignal } = {},
   ): Promise<AttemptToolCatalogValue> {
     if (this.catalogSnapshot && !options.refresh) return this.catalogSnapshot;
-    const response = await this.request("/catalog", {
-      method: "GET",
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+    const response = await retryCatalogNotReady(options.signal, () =>
+      this.request("/catalog", {
+        method: "GET",
+        ...(options.signal ? { signal: options.signal } : {}),
+      }),
+    );
     const catalog = parseVerifiedAttemptToolCatalog(
       await responseJson(response, this.baseUrl, options.signal),
     );
@@ -1079,6 +1081,38 @@ async function responseJson(
 }
 
 const CODEMODE_TRANSIENT_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
+
+/** How long a client waits for an attempt catalog the worker has not stored yet. */
+export const CODEMODE_CATALOG_NOT_READY_WAIT_MS = 30_000;
+
+/**
+ * A sandbox command can start before its attempt's tool catalog is stored
+ * (sandbox tools no longer wait for remote tool lists). The API waits for the
+ * catalog itself; an API that answers not-ready at once (an older one, or one
+ * whose wait ran out) is asked again for a bounded time.
+ */
+async function retryCatalogNotReady<T>(
+  signal: AbortSignal | undefined,
+  request: () => Promise<T>,
+): Promise<T> {
+  const deadline = Date.now() + CODEMODE_CATALOG_NOT_READY_WAIT_MS;
+  for (let delayMs = 200; ; delayMs = Math.min(delayMs * 2, 1_000)) {
+    try {
+      return await request();
+    } catch (error) {
+      if (
+        signal?.aborted ||
+        !(error instanceof CodemodeTransportError) ||
+        error.remoteCode !== "codemode_catalog_not_ready" ||
+        error.retryable === false ||
+        Date.now() + delayMs > deadline
+      ) {
+        throw error;
+      }
+      await abortableDelay(delayMs, signal);
+    }
+  }
+}
 
 /** A server-declared transient failure whose outcome is known: nothing was applied. */
 export function isTransientCodemodeTransportError(error: unknown): boolean {

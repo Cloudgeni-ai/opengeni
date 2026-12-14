@@ -692,6 +692,63 @@ describe("CodemodeClient", () => {
     expect(posts).toBe(1);
   });
 
+  test("asks again while the attempt catalog is not stored yet", async () => {
+    const catalog = createAttemptToolEnvironment({
+      scope,
+      generation: 1,
+      definitions: [definition],
+    }).catalog;
+    let catalogRequests = 0;
+    const notReady = () =>
+      Response.json(
+        {
+          error: {
+            status: 409,
+            code: "conflict",
+            message: "Codemode tool catalog is not ready for the active execution attempt",
+            retryable: true,
+            outcomeUnknown: false,
+            details: { code: "codemode_catalog_not_ready" },
+          },
+        },
+        { status: 409 },
+      );
+    const client = new CodemodeClient({
+      baseUrl: "https://api.example.test/codemode",
+      token: "token",
+      fetch: (async (input) => {
+        if (!String(input).endsWith("/catalog")) throw new Error("unexpected request");
+        catalogRequests += 1;
+        return catalogRequests < 3 ? notReady() : Response.json(catalog);
+      }) as typeof fetch,
+    });
+    expect((await client.catalog()).digest).toBe(catalog.digest);
+    expect(catalogRequests).toBe(3);
+
+    // Any other refusal is not retried.
+    let staleRequests = 0;
+    const stale = new CodemodeClient({
+      baseUrl: "https://api.example.test/codemode",
+      token: "token",
+      fetch: (async (_input) => {
+        staleRequests += 1;
+        return Response.json(
+          {
+            error: {
+              code: "conflict",
+              message: "stale",
+              retryable: true,
+              details: { code: "codemode_catalog_stale" },
+            },
+          },
+          { status: 409 },
+        );
+      }) as typeof fetch,
+    });
+    await expect(stale.catalog()).rejects.toBeInstanceOf(CodemodeTransportError);
+    expect(staleRequests).toBe(1);
+  });
+
   test("exposes stable structured transport codes without changing error identity", async () => {
     const catalog = createAttemptToolEnvironment({
       scope,

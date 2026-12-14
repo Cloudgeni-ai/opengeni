@@ -1,0 +1,203 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { signDelegatedAccessToken, type AttemptToolCatalog } from "@opengeni/contracts";
+import { digestAttemptToolCatalog } from "@opengeni/codemode";
+import { bootstrapWorkspace, createDb, createSession, persistAttemptToolCatalog, type DbClient } from "@opengeni/db";
+import type { SessionWorkflowClient } from "@opengeni/core";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { testSettings } from "@opengeni/testing/settings";
+import { createApp } from "../src/app";
+import { CODEMODE_CATALOG_WAIT } from "../src/codemode";
+
+const SECRET = "codemode-catalog-wait-test-secret";
+const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
+
+let available = true;
+let shared: SharedTestDatabase | null = null;
+let client: DbClient;
+
+setDefaultTimeout(60_000);
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("api-codemode-catalog-wait");
+  if (!shared) {
+    if (requireRealDatabase) {
+      throw new Error("PostgreSQL test database unavailable while OPENGENI_REQUIRE_REAL_DB=1");
+    }
+    available = false;
+    return;
+  }
+  client = createDb(shared.appUrl);
+}, 180_000);
+
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+type Attempt = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  turnId: string;
+  attemptId: string;
+  executionGeneration: number;
+};
+
+/** A running attempt whose worker has not stored its tool catalog yet. */
+async function runningAttempt(): Promise<{ attempt: Attempt; subjectId: string }> {
+  const suffix = crypto.randomUUID();
+  const grant = (
+    await bootstrapWorkspace(client.db, {
+      accountExternalSource: "codemode-catalog-wait-test",
+      accountExternalId: `account-${suffix}`,
+      accountName: "Codemode catalog wait",
+      workspaceExternalSource: "codemode-catalog-wait-test",
+      workspaceExternalId: `workspace-${suffix}`,
+      workspaceName: "Codemode catalog wait",
+      subjectId: `user:${suffix}`,
+    })
+  ).workspaceGrants[0]!;
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    initialMessage: "wait for the catalog",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: testSettings().openaiModel,
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    createdBy: { kind: "subject", subjectId: grant.subjectId, label: "Test owner" },
+    createdByContext: {},
+  });
+  const executionGeneration = 1;
+  const [turn] = await shared!.admin<{ id: string }[]>`
+    INSERT INTO session_turns (
+      account_id, workspace_id, session_id, trigger_event_id, temporal_workflow_id,
+      status, position, prompt, model, reasoning_effort, sandbox_backend,
+      execution_generation, initiator_kind, initiator_subject_id, initiator_context
+    ) VALUES (
+      ${grant.accountId}, ${grant.workspaceId}, ${session.id}, gen_random_uuid(),
+      ${`codemode-wait-${crypto.randomUUID()}`}, 'running', 0, 'Run a command',
+      'test-model', 'medium', 'none', ${executionGeneration}, 'subject',
+      ${grant.subjectId}, '{"accepted":true}'::jsonb
+    ) RETURNING id`;
+  const attemptId = crypto.randomUUID();
+  await shared!.admin.begin(async (tx) => {
+    await tx`UPDATE sessions SET active_turn_id = ${turn!.id} WHERE id = ${session.id}`;
+    await tx`UPDATE session_turns SET active_attempt_id = ${attemptId} WHERE id = ${turn!.id}`;
+    await tx`
+      INSERT INTO session_turn_attempts (
+        id, account_id, workspace_id, session_id, turn_id, execution_generation,
+        state, temporal_workflow_id, temporal_workflow_run_id, temporal_activity_id,
+        verified_control_revision, mcp_approval_policies
+      ) VALUES (
+        ${attemptId}, ${grant.accountId}, ${grant.workspaceId}, ${session.id},
+        ${turn!.id}, ${executionGeneration}, 'running', 'codemode-wait', ${`run-${attemptId}`},
+        ${`activity-${attemptId}`}, 0, '{}'::jsonb
+      )`;
+  });
+  return {
+    attempt: {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      turnId: turn!.id,
+      attemptId,
+      executionGeneration,
+    },
+    subjectId: grant.subjectId,
+  };
+}
+
+async function storeCatalog(attempt: Attempt): Promise<string> {
+  const unsigned: Omit<AttemptToolCatalog, "digest"> = {
+    version: 1,
+    ...attempt,
+    generation: 1,
+    createdAt: new Date().toISOString(),
+    entries: [],
+  };
+  const digest = digestAttemptToolCatalog(unsigned);
+  await persistAttemptToolCatalog(client.db, { ...unsigned, digest });
+  return digest;
+}
+
+async function catalogRequest(attempt: Attempt): Promise<Response> {
+  const authorization = `Bearer ${await signDelegatedAccessToken(SECRET, {
+    accountId: attempt.accountId,
+    workspaceId: attempt.workspaceId,
+    subjectId: `sandbox:${attempt.attemptId}`,
+    subjectLabel: "sandbox Codemode",
+    permissions: ["codemode:call"],
+    sessionId: attempt.sessionId,
+    turnId: attempt.turnId,
+    attemptId: attempt.attemptId,
+    executionGeneration: attempt.executionGeneration,
+    principalKind: "agent_attempt",
+    exp: Math.floor(Date.now() / 1000) + 3_600,
+  })}`;
+  const app = createApp({
+    settings: testSettings({
+      productAccessMode: "managed",
+      delegationSecret: SECRET,
+      sandboxBackend: "none",
+    }),
+    db: client.db,
+    bus: new MemoryEventBus(),
+    workflowClient: {} as SessionWorkflowClient,
+  });
+  return await app.request(`/v1/workspaces/${attempt.workspaceId}/codemode/catalog`, {
+    headers: { authorization },
+  });
+}
+
+async function withWait<T>(timeoutMs: number, run: () => Promise<T>): Promise<T> {
+  const previous = { ...CODEMODE_CATALOG_WAIT };
+  CODEMODE_CATALOG_WAIT.timeoutMs = timeoutMs;
+  try {
+    return await run();
+  } finally {
+    Object.assign(CODEMODE_CATALOG_WAIT, previous);
+  }
+}
+
+describe("a Codemode request before the attempt catalog is stored (real PostgreSQL)", () => {
+  test("waits for the catalog the worker stores meanwhile", async () => {
+    if (!available) return;
+    const { attempt } = await runningAttempt();
+    const response = catalogRequest(attempt);
+    await Bun.sleep(400);
+    const digest = await storeCatalog(attempt);
+    const answered = await response;
+    expect(answered.status).toBe(200);
+    expect(((await answered.json()) as { digest: string }).digest).toBe(digest);
+  });
+
+  test("still answers the same retryable not-ready conflict when no catalog arrives", async () => {
+    if (!available) return;
+    const { attempt } = await runningAttempt();
+    const started = Date.now();
+    const answered = await withWait(600, () => catalogRequest(attempt));
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+    expect(answered.status).toBe(409);
+    expect(await answered.json()).toMatchObject({
+      error: { retryable: true, details: { code: "codemode_catalog_not_ready" } },
+    });
+  });
+
+  test("stops waiting with the inactive-attempt refusal when the attempt ends", async () => {
+    if (!available) return;
+    const { attempt } = await runningAttempt();
+    const response = catalogRequest(attempt);
+    await Bun.sleep(300);
+    await shared!.admin`UPDATE session_turns SET status = 'completed' WHERE id = ${attempt.turnId}`;
+    const started = Date.now();
+    const answered = await response;
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(answered.status).toBe(409);
+    expect(JSON.stringify(await answered.json())).toContain("inactive");
+  });
+});

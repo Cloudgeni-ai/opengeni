@@ -363,6 +363,12 @@ import {
   type McpRequestReplayInfo,
 } from "./mcp-network";
 import {
+  McpToolListCredentialRecorder,
+  mcpRequestCredentialDigest,
+  mcpToolListCacheKey,
+  type McpToolListCache,
+} from "./mcp-tool-list-cache";
+import {
   LazyToolModelProvider,
   catalogConnectableIntegrationLookup,
   catalogConnectCardRequest,
@@ -6801,6 +6807,14 @@ export type PrepareToolsOptions = {
   // The turn's frozen causal human. Informational, never authority.
   initiatingHumanSubjectId?: string | null;
   initiatingHumanExternalIdentity?: { source: string; externalId: string } | null;
+  /**
+   * The cross-turn tool list cache this preparation may use. Omitted, every
+   * remote server lists live, as before; the worker's turn path passes its
+   * process cache.
+   */
+  mcpToolListCache?: McpToolListCache;
+  /** Each cross-turn tool list lookup a remote server made this turn. */
+  onMcpToolListCacheLookup?: (outcome: "hit" | "miss") => void;
   /** Trusted selected session-attached remote identities, never workspace defaults. */
   sessionAttachedRemoteMcpTargets?: readonly { id: string; url: string }[];
   /** Renewable, attempt-local headers; never copied into the MCP registry. */
@@ -7485,6 +7499,18 @@ export async function prepareAgentTools(
         // Protocol negotiation can replace the original fetch error. Keep the
         // bounded reason beside this physical server, like list size refusals.
         const destinationPolicyFailure: McpDestinationPolicyFailure = {};
+        // A remote server of a customer's (never Opengeni's own, and never
+        // Codex Apps, whose listing also records the account's connectors)
+        // may serve its tools/list from the cross-turn cache. Its transport
+        // records which credential each setup request carried.
+        const toolListCache =
+          settings.mcpToolListCacheEnabled !== false &&
+          options.workspaceId &&
+          !firstParty &&
+          !isCodexAppsMcpServer(config)
+            ? (options.mcpToolListCache ?? null)
+            : null;
+        const toolListRecorder = toolListCache ? new McpToolListCredentialRecorder() : null;
         const guardedTransport = guardedMcpFetch(
           firstParty ? { ...settings, integrationsAllowPrivateNetworkTargets: true } : settings,
           baseFetch,
@@ -7509,6 +7535,7 @@ export async function prepareAgentTools(
           await options.authorizeProviderRequest?.();
           options.requestSignal?.throwIfAborted();
           const credentialed = options.runMcpCredentials?.requestInit(config, input, init) ?? init;
+          if (toolListRecorder) await recordMcpSetupCredential(toolListRecorder, input, credentialed);
           // Opengeni's own endpoints added as a remote server learn which
           // workspace is calling, so EU-only content stays out of non-EU ones.
           const initial = firstParty
@@ -7712,6 +7739,16 @@ export async function prepareAgentTools(
         if (!bridge) {
           server.listSizeRefusal = listSizeRefusal;
           server.destinationPolicyFailure = destinationPolicyFailure;
+          if (toolListCache && toolListRecorder) {
+            server.toolListCache = mcpToolListCacheBinding(
+              toolListCache,
+              toolListRecorder,
+              config,
+              url,
+              options,
+              resolvedMcpConnectionIds,
+            );
+          }
         }
         return {
           server,
@@ -9120,6 +9157,76 @@ function mcpRequestHasSession(input: Parameters<FetchLike>[0], init: Parameters<
   return new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).has(
     "mcp-session-id",
   );
+}
+
+type McpToolListCacheBinding = {
+  cache: McpToolListCache;
+  recorder: McpToolListCredentialRecorder;
+  /** The cache key for a listing made with this credential, or null for no caching. */
+  key: (credentialDigest: string) => string | null;
+  onLookup?: (outcome: "hit" | "miss") => void;
+};
+
+function mcpToolListCacheBinding(
+  cache: McpToolListCache,
+  recorder: McpToolListCredentialRecorder,
+  config: Settings["mcpServers"][number],
+  url: string,
+  options: PrepareToolsOptions,
+  resolvedMcpConnectionIds: ReadonlyMap<string, string>,
+): McpToolListCacheBinding {
+  let configDigest: string | null;
+  try {
+    configDigest = digestCanonicalJson(config);
+  } catch {
+    configDigest = null;
+  }
+  return {
+    cache,
+    recorder,
+    key: (credentialDigest) => {
+      if (!options.workspaceId || configDigest === null) return null;
+      // A connection-backed server is keyed by the connection the broker
+      // resolved for this turn; before that is known nothing is cached.
+      const connectionId = config.connectionRef
+        ? (resolvedMcpConnectionIds.get(config.id) ?? null)
+        : null;
+      if (config.connectionRef && connectionId === null) return null;
+      return mcpToolListCacheKey({
+        workspaceId: options.workspaceId,
+        subjectId: JSON.stringify([
+          options.credentialSubjectId ?? null,
+          options.initiatingHumanSubjectId ?? null,
+          options.initiatingHumanExternalIdentity ?? null,
+        ]),
+        serverId: config.id,
+        url,
+        configDigest,
+        connectionId,
+        credentialDigest,
+      });
+    },
+    ...(options.onMcpToolListCacheLookup ? { onLookup: options.onMcpToolListCacheLookup } : {}),
+  };
+}
+
+const MCP_TOOL_LIST_CACHE_METHODS: readonly string[] = ["initialize", "server/discover", "tools/list"];
+
+/** Record the credential a setup or tools/list request carries, for the tool list cache. */
+async function recordMcpSetupCredential(
+  recorder: McpToolListCredentialRecorder,
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+): Promise<void> {
+  const body = typeof init?.body === "string" ? init.body : null;
+  if (!body || !MCP_TOOL_LIST_CACHE_METHODS.some((method) => body.includes(`"${method}"`))) return;
+  const request = await mcpRequestReplayInfo(input, init);
+  if (request.batch || !request.method || !MCP_TOOL_LIST_CACHE_METHODS.includes(request.method)) {
+    return;
+  }
+  const headers = new Headers(input instanceof Request ? input.headers : undefined);
+  new Headers(init?.headers ?? {}).forEach((value, name) => headers.set(name, value));
+  recorder.record(request.method, mcpRequestCredentialDigest(headers));
 }
 
 function connectionBrokerFetch(
@@ -11587,6 +11694,14 @@ export class PrefixedMcpServer implements MCPServer {
   /** Set by this server's transport when a tools/list response is refused for size. */
   listSizeRefusal: { refused: boolean } | undefined;
   destinationPolicyFailure: McpDestinationPolicyFailure | undefined;
+  /**
+   * Set for a remote server whose tools/list may come from the cross-turn
+   * cache (see mcp-tool-list-cache.ts). Its transport records the credential
+   * of each setup request in `recorder`.
+   */
+  toolListCache: McpToolListCacheBinding | undefined;
+  /** The key this turn's list was served from, when it came from the cache. */
+  private toolListCacheKey: string | null = null;
   private listedToolSchemaTokens = 0;
   private alwaysVisibleToolSchemaTokens = 0;
   private readonly eagerToolNames: ReadonlySet<string>;
@@ -11936,8 +12051,27 @@ export class PrefixedMcpServer implements MCPServer {
     if (!this.rawToolList) {
       if (this.listSizeRefusal) this.listSizeRefusal.refused = false;
       const setup = this.destinationPolicyFailure;
+      // A cached list was accepted under this turn's credential, which this
+      // turn's own live setup just used: like a live list, it clears the
+      // setup diagnostic that setup answer registered.
+      const cached = this.cachedRawTools();
+      if (cached) {
+        const clear = setup?.clearSetupFailure;
+        if (setup) delete setup.clearSetupFailure;
+        this.rawToolList = (async () => {
+          if (clear) {
+            try {
+              await clear();
+            } catch {
+              // A diagnostic write failure must not replace the tool list.
+            }
+          }
+          return cached;
+        })();
+        return this.rawToolList;
+      }
       if (setup) delete setup.clearSetupFailure;
-      this.rawToolList = (this.inner.listTools() as Promise<unknown[]>).then(
+      this.rawToolList = this.listRawToolsLive().then(
         async (tools) => {
           // Only a tool list the client accepted clears a saved setup diagnostic.
           const clear = setup?.clearSetupFailure;
@@ -11958,6 +12092,68 @@ export class PrefixedMcpServer implements MCPServer {
       );
     }
     return this.rawToolList;
+  }
+
+  /**
+   * This turn's list from the cross-turn cache, found by the credential this
+   * turn's own setup used. A due entry is refreshed in the background over
+   * this turn's connection; this turn keeps the list it was served.
+   */
+  private cachedRawTools(): unknown[] | null {
+    const binding = this.toolListCache;
+    const setupCredential = binding?.recorder.setupCredentialDigest;
+    if (!binding || !setupCredential) return null;
+    const key = binding.key(setupCredential);
+    if (!key) return null;
+    const hit = binding.cache.get(key);
+    if (!hit) {
+      binding.onLookup?.("miss");
+      return null;
+    }
+    this.toolListCacheKey = key;
+    binding.onLookup?.("hit");
+    if (hit.refreshDue && binding.cache.beginRefresh(key)) {
+      void this.storeLiveToolList(binding).then(
+        (stored) => {
+          if (stored !== key) binding.cache.endRefresh(key);
+        },
+        () => binding.cache.endRefresh(key),
+      );
+    }
+    return hit.tools;
+  }
+
+  private async listRawToolsLive(): Promise<unknown[]> {
+    const binding = this.toolListCache;
+    if (!binding) return (await this.inner.listTools()) as unknown[];
+    const { value } = await this.listAndStore(binding);
+    return value;
+  }
+
+  /** List live and store the result under the credential every page used. */
+  private async listAndStore(
+    binding: McpToolListCacheBinding,
+  ): Promise<{ value: unknown[]; key: string | null }> {
+    const { value, credentialDigest } = await binding.recorder.track(
+      async () => (await this.inner.listTools()) as unknown[],
+    );
+    const key = credentialDigest ? binding.key(credentialDigest) : null;
+    if (key) binding.cache.set(key, value);
+    return { value, key };
+  }
+
+  private async storeLiveToolList(binding: McpToolListCacheBinding): Promise<string | null> {
+    return (await this.listAndStore(binding)).key;
+  }
+
+  /**
+   * A call to a tool from a cached list failed at the transport: the server
+   * may no longer list it, so the next turn lists live.
+   */
+  private evictCachedToolList(): void {
+    if (this.toolListCacheKey === null) return;
+    this.toolListCache?.cache.delete(this.toolListCacheKey);
+    this.toolListCacheKey = null;
   }
 
   freezeTools(): Promise<RuntimeMcpTool[]> {
@@ -12622,6 +12818,7 @@ export class PrefixedMcpServer implements MCPServer {
       }
       return result;
     } catch (error) {
+      this.evictCachedToolList();
       // Not a provider failure: the choice text is the result, never "unavailable".
       if (isMcpAccountParameterChoiceError(error)) throw error;
       if (isRunMcpCredentialError(error)) {
@@ -14306,7 +14503,11 @@ function runScopedRunner(
 
 export { restoreGenericDispatchHistoryItems } from "./lazy-tool-transport";
 export { isOpeningToolLoadResponse } from "./lazy-tool-transport";
-export { isAlwaysVisibleBaseToolName } from "./lazy-tool-transport";
+export {
+  isAlwaysVisibleBaseToolName,
+  PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES,
+} from "./lazy-tool-transport";
+export { McpToolListCache, processMcpToolListCache } from "./mcp-tool-list-cache";
 export { HARNESS_CONTROL_FIRST_PARTY_TOOLS } from "./codex-tool-search";
 export { connectableIntegrationsNamedIn } from "./lazy-tool-transport";
 export type { LazyToolTransport } from "./lazy-tool-transport";
