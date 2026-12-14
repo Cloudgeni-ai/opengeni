@@ -354,9 +354,9 @@ describe("sizes", () => {
       [0.4, 0.6],
       [0.3, 0.7],
     ]) {
-      const carried = carrySizes(wide, resizeSplit(small, small.id, asked));
-      expect(shape(carried)).toBe("row(s,h,P)");
-      expect(sizesOf(fitToRoom(carried, 900, 800))).toEqual(asked);
+      const back = carrySizes(wide, resizeSplit(small, small.id, asked));
+      expect(shape(back)).toBe("row(s,h,P)");
+      expect(sizesOf(fitToRoom(back, 900, 800))).toEqual(asked);
     }
   });
 });
