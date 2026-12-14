@@ -158,8 +158,9 @@
 -- split, so escrowed shards cannot give the same results.
 --
 -- Rolling: new owner-only tables, new owner-only helpers, a deferred trigger
--- on the new fold-state table, and new bodies with
--- the same signatures, owners and grants for the triggers,
+-- on the new fold-state table that runs the debit trigger's function (so no
+-- new trigger routine), and new bodies with the same signatures, owners and
+-- grants for the triggers,
 -- usage_allowance_command, maintain_usage_allowances,
 -- reverse_video_allowance_refund, usage_allowance_effective_period and
 -- capture_usage_allowance_period. No existing table is altered. No new
@@ -726,17 +727,25 @@ BEGIN
 END $body$
 $create$, data_schema);
 
-  -- Same signature. Appends the debit instead of counting it.
+  -- Same signature. Appends the debit instead of counting it. Fired on the
+  -- fold state (usage_allowance_edit_committed), it stamps the commit of the
+  -- edit this transaction made instead.
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION count_workspace_allowance_debit() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
     AS $body$
 DECLARE
-  human text; candidate text; amount bigint := -NEW.amount_micros;
+  human text; candidate text; amount bigint;
   attribution jsonb; billing_workspace uuid; video boolean;
   opened integer; v_member_revision bigint;
 BEGIN
+  IF TG_TABLE_SCHEMA='opengeni_private' AND TG_TABLE_NAME='usage_allowance_fold_state' THEN
+    UPDATE opengeni_private.usage_allowance_fold_state SET edit_committed_at=clock_timestamp()
+      WHERE workspace_id=NEW.workspace_id AND edit_xid=pg_current_xact_id() AND edit_committed_at IS NULL;
+    RETURN NULL;
+  END IF;
+  amount := -NEW.amount_micros;
   IF NEW.workspace_id IS NULL OR NEW.amount_micros >= 0 THEN RETURN NULL; END IF;
   PERFORM 1 FROM workspaces WHERE id=NEW.workspace_id AND account_id=NEW.account_id FOR KEY SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'allowance debit workspace mismatch' USING ERRCODE='23503'; END IF;
@@ -1218,34 +1227,21 @@ BEGIN
   RETURN result;
 END $body$
 $create$, data_schema);
-
-  -- Stamps an allowance edit's commit: fired by the deferred constraint
-  -- trigger usage_allowance_edit_committed when the edit's transaction
-  -- starts to commit, so the stamp commits, and becomes visible, with the
-  -- edit. Later events for the same edit find it stamped and do nothing.
-  EXECUTE format($create$
-CREATE OR REPLACE FUNCTION stamp_usage_allowance_edit()
-  RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER
-  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
-  AS $body$
-BEGIN
-  UPDATE opengeni_private.usage_allowance_fold_state SET edit_committed_at=clock_timestamp()
-    WHERE workspace_id=NEW.workspace_id AND edit_xid=pg_current_xact_id() AND edit_committed_at IS NULL;
-  RETURN NULL;
-END $body$
-$create$, data_schema);
 END
 $install$;
 
+-- Stamps an allowance edit's commit: when the edit's transaction starts to
+-- commit, so the stamp commits, and becomes visible, with the edit. Later
+-- events for the same edit find it stamped and do nothing. It runs the
+-- debit trigger's function, which stamps when fired on the fold state: a
+-- new SECURITY DEFINER trigger function would be a routine the previous
+-- release's readiness check does not know, and it rejects those.
 CREATE CONSTRAINT TRIGGER usage_allowance_edit_committed
   AFTER UPDATE ON opengeni_private.usage_allowance_fold_state
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW
   WHEN (NEW.edit_xid IS NOT NULL AND NEW.edit_committed_at IS NULL)
-  EXECUTE FUNCTION stamp_usage_allowance_edit();
-
-REVOKE ALL ON FUNCTION stamp_usage_allowance_edit() FROM PUBLIC;
+  EXECUTE FUNCTION count_workspace_allowance_debit();
 REVOKE ALL ON FUNCTION usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_effective_period(uuid, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, bigint) FROM PUBLIC;
@@ -1942,9 +1938,10 @@ $create$, data_schema);
 END
 $install$;
 
--- The two trigger functions this migration replaces, and its new edit
--- stamp, begin with the owner trigger guard, as 1968 wrapped them: each
--- refuses to run for a table whose owner lacks the function owner's rights.
+-- The two trigger functions this migration replaces begin with the owner
+-- trigger guard again, as 1968 wrapped them (the debit trigger's function
+-- also stamps edits): each refuses to run for a table whose owner lacks the
+-- function owner's rights.
 -- The body is otherwise unchanged and runs as a nested block; owner, grants,
 -- SET clauses and triggers stay as they are. A body that cannot be wrapped
 -- fails the migration.
@@ -1973,8 +1970,7 @@ BEGIN
     SELECT p.oid, p.oid::pg_catalog.regprocedure::text AS signature, p.prosrc AS source
     FROM pg_catalog.pg_proc p
     WHERE p.pronamespace = data_namespace
-      AND p.proname IN ('count_workspace_allowance_debit', 'reverse_video_allowance_refund',
-        'stamp_usage_allowance_edit')
+      AND p.proname IN ('count_workspace_allowance_debit', 'reverse_video_allowance_refund')
       AND p.prosecdef AND p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype
     ORDER BY 2
   LOOP
