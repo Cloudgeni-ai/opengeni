@@ -294,11 +294,10 @@ test("charges and calls never wait for other writers of the workspace or the fol
 // and New York sessions. After them, random windows (ragged edges, partial
 // months, DST days, windows ending now) read the same through the levels,
 // 1977's day rollups and per chat, for every grouping and filter, every
-// field included. "Data through" is compared exactly until a change takes
-// calls out of rows (a call deleted, moved or rescheduled, a chat deleted
-// or hidden or shown, a root's project or agent changed); from then on it
-// is held to 1977's limit: never earlier than the per-chat read's, and no
-// later than the latest call ever recorded in the window.
+// field included, "data through" too: exactly the per-chat read's after
+// calls leave rows that keep their recording time (a call deleted, moved
+// or rescheduled, a chat deleted or hidden or shown, a root's project or
+// agent changed), as 2019 reads it.
 // OPENGENI_SPEND_FUZZ_SEEDS runs more seeds (for example "1-40").
 test("Spend reads exactly as per chat through seeded random changes", async () => {
   const spec = process.env.OPENGENI_SPEND_FUZZ_SEEDS ?? "1,2";
@@ -384,8 +383,6 @@ async function spendFuzz(seed: number): Promise<number> {
   };
   const made: string[] = [];
   const shapes: Array<{ sessionId: string; at: number; provider: string; model: string }> = [];
-  // Every call recorded: when it happened and when it was recorded.
-  const ever: Array<{ at: number; recorded: number }> = [];
   // Instants between two calls of one chat, day, provider and model whose
   // call outside the edge (recorded last) was deleted once folded: windows
   // end (side end) or start there.
@@ -427,9 +424,6 @@ async function spendFuzz(seed: number): Promise<number> {
         scheduleId: given !== undefined ? given.scheduleId : rand(4) === 0 ? pick(tasks) : null,
       });
       made.push(one.id);
-      const [stamp] = await shared.admin<{ at: Date }[]>`
-        select recorded_at as at from model_call_facts where id = ${one.id}::uuid`;
-      ever.push({ at: at.getTime(), recorded: stamp!.at.getTime() });
       if (one.billing === "opengeni_credits") {
         await debit(grant, { of: one, at, micros: 10 + rand(1_000), sessionId });
       }
@@ -516,23 +510,6 @@ async function spendFuzz(seed: number): Promise<number> {
   const appRole = decodeURIComponent(new URL(shared.appUrl).username);
   let reader = client;
   let reads = 0;
-  // "Data through" after calls left rows (1977's limit, kept by the
-  // levels): never earlier than the per-chat read's, and no later than the
-  // latest call ever recorded in the window, deleted ones included.
-  let lowered = false;
-  const throughBound = (got: Record<string, unknown>, want: Record<string, unknown>) => {
-    const since = Date.parse(want.windowStart as string);
-    const until = Date.parse(want.windowEnd as string);
-    const latest = Math.max(
-      -Infinity,
-      ...ever.filter((item) => item.at >= since && item.at < until).map((item) => item.recorded),
-    );
-    if (got.dataThrough === null) return want.dataThrough === null;
-    const at = Date.parse(got.dataThrough as string);
-    return (
-      (want.dataThrough === null || at >= Date.parse(want.dataThrough as string)) && at <= latest
-    );
-  };
   try {
     await fold.unsafe(`set timezone to '${zone}'`);
     let levels = rand(2) === 0;
@@ -606,6 +583,28 @@ async function spendFuzz(seed: number): Promise<number> {
       { groupBy: "model", scheduleId: [pick(tasks)] },
       { groupBy: "schedule", provider: ["anthropic"] },
       { groupBy: "rootSession", person: [subjectId] },
+      // Filtered reads of the month and day rollups of the kept attribute
+      // sets (2019): by project, person, agent or schedule, alone, together
+      // and with provider and model filters, under every grouping they serve.
+      { groupBy: "payer", projectId: [pick(projects)] },
+      { groupBy: "project", projectId: ["unfiled", pick(projects)] },
+      { groupBy: "model", person: [subjectId] },
+      { groupBy: "provider", agentId: [pick(agents)] },
+      { groupBy: "schedule", scheduleId: [pick(tasks)], agentId: [pick(agents)] },
+      { groupBy: "agent", scheduleId: [pick(tasks), pick(tasks)] },
+      { groupBy: "person", scheduleId: [pick(tasks)], model: [`openai/m-${rand(3)}`] },
+      { groupBy: "payer", person: [subjectId], projectId: ["unfiled", pick(projects)] },
+      {
+        groupBy: "model",
+        projectId: [pick(projects)],
+        provider: ["openai"],
+        payer: ["opengeni_credits"],
+      },
+      // By root chat from the root spans (2019): filtered by projects,
+      // agents or people (with a model, the day rollups).
+      { groupBy: "rootSession", projectId: ["unfiled", pick(projects)] },
+      { groupBy: "rootSession", agentId: [pick(agents)], person: [subjectId] },
+      { groupBy: "rootSession", model: [`openai/m-${rand(3)}`], projectId: [pick(projects)] },
     ];
     // Every read of the checkpoint, through the path the scopes take now:
     // as the owner, and for the items marked so as a member and a stranger.
@@ -689,10 +688,8 @@ async function spendFuzz(seed: number): Promise<number> {
         const got = paths[name] as Record<string, Record<string, unknown>> | undefined;
         if (got === undefined) continue;
         for (const key of Object.keys(expected)) {
-          const fields = Object.keys(expected[key]!).filter((field) =>
-            field === "dataThrough" && lowered
-              ? !throughBound(got[key]!, expected[key]!)
-              : JSON.stringify(got[key]![field]) !== JSON.stringify(expected[key]![field]),
+          const fields = Object.keys(expected[key]!).filter(
+            (field) => JSON.stringify(got[key]![field]) !== JSON.stringify(expected[key]![field]),
           );
           if (fields.length > 0) {
             const item = plan[Number(key.split("/")[0])]!;
@@ -715,10 +712,6 @@ async function spendFuzz(seed: number): Promise<number> {
     const steps = 40;
     for (let step = 0; step < steps; step++) {
       const op = rand(100);
-      // Deleting, moving or rescheduling a call, deleting a chat, hiding or
-      // showing one, and changing a root's project or agent take calls out
-      // of rows that keep their recording time.
-      if (op >= 31 && op < 75) lowered = true;
       if (op < 31) {
         await record(1 + rand(4));
       } else if (op < 35) {
@@ -808,9 +801,6 @@ async function spendFuzz(seed: number): Promise<number> {
       const at = new Date(probeAt + i * MINUTE);
       const one = await call(grant, { sessionId, at, provider: "openai", model: "m-probe" });
       made.push(one.id);
-      const [stamp] = await shared.admin<{ at: Date }[]>`
-        select recorded_at as at from model_call_facts where id = ${one.id}::uuid`;
-      ever.push({ at: at.getTime(), recorded: stamp!.at.getTime() });
       await debit(grant, { of: one, at, micros: 11, sessionId });
     }
     await foldAll();
@@ -822,7 +812,6 @@ async function spendFuzz(seed: number): Promise<number> {
       expectedAuthorityEpoch: 1,
       operationKey: `fuzz-probe-${twins[1]}`,
     });
-    lowered = true;
     await foldAll();
     const probeWindow = {
       range: "custom" as const,
@@ -1067,13 +1056,12 @@ test("a fold pass keeps a TRUNCATE of the ledger out until it commits", async ()
 }, 300_000);
 
 // "Data through" is the latest recording time of the calls a viewer sees as
-// items. A move never lowers a row's recording time (as 1977 and a delete
-// do not), so once a chat is made private, or a tree whose root was, a
-// viewer who no longer sees it reads a time no earlier than the per-chat
-// read's and no later than the latest call recorded. Reset to their day's
-// start, the rows it left showed an earlier time than the per-chat read
-// when they kept other calls.
-test("data through stays between the per-chat read and the latest call once a chat is made private", async () => {
+// items. A move never lowers a row's recording time, so the rolled-up rows
+// alone can hold a time later than any call the viewer still sees once a
+// chat is made private, or a tree whose root was. The read finds the time
+// from the hourly rows of the chats it sees (2019) and must match the
+// per-chat read exactly.
+test("data through matches the per-chat read once a chat is made private or its latest call deleted", async () => {
   await maintain();
   const grant = await workspace();
   const { accountId, workspaceId } = grant;
@@ -1093,7 +1081,7 @@ test("data through stays between the per-chat read and the latest call once a ch
     await debit(grant, { of: made, at, micros: 10, sessionId });
   }
   await maintain();
-  const read = async () =>
+  const read = async (range: "30d" | "90d" = "30d") =>
     (
       (await withSessionRlsActorContext({ subjectId: stranger }, () =>
         readInsightsUsage(client.db, {
@@ -1101,7 +1089,7 @@ test("data through stays between the per-chat read and the latest call once a ch
           workspaceId,
           detailsWorkspaceIds: [workspaceId],
           now: new Date(),
-          query: InsightsUsageQuery.parse({ range: "30d", groupBy: "model" }),
+          query: InsightsUsageQuery.parse({ range, groupBy: "model" }),
         }),
       )) as { dataThrough: string | null }
     ).dataThrough;
@@ -1136,8 +1124,7 @@ test("data through stays between the per-chat read and the latest call once a ch
   await maintain();
   const hidden = await through();
   expect(hidden.raw).toBe(await recorded(children[1]!));
-  expect(hidden.rolled).toBeGreaterThanOrEqual(hidden.raw);
-  expect(hidden.rolled).toBeLessThanOrEqual(await recorded(hiding));
+  expect(hidden.rolled).toBe(hidden.raw);
 
   // A tree whose root is made private, with a call recorded while its chats
   // move one fold at a time.
@@ -1157,8 +1144,7 @@ test("data through stays between the per-chat read and the latest call once a ch
   }
   const tree = await through();
   expect(tree.raw).toBe(await recorded(shown));
-  expect(tree.rolled).toBeGreaterThanOrEqual(tree.raw);
-  expect(tree.rolled).toBeLessThanOrEqual(await recorded(children[0]!));
+  expect(tree.rolled).toBe(tree.raw);
   await expectRollupsExact(accountId, [workspaceId]);
 
   // A chat made private, a call recorded and folded while its move is
@@ -1196,6 +1182,75 @@ test("data through stays between the per-chat read and the latest call once a ch
   const undoneRead = await through();
   expect(undoneRead.raw).toBe(await recorded(undone));
   expect(undoneRead.rolled).toBe(undoneRead.raw);
+  await expectRollupsExact(accountId, [workspaceId]);
+
+  // Older days (read from day and month rows, not the recent hours): the
+  // latest call's chat made private, or the latest call deleted, read by
+  // the viewer who no longer sees it and by the owner.
+  const readAs = async (subjectId: string, range: "30d" | "90d") =>
+    (
+      (await withSessionRlsActorContext({ subjectId }, () =>
+        readInsightsUsage(client.db, {
+          accountId,
+          workspaceId,
+          detailsWorkspaceIds: [workspaceId],
+          now: new Date(),
+          query: InsightsUsageQuery.parse({ range, groupBy: "model" }),
+        }),
+      )) as { dataThrough: string | null }
+    ).dataThrough;
+  const compare = async (subjectId: string, range: "30d" | "90d", latest: string) => {
+    expect(await dayReader(accountId, workspaceId)).toBe(2);
+    const rolled = await readAs(subjectId, range);
+    for (const ready of [false, true]) {
+      await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = ${ready}
+        where account_id = ${accountId}::uuid`;
+      await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set ready = ${ready}
+        where account_id = ${accountId}::uuid`;
+      if (!ready) {
+        const raw = await readAs(subjectId, range);
+        expect(new Date(raw!).getTime()).toBe(await recorded(latest));
+        expect({ range, rolled }).toEqual({ range, rolled: raw });
+      }
+    }
+  };
+  for (const [back, ranges] of [
+    [12, ["30d", "90d"]],
+    [45, ["90d"]],
+  ] as const) {
+    const when = new Date(Math.floor((Date.now() - back * DAY) / DAY) * DAY + 5 * HOUR);
+    const kept = await call(grant, { sessionId: shown, at: when });
+    await debit(grant, { of: kept, at: when, micros: 10, sessionId: shown });
+    // A chat with a call, made private, and a call recorded and folded
+    // while its move is queued (behind another chat's).
+    const later = await chat(grant);
+    const earlier = await call(grant, { sessionId: later, at: when });
+    await debit(grant, { of: earlier, at: when, micros: 10, sessionId: later });
+    await maintain();
+    const before = await chat(grant);
+    await visibility(before, "user_private", 1);
+    await visibility(later, "user_private", 1);
+    const last = await call(grant, { sessionId: later, at: new Date(when.getTime() + MINUTE) });
+    await debit(grant, { of: last, at: last.at, micros: 10, sessionId: later });
+    await maintainOnce(1);
+    expect(await queued(accountId)).toBeGreaterThan(0);
+    await maintain();
+    for (const range of ranges) await compare(stranger, range, shown);
+    // The latest call deleted while an earlier call of the same chat and
+    // day stays, so the day and month rows that held it remain.
+    const stays = await call(grant, { sessionId: undone, at: when });
+    await debit(grant, { of: stays, at: when, micros: 10, sessionId: undone });
+    const doomed = await call(grant, {
+      sessionId: undone,
+      at: new Date(when.getTime() + 2 * MINUTE),
+    });
+    const charge = await debit(grant, { of: doomed, at: doomed.at, micros: 10, sessionId: undone });
+    await maintain();
+    await shared.admin`delete from credit_ledger_entries where id = ${charge}::uuid`;
+    await shared.admin`delete from model_call_facts where id = ${doomed.id}::uuid`;
+    await maintain();
+    for (const range of ranges) await compare(grant.subjectId, range, undone);
+  }
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 

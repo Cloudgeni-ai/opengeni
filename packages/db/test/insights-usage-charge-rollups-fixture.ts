@@ -214,8 +214,12 @@ export async function dayDifference(accountId: string, scope: string | null) {
  * trees' (every root with at least 64 recorded chats is one, and a tree
  * that shrank below stays one), the root ranks every root's per day, class
  * and payer, and the axis rollups the day rollups' per class and grouping
- * value, per day and per month; a scope without the levels holds none of
- * them. Empty when exact.
+ * value, per day and per month; the month rollups (2019) the day rollups'
+ * priced rows per UTC month, and the root spans (2019) every root's per
+ * attribute set and whether priced, over the days its backfill has built,
+ * each with its first and last day around them and marked single when it
+ * is its root's only one; a scope without the levels holds none of them.
+ * Empty when exact.
  */
 export async function levelDifference(accountId: string, workspaceId: string) {
   return [
@@ -223,8 +227,14 @@ export async function levelDifference(accountId: string, workspaceId: string) {
     with levels as (
       select coalesce((select levels from opengeni_private.insights_usage_day_rollup_scopes
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid), false) as kept
+    ), built as (
+      select coalesce((select case when s.ready and s.levels_ready then '-infinity'::timestamptz
+          when s.ready then coalesce(s.levels_from, 'infinity') else coalesce(s.backfilled_from, 'infinity') end
+        from opengeni_private.insights_usage_day_rollup_scopes s
+        where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid), 'infinity') as since
     ), day as (
-      select r.*, k.class_id, k.root_channel_id, k.root_agent_id, k.leaf_owner_subject, k.leaf_owner_membership
+      select r.*, k.class_id, k.root_channel_id, k.root_agent_id, k.leaf_owner_subject, k.leaf_owner_membership,
+        coalesce(k.leaf_present and k.root_present, false) as present
       from opengeni_private.insights_usage_day_rollups r
       join opengeni_private.insights_usage_dims k on k.id = r.dim_id
       where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid and (select kept from levels)
@@ -309,10 +319,49 @@ export async function levelDifference(accountId: string, workspaceId: string) {
         group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
         having sum(d.calls) <> 0 or sum(d.output) <> 0 or sum(d."listMicros") <> 0 or sum(d.charged_micros) <> 0
           or sum(d.debits) <> 0) x
+      union all
+      select 'month', to_jsonb(x), 1 from (
+        select month, dim_id, provider, model, payer, scheduled_task_id, calls, output, "listMicros", charged_micros, debits
+        from opengeni_private.insights_usage_month_rollups
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) x
+      union all
+      select 'month', to_jsonb(x), -1 from (
+        select date_trunc('month', d.day at time zone 'UTC') at time zone 'UTC' as month, d.dim_id, d.provider, d.model,
+          d.payer, d.scheduled_task_id, sum(d.calls)::bigint as calls, sum(d.output)::bigint as output,
+          sum(d."listMicros")::bigint as "listMicros", sum(d.charged_micros)::bigint as charged_micros,
+          sum(d.debits)::bigint as debits
+        from day d where d.provider is not null and d.day >= (select since from built)
+        group by 1, 2, 3, 4, 5, 6) x
+      union all
+      select 'span', to_jsonb(x), 1 from (
+        select root_session_id, dim_id, class_id, priced, calls, amount, debits, single
+        from opengeni_private.insights_usage_root_spans
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) x
+      union all
+      select 'span', to_jsonb(x), -1 from (
+        select c.root_session_id, c.dim_id, c.class_id, c.provider is not null as priced, sum(c.calls)::bigint as calls,
+          sum(c."listMicros" + c.charged_micros)::bigint as amount, sum(c.debits)::bigint as debits,
+          count(*) over (partition by c.root_session_id) = 1 as single
+        from chats c
+        where c.root_session_id is not null and c.day >= (select since from built)
+        group by 1, 2, 3, 4
+        having sum(c.calls) <> 0 or sum(c."listMicros" + c.charged_micros) <> 0 or sum(c.debits) <> 0) x
+      union all
+      -- A span's first and last day hold every day of its rows.
+      select 'span bounds', to_jsonb(x), 1 from (
+        select s.root_session_id, s.dim_id, s.priced, 1 as calls
+        from opengeni_private.insights_usage_root_spans s
+        join chats c on c.root_session_id = s.root_session_id and c.dim_id = s.dim_id
+          and (c.provider is not null) = s.priced
+          and c.day >= (select since from built)
+        where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid
+        group by 1, 2, 3, s.from_day, s.to_day
+        having s.from_day > min(c.day) or s.to_day < max(c.day)) x
     )
     select level, row, sum(side)::int as side from pairs
     where (row->>'calls')::bigint <> 0 or coalesce((row->>'output')::bigint, 0) <> 0 or (row->>'listMicros')::bigint <> 0
       or (row->>'charged_micros')::bigint <> 0 or (row->>'debits')::bigint <> 0
+      or coalesce((row->>'amount')::bigint, 0) <> 0
     group by level, row having sum(side) <> 0
     order by 1, 2`),
   ];
