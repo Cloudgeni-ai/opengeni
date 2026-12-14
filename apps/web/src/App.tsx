@@ -204,7 +204,6 @@ import {
   parseEnableSearch,
   type EnableSearch,
 } from "@/components/enable/enable-subject";
-import { getStartedRedirectHref } from "@/components/enable/enable-setup";
 
 // Legacy section names (overview, knowledge, recovery, retention) still parse,
 // so older links keep working; they land on the page that holds them now.
@@ -1168,7 +1167,9 @@ const workspaceAgentsRoute = createRoute({
 const workspaceGetStartedRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "get-started",
-  beforeLoad: ({ params, search }) => {
+  // Loaded only when a Get started link is opened, not with every page.
+  beforeLoad: async ({ params, search }) => {
+    const { getStartedRedirectHref } = await import("@/components/enable/enable-setup");
     throw redirect({
       href: getStartedRedirectHref(params.workspaceId, search as Record<string, unknown>),
       replace: true,

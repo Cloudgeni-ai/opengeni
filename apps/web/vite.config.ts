@@ -967,6 +967,16 @@ const config = defineConfig({
               priority: 5,
             },
             {
+              // Site HTTP paths are read only by the Site view and published
+              // frames. Entry-aware merging can fold them in with the Site
+              // tool consent provider the web host's root providers mount, so
+              // every first load downloads them. Keep them in a leaf.
+              name: "site-http-contracts",
+              test: /packages[\\/]contracts[\\/]src[\\/]site-(?:session-http|operations)\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
               // Keep schema parsing from being folded into a larger shared
               // startup chunk when a lazy route changes its import boundary.
               name: "schema-runtime",
