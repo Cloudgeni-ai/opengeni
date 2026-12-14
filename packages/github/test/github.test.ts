@@ -555,7 +555,7 @@ describe("GitHub app manifest helpers", () => {
       redeliverGitHubAppWebhookDelivery(settings as any, "1e21", github),
     ).rejects.toMatchObject({ name: "GitHubAppApiError" });
     await expect(
-      redeliverGitHubAppWebhookDelivery(settings as any, 3859604931728113737, github),
+      redeliverGitHubAppWebhookDelivery(settings as any, Number("3859604931728113737"), github),
     ).rejects.toMatchObject({ name: "GitHubAppApiError" });
     expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
   });
