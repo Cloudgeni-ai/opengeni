@@ -91,7 +91,8 @@
 --   started, taken before it reads its settlement clock, until it commits;
 --   no one takes that key exclusively, so writers never wait on it or on
 --   each other. One read of pg_locks gives the earliest an open settlement
---   can have settled (usage_allowance_settlement_horizon). A fold whose
+--   can have settled (usage_allowance_settlement_horizon); a maintenance
+--   pass reads it at most once for all its workspaces. A fold whose
 --   next row would move the watermark past a boundary after that stops
 --   before the row and leaves it and the rest queued (a read still replays
 --   them); maintenance skips the rollover and watermark of a workspace with
@@ -118,11 +119,17 @@
 --   holds the account's credit lock (1576: the app takes it before the
 --   insert, and expire_refunded_plan_credit fires first). So for up to
 --   500 ms every ledger write of that account, in any of its workspaces,
---   waits behind the refund. If the open settlement's own transaction then
---   writes to that account's ledger, the two wait on each other until the
---   cap releases the refund. Main's refund waited for the writer's allowance
---   lock under the same credit lock with no cap. Edits take no credit lock
---   before they wait, so they hold no ledger writes.
+--   waits behind the refund. Debits through the app take that lock before
+--   they settle, so none of them is open while the refund holds it, and the
+--   wait ends as soon as the open settlements (unbilled usage) commit. A
+--   settlement that holds its fence and then needs the account's lock (a
+--   debit inserted without taking it first, whose statement trigger
+--   credit_ledger_account_totals_insert takes it, or a later ledger write
+--   in its transaction) waits for the refund, so the refund waits the full
+--   500 ms, and the account's other ledger writes with it. Main's refund
+--   waited for the writer's allowance lock under the same credit lock with
+--   no cap. Edits take no credit lock before they wait, so they hold no
+--   ledger writes.
 -- * Readers stay exact against committed debits without the lock. usage and
 --   check (usage_allowance_read) add the unfolded rows in the same snapshot:
 --   the amount to used and to its member, and the included/grant split in
@@ -644,9 +651,11 @@ $create$, data_schema);
   -- fold after that settlement commits. p_horizon is the earliest a
   -- settlement still open can have settled at; NULL reads it
   -- (usage_allowance_settlement_horizon) when a boundary has passed since
-  -- the watermark. Edits and refunds pass 'infinity': they waited for the
-  -- settlements open when they started, and any opened since counts no
-  -- earlier than their commit.
+  -- the watermark. Maintenance passes it from its pass's one read of
+  -- pg_locks, or NULL with no boundary since the watermark; an earlier
+  -- horizon only stops sooner. Edits and refunds pass 'infinity': they
+  -- waited for the settlements open when they started, and any opened
+  -- since counts no earlier than their commit.
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION fold_usage_allowance_pending(p_account uuid, p_workspace uuid, p_limit integer,
     p_horizon timestamptz DEFAULT NULL)
@@ -1730,8 +1739,10 @@ BEGIN
   -- Restored credit is an edit: first wait for the settlements already
   -- open, as an edit does (usage_allowance_command). The transaction already
   -- holds the account's credit lock (1576), so the account's other ledger
-  -- writes wait behind this for at most the 500 ms cap; main's refund
-  -- waited for those writers' lock under the same credit lock uncapped.
+  -- writes wait behind this for at most the 500 ms cap, the full cap when
+  -- an open settlement itself waits for that lock (see the header); main's
+  -- refund waited for those writers' lock under the same credit lock
+  -- uncapped.
   PERFORM usage_allowance_settlement_horizon(NEW.workspace_id,interval '500 milliseconds');
   PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:'||NEW.workspace_id::text,0));
   INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
@@ -1877,6 +1888,16 @@ DECLARE
   -- holds each workspace lock it took only briefly.
   fold_budget integer:=50000; fold_rows integer; fold_cap integer;
   as_of timestamptz; maintained_wm timestamptz; open_from timestamptz; crossing_open boolean;
+  -- The pass reads pg_locks at most once, when the first workspace with a
+  -- grant expiry or period end since its watermark needs the open
+  -- settlements: snap_at (taken before the read), and per fence class the
+  -- oldest second held. A settlement missing from it took its fence after
+  -- snap_at, so settles after it, or has ended (committed ones are in the
+  -- queue reads that follow); one that ended since is only held back to the
+  -- next pass. ws_h is the workspace's horizon from it, NULL with no
+  -- boundary since the watermark.
+  db oid:=(SELECT d.oid FROM pg_database d WHERE d.datname=current_database());
+  snap_at timestamptz; snap_class oid[]; snap_oldest bigint[]; ws_h timestamptz;
 BEGIN
   -- Fold the workspaces with the oldest queued debits first. Every workspace
   -- lock this routine takes is a try-lock, so two passes never wait for each
@@ -1917,7 +1938,31 @@ BEGIN
         PERFORM set_config('opengeni.account_id',target.account_id::text,true);
         PERFORM set_config('opengeni.workspace_id',target.workspace_id::text,true);
         BEGIN
-          fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,least(20000,fold_budget));
+          INSERT INTO opengeni_private.usage_allowance_capabilities VALUES(pg_backend_pid(),pg_current_xact_id(),
+            v_data_schema,target.account_id,target.workspace_id) ON CONFLICT DO NOTHING;
+          GET DIAGNOSTICS tenant_opened=ROW_COUNT;
+          ws_h:=NULL;
+          IF usage_allowance_boundary_between(target.workspace_id,(SELECT state.watermark
+              FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=target.workspace_id),
+              clock_timestamp()) THEN
+            IF snap_at IS NULL THEN
+              snap_at:=clock_timestamp();
+              SELECT array_agg(held.classid),array_agg(held.oldest) INTO snap_class,snap_oldest
+                FROM (SELECT l.classid,min(l.objid::bigint) AS oldest FROM pg_locks l
+                  WHERE l.locktype='advisory' AND l.database=db AND l.objsubid=2 AND l.granted
+                    AND l.pid IS DISTINCT FROM pg_backend_pid() GROUP BY l.classid) held;
+            END IF;
+            ws_h:=least(snap_at,timestamptz '2020-01-01 00:00:00+00'+snap_oldest[array_position(snap_class,
+              (hashtext('usage-allowance-open:'||target.workspace_id::text)::bigint & 4294967295)::oid)]
+              *interval '1 second');
+          END IF;
+          fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,least(20000,fold_budget),ws_h);
+          IF tenant_opened=1 THEN
+            DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
+              AND transaction_id=pg_current_xact_id_if_assigned()
+              AND usage_allowance_capabilities.data_schema=v_data_schema
+              AND usage_allowance_capabilities.workspace_id=target.workspace_id;
+          END IF;
           fold_budget:=fold_budget-fold_rows;
           -- A fold that applied nothing stopped before its first row at a
           -- boundary a settlement still open may precede: busy, as if its
@@ -2061,7 +2106,22 @@ BEGIN
       -- for the next pass; rows that commit after this fold take effect
       -- after it (the watermark).
       fold_cap:=greatest(fold_budget,0);
-      fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,fold_cap);
+      ws_h:=NULL;
+      IF usage_allowance_boundary_between(target.workspace_id,(SELECT state.watermark
+          FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=target.workspace_id),
+          clock_timestamp()) THEN
+        IF snap_at IS NULL THEN
+          snap_at:=clock_timestamp();
+          SELECT array_agg(held.classid),array_agg(held.oldest) INTO snap_class,snap_oldest
+            FROM (SELECT l.classid,min(l.objid::bigint) AS oldest FROM pg_locks l
+              WHERE l.locktype='advisory' AND l.database=db AND l.objsubid=2 AND l.granted
+                AND l.pid IS DISTINCT FROM pg_backend_pid() GROUP BY l.classid) held;
+        END IF;
+        ws_h:=least(snap_at,timestamptz '2020-01-01 00:00:00+00'+snap_oldest[array_position(snap_class,
+          (hashtext('usage-allowance-open:'||target.workspace_id::text)::bigint & 4294967295)::oid)]
+          *interval '1 second');
+      END IF;
+      fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,fold_cap,ws_h);
       fold_budget:=fold_budget-fold_rows;
       SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=target.workspace_id;
       -- Maintenance rolls the period and moves the watermark to now. A
@@ -2071,14 +2131,15 @@ BEGIN
       -- watermark would then count after it; main's writer held the lock
       -- until it committed and the pass skipped the workspace. Skip it the
       -- same way: it stays due for the next pass. The open settlements are
-      -- read before the queue, so one that commits in between is in the
+      -- read before the queue (the pass's snapshot above; read here only if
+      -- a boundary passed since), so one that commits in between is in the
       -- queue.
       as_of:=clock_timestamp();
       maintained_wm:=(SELECT state.watermark FROM opengeni_private.usage_allowance_fold_state state
         WHERE state.workspace_id=target.workspace_id);
       crossing_open:=false;
       IF usage_allowance_boundary_between(target.workspace_id,maintained_wm,as_of) THEN
-        open_from:=usage_allowance_settlement_horizon(target.workspace_id,interval '0');
+        open_from:=coalesce(ws_h,usage_allowance_settlement_horizon(target.workspace_id,interval '0'));
         open_from:=least(open_from,(SELECT min(q.settled_at) FROM opengeni_private.usage_allowance_pending q
           WHERE q.workspace_id=target.workspace_id AND q.data_schema=v_data_schema));
         crossing_open:=usage_allowance_boundary_between(target.workspace_id,
