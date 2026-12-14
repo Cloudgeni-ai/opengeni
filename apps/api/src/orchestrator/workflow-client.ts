@@ -80,6 +80,11 @@ export type ApiWorkflowClientBundle = {
   }) => Promise<void>;
   /** Set by the Temporal client; the Postgres orchestrator's schedule handover uses it. */
   temporalSchedules?: TemporalScheduleWriters;
+  /**
+   * Set by the Temporal client: its non-session starts of a workspace `held`
+   * names are refused (OrchestratorWorkspaceStartsNotReadyError).
+   */
+  holdWorkspaceStarts?: (held: (workspaceId: string) => boolean) => void;
   close: () => Promise<void>;
 };
 
@@ -121,7 +126,11 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
   mode: "marker" | "drain_disabled",
   recheckMs: number,
   process: OrchestratorProcess,
-  found: { marker: boolean; workspaceIds: readonly string[] },
+  found: {
+    marker: boolean;
+    workspaceIds: readonly string[];
+    heldWorkspaceIds?: readonly string[];
+  },
 ): Promise<B> {
   const temporalBundle = await input.temporal();
   // The started client's routing acknowledges moves only once every call
@@ -134,6 +143,7 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
     recheckMs,
     process,
     listed: found.workspaceIds,
+    held: found.heldWorkspaceIds ?? [],
     marker: found.marker,
     where: "this API",
     ...(input.logger ? { observability: input.logger as OrchestratorObservability } : {}),
@@ -151,6 +161,16 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
     started: () => handoff.publish?.(),
   });
   const current = () => activation.active ?? temporalBundle;
+  // While the engine is not running here (not started yet, or its start
+  // keeps failing), this API's own starts of a held workspace's work (on
+  // Postgres, acknowledged to switch there, or moving back) are refused, not
+  // sent to Temporal unrouted. A move still waiting for acknowledgement
+  // starts on Temporal, tracked.
+  if (mode === "marker") {
+    temporalBundle.holdWorkspaceStarts?.(
+      (workspaceId) => !activation.active && activation.held().has(workspaceId),
+    );
+  }
   const delegate = <T extends object>(pick: (bundle: B) => T): T =>
     Object.fromEntries(
       Object.entries(pick(temporalBundle) as Record<string, unknown>).map(([key, value]) => [
@@ -276,7 +296,7 @@ export async function createOrchestratorApiWorkflowClient<
   // Registered while it runs, so moves to Postgres wait for it (§3.1).
   const process = orchestratorProcess(settings, "api");
   let engines = input.engines ?? resolveOrchestratorEngines(settings);
-  let found = { marker: false, workspaceIds: [] as string[] };
+  let found = { marker: false, workspaceIds: [] as string[], heldWorkspaceIds: [] as string[] };
   if (!input.engines && !engines.postgres && engines.postgresDrainNeedsMarker) {
     // One statement, as the marker read was: registers, and reads the marker
     // and the listed workspaces. Either starts the engine at once in place,

@@ -168,6 +168,7 @@ export async function createTemporalWorkflowClient(
     operationId: string;
   }) => Promise<void>;
   temporalSchedules?: TemporalScheduleWriters;
+  holdWorkspaceStarts: (held: (workspaceId: string) => boolean) => void;
   close: () => Promise<void>;
 }> {
   const connection = await Connection.connect(temporalConnectionOptions(settings));
@@ -177,10 +178,17 @@ export async function createTemporalWorkflowClient(
   });
   // Each start counted while in flight, so a workspace move is acknowledged
   // only after the starts that began before it (OrchestratorStartsInFlight).
+  // While a dormant orchestrator holds a listed workspace's starts
+  // (holdWorkspaceStarts), they are refused rather than started here.
+  let held: ((workspaceId: string) => boolean) | undefined;
   const starts = createApiNonSessionWorkflowStarts({
     settings,
     db,
-    workflow: trackedOrchestratorStarter(temporal.workflow),
+    workflow: trackedOrchestratorStarter(
+      temporal.workflow,
+      undefined,
+      (workspaceId) => held?.(workspaceId) ?? false,
+    ),
   });
   const scheduleWriters = {
     withDeadline: <T>(deadline: number, work: () => Promise<T>) =>
@@ -296,6 +304,9 @@ export async function createTemporalWorkflowClient(
     documentIndexer: starts.documentIndexer,
     startScheduledTaskEventRun: starts.startScheduledTaskEventRun,
     startOrgAgentPublishMove: starts.startOrgAgentPublishMove,
+    holdWorkspaceStarts: (hold) => {
+      held = hold;
+    },
     // The Postgres orchestrator's schedule handover writes through these.
     temporalSchedules: {
       synchronizer: scheduledTasks,

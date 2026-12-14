@@ -3,6 +3,7 @@ import type { Settings } from "@opengeni/config";
 import type { RunCredentialsRequest } from "@opengeni/contracts";
 import type { LeaseSnapshot } from "@opengeni/db";
 import * as backgroundCommands from "@opengeni/db/session-background-commands";
+import { OrchestratorWorkspaceStartsNotReadyError } from "@opengeni/orchestrator";
 import {
   createSandboxClientForBackend,
   materializeBackgroundRunCredentials,
@@ -767,6 +768,53 @@ describe("turn end handoff", () => {
         onFailure: (stage) => failures.push(stage),
       }),
     ).toBe(false);
+    expect(failures).toEqual(["start"]);
+  });
+
+  // Review (PR #8574 round 9): a start refused while the workspace's starts
+  // were not routed yet (an engine starting in this process) was dropped.
+  test("a renewal start refused until the workspace's starts are routed is retried, bounded", async () => {
+    const base = {
+      db: {} as never,
+      target: handoffTarget(),
+      background: () => background,
+      hasRunningCommand: async () => true,
+      write: async () => "written" as const,
+      startRetryDelaysMs: [10, 20],
+    };
+    const waits: number[] = [];
+    let attempts = 0;
+    expect(
+      await handOffCloudIdentitiesToBackgroundCommands({
+        ...base,
+        start: async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            throw new OrchestratorWorkspaceStartsNotReadyError("start", "workspace-1");
+          }
+          return "started";
+        },
+        sleep: async (ms) => void waits.push(ms),
+      }),
+    ).toBe(true);
+    expect(attempts).toBe(2);
+    expect(waits).toEqual([10]);
+
+    // Still refused after every wait: removal, as for any failed start.
+    const failures: string[] = [];
+    attempts = 0;
+    expect(
+      await handOffCloudIdentitiesToBackgroundCommands({
+        ...base,
+        start: async () => {
+          attempts += 1;
+          throw new OrchestratorWorkspaceStartsNotReadyError("start", "workspace-1");
+        },
+        sleep: async () => undefined,
+        onFailure: (stage) => failures.push(stage),
+      }),
+    ).toBe(false);
+    expect(attempts).toBe(3);
     expect(failures).toEqual(["start"]);
   });
 });

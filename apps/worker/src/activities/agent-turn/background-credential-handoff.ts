@@ -1,5 +1,6 @@
 import type { Database } from "@opengeni/db";
 import { sessionHasRunningBackgroundCommandOnBox } from "@opengeni/db/session-background-commands";
+import { OrchestratorWorkspaceStartsNotReadyError } from "@opengeni/orchestrator";
 import {
   sandboxBackendForSdkBackendId,
   type NormalizedRunCredentialMaterial,
@@ -12,6 +13,14 @@ import {
 } from "../background-command-credentials";
 import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { StartBackgroundCommandCredentialRenewal } from "../types";
+
+/**
+ * Waits between attempts to start the renewal while the workspace's starts
+ * are not routed yet (OrchestratorWorkspaceStartsNotReadyError, a Postgres
+ * engine starting in this process): about 8 s in all. Nothing else starts
+ * the renewal later.
+ */
+export const BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000] as const;
 
 /**
  * At turn end, hand this attempt's renewable cloud identity files (Azure,
@@ -55,6 +64,9 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
   onFailure?: (stage: "lookup" | "write" | "start", error: unknown) => void;
   hasRunningCommand?: typeof sessionHasRunningBackgroundCommandOnBox;
   now?: () => number;
+  /** Waits between refused starts (BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS). */
+  startRetryDelaysMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<boolean> {
   if (!input.start || !input.background || !input.target) return false;
   const { sdkBackendId, sessionState, ...box } = input.target;
@@ -106,12 +118,21 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
   );
   // Nothing was written or carried over: the caller removes the generation.
   if (state.clouds.length === 0) return false;
-  try {
-    await input.start(state);
-    return true;
-  } catch (error) {
-    input.onFailure?.("start", error);
-    return false;
+  const delays = input.startRetryDelaysMs ?? BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS;
+  const sleep = input.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await input.start(state);
+      return true;
+    } catch (error) {
+      // Refused until this process routes the workspace's starts: retry, bounded.
+      if (error instanceof OrchestratorWorkspaceStartsNotReadyError && attempt < delays.length) {
+        await sleep(delays[attempt]!);
+        continue;
+      }
+      input.onFailure?.("start", error);
+      return false;
+    }
   }
 }
 

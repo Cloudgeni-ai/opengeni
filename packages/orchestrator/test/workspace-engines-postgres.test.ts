@@ -89,6 +89,7 @@ describe("orchestrator workspace engines", () => {
     expect(await orchestratorEngineActivation(db, { process: dormant })).toEqual({
       marker: false,
       workspaceIds: [],
+      heldWorkspaceIds: [],
     });
     const first = await requestOrchestratorWorkspaceEngine(operator!.db, {
       workspaceId,
@@ -102,10 +103,13 @@ describe("orchestrator workspace engines", () => {
       engine: "postgres",
     });
     expect(again).toEqual(first);
-    // The dormant check registers the process (engine not running) and sees the list.
+    // The dormant check registers the process (engine not running) and sees
+    // the list. A move still waiting for acknowledgement is not held: it
+    // cannot switch before this process acknowledges it.
     expect(await orchestratorEngineActivation(db, { process: dormant })).toEqual({
       marker: false,
       workspaceIds: [workspaceId],
+      heldWorkspaceIds: [],
     });
 
     const api = proc("api");
@@ -145,6 +149,8 @@ describe("orchestrator workspace engines", () => {
       expect(started.primaryFor(workspaceId)).toBe("temporal");
       const acknowledged = await listOrchestratorWorkspaceEngines(db);
       expect(acknowledged.rows[0]!.effectiveAtMs - acknowledged.nowMs).toBeGreaterThan(9_000);
+      // Acknowledged to switch: held from now on.
+      expect((await orchestratorEngineActivation(db)).heldWorkspaceIds).toEqual([workspaceId]);
       await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("temporal");
       await reachEffective(workspaceId);
@@ -173,6 +179,8 @@ describe("orchestrator workspace engines", () => {
       });
       expect(back).toMatchObject({ engine: "temporal", state: "moving", settledAtMs: null });
       expect(back.effectiveAtMs - back.requestedAtMs).toBeCloseTo(10_000, -1);
+      // Moving back and not switched yet: still held.
+      expect((await orchestratorEngineActivation(db)).heldWorkspaceIds).toEqual([workspaceId]);
       await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       expect(routing.postgresWorkspaces()).toEqual([workspaceId]);
@@ -180,6 +188,12 @@ describe("orchestrator workspace engines", () => {
       await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("temporal");
       expect(routing.postgresWorkspaces()).toEqual([]);
+      // Back on Temporal: listed until forgotten, no longer held.
+      expect(await orchestratorEngineActivation(db)).toEqual({
+        marker: false,
+        workspaceIds: [workspaceId],
+        heldWorkspaceIds: [],
+      });
       // Forgotten only once settled and past the grace period.
       expect(await forgetSettledOrchestratorWorkspaces(db, 0)).toBe(0);
       expect(await settleOrchestratorWorkspaceEngine(db, back)).toBe(true);
@@ -341,7 +355,7 @@ describe("orchestrator workspace engines", () => {
           process: proc("control"),
           warn: (message) => void warnings.push(message),
         }),
-      ).toEqual({ marker: false, workspaceIds: [] });
+      ).toEqual({ marker: false, workspaceIds: [], heldWorkspaceIds: [] });
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain("permission denied");
       await shared!.admin.unsafe(
@@ -352,7 +366,7 @@ describe("orchestrator workspace engines", () => {
           process: proc("control"),
           warn: (message) => void warnings.push(message),
         }),
-      ).toEqual({ marker: false, workspaceIds: [] });
+      ).toEqual({ marker: false, workspaceIds: [], heldWorkspaceIds: [] });
       expect(warnings).toHaveLength(3);
       // The marker must be readable: no acknowledgement gates it, so a process
       // never settles on Temporal only while a marker it cannot read may exist.
@@ -408,6 +422,7 @@ describe("orchestrator workspace engines", () => {
       expect(await orchestratorEngineActivation(db, { process: second, warn })).toEqual({
         marker: false,
         workspaceIds: [],
+        heldWorkspaceIds: [],
       });
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain("cannot read the workspace list (migration 2011)");

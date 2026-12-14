@@ -721,9 +721,17 @@ acknowledged. A process that starts its engine in place acknowledges no
 move until its starts go through the routed client (its plain Temporal
 client does not see a move); that read then waits for the plain starts
 still in flight. A worker counts as routed only once its in-place job
-lanes are open; until then its start of a listed workspace's work fails
-with a retryable error instead of going to Temporal. The switch comes
-10 s after every process acknowledged. A
+lanes are open. Until a process routes its starts (its engine not
+started, still opening, or failing to start), its start of work of a
+workspace its own last check found held (on Postgres, acknowledged to
+switch there, or moving back) fails with a retryable
+`OrchestratorWorkspaceStartsNotReadyError` instead of going to Temporal;
+a background-credential renewal retries it for about 8 s, and the video,
+title and recording sweeps and the next turn's rig refresh start the
+others again. A move still waiting for acknowledgement is not held: it
+cannot switch before this process acknowledges it, after its tracked
+Temporal starts, so those go to Temporal. The switch comes 10 s after
+every process acknowledged. A
 start that hangs therefore holds the move until it ends. The
 per-workspace work count reads the session and dispatch tables by workspace
 and the job table through pg-boss's index of live jobs (filtered by the

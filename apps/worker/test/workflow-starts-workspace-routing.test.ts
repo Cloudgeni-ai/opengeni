@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { WorkflowNotFoundError } from "@temporalio/client";
 import {
+  OrchestratorWorkspaceStartsNotReadyError,
   workspaceRoutedWorkflowStart,
   type OrchestratorRoutedStarter,
 } from "@opengeni/orchestrator";
@@ -9,7 +10,6 @@ import {
   createWorkerWorkflowStarts,
   WORKSPACE_SCOPED_WORKER_STARTS,
   workspaceRoutedWorkerStarts,
-  WorkspaceStartsNotReadyError,
 } from "../src/workflow-starts";
 
 // With a Temporal primary, the worker's non-session starts go to the engine
@@ -134,7 +134,7 @@ describe("worker starts routed by workspace", () => {
     ];
     for (const refusal of refusals) {
       expect(await refusal.catch((error: unknown) => error)).toBeInstanceOf(
-        WorkspaceStartsNotReadyError,
+        OrchestratorWorkspaceStartsNotReadyError,
       );
     }
     expect(temporal.started).toEqual([]);

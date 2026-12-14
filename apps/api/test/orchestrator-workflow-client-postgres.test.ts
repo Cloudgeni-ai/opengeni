@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createDb, type DbClient } from "@opengeni/db";
-import { recordOrchestratorCutoverMarker } from "@opengeni/orchestrator";
+import {
+  OrchestratorWorkspaceStartsNotReadyError,
+  createOrchestratorStartsInFlight,
+  recordOrchestratorCutoverMarker,
+  trackedOrchestratorStarter,
+} from "@opengeni/orchestrator";
+import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -11,6 +17,7 @@ import {
   createOrchestratorApiWorkflowClient,
   type ApiWorkflowClientBundle,
 } from "../src/orchestrator/workflow-client";
+import { createApiNonSessionWorkflowStarts } from "../src/orchestrator/workflow-starts";
 
 // The API's engine composition (docs/postgres-orchestrator.md §2.3, §3) on
 // real PostgreSQL: the default returns the Temporal client untouched, and a
@@ -180,5 +187,105 @@ describe("API workflow client composition", () => {
       await composed.close();
     }
     expect(calls.filter((call) => call === "temporal:close")).toEqual(["temporal:close"]);
+  });
+
+  // Review (PR #8574 round 9): while the dormant API's engine could not
+  // start, its starts of a workspace on Postgres went to Temporal unrouted;
+  // a move still waiting for acknowledgement must keep starting on Temporal.
+  test("a dormant API whose engine cannot start refuses the starts of a workspace on Postgres, and starts a waiting move's on Temporal, tracked", async () => {
+    if (!shared) return;
+    const operator = createDb(shared.adminUrl, { max: 1, searchPath: shared.schema });
+    await shared.admin.unsafe(
+      `delete from ${shared.schema}.orchestrator_cutover_marker; delete from ${shared.schema}.orchestrator_workspace_engines`,
+    );
+    const started: string[] = [];
+    const warnings: string[] = [];
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    let holding = false;
+    const inFlight = createOrchestratorStartsInFlight();
+    // The Temporal client's non-session starts, as createTemporalWorkflowClient builds them.
+    let held: ((workspaceId: string) => boolean) | undefined;
+    const starts = createApiNonSessionWorkflowStarts({
+      settings: testSettings(),
+      db: client!.db,
+      workflow: trackedOrchestratorStarter(
+        {
+          start: async (_type: string, options: { workflowId: string }) => {
+            started.push(options.workflowId);
+            if (holding) await blocked;
+          },
+        } as never,
+        inFlight,
+        (workspaceId) => held?.(workspaceId) ?? false,
+      ),
+    });
+    const fake = fakeTemporal([]);
+    const composed = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({
+        dbSchema: shared.schema,
+        temporalTlsClientCertificateBase64: "!not-base64!",
+        temporalTlsClientPrivateKeyBase64: "!not-base64!",
+      }),
+      db: client!.db,
+      temporal: async () => ({
+        ...fake,
+        client: { ...fake.client, ...starts.client },
+        holdWorkspaceStarts: (hold) => {
+          held = hold;
+        },
+      }),
+      engines: engines.temporalOnlyWatchingMarker,
+      handoverSweepIntervalMs: 0,
+      recheckMs: 25,
+      logger: { warn: (message) => void warnings.push(message) },
+    });
+    const effective = crypto.randomUUID();
+    const waiting = crypto.randomUUID();
+    const deletion = (workspaceId: string) =>
+      composed.client.scheduleTransientObjectDeletion!({
+        workspaceId,
+        objectKeys: ["k"],
+        deleteAfter: new Date(Date.now() + 60_000),
+      });
+    const failures = () =>
+      warnings.filter((message) => message.includes("could not start in this API")).length;
+    try {
+      for (const workspaceId of [effective, waiting]) {
+        await requestOrchestratorWorkspaceEngine(operator.db, { workspaceId, engine: "postgres" });
+      }
+      // One move already switched (every process acknowledged it earlier).
+      await shared.admin.unsafe(
+        `update ${shared.schema}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = $1`,
+        [effective],
+      );
+      // Two failed starts after the switch: the checks before them saw it.
+      const before = failures();
+      const deadline = Date.now() + 10_000;
+      while (failures() < before + 2) {
+        if (Date.now() > deadline) throw new Error(`no failed start: ${warnings.join(" | ")}`);
+        await Bun.sleep(20);
+      }
+      expect(await deletion(effective).catch((error: unknown) => error)).toBeInstanceOf(
+        OrchestratorWorkspaceStartsNotReadyError,
+      );
+      expect(started).toEqual([]);
+      // The waiting move cannot switch before this API acknowledges it, after
+      // the starts it tracks: its start goes to Temporal, counted.
+      holding = true;
+      const waitingStart = deletion(waiting);
+      while (started.length < 1) await Bun.sleep(10);
+      expect(inFlight.count()).toBe(1);
+      release();
+      await waitingStart;
+      expect(inFlight.count()).toBe(0);
+      await deletion(crypto.randomUUID());
+      expect(started).toHaveLength(2);
+    } finally {
+      release();
+      await composed.close();
+      await operator.close();
+      await shared.admin.unsafe(`delete from ${shared.schema}.orchestrator_workspace_engines`);
+    }
   });
 });

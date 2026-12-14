@@ -83,6 +83,7 @@ export {
 export {
   createOrchestratorStartsInFlight,
   OrchestratorStartFenceBusyError,
+  OrchestratorWorkspaceStartsNotReadyError,
   orchestratorStartFence,
   orchestratorStartsInFlight,
   orchestratorStartWorkspaceId,

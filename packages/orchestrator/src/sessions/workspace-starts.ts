@@ -221,20 +221,46 @@ export function createOrchestratorStartsInFlight(): OrchestratorStartsInFlight {
 export const orchestratorStartsInFlight = createOrchestratorStartsInFlight();
 
 /**
+ * A start of a workspace listed to run on the Postgres orchestrator while
+ * this process's starts are not routed by workspace yet (its engine is not
+ * running, or is still opening in place). It must not go to Temporal
+ * unrouted, where it would skip the other-engine check. Retry it.
+ */
+export class OrchestratorWorkspaceStartsNotReadyError extends Error {
+  constructor(what: string, workspaceId: string) {
+    super(
+      `${what} for workspace ${workspaceId} waits: the workspace is listed to run on the Postgres orchestrator, and this process does not route its starts yet; retry it`,
+    );
+    this.name = "OrchestratorWorkspaceStartsNotReadyError";
+  }
+}
+
+/**
  * `workflow` with its `start` counted in `inFlight` (this process's by
  * default): the plain Temporal starter a process uses before its engine runs.
+ * A start whose workspace (orchestratorStartWorkspaceId of its first
+ * argument) `held` names is refused with OrchestratorWorkspaceStartsNotReadyError.
  */
 export function trackedOrchestratorStarter<W extends { start(...args: never[]): Promise<unknown> }>(
   workflow: W,
   inFlight: OrchestratorStartsInFlight = orchestratorStartsInFlight,
+  held?: (workspaceId: string) => boolean,
 ): W {
   return new Proxy(workflow, {
     get(target, property) {
       const value = Reflect.get(target, property, target) as unknown;
       if (typeof value !== "function") return value;
       if (property === "start") {
-        return (...args: never[]) =>
-          inFlight.track(() => (value as (...a: never[]) => Promise<unknown>).apply(target, args));
+        return (...args: never[]) => {
+          const [type, options] = args as unknown as [string, { args?: unknown[] } | undefined];
+          const workspaceId = orchestratorStartWorkspaceId(options?.args?.[0]);
+          if (workspaceId && held?.(workspaceId)) {
+            return Promise.reject(new OrchestratorWorkspaceStartsNotReadyError(type, workspaceId));
+          }
+          return inFlight.track(() =>
+            (value as (...a: never[]) => Promise<unknown>).apply(target, args),
+          );
+        };
       }
       return (value as (...a: unknown[]) => unknown).bind(target);
     },

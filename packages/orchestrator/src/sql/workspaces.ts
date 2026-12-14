@@ -389,6 +389,14 @@ export type OrchestratorEngineActivationState = {
   marker: boolean;
   /** Workspaces listed in orchestrator_workspace_engines (any engine or state). */
   workspaceIds: string[];
+  /**
+   * Listed workspaces whose new work must not start on Temporal unrouted:
+   * on Postgres or acknowledged to switch there, or moving back and not
+   * switched yet. A move to Postgres still waiting for acknowledgement is
+   * not held: it cannot switch before this process acknowledges it, after
+   * the starts it tracks (OrchestratorStartsInFlight).
+   */
+  heldWorkspaceIds: string[];
 };
 
 /**
@@ -405,13 +413,17 @@ export async function orchestratorEngineActivation(
   db: Database,
   input: { process?: OrchestratorProcess; warn?: (message: string) => void } = {},
 ): Promise<OrchestratorEngineActivationState> {
-  type Row = { marker: boolean; workspace_ids: string | null };
+  type Row = { marker: boolean; workspace_ids: string | null; held_ids: string | null };
   const list = sql`(select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines)`;
+  const heldList = sql`(select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines
+    where not ((engine = 'postgres' and not isfinite(effective_at))
+      or (engine = 'temporal' and effective_at <= now())))`;
   const both = sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
-      ${list} as workspace_ids`;
+      ${list} as workspace_ids, ${heldList} as held_ids`;
   const state = (row: Row | undefined): OrchestratorEngineActivationState => ({
     marker: row?.marker === true,
     workspaceIds: row?.workspace_ids ? row.workspace_ids.split(",") : [],
+    heldWorkspaceIds: row?.held_ids ? row.held_ids.split(",") : [],
   });
   // Reported only once the check succeeds: when the marker itself is
   // unreadable the check fails with that cause instead.
@@ -452,11 +464,18 @@ export async function orchestratorEngineActivation(
     // Throws when the marker is the table it cannot read.
     const marker = await orchestratorCutoverMarkerExists(db);
     try {
-      const [row] = await rawRows<Row>(db, sql`select ${list} as workspace_ids`);
-      return state({ marker, workspace_ids: row?.workspace_ids ?? null });
+      const [row] = await rawRows<Row>(
+        db,
+        sql`select ${list} as workspace_ids, ${heldList} as held_ids`,
+      );
+      return state({
+        marker,
+        workspace_ids: row?.workspace_ids ?? null,
+        held_ids: row?.held_ids ?? null,
+      });
     } catch (error) {
       fallBack(error, "the workspace list (migration 2011)");
-      return { marker, workspaceIds: [] };
+      return { marker, workspaceIds: [], heldWorkspaceIds: [] };
     }
   };
   const result = await read();

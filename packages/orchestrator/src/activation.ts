@@ -47,6 +47,11 @@ export type OrchestratorActivation<R> = {
   readonly active: R | undefined;
   /** Workspaces listed at the last check while the engine was not running. */
   listed(): ReadonlySet<string>;
+  /**
+   * Workspaces whose new work must not start on Temporal unrouted, at the
+   * last check (OrchestratorEngineActivationState.heldWorkspaceIds).
+   */
+  held(): ReadonlySet<string>;
   /** The cutover marker existed at the last check. */
   marker(): boolean;
   /**
@@ -88,6 +93,8 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   process?: OrchestratorProcess;
   /** Workspaces the startup read found listed: the engine starts at once for them. */
   listed?: readonly string[];
+  /** Of those, the ones the startup read found held (heldWorkspaceIds). */
+  held?: readonly string[];
   /**
    * The startup read found the cutover marker: the engine starts at once,
    * in place like any other start here, so it never writes the marker and
@@ -114,6 +121,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   let closed = false;
   let consecutiveFailures = 0;
   let listed: ReadonlySet<string> = new Set(input.listed ?? []);
+  let held: ReadonlySet<string> = new Set(input.held ?? []);
   let markerSeen = input.marker === true;
   let checkedAtMs = performance.now();
   const warn = (message: string) => observability?.warn?.(message, { surface: SURFACE });
@@ -189,6 +197,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
         reportSuccess();
         checkedAtMs = performance.now();
         listed = new Set(activation.workspaceIds);
+        held = new Set(activation.heldWorkspaceIds);
         markerSeen = activation.marker;
         if (
           !activation.marker &&
@@ -217,11 +226,13 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     let activation = { marker: false, workspaceIds: [] as string[] };
     try {
       if (input.mode === "marker") {
-        activation = await orchestratorEngineActivation(db, {
+        const read = await orchestratorEngineActivation(db, {
           ...(input.process ? { process: input.process } : {}),
           warn,
         });
+        activation = read;
         listed = new Set(activation.workspaceIds);
+        held = new Set(read.heldWorkspaceIds);
         markerSeen = activation.marker;
         checkedAtMs = performance.now();
       } else {
@@ -277,6 +288,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
         (activation) => {
           reportSuccess();
           listed = new Set(activation.workspaceIds);
+          held = new Set(activation.heldWorkspaceIds);
           markerSeen = activation.marker;
           checkedAtMs = performance.now();
           return true;
@@ -294,6 +306,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       return active;
     },
     listed: () => listed,
+    held: () => held,
     marker: () => markerSeen,
     stale,
     fences: (workspaceId) => {

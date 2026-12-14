@@ -3,10 +3,14 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
 import {
   ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
+  OrchestratorWorkspaceStartsNotReadyError,
+  createOrchestratorStartsInFlight,
   orchestratorPostgresOverdueWork,
   orchestratorPostgresOwnedWork,
   recordOrchestratorCutoverMarker,
+  trackedOrchestratorStarter,
 } from "@opengeni/orchestrator";
+import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
 import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import { waitFor } from "@opengeni/testing/process";
@@ -20,6 +24,7 @@ import {
   createOrchestratorWorkerRuntime,
   ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC,
 } from "../src/orchestrator/runtime";
+import { createWorkerWorkflowStarts, workspaceRoutedWorkerStarts } from "../src/workflow-starts";
 
 // What operators see while the Postgres orchestrator runs, or should
 // (docs/postgres-orchestrator.md §3, §5), without a Temporal server:
@@ -391,5 +396,100 @@ describe("Postgres orchestrator rollout visibility", () => {
       await shared.admin.unsafe(`delete from ${SCHEMA}.orchestrator_cutover_marker`);
     }
     expect(calls).toEqual(["temporal:wake", "temporal:close"]);
+  }, 60_000);
+
+  // Review (PR #8574 round 9): while a dormant worker's engine could not
+  // start, its starts of a workspace on Postgres went to Temporal unrouted;
+  // a move still waiting for acknowledgement must keep starting on Temporal.
+  test("a dormant worker whose engine cannot start refuses the starts of a workspace on Postgres, and starts a waiting move's on Temporal, tracked", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const operator = createDb(shared.adminUrl, { max: 1, searchPath: SCHEMA });
+    await shared.admin.unsafe(
+      `delete from ${SCHEMA}.orchestrator_cutover_marker; delete from ${SCHEMA}.orchestrator_workspace_engines`,
+    );
+    const effective = crypto.randomUUID();
+    const waiting = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    for (const workspaceId of [effective, waiting]) {
+      await requestOrchestratorWorkspaceEngine(operator.db, { workspaceId, engine: "postgres" });
+    }
+    // One move already switched (every process acknowledged it earlier).
+    await shared.admin.unsafe(
+      `update ${SCHEMA}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = $1`,
+      [effective],
+    );
+    const seen = capture();
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "turn",
+      // Invalid TLS material: the engine's own Temporal connection fails.
+      settings: testSettings({
+        dbSchema: SCHEMA,
+        orchestrator: "temporal",
+        orchestratorDrain: "auto",
+        temporalTlsClientCertificateBase64: "!not-base64!",
+        temporalTlsClientPrivateKeyBase64: "!not-base64!",
+      }),
+      db,
+      markerRecheckMs: 50,
+      observability: seen.observability,
+    });
+    const started: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let holding = false;
+    const inFlight = createOrchestratorStartsInFlight();
+    // The worker entry's Temporal client: its starts counted while in flight.
+    const temporal = trackedOrchestratorStarter(
+      {
+        start: async (_type: string, options: { workflowId: string }) => {
+          started.push(options.workflowId);
+          if (holding) await held;
+        },
+      },
+      inFlight,
+    );
+    // The worker entry's wiring (apps/worker/src/index.ts): no job starts
+    // while the engine is not running.
+    const starts = workspaceRoutedWorkerStarts(
+      createWorkerWorkflowStarts({ temporalTaskQueue: "opengeni" }, temporal as never),
+      () => undefined,
+      (workspaceId) => runtime!.startsHeld!(workspaceId),
+    );
+    const title = (workspaceId: string) =>
+      starts.startSessionTitleWorkflow!({
+        accountId: crypto.randomUUID(),
+        workspaceId,
+        operationId: crypto.randomUUID(),
+      });
+    try {
+      await waitFor(
+        () =>
+          seen.lines.filter((line) => line.message.includes("could not start in this process"))
+            .length >= 2,
+        { timeoutMs: 10_000 },
+      );
+      expect(runtime!.engines.postgres).toBe(false);
+      expect(await title(effective).catch((error: unknown) => error)).toBeInstanceOf(
+        OrchestratorWorkspaceStartsNotReadyError,
+      );
+      expect(started).toEqual([]);
+      // The waiting move cannot switch before this process acknowledges it,
+      // after the starts it tracks: its start goes to Temporal, counted.
+      holding = true;
+      const waitingStart = title(waiting);
+      await waitFor(() => started.length === 1, { timeoutMs: 5_000 });
+      expect(inFlight.count()).toBe(1);
+      release();
+      expect(await waitingStart).toBe("started");
+      expect(inFlight.count()).toBe(0);
+      expect(await title(other)).toBe("started");
+      expect(started).toHaveLength(2);
+    } finally {
+      release();
+      await runtime!.close();
+      await operator.close();
+      await shared.admin.unsafe(`delete from ${SCHEMA}.orchestrator_workspace_engines`);
+    }
   }, 60_000);
 });

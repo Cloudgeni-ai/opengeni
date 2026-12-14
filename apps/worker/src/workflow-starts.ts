@@ -1,5 +1,8 @@
 import type { Settings } from "@opengeni/config";
-import { orchestratorStartWorkspaceId } from "@opengeni/orchestrator";
+import {
+  OrchestratorWorkspaceStartsNotReadyError,
+  orchestratorStartWorkspaceId,
+} from "@opengeni/orchestrator";
 import { type WorkflowClient, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
 import { rigProviderImageRefreshWorkflowId } from "./activities/rig-provider-image-refresh";
 import type {
@@ -48,26 +51,13 @@ type WorkspaceScopedWorkerStarts = Pick<
 >;
 
 /**
- * A start of a workspace listed to run on the Postgres orchestrator while
- * the engine runs but the worker's job starts are not open yet (an engine
- * starting in place): it must not go to Temporal unrouted. Retry it.
- */
-export class WorkspaceStartsNotReadyError extends Error {
-  constructor(name: string, workspaceId: string) {
-    super(
-      `${name} for workspace ${workspaceId} waits for the Postgres orchestrator's job starts, which are still opening in place; retry it`,
-    );
-    this.name = "WorkspaceStartsNotReadyError";
-  }
-}
-
-/**
  * With a Temporal primary (docs/postgres-orchestrator.md §3.1): each
  * workspace-scoped start goes through `workspaceStarts()` (the starts routed
  * by workspace) while the Postgres engine runs, else through `temporal`. A
  * start Temporal lacks stays absent. While `workspaceStarts()` is not set
  * yet, a start whose workspace `pending` names fails with
- * WorkspaceStartsNotReadyError instead of going to `temporal`.
+ * OrchestratorWorkspaceStartsNotReadyError instead of going to `temporal`
+ * (the engine is not running, or its job starts are still opening in place).
  */
 export function workspaceRoutedWorkerStarts(
   temporal: Partial<WorkspaceScopedWorkerStarts>,
@@ -83,7 +73,7 @@ export function workspaceRoutedWorkerStarts(
       if (starts) return await (starts[name] as (input: unknown) => Promise<unknown>)(input);
       const workspaceId = orchestratorStartWorkspaceId(input);
       if (workspaceId && pending?.(workspaceId)) {
-        throw new WorkspaceStartsNotReadyError(name, workspaceId);
+        throw new OrchestratorWorkspaceStartsNotReadyError(name, workspaceId);
       }
       return await temporalStart(input);
     };

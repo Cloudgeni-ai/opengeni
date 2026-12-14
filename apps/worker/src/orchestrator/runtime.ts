@@ -202,6 +202,13 @@ export type OrchestratorWorkerRuntime = {
    */
   onActivated?(start: () => Promise<{ close: () => Promise<void> }>): void;
   /**
+   * Dormant runtimes: whether a start of the workspace's work must wait
+   * while the worker's in-place job starts are not open (the engine is not
+   * running, or still opening): the workspace is held in the dormant check's
+   * view (on Postgres, acknowledged to switch there, or moving back).
+   */
+  startsHeld?(workspaceId: string): boolean;
+  /**
    * A runtime started in place: the dormant runtime now routes every start
    * through it, so its routing may acknowledge moves (awaitPublish).
    */
@@ -784,7 +791,11 @@ async function createDormantOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput,
   engines: OrchestratorEngines,
   mode: "marker" | "drain_disabled",
-  found: { marker: boolean; workspaceIds: readonly string[] } = { marker: false, workspaceIds: [] },
+  found: {
+    marker: boolean;
+    workspaceIds: readonly string[];
+    heldWorkspaceIds?: readonly string[];
+  } = { marker: false, workspaceIds: [] },
 ): Promise<OrchestratorWorkerRuntime> {
   const { settings, observability } = input;
   let closed = false;
@@ -824,6 +835,7 @@ async function createDormantOrchestratorWorkerRuntime(
     recheckMs: input.markerRecheckMs ?? ORCHESTRATOR_ACTIVATION_RECHECK_MS,
     ...(input.process ? { process: input.process } : {}),
     listed: found.workspaceIds,
+    held: found.heldWorkspaceIds ?? [],
     marker: found.marker,
     where: "this process",
     ...(observability ? { observability } : {}),
@@ -1010,6 +1022,7 @@ async function createDormantOrchestratorWorkerRuntime(
     },
     primaryFor: (workspaceId) => active()?.primaryFor(workspaceId) ?? engines.primary,
     listed: (workspaceId) => active()?.listed(workspaceId) ?? false,
+    startsHeld: (workspaceId) => mode === "marker" && activation.held().has(workspaceId),
     ...(mode === "marker"
       ? {
           onActivated: (start: () => Promise<{ close: () => Promise<void> }>) => {

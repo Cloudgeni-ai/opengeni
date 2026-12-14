@@ -337,6 +337,7 @@ suite("per-workspace engine selection", () => {
         expect(await orchestratorEngineActivation(db)).toEqual({
           marker: false,
           workspaceIds: [],
+          heldWorkspaceIds: [],
         });
       }
       expect(lines.filter((line) => line.includes("stopping it in this process"))).toHaveLength(2);
