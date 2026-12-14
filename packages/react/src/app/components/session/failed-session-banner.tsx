@@ -31,6 +31,7 @@ import {
   CARD_VERIFIED_EVENT,
   SANDBOX_CARD_REQUIRED_CODE,
   takeCardContinue,
+  type CardVerificationClient,
 } from "../../lib/card-verification";
 import {
   SandboxRecoveryActions,
@@ -156,6 +157,12 @@ export function FailedSessionBanner({
     ? (workspaces.find((workspace) => workspace.id === workspaceId)?.accountId ?? null)
     : null;
   useContinueAfterCard(showPurchasePrompts && cardRequired, sessionId, actions?.onRetry);
+  // Once the card is there (added from here, from Billing, or no longer
+  // needed) the turn is still failed: Retry takes the place of Add a card.
+  const cardSettled = useCardSettled(
+    showPurchasePrompts && cardRequired ? appContext?.client : null,
+    cardAccountId,
+  );
   // Offer the switch until the composer selects a model that can run. An
   // own-key or API stop has one fix, never another model.
   const switchTo =
@@ -188,7 +195,11 @@ export function FailedSessionBanner({
         : showPurchasePrompts && creditRefusal && !offerCredits
           ? // Without billing access the one fix is asking an owner.
             creditRefusalHeadline(t, creditRefusal, false)
-          : reason;
+          : cardSettled
+            ? `${cardSettled === "verified" ? "Card added." : "A card is no longer needed."}${
+                actions ? " Retry to continue." : ""
+              }`
+            : reason;
   // The timeline leaves this failure's text to the banner: keep the recorded
   // text reachable, including where the headline replaced it (Codex usage).
   const shownDetail = detailBeyondHeadline(headline, detail ?? (codexUsageFailure ? reason : null));
@@ -206,6 +217,10 @@ export function FailedSessionBanner({
   // once the limit resets. Another model from the picker continues at once.
   const retryActions = machineAllow ? (
     <AllowMachineButton action={machineAllow} />
+  ) : cardRequired && cardSettled ? (
+    trackedActions ? (
+      <FailedSessionActions {...trackedActions} />
+    ) : null
   ) : cardRequired ? (
     showPurchasePrompts ? (
       <AddCardButton
@@ -365,6 +380,43 @@ function useContinueAfterCard(
     window.addEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
     return () => window.removeEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
   }, [cardRequired, sessionId]);
+}
+
+/**
+ * Whether the organization has its card by now (verified, or no longer
+ * needed), read again whenever this page hears one was verified.
+ */
+function useCardSettled(
+  client: CardVerificationClient | null | undefined,
+  accountId: string | null,
+): "verified" | "not_needed" | null {
+  const [settled, setSettled] = useState<"verified" | "not_needed" | null>(null);
+  useEffect(() => {
+    if (!client || !accountId) return;
+    // Only the newest read counts: an older one may answer after it.
+    let newest = 0;
+    let active = true;
+    const load = () => {
+      const read = ++newest;
+      client
+        .getBillingCardVerification({ accountId })
+        .then((status) => {
+          if (active && read === newest) {
+            setSettled(status.verified ? "verified" : status.required ? null : "not_needed");
+          }
+        })
+        .catch(() => {
+          // Unknown: Add a card stays, and setup explains a refusal.
+        });
+    };
+    load();
+    window.addEventListener(CARD_VERIFIED_EVENT, load);
+    return () => {
+      active = false;
+      window.removeEventListener(CARD_VERIFIED_EVENT, load);
+    };
+  }, [client, accountId]);
+  return settled;
 }
 
 /** The banner's one unblocking action is the primary; next to Connect it is the outline. */

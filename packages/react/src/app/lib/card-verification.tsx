@@ -173,11 +173,16 @@ function writeCardContinue(value: CardContinue | null): void {
   }
 }
 
-/** This chat's own checkout, once it returned verified and while it is recent. */
+/**
+ * This chat's own checkout, once it returned verified. One nobody acted on
+ * lapses half an hour after the press, so an old checkout never surprises a
+ * chat much later. One whose message was already offered or tried stays, with
+ * its request, until the server takes that message.
+ */
 function confirmedCardContinue(sessionId: string): CardContinue | null {
   const pending = readCardContinue();
   if (!pending || pending.sessionId !== sessionId || !pending.confirmed) return null;
-  if (Date.now() - pending.at < CONTINUE_FRESH_MS) return pending;
+  if (pending.tried || Date.now() - pending.at < CONTINUE_FRESH_MS) return pending;
   writeCardContinue(null);
   return null;
 }

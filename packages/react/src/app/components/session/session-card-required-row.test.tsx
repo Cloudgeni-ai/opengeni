@@ -254,6 +254,47 @@ test("a reload after an unclear send failure offers Continue with the same reque
   await act(async () => after.root.unmount());
 });
 
+test("a continuation that was already tried is kept however long the outage lasts", async () => {
+  const attempt = await chatCheckout(sessionId, true);
+  sendMessage.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  status = { ...status, verified: true };
+  const first = await render();
+  await act(async () => first.root.unmount());
+  document.body.replaceChildren();
+  // The page loads again long after the press.
+  const kept = JSON.parse(window.sessionStorage.getItem("opengeni:card-continue")!);
+  window.sessionStorage.setItem(
+    "opengeni:card-continue",
+    JSON.stringify({ ...kept, at: kept.at - 24 * 60 * 60_000 }),
+  );
+  const { host, root } = await render();
+  const button = host.querySelector("button");
+  expect(button?.textContent).toBe("Continue");
+  await act(async () => button?.click());
+  expect(sendMessage.mock.calls.at(-1)).toEqual([
+    workspaceId,
+    sessionId,
+    { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: attempt },
+  ]);
+  await act(async () => root.unmount());
+});
+
+test("a verified checkout nobody acted on lapses after half an hour", async () => {
+  await chatCheckout(sessionId, true);
+  const kept = JSON.parse(window.sessionStorage.getItem("opengeni:card-continue")!);
+  window.sessionStorage.setItem(
+    "opengeni:card-continue",
+    JSON.stringify({ ...kept, at: kept.at - 31 * 60_000 }),
+  );
+  status = { ...status, verified: true };
+  const { host, root } = await render();
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(host.querySelector("button")).toBeNull();
+  await act(async () => root.unmount());
+});
+
 test("a reload after a refused send offers Continue, built anew under the same id", async () => {
   const attempt = await chatCheckout(sessionId, true);
   sendMessage.mockImplementationOnce(async () => {
