@@ -102,6 +102,7 @@ import {
   newlyWaitingConversation,
   useSiteChatOpen,
   useSiteChatPanelLayout,
+  useSiteChatStacked,
   type SiteChatPanelLayout,
 } from "../lib/site-chat-panel";
 import { useRecordSiteOpened } from "../lib/site-opened";
@@ -342,6 +343,9 @@ export function SiteViewRoute({
   }, [navigate, publishingSearch, setFullScreen, siteId, siteKey, workspaceId]);
   // Back from the form returns focus to the control that opened it.
   const siteColumn = useRef<HTMLDivElement>(null);
+  // In a narrow pane the chat goes below the Site, as in a narrow window.
+  const frame = useRef<HTMLDivElement>(null);
+  const stacked = useSiteChatStacked(frame);
   const returnFocus = useRef(false);
   // Opened from this Site in this tab: going back is the browser's Back, so
   // the history doesn't keep the form. Opened by link: back replaces it.
@@ -490,11 +494,12 @@ export function SiteViewRoute({
   const showChatButton = artifact && !chatOpen ? <ShowChatButton onClick={showChat} /> : null;
   return (
     <div
+      ref={frame}
       className={cn(
         "flex min-h-0 min-w-0 flex-1 max-lg:flex-col",
         // The chat on the left: the Site keeps its place in the page, so
         // moving the chat neither reloads the Site nor restarts the chat.
-        layout.position === "left" && "lg:flex-row-reverse",
+        stacked ? "flex-col" : layout.position === "left" && "lg:flex-row-reverse",
       )}
       data-workspace-scroll-owner="self-managed"
       data-site-chat-position={layout.position}
@@ -630,6 +635,7 @@ export function SiteViewRoute({
             artifactsReturn={back}
             layout={layout}
             updateLayout={updateLayout}
+            stacked={stacked}
             open={chatOpen}
             onOpen={setChatOpen}
             onHide={hideChat}
@@ -675,6 +681,7 @@ export function AppPageChat({
   live,
   layout,
   updateLayout,
+  stacked,
   open,
   onOpen,
   onHide,
@@ -684,6 +691,8 @@ export function AppPageChat({
   live: SiteLiveVersion;
   layout: SiteChatPanelLayout;
   updateLayout: (patch: Partial<SiteChatPanelLayout>) => void;
+  /** Below the app, in a frame too narrow for both side by side. */
+  stacked?: boolean;
   open: boolean;
   onOpen: (open: boolean) => void;
   onHide: () => void;
@@ -712,6 +721,7 @@ export function AppPageChat({
       choose={choose}
       layout={layout}
       updateLayout={updateLayout}
+      stacked={stacked}
       open={open}
       onOpen={onOpen}
       onHide={onHide}
@@ -1010,6 +1020,7 @@ function SiteChatPanel({
   onHide,
   onHasConversations,
   agentModel,
+  stacked = false,
   onEvent,
   choose,
 }: {
@@ -1030,6 +1041,8 @@ function SiteChatPanel({
   /** Width and side, remembered per person; shared with the Site beside it. */
   layout: SiteChatPanelLayout;
   updateLayout: (patch: Partial<SiteChatPanelLayout>) => void;
+  /** Below the Site, in a frame too narrow for both side by side. */
+  stacked?: boolean | undefined;
   /** Whether the chat shows; closed, it stays mounted and the Site has the width. */
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -1344,31 +1357,39 @@ function SiteChatPanel({
       hidden={!open}
       style={{ [WIDTH_VARIABLE]: `${width}px` } as CSSProperties}
       data-position={layout.position}
+      data-stacked={stacked ? "" : undefined}
       className={cn(
-        "relative flex min-h-0 shrink-0 flex-col border-border bg-bg lg:w-(--og-site-chat-width) max-lg:h-[55%] max-lg:w-full max-lg:border-t",
-        left ? "lg:border-r" : "lg:border-l",
+        "relative flex min-h-0 shrink-0 flex-col border-border bg-bg",
+        stacked
+          ? "h-[55%] w-full border-t"
+          : cn(
+              "lg:w-(--og-site-chat-width) max-lg:h-[55%] max-lg:w-full max-lg:border-t",
+              left ? "lg:border-r" : "lg:border-l",
+            ),
         // Hidden, not unmounted: the conversation keeps its place and stream.
         !open && "hidden",
       )}
     >
-      <ResizeHandle
-        label="Resize chat"
-        controls={panelId}
-        value={width}
-        min={SITE_CHAT_MIN_WIDTH}
-        max={maxWidth}
-        // The edge toward the Site: dragging toward it widens the chat.
-        edge={left ? "end" : "start"}
-        // Live while dragging without re-rendering the conversation.
-        onResize={(next) => panel.current?.style.setProperty(WIDTH_VARIABLE, `${next}px`)}
-        onResizeEnd={(next) => {
-          panel.current?.style.setProperty(WIDTH_VARIABLE, `${next}px`);
-          updateLayout({ width: next });
-        }}
-        onReset={() => updateLayout({ width: SITE_CHAT_DEFAULT_WIDTH })}
-        onCollapse={onHide}
-        className="max-lg:hidden"
-      />
+      {stacked ? null : (
+        <ResizeHandle
+          label="Resize chat"
+          controls={panelId}
+          value={width}
+          min={SITE_CHAT_MIN_WIDTH}
+          max={maxWidth}
+          // The edge toward the Site: dragging toward it widens the chat.
+          edge={left ? "end" : "start"}
+          // Live while dragging without re-rendering the conversation.
+          onResize={(next) => panel.current?.style.setProperty(WIDTH_VARIABLE, `${next}px`)}
+          onResizeEnd={(next) => {
+            panel.current?.style.setProperty(WIDTH_VARIABLE, `${next}px`);
+            updateLayout({ width: next });
+          }}
+          onReset={() => updateLayout({ width: SITE_CHAT_DEFAULT_WIDTH })}
+          onCollapse={onHide}
+          className="max-lg:hidden"
+        />
+      )}
       {anyChat ? (
         <SiteChatHeader
           workspaceId={workspaceId}
@@ -1377,6 +1398,7 @@ function SiteChatPanel({
           own={list.sessions}
           canCreate={canCreate}
           left={left}
+          stacked={stacked}
           panelId={panelId}
           onChoose={(sessionId) => toSite({ conversation: sessionId })}
           onNew={startNew}
@@ -1441,7 +1463,10 @@ function SiteChatPanel({
             size="icon-sm"
             aria-label={left ? "Move chat to right" : "Move chat to left"}
             title={left ? "Move chat to right" : "Move chat to left"}
-            className="text-fg-muted hover:text-fg pointer-coarse:size-11 max-lg:hidden"
+            className={cn(
+              "text-fg-muted hover:text-fg pointer-coarse:size-11 max-lg:hidden",
+              stacked && "hidden",
+            )}
             onClick={() => updateLayout({ position: left ? "right" : "left" })}
           >
             <ArrowLeftRightIcon aria-hidden="true" className="size-4" />
@@ -1552,6 +1577,7 @@ function SiteChatHeader({
   own,
   canCreate,
   left,
+  stacked,
   panelId,
   onChoose,
   onNew,
@@ -1564,6 +1590,7 @@ function SiteChatHeader({
   own: readonly SessionListResponse["sessions"][number][];
   canCreate: boolean;
   left: boolean;
+  stacked: boolean;
   panelId: string;
   onChoose: (sessionId: string) => void;
   onNew: () => void;
@@ -1686,10 +1713,12 @@ function SiteChatHeader({
             </>
           ) : null}
           {/* Beside the app only on wide screens; narrower ones stack the chat below. */}
-          <DropdownMenuItem className="max-lg:hidden" onSelect={onMove}>
-            <ArrowLeftRightIcon aria-hidden="true" />
-            {left ? "Move to the right" : "Move to the left"}
-          </DropdownMenuItem>
+          {stacked ? null : (
+            <DropdownMenuItem className="max-lg:hidden" onSelect={onMove}>
+              <ArrowLeftRightIcon aria-hidden="true" />
+              {left ? "Move to the right" : "Move to the left"}
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <Button

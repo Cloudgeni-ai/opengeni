@@ -497,9 +497,9 @@ export function ActionsProvider(props: { children: ReactNode }) {
       paneSides,
       movePane: (side) => {
         const bench = workbenchRef.current;
-        if (!bench?.splitShown) return;
+        if (!bench?.splitShown || !bench.room) return;
         const id = bench.focusedPaneRef();
-        const target = paneBeside(bench.layout, id, side);
+        const target = paneBeside(bench.layout, id, side, bench.room);
         if (target) bench.movePane(id, target, side);
       },
     }),

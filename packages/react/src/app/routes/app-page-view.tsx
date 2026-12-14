@@ -21,7 +21,7 @@ import { useAppearance } from "../lib/appearance";
 import { useConsoleSiteToolBridge, useConsoleSiteViewer } from "../lib/console-site";
 import { useNavigate } from "../lib/navigation";
 import { hasWorkspacePermission } from "../lib/permissions";
-import { useSiteChatPanelLayout } from "../lib/site-chat-panel";
+import { useSiteChatPanelLayout, useSiteChatStacked } from "../lib/site-chat-panel";
 import { useRecordSiteOpened } from "../lib/site-opened";
 import { useSiteLiveVersion } from "../lib/site-live-version";
 import { cn } from "../lib/utils";
@@ -100,6 +100,8 @@ export function AppPage({
   // Mounted on first open, then kept (hidden) so its conversation stays.
   const [chatMounted, setChatMounted] = useState(false);
   const page = useRef<HTMLDivElement>(null);
+  // In a narrow pane the chat goes below the app, as in a narrow window.
+  const stacked = useSiteChatStacked(page);
   const [focus, setFocus] = useState<"show" | "hide" | null>(null);
   const openChat = useCallback(() => {
     setChatMounted(true);
@@ -218,7 +220,7 @@ export function AppPage({
       data-app-page-layout=""
       className={cn(
         "flex min-h-0 min-w-0 flex-1 max-lg:flex-col",
-        layout.position === "left" && "lg:flex-row-reverse",
+        stacked ? "flex-col" : layout.position === "left" && "lg:flex-row-reverse",
       )}
     >
       {/* Each time the app comes back on screen counts as opening it (Recent apps). */}
@@ -312,6 +314,7 @@ export function AppPage({
               live={live}
               layout={layout}
               updateLayout={updateLayout}
+              stacked={stacked}
               open={chatOpen}
               onOpen={onChatOpen}
               onHide={hideChat}

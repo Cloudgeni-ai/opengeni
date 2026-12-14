@@ -620,6 +620,8 @@ describe("remembering", () => {
 });
 
 describe("replacing and keyboard moves", () => {
+  const WIDE = { width: 1600, height: 900 };
+
   test("replacing a pane in a smaller window keeps an unrelated hidden pane", () => {
     const saved: LayoutNode = {
       type: "split",
@@ -676,16 +678,46 @@ describe("replacing and keyboard moves", () => {
       ],
       sizes: [0.5, 0.5],
     };
-    expect(paneBeside(tree, PAGE_PANE_ID, "left")).toBe("x");
-    expect(paneBeside(tree, PAGE_PANE_ID, "top")).toBe("y");
-    expect(paneBeside(tree, PAGE_PANE_ID, "right")).toBeNull();
-    expect(paneBeside(tree, PAGE_PANE_ID, "bottom")).toBeNull();
-    expect(paneBeside(tree, "x", "right")).not.toBeNull();
-    expect(paneBeside(tree, "x", "left")).toBeNull();
-    expect(paneBeside(SINGLE_PAGE, PAGE_PANE_ID, "left")).toBeNull();
+    expect(paneBeside(tree, PAGE_PANE_ID, "left", WIDE)).toBe("x");
+    expect(paneBeside(tree, PAGE_PANE_ID, "top", WIDE)).toBe("y");
+    expect(paneBeside(tree, PAGE_PANE_ID, "right", WIDE)).toBeNull();
+    expect(paneBeside(tree, PAGE_PANE_ID, "bottom", WIDE)).toBeNull();
+    expect(paneBeside(tree, "x", "right", WIDE)).not.toBeNull();
+    expect(paneBeside(tree, "x", "left", WIDE)).toBeNull();
+    expect(paneBeside(SINGLE_PAGE, PAGE_PANE_ID, "left", WIDE)).toBeNull();
     // Moving the page up past y swaps them in their column; left past x leaves it.
     expect(shape(movePane(tree, PAGE_PANE_ID, "y", "top"))).toBe("row(x,col(P,y))");
     expect(shape(movePane(tree, PAGE_PANE_ID, "x", "left"))).toBe("row(P,x,y)");
+  });
+
+  test("the pane beside is the one on screen, minimum sizes included", () => {
+    // Two columns of two; the right one's 5% / 95% shares show as 220 / 220.
+    const tree: LayoutNode = {
+      type: "split",
+      id: "r",
+      direction: "row",
+      children: [
+        {
+          type: "split",
+          id: "a",
+          direction: "column",
+          children: [SINGLE_PAGE, leaf("b", chat(CHAT_A))],
+          sizes: [0.5, 0.5],
+        },
+        {
+          type: "split",
+          id: "c",
+          direction: "column",
+          children: [leaf("d", chat(CHAT_B)), leaf("e", chat(CHAT_C))],
+          sizes: [0.05, 0.95],
+        },
+      ],
+      sizes: [0.5, 0.5],
+    };
+    const room = { width: 1100, height: 440 };
+    expect(paneBeside(tree, PAGE_PANE_ID, "right", room)).toBe("d");
+    expect(paneBeside(tree, "b", "right", room)).toBe("e");
+    expect(paneBeside(tree, "d", "left", room)).toBe(PAGE_PANE_ID);
   });
 
   test("⌘K offers a move only where it changes the arrangement and still fits", () => {

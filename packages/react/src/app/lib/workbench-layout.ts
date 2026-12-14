@@ -377,13 +377,22 @@ export function placeInWhole(
 /**
  * The pane beside `id` on `side`, sharing the longest stretch of that edge,
  * if one does: where moving the pane that way from the keyboard puts it.
+ * Measured as the panes show in `room` (minimum sizes included), so the
+ * neighbour is the one the person sees there.
  */
-export function paneBeside(root: LayoutNode, id: string, side: Edge): string | null {
-  const spans = new Map<string, Span>();
-  unitSpans(root, { x: 0, y: 0, width: 1, height: 1 }, spans);
+export function paneBeside(
+  root: LayoutNode,
+  id: string,
+  side: Edge,
+  room: { width: number; height: number },
+): string | null {
+  const spans = new Map<string, Span>(
+    layoutRects(root, room.width, room.height).panes.map((pane) => [pane.id, pane]),
+  );
   const at = spans.get(id);
   if (!at) return null;
-  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  // Neighbours meet across a divider a pixel or two wide.
+  const near = (a: number, b: number) => Math.abs(a - b) <= 4;
   let best: { id: string; overlap: number } | null = null;
   for (const [other, span] of spans) {
     if (other === id) continue;
@@ -400,7 +409,7 @@ export function paneBeside(root: LayoutNode, id: string, side: Edge): string | n
       side === "left" || side === "right"
         ? Math.min(at.y + at.height, span.y + span.height) - Math.max(at.y, span.y)
         : Math.min(at.x + at.width, span.x + span.width) - Math.max(at.x, span.x);
-    if (overlap > 1e-6 && (!best || overlap > best.overlap)) best = { id: other, overlap };
+    if (overlap > 4 && (!best || overlap > best.overlap)) best = { id: other, overlap };
   }
   return best?.id ?? null;
 }
@@ -419,7 +428,7 @@ export function paneMoveSides(
 ): Edge[] {
   if (!room) return [];
   return EDGES.filter((side) => {
-    const target = paneBeside(root, id, side);
+    const target = paneBeside(root, id, side, room);
     if (!target) return false;
     const moved = movePane(root, id, target, side);
     return moved !== root && fits(moved, room.width, room.height);
