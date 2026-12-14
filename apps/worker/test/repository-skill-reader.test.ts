@@ -1,17 +1,14 @@
 // Regression (December 2026): a chat's first repository arriving mid-chat
 // added repository_skill_read to the request's tools, so that request lost
 // the provider's prompt cache. A chat whose prompt epoch began without the
-// reader now keeps it behind search (or out) until its next epoch.
+// reader now keeps it behind search (or out), across compactions too.
 import { describe, expect, test } from "bun:test";
 import type { SessionPromptEpoch } from "@opengeni/db";
-import {
-  repositorySkillReaderMode,
-  repositorySkillReaderState,
-} from "../src/activities/agent-turn/repository-skill-reader";
+import { repositorySkillReaderMode } from "../src/activities/agent-turn/repository-skill-reader";
 
-function epoch(names: string[]) {
+function epoch(names: string[], generation = 1) {
   return {
-    generation: 1,
+    generation,
     modelKey: "m",
     instructions: "system",
     tools: JSON.stringify(
@@ -41,7 +38,7 @@ describe("repository_skill_read in a chat whose epoch began without it", () => {
     ).toBe("files");
   });
 
-  test("listed when the epoch has it or this request starts one", () => {
+  test("listed when the epoch has it, or the chat has none on this model (new chat, model switch)", () => {
     expect(
       repositorySkillReaderMode({
         epoch: epoch([...NEW_CHAT, "repository_skill_read"]),
@@ -58,10 +55,20 @@ describe("repository_skill_read in a chat whose epoch began without it", () => {
     ).toBe("listed");
   });
 
-  test("a compaction inside the turn lists it from the new epoch's first request", () => {
-    const state = repositorySkillReaderState("searchable");
-    expect(state.current()).toBe("searchable");
-    state.epochRestarted();
-    expect(state.current()).toBe("listed");
+  test("after a compaction the previous history's epoch decides: the tool list stays the same", () => {
+    // The worker reads the newest epoch on the model (readLatestSessionPromptEpoch):
+    // the previous history's until the new history's first request settles.
+    // Listing the reader there would change the tools of a prefix that is
+    // otherwise byte-identical across the compaction.
+    for (const searchRouterPresent of [true, false])
+      expect(repositorySkillReaderMode({ epoch: epoch(NEW_CHAT, 0), searchRouterPresent })).toBe(
+        searchRouterPresent ? "searchable" : "files",
+      );
+    expect(
+      repositorySkillReaderMode({
+        epoch: epoch([...NEW_CHAT, "repository_skill_read"], 0),
+        searchRouterPresent: true,
+      }),
+    ).toBe("listed");
   });
 });

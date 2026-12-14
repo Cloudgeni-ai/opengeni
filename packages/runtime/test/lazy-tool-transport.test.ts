@@ -1879,11 +1879,7 @@ describe("generic lazy tool dispatch", () => {
   });
 
   test("repository_skill_read is searchable when the chat's epoch began without it", async () => {
-    const build = (
-      withReader: boolean,
-      searchable: boolean | (() => boolean),
-      routerExpected = true,
-    ) => {
+    const build = (withReader: boolean, searchable: boolean, routerExpected = true) => {
       const exec = firstPartyTool("exec_command", "Run a shell command in the sandbox");
       const skillSave = firstPartyTool("skill_save", "Save workspace Skill file changes");
       const reader = firstPartyTool("repository_skill_read", "Read live repository Skill files");
@@ -1952,13 +1948,12 @@ describe("generic lazy tool dispatch", () => {
       false,
     );
 
-    // Read at each refresh: after a compaction inside the turn the new
-    // epoch's first request lists it.
-    let stillSearchable = true;
-    const compacting = build(true, () => stillSearchable);
-    expect(await requestTools(compacting)).toBe(before);
-    stillSearchable = false;
-    expect(await requestTools(compacting)).toContain('"repository_skill_read"');
+    // A compaction inside the turn keeps the agent: the new epoch's first
+    // request sends the same tools. A separate compaction turn builds a new
+    // runtime with the mode the previous epoch gives (still searchable), so
+    // its next request does too (repository-skill-reader.ts).
+    expect(await requestTools(searchable)).toBe(before);
+    expect(await requestTools(build(true, true))).toBe(before);
   });
 
   test("tool_result_read is searchable for earlier sessions and listed for revision 2", async () => {

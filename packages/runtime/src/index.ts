@@ -849,8 +849,7 @@ import {
 } from "./model-provider";
 import {
   workspaceSkills,
-  repositorySkillReaderOf,
-  type RepositorySkillReaderOption,
+  type RepositorySkillReaderMode,
   type RepositorySkillsIndex,
   type WorkspaceSkillSearchPath,
 } from "./workspace-skills";
@@ -861,11 +860,7 @@ import {
   type RepositorySkillsContextState,
 } from "./repository-skills-context";
 export { REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES } from "./workspace-skills";
-export type {
-  RepositorySkillReaderMode,
-  RepositorySkillReaderOption,
-  RepositorySkillsIndex,
-} from "./workspace-skills";
+export type { RepositorySkillReaderMode, RepositorySkillsIndex } from "./workspace-skills";
 export type {
   HistoryWithRepositorySkills,
   PublishRepositorySkills,
@@ -2897,7 +2892,7 @@ export type BuildAgentOptions = {
    * search this turn) leaves it out, so the index says to read SKILL.md with
    * file tools. See docs/prompt-epochs.md.
    */
-  repositorySkillReader?: RepositorySkillReaderOption;
+  repositorySkillReader?: RepositorySkillReaderMode;
   /** Live authority fence for intrinsic sandbox tools outside the MCP gateway. */
   authorizeAttemptExecution?: () => Promise<void> | void;
   /** Trusted attempt-local wait receipt shared with prepared tools. */
@@ -5032,7 +5027,7 @@ function maybeInstallLazyToolTransport(
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
     rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
     toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
-    () => repositorySkillReaderOf(options.repositorySkillReader) === "searchable",
+    options.repositorySkillReader === "searchable",
   );
   const attemptTools = mcpServers.find(
     (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,
@@ -6517,7 +6512,7 @@ function buildAgentCapabilitiesFromComposition(
     workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];
     deferRepositorySkillIndex?: boolean;
     /** How `repository_skill_read` is offered (BuildAgentOptions.repositorySkillReader). */
-    repositorySkillReader?: RepositorySkillReaderOption;
+    repositorySkillReader?: RepositorySkillReaderMode;
     /** Loaded tools are called through tool_invoke (generic routes). */
     genericToolDispatch?: boolean;
     publishRepositorySkills?: (index: RepositorySkillsIndex | null) => Promise<void>;

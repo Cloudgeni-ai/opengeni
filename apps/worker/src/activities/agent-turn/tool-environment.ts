@@ -51,7 +51,7 @@ import {
   settleSessionRepositoryCleanup,
   sessionHasToolRouterHistory,
   settleSessionFirstRequestToolsRevision,
-  readSessionPromptEpoch,
+  readLatestSessionPromptEpoch,
   recordNangoUsageEvent,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
@@ -134,7 +134,7 @@ import { ToolResultStore } from "./tool-result-store";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { promptToolAvailabilityForTurn } from "./prompt-tool-availability";
 import { turnToolRouterExpected } from "./tool-router-expectation";
-import { repositorySkillReaderMode, repositorySkillReaderState } from "./repository-skill-reader";
+import { repositorySkillReaderMode } from "./repository-skill-reader";
 import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { decisionModelProcessingResidency, videoGenerationRoute } from "./side-feature-gates";
 import {
@@ -730,11 +730,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     resolveCredential,
     onAuthNeeded: publishToolAuthNeeded,
   });
-  // The chat's current prompt epoch (null: none yet, this turn's first
-  // request starts one), read alongside the rest of preparation. It decides
-  // how repository_skill_read is offered (repository-skill-reader.ts). A
-  // failed read lists the reader, as every request did before.
-  const promptEpochRead = readSessionPromptEpoch(db, {
+  // The chat's newest prompt epoch on this model (after a compaction, the
+  // previous history's until the new one's first request), read alongside
+  // the rest of preparation. It decides how repository_skill_read is offered
+  // (repository-skill-reader.ts). A failed read lists the reader, as every
+  // request did before.
+  const promptEpochRead = readLatestSessionPromptEpoch(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
@@ -1523,9 +1524,10 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     toolRouterExpected &&
     routerInstallable &&
     (lazyToolTransport !== undefined || (Boolean(session.agent) && toolRouterInHistory));
-  const repositorySkillReader = repositorySkillReaderState(
-    repositorySkillReaderMode({ epoch: await promptEpochRead, searchRouterPresent }),
-  );
+  const repositorySkillReader = repositorySkillReaderMode({
+    epoch: await promptEpochRead,
+    searchRouterPresent,
+  });
   const readerAllowed = attemptToolFamilies.allowsFunctionTool(TOOL_RESULT_READ_TOOL_NAME);
   const toolResultReader: StoredToolResultReaders["reader"] = !readerAllowed
     ? "none"

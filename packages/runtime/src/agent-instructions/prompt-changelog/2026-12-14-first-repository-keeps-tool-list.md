@@ -11,10 +11,11 @@ keeps it behind the turn's tool search (found by name or capability); with no
 search that turn it is left out. The repository Skill index then ends with one
 sentence saying how to read the skills. Chats whose epoch already has the
 tool, including chats created with a repository, keep it listed and get no
-extra sentence. The next epoch (after compaction, including one inside the
-turn, or a model change) lists it from its first request as before. In a
-configured agent's chat with nothing deferred, the GitHub API tools that come
-with the first repository still change the tool list once, as before.
+extra sentence. A compaction keeps the choice, so the tools stay byte-identical
+across it; only a new chat or a model switch, whose first request renders its
+tools afresh anyway, lists it. In a configured agent's chat with nothing
+deferred, the GitHub API tools that come with the first repository still change
+the tool list once, as before.
 
 Measured by the review's harness across five generic and native-route
 scenarios: the first mid-chat repository's request now reuses 92.8–95.9% of

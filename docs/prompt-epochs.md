@@ -99,10 +99,14 @@ When a chat's first repository arrives mid-chat, `repository_skill_read` is
 not added to an epoch that began without it
 (`apps/worker/src/activities/agent-turn/repository-skill-reader.ts`): it stays
 behind the turn's tool search, or, with no search that turn, is left out and
-the repository Skill index says to read SKILL.md with file tools. A
-compaction inside the turn starts a new epoch, so the next run lists it. In a
-configured agent's chat with nothing deferred, the GitHub API tools that come
-with the repository still change the tool list once.
+the repository Skill index says to read SKILL.md with file tools. The worker
+decides from the chat's newest epoch on the model
+(`readLatestSessionPromptEpoch`): after a compaction, the previous history's
+epoch until the new history's first request settles, so the tool list stays
+byte-identical across a compaction, inside a turn or in a separate compaction
+turn. Only a chat with no epoch on the model (a new chat or a model switch)
+lists it. In a configured agent's chat with nothing deferred, the GitHub API
+tools that come with the repository still change the tool list once.
 
 ## History projection
 

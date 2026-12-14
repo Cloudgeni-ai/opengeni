@@ -413,8 +413,6 @@ export type TurnStreamAttemptDeps = {
   trigger: NonNullable<Awaited<ReturnType<typeof getSessionEvent>>>;
   humanInputResume: Awaited<ReturnType<typeof getHumanInputResumeForEvent>>;
   attachPendingUpdatesAfterOpenSuffix: () => Promise<boolean>;
-  /** A compaction inside this turn replaced the history: the next run starts a new prompt epoch. */
-  onCompactedWithinTurn?: () => void;
   agent: ReturnType<ActivityServices["runtime"]["buildAgent"]>;
   /** The session's prompt epoch (docs/prompt-epochs.md); absent: requests go as rendered. */
   promptEpoch?: PromptEpochBinding;
@@ -574,7 +572,6 @@ export async function runTurnStreamAttempt(
     trigger,
     humanInputResume,
     attachPendingUpdatesAfterOpenSuffix,
-    onCompactedWithinTurn,
     agent,
     promptEpoch,
     resolvedModel,
@@ -3823,7 +3820,6 @@ export async function runTurnStreamAttempt(
         // durable replacement and continue the sampling loop; do not create
         // a recovery event, a queue row, a fake user message, or a sandbox.
         retriedAfterCompaction = true;
-        if (compacted) onCompactedWithinTurn?.();
         observability.info("context compaction recovery retrying turn after compaction", {
           sessionId: input.sessionId,
           turnId: activeTurnId,

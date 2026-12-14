@@ -2533,7 +2533,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               trigger,
               humanInputResume,
               attachPendingUpdatesAfterOpenSuffix,
-              onCompactedWithinTurn: toolRuntime.repositorySkillReader.epochRestarted,
               agent,
               promptEpoch,
               resolvedModel,

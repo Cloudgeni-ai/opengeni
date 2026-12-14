@@ -14,7 +14,7 @@ import {
 } from "@opengeni/db";
 import { subscriptionCoreVideoGenerationCredentialLease } from "../video-generation-subscription-core";
 import { recoveryAwareSessionInstructions } from "./recovery-warning";
-import type { RepositorySkillReaderState } from "./repository-skill-reader";
+import type { RepositorySkillReaderMode } from "@opengeni/runtime";
 import { openSuffixApprovedCallIds } from "../open-suffix-resume";
 import {
   formatSkillCatalog,
@@ -211,7 +211,7 @@ export type BuildTurnAgentDeps = {
   /** The session's frozen first-request tools revision (settleSessionFirstRequestToolsRevision). */
   firstRequestToolsRevision: number;
   /** How `repository_skill_read` is offered, from the chat's prompt epoch (repository-skill-reader.ts); omitted: listed. */
-  repositorySkillReader?: RepositorySkillReaderState | undefined;
+  repositorySkillReader?: RepositorySkillReaderMode | undefined;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
@@ -1055,9 +1055,8 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(deps.deferRepositorySkillIndex || turn.source === "compaction"
           ? { deferRepositorySkillIndex: true }
           : {}),
-        // Read at the start of each run: a compaction inside the turn lists it.
-        ...(repositorySkillReader && repositorySkillReader.current() !== "listed"
-          ? { repositorySkillReader: repositorySkillReader.current }
+        ...(repositorySkillReader !== undefined && repositorySkillReader !== "listed"
+          ? { repositorySkillReader }
           : {}),
         ...(turn.source === "compaction"
           ? { publishRepositorySkills: async () => null }

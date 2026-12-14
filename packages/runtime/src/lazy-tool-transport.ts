@@ -1002,8 +1002,7 @@ export class LazyToolRuntime {
   private routerWasExposed: boolean;
   /** `list_models` and `privacy_facts` are searchable rather than in every request. */
   private readonly rarelyUsedToolsSearchable: boolean;
-  /** Read at each refresh: a compaction inside a turn may list it again. */
-  private readonly repositorySkillReaderSearchable: () => boolean;
+  private readonly repositorySkillReaderSearchable: boolean;
   /** Whether a search this turn already named the person's connected accounts. */
   private connectedAccountsNamed = false;
   /**
@@ -1081,15 +1080,12 @@ export class LazyToolRuntime {
      * Only while the host expects the router for other tools, like the
      * rarely used tools, so it never brings the router on its own.
      */
-    repositorySkillReaderSearchable: boolean | (() => boolean) = false,
+    repositorySkillReaderSearchable = false,
   ) {
     this.routerWasExposed = routerInHistory;
     this.rarelyUsedToolsSearchable = searchableRarelyUsedTools && pendingPreparationDefers;
-    this.repositorySkillReaderSearchable = () =>
-      pendingPreparationDefers &&
-      (typeof repositorySkillReaderSearchable === "function"
-        ? repositorySkillReaderSearchable()
-        : repositorySkillReaderSearchable);
+    this.repositorySkillReaderSearchable =
+      repositorySkillReaderSearchable && pendingPreparationDefers;
     this.controlTools =
       transport !== "generic_dispatch"
         ? [this.buildNativeSearchTool(), this.buildListTool()]
@@ -1338,7 +1334,7 @@ export class LazyToolRuntime {
     const searchableToolNames = new Set<string>();
     const modelServerIds = this.modelMcpServerIds();
     const firstRequestMcpToolNames = this.firstRequestMcpToolNames();
-    const repositorySkillReaderSearchable = this.repositorySkillReaderSearchable();
+    const repositorySkillReaderSearchable = this.repositorySkillReaderSearchable;
     for (const tool of tools) {
       if (!isFunctionTool(tool)) continue;
       functionTools.set(tool.name, tool);
@@ -3037,7 +3033,7 @@ export function installLazyToolRuntime(
   connectCardRequest?: ConnectCardRequest,
   searchableRarelyUsedTools = false,
   toolResultReaderListed = false,
-  repositorySkillReaderSearchable: boolean | (() => boolean) = false,
+  repositorySkillReaderSearchable = false,
 ): LazyToolRuntime {
   const runtime = new LazyToolRuntime(
     transport,

@@ -11,11 +11,7 @@ import {
   type ResourceRef,
 } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  buildOpenGeniAgent,
-  type RepositorySkillReaderMode,
-  type RepositorySkillReaderOption,
-} from "../src/index";
+import { buildOpenGeniAgent, type RepositorySkillReaderMode } from "../src/index";
 import { renderRepositorySkillsIndex } from "../src/workspace-skills";
 
 const REPOSITORY: ResourceRef = { kind: "repository", uri: "https://github.com/acme/app" };
@@ -36,7 +32,7 @@ type CapabilityLike = {
   tools?: () => ToolLike[];
 };
 
-function agentFor(resources: ResourceRef[], reader?: RepositorySkillReaderOption) {
+function agentFor(resources: ResourceRef[], reader?: RepositorySkillReaderMode) {
   return buildOpenGeniAgent(settings, resources, {
     agentConfig,
     ...(reader ? { repositorySkillReader: reader } : {}),
@@ -98,12 +94,11 @@ describe("the chat's first repository and the tool list", () => {
     expect(toolNames([REPOSITORY], "files")).toEqual(before);
   });
 
-  test("a compaction inside the turn lists it from the next run, the new epoch's first", () => {
-    let mode: RepositorySkillReaderMode = "files";
-    const agent = agentFor([REPOSITORY], () => mode);
-    expect(runToolNames(agent)).not.toContain("repository_skill_read");
-    mode = "listed";
-    expect(runToolNames(agent)).toContain("repository_skill_read");
+  test("every run of the agent keeps its mode: a compaction inside the turn changes no tool", () => {
+    const agent = agentFor([REPOSITORY], "files");
+    const first = runToolNames(agent);
+    expect(first).not.toContain("repository_skill_read");
+    expect(runToolNames(agent)).toEqual(first);
   });
 
   test("the index says how to read the skills when the reader is not listed", () => {
