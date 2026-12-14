@@ -340,10 +340,10 @@ export function fakeAgentsClient(
     async createEventSource(workspaceId: string, request: Record<string, unknown>) {
       calls.push(["createEventSource", workspaceId, request]);
       if (options.createSourceError) throw options.createSourceError;
-      // Same key, still active: the server returns that one, without its secret.
+      // Same key, not turned off: the server returns that one, without its secret.
       const key = request.idempotencyKey as string | undefined;
       const keyed = key ? createdSources.get(sourceKeys.get(key) ?? "") : undefined;
-      if (keyed && keyed.status === "active") return { source: keyed };
+      if (keyed && keyed.status !== "disabled") return { source: keyed };
       const id = uuid();
       const kind = String(request.kind);
       // An app's webhook (Linear, Sentry) waits for the secret that app shows.
