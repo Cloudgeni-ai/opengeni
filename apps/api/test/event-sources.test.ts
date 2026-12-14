@@ -1453,6 +1453,38 @@ describe("event sources", () => {
     expect(afterDelete.body.signingSecret).toStartWith("whsec_");
     expect(new Set([source.id, afterOff.body.source.id, afterDelete.body.source.id]).size).toBe(3);
 
+    // A workspace-level caller's repeat finds its ownerless source.
+    const service = [
+      await create(f.service, standard(`${key}:service`)),
+      await create(f.service, standard(`${key}:service`)),
+    ];
+    expect(service.map((entry) => entry.status)).toEqual([201, 200]);
+    expect(service[1]!.body.source).toMatchObject({
+      id: service[0]!.body.source.id,
+      ownerSubjectId: null,
+      visibility: "workspace",
+    });
+    expect(service[1]!.body.signingSecret).toBeUndefined();
+
+    // The older `linear` adapter name is the custom webhook with Linear's
+    // preset, so either spelling repeats the same source.
+    const legacy = await create(f.owner.headers, {
+      kind: "webhook",
+      adapter: "linear",
+      name: "Linear",
+      idempotencyKey: `${key}:legacy`,
+    });
+    expect(legacy.status).toBe(201);
+    const current = await create(f.owner.headers, {
+      kind: "webhook",
+      adapter: "custom",
+      name: "Linear",
+      format: WEBHOOK_FORMAT_PRESETS.linear,
+      idempotencyKey: `${key}:legacy`,
+    });
+    expect(current.status).toBe(200);
+    expect(current.body.source.id).toBe(legacy.body.source.id);
+
     // Only webhooks take a key, and it can't be blank or long.
     expect((await create(f.owner.headers, { kind: "github", idempotencyKey: key })).status).toBe(
       400,
