@@ -8,6 +8,7 @@ import type { Settings } from "@opengeni/config";
 import {
   closeKeptMcpEventSessions,
   eventTriggersEnabled,
+  githubWebhookReconcileFailureAttributes,
   pumpDueEventSourceFeeds,
   pumpDueMcpEventSubscriptions,
   reconcileGitHubWebhookDeliveries,
@@ -88,7 +89,10 @@ export function eventThrottleNoticePayload(
   return SessionNotificationPostedPayload.parse({
     key: eventThrottleNoticeKey(notice.taskId),
     title: "Automation is holding events back",
-    subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
+    subtitle: clip(
+      notice.taskName.trim() || "Automation",
+      NOTIFICATION_SUBTITLE_MAX_CHARS,
+    ),
     body: `It already ran ${notice.maxRunsPerHour} times in the last hour, its limit. New events are collected and handled together in its next run, from about ${resumes} UTC. Raise the limit in the automation's settings if this volume is expected.`,
     urgency: "normal",
     replaced: false,
@@ -98,11 +102,15 @@ export function eventThrottleNoticePayload(
 export function eventChainLimitNoticePayload(
   notice: EventChainLimitNotice,
 ): SessionNotificationPostedPayload {
-  const events = notice.limitedEvents === 1 ? "An event" : `${notice.limitedEvents} events`;
+  const events =
+    notice.limitedEvents === 1 ? "An event" : `${notice.limitedEvents} events`;
   return SessionNotificationPostedPayload.parse({
     key: eventChainLimitNoticeKey(notice.taskId),
     title: "Automation skipped a chain of automations",
-    subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
+    subtitle: clip(
+      notice.taskName.trim() || "Automation",
+      NOTIFICATION_SUBTITLE_MAX_CHARS,
+    ),
     body: `${events} came from automations that were themselves started by other automations, ${notice.maxChainDepth} levels deep. To stop automations from waking each other in a loop, it didn't run for them. Its run history shows a skipped run with reason "chain limit".`,
     urgency: "normal",
     replaced: false,
@@ -116,11 +124,17 @@ export function eventChainLimitNoticePayload(
 export function eventOwnerOnlyNoticePayload(
   notice: EventOwnerOnlyNotice,
 ): SessionNotificationPostedPayload {
-  const events = notice.withheldEvents === 1 ? "An event" : `${notice.withheldEvents} events`;
+  const events =
+    notice.withheldEvents === 1
+      ? "An event"
+      : `${notice.withheldEvents} events`;
   return SessionNotificationPostedPayload.parse({
     key: eventOwnerOnlyNoticeKey(notice.taskId),
     title: "Automation skipped its owner's private events",
-    subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
+    subtitle: clip(
+      notice.taskName.trim() || "Automation",
+      NOTIFICATION_SUBTITLE_MAX_CHARS,
+    ),
     body: `${events} only the automation's owner may see, such as an Only me meeting or chat, would have run in this chat, which is shared with the workspace, so it didn't run for them. To include such events, make this chat Only me, share them with the workspace, or run the automation in a new chat each time. Its run history shows the skipped run.`,
     urgency: "normal",
     replaced: false,
@@ -135,9 +149,15 @@ async function postNotice(
   failure: string,
 ): Promise<void> {
   try {
-    await appendAndPublishEvents(deps.db, deps.bus, workspaceId, notice.sessionId, [
-      { type: "session.notification.posted", payload },
-    ] as Parameters<typeof appendAndPublishEvents>[4]);
+    await appendAndPublishEvents(
+      deps.db,
+      deps.bus,
+      workspaceId,
+      notice.sessionId,
+      [{ type: "session.notification.posted", payload }] as Parameters<
+        typeof appendAndPublishEvents
+      >[4],
+    );
   } catch (error) {
     // The automation page and its run history still show what happened.
     deps.observability?.warn(failure, {
@@ -155,7 +175,10 @@ async function postNotice(
 export async function dispatchDueEventTriggers(
   deps: EventTriggerDispatchDependencies,
 ): Promise<{ due: number; failed: number }> {
-  const dueTasks = await listDueEventTriggerTasks(deps.db, DUE_EVENT_TRIGGER_PAGE);
+  const dueTasks = await listDueEventTriggerTasks(
+    deps.db,
+    DUE_EVENT_TRIGGER_PAGE,
+  );
   let failed = 0;
   for (const due of dueTasks) {
     try {
@@ -163,7 +186,8 @@ export async function dispatchDueEventTriggers(
         deps.db,
         due.workspaceId,
         due.taskId,
-        deps.settings.automationMaxChainDepth ?? EVENT_AUTOMATION_MAX_CHAIN_DEPTH,
+        deps.settings.automationMaxChainDepth ??
+          EVENT_AUTOMATION_MAX_CHAIN_DEPTH,
       );
       if (dispatch.throttleNotice) {
         await postNotice(
@@ -195,7 +219,11 @@ export async function dispatchDueEventTriggers(
       for (const occurrence of dispatch.start) {
         try {
           await deps.startRun(occurrence);
-          await markEventOccurrenceStarted(deps.db, occurrence.workspaceId, occurrence.id);
+          await markEventOccurrenceStarted(
+            deps.db,
+            occurrence.workspaceId,
+            occurrence.id,
+          );
         } catch (error) {
           await recordEventOccurrenceStartFailure(
             deps.db,
@@ -203,11 +231,14 @@ export async function dispatchDueEventTriggers(
             occurrence.id,
             errorMessage(error),
           );
-          deps.observability?.warn("Automation event run did not start; it will retry", {
-            taskId: occurrence.taskId,
-            occurrenceId: occurrence.id,
-            attempts: occurrence.startAttempts + 1,
-          });
+          deps.observability?.warn(
+            "Automation event run did not start; it will retry",
+            {
+              taskId: occurrence.taskId,
+              occurrenceId: occurrence.id,
+              attempts: occurrence.startAttempts + 1,
+            },
+          );
         }
       }
     } catch (error) {
@@ -258,17 +289,25 @@ export function startGitHubWebhookReconcilerPump(
     async () => {
       const result = await reconcileGitHubWebhookDeliveries(deps);
       if (result.ran && result.redelivered > 0) {
-        deps.observability?.warn("Asked GitHub to redeliver failed webhook deliveries", {
-          redelivered: result.redelivered,
-          unsettled: result.unsettled,
-        });
+        deps.observability?.warn(
+          "Asked GitHub to redeliver failed webhook deliveries",
+          {
+            op: "github_webhook_reconcile",
+            redelivered: result.redelivered,
+            unsettled: result.unsettled,
+          },
+        );
       }
     },
     tickMs,
     (error) =>
-      deps.observability?.error("GitHub webhook reconciler pass failed; it will retry", {
-        error: errorMessage(error),
-      }),
+      deps.observability?.error(
+        "GitHub webhook reconciler pass failed; it will retry",
+        {
+          ...githubWebhookReconcileFailureAttributes(error),
+          error,
+        },
+      ),
   );
 }
 
@@ -291,7 +330,10 @@ export function startEventTriggerDispatchPump(
     idleMaxMs: EVENT_PUMP_IDLE_MAX_MS,
     // Many automations coming due claim no more often than the fixed interval did.
     dueGapMs: intervalMs,
-    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.event_trigger),
+    hintsReady: queueWakeTriggersReady(
+      deps.db,
+      QUEUE_DUE_WAKE_TRIGGERS.event_trigger,
+    ),
     earliestDueInMs: () => queueEarliestDueInMs(deps.db, "event_trigger"),
     observability: deps.observability,
     pass: async () => {
@@ -326,7 +368,8 @@ export function startWorkspaceFactWakes(deps: EventSourceFeedPumpDeps): {
   stop: () => Promise<void>;
 } {
   const source = sessionListChangesFor(deps.db);
-  if (!source?.subscribeWorkspaceFacts) return { heard: () => false, stop: async () => {} };
+  if (!source?.subscribeWorkspaceFacts)
+    return { heard: () => false, stop: async () => {} };
   let connected = false;
   let stopped = false;
   // Its reads schedule the slow safety timer too.
@@ -340,7 +383,10 @@ export function startWorkspaceFactWakes(deps: EventSourceFeedPumpDeps): {
       if (stopped) return;
       try {
         if (!eventTriggersEnabled(deps.settings)) continue;
-        for (const sourceId of await wakeWorkspaceEventSourceFeeds(deps.db, workspaceId)) {
+        for (const sourceId of await wakeWorkspaceEventSourceFeeds(
+          deps.db,
+          workspaceId,
+        )) {
           await runEventSourceFeedStep(stepDeps, workspaceId, sourceId);
         }
       } catch (error) {
@@ -400,7 +446,10 @@ export function startEventSubscriptionPump(
     // fixed interval did.
     minWakeGapMs: intervalMs,
     dueGapMs: intervalMs,
-    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.event_subscription),
+    hintsReady: queueWakeTriggersReady(
+      deps.db,
+      QUEUE_DUE_WAKE_TRIGGERS.event_subscription,
+    ),
     earliestDueInMs: () => queueEarliestDueInMs(deps.db, "event_subscription"),
     observability: deps.observability,
     pass: async () => {
@@ -444,7 +493,8 @@ export function startEventIntakePrunePump(
     async () => {
       for (let pass = 0; pass < 20; pass += 1) {
         const changed = await pruneEventIntake(deps.db, {
-          bodyRetentionSeconds: EVENT_DELIVERY_BODY_RETENTION_DAYS * DAY_SECONDS,
+          bodyRetentionSeconds:
+            EVENT_DELIVERY_BODY_RETENTION_DAYS * DAY_SECONDS,
           eventRetentionSeconds: EVENT_RETENTION_DAYS * DAY_SECONDS,
         });
         if (changed === 0) return;

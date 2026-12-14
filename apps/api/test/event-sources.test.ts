@@ -1,8 +1,18 @@
-import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { WEBHOOK_FORMAT_PRESETS, type ScheduledTask } from "@opengeni/contracts";
+import {
+  WEBHOOK_FORMAT_PRESETS,
+  type ScheduledTask,
+} from "@opengeni/contracts";
 import type { EventOccurrenceToStart } from "@opengeni/db";
 import {
   eventRouteSecret,
@@ -48,7 +58,10 @@ import {
   withBillingOriginOverride,
   type DbClient,
 } from "@opengeni/db";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireSharedTestDatabase,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { waitFor } from "@opengeni/testing/process";
 import {
@@ -106,16 +119,27 @@ async function fixture(options: {
     id: string;
     name: string;
     url: string;
-    connectionRef?: { providerDomain: string; kind: "oauth2"; subjectScope: "subject" };
+    connectionRef?: {
+      providerDomain: string;
+      kind: "oauth2";
+      subjectScope: "subject";
+    };
   }>;
-  github?: { webhookSecret: string; appSlug: string; api: AppDependencies["githubAppApi"] };
+  github?: {
+    webhookSecret: string;
+    appSlug: string;
+    api: AppDependencies["githubAppApi"];
+  };
   eventSourceFetch?: typeof fetch;
   webhookBaseUrl?: string;
 }) {
   const [account] =
     await shared.admin`insert into managed_accounts (name) values ('Event source fixture') returning id`;
   const accountId = String(account!.id);
-  const workspace = await createWorkspace(db.db, { accountId, name: "Team workspace" });
+  const workspace = await createWorkspace(db.db, {
+    accountId,
+    name: "Team workspace",
+  });
   const token = crypto.randomUUID();
   await createOrganizationApiKey(db.db, {
     accountId,
@@ -141,7 +165,9 @@ async function fixture(options: {
     environmentsEncryptionKey: randomBytes(32).toString("base64"),
     eventTriggersEnabled: options.enabled,
     mcpServers: options.mcpServers ?? [],
-    ...(options.webhookBaseUrl ? { webhookBaseUrl: options.webhookBaseUrl } : {}),
+    ...(options.webhookBaseUrl
+      ? { webhookBaseUrl: options.webhookBaseUrl }
+      : {}),
     ...(options.github
       ? {
           githubWebhookSecret: options.github.webhookSecret,
@@ -166,26 +192,34 @@ async function fixture(options: {
     } as unknown as SessionWorkflowClient,
     managedAuth: null,
     ...(options.github ? { githubAppApi: options.github.api } : {}),
-    ...(options.eventSourceFetch ? { eventSourceFetch: options.eventSourceFetch } : {}),
+    ...(options.eventSourceFetch
+      ? { eventSourceFetch: options.eventSourceFetch }
+      : {}),
   } as unknown as AppDependencies;
   const app = createApp(dependencies);
   const source = "example:instance";
-  const service = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const service = {
+    authorization: `Bearer ${token}`,
+    "content-type": "application/json",
+  };
   const person = async (permissions: string[]) => {
     const identity = await ensureExternalIdentity(db.db, {
       accountId,
       source,
       externalId: crypto.randomUUID(),
     });
-    const added = await app.request(`/v1/workspaces/${workspace.id}/external-members`, {
-      method: "POST",
-      headers: service,
-      body: JSON.stringify({
-        identity: { source, externalId: identity.externalId },
-        permissions,
-        operationId: crypto.randomUUID(),
-      }),
-    });
+    const added = await app.request(
+      `/v1/workspaces/${workspace.id}/external-members`,
+      {
+        method: "POST",
+        headers: service,
+        body: JSON.stringify({
+          identity: { source, externalId: identity.externalId },
+          permissions,
+          operationId: crypto.randomUUID(),
+        }),
+      },
+    );
     expect(added.status).toBe(200);
     return {
       subjectId: identity.subjectId,
@@ -204,8 +238,12 @@ async function fixture(options: {
   const other = await person(memberPermissions);
   const sources = `/v1/workspaces/${workspace.id}/event-sources`;
   const tasks = `/v1/workspaces/${workspace.id}/scheduled-tasks`;
-  const json = async (response: Response) => (await response.json()) as Record<string, any>;
-  const createAutomation = async (headers: Record<string, string>, events: unknown) =>
+  const json = async (response: Response) =>
+    (await response.json()) as Record<string, any>;
+  const createAutomation = async (
+    headers: Record<string, string>,
+    events: unknown,
+  ) =>
     await app.request(tasks, {
       method: "POST",
       headers,
@@ -267,14 +305,18 @@ async function agent(
   metadata: Record<string, unknown> = {},
   permissions = ["scheduled_tasks:manage", "scheduled_tasks:run"],
 ) {
-  const server = buildOpenGeniMcpServer(f.dependencies as unknown as ApiRouteDeps, {
-    accountId: f.workspace.accountId,
-    workspaceId: f.workspace.id,
-    subjectId,
-    permissions,
-    metadata,
-  });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const server = buildOpenGeniMcpServer(
+    f.dependencies as unknown as ApiRouteDeps,
+    {
+      accountId: f.workspace.accountId,
+      workspaceId: f.workspace.id,
+      subjectId,
+      permissions,
+      metadata,
+    },
+  );
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "event-agent-tools-test", version: "1" });
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -287,32 +329,51 @@ async function agent(
     if (result.isError) return { error: text };
     return JSON.parse(text) as Record<string, any>;
   };
-  return { client, call, close: () => Promise.all([client.close(), server.close()]) };
+  return {
+    client,
+    call,
+    close: () => Promise.all([client.close(), server.close()]),
+  };
 }
 
 /** A separate agent per run, so a test needs no chat. */
 const separateAgent = {
   runMode: "new_session_per_run",
-  agentConfig: { prompt: "Summarize the new order", resources: [], metadata: {} },
+  agentConfig: {
+    prompt: "Summarize the new order",
+    resources: [],
+    metadata: {},
+  },
 };
 
 describe("event sources", () => {
   test("everything answers as absent while event triggers are off", async () => {
     const f = await fixture({ enabled: false });
-    expect((await f.app.request(f.sources, { headers: f.owner.headers })).status).toBe(404);
+    expect(
+      (await f.app.request(f.sources, { headers: f.owner.headers })).status,
+    ).toBe(404);
     const created = await f.app.request(f.sources, {
       method: "POST",
       headers: f.owner.headers,
-      body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Orders" }),
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "standard",
+        name: "Orders",
+      }),
     });
     expect(created.status).toBe(404);
-    const intake = await f.app.request(`/v1/webhooks/events/${crypto.randomUUID()}`, {
-      method: "POST",
-      body: "{}",
-    });
+    const intake = await f.app.request(
+      `/v1/webhooks/events/${crypto.randomUUID()}`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    );
     expect(intake.status).toBe(404);
     const automation = await f.createAutomation(f.owner.headers, {
-      triggers: [{ sourceId: crypto.randomUUID(), eventTypes: ["order.created"] }],
+      triggers: [
+        { sourceId: crypto.randomUUID(), eventTypes: ["order.created"] },
+      ],
     });
     expect(automation.status).toBe(422);
     const config = await f.json(await f.app.request("/v1/config/client"));
@@ -324,17 +385,31 @@ describe("event sources", () => {
     const created = await f.app.request(f.sources, {
       method: "POST",
       headers: f.owner.headers,
-      body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Orders" }),
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "standard",
+        name: "Orders",
+      }),
     });
     expect(created.status).toBe(201);
     const { source, signingSecret } = await f.json(created);
     expect(signingSecret).toStartWith("whsec_");
-    expect(source.webhookUrl).toStartWith("https://opengeni.example/v1/webhooks/events/");
-    expect(source).toMatchObject({ kind: "webhook", adapter: "standard", visibility: "private" });
+    expect(source.webhookUrl).toStartWith(
+      "https://opengeni.example/v1/webhooks/events/",
+    );
+    expect(source).toMatchObject({
+      kind: "webhook",
+      adapter: "standard",
+      visibility: "private",
+    });
 
     // A private source is invisible to other members and unusable by their automations.
     expect(
-      (await f.app.request(`${f.sources}/${source.id}`, { headers: f.other.headers })).status,
+      (
+        await f.app.request(`${f.sources}/${source.id}`, {
+          headers: f.other.headers,
+        })
+      ).status,
     ).toBe(404);
     const foreign = await f.createAutomation(f.other.headers, {
       triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
@@ -355,7 +430,13 @@ describe("event sources", () => {
     expect(automation.events).toMatchObject({
       maxRunsPerHour: 30,
       once: false,
-      triggers: [{ sourceId: source.id, eventTypes: ["order.*"], includeOwnEvents: false }],
+      triggers: [
+        {
+          sourceId: source.id,
+          eventTypes: ["order.*"],
+          includeOwnEvents: false,
+        },
+      ],
     });
 
     const unsigned = await f.app.request(new URL(source.webhookUrl).pathname, {
@@ -370,10 +451,20 @@ describe("event sources", () => {
       timestamp: new Date().toISOString(),
       data: { id: "ord_1", total: 129, title: "Order 1" },
     });
-    const accepted = await f.deliver(source.webhookUrl, signingSecret, body, "msg_order_1");
+    const accepted = await f.deliver(
+      source.webhookUrl,
+      signingSecret,
+      body,
+      "msg_order_1",
+    );
     expect(accepted.status).toBe(200);
     expect(await f.json(accepted)).toMatchObject({ status: "accepted" });
-    const repeated = await f.deliver(source.webhookUrl, signingSecret, body, "msg_order_1");
+    const repeated = await f.deliver(
+      source.webhookUrl,
+      signingSecret,
+      body,
+      "msg_order_1",
+    );
     expect(repeated.status).toBe(200);
 
     // Data that does not satisfy the condition is stored but fires nothing.
@@ -385,13 +476,13 @@ describe("event sources", () => {
     expect(unmatched.status).toBe(200);
 
     const deliveries = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/deliveries`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/deliveries`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(deliveries.deliveries.map((delivery: any) => delivery.status)).toEqual([
-      "accepted",
-      "accepted",
-      "rejected",
-    ]);
+    expect(
+      deliveries.deliveries.map((delivery: any) => delivery.status),
+    ).toEqual(["accepted", "accepted", "rejected"]);
     expect(deliveries.deliveries[1]).toMatchObject({
       duplicateCount: 1,
       bodyRetained: true,
@@ -404,7 +495,9 @@ describe("event sources", () => {
     });
 
     const events = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/events`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/events`, {
+        headers: f.owner.headers,
+      }),
     );
     expect(events.events).toHaveLength(2);
     expect(events.events[1]).toMatchObject({
@@ -414,9 +507,13 @@ describe("event sources", () => {
       data: { id: "ord_1", total: 129 },
     });
     const types = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(types.eventTypes.map((entry: any) => entry.type)).toEqual(["order.created"]);
+    expect(types.eventTypes.map((entry: any) => entry.type)).toEqual([
+      "order.created",
+    ]);
 
     const started: EventOccurrenceToStart[] = [];
     const dispatch = () =>
@@ -425,13 +522,17 @@ describe("event sources", () => {
         settings: f.settings,
         bus: f.bus,
         startRun: async (occurrence) => {
-          if (occurrence.workspaceId === f.workspace.id) started.push(occurrence);
+          if (occurrence.workspaceId === f.workspace.id)
+            started.push(occurrence);
         },
       });
     await makeDue(f.workspace.id);
     await dispatch();
     expect(started).toHaveLength(1);
-    expect(started[0]).toMatchObject({ taskId: automation.id, workspaceId: f.workspace.id });
+    expect(started[0]).toMatchObject({
+      taskId: automation.id,
+      workspaceId: f.workspace.id,
+    });
 
     // A replay fires its events again, even though the source sent them before.
     const replay = await f.app.request(
@@ -468,8 +569,12 @@ describe("event sources", () => {
       }),
     );
     expect(rotated.signingSecret).not.toBe(signingSecret);
-    expect((await f.deliver(source.webhookUrl, signingSecret, body)).status).toBe(401);
-    expect((await f.deliver(source.webhookUrl, rotated.signingSecret, body)).status).toBe(200);
+    expect(
+      (await f.deliver(source.webhookUrl, signingSecret, body)).status,
+    ).toBe(401);
+    expect(
+      (await f.deliver(source.webhookUrl, rotated.signingSecret, body)).status,
+    ).toBe(200);
 
     // A source automations still use is kept until their triggers go.
     expect(
@@ -495,7 +600,9 @@ describe("event sources", () => {
         })
       ).status,
     ).toBe(200);
-    expect((await f.deliver(source.webhookUrl, rotated.signingSecret, body)).status).toBe(404);
+    expect(
+      (await f.deliver(source.webhookUrl, rotated.signingSecret, body)).status,
+    ).toBe(404);
   });
 
   test("a run-once automation finishes after its first event run, and turning it on re-arms it", async () => {
@@ -504,7 +611,11 @@ describe("event sources", () => {
       await f.app.request(f.sources, {
         method: "POST",
         headers: f.owner.headers,
-        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Deploys" }),
+        body: JSON.stringify({
+          kind: "webhook",
+          adapter: "standard",
+          name: "Deploys",
+        }),
       }),
     );
     const automation = await f.json(
@@ -522,7 +633,8 @@ describe("event sources", () => {
         settings: f.settings,
         bus: f.bus,
         startRun: async (occurrence) => {
-          if (occurrence.workspaceId === f.workspace.id) started.push(occurrence);
+          if (occurrence.workspaceId === f.workspace.id)
+            started.push(occurrence);
         },
       });
     };
@@ -530,11 +642,16 @@ describe("event sources", () => {
       f.deliver(
         source.webhookUrl,
         signingSecret,
-        JSON.stringify({ type: "deploy.finished", data: { id: crypto.randomUUID() } }),
+        JSON.stringify({
+          type: "deploy.finished",
+          data: { id: crypto.randomUUID() },
+        }),
       );
     const read = async () =>
       await f.json(
-        await f.app.request(`${f.tasks}/${automation.id}`, { headers: f.owner.headers }),
+        await f.app.request(`${f.tasks}/${automation.id}`, {
+          headers: f.owner.headers,
+        }),
       );
 
     expect((await deploy()).status).toBe(200);
@@ -570,7 +687,11 @@ describe("event sources", () => {
       await f.app.request(f.sources, {
         method: "POST",
         headers: f.owner.headers,
-        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Orders" }),
+        body: JSON.stringify({
+          kind: "webhook",
+          adapter: "standard",
+          name: "Orders",
+        }),
       }),
     );
     const automation = await f.json(
@@ -591,13 +712,21 @@ describe("event sources", () => {
       statusReasonCode: "turned_off",
       statusReasonDetail: null,
     });
-    const body = JSON.stringify({ type: "order.created", data: { id: "ord_9" } });
+    const body = JSON.stringify({
+      type: "order.created",
+      data: { id: "ord_9" },
+    });
     const ignored = await f.deliver(source.webhookUrl, signingSecret, body);
     expect(await f.json(ignored)).toMatchObject({ status: "ignored" });
     const { deliveries } = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/deliveries`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/deliveries`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(deliveries[0]).toMatchObject({ status: "ignored", reason: "The source is turned off" });
+    expect(deliveries[0]).toMatchObject({
+      status: "ignored",
+      reason: "The source is turned off",
+    });
     const blocked = await f.app.request(
       `${f.sources}/${source.id}/deliveries/${deliveries[0].id}/replay`,
       { method: "POST", headers: f.owner.headers },
@@ -612,13 +741,17 @@ describe("event sources", () => {
       `${f.sources}/${source.id}/deliveries/${deliveries[0].id}/replay`,
       { method: "POST", headers: f.owner.headers },
     );
-    expect((await f.json(replayed)).delivery).toMatchObject({ status: "accepted" });
+    expect((await f.json(replayed)).delivery).toMatchObject({
+      status: "accepted",
+    });
 
     // A run-once automation can't also repeat on a schedule.
     const repeating = await f.app.request(`${f.tasks}/${automation.id}`, {
       method: "PATCH",
       headers: f.owner.headers,
-      body: JSON.stringify({ schedule: { type: "interval", everySeconds: 3600 } }),
+      body: JSON.stringify({
+        schedule: { type: "interval", everySeconds: 3600 },
+      }),
     });
     expect(repeating.status).toBe(422);
   });
@@ -630,7 +763,11 @@ describe("event sources", () => {
     const waiting = await f.app.request(f.sources, {
       method: "POST",
       headers: f.owner.headers,
-      body: JSON.stringify({ kind: "webhook", adapter: "linear", name: "Linear (setup)" }),
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "linear",
+        name: "Linear (setup)",
+      }),
     });
     expect(waiting.status).toBe(201);
     const pending = (await f.json(waiting)).source;
@@ -642,7 +779,9 @@ describe("event sources", () => {
       visibility: "private",
       awaitingSigningSecret: true,
     });
-    expect(pending.statusReason).toContain("Paste the signing secret Linear shows");
+    expect(pending.statusReason).toContain(
+      "Paste the signing secret Linear shows",
+    );
     expect(pending).toMatchObject({
       statusReasonCode: "awaiting_secret",
       statusReasonDetail: null,
@@ -654,10 +793,15 @@ describe("event sources", () => {
     });
     expect(early.status).not.toBe(200);
     const { deliveries } = await f.json(
-      await f.app.request(`${f.sources}/${pending.id}/deliveries`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${pending.id}/deliveries`, {
+        headers: f.owner.headers,
+      }),
     );
     expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]).toMatchObject({ status: "rejected", bodyRetained: false });
+    expect(deliveries[0]).toMatchObject({
+      status: "rejected",
+      bodyRetained: false,
+    });
     expect(deliveries[0].reason).toContain("No signing secret yet");
     const turnedOn = await f.app.request(`${f.sources}/${pending.id}`, {
       method: "PATCH",
@@ -694,7 +838,11 @@ describe("event sources", () => {
     expect(signingSecret).toBeUndefined();
     // A shared source is visible to other members, who can use but not change it.
     expect(
-      (await f.app.request(`${f.sources}/${source.id}`, { headers: f.other.headers })).status,
+      (
+        await f.app.request(`${f.sources}/${source.id}`, {
+          headers: f.other.headers,
+        })
+      ).status,
     ).toBe(200);
     expect(
       (
@@ -711,7 +859,11 @@ describe("event sources", () => {
       webhookTimestamp: Date.now(),
       url: "https://linear.app/acme/issue/ENG-42",
       actor: { type: "user", name: "Ada" },
-      data: { identifier: "ENG-42", title: "Checkout is slow", team: { key: "ENG" } },
+      data: {
+        identifier: "ENG-42",
+        title: "Checkout is slow",
+        team: { key: "ENG" },
+      },
     });
     const delivered = await f.app.request(new URL(source.webhookUrl).pathname, {
       method: "POST",
@@ -719,13 +871,17 @@ describe("event sources", () => {
         "content-type": "application/json",
         "linear-delivery": crypto.randomUUID(),
         "linear-event": "Issue",
-        "linear-signature": createHmac("sha256", linearSecret).update(body).digest("hex"),
+        "linear-signature": createHmac("sha256", linearSecret)
+          .update(body)
+          .digest("hex"),
       },
       body,
     });
     expect(delivered.status).toBe(200);
     const { events } = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/events`, { headers: f.other.headers }),
+      await f.app.request(`${f.sources}/${source.id}/events`, {
+        headers: f.other.headers,
+      }),
     );
     expect(events[0]).toMatchObject({
       type: "Issue.create",
@@ -742,7 +898,10 @@ describe("event sources", () => {
     // list of events whose type, time and details sit at these paths.
     const format = {
       preset: "tailscale",
-      signature: { scheme: "timestamped_hmac_sha256", header: "Tailscale-Webhook-Signature" },
+      signature: {
+        scheme: "timestamped_hmac_sha256",
+        header: "Tailscale-Webhook-Signature",
+      },
       batch: {},
       type: { path: "type" },
       occurredAt: "timestamp",
@@ -766,7 +925,12 @@ describe("event sources", () => {
     const waiting = await f.app.request(f.sources, {
       method: "POST",
       headers: f.owner.headers,
-      body: JSON.stringify({ kind: "webhook", adapter: "custom", name: "Tailnet", format }),
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "custom",
+        name: "Tailnet",
+        format,
+      }),
     });
     expect(waiting.status).toBe(201);
     const pending = (await f.json(waiting)).source;
@@ -779,24 +943,35 @@ describe("event sources", () => {
         signature: { scheme: "timestamped_hmac_sha256", toleranceSeconds: 300 },
       },
     });
-    expect(pending.statusReason).toContain("Paste the signing secret Tailscale shows");
+    expect(pending.statusReason).toContain(
+      "Paste the signing secret Tailscale shows",
+    );
     // The preset names the app's documented event types before any arrive.
     const presetTypes = await f.json(
-      await f.app.request(`${f.sources}/${pending.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${pending.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(presetTypes.eventTypes.map((entry: any) => entry.type)).toContain("nodeNeedsApproval");
+    expect(presetTypes.eventTypes.map((entry: any) => entry.type)).toContain(
+      "nodeNeedsApproval",
+    );
     const pasted = await f.app.request(`${f.sources}/${pending.id}`, {
       method: "PATCH",
       headers: f.owner.headers,
       body: JSON.stringify({ signingSecret: tailscaleSecret }),
     });
     expect(pasted.status).toBe(200);
-    expect(await f.json(pasted)).toMatchObject({ status: "active", awaitingSigningSecret: false });
+    expect(await f.json(pasted)).toMatchObject({
+      status: "active",
+      awaitingSigningSecret: false,
+    });
     // A Standard Webhooks format can't be set over a secret that could never verify it.
     const mismatched = await f.app.request(`${f.sources}/${pending.id}`, {
       method: "PATCH",
       headers: f.owner.headers,
-      body: JSON.stringify({ format: { ...format, signature: { scheme: "standard_webhooks" } } }),
+      body: JSON.stringify({
+        format: { ...format, signature: { scheme: "standard_webhooks" } },
+      }),
     });
     expect(mismatched.status).toBe(422);
 
@@ -822,7 +997,10 @@ describe("event sources", () => {
         type: "policyUpdate",
         tailnet: "example.com",
         message: "Tailnet policy file updated",
-        data: { actor: "bo@example.com", url: "https://login.tailscale.com/admin/acls" },
+        data: {
+          actor: "bo@example.com",
+          url: "https://login.tailscale.com/admin/acls",
+        },
       },
     ]);
     const signature = (secret: string) => {
@@ -852,18 +1030,24 @@ describe("event sources", () => {
       expect(delivered.status).toBe(200);
     }
     const { events } = await f.json(
-      await f.app.request(`${f.sources}/${pending.id}/events`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${pending.id}/events`, {
+        headers: f.owner.headers,
+      }),
     );
     expect(events).toHaveLength(2);
     expect(
-      events.find((event: { type: string }) => event.type === "nodeNeedsApproval"),
+      events.find(
+        (event: { type: string }) => event.type === "nodeNeedsApproval",
+      ),
     ).toMatchObject({
       subject: "laptop.example.ts.net",
       summary: "Node laptop.example.ts.net needs approval",
       url: "https://login.tailscale.com/admin/machines/100.64.0.7",
       actor: { kind: "unknown", name: "ada@example.com" },
     });
-    expect(events.find((event: { type: string }) => event.type === "policyUpdate")).toMatchObject({
+    expect(
+      events.find((event: { type: string }) => event.type === "policyUpdate"),
+    ).toMatchObject({
       summary: "Tailnet policy file updated",
       actor: { kind: "unknown", name: "bo@example.com" },
     });
@@ -875,7 +1059,11 @@ describe("event sources", () => {
       headers: f.owner.headers,
       body: JSON.stringify({
         format: {
-          signature: { scheme: "hmac_sha256", header: "X-Hub-Signature-256", prefix: "sha256=" },
+          signature: {
+            scheme: "hmac_sha256",
+            header: "X-Hub-Signature-256",
+            prefix: "sha256=",
+          },
           type: { header: "X-Event" },
           deliveryId: { header: "X-Delivery" },
           summary: "title",
@@ -899,10 +1087,14 @@ describe("event sources", () => {
     });
     expect(hmacDelivery.status).toBe(200);
     const after = await f.json(
-      await f.app.request(`${f.sources}/${pending.id}/events`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${pending.id}/events`, {
+        headers: f.owner.headers,
+      }),
     );
     expect(
-      after.events.find((event: { type: string }) => event.type === "build.passed"),
+      after.events.find(
+        (event: { type: string }) => event.type === "build.passed",
+      ),
     ).toMatchObject({ summary: "Build 12 passed" });
   });
 
@@ -921,11 +1113,19 @@ describe("event sources", () => {
         name: "Alerts",
         signingSecret: secret,
         format: {
-          signature: { scheme: "token", header: "Authorization", prefix: "Bearer " },
+          signature: {
+            scheme: "token",
+            header: "Authorization",
+            prefix: "Bearer ",
+          },
           batch: { path: "alerts" },
           type: { path: "status" },
           eventId: {
-            parts: [{ path: "status" }, { path: "fingerprint" }, { path: "startsAt" }],
+            parts: [
+              { path: "status" },
+              { path: "fingerprint" },
+              { path: "startsAt" },
+            ],
             separator: "|",
           },
           subject: "labels.alertname",
@@ -940,7 +1140,12 @@ describe("event sources", () => {
       format: { eventId: { separator: "|" } },
     });
     const path = new URL(source.webhookUrl).pathname;
-    const alert = (name: string, status: string, startsAt: string, fingerprint?: string) => ({
+    const alert = (
+      name: string,
+      status: string,
+      startsAt: string,
+      fingerprint?: string,
+    ) => ({
       status,
       labels: { alertname: name, severity: "critical" },
       annotations: { summary: `${name} is ${status}` },
@@ -950,21 +1155,38 @@ describe("event sources", () => {
     const send = async (receiver: string, alerts: unknown[], token = secret) =>
       await f.app.request(path, {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({ version: "4", receiver, alerts }),
       });
     const events = async () =>
       (
         await f.json(
-          await f.app.request(`${f.sources}/${source.id}/events`, { headers: f.owner.headers }),
+          await f.app.request(`${f.sources}/${source.id}/events`, {
+            headers: f.owner.headers,
+          }),
         )
-      ).events.map((event: { type: string; summary: string }) => `${event.type} ${event.summary}`);
+      ).events.map(
+        (event: { type: string; summary: string }) =>
+          `${event.type} ${event.summary}`,
+      );
 
     const first = "2026-10-26T18:00:00.000Z";
     expect(
-      (await send("oncall", [alert("DiskFull", "firing", first, "fp1")], "x".repeat(48))).status,
+      (
+        await send(
+          "oncall",
+          [alert("DiskFull", "firing", first, "fp1")],
+          "x".repeat(48),
+        )
+      ).status,
     ).toBe(401);
-    expect((await send("oncall", [alert("DiskFull", "firing", first, "fp1")])).status).toBe(200);
+    expect(
+      (await send("oncall", [alert("DiskFull", "firing", first, "fp1")]))
+        .status,
+    ).toBe(200);
     // The group again, now with a second alert: only the new one arrives.
     expect(
       (
@@ -975,12 +1197,22 @@ describe("event sources", () => {
       ).status,
     ).toBe(200);
     // The first resolves, then fires again later: both are new.
-    expect((await send("oncall", [alert("DiskFull", "resolved", first, "fp1")])).status).toBe(200);
+    expect(
+      (await send("oncall", [alert("DiskFull", "resolved", first, "fp1")]))
+        .status,
+    ).toBe(200);
     const again = "2026-10-26T19:30:00.000Z";
-    expect((await send("oncall", [alert("DiskFull", "firing", again, "fp1")])).status).toBe(200);
+    expect(
+      (await send("oncall", [alert("DiskFull", "firing", again, "fp1")]))
+        .status,
+    ).toBe(200);
     // An alert without a fingerprint has no id, so each delivery of it arrives.
-    expect((await send("oncall", [alert("Unlabelled", "firing", first)])).status).toBe(200);
-    expect((await send("pager", [alert("Unlabelled", "firing", first)])).status).toBe(200);
+    expect(
+      (await send("oncall", [alert("Unlabelled", "firing", first)])).status,
+    ).toBe(200);
+    expect(
+      (await send("pager", [alert("Unlabelled", "firing", first)])).status,
+    ).toBe(200);
 
     expect((await events()).sort()).toEqual(
       [
@@ -1020,15 +1252,22 @@ describe("event sources", () => {
         type: { path: "data.essentials.monitorCondition" },
       },
     });
-    expect(pending.statusReason).toContain("the address you give Azure Monitor");
+    expect(pending.statusReason).toContain(
+      "the address you give Azure Monitor",
+    );
     // The preset names Azure Monitor's two event types before any arrive.
     const presetTypes = await f.json(
-      await f.app.request(`${f.sources}/${pending.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${pending.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(presetTypes.eventTypes.map((entry: any) => entry.type)).toEqual(["Fired", "Resolved"]);
-    expect(presetTypes.eventTypes[0].fields.map((entry: any) => entry.field)).toContain(
-      "data.data.essentials.severity",
-    );
+    expect(presetTypes.eventTypes.map((entry: any) => entry.type)).toEqual([
+      "Fired",
+      "Resolved",
+    ]);
+    expect(
+      presetTypes.eventTypes[0].fields.map((entry: any) => entry.field),
+    ).toContain("data.data.essentials.severity");
 
     const path = new URL(pending.webhookUrl).pathname;
     const send = async (alert: unknown, query: string) =>
@@ -1038,7 +1277,10 @@ describe("event sources", () => {
         body: typeof alert === "string" ? alert : JSON.stringify(alert),
       });
     // The secret travels in the address, so it must be long and need no escaping there.
-    for (const signingSecret of ["short-secret", "has spaces and symbols ?&= in it"]) {
+    for (const signingSecret of [
+      "short-secret",
+      "has spaces and symbols ?&= in it",
+    ]) {
       const refused = await f.app.request(`${f.sources}/${pending.id}`, {
         method: "PATCH",
         headers: f.owner.headers,
@@ -1056,7 +1298,10 @@ describe("event sources", () => {
       body: JSON.stringify({ signingSecret: secret }),
     });
     expect(pasted.status).toBe(200);
-    expect(await f.json(pasted)).toMatchObject({ status: "active", awaitingSigningSecret: false });
+    expect(await f.json(pasted)).toMatchObject({
+      status: "active",
+      awaitingSigningSecret: false,
+    });
 
     const automation = await f.createAutomation(f.owner.headers, {
       triggers: [
@@ -1064,7 +1309,11 @@ describe("event sources", () => {
           sourceId: pending.id,
           eventTypes: ["Fired"],
           conditions: [
-            { field: "data.data.essentials.severity", op: "in", value: ["Sev3", "Sev4"] },
+            {
+              field: "data.data.essentials.severity",
+              op: "in",
+              value: ["Sev3", "Sev4"],
+            },
           ],
         },
       ],
@@ -1077,17 +1326,24 @@ describe("event sources", () => {
     expect((await send(fired, `?key=${secret}`)).status).toBe(401);
     const inHeader = await f.app.request(path, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${secret}`,
+      },
       body: JSON.stringify(fired),
     });
     expect(inHeader.status).toBe(401);
 
     // Microsoft's sample alert, as it fires and then as documented, resolved.
     const resolved = azureMonitorAlerts.metricResolved;
-    const { resolvedDateTime: _resolvedAt, ...firingEssentials } = resolved.data.essentials;
+    const { resolvedDateTime: _resolvedAt, ...firingEssentials } =
+      resolved.data.essentials;
     const firing = {
       ...resolved,
-      data: { ...resolved.data, essentials: { ...firingEssentials, monitorCondition: "Fired" } },
+      data: {
+        ...resolved.data,
+        essentials: { ...firingEssentials, monitorCondition: "Fired" },
+      },
     };
     const accepted = await send(firing, `?token=${secret}`);
     expect(accepted.status).toBe(200);
@@ -1095,16 +1351,24 @@ describe("event sources", () => {
     // Azure retries a webhook it got no answer from: the same body is kept once.
     expect((await send(firing, `?token=${secret}`)).status).toBe(200);
     // The same notification in other bytes is still the same alert firing.
-    expect((await send(JSON.stringify(firing, null, 2), `?token=${secret}`)).status).toBe(200);
+    expect(
+      (await send(JSON.stringify(firing, null, 2), `?token=${secret}`)).status,
+    ).toBe(200);
     expect((await send(resolved, `?token=${secret}`)).status).toBe(200);
-    expect((await send(azureMonitorAlerts.activityLogFired, `?token=${secret}`)).status).toBe(200);
+    expect(
+      (await send(azureMonitorAlerts.activityLogFired, `?token=${secret}`))
+        .status,
+    ).toBe(200);
 
     // A body that is not a common alert schema alert fails, saying why.
     const notJson = await send("alert fired", `?token=${secret}`);
     expect(notJson.status).toBe(400);
     expect((await f.json(notJson)).error).toBe("The body is not JSON");
     const olderSchema = await send(
-      { schemaId: "AzureMonitorMetricAlert", data: { status: "Activated", context: {} } },
+      {
+        schemaId: "AzureMonitorMetricAlert",
+        data: { status: "Activated", context: {} },
+      },
       `?token=${secret}`,
     );
     expect(olderSchema.status).toBe(400);
@@ -1113,14 +1377,23 @@ describe("event sources", () => {
     );
 
     const { events } = await f.json(
-      await f.app.request(`${f.sources}/${pending.id}/events`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${pending.id}/events`, {
+        headers: f.owner.headers,
+      }),
     );
     const essentials = resolved.data.essentials;
     expect(
       events
-        .map((event: { type: string; subject: string }) => `${event.type} ${event.subject}`)
+        .map(
+          (event: { type: string; subject: string }) =>
+            `${event.type} ${event.subject}`,
+        )
         .sort(),
-    ).toEqual(["Fired WCUS-R2-Gen2", "Fired test-activityLogAlertRule", "Resolved WCUS-R2-Gen2"]);
+    ).toEqual([
+      "Fired WCUS-R2-Gen2",
+      "Fired test-activityLogAlertRule",
+      "Resolved WCUS-R2-Gen2",
+    ]);
     const firedEvent = events.find(
       (event: { type: string; subject: string }) =>
         event.type === "Fired" && event.subject === essentials.alertRule,
@@ -1144,12 +1417,21 @@ describe("event sources", () => {
         },
       },
     });
-    expect(new Date(firedEvent.occurredAt).toISOString()).toBe("2019-03-22T13:58:24.371Z");
-    const resolvedEvent = events.find((event: { type: string }) => event.type === "Resolved");
-    expect(new Date(resolvedEvent.occurredAt).toISOString()).toBe("2019-03-22T14:03:16.224Z");
+    expect(new Date(firedEvent.occurredAt).toISOString()).toBe(
+      "2019-03-22T13:58:24.371Z",
+    );
+    const resolvedEvent = events.find(
+      (event: { type: string }) => event.type === "Resolved",
+    );
+    expect(new Date(resolvedEvent.occurredAt).toISOString()).toBe(
+      "2019-03-22T14:03:16.224Z",
+    );
     expect(resolvedEvent.data.data.essentials.alertId).toBe(essentials.alertId);
     expect(
-      events.find((event: { summary: string }) => event.summary === "Alert rule description"),
+      events.find(
+        (event: { summary: string }) =>
+          event.summary === "Alert rule description",
+      ),
     ).toMatchObject({ type: "Fired", subject: "test-activityLogAlertRule" });
 
     // The log shows what became of each delivery; the secret is in none of it.
@@ -1159,7 +1441,9 @@ describe("event sources", () => {
       }),
     );
     const byStatus = (status: string) =>
-      deliveries.filter((delivery: { status: string }) => delivery.status === status);
+      deliveries.filter(
+        (delivery: { status: string }) => delivery.status === status,
+      );
     expect(
       byStatus("failed")
         .map((delivery: { reason: string }) => delivery.reason)
@@ -1171,12 +1455,15 @@ describe("event sources", () => {
     expect(byStatus("rejected").length).toBeGreaterThanOrEqual(4);
     expect(
       byStatus("accepted").reduce(
-        (sum: number, delivery: { duplicateCount: number }) => sum + delivery.duplicateCount,
+        (sum: number, delivery: { duplicateCount: number }) =>
+          sum + delivery.duplicateCount,
         0,
       ),
     ).toBe(1);
     expect(
-      byStatus("accepted").flatMap((delivery: { eventTypes: string[] }) => delivery.eventTypes),
+      byStatus("accepted").flatMap(
+        (delivery: { eventTypes: string[] }) => delivery.eventTypes,
+      ),
     ).toContain("Resolved");
     expect(JSON.stringify({ deliveries, events })).not.toContain(secret);
   });
@@ -1204,21 +1491,25 @@ describe("event sources", () => {
       note: expect.stringContaining("same secret reference"),
     });
     expect(JSON.stringify(created)).not.toContain(token);
-    const address = new URL((created.registerUrl as string).replace("<secret>", token));
-    const delivered = await f.app.request(`${address.pathname}${address.search}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(azureMonitorAlerts.logV2Fired),
-    });
+    const address = new URL(
+      (created.registerUrl as string).replace("<secret>", token),
+    );
+    const delivered = await f.app.request(
+      `${address.pathname}${address.search}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(azureMonitorAlerts.logV2Fired),
+      },
+    );
     expect(delivered.status).toBe(200);
     const described = await owner.call("event_sources_list", {
       sourceId: created.source.id as string,
     });
     expect(described.source).toMatchObject({ preset: "azure-monitor" });
-    expect(described.eventTypes.map((type: { type: string }) => type.type)).toEqual([
-      "Fired",
-      "Resolved",
-    ]);
+    expect(
+      described.eventTypes.map((type: { type: string }) => type.type),
+    ).toEqual(["Fired", "Resolved"]);
     expect(described.recentDeliveries[0]).toMatchObject({
       status: "accepted",
       eventTypes: ["Fired"],
@@ -1226,7 +1517,10 @@ describe("event sources", () => {
     expect(JSON.stringify(described)).not.toContain(token);
     // A preset this server does not know is refused by the tool's own schema.
     expect(
-      await owner.call("event_sources_create_webhook", { name: "Other", preset: "azure_monitor" }),
+      await owner.call("event_sources_create_webhook", {
+        name: "Other",
+        preset: "azure_monitor",
+      }),
     ).toEqual({ error: expect.any(String) });
     await owner.close();
   });
@@ -1237,7 +1531,11 @@ describe("event sources", () => {
     const created = await f.app.request(f.sources, {
       method: "POST",
       headers: f.service,
-      body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Service orders" }),
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "standard",
+        name: "Service orders",
+      }),
     });
     expect(created.status).toBe(201);
     const { source, signingSecret } = await f.json(created);
@@ -1270,7 +1568,9 @@ describe("event sources", () => {
     });
 
     // Every member sees it and points automations at it.
-    const listed = await f.json(await f.app.request(f.sources, { headers: f.other.headers }));
+    const listed = await f.json(
+      await f.app.request(f.sources, { headers: f.other.headers }),
+    );
     expect(listed.sources.map((entry: any) => entry.id)).toContain(source.id);
     const automation = await f.createAutomation(f.owner.headers, {
       triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
@@ -1312,7 +1612,9 @@ describe("event sources", () => {
     } catch (error) {
       refused = error;
     }
-    expect(String((refused as Error | undefined)?.message)).toContain("event_sources_shape_chk");
+    expect(String((refused as Error | undefined)?.message)).toContain(
+      "event_sources_shape_chk",
+    );
   });
 
   test("an idle dispatch pump starts an automation when its events settle, no later than the old 2 s poll", async () => {
@@ -1321,7 +1623,11 @@ describe("event sources", () => {
       await f.app.request(f.sources, {
         method: "POST",
         headers: f.owner.headers,
-        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Latency" }),
+        body: JSON.stringify({
+          kind: "webhook",
+          adapter: "standard",
+          name: "Latency",
+        }),
       }),
     );
     const { source, signingSecret } = created;
@@ -1331,7 +1637,9 @@ describe("event sources", () => {
       }),
     );
     // Its own client, which LISTENs for the database's hints.
-    const listened = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    const listened = createDb(shared.appUrl, {
+      notificationDatabaseUrl: shared.appUrl,
+    });
     const hints = sessionListChangesFor(listened.db)!;
     let connected = false;
     const release = hints.subscribeQueueWakes!((event) => {
@@ -1357,21 +1665,29 @@ describe("event sources", () => {
     const send = async (id: string) => {
       const body = JSON.stringify({ type: "order.created", data: { id } });
       const sentAt = Date.now();
-      expect((await f.deliver(source.webhookUrl, signingSecret, body, id)).status).toBe(200);
+      expect(
+        (await f.deliver(source.webhookUrl, signingSecret, body, id)).status,
+      ).toBe(200);
       return sentAt;
     };
     try {
       // Idle for a while first: the pump has backed off.
       await Bun.sleep(6_000);
       let sentAt = await send("msg_latency_1");
-      await waitFor(() => starts.length >= 1, { timeoutMs: 15_000, intervalMs: 5 });
+      await waitFor(() => starts.length >= 1, {
+        timeoutMs: 15_000,
+        intervalMs: 5,
+      });
       late["matched event"] = starts[0]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
 
       // A start that fails is retried at its retry time.
       await Bun.sleep(5_000);
       failNext = true;
       sentAt = await send("msg_latency_2");
-      await waitFor(() => starts.length >= 2, { timeoutMs: 15_000, intervalMs: 5 });
+      await waitFor(() => starts.length >= 2, {
+        timeoutMs: 15_000,
+        intervalMs: 5,
+      });
       late["second event"] = starts[1]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
       let retryDue = 0;
       await waitFor(
@@ -1384,7 +1700,10 @@ describe("event sources", () => {
         },
         { timeoutMs: 5_000, intervalMs: 20 },
       );
-      await waitFor(() => starts.length >= 3, { timeoutMs: 30_000, intervalMs: 5 });
+      await waitFor(() => starts.length >= 3, {
+        timeoutMs: 30_000,
+        intervalMs: 5,
+      });
       late["start retry"] = starts[2]! - retryDue;
     } finally {
       await stop();
@@ -1404,7 +1723,11 @@ describe("event sources", () => {
       await f.app.request(f.sources, {
         method: "POST",
         headers: f.owner.headers,
-        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Failing dispatch" }),
+        body: JSON.stringify({
+          kind: "webhook",
+          adapter: "standard",
+          name: "Failing dispatch",
+        }),
       }),
     );
     const { source, signingSecret } = created;
@@ -1413,8 +1736,13 @@ describe("event sources", () => {
         triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
       }),
     );
-    const body = JSON.stringify({ type: "order.created", data: { id: "ord_fail" } });
-    expect((await f.deliver(source.webhookUrl, signingSecret, body)).status).toBe(200);
+    const body = JSON.stringify({
+      type: "order.created",
+      data: { id: "ord_fail" },
+    });
+    expect(
+      (await f.deliver(source.webhookUrl, signingSecret, body)).status,
+    ).toBe(200);
     await makeDue(f.workspace.id);
     // The claim's transaction fails (a lock timeout, a brief database fault)
     // and rolls back: the task stays due, and no hint announces it.
@@ -1460,7 +1788,10 @@ describe("agent tools", () => {
         f: on,
         metadata: {
           sessionId: crypto.randomUUID(),
-          firstPartyMcpTools: ["scheduled_tasks_create", "scheduled_tasks_update"],
+          firstPartyMcpTools: [
+            "scheduled_tasks_create",
+            "scheduled_tasks_update",
+          ],
         },
         enabled: false,
       },
@@ -1469,20 +1800,30 @@ describe("agent tools", () => {
       const { client, close } = await agent(f, f.owner.subjectId, metadata);
       const { tools } = await client.listTools();
       const names = tools.map((tool) => tool.name);
-      const create = tools.find((tool) => tool.name === "scheduled_tasks_create")!;
-      const update = tools.find((tool) => tool.name === "scheduled_tasks_update")!;
+      const create = tools.find(
+        (tool) => tool.name === "scheduled_tasks_create",
+      )!;
+      const update = tools.find(
+        (tool) => tool.name === "scheduled_tasks_update",
+      )!;
       expect(names.includes("event_sources_list")).toBe(enabled);
       expect(names.includes("events_get")).toBe(enabled);
       expect(names.includes("event_sources_create_webhook")).toBe(enabled);
       expect("events" in (create.inputSchema.properties ?? {})).toBe(enabled);
       expect("events" in (update.inputSchema.properties ?? {})).toBe(enabled);
-      expect(create.inputSchema.required?.includes("schedule") ?? false).toBe(!enabled);
+      expect(create.inputSchema.required?.includes("schedule") ?? false).toBe(
+        !enabled,
+      );
       expect(create.description?.includes("event_sources_list")).toBe(enabled);
       await close();
     }
     // Adding and changing sources needs scheduled_tasks:manage.
-    const runner = await agent(on, on.owner.subjectId, {}, ["scheduled_tasks:run"]);
-    const runnerTools = (await runner.client.listTools()).tools.map((tool) => tool.name);
+    const runner = await agent(on, on.owner.subjectId, {}, [
+      "scheduled_tasks:run",
+    ]);
+    const runnerTools = (await runner.client.listTools()).tools.map(
+      (tool) => tool.name,
+    );
     expect(runnerTools).toContain("event_sources_list");
     for (const name of [
       "event_sources_create_webhook",
@@ -1506,7 +1847,9 @@ describe("agent tools", () => {
       });
     };
 
-    expect(await owner.call("event_sources_create_webhook", { name: "Watcher" })).toEqual({
+    expect(
+      await owner.call("event_sources_create_webhook", { name: "Watcher" }),
+    ).toEqual({
       error: expect.stringContaining("Pass either preset or format"),
     });
     expect(
@@ -1561,10 +1904,18 @@ describe("agent tools", () => {
     const sourceId = created.source.id as string;
     const address = created.registerUrl.replace("<secret>", token) as string;
 
-    const change = { event: "page.changed", id: "chg_1", message: "Prices changed" };
+    const change = {
+      event: "page.changed",
+      id: "chg_1",
+      message: "Prices changed",
+    };
     expect((await send(address, change)).status).toBe(200);
-    expect((await send(address.replace(token, "x".repeat(48)), change)).status).toBe(401);
-    expect((await send(address.replace(/\?.*$/u, ""), change)).status).toBe(401);
+    expect(
+      (await send(address.replace(token, "x".repeat(48)), change)).status,
+    ).toBe(401);
+    expect((await send(address.replace(/\?.*$/u, ""), change)).status).toBe(
+      401,
+    );
 
     const described = await owner.call("event_sources_list", { sourceId });
     expect(described.source).toMatchObject({
@@ -1573,9 +1924,9 @@ describe("agent tools", () => {
       format: { signature: { scheme: "url_token", parameter: "token" } },
     });
     expect(JSON.stringify(described)).not.toContain(token);
-    expect(described.eventTypes.map((type: { type: string }) => type.type)).toEqual([
-      "page.changed",
-    ]);
+    expect(
+      described.eventTypes.map((type: { type: string }) => type.type),
+    ).toEqual(["page.changed"]);
     expect(described.recentDeliveries).toHaveLength(3);
     expect(
       described.recentDeliveries.find(
@@ -1590,7 +1941,9 @@ describe("agent tools", () => {
 
     // Another member neither sees nor changes the owner's private source.
     const other = await agent(f, f.other.subjectId);
-    expect(await other.call("event_sources_update", { sourceId, name: "Mine" })).toEqual({
+    expect(
+      await other.call("event_sources_update", { sourceId, name: "Mine" }),
+    ).toEqual({
       error: expect.stringContaining("Event source not found"),
     });
     expect(await other.call("event_sources_delete", { sourceId })).toEqual({
@@ -1599,19 +1952,27 @@ describe("agent tools", () => {
 
     // A format change is checked like a new one, and against the kept secret.
     expect(
-      await owner.call("event_sources_update", { sourceId, format: { type: { path: "event" } } }),
+      await owner.call("event_sources_update", {
+        sourceId,
+        format: { type: { path: "event" } },
+      }),
     ).toEqual({ error: expect.stringContaining("The format is not valid") });
     expect(
       await owner.call("event_sources_update", {
         sourceId,
-        format: { ...format, signature: { scheme: "url_token", parameter: "key" } },
+        format: {
+          ...format,
+          signature: { scheme: "url_token", parameter: "key" },
+        },
         visibility: "workspace",
       }),
     ).toMatchObject({
       source: { id: sourceId, status: "active" },
       registerUrl: expect.stringMatching(/\?key=<secret>$/u),
     });
-    expect((await send(address.replace("?token=", "?key="), change)).status).toBe(200);
+    expect(
+      (await send(address.replace("?token=", "?key="), change)).status,
+    ).toBe(200);
 
     // A preset fills the format in; without its secret the source waits.
     const linear = await owner.call("event_sources_create_webhook", {
@@ -1633,12 +1994,14 @@ describe("agent tools", () => {
       }),
     ).toMatchObject({ source: { preset: "linear", status: "active" } });
     expect(
-      (await owner.call("event_sources_list", { sourceId: linear.source.id })).eventTypes.map(
-        (type: { type: string }) => type.type,
-      ),
+      (
+        await owner.call("event_sources_list", { sourceId: linear.source.id })
+      ).eventTypes.map((type: { type: string }) => type.type),
     ).toContain("Issue.create");
 
-    expect(await owner.call("event_sources_delete", { sourceId })).toEqual({ deleted: sourceId });
+    expect(await owner.call("event_sources_delete", { sourceId })).toEqual({
+      deleted: sourceId,
+    });
     expect(
       (await owner.call("event_sources_list", {})).sources.map(
         (source: { id: string }) => source.id,
@@ -1660,7 +2023,10 @@ describe("agent tools", () => {
     const inApp = (name: string, args: Record<string, unknown>) =>
       withBillingOriginOverride("app", () => chat.call(name, args));
     const outside = await agent(f, f.owner.subjectId, { mcpOAuth: true });
-    const format = { signature: { scheme: "url_token" }, type: { path: "event" } };
+    const format = {
+      signature: { scheme: "url_token" },
+      type: { path: "event" },
+    };
     const token = () => randomBytes(24).toString("hex");
 
     const own = await inApp("event_sources_create_webhook", {
@@ -1670,7 +2036,10 @@ describe("agent tools", () => {
     });
     const sourceId = own.source.id as string;
     await inApp("event_sources_update", { sourceId, signingSecret: token() });
-    await inApp("event_sources_update", { sourceId, format: { ...format, eventId: "id" } });
+    await inApp("event_sources_update", {
+      sourceId,
+      format: { ...format, eventId: "id" },
+    });
     // Renaming touches neither the secret nor the format.
     await outside.call("event_sources_update", { sourceId, name: "Prices" });
     expect(await holder(sourceId)).toBeNull();
@@ -1679,7 +2048,10 @@ describe("agent tools", () => {
     expect(
       await outside.call("event_sources_update", {
         sourceId,
-        format: { ...format, signature: { scheme: "url_token", parameter: "key" } },
+        format: {
+          ...format,
+          signature: { scheme: "url_token", parameter: "key" },
+        },
       }),
     ).toMatchObject({ source: { id: sourceId, status: "active" } });
     expect(await holder(sourceId)).toBe("api");
@@ -1715,7 +2087,11 @@ describe("agent tools", () => {
       await f.app.request(f.sources, {
         method: "POST",
         headers: f.owner.headers,
-        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Orders" }),
+        body: JSON.stringify({
+          kind: "webhook",
+          adapter: "standard",
+          name: "Orders",
+        }),
       }),
     );
     expect(
@@ -1723,7 +2099,10 @@ describe("agent tools", () => {
         await f.deliver(
           source.webhookUrl,
           signingSecret,
-          JSON.stringify({ type: "order.created", data: { id: "ord_0", total: 1 } }),
+          JSON.stringify({
+            type: "order.created",
+            data: { id: "ord_0", total: 1 },
+          }),
         )
       ).status,
     ).toBe(200);
@@ -1741,16 +2120,25 @@ describe("agent tools", () => {
         },
       ],
       // This workspace's own events need no setting up.
-      readyToAdd: [{ id: "workspace", name: "This workspace", kind: "workspace" }],
+      readyToAdd: [
+        { id: "workspace", name: "This workspace", kind: "workspace" },
+      ],
     });
-    const described = await owner.call("event_sources_list", { sourceId: source.id });
-    expect(described.eventTypes.map((type: { type: string }) => type.type)).toEqual([
-      "order.created",
-    ]);
+    const described = await owner.call("event_sources_list", {
+      sourceId: source.id,
+    });
+    expect(
+      described.eventTypes.map((type: { type: string }) => type.type),
+    ).toEqual(["order.created"]);
 
     expect(
-      await owner.call("scheduled_tasks_create", { name: "Orders", ...separateAgent }),
-    ).toEqual({ error: expect.stringContaining("Add a schedule, or event triggers") });
+      await owner.call("scheduled_tasks_create", {
+        name: "Orders",
+        ...separateAgent,
+      }),
+    ).toEqual({
+      error: expect.stringContaining("Add a schedule, or event triggers"),
+    });
     const created = await owner.call("scheduled_tasks_create", {
       name: "New orders",
       ...separateAgent,
@@ -1784,8 +2172,12 @@ describe("agent tools", () => {
 
     // Another member sees neither the private source nor its events.
     const other = await agent(f, f.other.subjectId);
-    expect(await other.call("event_sources_list", {})).toMatchObject({ sources: [] });
-    expect(await other.call("event_sources_list", { sourceId: source.id })).toEqual({
+    expect(await other.call("event_sources_list", {})).toMatchObject({
+      sources: [],
+    });
+    expect(
+      await other.call("event_sources_list", { sourceId: source.id }),
+    ).toEqual({
       error: expect.stringContaining("Event source not found"),
     });
 
@@ -1793,7 +2185,9 @@ describe("agent tools", () => {
       type: "order.created",
       data: { id: "ord_1", total: 129, title: "Order 1" },
     });
-    expect((await f.deliver(source.webhookUrl, signingSecret, body)).status).toBe(200);
+    expect(
+      (await f.deliver(source.webhookUrl, signingSecret, body)).status,
+    ).toBe(200);
     const started: EventOccurrenceToStart[] = [];
     await makeDue(f.workspace.id);
     await dispatchDueEventTriggers({
@@ -1807,14 +2201,19 @@ describe("agent tools", () => {
     expect(started).toHaveLength(1);
     await markEventOccurrenceStarted(db.db, f.workspace.id, started[0]!.id);
     const task = await getScheduledTask(db.db, f.workspace.id, taskId);
-    const run = await eventRun(task!, eventOccurrenceProducerKey(started[0]!.id));
+    const run = await eventRun(
+      task!,
+      eventOccurrenceProducerKey(started[0]!.id),
+    );
 
     const runs = await owner.call("scheduled_task_runs_list", { taskId });
     expect(runs.runs[0].eventOccurrence).toEqual({
       triggerIds: [got.events.triggers[0].id],
       eventCount: 1,
     });
-    const carried = await owner.call("events_get", { scheduledTaskRunId: run.id });
+    const carried = await owner.call("events_get", {
+      scheduledTaskRunId: run.id,
+    });
     expect(carried).toMatchObject({
       scheduledTaskRunId: run.id,
       eventCount: 1,
@@ -1823,13 +2222,19 @@ describe("agent tools", () => {
     expect(carried.nextOffset).toBeUndefined();
     const eventId = carried.events[0].id as string;
     expect(await owner.call("events_get", { eventId })).toMatchObject({
-      event: { id: eventId, type: "order.created", data: { id: "ord_1", total: 129 } },
+      event: {
+        id: eventId,
+        type: "order.created",
+        data: { id: "ord_1", total: 129 },
+      },
     });
     expect(await other.call("events_get", { eventId })).toEqual({
       error: expect.stringContaining(`Event not found: ${eventId}`),
     });
     expect(await owner.call("events_get", {})).toEqual({
-      error: expect.stringContaining("Pass either eventId or scheduledTaskRunId"),
+      error: expect.stringContaining(
+        "Pass either eventId or scheduledTaskRunId",
+      ),
     });
 
     // events replaces every trigger; an empty list removes them.
@@ -1838,7 +2243,9 @@ describe("agent tools", () => {
       events: { triggers: [] },
     });
     expect(cleared.outcome).toBe("updated");
-    expect((await owner.call("scheduled_tasks_get", { id: taskId })).events).toBeUndefined();
+    expect(
+      (await owner.call("scheduled_tasks_get", { id: taskId })).events,
+    ).toBeUndefined();
     await Promise.all([owner.close(), other.close()]);
   });
 });
@@ -1895,7 +2302,9 @@ describe("MCP event sources", () => {
   async function mcpFixture(
     options: { profile?: FakeMcpEventsProfile; webhookBaseUrl?: string } = {},
   ) {
-    let app: { request: (path: string, init: RequestInit) => Promise<Response> } | null = null;
+    let app: {
+      request: (path: string, init: RequestInit) => Promise<Response>;
+    } | null = null;
     const fake = startFakeMcpEventsServer({
       // A server built for ChatGPT offers webhook delivery only.
       eventTypes:
@@ -1905,9 +2314,13 @@ describe("MCP event sources", () => {
       ...(options.profile ? { profile: options.profile } : {}),
       nextPollMs: 20_000,
       maxTtlMs: 3_600_000,
-      webhookFetch: async (url, init) => await app!.request(new URL(url).pathname, init),
+      webhookFetch: async (url, init) =>
+        await app!.request(new URL(url).pathname, init),
     });
-    const plain = startFakeMcpEventsServer({ eventTypes: [], advertiseEvents: false });
+    const plain = startFakeMcpEventsServer({
+      eventTypes: [],
+      advertiseEvents: false,
+    });
     fakes.push(fake, plain);
     const f = await fixture({
       enabled: true,
@@ -1915,7 +2328,9 @@ describe("MCP event sources", () => {
         { id: "events-fixture", name: "Events Fixture", url: fake.url },
         { id: "plain-fixture", name: "Plain Fixture", url: plain.url },
       ],
-      ...(options.webhookBaseUrl ? { webhookBaseUrl: options.webhookBaseUrl } : {}),
+      ...(options.webhookBaseUrl
+        ? { webhookBaseUrl: options.webhookBaseUrl }
+        : {}),
     });
     app = f.app;
     const started: EventOccurrenceToStart[] = [];
@@ -1938,7 +2353,8 @@ describe("MCP event sources", () => {
         settings: f.settings,
         bus: f.bus,
         startRun: async (occurrence) => {
-          if (occurrence.workspaceId === f.workspace.id) started.push(occurrence);
+          if (occurrence.workspaceId === f.workspace.id)
+            started.push(occurrence);
         },
       });
     };
@@ -1955,7 +2371,11 @@ describe("MCP event sources", () => {
       expect(created.status).toBe(201);
       return (await f.json(created)).source as Record<string, any>;
     };
-    const automation = async (sourceId: string, eventType: string, args: unknown) => {
+    const automation = async (
+      sourceId: string,
+      eventType: string,
+      args: unknown,
+    ) => {
       const response = await f.createAutomation(f.owner.headers, {
         triggers: [{ sourceId, eventTypes: [eventType], arguments: args }],
       });
@@ -1963,11 +2383,15 @@ describe("MCP event sources", () => {
       return await f.json(response);
     };
     const task = async (id: string) =>
-      await f.json(await f.app.request(`${f.tasks}/${id}`, { headers: f.owner.headers }));
+      await f.json(
+        await f.app.request(`${f.tasks}/${id}`, { headers: f.owner.headers }),
+      );
     const events = async (sourceId: string) =>
       (
         await f.json(
-          await f.app.request(`${f.sources}/${sourceId}/events`, { headers: f.owner.headers }),
+          await f.app.request(`${f.sources}/${sourceId}/events`, {
+            headers: f.owner.headers,
+          }),
         )
       ).events as Array<Record<string, any>>;
     const deliveries = async (sourceId: string) =>
@@ -2030,25 +2454,42 @@ describe("MCP event sources", () => {
     expect(madeShared.status).toBe(422);
 
     const { eventTypes } = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(eventTypes.map((entry: any) => entry.type)).toEqual(["ticket.created", "ticket.closed"]);
+    expect(eventTypes.map((entry: any) => entry.type)).toEqual([
+      "ticket.created",
+      "ticket.closed",
+    ]);
     expect(eventTypes[0]).toMatchObject({
       description: "A ticket was created in a queue.",
       argumentsSchema: TICKET_CREATED.inputSchema,
     });
 
     const invalid = await f.createAutomation(f.owner.headers, {
-      triggers: [{ sourceId: source.id, eventTypes: ["ticket.created"], arguments: { queue: 5 } }],
+      triggers: [
+        {
+          sourceId: source.id,
+          eventTypes: ["ticket.created"],
+          arguments: { queue: 5 },
+        },
+      ],
     });
     expect(invalid.status).toBe(422);
     const missingType = await f.createAutomation(f.owner.headers, {
-      triggers: [{ sourceId: source.id, eventTypes: ["ticket.deleted"], arguments: {} }],
+      triggers: [
+        { sourceId: source.id, eventTypes: ["ticket.deleted"], arguments: {} },
+      ],
     });
     expect(missingType.status).toBe(422);
     const twoTypes = await f.createAutomation(f.owner.headers, {
       triggers: [
-        { sourceId: source.id, eventTypes: ["ticket.created", "ticket.closed"], arguments: {} },
+        {
+          sourceId: source.id,
+          eventTypes: ["ticket.created", "ticket.closed"],
+          arguments: {},
+        },
       ],
     });
     expect(twoTypes.status).toBe(422);
@@ -2066,21 +2507,31 @@ describe("MCP event sources", () => {
     const asMember = await f.app.request(f.sources, {
       method: "POST",
       headers: f.owner.headers,
-      body: JSON.stringify({ kind: "mcp", serverId: "product-events", url: serverUrl }),
+      body: JSON.stringify({
+        kind: "mcp",
+        serverId: "product-events",
+        url: serverUrl,
+      }),
     });
     expect(asMember.status).toBe(403);
 
-    const provider = await f.app.request(`/v1/workspaces/${f.workspace.id}/credential-provider`, {
-      method: "PUT",
-      headers: f.service,
-      body: JSON.stringify({ url: "https://provider.example/credentials" }),
-    });
+    const provider = await f.app.request(
+      `/v1/workspaces/${f.workspace.id}/credential-provider`,
+      {
+        method: "PUT",
+        headers: f.service,
+        body: JSON.stringify({ url: "https://provider.example/credentials" }),
+      },
+    );
     expect(provider.status).toBe(201);
     const asked: Array<Record<string, any>> = [];
     const network = {
       // Any source's https URL reaches the local fake server.
       fetch: async (url: string | URL, init?: RequestInit) =>
-        await fetch(String(url).replace(/^https:\/\/[^/]+\/mcp/, protectedServer.url), init),
+        await fetch(
+          String(url).replace(/^https:\/\/[^/]+\/mcp/, protectedServer.url),
+          init,
+        ),
       providerFetch: (async (_url: string | URL, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
         asked.push(body);
@@ -2122,10 +2573,14 @@ describe("MCP event sources", () => {
     });
     // Adding it again returns the same source; another URL for the same id conflicts.
     expect((await add(serverUrl)).id).toBe(source.id);
-    await expect(add("https://other.example/mcp")).rejects.toMatchObject({ status: 409 });
+    await expect(add("https://other.example/mcp")).rejects.toMatchObject({
+      status: 409,
+    });
 
     const listed = await f.json(
-      await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}`, {
+        headers: f.owner.headers,
+      }),
     );
     expect(listed.source ?? listed).toMatchObject({
       visibility: "workspace",
@@ -2136,8 +2591,13 @@ describe("MCP event sources", () => {
   test("a server that offers events is ready to use: its first use adds the person's source", async () => {
     const f = await mcpFixture();
     const ready = async (headers: Record<string, string>) =>
-      (await f.json(await f.app.request(`${f.sources}/ready`, { headers }))).sources;
-    const workspace = { key: "workspace", kind: "workspace", name: "This workspace" };
+      (await f.json(await f.app.request(`${f.sources}/ready`, { headers })))
+        .sources;
+    const workspace = {
+      key: "workspace",
+      kind: "workspace",
+      name: "This workspace",
+    };
     // A server without events isn't offered, and a workspace key owns no sources.
     expect(await ready(f.owner.headers)).toEqual([
       { key: "mcp-server:events-fixture", kind: "mcp", name: "Events Fixture" },
@@ -2151,18 +2611,24 @@ describe("MCP event sources", () => {
     expect(await owner.call("event_sources_list", {})).toEqual({
       sources: [],
       readyToAdd: [
-        { id: "mcp-server:events-fixture", name: "Events Fixture", kind: "mcp" },
+        {
+          id: "mcp-server:events-fixture",
+          name: "Events Fixture",
+          kind: "mcp",
+        },
         { id: "workspace", name: "This workspace", kind: "workspace" },
       ],
     });
     const described = await owner.call("event_sources_list", {
       sourceId: "mcp-server:events-fixture",
     });
-    expect(described.source).toMatchObject({ name: "Events Fixture", kind: "mcp" });
-    expect(described.eventTypes.map((type: { type: string }) => type.type)).toEqual([
-      "ticket.created",
-      "ticket.closed",
-    ]);
+    expect(described.source).toMatchObject({
+      name: "Events Fixture",
+      kind: "mcp",
+    });
+    expect(
+      described.eventTypes.map((type: { type: string }) => type.type),
+    ).toEqual(["ticket.created", "ticket.closed"]);
     const sourceId = described.source.id as string;
     const created = await owner.call("scheduled_tasks_create", {
       name: "Billing tickets",
@@ -2179,7 +2645,10 @@ describe("MCP event sources", () => {
     });
     expect(created.outcome).toBe("created");
     const automation = await f.task(created.resource.id);
-    expect(automation.events.triggers[0]).toMatchObject({ sourceId, status: "active" });
+    expect(automation.events.triggers[0]).toMatchObject({
+      sourceId,
+      status: "active",
+    });
     expect(await ready(f.owner.headers)).toEqual([workspace]);
     expect((await owner.call("event_sources_list", {})).sources).toMatchObject([
       { id: sourceId, name: "Events Fixture", kind: "mcp" },
@@ -2187,32 +2656,56 @@ describe("MCP event sources", () => {
 
     // The key keeps naming that same source.
     const again = await f.createAutomation(f.owner.headers, {
-      triggers: [{ sourceId: "mcp-server:events-fixture", eventTypes: ["ticket.closed"] }],
+      triggers: [
+        {
+          sourceId: "mcp-server:events-fixture",
+          eventTypes: ["ticket.closed"],
+        },
+      ],
     });
     expect(again.status).toBe(201);
     expect((await f.json(again)).events.triggers[0].sourceId).toBe(sourceId);
 
     // A key for a server without events, or from a workspace key, fails plainly.
     const plain = await f.createAutomation(f.owner.headers, {
-      triggers: [{ sourceId: "mcp-server:plain-fixture", eventTypes: ["ticket.created"] }],
+      triggers: [
+        {
+          sourceId: "mcp-server:plain-fixture",
+          eventTypes: ["ticket.created"],
+        },
+      ],
     });
     expect(plain.status).toBe(422);
     expect(await plain.text()).toContain("Trigger 1:");
     const asService = await f.createAutomation(f.service, {
-      triggers: [{ sourceId: "mcp-server:events-fixture", eventTypes: ["ticket.created"] }],
+      triggers: [
+        {
+          sourceId: "mcp-server:events-fixture",
+          eventTypes: ["ticket.created"],
+        },
+      ],
     });
     expect(asService.status).toBe(422);
 
     // A session that can't set up automations isn't offered sources to add.
-    const reader = await agent(f, f.other.subjectId, {}, ["scheduled_tasks:run"]);
-    expect(await reader.call("event_sources_list", {})).not.toHaveProperty("readyToAdd");
+    const reader = await agent(f, f.other.subjectId, {}, [
+      "scheduled_tasks:run",
+    ]);
+    expect(await reader.call("event_sources_list", {})).not.toHaveProperty(
+      "readyToAdd",
+    );
     expect(
-      await reader.call("event_sources_list", { sourceId: "mcp-server:events-fixture" }),
+      await reader.call("event_sources_list", {
+        sourceId: "mcp-server:events-fixture",
+      }),
     ).toEqual({ error: expect.stringContaining("Event source not found") });
 
     // And the server's events wake the automation.
     await f.pump();
-    await f.fake.emit("ticket.created", { queue: "billing", title: "Invoice wrong" });
+    await f.fake.emit("ticket.created", {
+      queue: "billing",
+      title: "Invoice wrong",
+    });
     await f.pump();
     await f.dispatch();
     expect(f.started.map((run) => run.taskId)).toContain(automation.id);
@@ -2239,15 +2732,20 @@ describe("MCP event sources", () => {
         ]),
       ),
     };
-    const catalog: FakeMcpEventType[] = Array.from({ length: 300 }, (_, index) => ({
-      name: `record_${index}.changed`,
-      description: `Record ${index} changed.`,
-      delivery: ["poll"],
-      inputSchema: argumentsSchema,
-      payloadSchema,
-    }));
+    const catalog: FakeMcpEventType[] = Array.from(
+      { length: 300 },
+      (_, index) => ({
+        name: `record_${index}.changed`,
+        description: `Record ${index} changed.`,
+        delivery: ["poll"],
+        inputSchema: argumentsSchema,
+        payloadSchema,
+      }),
+    );
     const sharedShape = startFakeMcpEventsServer({ eventTypes: catalog });
-    const mixed = startFakeMcpEventsServer({ eventTypes: [TICKET_CREATED, TICKET_CLOSED] });
+    const mixed = startFakeMcpEventsServer({
+      eventTypes: [TICKET_CREATED, TICKET_CLOSED],
+    });
     fakes.push(sharedShape, mixed);
     const f = await fixture({
       enabled: true,
@@ -2313,7 +2811,9 @@ describe("MCP event sources", () => {
   test("a polled stream delivers new events once, in order, and wakes the automation", async () => {
     const f = await mcpFixture();
     const source = await f.createSource();
-    const automation = await f.automation(source.id, "ticket.created", { queue: "billing" });
+    const automation = await f.automation(source.id, "ticket.created", {
+      queue: "billing",
+    });
     expect(automation.events.triggers[0]).toMatchObject({
       eventTypes: ["ticket.created"],
       arguments: { queue: "billing" },
@@ -2323,24 +2823,48 @@ describe("MCP event sources", () => {
     // The first step only learns where "now" is; earlier events are not replayed.
     await f.fake.emit("ticket.created", { queue: "billing", title: "Before" });
     await f.pump();
-    expect(await f.subscriptions()).toMatchObject([{ mode: "poll", cursor: "c1" }]);
+    expect(await f.subscriptions()).toMatchObject([
+      { mode: "poll", cursor: "c1" },
+    ]);
     expect(f.fake.requestsFor("events/poll")[0]?.params).toMatchObject({
       name: "ticket.created",
       arguments: { queue: "billing" },
       cursor: null,
     });
-    expect(f.fake.requestsFor("events/poll")[0]?.mcpName).toBe("ticket.created");
+    expect(f.fake.requestsFor("events/poll")[0]?.mcpName).toBe(
+      "ticket.created",
+    );
 
-    await f.fake.emit("ticket.created", { queue: "billing", title: "First" }, { eventId: "t-1" });
-    await f.fake.emit("ticket.created", { queue: "support", title: "Other queue" });
-    await f.fake.emit("ticket.created", { queue: "billing", title: "Second" }, { eventId: "t-2" });
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "First" },
+      { eventId: "t-1" },
+    );
+    await f.fake.emit("ticket.created", {
+      queue: "support",
+      title: "Other queue",
+    });
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "Second" },
+      { eventId: "t-2" },
+    );
     // The server sends the same event again; it is stored once.
-    await f.fake.emit("ticket.created", { queue: "billing", title: "First" }, { eventId: "t-1" });
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "First" },
+      { eventId: "t-1" },
+    );
     await f.pump();
     const stored = await f.events(source.id);
-    expect(stored.map((event) => event.data.title)).toEqual(["Second", "First"]);
+    expect(stored.map((event) => event.data.title)).toEqual([
+      "Second",
+      "First",
+    ]);
     expect(stored.every((event) => event.type === "ticket.created")).toBe(true);
-    expect(await f.subscriptions()).toMatchObject([{ cursor: "c5", gap_pending: false }]);
+    expect(await f.subscriptions()).toMatchObject([
+      { cursor: "c5", gap_pending: false },
+    ]);
 
     await f.dispatch();
     expect(f.started.map((run) => run.taskId)).toContain(automation.id);
@@ -2355,46 +2879,72 @@ describe("MCP event sources", () => {
     // History that expired before the next poll is reported as a gap.
     await f.fake.emit("ticket.created", { queue: "billing", title: "Lost" });
     f.fake.expireHistory();
-    await f.fake.emit("ticket.created", { queue: "billing", title: "After the gap" });
+    await f.fake.emit("ticket.created", {
+      queue: "billing",
+      title: "After the gap",
+    });
     await f.pump();
     const [latest] = await f.events(source.id);
-    expect(latest).toMatchObject({ data: { title: "After the gap" }, gapBefore: true });
+    expect(latest).toMatchObject({
+      data: { title: "After the gap" },
+      gapBefore: true,
+    });
 
     // A replayed poll page fires its events again.
     const [page] = await f.deliveries(source.id);
-    const replay = await f.app.request(`${f.sources}/${source.id}/deliveries/${page!.id}/replay`, {
-      method: "POST",
-      headers: f.owner.headers,
-    });
+    const replay = await f.app.request(
+      `${f.sources}/${source.id}/deliveries/${page!.id}/replay`,
+      {
+        method: "POST",
+        headers: f.owner.headers,
+      },
+    );
     expect(replay.status).toBe(201);
     expect((await f.json(replay)).delivery.eventIds).toHaveLength(1);
     const tested = await f.app.request(`${f.sources}/${source.id}/test`, {
       method: "POST",
       headers: f.owner.headers,
-      body: JSON.stringify({ type: "ticket.created", data: { queue: "billing", title: "Test" } }),
+      body: JSON.stringify({
+        type: "ticket.created",
+        data: { queue: "billing", title: "Test" },
+      }),
     });
     expect(tested.status).toBe(201);
-    expect((await f.json(tested)).matchedAutomationIds).toEqual([automation.id]);
+    expect((await f.json(tested)).matchedAutomationIds).toEqual([
+      automation.id,
+    ]);
   });
 
   test("a refusal blocks the triggers until it clears, and pausing ends the subscription", async () => {
     const f = await mcpFixture();
     const source = await f.createSource();
-    const automation = await f.automation(source.id, "ticket.created", { queue: "billing" });
+    const automation = await f.automation(source.id, "ticket.created", {
+      queue: "billing",
+    });
     await f.pump();
 
-    f.fake.failNext("events/poll", { code: -32_024, message: "Queue is private", data: {} });
+    f.fake.failNext("events/poll", {
+      code: -32_024,
+      message: "Queue is private",
+      data: {},
+    });
     await f.pump();
     const blocked = await f.task(automation.id);
     expect(blocked.events.triggers[0]).toMatchObject({ status: "blocked" });
-    expect(blocked.events.triggers[0].statusReason).toContain("Queue is private");
+    expect(blocked.events.triggers[0].statusReason).toContain(
+      "Queue is private",
+    );
     expect(blocked.events.triggers[0]).toMatchObject({
       statusReasonCode: "forbidden",
       statusReasonDetail: "Queue is private",
     });
     // A refusal of one trigger's settings is not about the source: it stays active.
     expect(
-      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers })),
+      await f.json(
+        await f.app.request(`${f.sources}/${source.id}`, {
+          headers: f.owner.headers,
+        }),
+      ),
     ).toMatchObject({ status: "active" });
 
     await f.pump();
@@ -2427,51 +2977,73 @@ describe("MCP event sources", () => {
   test("identical triggers share one subscription; different arguments never cross-fire", async () => {
     const f = await mcpFixture();
     const source = await f.createSource();
-    const billing = await f.automation(source.id, "ticket.created", { queue: "billing" });
-    const billingToo = await f.automation(source.id, "ticket.created", { queue: "billing" });
-    const support = await f.automation(source.id, "ticket.created", { queue: "support" });
+    const billing = await f.automation(source.id, "ticket.created", {
+      queue: "billing",
+    });
+    const billingToo = await f.automation(source.id, "ticket.created", {
+      queue: "billing",
+    });
+    const support = await f.automation(source.id, "ticket.created", {
+      queue: "support",
+    });
     await f.pump();
     expect(await f.subscriptions()).toHaveLength(2);
     expect(f.fake.requestsFor("events/poll")).toHaveLength(2);
 
-    await f.fake.emit("ticket.created", { queue: "billing", title: "Invoice wrong" });
+    await f.fake.emit("ticket.created", {
+      queue: "billing",
+      title: "Invoice wrong",
+    });
     await f.pump();
     await f.dispatch();
-    expect(f.started.map((run) => run.taskId).sort()).toEqual([billing.id, billingToo.id].sort());
+    expect(f.started.map((run) => run.taskId).sort()).toEqual(
+      [billing.id, billingToo.id].sort(),
+    );
     expect(f.started.map((run) => run.taskId)).not.toContain(support.id);
   });
 
   test("webhook delivery goes to the deployment's separate webhook address", async () => {
-    const f = await mcpFixture({ webhookBaseUrl: "https://hooks.opengeni.example:8443/" });
+    const f = await mcpFixture({
+      webhookBaseUrl: "https://hooks.opengeni.example:8443/",
+    });
     const source = await f.createSource();
     await f.automation(source.id, "ticket.closed", { queue: "billing" });
     await f.pump();
     const [subscription] = await f.subscriptions();
     expect(subscription).toMatchObject({ mode: "webhook", failures: 0 });
-    const url = f.fake.subscriptions.get(String(subscription!.server_subscription_id))!.url;
-    expect(url).toStartWith("https://hooks.opengeni.example:8443/v1/webhooks/events/");
-    expect(f.fake.posts.map((post) => [JSON.parse(post.body).type, post.status])).toEqual([
-      ["verification", 200],
-    ]);
+    const url = f.fake.subscriptions.get(
+      String(subscription!.server_subscription_id),
+    )!.url;
+    expect(url).toStartWith(
+      "https://hooks.opengeni.example:8443/v1/webhooks/events/",
+    );
+    expect(
+      f.fake.posts.map((post) => [JSON.parse(post.body).type, post.status]),
+    ).toEqual([["verification", 200]]);
   });
 
   test("a webhook stream verifies, delivers, dedupes, reports gaps and resubscribes", async () => {
     const f = await mcpFixture();
     const source = await f.createSource();
-    const automation = await f.automation(source.id, "ticket.closed", { queue: "billing" });
+    const automation = await f.automation(source.id, "ticket.closed", {
+      queue: "billing",
+    });
 
     await f.pump();
     const [subscription] = await f.subscriptions();
     expect(subscription).toMatchObject({ mode: "webhook", failures: 0 });
     const serverId = String(subscription!.server_subscription_id);
     expect(serverId).toStartWith("sub_");
-    expect(f.fake.posts.map((post) => [JSON.parse(post.body).type, post.status])).toEqual([
-      ["verification", 200],
-    ]);
+    expect(
+      f.fake.posts.map((post) => [JSON.parse(post.body).type, post.status]),
+    ).toEqual([["verification", 200]]);
     const url = f.fake.subscriptions.get(serverId)!.url;
     expect(url).toStartWith("https://opengeni.example/v1/webhooks/events/");
 
-    await f.fake.emit("ticket.closed", { queue: "billing", title: "Refund sent" });
+    await f.fake.emit("ticket.closed", {
+      queue: "billing",
+      title: "Refund sent",
+    });
     await f.fake.emit("ticket.closed", { queue: "support", title: "Not ours" });
     const delivered = f.fake.posts.at(-1)!;
     expect(delivered.status).toBe(200);
@@ -2487,7 +3059,10 @@ describe("MCP event sources", () => {
     expect(f.started.map((run) => run.taskId)).toEqual([automation.id]);
 
     expect((await f.fake.sendGap(serverId)).status).toBe(200);
-    await f.fake.emit("ticket.closed", { queue: "billing", title: "After a gap" });
+    await f.fake.emit("ticket.closed", {
+      queue: "billing",
+      title: "After a gap",
+    });
     expect((await f.events(source.id))[0]).toMatchObject({
       data: { title: "After a gap" },
       gapBefore: true,
@@ -2519,7 +3094,10 @@ describe("MCP event sources", () => {
     expect(await f.subscriptions()).toHaveLength(0);
     const late = await f.app.request(new URL(url).pathname, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-mcp-subscription-id": serverId },
+      headers: {
+        "content-type": "application/json",
+        "x-mcp-subscription-id": serverId,
+      },
       body: delivered.body,
     });
     expect(late.status).toBe(410);
@@ -2543,10 +3121,12 @@ describe("MCP event sources", () => {
     // Polling sticks for a day: the webhook is not tried again meanwhile.
     expect(f.fake.requestsFor("events/subscribe")).toHaveLength(1);
     expect(f.fake.requestsFor("events/poll")).toHaveLength(2);
-    expect((await f.events(source.id)).map((event) => event.data.title)).toEqual([
-      "Polled instead",
-    ]);
-    expect((await f.task(automation.id)).events.triggers[0].status).toBe("active");
+    expect(
+      (await f.events(source.id)).map((event) => event.data.title),
+    ).toEqual(["Polled instead"]);
+    expect((await f.task(automation.id)).events.triggers[0].status).toBe(
+      "active",
+    );
   });
 
   test("a step another one took over can't change how a stream's events arrive", async () => {
@@ -2564,8 +3144,12 @@ describe("MCP event sources", () => {
     const claim = async () => {
       await shared.admin`update mcp_event_subscriptions
         set next_action_at = now() - interval '1 second', lease_until = null where id = ${id}`;
-      return (await claimMcpEventSubscription(db.db, f.workspace.id, id, 60_000))!.subscription
-        .claimGeneration;
+      return (await claimMcpEventSubscription(
+        db.db,
+        f.workspace.id,
+        id,
+        60_000,
+      ))!.subscription.claimGeneration;
     };
     // One step claims the polling stream to move it to webhook and stalls;
     // another takes it over and moves it.
@@ -2576,7 +3160,13 @@ describe("MCP event sources", () => {
       "whsec_dGVzdHRlc3R0ZXN0dGVzdA==",
     );
     await expect(
-      ensureMcpEventSubscriptionWebhook(db.db, f.workspace.id, id, secret, stalled),
+      ensureMcpEventSubscriptionWebhook(
+        db.db,
+        f.workspace.id,
+        id,
+        secret,
+        stalled,
+      ),
     ).rejects.toThrow(EventFeedLeaseLostError);
     const route = await ensureMcpEventSubscriptionWebhook(
       db.db,
@@ -2598,7 +3188,9 @@ describe("MCP event sources", () => {
         stalled,
       ),
     ).rejects.toThrow(EventFeedLeaseLostError);
-    expect(await f.subscriptions()).toMatchObject([{ mode: "webhook", route_id: route!.routeId }]);
+    expect(await f.subscriptions()).toMatchObject([
+      { mode: "webhook", route_id: route!.routeId },
+    ]);
     const [kept] = await shared.admin<{ count: number }[]>`
       select count(*)::int as count from event_ingress_routes where route_id = ${route!.routeId}`;
     expect(kept!.count).toBe(1);
@@ -2607,11 +3199,19 @@ describe("MCP event sources", () => {
   test("a polled stream moves to webhook once its server offers it, losing and repeating no event", async () => {
     const f = await mcpFixture();
     const source = await f.createSource();
-    const automation = await f.automation(source.id, "ticket.created", { queue: "billing" });
+    const automation = await f.automation(source.id, "ticket.created", {
+      queue: "billing",
+    });
     await f.pump();
     // The type offers only polling, so it polls for want of a webhook.
-    expect(await f.subscriptions()).toMatchObject([{ mode: "poll", poll_reason: "not_offered" }]);
-    await f.fake.emit("ticket.created", { queue: "billing", title: "Polled" }, { eventId: "t-1" });
+    expect(await f.subscriptions()).toMatchObject([
+      { mode: "poll", poll_reason: "not_offered" },
+    ]);
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "Polled" },
+      { eventId: "t-1" },
+    );
     await f.pump();
 
     // The server starts offering webhook delivery while an event waits to be polled.
@@ -2620,7 +3220,10 @@ describe("MCP event sources", () => {
       { queue: "billing", title: "Replayed" },
       { eventId: "t-2" },
     );
-    f.fake.setEventTypes([{ ...TICKET_CREATED, delivery: ["poll", "webhook"] }, TICKET_CLOSED]);
+    f.fake.setEventTypes([
+      { ...TICKET_CREATED, delivery: ["poll", "webhook"] },
+      TICKET_CLOSED,
+    ]);
     const [polling] = await f.subscriptions();
     const polls = f.fake.requestsFor("events/poll").length;
     // The step reads the event types again an hour on and sees the webhook.
@@ -2635,16 +3238,22 @@ describe("MCP event sources", () => {
     });
     expect(f.fake.requestsFor("events/poll")).toHaveLength(polls);
 
-    await f.fake.emit("ticket.created", { queue: "billing", title: "Pushed" }, { eventId: "t-3" });
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "Pushed" },
+      { eventId: "t-3" },
+    );
     // The server sends an event that already arrived by poll; it is stored once.
-    await f.fake.emit("ticket.created", { queue: "billing", title: "Polled" }, { eventId: "t-1" });
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "Polled" },
+      { eventId: "t-1" },
+    );
     await f.pump();
     expect(f.fake.requestsFor("events/poll")).toHaveLength(polls);
-    expect((await f.events(source.id)).map((event) => event.data.title)).toEqual([
-      "Pushed",
-      "Replayed",
-      "Polled",
-    ]);
+    expect(
+      (await f.events(source.id)).map((event) => event.data.title),
+    ).toEqual(["Pushed", "Replayed", "Polled"]);
     await f.dispatch();
     expect(f.started.map((run) => run.taskId)).toContain(automation.id);
   });
@@ -2654,10 +3263,17 @@ describe("MCP event sources", () => {
     const source = await f.createSource();
     await f.automation(source.id, "ticket.created", { queue: "billing" });
     await f.pump();
-    await f.fake.emit("ticket.created", { queue: "billing", title: "Before" }, { eventId: "t-1" });
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "Before" },
+      { eventId: "t-1" },
+    );
     await f.pump();
 
-    f.fake.setEventTypes([{ ...TICKET_CREATED, delivery: ["poll", "webhook"] }, TICKET_CLOSED]);
+    f.fake.setEventTypes([
+      { ...TICKET_CREATED, delivery: ["poll", "webhook"] },
+      TICKET_CLOSED,
+    ]);
     await f.fake.emit(
       "ticket.created",
       { queue: "billing", title: "Meanwhile" },
@@ -2679,23 +3295,23 @@ describe("MCP event sources", () => {
       failures: 0,
     });
     expect(new Date(failed!.poll_reason_at).getTime()).toBe(failedAt.getTime());
-    expect((await f.events(source.id)).map((event) => event.data.title)).toEqual([
-      "Meanwhile",
-      "Before",
-    ]);
+    expect(
+      (await f.events(source.id)).map((event) => event.data.title),
+    ).toEqual(["Meanwhile", "Before"]);
 
     // For a day it keeps polling and doesn't try the webhook.
-    await f.fake.emit("ticket.created", { queue: "billing", title: "Still polled" });
+    await f.fake.emit("ticket.created", {
+      queue: "billing",
+      title: "Still polled",
+    });
     await f.pump(new Date(failedAt.getTime() + 23 * 60 * 60_000));
     expect(f.fake.requestsFor("events/subscribe")).toHaveLength(1);
     expect(await f.subscriptions()).toMatchObject([
       { mode: "poll", poll_reason: "callback_failed" },
     ]);
-    expect((await f.events(source.id)).map((event) => event.data.title)).toEqual([
-      "Still polled",
-      "Meanwhile",
-      "Before",
-    ]);
+    expect(
+      (await f.events(source.id)).map((event) => event.data.title),
+    ).toEqual(["Still polled", "Meanwhile", "Before"]);
 
     // A day after the failure it tries again, from the cursor polling reached.
     const [polling] = await f.subscriptions();
@@ -2714,10 +3330,16 @@ describe("MCP event sources", () => {
     const f = await mcpFixture({ profile: "chatgpt" });
     const source = await f.createSource();
     const { eventTypes } = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(eventTypes.map((entry: any) => entry.type)).toEqual(["ticket.closed"]);
-    const automation = await f.automation(source.id, "ticket.closed", { queue: "billing" });
+    expect(eventTypes.map((entry: any) => entry.type)).toEqual([
+      "ticket.closed",
+    ]);
+    const automation = await f.automation(source.id, "ticket.closed", {
+      queue: "billing",
+    });
 
     await f.pump();
     const [subscription] = await f.subscriptions();
@@ -2725,19 +3347,29 @@ describe("MCP event sources", () => {
     const serverId = String(subscription!.server_subscription_id);
 
     // Its deliveries reuse the event id as webhook-id; a retry is still recorded once.
-    const event = await f.fake.emit("ticket.closed", { queue: "billing", title: "Refund sent" });
+    const event = await f.fake.emit("ticket.closed", {
+      queue: "billing",
+      title: "Refund sent",
+    });
     const delivered = f.fake.posts.at(-1)!;
     expect(delivered).toMatchObject({ webhookId: event.eventId, status: 200 });
     expect((await f.fake.redeliver(delivered)).status).toBe(200);
-    expect((await f.events(source.id)).map((stored) => stored.data.title)).toEqual(["Refund sent"]);
+    expect(
+      (await f.events(source.id)).map((stored) => stored.data.title),
+    ).toEqual(["Refund sent"]);
     await f.dispatch();
     expect(f.started.map((run) => run.taskId)).toEqual([automation.id]);
 
     // Access revoked, in the draft's numbering: the trigger is blocked, not retried quietly.
     await f.fake.terminate(serverId, { code: -32_012, message: "Forbidden" });
-    f.fake.failNext("events/subscribe", { code: -32_012, message: "Forbidden" });
+    f.fake.failNext("events/subscribe", {
+      code: -32_012,
+      message: "Forbidden",
+    });
     await f.pump();
-    expect((await f.task(automation.id)).events.triggers[0].status).toBe("blocked");
+    expect((await f.task(automation.id)).events.triggers[0].status).toBe(
+      "blocked",
+    );
   });
 
   test("polling keeps one MCP session: one handshake and one events/list, then only polls", async () => {
@@ -2745,7 +3377,9 @@ describe("MCP event sources", () => {
     try {
       const f = await fixture({
         enabled: true,
-        mcpServers: [{ id: "session-stub", name: "Session Stub", url: stub.url }],
+        mcpServers: [
+          { id: "session-stub", name: "Session Stub", url: stub.url },
+        ],
       });
       const created = await f.app.request(f.sources, {
         method: "POST",
@@ -2756,7 +3390,13 @@ describe("MCP event sources", () => {
       const source = (await f.json(created)).source as { id: string };
       for (const queue of ["billing", "support"]) {
         const automation = await f.createAutomation(f.owner.headers, {
-          triggers: [{ sourceId: source.id, eventTypes: ["ticket.created"], arguments: { queue } }],
+          triggers: [
+            {
+              sourceId: source.id,
+              eventTypes: ["ticket.created"],
+              arguments: { queue },
+            },
+          ],
         });
         expect(automation.status).toBe(201);
       }
@@ -2804,7 +3444,8 @@ describe("MCP event sources", () => {
         "events/list": 2,
         "events/poll": polls * 2 + 2 + rejected,
       });
-      const rows = await shared.admin`select failures, cursor from mcp_event_subscriptions
+      const rows =
+        await shared.admin`select failures, cursor from mcp_event_subscriptions
         where workspace_id = ${f.workspace.id}`;
       expect(rows.map((row) => row.failures)).toEqual([0, 0]);
 
@@ -2832,7 +3473,11 @@ function startSessionfulMcpEventsStub(options: { nextPollMs: number }) {
   let counts: Record<string, number> = {};
   let sessionsOpened = 0;
   let rejectedForExpiredSession = 0;
-  const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  const json = (
+    body: unknown,
+    status = 200,
+    headers: Record<string, string> = {},
+  ) =>
     new Response(JSON.stringify(body), {
       status,
       headers: { "content-type": "application/json", ...headers },
@@ -2872,7 +3517,9 @@ function startSessionfulMcpEventsStub(options: { nextPollMs: number }) {
             id: message.id,
             result: {
               protocolVersion: message.params?.protocolVersion,
-              capabilities: { extensions: { "io.modelcontextprotocol/events": {} } },
+              capabilities: {
+                extensions: { "io.modelcontextprotocol/events": {} },
+              },
               serverInfo: { name: "session-stub", version: "1.0.0" },
             },
           },
@@ -2885,7 +3532,10 @@ function startSessionfulMcpEventsStub(options: { nextPollMs: number }) {
           {
             jsonrpc: "2.0",
             id: message.id ?? null,
-            error: { code: -32_000, message: "Bad Request: No valid session ID provided" },
+            error: {
+              code: -32_000,
+              message: "Bad Request: No valid session ID provided",
+            },
           },
           400,
         );
@@ -3015,7 +3665,10 @@ describe("GitHub event sources", () => {
   function pullRequestOpened(
     installationId: number,
     repositoryId: number,
-    sender: { login: string; type: string } = { login: "octocat", type: "User" },
+    sender: { login: string; type: string } = {
+      login: "octocat",
+      type: "User",
+    },
   ): string {
     return JSON.stringify({
       action: "opened",
@@ -3060,7 +3713,9 @@ describe("GitHub event sources", () => {
 
     const unconnected = await f.addSource();
     expect(unconnected.status).toBe(422);
-    expect(await unconnected.text()).toContain("Connect GitHub to this workspace first");
+    expect(await unconnected.text()).toContain(
+      "Connect GitHub to this workspace first",
+    );
 
     await f.bind(installationId, [601]);
     const created = await f.addSource();
@@ -3074,19 +3729,31 @@ describe("GitHub event sources", () => {
       webhookUrl: null,
     });
     // The App had no webhook, so it now sends its webhooks here.
-    expect(github.setUrls).toEqual(["https://opengeni.example/v1/webhooks/github"]);
+    expect(github.setUrls).toEqual([
+      "https://opengeni.example/v1/webhooks/github",
+    ]);
     // Adding it again returns the same source and leaves the App alone.
     expect((await f.json(await f.addSource())).source.id).toBe(source.id);
     expect(github.setUrls).toHaveLength(1);
     expect(
-      (await f.app.request(`${f.sources}/${source.id}`, { headers: f.other.headers })).status,
+      (
+        await f.app.request(`${f.sources}/${source.id}`, {
+          headers: f.other.headers,
+        })
+      ).status,
     ).toBe(200);
 
     const types = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    const byType = new Map<string, any>(types.eventTypes.map((entry: any) => [entry.type, entry]));
-    expect(byType.get("pull_request.opened")).toMatchObject({ available: true });
+    const byType = new Map<string, any>(
+      types.eventTypes.map((entry: any) => [entry.type, entry]),
+    );
+    expect(byType.get("pull_request.opened")).toMatchObject({
+      available: true,
+    });
     expect(byType.get("issues.opened")).toMatchObject({ available: false });
 
     const automationResponse = await f.createAutomation(f.owner.headers, {
@@ -3104,7 +3771,10 @@ describe("GitHub event sources", () => {
     expect(received.status).toBe(200);
     expect(await f.json(received)).toEqual({ deliveries: 1 });
     // GitHub redelivering the same delivery is recorded once.
-    await f.app.request("/v1/webhooks/github", signed(body, "pull_request", deliveryId));
+    await f.app.request(
+      "/v1/webhooks/github",
+      signed(body, "pull_request", deliveryId),
+    );
     // Another repository of the installation, or another installation, is not this workspace's.
     const otherRepository = await f.app.request(
       "/v1/webhooks/github",
@@ -3120,7 +3790,10 @@ describe("GitHub event sources", () => {
     const own = await f.app.request(
       "/v1/webhooks/github",
       signed(
-        pullRequestOpened(installationId, 601, { login: "opengeni-agent[bot]", type: "Bot" }),
+        pullRequestOpened(installationId, 601, {
+          login: "opengeni-agent[bot]",
+          type: "Bot",
+        }),
         "pull_request",
       ),
     );
@@ -3132,7 +3805,9 @@ describe("GitHub event sources", () => {
     expect(forged.status).toBe(401);
 
     const deliveries = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/deliveries`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/deliveries`, {
+        headers: f.owner.headers,
+      }),
     );
     expect(deliveries.deliveries).toHaveLength(2);
     expect(deliveries.deliveries[1]).toMatchObject({
@@ -3141,9 +3816,13 @@ describe("GitHub event sources", () => {
       bodyRetained: true,
     });
     const events = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/events`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/events`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(events.events.map((event: any) => [event.type, event.actor.kind])).toEqual([
+    expect(
+      events.events.map((event: any) => [event.type, event.actor.kind]),
+    ).toEqual([
       ["pull_request.opened", "opengeni"],
       ["pull_request.opened", "person"],
     ]);
@@ -3163,7 +3842,8 @@ describe("GitHub event sources", () => {
         settings: f.settings,
         bus: f.bus,
         startRun: async (occurrence) => {
-          if (occurrence.workspaceId === f.workspace.id) started.push(occurrence);
+          if (occurrence.workspaceId === f.workspace.id)
+            started.push(occurrence);
         },
       });
     await makeDue(f.workspace.id);
@@ -3175,9 +3855,17 @@ describe("GitHub event sources", () => {
     // source is the workspace's, so members use it and admins manage it.
     const replayPath = `${f.sources}/${source.id}/deliveries/${deliveries.deliveries[1].id}/replay`;
     expect(
-      (await f.app.request(replayPath, { method: "POST", headers: f.owner.headers })).status,
+      (
+        await f.app.request(replayPath, {
+          method: "POST",
+          headers: f.owner.headers,
+        })
+      ).status,
     ).toBe(403);
-    const replay = await f.app.request(replayPath, { method: "POST", headers: f.service });
+    const replay = await f.app.request(replayPath, {
+      method: "POST",
+      headers: f.service,
+    });
     expect(replay.status).toBe(201);
     const replayed = await f.json(replay);
     expect(replayed.delivery).toMatchObject({ status: "accepted" });
@@ -3198,7 +3886,10 @@ describe("GitHub event sources", () => {
       (await f.json(
         await f.app.request(
           "/v1/webhooks/github",
-          signed(pullRequestOpened(installationId, repositoryId), "pull_request"),
+          signed(
+            pullRequestOpened(installationId, repositoryId),
+            "pull_request",
+          ),
         ),
       )) as { deliveries: number };
     expect(await deliver(second, 801)).toEqual({ deliveries: 1 });
@@ -3211,7 +3902,8 @@ describe("GitHub event sources", () => {
       eventRouteSecret: eventRouteSecret(f.settings),
     });
     expect(await deliver(first, 701)).toEqual({ deliveries: 0 });
-    const routes = await shared.admin`select external_key from event_ingress_routes
+    const routes =
+      await shared.admin`select external_key from event_ingress_routes
       where source_id = ${source.id} order by external_key`;
     // The route table has no tenant RLS, so it keeps a keyed hash, never the installation.
     expect(routes.map((route) => route.external_key)).toEqual([
@@ -3228,7 +3920,11 @@ describe("GitHub event sources", () => {
 
   test("installation webhooks keep the workspace's repositories in line with GitHub", async () => {
     const installationId = installation();
-    const github = { repositoryIds: [601, 602], suspended: false, listCalls: 0 };
+    const github = {
+      repositoryIds: [601, 602],
+      suspended: false,
+      listCalls: 0,
+    };
     const repository = (id: number) => ({
       id,
       installationId,
@@ -3269,7 +3965,11 @@ describe("GitHub event sources", () => {
       (await listGitHubInstallationAccessForWorkspace(db.db, f.workspace.id))
         .find((binding) => binding.installationId === installationId)!
         .repositoryIds.sort((left, right) => left - right);
-    const deliver = async (event: string, payload: Record<string, unknown>, secret?: string) => {
+    const deliver = async (
+      event: string,
+      payload: Record<string, unknown>,
+      secret?: string,
+    ) => {
       const response = await f.app.request(
         "/v1/webhooks/github",
         signed(
@@ -3374,7 +4074,10 @@ describe("GitHub event sources", () => {
     };
   }
 
-  async function allowedRepositories(workspaceId: string, installationId: number) {
+  async function allowedRepositories(
+    workspaceId: string,
+    installationId: number,
+  ) {
     return (await listGitHubInstallationAccessForWorkspace(db.db, workspaceId))
       .find((binding) => binding.installationId === installationId)!
       .repositoryIds.sort((left, right) => left - right);
@@ -3396,7 +4099,9 @@ describe("GitHub event sources", () => {
             suspended: false,
           }),
           listRepositories: async () =>
-            github.repositoryIds.map((id) => githubRepository(installationId, id)),
+            github.repositoryIds.map((id) =>
+              githubRepository(installationId, id),
+            ),
         },
       },
       { enabled: false },
@@ -3421,7 +4126,9 @@ describe("GitHub event sources", () => {
       repositories_removed: [{ id: 602 }],
     });
     // The resync the removal started read 602 again and did not restore it.
-    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([601]);
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([
+      601,
+    ]);
 
     // An "added" delivery may arrive out of order with the removal: within the
     // hold window the repository stays out.
@@ -3431,15 +4138,23 @@ describe("GitHub event sources", () => {
       repositories_added: [{ id: 602 }],
       repositories_removed: [],
     });
-    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([601]);
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([
+      601,
+    ]);
 
     // GitHub's list still names it, so the installation is read again when
     // the hold ends, and it shows up without another webhook.
-    setSystemTime(new Date(Date.now() + GITHUB_REMOVED_REPOSITORY_HOLD_MS + 2_000));
+    setSystemTime(
+      new Date(Date.now() + GITHUB_REMOVED_REPOSITORY_HOLD_MS + 2_000),
+    );
     try {
-      expect(runPendingGitHubInstallationRepositoryResyncs()).toBeGreaterThanOrEqual(1);
+      expect(
+        runPendingGitHubInstallationRepositoryResyncs(),
+      ).toBeGreaterThanOrEqual(1);
       await settleGitHubInstallationRepositorySyncs();
-      expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([601, 602]);
+      expect(await allowedRepositories(f.workspace.id, installationId)).toEqual(
+        [601, 602],
+      );
       // Nothing is held any more: no further read is scheduled for it.
       expect(runPendingGitHubInstallationRepositoryResyncs()).toBe(0);
     } finally {
@@ -3481,12 +4196,16 @@ describe("GitHub event sources", () => {
     expect(response.status).toBe(200);
     await settleGitHubInstallationRepositorySyncs();
     expect(listCalls).toBe(1);
-    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([611, 612]);
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([
+      611, 612,
+    ]);
   });
 
   test("with event triggers off, the App's webhook is still answered", async () => {
     const installationId = installation();
-    const f = await githubFixture(fakeGitHubApp(["pull_request"]), { enabled: false });
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
+      enabled: false,
+    });
     await f.bind(installationId, [621]);
     const response = await f.app.request(
       "/v1/webhooks/github",
@@ -3507,27 +4226,43 @@ describe("GitHub event sources", () => {
       repositories_added: [],
       repositories_removed: [{ id: 642 }],
     });
-    const uninstall = JSON.stringify({ action: "deleted", installation: { id: installationId } });
+    const uninstall = JSON.stringify({
+      action: "deleted",
+      installation: { id: installationId },
+    });
     const forged = [
-      signed(removal, "installation_repositories", crypto.randomUUID(), "not-the-secret"),
+      signed(
+        removal,
+        "installation_repositories",
+        crypto.randomUUID(),
+        "not-the-secret",
+      ),
       signed(uninstall, "installation", crypto.randomUUID(), "not-the-secret"),
     ];
     const { "x-hub-signature-256": _signature, ...unsignedHeaders } = signed(
       uninstall,
       "installation",
     ).headers;
-    const unsigned = { method: "POST", headers: unsignedHeaders, body: uninstall };
+    const unsigned = {
+      method: "POST",
+      headers: unsignedHeaders,
+      body: uninstall,
+    };
     for (const request of [...forged, unsigned]) {
       const response = await f.app.request("/v1/webhooks/github", request);
       expect(response.status).toBe(401);
     }
     await settleGitHubInstallationRepositorySyncs();
-    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([641, 642]);
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([
+      641, 642,
+    ]);
   });
 
   test("an event that removes a repository still reaches the workspace's GitHub source", async () => {
     const installationId = installation();
-    const f = await githubFixture(fakeGitHubApp(["pull_request", "repository"]));
+    const f = await githubFixture(
+      fakeGitHubApp(["pull_request", "repository"]),
+    );
     await f.bind(installationId, [631, 632]);
     expect((await f.addSource()).status).toBe(201);
     const response = await f.app.request(
@@ -3549,11 +4284,16 @@ describe("GitHub event sources", () => {
     );
     expect(response.status).toBe(200);
     expect(await f.json(response)).toEqual({ deliveries: 1 });
-    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([631]);
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([
+      631,
+    ]);
   });
 
   test("an App that sends its webhooks elsewhere is left alone", async () => {
-    const github = fakeGitHubApp(["pull_request"], "https://ci.example/hooks/github");
+    const github = fakeGitHubApp(
+      ["pull_request"],
+      "https://ci.example/hooks/github",
+    );
     const f = await githubFixture(github);
     await f.bind(installation(), [901]);
     const refused = await f.addSource();
@@ -3571,7 +4311,9 @@ describe("GitHub event sources", () => {
     const { source } = await f.json(await f.addSource());
     const automation = await f.json(
       await f.createAutomation(f.owner.headers, {
-        triggers: [{ sourceId: source.id, eventTypes: ["pull_request.opened"] }],
+        triggers: [
+          { sourceId: source.id, eventTypes: ["pull_request.opened"] },
+        ],
       }),
     );
     const body = pullRequestOpened(installationId, 631);
@@ -3581,8 +4323,20 @@ describe("GitHub event sources", () => {
     // While Opengeni was down GitHub got no answer for one delivery; another
     // was refused, which asking again can't fix.
     const attempts = [
-      { id: 1, guid: lost, deliveredAt: new Date(now - 4 * 60_000), statusCode: 0 },
-      { id: 2, guid: refused, deliveredAt: new Date(now - 3 * 60_000), statusCode: 400 },
+      {
+        id: 1,
+        guid: lost,
+        deliveredAt: new Date(now - 4 * 60_000),
+        statusCode: 0,
+        redelivery: false,
+      },
+      {
+        id: 2,
+        guid: refused,
+        deliveredAt: new Date(now - 3 * 60_000),
+        statusCode: 400,
+        redelivery: false,
+      },
     ];
     const redelivered: number[] = [];
     let receiverUrl = "https://opengeni.example/v1/webhooks/github";
@@ -3590,13 +4344,17 @@ describe("GitHub event sources", () => {
       appId: `app-${crypto.randomUUID()}`,
       getWebhookUrl: async () => receiverUrl,
       listAttempts: async () => ({
-        attempts: [...attempts].sort((a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime()),
+        attempts: [...attempts].sort(
+          (a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime(),
+        ),
         nextCursor: null,
       }),
       // GitHub sends the delivery again with its original id, and records the attempt.
       redeliver: async (attemptId) => {
         redelivered.push(attemptId);
-        const attempt = attempts.find((candidate) => candidate.id === attemptId)!;
+        const attempt = attempts.find(
+          (candidate) => candidate.id === attemptId,
+        )!;
         const response = await f.app.request(
           "/v1/webhooks/github",
           signed(body, "pull_request", attempt.guid),
@@ -3606,6 +4364,7 @@ describe("GitHub event sources", () => {
           guid: attempt.guid,
           deliveredAt: new Date(),
           statusCode: response.status,
+          redelivery: true,
         });
       },
     };
@@ -3621,22 +4380,41 @@ describe("GitHub event sources", () => {
     const stored = async () =>
       (
         await f.json(
-          await f.app.request(`${f.sources}/${source.id}/events`, { headers: f.owner.headers }),
+          await f.app.request(`${f.sources}/${source.id}/events`, {
+            headers: f.owner.headers,
+          }),
         )
       ).events.length as number;
 
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 1, unsettled: 1 });
+    expect(await reconcile()).toEqual({
+      ran: true,
+      redelivered: 1,
+      unsettled: 1,
+      caughtUp: true,
+    });
     expect(redelivered).toEqual([1]);
     expect(await stored()).toBe(1);
     // Another replica can't run a pass while this one's is due later.
     expect(
-      await reconcileGitHubWebhookDeliveries({ db: db.db, settings: f.settings, github: port }),
+      await reconcileGitHubWebhookDeliveries({
+        db: db.db,
+        settings: f.settings,
+        github: port,
+      }),
     ).toEqual({ ran: false });
     // The next pass sees it delivered and leaves everything alone.
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
+    expect(await reconcile()).toEqual({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
     expect(redelivered).toEqual([1]);
     // GitHub sending it once more by itself is still one event.
-    await f.app.request("/v1/webhooks/github", signed(body, "pull_request", lost));
+    await f.app.request(
+      "/v1/webhooks/github",
+      signed(body, "pull_request", lost),
+    );
     expect(await stored()).toBe(1);
     const [queued] =
       await shared.admin`select count(*)::int as count from scheduled_task_event_inbox
@@ -3650,8 +4428,14 @@ describe("GitHub event sources", () => {
       guid: crypto.randomUUID(),
       deliveredAt: new Date(Date.now() - 4 * 60_000),
       statusCode: 502,
+      redelivery: false,
     });
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
+    expect(await reconcile()).toEqual({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
     expect(redelivered).toEqual([1]);
   });
 
@@ -3662,12 +4446,18 @@ describe("GitHub event sources", () => {
     });
     await f.bind(installation(), [951]);
     expect((await f.addSource()).status).toBe(201);
-    expect(github.setUrls).toEqual(["https://hooks.opengeni.example:8443/v1/webhooks/github"]);
+    expect(github.setUrls).toEqual([
+      "https://hooks.opengeni.example:8443/v1/webhooks/github",
+    ]);
 
     const created = await f.app.request(f.sources, {
       method: "POST",
       headers: f.owner.headers,
-      body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Orders" }),
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "standard",
+        name: "Orders",
+      }),
     });
     expect(created.status).toBe(201);
     const { source } = await f.json(created);
@@ -3705,16 +4495,27 @@ describe("Gmail event sources", () => {
         status,
         headers: { "content-type": "application/json" },
       });
-    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (!url.toString().startsWith(GMAIL)) return reply(404, {});
       const path = url.pathname.replace("/gmail/v1/users/me", "");
       requests.push(path);
-      if (revoked || new Headers(init?.headers).get("authorization") !== `Bearer ${TOKEN}`) {
-        return reply(401, { error: { message: "Invalid Credentials", status: "UNAUTHENTICATED" } });
+      if (
+        revoked ||
+        new Headers(init?.headers).get("authorization") !== `Bearer ${TOKEN}`
+      ) {
+        return reply(401, {
+          error: { message: "Invalid Credentials", status: "UNAUTHENTICATED" },
+        });
       }
       if (path === "/profile") {
-        return reply(200, { emailAddress: MAILBOX, historyId: String(history) });
+        return reply(200, {
+          emailAddress: MAILBOX,
+          historyId: String(history),
+        });
       }
       if (path === "/history") {
         const start = Number(url.searchParams.get("startHistoryId"));
@@ -3722,11 +4523,16 @@ describe("Gmail event sources", () => {
         expect(url.searchParams.get("historyTypes")).toBe("messageAdded");
         if (start < expiredBefore) {
           return reply(404, {
-            error: { message: "Requested entity was not found.", errors: [{ reason: "notFound" }] },
+            error: {
+              message: "Requested entity was not found.",
+              errors: [{ reason: "notFound" }],
+            },
           });
         }
         const added = messages.filter(
-          (message) => message.historyId > start && (message.labels ?? ["INBOX"]).includes("INBOX"),
+          (message) =>
+            message.historyId > start &&
+            (message.labels ?? ["INBOX"]).includes("INBOX"),
         );
         return reply(200, {
           history: added.map((message) => ({
@@ -3746,21 +4552,28 @@ describe("Gmail event sources", () => {
       }
       const id = /^\/messages\/([^/]+)$/u.exec(path)?.[1];
       const message = messages.find((candidate) => candidate.id === id);
-      if (!message || message.deleted) return reply(404, { error: { message: "Not Found" } });
+      if (!message || message.deleted)
+        return reply(404, { error: { message: "Not Found" } });
       expect(url.searchParams.get("format")).toBe("metadata");
-      expect(url.searchParams.getAll("metadataHeaders")).toContain("Message-ID");
+      expect(url.searchParams.getAll("metadataHeaders")).toContain(
+        "Message-ID",
+      );
       return reply(200, {
         id: message.id,
         threadId: `thread-${message.id}`,
         labelIds: message.labels ?? ["INBOX", "UNREAD"],
         snippet: `About ${message.subject}`,
-        internalDate: String(Date.parse("2026-10-20T10:00:00Z") + message.historyId * 1000),
+        internalDate: String(
+          Date.parse("2026-10-20T10:00:00Z") + message.historyId * 1000,
+        ),
         payload: {
           headers: [
             { name: "From", value: message.from },
             { name: "To", value: MAILBOX },
             { name: "Subject", value: message.subject },
-            ...(message.messageId ? [{ name: "Message-ID", value: message.messageId }] : []),
+            ...(message.messageId
+              ? [{ name: "Message-ID", value: message.messageId }]
+              : []),
           ],
         },
       });
@@ -3770,7 +4583,13 @@ describe("Gmail event sources", () => {
       requests,
       receive(from: string, subject: string, extra: Partial<FakeMessage> = {}) {
         history += 1;
-        const message = { id: `msg-${history}`, historyId: history, from, subject, ...extra };
+        const message = {
+          id: `msg-${history}`,
+          historyId: history,
+          from,
+          subject,
+          ...extra,
+        };
         messages.push(message);
         return message;
       },
@@ -3815,7 +4634,11 @@ describe("Gmail event sources", () => {
         ],
         credentialEncrypted: encryptEnvironmentValue(
           Buffer.from(f.settings.environmentsEncryptionKey!, "base64"),
-          JSON.stringify({ access_token: TOKEN, token_type: "Bearer", mcp_url: GMAIL_MCP }),
+          JSON.stringify({
+            access_token: TOKEN,
+            token_type: "Bearer",
+            mcp_url: GMAIL_MCP,
+          }),
         ),
         metadata: { gmailEmail: mailbox, mcpUrl: GMAIL_MCP },
         createdBySubjectId: subjectId,
@@ -3845,7 +4668,8 @@ describe("Gmail event sources", () => {
         settings: f.settings,
         bus: f.bus,
         startRun: async (occurrence) => {
-          if (occurrence.workspaceId === f.workspace.id) started.push(occurrence);
+          if (occurrence.workspaceId === f.workspace.id)
+            started.push(occurrence);
         },
       });
     };
@@ -3861,7 +4685,11 @@ describe("Gmail event sources", () => {
             sourceId,
             eventTypes: ["message.received"],
             conditions: [
-              { field: "data.from_address", op: "contains", value: "@customer.example" },
+              {
+                field: "data.from_address",
+                op: "contains",
+                value: "@customer.example",
+              },
             ],
           },
         ],
@@ -3879,11 +4707,15 @@ describe("Gmail event sources", () => {
     const events = async (sourceId: string) =>
       (
         await f.json(
-          await f.app.request(`${f.sources}/${sourceId}/events`, { headers: f.owner.headers }),
+          await f.app.request(`${f.sources}/${sourceId}/events`, {
+            headers: f.owner.headers,
+          }),
         )
       ).events as Array<Record<string, any>>;
     const task = async (id: string) =>
-      await f.json(await f.app.request(`${f.tasks}/${id}`, { headers: f.owner.headers }));
+      await f.json(
+        await f.app.request(`${f.tasks}/${id}`, { headers: f.owner.headers }),
+      );
     return {
       ...f,
       gmail,
@@ -3910,7 +4742,9 @@ describe("Gmail event sources", () => {
     expect(asService.status).toBe(422);
     const unconnected = await f.createSource();
     expect(unconnected.status).toBe(422);
-    expect(await unconnected.text()).toContain("Connect your Gmail account first");
+    expect(await unconnected.text()).toContain(
+      "Connect your Gmail account first",
+    );
 
     await f.connect(f.owner.subjectId);
     const created = await f.createSource();
@@ -3931,12 +4765,18 @@ describe("Gmail event sources", () => {
       body: JSON.stringify({ visibility: "workspace" }),
     });
     expect(shareAttempt.status).toBe(422);
-    const hidden = await f.app.request(`${f.sources}/${source.id}`, { headers: f.other.headers });
+    const hidden = await f.app.request(`${f.sources}/${source.id}`, {
+      headers: f.other.headers,
+    });
     expect(hidden.status).toBe(404);
     const { eventTypes } = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(eventTypes.map((entry: any) => entry.type)).toEqual(["message.received"]);
+    expect(eventTypes.map((entry: any) => entry.type)).toEqual([
+      "message.received",
+    ]);
 
     // Nothing listens yet, so the mailbox is not read.
     const before = f.gmail.requests.length;
@@ -3948,8 +4788,13 @@ describe("Gmail event sources", () => {
   test("a connected Gmail account is ready to use: naming it in a trigger adds its source", async () => {
     const f = await gmailFixture();
     const ready = async () =>
-      (await f.json(await f.app.request(`${f.sources}/ready`, { headers: f.owner.headers })))
-        .sources as Array<{ key: string; kind: string; name: string }>;
+      (
+        await f.json(
+          await f.app.request(`${f.sources}/ready`, {
+            headers: f.owner.headers,
+          }),
+        )
+      ).sources as Array<{ key: string; kind: string; name: string }>;
     // Nothing to read until the person connects Gmail.
     expect((await ready()).map((source) => source.kind)).toEqual(["workspace"]);
 
@@ -3970,7 +4815,9 @@ describe("Gmail event sources", () => {
     const sourceId = automation.events.triggers[0].sourceId as string;
     expect(sourceId).not.toBe(key);
     const source = await f.json(
-      await f.app.request(`${f.sources}/${sourceId}`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${sourceId}`, {
+        headers: f.owner.headers,
+      }),
     );
     // Named as it was offered.
     expect(source).toMatchObject({ kind: "gmail", name: `Gmail (${MAILBOX})` });
@@ -3983,31 +4830,45 @@ describe("Gmail event sources", () => {
   test("a mailbox connected twice is one account: offered once, added without choosing", async () => {
     const f = await gmailFixture();
     const ready = async () =>
-      (await f.json(await f.app.request(`${f.sources}/ready`, { headers: f.owner.headers })))
-        .sources as Array<{ key: string; kind: string; name: string }>;
+      (
+        await f.json(
+          await f.app.request(`${f.sources}/ready`, {
+            headers: f.owner.headers,
+          }),
+        )
+      ).sources as Array<{ key: string; kind: string; name: string }>;
     const first = await f.connect(f.owner.subjectId);
     const second = await f.connect(f.owner.subjectId, MAILBOX.toUpperCase());
     const offered = (await ready()).filter((entry) => entry.kind === "gmail");
     expect(offered).toHaveLength(1);
     expect(offered[0]!.name.toLowerCase()).toBe(`gmail (${MAILBOX})`);
-    expect([`gmail:${first.id}`, `gmail:${second.id}`]).toContain(offered[0]!.key);
+    expect([`gmail:${first.id}`, `gmail:${second.id}`]).toContain(
+      offered[0]!.key,
+    );
 
     const created = await f.createSource();
     expect(created.status).toBe(201);
     const { source } = await f.json(created);
     expect(source).toMatchObject({ kind: "gmail", name: `Gmail (${MAILBOX})` });
-    const [{ connection_id: used }] = await shared.admin`select connection_id from event_sources
+    const [{ connection_id: used }] =
+      await shared.admin`select connection_id from event_sources
       where id = ${source.id}`;
 
     // Received through either connection, the mailbox is no longer offered.
     expect((await ready()).map((entry) => entry.kind)).toEqual(["workspace"]);
-    const viaOther = await f.automation(`gmail:${used === first.id ? second.id : first.id}`);
+    const viaOther = await f.automation(
+      `gmail:${used === first.id ? second.id : first.id}`,
+    );
     expect(viaOther.events.triggers[0].sourceId).toBe(source.id);
 
     // A different mailbox is its own account, and then a source needs a choice.
     const other = await f.connect(f.owner.subjectId, "second@example.com");
     expect(await ready()).toEqual([
-      { key: `gmail:${other.id}`, kind: "gmail", name: "Gmail (second@example.com)" },
+      {
+        key: `gmail:${other.id}`,
+        kind: "gmail",
+        name: "Gmail (second@example.com)",
+      },
       { key: "workspace", kind: "workspace", name: "This workspace" },
     ]);
     const ambiguous = await f.createSource();
@@ -4019,7 +4880,10 @@ describe("Gmail event sources", () => {
     const f = await gmailFixture();
     await f.connect(f.owner.subjectId);
     const { source } = await f.json(await f.createSource());
-    f.gmail.receive("Early <early@customer.example>", "Sent before anyone listened");
+    f.gmail.receive(
+      "Early <early@customer.example>",
+      "Sent before anyone listened",
+    );
     const automation = await f.automation(source.id);
 
     // The first read only learns where "now" is.
@@ -4029,10 +4893,15 @@ describe("Gmail event sources", () => {
 
     f.gmail.receive("Ada Lovelace <Ada@Customer.example>", "Order 42 is late");
     f.gmail.receive("Bob <bob@other.example>", "Lunch?");
-    f.gmail.receive("Spam <spam@customer.example>", "Win", { labels: ["SPAM"] });
+    f.gmail.receive("Spam <spam@customer.example>", "Win", {
+      labels: ["SPAM"],
+    });
     await f.pump();
     const stored = await f.events(source.id);
-    expect(stored.map((event) => event.subject)).toEqual(["Lunch?", "Order 42 is late"]);
+    expect(stored.map((event) => event.subject)).toEqual([
+      "Lunch?",
+      "Order 42 is late",
+    ]);
     expect(stored[1]).toMatchObject({
       type: "message.received",
       summary: "Email from Ada Lovelace: Order 42 is late",
@@ -4059,17 +4928,26 @@ describe("Gmail event sources", () => {
       messageId: `<${crypto.randomUUID()}@opengeni.invalid>`,
     });
     // A message deleted before it is read is left out and said so.
-    f.gmail.receive("Cy <cy@customer.example>", "Never mind", { deleted: true });
+    f.gmail.receive("Cy <cy@customer.example>", "Never mind", {
+      deleted: true,
+    });
     await f.pump();
     const [own] = await f.events(source.id);
-    expect(own).toMatchObject({ subject: "Your summary", actor: { kind: "opengeni" } });
+    expect(own).toMatchObject({
+      subject: "Your summary",
+      actor: { kind: "opengeni" },
+    });
     expect(await f.queued(automation.id)).toBe(1);
     const deliveries = (
       await f.json(
-        await f.app.request(`${f.sources}/${source.id}/deliveries`, { headers: f.owner.headers }),
+        await f.app.request(`${f.sources}/${source.id}/deliveries`, {
+          headers: f.owner.headers,
+        }),
       )
     ).deliveries as Array<Record<string, any>>;
-    expect(deliveries[0]?.reason).toBe("1 message was deleted before Opengeni read it");
+    expect(deliveries[0]?.reason).toBe(
+      "1 message was deleted before Opengeni read it",
+    );
 
     // History Gmail no longer keeps is a gap: reading starts from now.
     f.gmail.receive("Lost <lost@customer.example>", "Lost");
@@ -4085,13 +4963,18 @@ describe("Gmail event sources", () => {
     // A replayed read fires its mail again.
     const [read] = (
       await f.json(
-        await f.app.request(`${f.sources}/${source.id}/deliveries`, { headers: f.owner.headers }),
+        await f.app.request(`${f.sources}/${source.id}/deliveries`, {
+          headers: f.owner.headers,
+        }),
       )
     ).deliveries as Array<Record<string, any>>;
-    const replay = await f.app.request(`${f.sources}/${source.id}/deliveries/${read!.id}/replay`, {
-      method: "POST",
-      headers: f.owner.headers,
-    });
+    const replay = await f.app.request(
+      `${f.sources}/${source.id}/deliveries/${read!.id}/replay`,
+      {
+        method: "POST",
+        headers: f.owner.headers,
+      },
+    );
     expect(replay.status).toBe(201);
     expect((await f.json(replay)).delivery.eventIds).toHaveLength(1);
   });
@@ -4113,7 +4996,11 @@ describe("Gmail event sources", () => {
     });
     // The source reads as blocked too: nothing listening on it receives mail.
     const sourceNow = async () =>
-      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers }));
+      await f.json(
+        await f.app.request(`${f.sources}/${source.id}`, {
+          headers: f.owner.headers,
+        }),
+      );
     // Marked as rolled up, so pickers still offer it: the fix is reconnecting, not a new source.
     expect(await sourceNow()).toMatchObject({
       status: "blocked",
@@ -4123,7 +5010,10 @@ describe("Gmail event sources", () => {
     const listed = (
       await f.json(await f.app.request(f.sources, { headers: f.owner.headers }))
     ).sources.find((entry: { id: string }) => entry.id === source.id);
-    expect(listed).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
+    expect(listed).toMatchObject({
+      status: "blocked",
+      statusReasonCode: "reconnect",
+    });
     // Changing the source while it is blocked answers with the rolled-up status too.
     const renamed = await f.app.request(`${f.sources}/${source.id}`, {
       method: "PATCH",
@@ -4165,7 +5055,10 @@ describe("Gmail event sources", () => {
       statusReason: null,
       statusReasonCode: null,
     });
-    expect(await sourceNow()).toMatchObject({ status: "active", statusReason: null });
+    expect(await sourceNow()).toMatchObject({
+      status: "active",
+      statusReason: null,
+    });
     expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
 
     const paused = await f.app.request(`${f.tasks}/${automation.id}`, {
@@ -4183,7 +5076,11 @@ describe("Gmail event sources", () => {
 });
 
 describe("This workspace event sources", () => {
-  const transcription = { providerId: "elevenlabs", model: "scribe_v2", options: {} };
+  const transcription = {
+    providerId: "elevenlabs",
+    model: "scribe_v2",
+    options: {},
+  };
 
   async function workspaceFixture() {
     const f = await fixture({ enabled: true });
@@ -4198,7 +5095,11 @@ describe("This workspace event sources", () => {
       await shared.admin`update event_source_feeds
         set next_action_at = now() - interval '1 second', lease_until = null
         where workspace_id = ${f.workspace.id}`;
-      await pumpDueEventSourceFeeds({ db: db.db, settings: f.settings, bus: f.bus });
+      await pumpDueEventSourceFeeds({
+        db: db.db,
+        settings: f.settings,
+        bus: f.bus,
+      });
     };
     const dispatch = async () => {
       await makeDue(f.workspace.id);
@@ -4207,7 +5108,8 @@ describe("This workspace event sources", () => {
         settings: f.settings,
         bus: f.bus,
         startRun: async (occurrence) => {
-          if (occurrence.workspaceId === f.workspace.id) started.push(occurrence);
+          if (occurrence.workspaceId === f.workspace.id)
+            started.push(occurrence);
         },
       });
     };
@@ -4219,8 +5121,11 @@ describe("This workspace event sources", () => {
         )[0]!.count,
       );
     const events = async (sourceId: string, headers: Record<string, string>) =>
-      (await f.json(await f.app.request(`${f.sources}/${sourceId}/events`, { headers })))
-        .events as Array<Record<string, any>>;
+      (
+        await f.json(
+          await f.app.request(`${f.sources}/${sourceId}/events`, { headers }),
+        )
+      ).events as Array<Record<string, any>>;
     /** A meeting by `subjectId` whose first transcript is now ready. */
     const meeting = async (
       subjectId: string,
@@ -4235,7 +5140,9 @@ describe("This workspace event sources", () => {
         recordingId,
         title,
         visibility,
-        tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+        tracks: [
+          { trackNumber: 0, source: "microphone", mimeType: "audio/webm" },
+        ],
       });
       await reserveRecordingChunks(db.db, {
         ...actor,
@@ -4292,7 +5199,16 @@ describe("This workspace event sources", () => {
       });
       return recordingId;
     };
-    return { ...f, started, createSource, pump, dispatch, queued, events, meeting };
+    return {
+      ...f,
+      started,
+      createSource,
+      pump,
+      dispatch,
+      queued,
+      events,
+      meeting,
+    };
   }
 
   test("it is each person's own, and a workspace key can't make one", async () => {
@@ -4308,12 +5224,18 @@ describe("This workspace event sources", () => {
       webhookUrl: null,
     });
     // Asking again returns the same source, so clients add it on first use.
-    expect((await f.json(await f.createSource(f.owner.headers))).source.id).toBe(source.id);
+    expect(
+      (await f.json(await f.createSource(f.owner.headers))).source.id,
+    ).toBe(source.id);
     // Everyone else gets their own, and can't see this one.
     const theirs = (await f.json(await f.createSource(f.other.headers))).source;
     expect(theirs.id).not.toBe(source.id);
     expect(
-      (await f.app.request(`${f.sources}/${source.id}`, { headers: f.other.headers })).status,
+      (
+        await f.app.request(`${f.sources}/${source.id}`, {
+          headers: f.other.headers,
+        })
+      ).status,
     ).toBe(404);
     expect((await f.createSource(f.service)).status).toBe(422);
     const widened = await f.app.request(`${f.sources}/${source.id}`, {
@@ -4323,11 +5245,13 @@ describe("This workspace event sources", () => {
     });
     expect(widened.status).toBe(422);
     const types = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    expect(types.eventTypes.map((entry: { type: string }) => entry.type)).toContain(
-      "recording.transcript.ready",
-    );
+    expect(
+      types.eventTypes.map((entry: { type: string }) => entry.type),
+    ).toContain("recording.transcript.ready");
   });
 
   test("an automation whose trigger could never fire is refused, saying why", async () => {
@@ -4354,20 +5278,26 @@ describe("This workspace event sources", () => {
     );
     const missing = await refusal({
       eventTypes: ready,
-      conditions: [{ field: "data.transcriptText", op: "contains", value: "budget" }],
+      conditions: [
+        { field: "data.transcriptText", op: "contains", value: "budget" },
+      ],
     });
     expect(missing.status).toBe(422);
     expect(missing.text).toContain(
       'Trigger 1, condition 1: data.transcriptText is not a field of \\"recording.transcript.ready\\" events.',
     );
-    const unknownType = await refusal({ eventTypes: ["recording.transcript_ready"] });
+    const unknownType = await refusal({
+      eventTypes: ["recording.transcript_ready"],
+    });
     expect(unknownType.status).toBe(422);
     expect(unknownType.text).toContain("doesn't offer");
     expect(
       (
         await refusal({
           eventTypes: ready,
-          conditions: [{ field: "data.recordedByYou", op: "equals", value: true }],
+          conditions: [
+            { field: "data.recordedByYou", op: "equals", value: true },
+          ],
         })
       ).status,
     ).toBe(201);
@@ -4381,7 +5311,9 @@ describe("This workspace event sources", () => {
         {
           sourceId: source.id,
           eventTypes: ["recording.transcript.ready"],
-          conditions: [{ field: "data.purpose", op: "equals", value: "meeting" }],
+          conditions: [
+            { field: "data.purpose", op: "equals", value: "meeting" },
+          ],
         },
       ],
     });
@@ -4402,7 +5334,11 @@ describe("This workspace event sources", () => {
         ],
       }),
     );
-    const earlier = await f.meeting(f.owner.subjectId, "Before anyone listened", "private");
+    const earlier = await f.meeting(
+      f.owner.subjectId,
+      "Before anyone listened",
+      "private",
+    );
 
     // The first read only learns where "now" is.
     await f.pump();
@@ -4410,15 +5346,30 @@ describe("This workspace event sources", () => {
 
     const mine = await f.meeting(f.owner.subjectId, "Weekly sync", "private");
     await f.meeting(f.other.subjectId, "Their private 1:1", "private");
-    const sharedMeeting = await f.meeting(f.other.subjectId, "All hands", "workspace");
+    const sharedMeeting = await f.meeting(
+      f.other.subjectId,
+      "All hands",
+      "workspace",
+    );
     await f.pump();
 
     const stored = await f.events(source.id, f.owner.headers);
-    const ready = stored.filter((event) => event.type === "recording.transcript.ready");
-    expect(ready.map((event) => event.subject).sort()).toEqual(["All hands", "Weekly sync"]);
-    expect(stored.some((event) => event.subject === "Their private 1:1")).toBe(false);
-    expect(stored.some((event) => event.data.recordingId === earlier)).toBe(false);
-    expect(ready.find((event) => event.data.recordingId === mine)).toMatchObject({
+    const ready = stored.filter(
+      (event) => event.type === "recording.transcript.ready",
+    );
+    expect(ready.map((event) => event.subject).sort()).toEqual([
+      "All hands",
+      "Weekly sync",
+    ]);
+    expect(stored.some((event) => event.subject === "Their private 1:1")).toBe(
+      false,
+    );
+    expect(stored.some((event) => event.data.recordingId === earlier)).toBe(
+      false,
+    );
+    expect(
+      ready.find((event) => event.data.recordingId === mine),
+    ).toMatchObject({
       summary: "Meeting transcript ready: Weekly sync",
       actor: { kind: "unknown" },
       data: {
@@ -4429,7 +5380,9 @@ describe("This workspace event sources", () => {
         recordedByYou: true,
       },
     });
-    expect(ready.find((event) => event.data.recordingId === sharedMeeting)?.data).toMatchObject({
+    expect(
+      ready.find((event) => event.data.recordingId === sharedMeeting)?.data,
+    ).toMatchObject({
       ownerSubjectId: f.other.subjectId,
       recordedByYou: false,
     });
@@ -4442,37 +5395,50 @@ describe("This workspace event sources", () => {
 
     // Reading again finds nothing new, even though it looks back.
     await f.pump();
-    expect(await f.events(source.id, f.owner.headers)).toHaveLength(stored.length);
+    expect(await f.events(source.id, f.owner.headers)).toHaveLength(
+      stored.length,
+    );
 
     // The other person's source sees their own private meeting once they listen.
     const theirs = (await f.json(await f.createSource(f.other.headers))).source;
     expect(
       (
         await f.createAutomation(f.other.headers, {
-          triggers: [{ sourceId: theirs.id, eventTypes: ["recording.transcript.ready"] }],
+          triggers: [
+            { sourceId: theirs.id, eventTypes: ["recording.transcript.ready"] },
+          ],
         })
       ).status,
     ).toBe(201);
     await f.pump();
     await f.meeting(f.other.subjectId, "Another 1:1", "private");
     await f.pump();
-    expect((await f.events(theirs.id, f.other.headers)).map((event) => event.subject)).toContain(
-      "Another 1:1",
-    );
     expect(
-      (await f.events(source.id, f.owner.headers)).some((event) => event.subject === "Another 1:1"),
+      (await f.events(theirs.id, f.other.headers)).map(
+        (event) => event.subject,
+      ),
+    ).toContain("Another 1:1");
+    expect(
+      (await f.events(source.id, f.owner.headers)).some(
+        (event) => event.subject === "Another 1:1",
+      ),
     ).toBe(false);
 
     // A replayed read fires its events again.
     const [read] = (
       await f.json(
-        await f.app.request(`${f.sources}/${source.id}/deliveries`, { headers: f.owner.headers }),
+        await f.app.request(`${f.sources}/${source.id}/deliveries`, {
+          headers: f.owner.headers,
+        }),
       )
     ).deliveries as Array<Record<string, any>>;
-    const replay = await f.app.request(`${f.sources}/${source.id}/deliveries/${read!.id}/replay`, {
-      method: "POST",
-      headers: f.owner.headers,
-    });
+    const replay = await f.app.request(
+      `${f.sources}/${source.id}/deliveries/${read!.id}/replay`,
+      {
+        method: "POST",
+        headers: f.owner.headers,
+      },
+    );
     expect(replay.status).toBe(201);
     expect((await f.json(replay)).delivery.eventIds.length).toBeGreaterThan(0);
   });
@@ -4481,11 +5447,17 @@ describe("This workspace event sources", () => {
     const f = await workspaceFixture();
     const { source } = await f.json(await f.createSource(f.owner.headers));
     const created = await f.createAutomation(f.owner.headers, {
-      triggers: [{ sourceId: source.id, eventTypes: ["recording.notes.updated"] }],
+      triggers: [
+        { sourceId: source.id, eventTypes: ["recording.notes.updated"] },
+      ],
     });
     expect(created.status).toBe(201);
     const automation = await f.json(created);
-    const recordingId = await f.meeting(f.owner.subjectId, "Planning", "private");
+    const recordingId = await f.meeting(
+      f.owner.subjectId,
+      "Planning",
+      "private",
+    );
     await f.pump();
 
     const actor = { workspaceId: f.workspace.id, subjectId: f.owner.subjectId };
@@ -4509,7 +5481,9 @@ describe("This workspace event sources", () => {
       (event) => event.type === "recording.notes.updated",
     );
     expect(saved).toHaveLength(2);
-    expect(saved.find((event) => event.data.sessionId === agentChat)).toMatchObject({
+    expect(
+      saved.find((event) => event.data.sessionId === agentChat),
+    ).toMatchObject({
       summary: "Meeting notes saved: Planning",
       actor: { kind: "opengeni" },
       data: { recordingId, noteRevision: 1 },
@@ -4521,11 +5495,14 @@ describe("This workspace event sources", () => {
     // Only the person's save wakes it; the agent's needs "Also run for what Opengeni does".
     expect(await f.queued(automation.id)).toBe(1);
     const types = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
     expect(
-      types.eventTypes.find((entry: { type: string }) => entry.type === "recording.notes.updated")
-        ?.fields,
+      types.eventTypes.find(
+        (entry: { type: string }) => entry.type === "recording.notes.updated",
+      )?.fields,
     ).toContainEqual({
       field: "data.sessionId",
       description: "The chat whose agent saved them; null when a person did",
@@ -4539,11 +5516,19 @@ describe("This workspace event sources", () => {
     title: string,
     visibility: "private" | "workspace",
   ) {
-    const response = await f.app.request(`/v1/workspaces/${f.workspace.id}/sessions`, {
-      method: "POST",
-      headers: person.headers,
-      body: JSON.stringify({ initialMessage: title, resources: [], tools: [], visibility }),
-    });
+    const response = await f.app.request(
+      `/v1/workspaces/${f.workspace.id}/sessions`,
+      {
+        method: "POST",
+        headers: person.headers,
+        body: JSON.stringify({
+          initialMessage: title,
+          resources: [],
+          tools: [],
+          visibility,
+        }),
+      },
+    );
     expect(response.status).toBe(202);
     const sessionId = String((await f.json(response)).id);
     const [turn] = await shared.admin<{ id: string }[]>`
@@ -4570,10 +5555,16 @@ describe("This workspace event sources", () => {
       }),
     );
     const types = await f.json(
-      await f.app.request(`${f.sources}/${source.id}/event-types`, { headers: f.owner.headers }),
+      await f.app.request(`${f.sources}/${source.id}/event-types`, {
+        headers: f.owner.headers,
+      }),
     );
-    const offered = types.eventTypes.map((entry: { type: string }) => entry.type);
-    expect(offered).toEqual(expect.arrayContaining(["turn.completed", "usage.exhausted"]));
+    const offered = types.eventTypes.map(
+      (entry: { type: string }) => entry.type,
+    );
+    expect(offered).toEqual(
+      expect.arrayContaining(["turn.completed", "usage.exhausted"]),
+    );
     expect(offered).not.toContain("session.status.changed");
     // The first read only learns where "now" is.
     await f.pump();
@@ -4592,7 +5583,9 @@ describe("This workspace event sources", () => {
     expect(stored.map((event) => event.data.sessionId).sort()).toEqual(
       [research.sessionId, team.sessionId].sort(),
     );
-    expect(stored.find((event) => event.data.sessionId === research.sessionId)).toMatchObject({
+    expect(
+      stored.find((event) => event.data.sessionId === research.sessionId),
+    ).toMatchObject({
       subject: "New conversation",
       summary: "Chat finished: New conversation",
       url: `https://opengeni.example/workspaces/${f.workspace.id}/sessions/${research.sessionId}`,
@@ -4604,10 +5597,13 @@ describe("This workspace event sources", () => {
         answerExcerpt: "Found three sources.",
       },
     });
-    expect(stored.find((event) => event.data.sessionId === team.sessionId)?.data.startedByYou).toBe(
-      false,
-    );
-    expect(stored.some((event) => event.data.sessionId === theirs.sessionId)).toBe(false);
+    expect(
+      stored.find((event) => event.data.sessionId === team.sessionId)?.data
+        .startedByYou,
+    ).toBe(false);
+    expect(
+      stored.some((event) => event.data.sessionId === theirs.sessionId),
+    ).toBe(false);
     expect(await f.queued(automation.id)).toBe(2);
     await f.dispatch();
     expect(f.started.map((run) => run.taskId)).toEqual([automation.id]);
@@ -4618,7 +5614,13 @@ describe("This workspace event sources", () => {
     const { source } = await f.json(await f.createSource(f.owner.headers));
     const automation = await f.json(
       await f.createAutomation(f.owner.headers, {
-        triggers: [{ sourceId: source.id, eventTypes: ["turn.completed"], includeOwnEvents: true }],
+        triggers: [
+          {
+            sourceId: source.id,
+            eventTypes: ["turn.completed"],
+            includeOwnEvents: true,
+          },
+        ],
       }),
     );
     await f.pump();
@@ -4663,7 +5665,9 @@ describe("This workspace event sources", () => {
     const f = await workspaceFixture();
     const { source } = await f.json(await f.createSource(f.owner.headers));
     await f.createAutomation(f.owner.headers, {
-      triggers: [{ sourceId: source.id, eventTypes: ["recording.transcript.ready"] }],
+      triggers: [
+        { sourceId: source.id, eventTypes: ["recording.transcript.ready"] },
+      ],
     });
     await f.pump();
     const waitSeconds = async () =>
@@ -4676,8 +5680,14 @@ describe("This workspace event sources", () => {
     // Nobody hears the hints: the 15-second timer.
     expect(await waitSeconds()).toBeLessThan(16);
 
-    const listening = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
-    const wakes = startWorkspaceFactWakes({ db: listening.db, settings: f.settings, bus: f.bus });
+    const listening = createDb(shared.appUrl, {
+      notificationDatabaseUrl: shared.appUrl,
+    });
+    const wakes = startWorkspaceFactWakes({
+      db: listening.db,
+      settings: f.settings,
+      bus: f.bus,
+    });
     try {
       await until(wakes.heard);
       // The meeting's transcript commits, the hint wakes the feed, and it is read now.
@@ -4700,7 +5710,9 @@ describe("This workspace event sources", () => {
     const f = await workspaceFixture();
     const { source } = await f.json(await f.createSource(f.owner.headers));
     // Nothing listens yet: nothing to wake.
-    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([]);
+    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual(
+      [],
+    );
     await f.createAutomation(f.owner.headers, {
       triggers: [{ sourceId: source.id, eventTypes: ["turn.completed"] }],
     });
@@ -4708,13 +5720,20 @@ describe("This workspace event sources", () => {
     const later = new Date(Date.now() + 60_000);
     const due = async () =>
       (
-        await shared.admin<{ due: boolean }[]>`select next_action_at <= now() as due
+        await shared.admin<
+          { due: boolean }[]
+        >`select next_action_at <= now() as due
           from event_source_feeds where source_id = ${source.id}`
       )[0]!.due;
     const read = async (wakeMidway: boolean) => {
       await shared.admin`update event_source_feeds set next_action_at = now() - interval '1 second'
         where source_id = ${source.id}`;
-      const claimed = await claimEventSourceFeed(db.db, f.workspace.id, source.id, 60_000);
+      const claimed = await claimEventSourceFeed(
+        db.db,
+        f.workspace.id,
+        source.id,
+        60_000,
+      );
       expect(claimed).not.toBeNull();
       // Claimed: the next read is the lease's end, to the microsecond.
       const [leased] = await shared.admin<{ same: boolean }[]>`
@@ -4722,7 +5741,9 @@ describe("This workspace event sources", () => {
         where source_id = ${source.id}`;
       expect(leased?.same).toBe(true);
       if (wakeMidway) {
-        expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([source.id]);
+        expect(
+          await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id),
+        ).toEqual([source.id]);
       }
       await finishEventSourceFeedStep(db.db, f.workspace.id, source.id, {
         claimGeneration: claimed!.feed.claimGeneration,
@@ -4737,7 +5758,9 @@ describe("This workspace event sources", () => {
 
     await shared.admin`update event_source_feeds set failures = 2, next_action_at = ${later}
       where source_id = ${source.id}`;
-    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([]);
+    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual(
+      [],
+    );
     expect(await due()).toBe(false);
   });
 
@@ -4809,7 +5832,9 @@ describe("This workspace event sources", () => {
     const cursor = async () =>
       JSON.parse(
         (
-          await shared.admin<{ cursor: string }[]>`select cursor from event_source_feeds
+          await shared.admin<
+            { cursor: string }[]
+          >`select cursor from event_source_feeds
             where source_id = ${source.id}`
         )[0]!.cursor,
       ) as Record<string, unknown>;
@@ -4818,7 +5843,10 @@ describe("This workspace event sources", () => {
     const previousRelease = (value: Record<string, unknown>) => {
       const from = typeof value.from === "string" ? new Date(value.from) : null;
       const read = typeof value.read === "string" ? new Date(value.read) : null;
-      return from && read && !Number.isNaN(from.getTime()) && !Number.isNaN(read.getTime())
+      return from &&
+        read &&
+        !Number.isNaN(from.getTime()) &&
+        !Number.isNaN(read.getTime())
         ? { from: from.toISOString(), read: read.toISOString() }
         : null;
     };
@@ -4861,13 +5889,20 @@ describe("This workspace event sources", () => {
     await f.pump();
     const cursor = async () =>
       (
-        await shared.admin<{ cursor: string }[]>`select cursor from event_source_feeds
+        await shared.admin<
+          { cursor: string }[]
+        >`select cursor from event_source_feeds
           where source_id = ${source.id}`
       )[0]!.cursor;
     // One replica claims the feed and stalls past its lease.
     await shared.admin`update event_source_feeds set next_action_at = now() - interval '1 second'
       where source_id = ${source.id}`;
-    const stalled = await claimEventSourceFeed(db.db, f.workspace.id, source.id, 60_000);
+    const stalled = await claimEventSourceFeed(
+      db.db,
+      f.workspace.id,
+      source.id,
+      60_000,
+    );
     expect(stalled).not.toBeNull();
     const staleCursor = stalled!.feed.cursor!;
     // Another replica takes the feed over and reads a chat that finished.
@@ -4915,7 +5950,10 @@ describe("This workspace event sources", () => {
   });
 });
 
-async function until(check: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+async function until(
+  check: () => boolean | Promise<boolean>,
+  timeoutMs = 10_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await check())) {
     if (Date.now() > deadline) throw new Error("Timed out waiting");
@@ -4924,7 +5962,11 @@ async function until(check: () => boolean | Promise<boolean>, timeoutMs = 10_000
 }
 
 describe("automation templates", () => {
-  const sendJson = (headers: Record<string, string>, method: string, body?: unknown) => ({
+  const sendJson = (
+    headers: Record<string, string>,
+    method: string,
+    body?: unknown,
+  ) => ({
     method,
     headers,
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -4952,14 +5994,26 @@ describe("automation templates", () => {
         name: "Flag unusual orders",
         description: "Looks at each new order.",
         instructions: "Look at the new order and flag anything unusual.",
-        schedule: { type: "calendar", hour: 8, minute: 0, daysOfWeek: ["MONDAY"] },
+        schedule: {
+          type: "calendar",
+          hour: 8,
+          minute: 0,
+          daysOfWeek: ["MONDAY"],
+        },
         triggers: [
           {
-            source: { kind: "webhook", adapter: "standard", sourceId: teamSource.id },
+            source: {
+              kind: "webhook",
+              adapter: "standard",
+              sourceId: teamSource.id,
+            },
             eventTypes: ["order.created"],
             conditions: [{ field: "data.total", op: "exists" }],
           },
-          { source: { kind: "workspace" }, eventTypes: ["recording.transcript.ready"] },
+          {
+            source: { kind: "workspace" },
+            eventTypes: ["recording.transcript.ready"],
+          },
         ],
       }),
     );
@@ -4968,7 +6022,12 @@ describe("automation templates", () => {
     expect(template).toMatchObject({
       name: "Flag unusual orders",
       description: "Looks at each new order.",
-      schedule: { type: "calendar", hour: 8, minute: 0, daysOfWeek: ["MONDAY"] },
+      schedule: {
+        type: "calendar",
+        hour: 8,
+        minute: 0,
+        daysOfWeek: ["MONDAY"],
+      },
       maxRunsPerHour: null,
       createdBySubjectId: f.owner.subjectId,
       viewerAccess: "manage",
@@ -4981,17 +6040,30 @@ describe("automation templates", () => {
     });
 
     // Everyone in the workspace finds it; only its saver and admins change it.
-    const theirs = (await f.json(await f.app.request(templates, { headers: f.other.headers })))
-      .templates as Array<Record<string, unknown>>;
-    expect(theirs.map((entry) => [entry.id, entry.viewerAccess])).toEqual([[template.id, "use"]]);
+    const theirs = (
+      await f.json(await f.app.request(templates, { headers: f.other.headers }))
+    ).templates as Array<Record<string, unknown>>;
+    expect(theirs.map((entry) => [entry.id, entry.viewerAccess])).toEqual([
+      [template.id, "use"],
+    ]);
     const one = `${templates}/${template.id}`;
     expect(
-      (await f.app.request(one, sendJson(f.other.headers, "PATCH", { name: "Mine now" }))).status,
+      (
+        await f.app.request(
+          one,
+          sendJson(f.other.headers, "PATCH", { name: "Mine now" }),
+        )
+      ).status,
     ).toBe(403);
-    expect((await f.app.request(one, sendJson(f.other.headers, "DELETE"))).status).toBe(403);
+    expect(
+      (await f.app.request(one, sendJson(f.other.headers, "DELETE"))).status,
+    ).toBe(403);
     const renamed = await f.app.request(
       one,
-      sendJson(f.owner.headers, "PATCH", { name: "Unusual orders", schedule: null }),
+      sendJson(f.owner.headers, "PATCH", {
+        name: "Unusual orders",
+        schedule: null,
+      }),
     );
     expect(renamed.status).toBe(200);
     expect((await f.json(renamed)).template).toMatchObject({
@@ -5000,10 +6072,18 @@ describe("automation templates", () => {
       instructions: "Look at the new order and flag anything unusual.",
       schedule: null,
     });
-    expect((await f.app.request(one, sendJson(f.service, "DELETE"))).status).toBe(200);
-    expect((await f.app.request(one, sendJson(f.owner.headers, "DELETE"))).status).toBe(404);
     expect(
-      (await f.json(await f.app.request(templates, { headers: f.owner.headers }))).templates,
+      (await f.app.request(one, sendJson(f.service, "DELETE"))).status,
+    ).toBe(200);
+    expect(
+      (await f.app.request(one, sendJson(f.owner.headers, "DELETE"))).status,
+    ).toBe(404);
+    expect(
+      (
+        await f.json(
+          await f.app.request(templates, { headers: f.owner.headers }),
+        )
+      ).templates,
     ).toEqual([]);
   });
 
@@ -5036,16 +6116,30 @@ describe("automation templates", () => {
     const mine = await source("private");
     const team = await source("workspace");
     expect(
-      (await save({ source: { kind: "webhook", adapter: "standard", sourceId: mine.id } })).status,
+      (
+        await save({
+          source: { kind: "webhook", adapter: "standard", sourceId: mine.id },
+        })
+      ).status,
     ).toBe(422);
     expect(
-      (await save({ source: { kind: "webhook", adapter: "linear", sourceId: team.id } })).status,
+      (
+        await save({
+          source: { kind: "webhook", adapter: "linear", sourceId: team.id },
+        })
+      ).status,
     ).toBe(422);
     expect((await save({ source: { kind: "webhook" } })).status).toBe(400);
     expect((await save({ source: { kind: "mcp" } })).status).toBe(400);
-    expect((await save({ source: { kind: "github", adapter: "standard" } })).status).toBe(400);
     expect(
-      (await save({ source: { kind: "webhook", adapter: "standard", sourceId: team.id } })).status,
+      (await save({ source: { kind: "github", adapter: "standard" } })).status,
+    ).toBe(400);
+    expect(
+      (
+        await save({
+          source: { kind: "webhook", adapter: "standard", sourceId: team.id },
+        })
+      ).status,
     ).toBe(201);
     // A template has no time zone: the person using it brings theirs.
     const zoned = await f.app.request(
@@ -5053,7 +6147,12 @@ describe("automation templates", () => {
       sendJson(f.owner.headers, "POST", {
         name: "Brief",
         instructions: "Summarize yesterday.",
-        schedule: { type: "calendar", hour: 8, minute: 0, timeZone: "Europe/Oslo" },
+        schedule: {
+          type: "calendar",
+          hour: 8,
+          minute: 0,
+          timeZone: "Europe/Oslo",
+        },
       }),
     );
     expect(zoned.status).toBe(400);

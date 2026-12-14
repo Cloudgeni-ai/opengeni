@@ -43,7 +43,8 @@ const pkcs8PrivateKeyHeader = `-----BEGIN ${"PRIVATE KEY"}-----`;
 const rsaPrivateKeyHeader = `-----BEGIN ${"RSA PRIVATE KEY"}-----`;
 
 const PERSONAL_GITHUB_GIT_BROKER_TOKEN_PREFIX = "oggh1";
-const PERSONAL_GITHUB_GIT_BROKER_KEY_CONTEXT = "opengeni:personal-github:git-broker:v1";
+const PERSONAL_GITHUB_GIT_BROKER_KEY_CONTEXT =
+  "opengeni:personal-github:git-broker:v1";
 export const PERSONAL_GITHUB_GIT_BROKER_TOKEN_TTL_SECONDS = 5 * 60;
 
 export type PersonalGitHubGitBrokerRepositoryClaim = {
@@ -78,7 +79,10 @@ export type PersonalGitHubGitBrokerClaims = {
 
 export function personalGitHubGitBrokerRouteId(
   secret: string,
-  input: Omit<PersonalGitHubGitBrokerClaims, "nonce" | "issuedAt" | "expiresAt"> & {
+  input: Omit<
+    PersonalGitHubGitBrokerClaims,
+    "nonce" | "issuedAt" | "expiresAt"
+  > & {
     repository: Omit<PersonalGitHubGitBrokerRepositoryClaim, "routeId">;
   },
 ): string {
@@ -126,9 +130,16 @@ export function sealPersonalGitHubGitBrokerClaims(
 ): string {
   assertPersonalGitHubGitBrokerClaims(claims);
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", personalGitHubGitBrokerKey(secret), iv);
+  const cipher = createCipheriv(
+    "aes-256-gcm",
+    personalGitHubGitBrokerKey(secret),
+    iv,
+  );
   cipher.setAAD(Buffer.from(PERSONAL_GITHUB_GIT_BROKER_TOKEN_PREFIX, "ascii"));
-  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(claims), "utf8"), cipher.final()]);
+  const ciphertext = Buffer.concat([
+    cipher.update(JSON.stringify(claims), "utf8"),
+    cipher.final(),
+  ]);
   return [
     PERSONAL_GITHUB_GIT_BROKER_TOKEN_PREFIX,
     iv.toString("base64url"),
@@ -142,7 +153,8 @@ export function openPersonalGitHubGitBrokerClaims(
   token: string,
   nowSeconds = Math.floor(Date.now() / 1_000),
 ): PersonalGitHubGitBrokerClaims | null {
-  const [prefix, encodedIv, encodedCiphertext, encodedTag, extra] = token.split(".");
+  const [prefix, encodedIv, encodedCiphertext, encodedTag, extra] =
+    token.split(".");
   if (
     prefix !== PERSONAL_GITHUB_GIT_BROKER_TOKEN_PREFIX ||
     !encodedIv ||
@@ -156,18 +168,34 @@ export function openPersonalGitHubGitBrokerClaims(
     const iv = Buffer.from(encodedIv, "base64url");
     const ciphertext = Buffer.from(encodedCiphertext, "base64url");
     const tag = Buffer.from(encodedTag, "base64url");
-    if (iv.byteLength !== 12 || tag.byteLength !== 16 || ciphertext.byteLength > 4_096) {
+    if (
+      iv.byteLength !== 12 ||
+      tag.byteLength !== 16 ||
+      ciphertext.byteLength > 4_096
+    ) {
       return null;
     }
-    const decipher = createDecipheriv("aes-256-gcm", personalGitHubGitBrokerKey(secret), iv);
-    decipher.setAAD(Buffer.from(PERSONAL_GITHUB_GIT_BROKER_TOKEN_PREFIX, "ascii"));
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      personalGitHubGitBrokerKey(secret),
+      iv,
+    );
+    decipher.setAAD(
+      Buffer.from(PERSONAL_GITHUB_GIT_BROKER_TOKEN_PREFIX, "ascii"),
+    );
     decipher.setAuthTag(tag);
     const payload = JSON.parse(
-      Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8"),
+      Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString(
+        "utf8",
+      ),
     ) as unknown;
     assertPersonalGitHubGitBrokerClaims(payload);
-    if (payload.issuedAt > nowSeconds + 60 || nowSeconds >= payload.expiresAt) return null;
-    if (payload.expiresAt - payload.issuedAt > PERSONAL_GITHUB_GIT_BROKER_TOKEN_TTL_SECONDS) {
+    if (payload.issuedAt > nowSeconds + 60 || nowSeconds >= payload.expiresAt)
+      return null;
+    if (
+      payload.expiresAt - payload.issuedAt >
+      PERSONAL_GITHUB_GIT_BROKER_TOKEN_TTL_SECONDS
+    ) {
       return null;
     }
     return payload;
@@ -185,7 +213,9 @@ export function openPersonalGitHubGitBrokerClaims(
 export const PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX = "ghproxy.";
 
 /** Whether `claims` are a gh proxy pass's (see the prefix above). */
-export function isPersonalGitHubGatewayProxyClaims(claims: PersonalGitHubGitBrokerClaims): boolean {
+export function isPersonalGitHubGatewayProxyClaims(
+  claims: PersonalGitHubGitBrokerClaims,
+): boolean {
   return claims.nonce.startsWith(PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX);
 }
 
@@ -203,16 +233,23 @@ export function personalGitHubGatewayProxyClaims(
  * A gh proxy pass for the same claims and lifetime as the command pass
  * `pass`, or null when `pass` can't be opened.
  */
-export function sealPersonalGitHubGatewayProxyPass(secret: string, pass: string): string | null {
+export function sealPersonalGitHubGatewayProxyPass(
+  secret: string,
+  pass: string,
+): string | null {
   const claims = openPersonalGitHubGitBrokerClaims(secret, pass);
   return claims
-    ? sealPersonalGitHubGitBrokerClaims(secret, personalGitHubGatewayProxyClaims(claims))
+    ? sealPersonalGitHubGitBrokerClaims(
+        secret,
+        personalGitHubGatewayProxyClaims(claims),
+      )
     : null;
 }
 
 function personalGitHubGitBrokerKey(secret: string): Buffer {
   const normalized = secret.trim();
-  if (!normalized) throw new Error("personal GitHub Git broker signing secret is unavailable");
+  if (!normalized)
+    throw new Error("personal GitHub Git broker signing secret is unavailable");
   return createHash("sha256")
     .update(PERSONAL_GITHUB_GIT_BROKER_KEY_CONTEXT, "utf8")
     .update("\0", "utf8")
@@ -298,9 +335,7 @@ export class GitHubAppApiError extends Error {
 }
 
 export type GitHubPublicRepositoryVerificationErrorCode =
-  | "invalid_input"
-  | "unavailable"
-  | "provider_unavailable";
+  "invalid_input" | "unavailable" | "provider_unavailable";
 
 export class GitHubPublicRepositoryVerificationError extends Error {
   constructor(
@@ -354,17 +389,26 @@ export function githubAppMissingSettings(settings: Settings): string[] {
     OPENGENI_GITHUB_APP_SLUG: settings.githubAppSlug,
     OPENGENI_GITHUB_APP_PRIVATE_KEY: settings.githubAppPrivateKey,
   };
-  return Object.entries(required).flatMap(([name, value]) => (value && value.trim() ? [] : [name]));
+  return Object.entries(required).flatMap(([name, value]) =>
+    value && value.trim() ? [] : [name],
+  );
 }
 
-export type GitHubAppSigningSettings = Pick<Settings, "githubAppId" | "githubAppPrivateKey">;
+export type GitHubAppSigningSettings = Pick<
+  Settings,
+  "githubAppId" | "githubAppPrivateKey"
+>;
 
-function githubAppTokenMissingSettings(settings: GitHubAppSigningSettings): string[] {
+function githubAppTokenMissingSettings(
+  settings: GitHubAppSigningSettings,
+): string[] {
   const required: Record<string, string | undefined> = {
     OPENGENI_GITHUB_APP_ID: settings.githubAppId,
     OPENGENI_GITHUB_APP_PRIVATE_KEY: settings.githubAppPrivateKey,
   };
-  return Object.entries(required).flatMap(([name, value]) => (value && value.trim() ? [] : [name]));
+  return Object.entries(required).flatMap(([name, value]) =>
+    value && value.trim() ? [] : [name],
+  );
 }
 
 export function buildGitHubAppManifest(input: {
@@ -378,7 +422,10 @@ export function buildGitHubAppManifest(input: {
   webhookBaseUrl?: string | undefined;
 }): Record<string, unknown> {
   const base = input.baseUrl.replace(/\/+$/, "");
-  const webhookBase = (input.webhookBaseUrl?.trim() || base).replace(/\/+$/, "");
+  const webhookBase = (input.webhookBaseUrl?.trim() || base).replace(
+    /\/+$/,
+    "",
+  );
   const permissions: Record<string, string> = {
     metadata: "read",
     contents: "write",
@@ -422,7 +469,10 @@ export function buildGitHubAppManifest(input: {
   // GitHub must be able to reach the receiver, so only a public https
   // deployment gets a webhook; others can add one later in the App settings.
   if (githubCanDeliverTo(webhookBase)) {
-    manifest.hook_attributes = { url: `${webhookBase}/v1/webhooks/github`, active: true };
+    manifest.hook_attributes = {
+      url: `${webhookBase}/v1/webhooks/github`,
+      active: true,
+    };
     manifest.default_events = events;
   }
   if (input.setupUrl) {
@@ -449,7 +499,10 @@ export function personalAppManifestUrl(state: string): string {
   return `https://github.com/settings/apps/new?state=${state}`;
 }
 
-export function organizationAppManifestUrl(organization: string, state: string): string {
+export function organizationAppManifestUrl(
+  organization: string,
+  state: string,
+): string {
   return `https://github.com/organizations/${encodeURIComponent(organization)}/settings/apps/new?state=${state}`;
 }
 
@@ -550,7 +603,9 @@ export function verifySignedState(
   return readSignedState(state, secrets, now) !== null;
 }
 
-export function envLinesFromGitHubManifestConversion(payload: Record<string, unknown>): string[] {
+export function envLinesFromGitHubManifestConversion(
+  payload: Record<string, unknown>,
+): string[] {
   const settings = githubAppSettingsFromManifestConversion(payload);
   return Object.entries(settings).map(([key, value]) =>
     key === "OPENGENI_GITHUB_APP_PRIVATE_KEY"
@@ -563,7 +618,8 @@ export function envLinesFromGitHubManifestConversion(payload: Record<string, unk
 export function githubAppSettingsFromManifestConversion(
   payload: Record<string, unknown>,
 ): Record<string, string> {
-  const text = (value: unknown) => (value === undefined || value === null ? "" : String(value));
+  const text = (value: unknown) =>
+    value === undefined || value === null ? "" : String(value);
   return {
     OPENGENI_GITHUB_APP_ID: text(payload.id),
     OPENGENI_GITHUB_CLIENT_ID: text(payload.client_id),
@@ -574,17 +630,24 @@ export function githubAppSettingsFromManifestConversion(
   };
 }
 
-export async function convertGitHubAppManifest(code: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`${githubApiBase}/app-manifests/${code}/conversions`, {
-    method: "POST",
-    headers: githubHeaders(undefined),
-  });
+export async function convertGitHubAppManifest(
+  code: string,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(
+    `${githubApiBase}/app-manifests/${code}/conversions`,
+    {
+      method: "POST",
+      headers: githubHeaders(undefined),
+    },
+  );
   if (!response.ok) {
     throw new GitHubAppApiError(await githubErrorMessage(response));
   }
   const payload = await response.json();
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new GitHubAppApiError("GitHub returned an invalid manifest conversion payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid manifest conversion payload",
+    );
   }
   return payload as Record<string, unknown>;
 }
@@ -627,7 +690,9 @@ export async function verifyGitHubInstallationAccessForUser(
     (candidate) => candidate.installationId === input.installationId,
   );
   if (!installation) {
-    throw new GitHubAppApiError("GitHub installation is not accessible to the installing user");
+    throw new GitHubAppApiError(
+      "GitHub installation is not accessible to the installing user",
+    );
   }
   return installation;
 }
@@ -669,7 +734,10 @@ export async function authorizeGitHubInstallationBinding(
   settings: Settings,
   input: { code: string; installationId: number },
 ): Promise<GitHubInstallationBindingProof> {
-  const userToken = await exchangeGitHubOAuthCodeForUserToken(settings, input.code);
+  const userToken = await exchangeGitHubOAuthCodeForUserToken(
+    settings,
+    input.code,
+  );
   const actor = await getAuthenticatedGitHubUser(userToken);
   const visibleInstallations = await listUserAccessibleInstallations(userToken);
   const visible = visibleInstallations.find(
@@ -711,9 +779,15 @@ export async function authorizeGitHubInstallationBinding(
   }
 
   let authorityKind: GitHubInstallationBindingProof["authorityKind"];
-  if (installation.accountType === "User" && actor.id === installation.accountId) {
+  if (
+    installation.accountType === "User" &&
+    actor.id === installation.accountId
+  ) {
     authorityKind = "personal_owner";
-  } else if (installation.accountType === "Organization" && installation.accountLogin) {
+  } else if (
+    installation.accountType === "Organization" &&
+    installation.accountLogin
+  ) {
     await assertActiveOrganizationOwner(
       userToken,
       installation.accountId,
@@ -774,7 +848,10 @@ export async function discoverGitHubInstallationBindingCandidates(
   settings: Settings,
   input: { code: string },
 ): Promise<GitHubInstallationBindingCandidate[]> {
-  const userToken = await exchangeGitHubOAuthCodeForUserToken(settings, input.code);
+  const userToken = await exchangeGitHubOAuthCodeForUserToken(
+    settings,
+    input.code,
+  );
   const actor = await getAuthenticatedGitHubUser(userToken);
   const visibleInstallations = await listUserAccessibleInstallations(userToken);
   const jwt = await createGitHubAppJwt(settings);
@@ -797,11 +874,17 @@ export async function discoverGitHubInstallationBindingCandidates(
     ) {
       continue;
     }
-    if (installation.accountType === "User" && actor.id === installation.accountId) {
+    if (
+      installation.accountType === "User" &&
+      actor.id === installation.accountId
+    ) {
       candidates.push({ installation, authorityKind: "personal_owner" });
       continue;
     }
-    if (installation.accountType !== "Organization" || !installation.accountLogin) {
+    if (
+      installation.accountType !== "Organization" ||
+      !installation.accountLogin
+    ) {
       continue;
     }
     try {
@@ -829,7 +912,9 @@ export async function discoverGitHubInstallationBindingCandidates(
   }
 
   return candidates.sort((left, right) =>
-    (left.installation.accountLogin ?? "").localeCompare(right.installation.accountLogin ?? ""),
+    (left.installation.accountLogin ?? "").localeCompare(
+      right.installation.accountLogin ?? "",
+    ),
   );
 }
 
@@ -857,7 +942,9 @@ export async function listGitHubAppRepositoriesWithSigningSettings(
   if (missing.length > 0) {
     throw new GitHubAppConfigurationError(missing);
   }
-  const allowedInstallations = input.installationIds ? new Set(input.installationIds) : null;
+  const allowedInstallations = input.installationIds
+    ? new Set(input.installationIds)
+    : null;
   if (allowedInstallations && allowedInstallations.size === 0) {
     return [];
   }
@@ -877,7 +964,10 @@ export async function listGitHubAppRepositoriesWithSigningSettings(
               : null,
           ),
         )
-      ).filter((installation): installation is Record<string, unknown> => installation !== null)
+      ).filter(
+        (installation): installation is Record<string, unknown> =>
+          installation !== null,
+      )
     : await listInstallations(jwt);
   // Installations are independent, so they are listed concurrently; the
   // result is sorted, so it does not depend on which answers first.
@@ -897,12 +987,21 @@ export async function listGitHubAppRepositoriesWithSigningSettings(
         typeof installation.account === "object" && installation.account
           ? (installation.account as Record<string, unknown>)
           : {};
-      const token = await limit(() => createInstallationToken(jwt, { installationId }));
-      return await listInstallationRepositories(token.token, installationId, account, limit);
+      const token = await limit(() =>
+        createInstallationToken(jwt, { installationId }),
+      );
+      return await listInstallationRepositories(
+        token.token,
+        installationId,
+        account,
+        limit,
+      );
     }),
   );
   const repositories = lists.flat();
-  repositories.sort((left, right) => left.fullName.localeCompare(right.fullName));
+  repositories.sort((left, right) =>
+    left.fullName.localeCompare(right.fullName),
+  );
   return repositories;
 }
 
@@ -943,7 +1042,9 @@ export function createGitHubAppInstallationRepositoryLookup(
     throw new GitHubAppConfigurationError(missing);
   }
   const tokens = new Map<number, Promise<GitHubAppInstallationToken>>();
-  const installationToken = (installationId: number): Promise<GitHubAppInstallationToken> => {
+  const installationToken = (
+    installationId: number,
+  ): Promise<GitHubAppInstallationToken> => {
     let pending = tokens.get(installationId);
     if (!pending) {
       // Metadata-read only: the lookup needs the repository id, never contents.
@@ -982,15 +1083,22 @@ export function createGitHubAppInstallationRepositoryLookup(
       return null;
     }
     if (!response.ok) {
-      throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+      throw new GitHubAppApiError(
+        await githubErrorMessage(response),
+        response.status,
+      );
     }
     const payload = await response.json();
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      throw new GitHubAppApiError("GitHub returned an invalid repository payload");
+      throw new GitHubAppApiError(
+        "GitHub returned an invalid repository payload",
+      );
     }
     const record = payload as Record<string, unknown>;
     const account =
-      record.owner && typeof record.owner === "object" && !Array.isArray(record.owner)
+      record.owner &&
+      typeof record.owner === "object" &&
+      !Array.isArray(record.owner)
         ? (record.owner as Record<string, unknown>)
         : {};
     return repositoryFromPayload(record, input.installationId, account);
@@ -1009,7 +1117,11 @@ export function createGitHubAppInstallationRepositoryLookup(
  */
 export async function findInaccessibleGitHubAppInstallationRepositories(
   settings: Settings,
-  input: { installationId: number; repositoryIds: number[]; signal?: AbortSignal },
+  input: {
+    installationId: number;
+    repositoryIds: number[];
+    signal?: AbortSignal;
+  },
 ): Promise<number[]> {
   input.signal?.throwIfAborted();
   const missing = githubAppMissingSettings(settings);
@@ -1022,11 +1134,15 @@ export async function findInaccessibleGitHubAppInstallationRepositories(
     input.installationId <= 0 ||
     repositoryIds.some((id) => !Number.isSafeInteger(id) || id <= 0)
   ) {
-    throw new GitHubAppApiError("GitHub repository access check requires positive integer ids");
+    throw new GitHubAppApiError(
+      "GitHub repository access check requires positive integer ids",
+    );
   }
   if (repositoryIds.length === 0) return [];
   const jwt = await createGitHubAppJwt(settings);
-  const probe = async (ids: number[]): Promise<"accessible" | "inaccessible" | "gone"> => {
+  const probe = async (
+    ids: number[],
+  ): Promise<"accessible" | "inaccessible" | "gone"> => {
     input.signal?.throwIfAborted();
     try {
       await createInstallationToken(jwt, {
@@ -1054,7 +1170,10 @@ export async function findInaccessibleGitHubAppInstallationRepositories(
   // Healthy installations still take exactly one batch probe. A 422 is the
   // expensive exceptional path: admit individual probes lazily, stop admitting
   // after cancellation/outage, and join every request already sent.
-  const outcomes: Array<{ id: number; outcome: "accessible" | "inaccessible" | "gone" }> = [];
+  const outcomes: Array<{
+    id: number;
+    outcome: "accessible" | "inaccessible" | "gone";
+  }> = [];
   let next = 0;
   let failed = false;
   const settled = await Promise.allSettled(
@@ -1077,7 +1196,9 @@ export async function findInaccessibleGitHubAppInstallationRepositories(
   if (failure) throw failure.reason;
   input.signal?.throwIfAborted();
   if (outcomes.some(({ outcome }) => outcome === "gone")) return repositoryIds;
-  return outcomes.flatMap(({ id, outcome }) => (outcome === "accessible" ? [] : [id]));
+  return outcomes.flatMap(({ id, outcome }) =>
+    outcome === "accessible" ? [] : [id],
+  );
 }
 
 /**
@@ -1106,14 +1227,19 @@ export async function listGitHubAppRepositoryBranches(
     input.limit <= 0 ||
     input.limit > 100
   ) {
-    throw new GitHubAppApiError("GitHub branch lookup requires bounded exact repository input");
+    throw new GitHubAppApiError(
+      "GitHub branch lookup requires bounded exact repository input",
+    );
   }
-  const minted = await createGitHubAppInstallationTokenWithSigningSettings(settings, {
-    installationId: input.installationId,
-    repositoryIds: [input.repositoryId],
-    permissions: { contents: "read", metadata: "read" },
-    timeoutMs: githubRepositoryBranchesTimeoutMs,
-  });
+  const minted = await createGitHubAppInstallationTokenWithSigningSettings(
+    settings,
+    {
+      installationId: input.installationId,
+      repositoryIds: [input.repositoryId],
+      permissions: { contents: "read", metadata: "read" },
+      timeoutMs: githubRepositoryBranchesTimeoutMs,
+    },
+  );
   const repositoryResponse = await githubRepositoryBranchesFetch(
     new URL(`${githubApiBase}/repositories/${input.repositoryId}`),
     minted.token,
@@ -1128,13 +1254,18 @@ export async function listGitHubAppRepositoryBranches(
     typeof repositoryPayload !== "object" ||
     Array.isArray(repositoryPayload)
   ) {
-    throw new GitHubAppApiError("GitHub returned an invalid repository branch identity payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid repository branch identity payload",
+    );
   }
   const repository = repositoryPayload as Record<string, unknown>;
   const repositoryId = asInt(repository.id);
-  const fullName = typeof repository.full_name === "string" ? repository.full_name : "";
+  const fullName =
+    typeof repository.full_name === "string" ? repository.full_name : "";
   const defaultBranch =
-    typeof repository.default_branch === "string" ? repository.default_branch : "";
+    typeof repository.default_branch === "string"
+      ? repository.default_branch
+      : "";
   const coordinates = fullName.split("/");
   if (
     repositoryId !== input.repositoryId ||
@@ -1144,7 +1275,9 @@ export async function listGitHubAppRepositoryBranches(
     defaultBranch.length === 0 ||
     defaultBranch.length > 1024
   ) {
-    throw new GitHubAppApiError("GitHub returned an invalid repository branch identity payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid repository branch identity payload",
+    );
   }
   const branchUrl = new URL(
     `${githubApiBase}/repos/${encodeURIComponent(coordinates[0])}/${encodeURIComponent(coordinates[1])}/branches`,
@@ -1161,7 +1294,9 @@ export async function listGitHubAppRepositoryBranches(
     "GitHub repository branches response",
   );
   if (!Array.isArray(branchPayload) || branchPayload.length > input.limit) {
-    throw new GitHubAppApiError("GitHub returned an invalid repository branches payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid repository branches payload",
+    );
   }
   const branches: string[] = [];
   const seen = new Set<string>();
@@ -1170,8 +1305,15 @@ export async function listGitHubAppRepositoryBranches(
       value && typeof value === "object" && !Array.isArray(value)
         ? (value as Record<string, unknown>).name
         : null;
-    if (typeof name !== "string" || name.length === 0 || name.length > 1024 || seen.has(name)) {
-      throw new GitHubAppApiError("GitHub returned an invalid repository branches payload");
+    if (
+      typeof name !== "string" ||
+      name.length === 0 ||
+      name.length > 1024 ||
+      seen.has(name)
+    ) {
+      throw new GitHubAppApiError(
+        "GitHub returned an invalid repository branches payload",
+      );
     }
     seen.add(name);
     branches.push(name);
@@ -1181,7 +1323,10 @@ export async function listGitHubAppRepositoryBranches(
     repositoryId: input.repositoryId,
     defaultBranch,
     branches,
-    nextPage: branchPayload.length === input.limit && input.page < 10_000 ? input.page + 1 : null,
+    nextPage:
+      branchPayload.length === input.limit && input.page < 10_000
+        ? input.page + 1
+        : null,
   };
 }
 
@@ -1220,9 +1365,12 @@ export async function verifyPublicGitHubRepositoryRef(
     );
   }
   const repository = repositoryPayload as Record<string, unknown>;
-  const fullName = typeof repository.full_name === "string" ? repository.full_name : "";
+  const fullName =
+    typeof repository.full_name === "string" ? repository.full_name : "";
   const defaultBranch =
-    typeof repository.default_branch === "string" ? repository.default_branch : "";
+    typeof repository.default_branch === "string"
+      ? repository.default_branch
+      : "";
   const privateRepository = repository.private;
   if (
     !Number.isSafeInteger(repository.id) ||
@@ -1240,7 +1388,9 @@ export async function verifyPublicGitHubRepositoryRef(
   }
   let canonical: CanonicalGitHubRepository;
   try {
-    canonical = parseCanonicalGitHubRepositoryUrl(`https://github.com/${fullName}`);
+    canonical = parseCanonicalGitHubRepositoryUrl(
+      `https://github.com/${fullName}`,
+    );
   } catch {
     throw new GitHubPublicRepositoryVerificationError(
       "provider_unavailable",
@@ -1250,9 +1400,15 @@ export async function verifyPublicGitHubRepositoryRef(
   const commitUrl = new URL(
     `${githubApiBase}/repos/${encodeURIComponent(canonical.owner)}/${encodeURIComponent(canonical.name)}/commits/${encodeURIComponent(ref)}`,
   );
-  const commitPayload = await anonymousGitHubJson(fetchImpl, commitUrl, "GitHub repository ref");
+  const commitPayload = await anonymousGitHubJson(
+    fetchImpl,
+    commitUrl,
+    "GitHub repository ref",
+  );
   const commitSha =
-    commitPayload && typeof commitPayload === "object" && !Array.isArray(commitPayload)
+    commitPayload &&
+    typeof commitPayload === "object" &&
+    !Array.isArray(commitPayload)
       ? (commitPayload as Record<string, unknown>).sha
       : null;
   if (typeof commitSha !== "string" || !/^[0-9a-f]{40}$/u.test(commitSha)) {
@@ -1276,7 +1432,8 @@ export async function createGitHubAppInstallationToken(
     repositoryIds: number[];
   },
 ): Promise<string> {
-  return (await createGitHubAppInstallationTokenWithExpiry(settings, input)).token;
+  return (await createGitHubAppInstallationTokenWithExpiry(settings, input))
+    .token;
 }
 
 export type GitHubAppInstallationToken = {
@@ -1295,7 +1452,10 @@ export async function createGitHubAppInstallationTokenWithExpiry(
   if (missing.length > 0) {
     throw new GitHubAppConfigurationError(missing);
   }
-  return await createGitHubAppInstallationTokenWithSigningSettings(settings, input);
+  return await createGitHubAppInstallationTokenWithSigningSettings(
+    settings,
+    input,
+  );
 }
 
 /** Mint for a separately registered App without requiring unrelated OAuth settings. */
@@ -1338,7 +1498,9 @@ export async function createGitHubAppInstallationTokenWithSigningSettings(
   });
 }
 
-export function githubAppBotIdentity(settings: Settings): { name: string; email: string } | null {
+export function githubAppBotIdentity(
+  settings: Settings,
+): { name: string; email: string } | null {
   const appId = settings.githubAppId?.trim();
   const slug = settings.githubAppSlug?.trim();
   if (!appId || !slug) {
@@ -1359,7 +1521,11 @@ type GitHubAppFetch = (url: string, init: RequestInit) => Promise<Response>;
 async function githubAppRequest(
   settings: GitHubAppSigningSettings,
   path: string,
-  init: { method?: "GET" | "PATCH" | "POST"; body?: unknown },
+  init: {
+    method?: "GET" | "PATCH" | "POST";
+    body?: unknown;
+    timeoutMs?: number;
+  },
   fetchImpl: GitHubAppFetch,
 ): Promise<Response> {
   const jwt = await createGitHubAppJwt(settings);
@@ -1367,10 +1533,12 @@ async function githubAppRequest(
     method: init.method ?? "GET",
     headers: {
       ...(githubHeaders(jwt) as Record<string, string>),
-      ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(init.body !== undefined
+        ? { "Content-Type": "application/json" }
+        : {}),
     },
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(init.timeoutMs ?? 10_000),
   });
 }
 
@@ -1386,16 +1554,31 @@ export async function getGitHubAppWebhookSetup(
   fetchImpl: GitHubAppFetch = fetch,
 ): Promise<GitHubAppWebhookSetup> {
   const app = await githubAppRequest(settings, "/app", {}, fetchImpl);
-  if (!app.ok) throw new GitHubAppApiError(await githubErrorMessage(app), app.status);
+  if (!app.ok)
+    throw new GitHubAppApiError(await githubErrorMessage(app), app.status);
   const appPayload = (await app.json()) as { events?: unknown };
   const events = Array.isArray(appPayload.events)
-    ? appPayload.events.filter((event): event is string => typeof event === "string")
+    ? appPayload.events.filter(
+        (event): event is string => typeof event === "string",
+      )
     : [];
-  const config = await githubAppRequest(settings, "/app/hook/config", {}, fetchImpl);
+  const config = await githubAppRequest(
+    settings,
+    "/app/hook/config",
+    {},
+    fetchImpl,
+  );
   if (config.status === 404) return { webhookUrl: null, events };
-  if (!config.ok) throw new GitHubAppApiError(await githubErrorMessage(config), config.status);
+  if (!config.ok)
+    throw new GitHubAppApiError(
+      await githubErrorMessage(config),
+      config.status,
+    );
   const url = ((await config.json()) as { url?: unknown }).url;
-  return { webhookUrl: typeof url === "string" && url.trim() ? url.trim() : null, events };
+  return {
+    webhookUrl: typeof url === "string" && url.trim() ? url.trim() : null,
+    events,
+  };
 }
 
 /** One attempt GitHub made to deliver one of the App's webhooks. */
@@ -1414,30 +1597,43 @@ export type GitHubAppWebhookDeliveryAttempt = {
 /**
  * One page of the App's recent webhook delivery attempts, newest first.
  * GitHub keeps them for three days. `cursor` continues from a previous page.
+ * Pages deep into a busy App's record can take GitHub many seconds, so this
+ * waits longer than other App requests.
  */
 export async function listGitHubAppWebhookDeliveries(
   settings: GitHubAppSigningSettings,
   input: { cursor?: string | null } = {},
   fetchImpl: GitHubAppFetch = fetch,
-): Promise<{ attempts: GitHubAppWebhookDeliveryAttempt[]; nextCursor: string | null }> {
+): Promise<{
+  attempts: GitHubAppWebhookDeliveryAttempt[];
+  nextCursor: string | null;
+}> {
   const query = new URLSearchParams({ per_page: "100" });
   if (input.cursor) query.set("cursor", input.cursor);
   const response = await githubAppRequest(
     settings,
     `/app/hook/deliveries?${query.toString()}`,
-    {},
+    { timeoutMs: 30_000 },
     fetchImpl,
   );
   if (!response.ok)
-    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+    throw new GitHubAppApiError(
+      await githubErrorMessage(response),
+      response.status,
+    );
   const payload = (await response.json()) as unknown;
   if (!Array.isArray(payload)) {
-    throw new GitHubAppApiError("GitHub returned an invalid webhook deliveries payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid webhook deliveries payload",
+    );
   }
   const attempts: GitHubAppWebhookDeliveryAttempt[] = [];
   for (const item of payload as Array<Record<string, unknown> | null>) {
     if (!item || typeof item !== "object") continue;
-    const deliveredAt = typeof item.delivered_at === "string" ? new Date(item.delivered_at) : null;
+    const deliveredAt =
+      typeof item.delivered_at === "string"
+        ? new Date(item.delivered_at)
+        : null;
     if (
       typeof item.id !== "number" ||
       typeof item.guid !== "string" ||
@@ -1486,7 +1682,10 @@ export async function redeliverGitHubAppWebhookDelivery(
     fetchImpl,
   );
   if (!response.ok) {
-    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+    throw new GitHubAppApiError(
+      await githubErrorMessage(response),
+      response.status,
+    );
   }
 }
 
@@ -1499,11 +1698,17 @@ export async function setGitHubAppWebhookUrl(
   const response = await githubAppRequest(
     settings,
     "/app/hook/config",
-    { method: "PATCH", body: { url: input.url, content_type: "json", secret: input.secret } },
+    {
+      method: "PATCH",
+      body: { url: input.url, content_type: "json", secret: input.secret },
+    },
     fetchImpl,
   );
   if (!response.ok) {
-    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+    throw new GitHubAppApiError(
+      await githubErrorMessage(response),
+      response.status,
+    );
   }
 }
 
@@ -1540,11 +1745,17 @@ export function githubAppBotIdentityWarnings(
   return [GITHUB_APP_BOT_IDENTITY_UNAVAILABLE_WARNING];
 }
 
-async function createGitHubAppJwt(settings: GitHubAppSigningSettings): Promise<string> {
-  const privateKey = normalizeGitHubAppPrivateKey(settings.githubAppPrivateKey ?? "");
+async function createGitHubAppJwt(
+  settings: GitHubAppSigningSettings,
+): Promise<string> {
+  const privateKey = normalizeGitHubAppPrivateKey(
+    settings.githubAppPrivateKey ?? "",
+  );
   const appId = settings.githubAppId?.trim();
   if (!appId || !privateKey) {
-    throw new GitHubAppConfigurationError(githubAppTokenMissingSettings(settings));
+    throw new GitHubAppConfigurationError(
+      githubAppTokenMissingSettings(settings),
+    );
   }
   const key = await importPKCS8(privateKey, "RS256");
   const now = Math.floor(Date.now() / 1000);
@@ -1556,7 +1767,9 @@ async function createGitHubAppJwt(settings: GitHubAppSigningSettings): Promise<s
     .sign(key);
 }
 
-async function listInstallations(token: string): Promise<Array<Record<string, unknown>>> {
+async function listInstallations(
+  token: string,
+): Promise<Array<Record<string, unknown>>> {
   const out: Array<Record<string, unknown>> = [];
   for (let page = 1; ; page += 1) {
     const payload = await githubGet("/app/installations", token, {
@@ -1564,7 +1777,9 @@ async function listInstallations(token: string): Promise<Array<Record<string, un
       page: String(page),
     });
     if (!Array.isArray(payload)) {
-      throw new GitHubAppApiError("GitHub returned an invalid installations payload");
+      throw new GitHubAppApiError(
+        "GitHub returned an invalid installations payload",
+      );
     }
     out.push(
       ...payload.filter((item): item is Record<string, unknown> =>
@@ -1590,7 +1805,9 @@ async function getInstallation(
     throw error;
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new GitHubAppApiError("GitHub returned an invalid installation payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid installation payload",
+    );
   }
   return payload as Record<string, unknown>;
 }
@@ -1618,13 +1835,21 @@ async function exchangeGitHubOAuthCodeForUserToken(
     throw new GitHubAppApiError(await githubErrorMessage(response));
   }
   const payload = await response.json();
-  if (!payload || typeof payload !== "object" || typeof payload.access_token !== "string") {
-    throw new GitHubAppApiError("GitHub returned an invalid OAuth token payload");
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    typeof payload.access_token !== "string"
+  ) {
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid OAuth token payload",
+    );
   }
   return payload.access_token;
 }
 
-async function getAuthenticatedGitHubUser(token: string): Promise<{ id: number; login: string }> {
+async function getAuthenticatedGitHubUser(
+  token: string,
+): Promise<{ id: number; login: string }> {
   const payload = await githubGet("/user", token);
   const id = payload && typeof payload === "object" ? asInt(payload.id) : null;
   const login =
@@ -1632,7 +1857,9 @@ async function getAuthenticatedGitHubUser(token: string): Promise<{ id: number; 
       ? payload.login
       : null;
   if (id === null || !login) {
-    throw new GitHubAppApiError("GitHub returned an invalid authenticated user payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid authenticated user payload",
+    );
   }
   return { id, login };
 }
@@ -1658,9 +1885,13 @@ async function getAuthenticatedOrganizationMembership(
     throw error;
   }
   const organization =
-    payload && typeof payload === "object" && payload.organization ? payload.organization : null;
+    payload && typeof payload === "object" && payload.organization
+      ? payload.organization
+      : null;
   const organizationId =
-    organization && typeof organization === "object" ? asInt(organization.id) : null;
+    organization && typeof organization === "object"
+      ? asInt(organization.id)
+      : null;
   if (
     organizationId === null ||
     typeof payload?.role !== "string" ||
@@ -1679,7 +1910,10 @@ async function assertActiveOrganizationOwner(
   organizationId: number,
   organizationLogin: string,
 ): Promise<void> {
-  const membership = await getAuthenticatedOrganizationMembership(token, organizationLogin);
+  const membership = await getAuthenticatedOrganizationMembership(
+    token,
+    organizationLogin,
+  );
   if (
     membership.organizationId !== organizationId ||
     membership.state !== "active" ||
@@ -1702,11 +1936,15 @@ async function listUserAccessibleInstallations(
       page: String(page),
     });
     const installations: unknown[] | null =
-      payload && typeof payload === "object" && Array.isArray(payload.installations)
+      payload &&
+      typeof payload === "object" &&
+      Array.isArray(payload.installations)
         ? (payload.installations as unknown[])
         : null;
     if (!installations) {
-      throw new GitHubAppApiError("GitHub returned an invalid user installations payload");
+      throw new GitHubAppApiError(
+        "GitHub returned an invalid user installations payload",
+      );
     }
     out.push(
       ...installations
@@ -1747,7 +1985,11 @@ async function listUserInstallationRepositories(
       );
     }
     for (const repository of payload.repositories) {
-      if (!repository || typeof repository !== "object" || Array.isArray(repository)) {
+      if (
+        !repository ||
+        typeof repository !== "object" ||
+        Array.isArray(repository)
+      ) {
         continue;
       }
       const record = repository as Record<string, unknown>;
@@ -1800,7 +2042,10 @@ async function createInstallationToken(
     },
   );
   if (!response.ok) {
-    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+    throw new GitHubAppApiError(
+      await githubErrorMessage(response),
+      response.status,
+    );
   }
   let payload: unknown;
   try {
@@ -1812,14 +2057,20 @@ async function createInstallationToken(
       ),
     ) as unknown;
   } catch {
-    throw new GitHubAppApiError("GitHub returned an invalid installation token payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid installation token payload",
+    );
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new GitHubAppApiError("GitHub returned an invalid installation token payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid installation token payload",
+    );
   }
   const record = payload as Record<string, unknown>;
   if (typeof record.token !== "string") {
-    throw new GitHubAppApiError("GitHub returned an invalid installation token payload");
+    throw new GitHubAppApiError(
+      "GitHub returned an invalid installation token payload",
+    );
   }
   return {
     token: record.token,
@@ -1846,13 +2097,19 @@ async function listInstallationRepositories(
       Array.isArray(payload) ||
       !Array.isArray(payload.repositories)
     ) {
-      throw new GitHubAppApiError("GitHub returned an invalid repositories payload");
+      throw new GitHubAppApiError(
+        "GitHub returned an invalid repositories payload",
+      );
     }
     const repositories: GitHubRepository[] = [];
     for (const repo of payload.repositories) {
       if (repo && typeof repo === "object" && !Array.isArray(repo)) {
         repositories.push(
-          repositoryFromPayload(repo as Record<string, unknown>, installationId, account),
+          repositoryFromPayload(
+            repo as Record<string, unknown>,
+            installationId,
+            account,
+          ),
         );
       }
     }
@@ -1870,12 +2127,19 @@ async function listInstallationRepositories(
   // (a few at a time) instead of one round trip after another. The same pages
   // are read either way; if the count grew meanwhile, keep paging after them.
   const knownPages =
-    first.totalCount !== null ? Math.ceil(first.totalCount / INSTALLATION_REPOSITORY_PAGE_SIZE) : 1;
+    first.totalCount !== null
+      ? Math.ceil(first.totalCount / INSTALLATION_REPOSITORY_PAGE_SIZE)
+      : 1;
   let page = 2;
   let lastFull = true;
   while (page <= knownPages && lastFull) {
     const batch = Array.from(
-      { length: Math.min(INSTALLATION_REPOSITORY_PAGE_CONCURRENCY, knownPages - page + 1) },
+      {
+        length: Math.min(
+          INSTALLATION_REPOSITORY_PAGE_CONCURRENCY,
+          knownPages - page + 1,
+        ),
+      },
       (_, index) => page + index,
     );
     const results = await Promise.all(batch.map(readPage));
@@ -1934,7 +2198,9 @@ function installationSummaryFromPayload(
       : {};
   const accountId = asInt(account.id);
   if (accountId === null) {
-    throw new GitHubAppApiError("GitHub returned an installation without an account id");
+    throw new GitHubAppApiError(
+      "GitHub returned an installation without an account id",
+    );
   }
   return {
     installationId,
@@ -1956,7 +2222,10 @@ async function githubGet(
   }
   const response = await fetch(url, { headers: githubHeaders(token) });
   if (!response.ok) {
-    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+    throw new GitHubAppApiError(
+      await githubErrorMessage(response),
+      response.status,
+    );
   }
   return await response.json();
 }
@@ -1977,15 +2246,25 @@ async function githubRepositoryBranchesFetch(
     throw new GitHubAppApiError(`${label} request failed`);
   }
   if (!response.ok) {
-    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+    throw new GitHubAppApiError(
+      await githubErrorMessage(response),
+      response.status,
+    );
   }
   return response;
 }
 
-async function githubResponseJsonBounded(response: Response, label: string): Promise<unknown> {
+async function githubResponseJsonBounded(
+  response: Response,
+  label: string,
+): Promise<unknown> {
   try {
     return JSON.parse(
-      await readResponseTextBounded(response, githubRepositoryBranchesResponseMaxBytes, label),
+      await readResponseTextBounded(
+        response,
+        githubRepositoryBranchesResponseMaxBytes,
+        label,
+      ),
     ) as unknown;
   } catch {
     throw new GitHubAppApiError(`${label} was invalid or too large`);
@@ -2052,7 +2331,9 @@ function repositoryFromPayload(
   const id = asInt(payload.id);
   const fullName = String(payload.full_name ?? "");
   if (id === null || !fullName) {
-    throw new GitHubAppApiError("GitHub returned a repository without id/full_name");
+    throw new GitHubAppApiError(
+      "GitHub returned a repository without id/full_name",
+    );
   }
   return {
     id,
@@ -2065,14 +2346,20 @@ function repositoryFromPayload(
     defaultBranch: String(payload.default_branch ?? "main"),
     accountLogin: String(account.login ?? fullName.split("/", 1)[0]),
     accountType: typeof account.type === "string" ? account.type : null,
-    ...(typeof payload.archived === "boolean" ? { archived: payload.archived } : {}),
-    ...(typeof payload.size === "number" && Number.isInteger(payload.size) && payload.size >= 0
+    ...(typeof payload.archived === "boolean"
+      ? { archived: payload.archived }
+      : {}),
+    ...(typeof payload.size === "number" &&
+    Number.isInteger(payload.size) &&
+    payload.size >= 0
       ? { sizeKb: payload.size }
       : {}),
   };
 }
 
-function repositoryPermissionsFromPayload(payload: unknown): GitHubRepositoryPermissions {
+function repositoryPermissionsFromPayload(
+  payload: unknown,
+): GitHubRepositoryPermissions {
   const permissions =
     payload && typeof payload === "object" && !Array.isArray(payload)
       ? (payload as Record<string, unknown>)
@@ -2124,7 +2411,9 @@ export function normalizeGitHubAppPrivateKey(value: string): string {
     return privateKey;
   }
   if (privateKey.startsWith(rsaPrivateKeyHeader)) {
-    return createPrivateKey(privateKey).export({ type: "pkcs8", format: "pem" }).toString();
+    return createPrivateKey(privateKey)
+      .export({ type: "pkcs8", format: "pem" })
+      .toString();
   }
   return privateKey;
 }
