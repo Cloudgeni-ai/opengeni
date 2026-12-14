@@ -110,11 +110,17 @@ test("an app's own moves in a pane update that pane's page, not the address", as
     id: "p1",
     item: { kind: "app", appId: APP_A, href: "/admin?tab=users" },
   });
-  // The app's root is the app with no page; an unsafe address is the root too.
+  // The app's root is the app with no page.
   paneLocation!("/");
   expect(pane()).toEqual({ type: "pane", id: "p1", item: { kind: "app", appId: APP_A } });
+  // An address the pane can't keep leaves it at its last page.
   paneLocation!("/reports");
   paneLocation!("//evil.example");
-  expect(pane()).toEqual({ type: "pane", id: "p1", item: { kind: "app", appId: APP_A } });
+  paneLocation!(`/reports?f=${"x".repeat(2100)}`);
+  expect(pane()).toEqual({
+    type: "pane",
+    id: "p1",
+    item: { kind: "app", appId: APP_A, href: "/reports" },
+  });
   act(() => root.unmount());
 });

@@ -18,7 +18,7 @@ import {
   type PaneItem,
   type Workbench,
 } from "../../lib/workbench";
-import { appItem, withAppPage } from "../../lib/workbench-layout";
+import { appHref, appItem, withAppPage } from "../../lib/workbench-layout";
 import type { Session } from "../../types";
 import { PANE_TITLE_CLASS, PaneTitleHeader } from "./pane-title-header";
 import { ChatPaneHeader } from "./session-route-header";
@@ -65,8 +65,12 @@ function AppPane({
   // address: kept for next time, and what a drop onto it compares against.
   const change = workbench.change;
   const onPaneLocationChange = useCallback(
-    (next: string) =>
-      change((whole) => withAppPage(whole, paneId, appItem(appId, next)), { whole: true }),
+    (next: string) => {
+      // An address the pane can't keep (too long, say) leaves it at its
+      // last page rather than sending the app back to its root.
+      if (next !== "/" && !appHref(next)) return;
+      change((whole) => withAppPage(whole, paneId, appItem(appId, next)), { whole: true });
+    },
     [appId, change, paneId],
   );
   return (
