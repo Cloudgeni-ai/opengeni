@@ -40072,6 +40072,9 @@ function scheduledRunFoldPage(input: {
  * runs themselves: each automation's first matching run in `order`, kept when
  * `withinPage` admits it (runs are in page order, so an automation whose first
  * matching run lies beyond the page has none within it).
+ * The `sessions` run check repeats the source's (the cursor copies it) so a
+ * project page can find its runs on `sessions_channel_scheduled_task_idx`
+ * instead of reading every chat in the project.
  */
 function scheduledRunMatchingHeads(input: {
   workspaceId: string;
@@ -40085,6 +40088,7 @@ function scheduledRunMatchingHeads(input: {
     from ${input.source.from}
     where ${input.source.workspaceId} = ${input.workspaceId}::uuid
       and ${input.source.taskId} is not null
+      and ${sessionScheduledTaskIdSql} is not null
       and ${input.matching}
       and ${input.withinPage}
     order by ${input.source.taskId}, ${sql.join([...input.order], sql`, `)}`;
