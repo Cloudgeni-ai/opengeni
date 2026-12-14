@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { applyModelCatalogDocument, configuredModels, type Settings } from "@opengeni/config";
-import type { ApiRouteDeps } from "@opengeni/core";
+import { configuredModels, type Settings } from "@opengeni/config";
+import { resolveCatalogSettings, type ApiRouteDeps } from "@opengeni/core";
 import * as opengeniDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing";
 import { Hono } from "hono";
@@ -76,17 +76,9 @@ describe("organization Azure OpenAI provider routes", () => {
     registerOrganizationModelProviderRoutes(app, {
       db: {} as opengeniDb.Database,
       settings,
-      // The catalog a deployment resolves: its environment in code mode, the
-      // database document over the environment's host transports otherwise.
-      resolveCatalogSettings: async () => ({
-        settings:
-          settings.modelCatalogSource === "database"
-            ? applyModelCatalogDocument(settings, databaseCatalogDocument)
-            : settings,
-        source: settings.modelCatalogSource,
-        version: null,
-        modelNotes: {},
-      }),
+      // The catalog a deployment resolves, as createApp wires it: its
+      // environment in code mode, the database document otherwise.
+      resolveCatalogSettings: () => resolveCatalogSettings({} as opengeniDb.Database, settings),
       directModelFetch: (async (url: string, init: RequestInit) => {
         if (url.startsWith("https://login.microsoftonline.com/")) {
           tokenRequests.push({ url, body: new URLSearchParams(String(init.body)) });
@@ -156,6 +148,11 @@ describe("organization Azure OpenAI provider routes", () => {
       upsert,
       create,
       credential,
+      spyOn(opengeniDb, "getDeploymentModelCatalog").mockResolvedValue({
+        document: databaseCatalogDocument,
+        version: 1,
+        updatedAt: new Date("2026-10-17T00:00:00.000Z"),
+      } as never),
       spyOn(codexRoutes, "requireOrganizationCodexHuman").mockResolvedValue({
         subjectId: ADMIN,
         browserSessionHash: "hash",
@@ -486,6 +483,34 @@ describe("organization Azure OpenAI provider routes", () => {
       expect(response.status).toBe(200);
       expect(setPrice.mock.calls.at(-1)![1]).toMatchObject({ price });
       expect(await response.json()).toMatchObject({ listPrice: price, listPriceKnown: true });
+    });
+
+    test("with a database catalog, setting and removing a deployment price it from the catalog", async () => {
+      mount(databaseCatalogSettings);
+      const priced = await setListPrice("azure_openai", { basis: "model", modelId: "gpt-6-astra" });
+      expect(priced.status).toBe(200);
+      expect(await priced.json()).toMatchObject({
+        listPrice: { basis: "model", modelId: "gpt-6-astra" },
+        listPriceKnown: true,
+      });
+      const retire = spyOn(
+        opengeniDb,
+        "retireOrganizationModelProviderCustomModel",
+      ).mockImplementation(async (_db, input) => ({
+        ...(await setPrice.mock.results.at(-1)!.value),
+        providerKind: input.providerKind,
+        version: 3,
+        retiredAt: new Date("2026-10-18T00:00:00.000Z"),
+      }));
+      spies.push(retire);
+      const removed = await app.request(`${BASE}/azure_openai/custom-models/${MODEL}`, {
+        method: "DELETE",
+        headers: browser,
+        body: JSON.stringify({ expectedVersion: 2, operationId: crypto.randomUUID() }),
+      });
+      expect(removed.status).toBe(200);
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(await removed.json()).toMatchObject({ listPriceKnown: true });
     });
 
     test("a deployment type without a known Azure price is refused, never left unpriced", async () => {

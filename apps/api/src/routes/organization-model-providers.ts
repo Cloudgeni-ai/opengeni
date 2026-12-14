@@ -123,11 +123,14 @@ export function isListPricedModelKind(kind: string): kind is ListPricedModelKind
 
 /**
  * The settings a connected model's price is judged against: the deployment's
- * resolved model catalog, as its calls are priced. Never `deps.settings`, the
- * process environment: with a database catalog its model registry only
+ * resolved model catalog, as its calls are priced. Whether a price is known
+ * reads the model registry, so it never uses `deps.settings`, the process
+ * environment: with a database catalog the environment's registry only
  * supplies the catalog's host transports, is never checked as a catalog, and
- * can't be read as one. Routes read this before they save anything, so a
- * saved change never answers with an error.
+ * can't be read as one. (The price-basis model ids come only from the price
+ * tables, which a catalog doesn't change, so they read the same from either.)
+ * Routes read this before they save anything, so a saved change never
+ * answers with an error.
  */
 export async function listPriceSettings(
   deps: Pick<ApiRouteDeps, "resolveCatalogSettings">,
