@@ -1035,7 +1035,7 @@ should do" box, then the Ready-made cards). Code:
   Query analytics, Alerts), then **Other tools**; a search is one list,
   names that start with it first. Each row has the same switch; a chosen
   tool that isn't connected shows **Connect** (its usual sign-in, back to
-  this page) where the app can connect it, else **Not connected** for the
+  this page, also for the GitHub App's install) where the app can connect it, else **Not connected** for the
   chat's Connect card. The card's choices are kept in the tab
   (`sessionStorage`, for an hour) through that sign-in, and cleared when the
   chat starts. Connecting turns nothing on.
@@ -1138,7 +1138,7 @@ should do" box, then the Ready-made cards). Code:
   signing secret; it stays in the workspace's sources even if the setup is
   never turned on, and the step says so, and opening the step again uses it
   rather than creating another; **Create webhook** first checks for one made
-  since the step opened (another tab) and uses it. A chosen webhook (made before, or already in
+  since the step opened (another tab) and uses it if it is active and fits. A chosen webhook (made before, or already in
   the workspace) shows its URL above its source; its signing secret shows
   only once, when it is created, and isn't kept while the step is closed. A refusal before anything
   is added (a plan saved since, a stale revision) returns to the review, which
