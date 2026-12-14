@@ -129,7 +129,23 @@ Hosted GPT image generation is attached only for reviewed built-in models on
 `https://api.openai.com/v1`, including GPT-6.3 Astra. Built-in Responses knobs:
 `OPENGENI_OPENAI_RESPONSES_TRANSPORT` (`http` default, or `websocket`),
 `OPENGENI_OPENAI_PROVIDER_ITEM_IDS`, `OPENGENI_OPENAI_REASONING_ENCRYPTED_CONTENT`,
-`OPENGENI_WEB_SEARCH_ENABLED`.
+`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE`, `OPENGENI_WEB_SEARCH_ENABLED`.
+
+`prompt_cache_key` on the built-in route: for GPT-5.6 and later model ids
+(`gpt-5.6-*`, `gpt-6*` and later, matched on the upstream model id), the key
+is a versioned SHA-256 of the workspace id. On these models OpenAI and Azure
+OpenAI route caches themselves and the key only separates cache accounting:
+requests under different keys never share a cached prefix. A per-session key
+therefore made every new session write its whole prompt again, even when the
+workspace had just cached the same tools and instructions. With the workspace
+key, a workspace's sessions can read each other's cached prefix. Different
+workspaces still never share a cache, and the raw id is never sent. Models before
+GPT-5.6 use the key as a routing hint with a per-key throughput limit, and an
+Azure deployment whose name is not a recognized model id cannot be classified,
+so both keep the session id. `OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`
+restores the session id for every model. Registry providers send no key, and Codex
+and native Claude keep the session id because they also read it as session
+identity. Nothing the model sees changes.
 
 Responses requests to Azure OpenAI and the OpenAI platform (the built-in
 provider on `https://api.openai.com/v1`, or a workspace or organization key)

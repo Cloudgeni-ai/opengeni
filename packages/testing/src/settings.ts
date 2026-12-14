@@ -377,6 +377,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     openaiResponsesTransport: "http",
     openaiProviderItemIds: "strip",
     openaiReasoningEncryptedContent: true,
+    openaiPromptCacheKeyScope: "workspace",
     openaiMaxRetries: 5,
     webSearchEnabled: true,
     webSearchProvider: undefined,

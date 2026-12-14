@@ -61,6 +61,7 @@ import {
   type PrepareTurnToolRuntimeDeps,
 } from "../src/activities/agent-turn/tool-environment";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
+import { workspacePromptCacheKey } from "../src/activities/agent-turn/prompt-cache-key";
 import { lazyToolRuntimeForAgent } from "../../../packages/runtime/src/lazy-tool-transport";
 
 const SCOPE = {
@@ -169,6 +170,10 @@ type FixtureOptions = {
   goal?: "none" | "paused";
   /** The session's frozen first-request tools revision; omitted is 0, an existing session. */
   firstRequestToolsRevision?: number;
+  /** The turn's upstream model on the built-in route (default `scripted-model`). */
+  upstreamModelId?: string;
+  /** OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE for this deployment (default `workspace`). */
+  promptCacheKeyScope?: Settings["openaiPromptCacheKeyScope"];
 };
 
 // Execute all three production worker phases and the production runtime builder.
@@ -216,6 +221,9 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
         }
       : {}),
     ...(options.modelId ? { openaiModel: options.modelId } : {}),
+    ...(options.promptCacheKeyScope
+      ? { openaiPromptCacheKeyScope: options.promptCacheKeyScope }
+      : {}),
     webSearchEnabled: disabled !== "webSearch",
     lazyToolSearchEnabled: options.lazy === true || options.eagerProduct === true,
     allowedFirstPartyMcpTools: FIRST_PARTY_MCP_TOOL_NAMES.filter(
@@ -486,7 +494,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     providerId: "openai",
     reasoningEffort: "low",
     productModelId: "scripted-model",
-    upstreamModelId: "scripted-model",
+    upstreamModelId: options.upstreamModelId ?? "scripted-model",
     latencyMode: "standard",
     ...(options.credentialRestrictionSource === "accepted"
       ? { credentialRestriction: "developer_setup" }
@@ -2191,4 +2199,41 @@ describe("the prompt names only attached tools", () => {
       expect(missing).toEqual([]);
     });
   }
+});
+
+describe("built-in route prompt_cache_key scope reaches the production model request", () => {
+  const withoutCacheKey = (request: ModelRequest) => {
+    const copy = JSON.parse(JSON.stringify(request)) as ModelRequest;
+    const providerData = { ...copy.modelSettings.providerData };
+    delete providerData.prompt_cache_key;
+    copy.modelSettings.providerData = providerData;
+    return JSON.stringify(copy);
+  };
+  const cacheKeyOf = (request: ModelRequest) =>
+    (request.modelSettings.providerData as { prompt_cache_key?: unknown } | undefined)
+      ?.prompt_cache_key;
+
+  test("a GPT-5.6+ model sends the workspace hash; the rest of the request is byte-identical to the per-session key", async () => {
+    const workspace = await captureWorkerRequest({ upstreamModelId: "gpt-6-luna" });
+    const session = await captureWorkerRequest({
+      upstreamModelId: "gpt-6-luna",
+      promptCacheKeyScope: "session",
+    });
+    const workspaceKey = cacheKeyOf(workspace.request);
+    expect(workspaceKey).toBe(workspacePromptCacheKey(SCOPE.workspaceId));
+    expect(workspaceKey).toMatch(/^[a-f0-9]{64}$/u);
+    expect(JSON.stringify(workspace.request)).not.toContain(SCOPE.workspaceId);
+    expect(JSON.stringify(workspace.request)).not.toContain(SCOPE.sessionId);
+    // The switch restores the session id exactly as before.
+    expect(cacheKeyOf(session.request)).toBe(SCOPE.sessionId);
+    // Nothing the model sees, and no other request field, changes.
+    expect(withoutCacheKey(workspace.request)).toBe(withoutCacheKey(session.request));
+  });
+
+  test("models before GPT-5.6 keep the per-session routing key under the workspace default", async () => {
+    for (const upstreamModelId of ["gpt-5.5", "gpt-5.4-mini", "scripted-model"]) {
+      const captured = await captureWorkerRequest({ upstreamModelId });
+      expect(cacheKeyOf(captured.request)).toBe(SCOPE.sessionId);
+    }
+  });
 });
