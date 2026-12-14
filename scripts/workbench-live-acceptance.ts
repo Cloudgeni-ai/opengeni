@@ -2746,6 +2746,7 @@ async function runLiveWorkspaceFlow(input: {
   const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
   await installManagedCookies(context, cookieHeader, args.webUrl, args.apiUrl);
   const page = await context.newPage();
+  const appMutationHeaders = recordAppMutationHeaders(page, args.apiUrl);
   const terminalOutput = createTerminalOutputProbe(page);
   const problems = observePage(page);
   try {
@@ -2979,6 +2980,7 @@ mkdir -p '/tmp/opengeni-dir-${marker}'`,
           client,
           page,
           apiUrl: args.apiUrl,
+          appMutationHeaders,
           workspaceId,
           sessionId,
           marker,
@@ -3394,7 +3396,7 @@ async function proveLiveSteerCancellation(input: {
   await composer.press("Control+Enter");
   const steerResponse = await steerResponsePromise;
   if (steerResponse.status() !== 202) {
-    throw new Error(`live Steer returned HTTP ${steerResponse.status()}`);
+    throw new Error(`live Steer returned ${await controlFailureDetail(steerResponse)}`);
   }
   const steerResult = (await steerResponse.json()) as unknown;
   if (!isRecord(steerResult) || !isRecord(steerResult.accepted) || !isRecord(steerResult.turn)) {
@@ -3585,6 +3587,7 @@ async function proveLivePauseCancellation(input: {
   client: OpenGeniClient;
   page: Page;
   apiUrl: string;
+  appMutationHeaders: () => Record<string, string> | null;
   workspaceId: string;
   sessionId: string;
   marker: string;
@@ -3646,12 +3649,14 @@ async function proveLivePauseCancellation(input: {
   // the composer's former Pause request through the page's own authenticated
   // browser context; the page then reconciles the paused workstream, and the
   // Resume below is still its real control.
-  const pauseResponse = await page.request.post(sessionControlUrl(apiUrl, workspaceId, sessionId), {
-    data: { action: "pause", clientEventId: `workbench-pause:${crypto.randomUUID()}` },
-    timeout: 30_000,
+  const pauseResponse = await sendLivePause(page.request, {
+    apiUrl,
+    workspaceId,
+    sessionId,
+    appHeaders: input.appMutationHeaders(),
   });
   if (pauseResponse.status() !== 200) {
-    throw new Error(`live Pause returned HTTP ${pauseResponse.status()}`);
+    throw new Error(`live Pause returned ${await controlFailureDetail(pauseResponse)}`);
   }
   const pauseResult = (await pauseResponse.json()) as unknown;
   if (
@@ -3837,7 +3842,7 @@ async function proveLivePauseCancellation(input: {
   await page.getByRole("button", { name: "Resume this workstream", exact: true }).click();
   const resumeResponse = await resumeResponsePromise;
   if (resumeResponse.status() !== 200) {
-    throw new Error(`live Resume returned HTTP ${resumeResponse.status()}`);
+    throw new Error(`live Resume returned ${await controlFailureDetail(resumeResponse)}`);
   }
   const resumeResult = (await resumeResponse.json()) as unknown;
   if (
@@ -3874,6 +3879,129 @@ export function sessionControlPath(workspaceId: string, sessionId: string): stri
 
 export function sessionControlUrl(apiUrl: string, workspaceId: string, sessionId: string): string {
   return new URL(sessionControlPath(workspaceId, sessionId), apiUrl).toString();
+}
+
+/**
+ * The headers the hosted app's own API mutations carry that a request made
+ * outside its UI must repeat: the API contract revision (a browser mutation
+ * without it is refused as API_CONTRACT_CHANGED) and, when the page has one,
+ * the account (actor) epoch it was admitted under.
+ */
+export const APP_MUTATION_HEADER_NAMES = [
+  "x-opengeni-api-contract",
+  "x-opengeni-actor-epoch",
+] as const;
+
+/** Those headers from one of the app's requests, or null without a contract claim. */
+export function appMutationHeadersFrom(
+  headers: Readonly<Record<string, string>>,
+): Record<string, string> | null {
+  const lower = new Map(
+    Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
+  );
+  const picked: Record<string, string> = {};
+  for (const name of APP_MUTATION_HEADER_NAMES) {
+    const value = lower.get(name);
+    if (value) picked[name] = value;
+  }
+  return picked["x-opengeni-api-contract"] ? picked : null;
+}
+
+/** Whether a request is one of the app's own state changes on the Opengeni API. */
+export function isAppApiMutation(method: string, url: string, apiUrl: string): boolean {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) return false;
+  try {
+    const target = new URL(url);
+    return target.origin === new URL(apiUrl).origin && target.pathname.startsWith("/v1/");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Follows the page's own successful API mutations and returns a reader for
+ * the headers the latest one carried.
+ */
+export function recordAppMutationHeaders(
+  page: Page,
+  apiUrl: string,
+): () => Record<string, string> | null {
+  let latest: Record<string, string> | null = null;
+  page.on("response", (response) => {
+    const request = response.request();
+    if (!response.ok() || !isAppApiMutation(request.method(), request.url(), apiUrl)) return;
+    void request
+      .allHeaders()
+      .then((headers) => {
+        const picked = appMutationHeadersFrom(headers);
+        if (picked) latest = picked;
+      })
+      .catch(() => undefined);
+  });
+  return () => latest;
+}
+
+const FAILURE_TEXT_LIMIT = 300;
+
+/**
+ * Sends live Pause through a browser context's request API, with the API
+ * contract and account headers the page's own last admitted request carried:
+ * a cookie-only mutation is refused as API_CONTRACT_CHANGED outside tests.
+ */
+export async function sendLivePause<Response>(
+  request: {
+    post(
+      url: string,
+      options: { headers: Record<string, string>; data: unknown; timeout: number },
+    ): Promise<Response>;
+  },
+  input: {
+    apiUrl: string;
+    workspaceId: string;
+    sessionId: string;
+    appHeaders: Record<string, string> | null;
+  },
+): Promise<Response> {
+  if (!input.appHeaders) {
+    throw new Error("the page made no admitted request whose headers live Pause could carry");
+  }
+  return await request.post(sessionControlUrl(input.apiUrl, input.workspaceId, input.sessionId), {
+    headers: input.appHeaders,
+    data: { action: "pause", clientEventId: `workbench-pause:${crypto.randomUUID()}` },
+    timeout: 30_000,
+  });
+}
+
+/** A failure message that never carries a bearer token or other long opaque value. */
+export function redactFailureText(text: string): string {
+  return text
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\b(bearer|basic)\s+\S+/gi, "$1 [redacted]")
+    .replace(/[A-Za-z0-9+/_=.-]{32,}/g, "[redacted]")
+    .slice(0, FAILURE_TEXT_LIMIT);
+}
+
+/**
+ * The status and the error body's code and message of a failed control
+ * response, redacted. Never the raw body or any header.
+ */
+export async function controlFailureDetail(response: {
+  status(): number;
+  text(): Promise<string>;
+}): Promise<string> {
+  const status = `HTTP ${response.status()}`;
+  let body: unknown;
+  try {
+    body = JSON.parse(await response.text());
+  } catch {
+    return status;
+  }
+  if (!isRecord(body)) return status;
+  const code =
+    typeof body.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(body.code) ? body.code : null;
+  const message = typeof body.message === "string" ? redactFailureText(body.message) : null;
+  const detail = [code, message].filter((part): part is string => !!part).join(": ");
+  return detail ? `${status} (${detail})` : status;
 }
 
 /**
@@ -4004,7 +4132,7 @@ async function proveLiveComposerStop(input: {
   await stopButton.click();
   const stopResponse = await stopResponsePromise;
   if (stopResponse.status() !== 200) {
-    throw new Error(`live Stop returned HTTP ${stopResponse.status()}`);
+    throw new Error(`live Stop returned ${await controlFailureDetail(stopResponse)}`);
   }
   const stopResult = (await stopResponse.json()) as any;
   const receiptProblem = liveStopReceiptProblem(stopResult);
