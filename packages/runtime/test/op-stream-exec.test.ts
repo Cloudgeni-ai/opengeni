@@ -2290,3 +2290,91 @@ test("a failed batch fails the read and grants no further credit", async () => {
   expect(calls).toBe(1);
   expect(delivered).toBeLessThan(64 * 32 * 1024);
 });
+
+function batchedReader(
+  runner: FakeOpRunner,
+  transport: InMemoryOpStreamTransport,
+  captureBatchUnits: number,
+  windowBytes = 64 * 1024,
+): OpStreamExecClient {
+  return new OpStreamExecClient({
+    workspaceId: WORKSPACE,
+    agentId: AGENT,
+    connectionInstanceId: CONNECTION_INSTANCE,
+    epoch: 0,
+    rpcSubject: `agent.${WORKSPACE}.${AGENT}.connection.${CONNECTION_INSTANCE}.rpc`,
+    controlRpc: {
+      request: async (subject, request, opts) => runner.request(subject, request, opts),
+    },
+    transport,
+    controlTimeoutMs: 1000,
+    windowBytes,
+    captureBatchUnits,
+    retryClock: { sleep: async () => {}, jitter: () => 0.5 },
+  });
+}
+
+test("observing a retained command after a failed read keeps each chunk once", async () => {
+  const { runner, transport, session } = buildRig({
+    adoptBackgroundCommand: async () => ({ commandId: "observed-command" }),
+  });
+  const frames = Array.from({ length: 32 }, (_, index) => `${index}:${"z".repeat(16 * 1024)}`);
+  runner.script("observed_read:0", {
+    creditFlow: true,
+    frames: frames.map((bytes) => ({ channel: "stdout" as const, bytes })),
+  });
+  const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+  await runWithToolCallCorrelation("observed_read", () => session.execCommand({ cmd: "work" }));
+  // As an earlier attempt that lost its answer leaves it: a pinned reader and
+  // the output observed so far.
+  const internals = session as unknown as {
+    inFlightOpStreamClients: Map<string, OpStreamExecClient>;
+    inFlightOpStreamOutput: Map<string, unknown>;
+  };
+  internals.inFlightOpStreamClients.set(
+    "observed_read:0",
+    batchedReader(runner, transport, 64 * 1024),
+  );
+  internals.inFlightOpStreamOutput.set("observed_read:0", {
+    stdout: [],
+    stderr: [],
+    applied: { stdout: 0n, stderr: 0n },
+  });
+  const exit = runner.runs.get("observed_read:0")!.exit;
+  const digest = exit.digests.stdout!;
+  exit.digests.stdout = "invalid";
+  // Batches are stored before the exit's digest fails the read.
+  await expect(session.observeExecCommand("observed_read:0")).rejects.toThrow("digest mismatch");
+  exit.digests.stdout = digest;
+  const observed = await session.observeExecCommand("observed_read:0");
+  expect(observed.status).toBe("completed");
+  expect(observed.status === "completed" && observed.result.stdout).toBe(frames.join(""));
+});
+
+test("a failed read returns only once no batch of it is still being stored", async () => {
+  const { runner, transport, session } = buildRig({
+    adoptBackgroundCommand: async () => ({ commandId: "slow-store-command" }),
+  });
+  runner.script("slow_store:0", {
+    creditFlow: true,
+    frames: Array.from({ length: 32 }, () => ({
+      channel: "stdout" as const,
+      bytes: "w".repeat(16 * 1024),
+    })),
+  });
+  const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+  await runWithToolCallCorrelation("slow_store", () => session.execCommand({ cmd: "work" }));
+  runner.runs.get("slow_store:0")!.exit.digests.stdout = "invalid";
+  let storing = 0;
+  // A full window: the exit, and its digest failure, arrive while the first
+  // batch is still being stored.
+  const reader = batchedReader(runner, transport, 200 * 1024, OP_STREAM_DEFAULT_WINDOW_BYTES);
+  await expect(
+    reader.readExisting("slow_store:0", 10_000, async () => {
+      storing += 1;
+      await Bun.sleep(100);
+      storing -= 1;
+    }),
+  ).rejects.toThrow("digest mismatch");
+  expect(storing).toBe(0);
+});
