@@ -1,7 +1,8 @@
 import type { SessionProxyContext } from "./session-proxy";
 import type { ComposerDraft } from "./types";
 import { parseSseStream } from "./sse";
-import { projectTextChoiceEvent } from "./text-choice-event";
+import { projectTextChoiceEvent, textChoiceQuestion } from "./text-choice-event";
+import { presentTextChoiceTools, type TextChoiceTools } from "./text-choice-tools";
 import type { TextChoiceRoute } from "./text-choice-routes";
 export { textChoiceRoute } from "./text-choice-routes";
 
@@ -31,6 +32,12 @@ export type TextChoiceIdentity = {
   policy: TextChoicePolicy;
 };
 export type TextChoices = {
+  /** Server-owned labels and client effects for verified tool connections only. */
+  toolPresentation?: TextChoiceTools | undefined;
+  /** IDs and selective tool names for these existing approval controls are public. */
+  approvalServerIds?: readonly string[] | undefined;
+  /** Additional public error codes only for beforeForwardMessage refusals. */
+  admissionCodes?: readonly string[] | undefined;
   catalog(context: SessionProxyContext): MaybePromise<TextChoiceCatalog>;
   /**
    * Authorize and bind the public request to a stable policy. Null refuses;
@@ -221,11 +228,14 @@ const publicErrors = new Set([
   "upstream_unavailable",
 ]);
 
-async function failure(response: Response, headers: Headers) {
+async function failure(response: Response, headers: Headers, admissionCodes?: readonly string[]) {
   const body = (await response.json().catch(() => null)) as Row | null;
   const error = body?.error && typeof body.error === "object" ? (body.error as Row) : body;
   const code =
-    typeof error?.code === "string" && publicErrors.has(error.code) ? error.code : "request_failed";
+    typeof error?.code === "string" &&
+    (publicErrors.has(error.code) || admissionCodes?.includes(error.code))
+      ? error.code
+      : "request_failed";
   const message =
     code === "invalid_choice"
       ? "That option is not available."
@@ -238,7 +248,64 @@ async function failure(response: Response, headers: Headers) {
   );
 }
 
-function stream(body: ReadableStream<Uint8Array>) {
+function approvalPolicy(value: unknown) {
+  if (typeof value === "boolean") return value;
+  if (!Array.isArray(value)) throw new Error("Invalid approval policy");
+  return strings(value);
+}
+
+/** Only the revision and list invalidations the embedded provider consumes. */
+function workspaceHint(value: unknown, workspaceId: string): Row | null {
+  const r = row(value);
+  const { type, sequence } = r;
+  if (type === "workspace.control.cursor" && Number.isSafeInteger(sequence))
+    return { type, sequence };
+  if (r.workspaceId !== workspaceId) return null;
+  switch (type) {
+    case "workspace.control.changed":
+      return {
+        ...pick(
+          r,
+          "type",
+          "workspaceId",
+          "id",
+          "sequence",
+          "revision",
+          "scope",
+          "rootSessionId",
+          "action",
+          "automatic",
+          "occurredAt",
+        ),
+        reason: null,
+        actor: "",
+      };
+    case "workspace.interaction.changed":
+      return pick(r, "type", "workspaceId", "sequence", "revision", "occurredAt");
+    case "workspace.sessions.changed":
+      return {
+        type,
+        workspaceId,
+        available: r.available === true,
+        sessionIds: r.sessionIds === null ? null : strings(r.sessionIds),
+      };
+    case "workspace.drafts.changed":
+      return {
+        type,
+        workspaceId,
+        sessionIds: strings(r.sessionIds),
+        newSession: r.newSession === true,
+      };
+    default:
+      return null;
+  }
+}
+
+function stream(
+  body: ReadableStream<Uint8Array>,
+  project: (value: unknown) => Promise<Row | null>,
+  workspace: boolean,
+) {
   // Cancelling an idle stream must interrupt the pending read, not queue
   // generator.return() behind it. No upstream comments, event names or errors.
   const abort = new AbortController();
@@ -249,18 +316,25 @@ function stream(body: ReadableStream<Uint8Array>) {
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        const next = await events.next();
-        if (next.done) return controller.close();
-        const frame = next.value;
-        const event = projectTextChoiceEvent(JSON.parse(frame.data));
-        const covered = Number(frame.id);
-        const id = Math.max(
-          Number(event.coveredThrough ?? event.sequence),
-          Number.isSafeInteger(covered) ? covered : 0,
-        );
-        controller.enqueue(
-          encoder.encode(`id: ${id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`),
-        );
+        for (;;) {
+          const next = await events.next();
+          if (next.done) return controller.close();
+          const frame = next.value;
+          const event = await project(JSON.parse(frame.data));
+          if (!event) continue;
+          // Workspace streams carry two independent cursors in the data, not a session id line.
+          const covered = Number(frame.id);
+          const id = workspace
+            ? ""
+            : `id: ${Math.max(
+                Number(event.coveredThrough ?? event.sequence),
+                Number.isSafeInteger(covered) ? covered : 0,
+              )}\n`;
+          controller.enqueue(
+            encoder.encode(`${id}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`),
+          );
+          return;
+        }
       } catch {
         abort.abort();
         controller.error(new Error("Conversation stream interrupted"));
@@ -277,13 +351,41 @@ function stream(body: ReadableStream<Uint8Array>) {
 export class TextChoiceRequest {
   static readonly Refused = class extends Error {};
   context!: SessionProxyContext;
+  admissionResponse?: Response;
   private catalogRead?: Promise<TextChoiceCatalog>;
 
   constructor(
     private readonly hooks: TextChoices,
     readonly route: TextChoiceRoute,
     readonly segments: string[],
+    private readonly authorizeSession?: (
+      sessionId: string,
+      context: SessionProxyContext,
+    ) => MaybePromise<boolean>,
   ) {}
+
+  private async visible(id: unknown) {
+    return (
+      typeof id === "string" &&
+      (!this.authorizeSession ||
+        id === this.context.route?.sessionId ||
+        (await this.authorizeSession(id, this.context)))
+    );
+  }
+
+  private async hint(value: unknown) {
+    const hint = workspaceHint(value, this.context.workspaceId);
+    if (!hint || !this.authorizeSession) return hint;
+    if (Array.isArray(hint.sessionIds)) {
+      const ids = [];
+      for (const id of hint.sessionIds) if (await this.visible(id)) ids.push(id);
+      if (!ids.length && !hint.newSession) return null;
+      hint.sessionIds = ids;
+    }
+    if (hint.rootSessionId && !(await this.visible(hint.rootSessionId)))
+      return { type: "workspace.control.cursor", sequence: hint.sequence };
+    return hint;
+  }
 
   private catalog() {
     return (this.catalogRead ??= Promise.resolve(this.hooks.catalog(this.context)).then(
@@ -422,11 +524,14 @@ export class TextChoiceRequest {
   }
 
   private async session(r: Row) {
+    const enabled = this.hooks.approvalServerIds ?? [];
+    const inherited = row(r.mcpApprovalPolicies ?? {});
     return {
       ...pick(
         r,
         "id",
         "workspaceId",
+        "visibility",
         "initialMessage",
         "title",
         "titleSource",
@@ -436,8 +541,6 @@ export class TextChoiceRequest {
         "initialTurnId",
         "createdAt",
         "updatedAt",
-        "parentSessionId",
-        "rootSessionId",
         "queueVersion",
         "queueHeadPosition",
         "queueTailPosition",
@@ -454,7 +557,21 @@ export class TextChoiceRequest {
         "requiresActionSince",
       ),
       ...contents(r),
+      ...(r.parentSessionId === null || (await this.visible(r.parentSessionId))
+        ? { parentSessionId: r.parentSessionId }
+        : {}),
+      ...(r.rootSessionId === null || (await this.visible(r.rootSessionId))
+        ? { rootSessionId: r.rootSessionId }
+        : {}),
       choiceId: await this.choice("session", r),
+      mcpServers: records(r.mcpServers ?? [])
+        .filter((s) => typeof s.id === "string" && enabled.includes(s.id))
+        .map((s) => ({ id: s.id, requireApproval: approvalPolicy(s.requireApproval) })),
+      mcpApprovalPolicies: Object.fromEntries(
+        enabled
+          .filter((id) => Object.hasOwn(inherited, id))
+          .map((id) => [id, approvalPolicy(inherited[id])]),
+      ),
       effectiveControl: control(r.effectiveControl),
       waitingOn: nested(r.waitingOn, "source", "person", "reason", "since"),
       inputWait: nested(r.inputWait, "deadlineAt", "reason"),
@@ -517,10 +634,42 @@ export class TextChoiceRequest {
     };
   }
 
+  private event(value: unknown): Row {
+    const event = projectTextChoiceEvent(value);
+    const source = row(value);
+    if (
+      source.type === "session.mcp.approval_policy.updated" &&
+      (source.turnAssociation ?? "current") === "current" &&
+      source.duplicateOfEventId == null
+    ) {
+      const serverId = row(source.payload ?? {}).serverId;
+      if (typeof serverId === "string" && this.hooks.approvalServerIds?.includes(serverId))
+        return {
+          ...event,
+          type: source.type,
+          payload: { serverId, effectiveFrom: "next_attempt" },
+        };
+    }
+    return event;
+  }
+
+  private async events(source: Row[]) {
+    const events = source.map((value) => this.event(value));
+    if (this.hooks.toolPresentation)
+      await presentTextChoiceTools(this.hooks.toolPresentation, this.context, source, events);
+    return events;
+  }
+
   private async project(value: unknown) {
-    const sessions = (list: unknown) => Promise.all(records(list).map((s) => this.session(s)));
-    if (this.route === "events") return records(value).map(projectTextChoiceEvent);
-    if (this.route === "send") return projectTextChoiceEvent(value);
+    const sessions = async (list: unknown) => {
+      const result = [];
+      for (const s of records(list))
+        if (await this.visible(s.id)) result.push(await this.session(s));
+      return result;
+    };
+    if (this.route === "events") return this.events(records(value));
+    if (this.route === "send") return this.event(value);
+    if (this.route === "goal" && value === null) return null;
     if (this.route === "turns") return Promise.all(records(value).map((t) => this.turn(t)));
     if (this.route === "list" && Array.isArray(value)) return sessions(value);
     const r = row(value);
@@ -539,6 +688,69 @@ export class TextChoiceRequest {
         "createdAt",
       );
     switch (this.route) {
+      case "workspace":
+        return {
+          id: this.context.workspaceId,
+          inferenceControl: {
+            ...pick(r.inferenceControl, "state", "revision", "changedAt"),
+            reason: null,
+            changedBy: null,
+          },
+        };
+      case "goal":
+        return pick(
+          r,
+          "id",
+          "workspaceId",
+          "sessionId",
+          "status",
+          "text",
+          "successCriteria",
+          "version",
+          "objectiveRevision",
+          "createdAt",
+          "updatedAt",
+        );
+      case "human-input-requests":
+        return { requests: records(r.requests).map(textChoiceQuestion).filter(Boolean) };
+      case "lineage": {
+        const children = async (list: unknown): Promise<Row[]> => {
+          const result: Row[] = [];
+          for (const item of records(list)) {
+            const session = row(item.session);
+            if (await this.visible(session.id))
+              result.push({
+                session: await this.session(session),
+                children: await children(item.children),
+              });
+          }
+          return result;
+        };
+        return {
+          ...pick(
+            r,
+            "truncated",
+            "sessionHasSchedules",
+            "sessionHasUpcomingSchedules",
+            "sessionWaitingForEvents",
+          ),
+          ancestors: await sessions(r.ancestors),
+          children: await children(r.children),
+        };
+      }
+      case "approval-policy": {
+        const { id, requireApproval, source } = row(r.server);
+        if (id !== this.segments[5] || r.effectiveFrom !== "next_attempt")
+          throw new Error("Unexpected approval target");
+        return {
+          server: {
+            id,
+            requireApproval: approvalPolicy(requireApproval),
+            ...(source === "workspace" ? { source } : {}),
+          },
+          effectiveFrom: r.effectiveFrom,
+        };
+      }
       case "catalog":
         return this.catalog();
       case "config":
@@ -644,10 +856,15 @@ export class TextChoiceRequest {
       "x-content-type-options": "nosniff",
     });
     const { status } = response;
-    if (!response.ok) return failure(response, headers);
+    if (!response.ok)
+      return failure(
+        response,
+        headers,
+        response === this.admissionResponse ? this.hooks.admissionCodes : undefined,
+      );
     if (!this.context) throw new Error("No authenticated context");
     if (status === 204 || status === 205) return new Response(null, { headers, status });
-    if (this.route === "stream") {
+    if (this.route === "stream" || this.route === "workspace-stream") {
       if (
         !response.body ||
         !/^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "")
@@ -655,7 +872,13 @@ export class TextChoiceRequest {
         throw new Error("Expected stream");
       headers.set("content-type", "text/event-stream");
       headers.set("cache-control", "no-cache, no-transform");
-      return new Response(heartbeat(stream(response.body)), { headers, status });
+      const workspace = this.route === "workspace-stream";
+      const projected = stream(
+        response.body,
+        async (data) => (workspace ? this.hint(data) : (await this.events([row(data)]))[0]!),
+        workspace,
+      );
+      return new Response(heartbeat(projected), { headers, status });
     }
     const json = JSON.stringify(await this.project(await response.json()));
     headers.set("content-type", "application/json; charset=utf-8");

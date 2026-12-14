@@ -86,7 +86,7 @@ same base URL (the mount, without `/v1`), passing the adapter as the SDK's
 Do not expose a second unrestricted relay to the same client. A client on an
 older handler gets a refusal, not a retry against the unrestricted route.
 
-The three `textChoices` hooks can be async. They run on the server, in the
+The three required `textChoices` hooks can be async. They run on the server, in the
 resolved actor's `SessionProxyContext`:
 
 - `catalog(context)` returns `{ choices: [{ id, label, available }], defaultChoiceId }`.
@@ -130,12 +130,51 @@ arguments or output here. Configure a review loader for approvals; access
 upgrades, secret and Skill questions, and MCP elicitation are outside this
 contract. Don't enable tools that require those flows on a text-only client.
 
+Optional `textChoices` settings:
+
+- `admissionCodes` lists public refusal codes from `beforeForwardMessage`.
+  Only the code survives, never a private explanation. An upstream failure
+  cannot claim one of these additional product codes.
+- `approvalServerIds` lists public server IDs. The existing approval controls
+  read their policy on the session, PATCH `mcp-servers/:id/approval-policy`,
+  and refresh on a policy event. Selective tool names are public too. This
+  does not enable tool-policy changes or return connection details.
+- `toolPresentation.connections(context)` returns the product's trusted
+  `{serverId, connectionId}` pairs (canonical server, native connection) for
+  this viewer and session. Never accept a browser-supplied pair. The product
+  server checks events in batches with the matching API **as that user**.
+  It needs session event read access. Use this only after updating the API.
+  The read compares the original turn's frozen account and verified attempt
+  catalog; an approval or resumed result must match the action ledger too.
+  An ambiguous, unbound or historical event without proof gets no effects.
+  A binding identifies the selected route, not proof a write succeeded.
+- `toolPresentation.project(input, context)` receives `kind` (`created`,
+  `approval`, `output`), the verified `connection` and `toolName`, `sessionId`,
+  `turnId`, `eventId`, `callId`, `failed`, `output`, and `await input.readArguments()`
+  for the call (including an output-only page). Treat tool data as untrusted.
+  Arguments or output may be absent or partial on bounded reads. Return null
+  or a public `presentation` with optional `title`, `action` and `target`
+  strings. Resolve any labels and targets under the current viewer's rights.
+  The result goes on the projected call/result payload or the individual
+  approval. The hook must be read-only: live delivery and replay both run it.
+- Results can also supply `refresh: {all, records, jobs}` (boolean, string
+  list, target list), `highlights` (target list), and `open` (one target).
+  A target is `{kind, id, parentId?}` with public string values. For a known
+  write with incomplete change details, refresh broadly. Preserve invalidation
+  after a partial write even if it failed. Only return highlights or navigation
+  for a confirmed success. The relay drops both on error, and drops `open`
+  unless `toolPresentation.initiatedHere({sessionId, turnId, eventId, callId},
+  context)` confirms the initiating device using host records. In the client,
+  deduplicate by event ID and don't navigate on initial history load.
+
 Use this mount for client config and catalog, session creation/list/detail,
 attention, pins, archive, existing-chat drafts, queue, turns, control, retry,
-approvals and review details, message events, SSE, replay and file transfers.
-Other routes, including admin, connections, voice, workspace-wide streams
-and new-chat draft storage, are not part of it. Use `compact=1` for coalesced
-event pages; `resultMode=compact` is a separate, unsupported audit read.
+approvals and review details, ordinary questions, goal and lineage reads,
+message events, SSE, replay and file transfers. Workspace bootstrap and live
+invalidation hints support the existing-session provider. The full sessions
+index's new-chat draft storage, admin, connections and voice are outside this
+mount. Use `compact=1` for coalesced event pages; `resultMode=compact`
+(also `result=compact`) is a separate, unsupported audit read.
 A direct media connection is
 not hidden by projecting HTTP responses. Existing relays without `textChoices`
 are unchanged.

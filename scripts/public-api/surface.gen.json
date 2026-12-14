@@ -9761,6 +9761,7 @@
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId",
       "sdk": [
         "OpenGeniClient.getSession",
+        "presentTextChoiceTools",
         "sessionPath"
       ],
       "request": [],
@@ -10067,7 +10068,8 @@
       "method": "GET",
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/events",
       "sdk": [
-        "OpenGeniClient.listEventPage"
+        "OpenGeniClient.listEventPage",
+        "presentTextChoiceTools"
       ],
       "request": [],
       "response": []
@@ -10076,7 +10078,8 @@
       "method": "POST",
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/events",
       "sdk": [
-        "OpenGeniClient.sendEvent"
+        "OpenGeniClient.sendEvent",
+        "presentTextChoiceTools"
       ],
       "request": [],
       "response": [
@@ -10966,6 +10969,15 @@
       "request": [
         "PtyWriteRequest"
       ],
+      "response": []
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/tool-event-bindings",
+      "sdk": [
+        "presentTextChoiceTools"
+      ],
+      "request": [],
       "response": []
     },
     {
@@ -51769,6 +51781,7 @@
     ],
     "TextChoiceRequest": [
       "Refused",
+      "admissionResponse",
       "context",
       "message",
       "response"

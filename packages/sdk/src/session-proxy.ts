@@ -810,6 +810,7 @@ export function createSessionProxyHandler(
       }
       // MCP credentials are the server's (`beforeForwardMessage`, `toolServer`).
       if (op === "POST mcp-credentials/rotate") return notAllowed();
+      if (op === "POST tool-event-bindings") return notAllowed();
       // Imported history is written as genuine transcript: only the product's
       // server can vouch for it (`@opengeni/sdk/session-history-import`).
       if (route[0] === "session-imports") return notAllowed();
@@ -915,6 +916,7 @@ export function createSessionProxyHandler(
         const extras = options.beforeForwardMessage
           ? await options.beforeForwardMessage(input, context)
           : undefined;
+        if (text && extras instanceof Response) text.admissionResponse = extras;
         if (extras instanceof Response || !toolServer || !input.sessionId) return extras;
         const updates = extras?.mcpCredentialUpdates ?? [];
         // A host-supplied rotation for the same id wins; sessions created
@@ -1262,11 +1264,14 @@ export function createSessionProxyHandler(
     // resultMode=compact is a single audit result, not a compact event page.
     if (
       !route ||
+      (route === "approval-policy" && !choices.approvalServerIds?.includes(path[5]!)) ||
       (route === "events" &&
-        url.searchParams.getAll("resultMode").some((mode) => mode !== "events"))
+        ["resultMode", "result"].some((key) =>
+          url.searchParams.getAll(key).some((mode) => mode !== "events"),
+        ))
     )
       return notAllowed();
-    const text = new TextChoiceRequest(choices, route, path);
+    const text = new TextChoiceRequest(choices, route, path, options.authorizeSession);
     const response = await serve(request, text);
     try {
       return await text.response(response, (body) => withHeartbeat(body, heartbeatMs));

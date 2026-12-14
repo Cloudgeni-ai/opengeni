@@ -455,7 +455,24 @@ describe("session proxy real PostgreSQL", () => {
         abort.abort();
       }
       expect(frames).toEqual(page.events);
+      const bindingPath = `/v1/workspaces/${workspaceId}/sessions/${session.id}/tool-event-bindings`;
+      const lookup = {
+        eventIds: [page.events[0]!.id],
+        connections: [{ serverId: "records", connectionId: crypto.randomUUID() }],
+      };
+      // Only the authenticated product server acting as this member can
+      // request a match. Existing chat relays cannot expose this path.
+      expect(await f.actor.requestJson("POST", bindingPath, lookup)).toEqual([]);
+      await expect(
+        f.actor.withSessionResponse("chat").requestJson("POST", bindingPath, lookup),
+      ).rejects.toMatchObject({ status: 404 });
+      await expect(f.browser.requestJson("POST", bindingPath, lookup)).rejects.toMatchObject({
+        status: 404,
+      });
       await f.service.removeWorkspaceMember(workspaceId, f.identity.subjectId);
+      await expect(f.actor.requestJson("POST", bindingPath, lookup)).rejects.toMatchObject({
+        status: 403,
+      });
       await expect(browser.listEvents(workspaceId, session.id)).rejects.toMatchObject({
         status: 403,
       });

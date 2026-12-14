@@ -214,6 +214,7 @@ function toolDisplay(value: unknown): JsonRecord | undefined {
 function toolCallCreated(payload: JsonRecord): JsonRecord {
   const projected: JsonRecord = {};
   if (isText(payload.id)) projected.id = payload.id;
+  else if (isText(payload.callId)) projected.id = payload.callId;
   if (isText(payload.name)) projected.name = payload.name;
   const display = toolDisplay(payload.display);
   if (display) projected.display = display;
@@ -223,6 +224,7 @@ function toolCallCreated(payload: JsonRecord): JsonRecord {
 function toolCallOutput(payload: JsonRecord): JsonRecord {
   const projected: JsonRecord = {};
   if (isText(payload.id)) projected.id = payload.id;
+  else if (isText(payload.callId)) projected.id = payload.callId;
   // A failed tool says so (an MCP error result, an uncertain outcome) without its output.
   if (
     payload.error === true ||
@@ -305,6 +307,17 @@ function humanInputRequested(payload: JsonRecord): JsonRecord | null {
   if (isNullableString(request.expiresAt)) projected.expiresAt = request.expiresAt;
   if (request.origin === "tool_call") projected.origin = "tool_call";
   return { request: projected };
+}
+
+/** The same ordinary questions the event feed supports, read as a pending list. */
+export function textChoiceQuestion(request: JsonRecord): JsonRecord | null {
+  const visible = humanInputRequested({ request })?.request;
+  if (!isRecord(visible)) return null;
+  for (const field of ["workspaceId", "sessionId", "turnId", "status", "createdAt", "updatedAt"])
+    if (isText(request[field])) visible[field] = request[field];
+  visible.response =
+    humanInputResponse({ requestId: request.id, response: request.response })?.response ?? null;
+  return visible;
 }
 
 function approvalDecision(payload: JsonRecord): JsonRecord | null {
@@ -422,6 +435,12 @@ const PROJECTORS: ReadonlyMap<string, Projector> = new Map<string, Projector>([
   // These invalidate the session and its following draft. No native policy
   // or wait details are needed: the client reads the projected snapshot.
   ["session.model_settings.updated", empty],
+  ["goal.set", empty],
+  ["goal.updated", empty],
+  ["goal.completed", empty],
+  ["goal.paused", empty],
+  ["goal.resumed", empty],
+  ["goal.cleared", empty],
   ["session.wait.started", empty],
   ["session.wait.finished", empty],
   ["session.waiting_on.changed", empty],

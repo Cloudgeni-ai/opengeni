@@ -1,5 +1,6 @@
 import { prepareAgentChatCreate } from "../agent-chats";
 import {
+  hidesCreditUsage,
   noteCreditUsageAudience,
   stripCreditUsageForRelayedBrowsers,
 } from "../http/credit-usage-audience";
@@ -11,6 +12,7 @@ import { sessionChatResponse, type SessionChatResponse } from "./session-chat-re
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
 import { getRetainedProviderCommand } from "@opengeni/db/retained-provider-commands";
 import {
+  externalActorContinuationForAuthorization,
   assertGoalResumeAllowed,
   GoalResumeBlockedError,
   turnAppActionGrant,
@@ -125,7 +127,11 @@ import {
   loadCodexSessionPointerProjection,
   type CodexSessionPointerProjection,
 } from "../codex-session-pointers";
-import { getToolActionReview, getToolReviewDetailsPage } from "@opengeni/db";
+import {
+  getSessionToolEventBindings,
+  getToolActionReview,
+  getToolReviewDetailsPage,
+} from "@opengeni/db";
 import {
   AcknowledgeStreamRequest,
   ApplySessionGoalRevisionRequest,
@@ -1607,6 +1613,40 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       });
       throw error;
     }
+  });
+
+  // Server-to-server companion to the event read, never a browser route.
+  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-event-bindings", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const auth = await requireAccessGrantAuthorization(c, deps, workspaceId, "sessions:read");
+    if (!externalActorContinuationForAuthorization(auth) || hidesCreditUsage(c, auth.grant))
+      throw new HTTPException(404, { message: "Not found" });
+    const input = parseRequestBody(
+      z
+        .object({
+          eventIds: z.array(z.string().uuid()).min(1).max(64),
+          connections: z
+            .array(
+              z
+                .object({ serverId: z.string().min(1).max(256), connectionId: z.string().uuid() })
+                .strict(),
+            )
+            .min(1)
+            .max(128),
+        })
+        .strict(),
+      await c.req.json().catch(() => null),
+      { status: 400, message: "Invalid event selection" },
+    );
+    c.header("Cache-Control", "private, no-store");
+    return c.json(
+      await getSessionToolEventBindings(db, {
+        ...input,
+        accountId: auth.grant.accountId,
+        workspaceId,
+        sessionId: c.req.param("sessionId"),
+      }),
+    );
   });
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-reviews/:approvalId", async (c) => {
@@ -6951,6 +6991,7 @@ export function sessionAuthorizationOperationForHttp(
     return verb === "POST" ? "session.context.write" : null;
   }
   if (suffix === "/events/stream" && verb === "GET") return "session.stream.read";
+  if (suffix === "/tool-event-bindings" && verb === "POST") return "session.events.read";
   if (/^\/events\/[^/]+\/message-preview$/.test(suffix) && verb === "GET")
     return "session.events.read";
   if (suffix === "/events") {

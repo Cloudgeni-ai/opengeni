@@ -234,7 +234,8 @@ describe("text choices relay", () => {
     for (const path of [
       "/access/me",
       `${root}/usage`,
-      `${root}/live-events/stream`,
+      `${root}/control-events/stream`,
+      `${root}/new-session-draft`,
       `${chat}/configuration`,
       `${chat}/unknown`,
       `${chat}/events%2fstream`,
@@ -242,6 +243,8 @@ describe("text choices relay", () => {
       expect((await f.call(path)).status).toBe(404);
     expect((await f.call(`${chat}/realtime`, {})).status).toBe(404);
     expect((await f.call(`${chat}/events?latest=receipt&resultMode=compact`)).status).toBe(404);
+    expect((await f.call(`${chat}/events?latest=receipt&result=compact`)).status).toBe(404);
+    expect((await f.call(`${chat}/tool-event-bindings`, {})).status).toBe(404);
     expect((await f.call(`${root}/sessions`, { startMode: "realtime" })).status).toBe(400);
     expect(f.upstream).toHaveLength(0);
     expect(() => setup(() => Response.json({}), {}, { createSession: undefined })).toThrow(
@@ -514,6 +517,353 @@ describe("text choices relay", () => {
     const response = await hook.call(chat);
     expect(response.headers.has("x-opengeni-debug")).toBe(false);
     checkPublic(await response.text());
+  });
+
+  test("only host admission refusals can name a public product code", async () => {
+    const refused = (code: string) =>
+      Response.json(
+        { error: { code, message: hidden, ...internal } },
+        { status: 403, headers: { "x-opengeni-debug": hidden } },
+      );
+    const admissionCodes = ["individual_balance", "group_balance"];
+    for (const code of [...admissionCodes, hidden]) {
+      const f = setup(
+        () => Response.json(accepted),
+        { admissionCodes },
+        { beforeForwardMessage: () => refused(code) },
+      );
+      await expect(
+        f.browser.sendEvent(WORKSPACE_ID, SESSION_ID, {
+          type: "user.message",
+          payload: { text: "Hello" },
+        }),
+      ).rejects.toMatchObject({ status: 403, code: code === hidden ? "request_failed" : code });
+      expect(f.upstream).toHaveLength(0);
+      checkPublic(f.wire.join("\n"));
+    }
+    const upstream = setup(() => refused("group_balance"), { admissionCodes });
+    const response = await upstream.call(chat);
+    expect(response.headers.has("x-opengeni-debug")).toBe(false);
+    expect(await response.json()).toMatchObject({ error: { code: "request_failed" } });
+  });
+
+  test("the stock approval hook reads, changes and refreshes only the named policy", async () => {
+    const server = {
+      id: "records",
+      url: hidden,
+      connectionRef: internal,
+      headerNames: [hidden],
+      requireApproval: ["edit"],
+    };
+    const f = setup(
+      (path, body) => {
+        if (path.endsWith("/events"))
+          return Response.json(
+            [
+              makeEvent(1, "session.mcp.approval_policy.updated", {
+                serverId: "records",
+                ...internal,
+              }),
+              makeEvent(2, "session.mcp.approval_policy.updated", { serverId: hidden }),
+            ],
+            {
+              headers: {
+                "x-opengeni-has-more": "false",
+                "x-opengeni-page-max-bytes": "10000",
+                "x-opengeni-page-truncated": "false",
+                "x-opengeni-event-mode": "monitoring",
+                "x-opengeni-event-direction": "before",
+                "x-opengeni-payload-mode": "summary",
+                "x-opengeni-covered-first": "1",
+                "x-opengeni-covered-last": "2",
+              },
+            },
+          );
+        if (path.endsWith("/approval-policy"))
+          return Response.json({
+            server: { ...server, requireApproval: body.requireApproval },
+            effectiveFrom: "next_attempt",
+            ...internal,
+          });
+        return Response.json({
+          ...session,
+          mcpServers: [server, { ...server, id: hidden }],
+          mcpApprovalPolicies: { shared: true, [hidden]: false },
+        });
+      },
+      { approvalServerIds: ["records", "shared"] },
+    );
+    const current = await f.browser.getSession(WORKSPACE_ID, SESSION_ID);
+    expect(current.mcpServers).toHaveLength(1);
+    expect(current.mcpServers[0]).toMatchObject({ id: "records", requireApproval: ["edit"] });
+    expect(current.mcpApprovalPolicies).toEqual({ shared: true });
+    const changed = await f.browser.updateSessionMcpApprovalPolicy(
+      WORKSPACE_ID,
+      SESSION_ID,
+      "records",
+      { requireApproval: false },
+    );
+    expect(changed).toMatchObject({
+      server: { id: "records", requireApproval: false },
+      effectiveFrom: "next_attempt",
+    });
+    expect(f.upstream[1]).toEqual({ requireApproval: false });
+    const events = await f.browser.listEvents(WORKSPACE_ID, SESSION_ID);
+    expect(events[0]).toMatchObject({
+      type: "session.mcp.approval_policy.updated",
+      payload: { serverId: "records" },
+    });
+    expect(events[1]?.type).toBe("session.event.envelope_omitted");
+    expect(
+      (
+        await f.call(
+          `${chat}/mcp-servers/other/approval-policy`,
+          { requireApproval: false },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(404);
+    expect((await f.call(`${chat}/tool-policy`, {}, "PUT")).status).toBe(404);
+    expect(f.upstream).toHaveLength(3);
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("provider bootstrap and workspace invalidations have independent cursors without settings or actor data", async () => {
+    const hints = [
+      { type: "workspace.control.cursor", sequence: 7 },
+      {
+        type: "workspace.control.changed",
+        id: "event",
+        workspaceId: WORKSPACE_ID,
+        sequence: 8,
+        revision: 8,
+        actor: hidden,
+        reason: hidden,
+      },
+      {
+        type: "workspace.interaction.changed",
+        workspaceId: WORKSPACE_ID,
+        sequence: 3,
+        revision: 3,
+        occurredAt: "2026-01-01",
+      },
+      {
+        type: "workspace.drafts.changed",
+        workspaceId: WORKSPACE_ID,
+        sessionIds: [SESSION_ID],
+        newSession: false,
+      },
+      {
+        type: "workspace.sessions.changed",
+        workspaceId: WORKSPACE_ID,
+        available: true,
+        sessionIds: null,
+      },
+      {
+        type: "workspace.sessions.changed",
+        workspaceId: "other",
+        available: true,
+        sessionIds: [hidden],
+      },
+      { type: "workspace.unknown", workspaceId: WORKSPACE_ID },
+    ];
+    const f = setup((path) =>
+      path.endsWith("/stream")
+        ? new Response(
+            hints.map((hint) => `data: ${JSON.stringify({ ...internal, ...hint })}\n\n`).join(""),
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : Response.json({
+            ...internal,
+            id: WORKSPACE_ID,
+            settings: internal,
+            inferenceControl: { state: "active", revision: 6, changedBy: hidden },
+          }),
+    );
+    expect((await f.browser.getWorkspace(WORKSPACE_ID)).inferenceControl.revision).toBe(6);
+    const live = await f.browser.openWorkspaceLiveEventStream(WORKSPACE_ID, { controlAfter: 6 });
+    const frames = [];
+    for await (const frame of parseSseStream(live)) frames.push(frame);
+    expect(frames.map((frame) => frame.event)).toEqual(hints.slice(0, 5).map((hint) => hint.type));
+    expect(frames.every((frame) => frame.id === undefined)).toBe(true);
+    expect(JSON.parse(frames[1]!.data)).toMatchObject({ sequence: 8, reason: null, actor: "" });
+    expect(JSON.parse(frames[3]!.data).sessionIds).toEqual([SESSION_ID]);
+    checkPublic(f.wire.join("\n") + JSON.stringify(frames));
+  });
+
+  test("native session companion reads keep ordinary questions, goal and related chat summaries", async () => {
+    const f = setup((path) => {
+      if (path.endsWith("/lineage"))
+        return Response.json({
+          ...internal,
+          ancestors: [session],
+          children: [{ session, children: [], ...internal }],
+          truncated: false,
+        });
+      if (path.endsWith("/goal"))
+        return Response.json({
+          ...internal,
+          status: "active",
+          text: "A goal",
+          rootConstraints: [hidden],
+        });
+      const question = { id: "q", kind: "text", prompt: "Which?", ...internal };
+      return Response.json({
+        requests: [
+          { ...internal, id: SESSION_ID, questions: [question], status: "pending" },
+          { id: turnId, questions: [{ ...question, kind: "secret", prompt: hidden }] },
+        ],
+      });
+    });
+    const lineage = await f.browser.getSessionLineage(WORKSPACE_ID, SESSION_ID);
+    expect(lineage.children[0]?.session.model).toEqual("a");
+    expect(lineage.ancestors[0]?.model).toEqual("a");
+    expect(await f.browser.findGoal(WORKSPACE_ID, SESSION_ID)).toMatchObject({ text: "A goal" });
+    const pending = await f.browser.listHumanInputRequests(WORKSPACE_ID, SESSION_ID, {
+      status: "pending",
+    });
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.questions[0]?.prompt).toEqual("Which?");
+    checkPublic(f.wire.join("\n"));
+  });
+
+  test("only verified calls get public effects, including approval, failed writes and output-only replay", async () => {
+    const connection = { serverId: "records", connectionId: crypto.randomUUID() };
+    const created = {
+      ...makeEvent(1, "agent.toolCall.created", { id: "c", name: "alias", arguments: internal }),
+      turnId,
+    };
+    const events = [
+      created,
+      {
+        ...makeEvent(2, "session.requiresAction", {
+          approvals: [
+            { id: "c", arguments: null },
+            { id: "other", name: "alias" },
+          ],
+        }),
+        turnId,
+      },
+      {
+        ...makeEvent(3, "agent.toolCall.output", {
+          id: "c",
+          output: { isError: true, ...internal },
+        }),
+        turnId,
+      },
+      { ...makeEvent(4, "agent.toolCall.output", { id: "other", output: internal }), turnId },
+      { ...makeEvent(5, "agent.toolCall.output", { id: "c", output: internal }), turnId },
+    ];
+    const target = { kind: "record", id: "42" };
+    let here = false;
+    let batches = 0;
+    const f = setup(
+      (path, body) => {
+        if (path.endsWith("/tool-event-bindings")) {
+          batches++;
+          expect(body.connections).toEqual([connection]);
+          return Response.json(
+            (body.eventIds as string[])
+              .filter((id) => id !== events[3]!.id)
+              .map((eventId) => ({
+                eventId,
+                turnId,
+                connectionIndex: 0,
+                toolName: "edit",
+                callId: "c",
+                created: { id: created.id, sequence: 1 },
+              })),
+          );
+        }
+        if (path.endsWith("/stream"))
+          return new Response(
+            events
+              .slice(1)
+              .map((e) => sseBlock(e))
+              .join(""),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        return Response.json(events);
+      },
+      {
+        toolPresentation: {
+          connections: () => [connection],
+          async project(input) {
+            expect(input.connection).toEqual(connection);
+            expect(input.toolName).toBe("edit");
+            expect(await input.readArguments()).toEqual(internal);
+            if (input.kind === "output") expect(input.output).toMatchObject(internal);
+            return {
+              ...internal,
+              title: "Edit record",
+              target: "Record 42",
+              action: "Edit",
+              refresh: { records: ["record"], jobs: [{ ...target, ...internal }] },
+              highlights: [{ ...target, ...internal }],
+              open: { ...target, ...internal },
+            };
+          },
+          initiatedHere: () => here,
+        },
+      },
+    );
+    const text = await (await f.call(`${chat}/events`)).text();
+    checkPublic(text);
+    expect(text).not.toContain(connection.connectionId);
+    const page = JSON.parse(text);
+    expect(batches).toBe(1);
+    expect(page[0].payload.presentation).toEqual({
+      title: "Edit record",
+      action: "Edit",
+      target: "Record 42",
+    });
+    expect(page[1].payload.approvals[0].presentation).toEqual(page[0].payload.presentation);
+    expect(page[1].payload.approvals[1]).not.toHaveProperty("presentation");
+    expect(page[2].payload.presentation.refresh).toEqual({
+      records: ["record"],
+      jobs: [target],
+      all: false,
+    });
+    expect(page[2].payload.presentation).not.toHaveProperty("highlights");
+    expect(page[3].payload).toEqual({ id: "other" });
+    expect(page[4].payload.presentation.highlights).toEqual([target]);
+    expect(page[4].payload.presentation).not.toHaveProperty("open");
+    const frames = [];
+    for await (const frame of parseSseStream((await f.call(`${chat}/events/stream`)).body!))
+      frames.push(JSON.parse(frame.data));
+    expect(frames).toEqual(page.slice(1));
+    here = true;
+    const mine = JSON.parse(await (await f.call(`${chat}/events`)).text());
+    expect(mine[4].payload.presentation.open).toEqual(target);
+    expect(mine[2].payload.presentation).not.toHaveProperty("open");
+  });
+
+  test("related chats and workspace changes also respect host session access", async () => {
+    const other = { ...session, id: "excluded", title: hidden };
+    const f = setup(
+      (path) => {
+        if (path.endsWith("/stream"))
+          return new Response(
+            `data: ${JSON.stringify({ type: "workspace.sessions.changed", workspaceId: WORKSPACE_ID, sessionIds: [SESSION_ID, other.id] })}\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        if (path.endsWith("/lineage"))
+          return Response.json({
+            ancestors: [other],
+            children: [{ session: other, children: [] }],
+          });
+        return Response.json([{ ...session, parentSessionId: other.id }, other]);
+      },
+      {},
+      { authorizeSession: (id) => id === SESSION_ID },
+    );
+    for (const path of [`${root}/sessions`, `${chat}/lineage`, `${root}/live-events/stream`]) {
+      const response = await f.call(path);
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      expect(text).not.toContain("excluded");
+      checkPublic(text);
+    }
   });
 
   test("live frames and replay have identical public events including UTF-8, gaps, and compact cursors", async () => {

@@ -61,14 +61,25 @@ function catalog({ choices, defaultChoiceId }: TextChoiceCatalog) {
 }
 
 const selected = (r: Row) => ({ ...r, model: r.choiceId ?? "", ...local });
+const server = (r: Row) => ({
+  ...r,
+  name: null,
+  url: "",
+  headerNames: [],
+  credentialVersion: 0,
+  connectionRef: null,
+});
 const session = (r: Row) => ({
   ...selected(r),
   metadata: {},
   tools: [],
   skills: [],
-  mcpServers: [],
+  mcpServers: ((r.mcpServers ?? []) as Row[]).map(server),
   firstPartyMcpTools: [],
 });
+function lineageNode(r: Row): Row {
+  return { session: session(r.session as Row), children: (r.children as Row[]).map(lineageNode) };
+}
 const turn = (r: Row) => ({ ...selected(r), metadata: {}, tools: [], lineage: {} });
 const draft = (r: Row) => ({ ...selected(r), policyFollowsSession: r.followsSession });
 const queue = (r: Row) => ({
@@ -85,6 +96,18 @@ const queue = (r: Row) => ({
 function decode(route: TextChoiceRoute, value: unknown) {
   const r = value as Row;
   switch (route) {
+    case "workspace":
+      return { ...r, settings: {} };
+    case "approval-policy": {
+      const target = r.server as Row;
+      return { ...r, server: target.source === "workspace" ? target : server(target) };
+    }
+    case "lineage":
+      return {
+        ...r,
+        ancestors: (r.ancestors as Row[]).map(session),
+        children: (r.children as Row[]).map(lineageNode),
+      };
     case "catalog":
       return catalog(r as TextChoiceCatalog);
     case "config": {
@@ -174,6 +197,7 @@ export function createTextChoiceFetch(options: {
       response.status === 204 ||
       response.status === 205 ||
       route === "stream" ||
+      route === "workspace-stream" ||
       route === "events" ||
       route === "send"
     )

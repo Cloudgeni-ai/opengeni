@@ -1276,6 +1276,9 @@ tickets, bounded streaming, and `toolServer` tokens for `/tool-auth`
 Its optional [text choices](embedding.md#public-text-choices) contract uses
 `text-choice-routes.ts` for route admission, `text-choices.ts` for server-owned
 policy and responses, and `text-choice-event.ts` for both history and streams.
+`text-choice-tools.ts` projects optional host effects after a server-only
+event read (`packages/db/src/session-tool-event-bindings.ts`) matches the
+accepted connection and the exact attempt's catalog, including resumed approvals.
 Only `text-choice-fetch.ts` adapts this wire format for the existing composer.
 
 ### 3.11 Work discovery remains advisory and permission-first
