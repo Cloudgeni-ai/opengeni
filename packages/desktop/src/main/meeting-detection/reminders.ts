@@ -190,11 +190,12 @@ export interface CalendarReminderOptions {
    */
   callState?(appId: string): "on" | "away" | "ended";
   /**
-   * Whether a call holds the microphone now (for a few seconds, not a blip).
-   * A reminder that gave way to the question about the call before isn't
-   * offered again once the person is back in a call.
+   * Whether a call holds the microphone now: `on` for a few seconds (not a
+   * blip), `starting` before that, or null. A reminder that gave way to the
+   * question about the call before isn't offered again once the person is
+   * back in a call, nor while that is still being told.
    */
-  inCall?(): boolean;
+  inCall?(): "on" | "starting" | null;
   /** Another question is on the card that a reminder must not replace (a call just started). */
   busy(): boolean;
   /** Put a reminder on the card; `done` runs once when the person acts or it times out. */
@@ -347,7 +348,10 @@ export class CalendarReminders {
     if (this.options.busy()) return;
     // Back in a call since a reminder gave way to the question about the one
     // before (maybe this meeting's, joined by hand): it isn't offered again.
-    if (this.aside.size > 0 && this.options.inCall?.()) {
+    // A call just starting may be that: wait until it can be told.
+    const call = this.aside.size > 0 ? (this.options.inCall?.() ?? null) : null;
+    if (call === "starting") return;
+    if (call === "on") {
       for (const asideKey of this.aside) this.remember(asideKey);
       this.aside.clear();
       this.options.log("Meeting reminders: back in a call; the reminder that gave way is over.");
@@ -414,6 +418,11 @@ export class CalendarReminders {
       if (outcome === "chosen") {
         if (this.options.account()?.id !== accountId) {
           this.options.log("Meeting reminders: the account changed; not joining.");
+          return;
+        }
+        // Clicked as it ran out (the pointer held it): not once the meeting is over.
+        if (this.now() >= latest.meeting.endsAt) {
+          this.options.log("Meeting reminders: the meeting is over; not joining.");
           return;
         }
         this.options.join(latest);
@@ -552,8 +561,10 @@ export class CalendarReminders {
       // card already showing isn't taken for cancelled.
       const known = this.upcoming;
       if (!upcoming.complete && known) {
-        const listed = new Set(upcoming.meetings.map((meeting) => key(accountId, meeting)));
-        const kept = known.meetings.filter((meeting) => !listed.has(key(accountId, meeting)));
+        // An event read again replaces what was known of it, moved or not.
+        const event = (meeting: CalendarMeeting) => `${meeting.provider}|${meeting.id}`;
+        const listed = new Set(upcoming.meetings.map(event));
+        const kept = known.meetings.filter((meeting) => !listed.has(event(meeting)));
         upcoming = {
           ...upcoming,
           meetings: [...upcoming.meetings, ...kept].sort((a, b) => a.startsAt - b.startsAt),

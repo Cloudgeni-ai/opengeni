@@ -943,6 +943,62 @@ describe("the reminder waits for the person", () => {
     run.subject.shutdown();
   });
 
+  test("a call just starting when the reminder would come back: it waits to tell, then stays gone", async () => {
+    const run = await backToBack();
+    run.stop.done("dismissed");
+    // The meeting joined by hand: its call takes the microphone just as the reminder ticks.
+    const joinedAt = START + 2 * MINUTE;
+    run.microphone([zoom], joinedAt);
+    await run.at(joinedAt + 1_000);
+    expect(joinCards(run)).toHaveLength(1);
+    run.microphone([zoom], joinedAt + PROMPT_AFTER_MS);
+    for (let time = joinedAt + REMINDER_TICK_MS; time <= START + 15 * MINUTE; time += MINUTE) {
+      await run.at(time);
+    }
+    expect(joinCards(run)).toHaveLength(1);
+    expect(run.log).toContain(
+      "Meeting reminders: back in a call; the reminder that gave way is over.",
+    );
+    run.subject.shutdown();
+  });
+
+  test("moved while the card waits, read with another calendar failing: the card goes", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    // One calendar answers with the event an hour later; another couldn't be read.
+    run.setBody({
+      calendar: "connected",
+      complete: false,
+      meetings: [
+        wire({
+          startsAt: new Date(START + 60 * MINUTE).toISOString(),
+          endsAt: new Date(START + 90 * MINUTE).toISOString(),
+          joinUrl: "https://meet.google.com/new-link-abc",
+        }),
+      ],
+    });
+    for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await run.at(time);
+    expect(card.closed).toBe(true);
+    expect(joinCards(run)).toHaveLength(1);
+    expect(run.opened).toEqual([]);
+    run.subject.shutdown();
+  });
+
+  test("Join pressed as the card runs out after a short meeting's end: not joined", async () => {
+    const run = reminders({
+      meetings: [wire({ endsAt: new Date(START + 10 * MINUTE).toISOString() })],
+    });
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    // The pointer held the card past its time; Join is pressed just after the end.
+    await run.at(START + 10 * MINUTE + 30_000);
+    card.done("chosen");
+    expect(run.opened).toEqual([]);
+    expect(run.log).toContain("Meeting reminders: the meeting is over; not joining.");
+    run.subject.shutdown();
+  });
+
   test("renamed while the card waits: the card says the new name", async () => {
     const run = reminders();
     await run.at(START - REMIND_BEFORE_MS);

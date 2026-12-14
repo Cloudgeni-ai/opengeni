@@ -641,11 +641,11 @@ export class MeetingPrompter {
     return [...this.calls.values()].filter((call) => call.active).map((call) => call.app.id);
   }
 
-  /** Whether a call has held the microphone for a few seconds (not a blip). */
-  inCall(now: number): boolean {
-    return [...this.calls.values()].some(
-      (call) => call.active && now - call.since >= PROMPT_AFTER_MS,
-    );
+  /** Whether a call holds the microphone: `on` for a few seconds (not a blip), `starting` before. */
+  inCall(now: number): "on" | "starting" | null {
+    const active = [...this.calls.values()].filter((call) => call.active);
+    if (active.some((call) => now - call.since >= PROMPT_AFTER_MS)) return "on";
+    return active.length > 0 ? "starting" : null;
   }
 
   private stillDeclined(id: string, now: number): boolean {
