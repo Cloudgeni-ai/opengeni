@@ -410,11 +410,12 @@ function eventsRequest(
  * The events between `from` and `to` on every calendar of the owner's this
  * deployment can read, and whether they have one at all. A calendar that
  * fails or answers too late adds no events and makes the read incomplete;
- * `null` once the time is up.
+ * once the time is up, `null` unless `partial`, when the calendars read by
+ * then count and the others are `unread`.
  */
 async function readMeetingCalendars(
   lookup: MeetingCalendarLookup,
-  input: { subjectId: string; from: Date; to: Date; join: boolean },
+  input: { subjectId: string; from: Date; to: Date; join: boolean; partial?: boolean },
 ): Promise<{
   connected: boolean;
   complete: boolean;
@@ -490,8 +491,8 @@ async function readMeetingCalendars(
       "abort",
       () => {
         problem("*", "timed out");
-        // The calendars read in time count; the others are unread.
-        resolve(connections === null ? null : outcome());
+        // With `partial`, the calendars read in time count; the others are unread.
+        resolve(input.partial && connections !== null ? outcome() : null);
       },
       { once: true },
     );
@@ -652,6 +653,9 @@ export async function upcomingMeetings(
     from: input.now,
     to: new Date(input.now.getTime() + UPCOMING_MEETINGS_AHEAD_MS),
     join: true,
+    // A list that misses a slow calendar's meetings says so; a recording's
+    // name is read whole or not at all, so it is never another event's.
+    partial: true,
   });
   if (read === null) return { calendar: "connected", complete: false, meetings: [] };
   return {

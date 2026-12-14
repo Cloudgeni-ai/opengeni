@@ -291,6 +291,29 @@ describe("the lookup", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  test("a meeting chosen on a slow calendar gets no name, never another calendar's event", async () => {
+    const graph = connection({
+      providerDomain: "graph.microsoft.com",
+      grantedScopes: ["Calendars.Read"],
+    });
+    const title = await meetingCalendarTitle(
+      lookup({
+        timeoutMs: 50,
+        listConnections: async () => [connection(), graph],
+        // Google answers with an event under way; Outlook, where the chosen
+        // meeting is, doesn't answer in time.
+        fetch: ((url: string, init: RequestInit) =>
+          url.startsWith("https://graph.microsoft.com/")
+            ? new Promise((_resolve, reject) => {
+                init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+              })
+            : Promise.resolve(Response.json(googleBody))) as unknown as typeof fetch,
+      }).value,
+      { subjectId: owner, at, event: { provider: "microsoft", id: "chosen" } },
+    );
+    expect(title).toBeNull();
+  });
+
   test("both calendars are asked, and the nearest event wins", async () => {
     const graph = connection({
       providerDomain: "graph.microsoft.com",
