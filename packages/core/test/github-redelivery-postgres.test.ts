@@ -699,7 +699,7 @@ describe("GitHub webhook reconciler", () => {
     expect(exact.numberRedeliverCalls).toEqual([]);
   });
 
-  test("migration 2013 starts from where the release before had settled everything or gave a delivery up, and that release's state and this one's stay apart", async () => {
+  test("migration 2019 starts from where the release before had settled everything or gave a delivery up, and that release's state and this one's stay apart", async () => {
     // The release before (with 2011's state) saved ids rounded. On this
     // App it gave a delivery up after a 404 and moved settled_before past
     // it, and has a failure pending.
@@ -747,7 +747,7 @@ describe("GitHub webhook reconciler", () => {
         (app_id, next_run_at, settled_before, last_success_at)
       values (${quiet.port.appId}, now(), ${changedAt}, ${changedAt})`;
 
-    // Replay 2013 on this database as it was before it.
+    // Replay 2019 on this database as it was before it.
     const drizzle = new URL("../../db/drizzle/", import.meta.url).pathname;
     const [file] = [
       ...new Bun.Glob("*_github_webhook_redelivery_states.sql").scanSync({ cwd: drizzle }),

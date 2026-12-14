@@ -7,7 +7,7 @@ import { rawRows, type Database } from "./database";
 // every delivery GitHub recorded is settled, so a pass reads back only that
 // far. Deployment-wide; it holds no workspace data.
 //
-// Migration 2013. A pass reads the App's attempts in steps and saves each page
+// Migration 2019. A pass reads the App's attempts in steps and saves each page
 // as it goes: redelivery_scanned_through_at is the newest attempt a finished
 // scan covered (never moved back), redelivery_scan_cursor and
 // redelivery_scan_top_at where the scan in progress continues and the newest
@@ -53,7 +53,11 @@ function timestamp(value: Date | string | null): Date | null {
  * dropped and no scan reads back before it, as after one it sees itself.
  * That release sets settled_before to the moment it saw the App's webhooks
  * go elsewhere, where its finished passes set it at least a listing delay
- * before they end.
+ * before they end (replica and database clocks are assumed within 150
+ * seconds). That release leaves no other trace of the change, so one it
+ * records and then overwrites with an ordinary pass before this release
+ * claims (the App pointed elsewhere and back within a pass interval while
+ * both releases run) is missed.
  */
 export async function claimGitHubWebhookReconciliation(
   db: Database,
