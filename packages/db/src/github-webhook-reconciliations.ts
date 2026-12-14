@@ -393,12 +393,15 @@ export async function finishGitHubWebhookReconciliation(
           error: string;
           /** GitHub refused the saved cursor: counts toward dropping it. */
           cursorRefused?: boolean | undefined;
+          /** The pass dropped the scan in progress (its cursor went stale): forget it. */
+          scanDropped?: boolean | undefined;
         };
   },
 ): Promise<boolean> {
   const outcome = result.outcome;
   const success = outcome.kind === "success";
   const cursorRefused = outcome.kind === "failure" && outcome.cursorRefused === true;
+  const keepScan = !(outcome.kind === "failure" && outcome.scanDropped === true);
   const settledBefore = outcome.kind === "success" ? outcome.settledBefore.toISOString() : null;
   const restart =
     outcome.kind === "success" && outcome.restartScanThrough
@@ -416,8 +419,10 @@ export async function finishGitHubWebhookReconciliation(
           settled_before = case when ${success}
             then ${settledBefore}::timestamptz else settled_before end,
           scanned_through_at = coalesce(${restart}::timestamptz, scanned_through_at),
-          scan_cursor = case when ${restart}::timestamptz is null then scan_cursor end,
-          scan_top_at = case when ${restart}::timestamptz is null then scan_top_at end,
+          scan_cursor = case when ${restart}::timestamptz is null and ${keepScan}
+            then scan_cursor end,
+          scan_top_at = case when ${restart}::timestamptz is null and ${keepScan}
+            then scan_top_at end,
           last_success_at = case when ${success} then now() else last_success_at end,
           scan_failures = case when ${cursorRefused} then scan_failures + 1 else 0 end,
           last_error = ${error},

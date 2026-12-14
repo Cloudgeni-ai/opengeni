@@ -197,6 +197,8 @@ export async function reconcileGitHubWebhookDeliveries(
   let attemptsRead = 0;
   let redelivered = 0;
   let cursorRefused = false;
+  /** The pass dropped the saved scan and has saved no page since. */
+  let scanDropped = false;
   try {
     const baseUrl = inboundWebhookBaseUrl(deps.settings);
     const receiver = baseUrl ? githubWebhookUrl(baseUrl) : null;
@@ -252,6 +254,7 @@ export async function reconcileGitHubWebhookDeliveries(
           scan = null;
           topAt = null;
           restarted = true;
+          scanDropped = true;
           continue;
         }
         attemptsRead += page.attempts.length;
@@ -277,6 +280,7 @@ export async function reconcileGitHubWebhookDeliveries(
           throw new Error("Another replica took over the pass after its lease ran out");
         }
         pagesSaved += 1;
+        scanDropped = false;
         if (caughtUp) break;
         scan = { cursor: page.nextCursor!, topAt };
         if (elapsed() >= SCAN_BUDGET_MS) break;
@@ -339,7 +343,7 @@ export async function reconcileGitHubWebhookDeliveries(
     try {
       await finishGitHubWebhookReconciliation(db, appId, claim.generation, {
         nextRunAt: new Date(clock().getTime() + GITHUB_RECONCILE_INTERVAL_MS),
-        outcome: { kind: "failure", error: failure.message, cursorRefused },
+        outcome: { kind: "failure", error: failure.message, cursorRefused, scanDropped },
       });
     } catch {
       // The lease runs out by itself; the pass's own failure is the one to report.

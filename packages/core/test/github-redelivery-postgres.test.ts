@@ -348,6 +348,34 @@ describe("GitHub webhook reconciler", () => {
     expect(github.redeliverCalls).toEqual([redelivery.id]);
   });
 
+  test("a saved cursor dropped for a fresh scan stays dropped when that scan's newest page fails", async () => {
+    const github = busyApp(5);
+    github.hooks.pageMs = 60_000;
+    expect(await pass(github)).toMatchObject({ caughtUp: false });
+    const stale = (await reconciliation(github)).scan_cursor;
+    expect(stale).not.toBeNull();
+    github.hooks.pageMs = 1_000;
+    // GitHub refuses the saved cursor until a fresh start, whose first
+    // request times out; the cursors it hands out after that work.
+    let fresh = 0;
+    github.hooks.failList = (_call, cursor) => {
+      if (cursor === null) {
+        fresh += 1;
+        return fresh === 1 ? new DOMException("The operation timed out.", "TimeoutError") : null;
+      }
+      return fresh === 0 && cursor === stale ? new FakeGitHubError(410) : null;
+    };
+    for (let round = 0; round < 2; round += 1) {
+      await expect(pass(github)).rejects.toThrow("list_deliveries: GitHub answered 410");
+    }
+    // The third refusal drops the cursor; the newest page then times out.
+    await expect(pass(github)).rejects.toThrow("list_deliveries: The operation timed out.");
+    expect((await reconciliation(github)).scan_cursor).toBeNull();
+    const calls = github.listCalls.length;
+    expect(await pass(github)).toMatchObject({ ran: true, caughtUp: true });
+    expect(github.listCalls[calls]).toBeNull();
+  });
+
   test("a pass that lost its lease to another replica saves nothing more", async () => {
     const github = busyApp(5);
     github.hooks.failList = async (call) => {
