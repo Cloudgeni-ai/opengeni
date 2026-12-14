@@ -102,6 +102,10 @@ const state = {
   agentAdded: false,
   taskId: null as string | null,
   failedOnce: false,
+  // `busy=1`: another window holds the trigger, as the API answers: the agent
+  // is added, then 409 `agent_setup_trigger_busy`. `busy=fail`: that window's
+  // trigger then fails, so Check again adds it.
+  busy: params.get("busy"),
   // `plan=`: the plan the setup chat saved; Turn on must name the same one.
   plan: params.get("plan"),
 };
@@ -175,12 +179,30 @@ fake.activateAgentSetup = async (
       }),
     );
   }
+  const agentCreated = !state.agentAdded;
   state.agentAdded = true;
-  if (request.trigger) state.taskId = "task-of-setup";
+  if (request.trigger && state.busy && state.taskId === null) {
+    const other = state.busy;
+    state.busy = null;
+    // The other window settles a moment later: its trigger stands, or failed.
+    if (other !== "fail") setTimeout(() => (state.taskId = "task-of-other-window"), 300);
+    throw new OpenGeniApiError(
+      409,
+      JSON.stringify({
+        error: {
+          code: "conflict",
+          message: "This agent is still being turned on in another window.",
+          retryable: true,
+          details: { code: "agent_setup_trigger_busy" },
+        },
+      }),
+    );
+  }
+  if (request.trigger && state.taskId === null) state.taskId = "task-of-setup";
   return {
     setup: setupView(),
     agent: makeAgent({ id: "agent-of-setup" as never, name: template.name }),
-    agentCreated: true,
+    agentCreated,
     trigger: state.taskId ? { id: state.taskId } : null,
     triggerCreated: state.taskId !== null,
     triggerError: null,

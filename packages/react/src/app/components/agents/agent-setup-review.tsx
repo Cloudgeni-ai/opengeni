@@ -668,7 +668,8 @@ function AgentSetupReviewBody({
   const [nameDraft, setNameDraft] = useState("");
   const [addedName, setAddedName] = useState<string | null>(null);
   // What turning it on did, in this view; null when it was found already added.
-  const [outcome, setOutcome] = useState<"on" | "no_trigger" | null>(null);
+  // `pending`: its agent is added and another window is still adding its trigger.
+  const [outcome, setOutcome] = useState<"on" | "no_trigger" | "pending" | null>(null);
   // A new schedule can also run once right away, only when the person asks.
   const [runNow, setRunNow] = useState(false);
   const [firstRun, setFirstRun] = useState<"started" | "failed" | null>(null);
@@ -701,6 +702,9 @@ function AgentSetupReviewBody({
     setupRef.current = setup;
   }, [setup]);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
+  // Adding its schedule later, from the card under the chat, needs both.
+  const canAddSchedule =
+    canAdd && hasWorkspacePermission(accessContext, workspaceId, "scheduled_tasks:manage");
   // Running it now adds its schedule and starts a run: both need their permissions.
   const canRunNow =
     canAdd &&
@@ -749,13 +753,102 @@ function AgentSetupReviewBody({
       params: { workspaceId, agentId: id },
     });
 
+  /** A schedule's trigger as the setup adds it (the Slack update line is the server's). */
+  const scheduleTrigger = (setupAgentId: string) =>
+    choice.when.kind === "schedule"
+      ? agentTriggerCreateRequest(t, {
+          agent: { id: setupAgentId, name, visibility: "workspace" },
+          suggestion: { name: agentSetupWhenSentence(choice.when, agentEvents) },
+          draft: {
+            ...newAutomationDraft({ cadence: choice.when.cadence }),
+            instructions: agentSetupRunPrompt(
+              agentSetupScheduleSuggestion(template)?.instructions ?? "",
+            ),
+          },
+          sources: [],
+          now: new Date(),
+        })
+      : null;
+
+  // Declared before the card under the chat returns, which calls it too.
+  const finish = async (result: "on" | "no_trigger" | "pending") => {
+    setOutcome(result);
+    await invalidateSharedQueries(client, [AGENT_SETUP_QUERY]);
+  };
+
+  /**
+   * Check again: only reads the setup. Its trigger shows once it stands;
+   * otherwise the card offers Add its trigger.
+   */
+  const checkTrigger = async () => {
+    if (busy || turning.current) return;
+    setBusy(true);
+    try {
+      const latest = await client.getAgentSetup(workspaceId, session.id);
+      onSetup(latest);
+      setOutcome(latest.triggerTaskId ? "on" : latest.agentAdded ? "no_trigger" : null);
+    } catch (error) {
+      toast.error(`Couldn't check ${name}`, { description: userErrorText(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Add its trigger, for a schedule: through the setup, which adds one
+   * trigger whichever window asks and starts no run. An event's opens its
+   * dialog instead (reopenTrigger).
+   */
+  const addScheduleTrigger = async () => {
+    if (busy || turning.current) return;
+    turning.current = true;
+    setBusy(true);
+    try {
+      const latest = await client.getAgentSetup(workspaceId, session.id);
+      onSetup(latest);
+      if (latest.triggerTaskId || !latest.agentAdded || !latest.agentId) {
+        setOutcome(latest.triggerTaskId ? "on" : null);
+        return;
+      }
+      const trigger = scheduleTrigger(latest.agentId);
+      if (!trigger) return;
+      let activated;
+      try {
+        activated = await client.activateAgentSetup(workspaceId, session.id, {
+          expectedRevision: latest.revision,
+          trigger,
+        });
+      } catch (error) {
+        if (setupErrorCode(error) !== "agent_setup_trigger_busy") throw error;
+        setOutcome("pending");
+        return;
+      }
+      onSetup(activated.setup);
+      if (activated.triggerError) {
+        toast.error(`${name}'s trigger isn't on yet`, {
+          description: agentSetupTriggerErrorText(activated.triggerError),
+        });
+        setOutcome("no_trigger");
+        return;
+      }
+      await finish(activated.setup.triggerTaskId ? "on" : "no_trigger");
+    } catch (error) {
+      toast.error(`Couldn't add ${name}'s trigger`, { description: userErrorText(error) });
+    } finally {
+      turning.current = false;
+      setBusy(false);
+    }
+  };
+
   // A trigger step kept closed after a refused Turn on counts as closed.
   const triggerOpen = !!pendingTrigger && !pendingTrigger.hidden;
   if (agentId && !triggerOpen) {
     const shown = addedName ?? name;
-    // This view's own result, else the server's record (a reload, another view).
+    // This view's own result, else the server's record (a reload, another
+    // view); a trigger another window was adding shows once it stands.
+    const own = outcome === "pending" && setup?.triggerTaskId ? null : outcome;
     const shownOutcome =
-      outcome ??
+      own ??
       (choice.when.kind === "manual" || setup?.triggerTaskId
         ? "on"
         : setup?.triggerAdded
@@ -767,7 +860,10 @@ function AgentSetupReviewBody({
           ? `${shown} is ready.`
           : `${shown} is on.`
         : `${shown} is added.`;
-    const addTrigger = shownOutcome === "no_trigger" && choice.when.kind === "event" && canAdd;
+    // An event's trigger opens its dialog again; a schedule's is added
+    // through the setup, which adds one whichever window asks.
+    const addTrigger =
+      shownOutcome === "no_trigger" && (choice.when.kind === "event" ? canAdd : canAddSchedule);
     const detail =
       shownOutcome === "on"
         ? [
@@ -781,11 +877,13 @@ function AgentSetupReviewBody({
           ]
             .filter(Boolean)
             .join(" ")
-        : shownOutcome === "no_trigger"
-          ? addTrigger
-            ? "Its trigger isn't on yet."
-            : "Its trigger isn't on yet. Add it on its page."
-          : "Its page shows when it runs and what it can use.";
+        : shownOutcome === "pending"
+          ? "Its trigger is still being added in another window."
+          : shownOutcome === "no_trigger"
+            ? addTrigger
+              ? "Its trigger isn't on yet."
+              : "Its trigger isn't on yet. Add it on its page."
+            : "Its page shows when it runs and what it can use.";
     return (
       <section
         aria-label={title}
@@ -804,9 +902,24 @@ function AgentSetupReviewBody({
             className="pointer-coarse:h-11"
             data-agent-setup-add-trigger=""
             disabled={busy}
-            onClick={() => void reopenTrigger(agentId)}
+            onClick={() =>
+              void (choice.when.kind === "event" ? reopenTrigger(agentId) : addScheduleTrigger())
+            }
           >
             Add its trigger
+          </Button>
+        ) : null}
+        {shownOutcome === "pending" ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="pointer-coarse:h-11"
+            data-agent-setup-check-trigger=""
+            disabled={busy}
+            onClick={() => void checkTrigger()}
+          >
+            Check again
           </Button>
         ) : null}
         <Button
@@ -944,11 +1057,6 @@ function AgentSetupReviewBody({
     else save(changed, "the repositories");
   };
 
-  const finish = async (result: "on" | "no_trigger") => {
-    setOutcome(result);
-    await invalidateSharedQueries(client, [AGENT_SETUP_QUERY]);
-  };
-
   /**
    * A Turn on the server refused before adding anything: a change from
    * another view (shown, with its plan) or a name taken in Slack (asked
@@ -972,12 +1080,12 @@ function AgentSetupReviewBody({
     }
     const code = setupErrorCode(error);
     if (code === "agent_setup_trigger_busy") {
-      // Another view is still adding its trigger: show where that got to.
+      // Its agent is added and another window is still adding its trigger:
+      // the card under the chat says so, and Check again reads it again.
       const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
       if (latest) onSetup(latest);
-      toast.error(`${name} is still turning on in another window`, {
-        description: "Wait a moment, then check here again.",
-      });
+      if (latest?.agentAdded) await finish(latest.triggerTaskId ? "on" : "pending");
+      else toast.error(`${name} is still turning on in another window`);
       return;
     }
     if (code === "agent_slack_name_taken" || code === "agent_slack_name_invalid") {
@@ -1061,21 +1169,7 @@ function AgentSetupReviewBody({
       // choice it keeps, and its schedule (the Slack update line is the
       // server's to add). A second click, tab or device gets the same agent
       // back and adds nothing again.
-      const trigger =
-        when.kind === "schedule"
-          ? agentTriggerCreateRequest(t, {
-              agent: { id: setupAgentId, name, visibility: "workspace" },
-              suggestion: { name: agentSetupWhenSentence(when, agentEvents) },
-              draft: {
-                ...newAutomationDraft({ cadence: when.cadence }),
-                instructions: agentSetupRunPrompt(
-                  agentSetupScheduleSuggestion(template)?.instructions ?? "",
-                ),
-              },
-              sources: [],
-              now: new Date(),
-            })
-          : null;
+      const trigger = scheduleTrigger(setupAgentId);
       let activated;
       try {
         activated = await client.activateAgentSetup(workspaceId, session.id, {
@@ -1419,6 +1513,14 @@ function AgentSetupReviewBody({
                   .getAgentSetup(workspaceId, session.id)
                   .catch(() => null);
                 if (latest) onSetup(latest);
+                if (latest?.agentAdded && setupErrorCode(error) === "agent_setup_trigger_busy") {
+                  // Its agent is added and another window is adding its
+                  // trigger: the card under the chat says so (Check again).
+                  triggerSaved.current = true;
+                  setPendingTrigger(null);
+                  void finish(latest.triggerTaskId ? "on" : "pending");
+                  throw error;
+                }
                 if (latest?.agentAdded) throw error;
                 // Refused before anything was added: back to the review, which says why.
                 await refused(error, turnsOn.plan);
