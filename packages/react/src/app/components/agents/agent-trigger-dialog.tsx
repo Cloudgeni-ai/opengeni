@@ -484,11 +484,10 @@ function AgentTriggerDialogBody({
 
   /** Adds a source of the chosen kind; its events can start the agent right away. */
   const addSourceHere = async (choice: EventSourceChoice, idempotencyKey?: string) => {
+    const request = createEventSourceRequest(t, { choice, name: "", visibility });
     const created = await client.createEventSource(
       workspaceId,
-      idempotencyKey
-        ? { ...createEventSourceRequest(t, { choice, name: "", visibility }), idempotencyKey }
-        : createEventSourceRequest(t, { choice, name: "", visibility }),
+      idempotencyKey && request.kind === "webhook" ? { ...request, idempotencyKey } : request,
     );
     setAdded((current) => [...current, created.source]);
     return created;
@@ -927,7 +926,7 @@ function AgentTriggerDialogBody({
           // An outcome asks for its source only while it has none.
           (!outcomeSuggestion || draft.events.triggers.some((trigger) => !trigger.sourceId)) ? (
           <div className="flex min-w-0 flex-col gap-4">
-            {shownWebhook ? <WebhookCreated {...shownWebhook} /> : null}
+            {shownWebhook ? <WebhookCreated workspaceId={workspaceId} {...shownWebhook} /> : null}
             <SuggestionSources
               draft={draft}
               sources={formSources}
@@ -939,7 +938,7 @@ function AgentTriggerDialogBody({
           </div>
         ) : outcomeSuggestion && !showEvents ? null : (
           <div className="flex min-w-0 flex-col gap-2">
-            {shownWebhook ? <WebhookCreated {...shownWebhook} /> : null}
+            {shownWebhook ? <WebhookCreated workspaceId={workspaceId} {...shownWebhook} /> : null}
             {pasted && pickedSource ? (
               <SecretSet
                 name={pasted.secretName}
@@ -1094,11 +1093,46 @@ function SetupStep({
   );
 }
 
-/** The new webhook's URL, and its signing secret, shown once. */
-function WebhookCreated({ url, secret }: { url: string; secret?: string | undefined }) {
+/**
+ * The webhook's URL, and its signing secret, shown once when it is made.
+ * Without it (made before, or by another tab), its page can rotate it.
+ */
+function WebhookCreated({
+  workspaceId,
+  sourceId,
+  url,
+  secret,
+}: {
+  workspaceId: string;
+  sourceId: string;
+  url: string;
+  secret?: string | undefined;
+}) {
   return (
     <div data-agent-trigger-webhook="" className="flex min-w-0 flex-col gap-2">
-      <Field label="Webhook URL" hint="Send events here.">
+      <Field
+        label="Webhook URL"
+        hint={
+          secret ? (
+            "Send events here."
+          ) : (
+            <>
+              Send events here. Need its secret? Rotate it on{" "}
+              <a
+                data-agent-trigger-webhook-page=""
+                // A new tab, so the setup stays open.
+                href={`/workspaces/${encodeURIComponent(workspaceId)}/automations/sources/${encodeURIComponent(sourceId)}`}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="font-medium og-link"
+              >
+                its page
+              </a>
+              .
+            </>
+          )
+        }
+      >
         <CopyField value={url} label="webhook URL" variant="field" />
       </Field>
       {secret ? (

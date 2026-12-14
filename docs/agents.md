@@ -1142,7 +1142,9 @@ should do" box, then the Ready-made cards). Code:
   and it sends the setup's key (`idempotencyKey`), so two tabs pressing it
   together get one webhook, the second without its secret. A chosen webhook (made before, or already in
   the workspace) shows its URL above its source; its signing secret shows
-  only once, when it is created, and isn't kept while the step is closed. A refusal before anything
+  only once, when it is created, and isn't kept while the step is closed;
+  without it, the URL's hint links to the source's page (in a new tab) to
+  rotate it. A refusal before anything
   is added (a plan saved since, a stale revision) returns to the review, which
   says why; when only the plan changed and the choice is the same, the next
   **Set up its trigger** reopens the step with its picks kept, approving the

@@ -1897,7 +1897,7 @@ test("Create webhook uses one another tab made since the step opened, without it
 test("Create webhook names the setup, so two tabs pressing it together make one webhook", async () => {
   const { client, count, open, webhookUrl } = await renderFirstAlert();
   // Both tabs read the sources before either made one.
-  (client as { listEventSources: () => Promise<unknown[]> }).listEventSources = async () => [];
+  client.listEventSources = async () => [];
   const dialog = await open();
   await act(async () => button(dialog, "Create webhook").click());
   await flush();
@@ -1907,19 +1907,20 @@ test("Create webhook names the setup, so two tabs pressing it together make one 
   };
   expect(request.idempotencyKey).toMatch(new RegExp(`^agent-setup:${SESSION_ID}:`));
   expect(dialog.textContent).toContain("Signing secret");
+  expect(dialog.querySelector("[data-agent-trigger-webhook-page]")).toBeNull();
   // The other tab, with the same key, gets that webhook back, without its secret.
   const other = (await client.createEventSource(WORKSPACE_ID, request)) as {
     source: { webhookUrl: string };
     signingSecret?: string;
   };
-  expect(other.source.webhookUrl).toBe(webhookUrl(dialog));
+  expect(webhookUrl(dialog)).toBe(other.source.webhookUrl);
   expect(other.signingSecret).toBeUndefined();
   expect(count("createEventSource")).toBe(2);
 });
 
 test("a keyed Create webhook that gets another tab's webhook shows its URL, not a secret", async () => {
   const { client, open, webhookUrl } = await renderFirstAlert();
-  (client as { listEventSources: () => Promise<unknown[]> }).listEventSources = async () => [];
+  client.listEventSources = async () => [];
   // The other tab pressed it first, with this setup's key.
   let key = "";
   let firstUrl = "";
@@ -1938,6 +1939,12 @@ test("a keyed Create webhook that gets another tab's webhook shows its URL, not 
   expect(key).toMatch(new RegExp(`^agent-setup:${SESSION_ID}:`));
   expect(webhookUrl(dialog)).toBe(firstUrl);
   expect(dialog.textContent).not.toContain("Signing secret");
+  // Its secret was never shown here: its page, in a new tab, can rotate it.
+  const page = dialog.querySelector<HTMLAnchorElement>("[data-agent-trigger-webhook-page]")!;
+  expect(page.getAttribute("href")).toMatch(
+    new RegExp(`^/workspaces/${WORKSPACE_ID}/automations/sources/[^/]+$`),
+  );
+  expect(page.target).toBe("_blank");
 });
 
 test("an alert setup with a webhook already in the workspace shows its URL before Turn on", async () => {
