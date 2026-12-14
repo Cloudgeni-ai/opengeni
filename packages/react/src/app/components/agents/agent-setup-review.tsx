@@ -330,17 +330,41 @@ function AgentSetupChatParts({
   // A change made here shows at once, until the server's answer replaces it.
   const [pending, setPending] = useState<AgentSetupChoice | null>(null);
   const choice = pending ?? (setup ? parseAgentSetupChoice(setup.choice) : null) ?? record.choice;
+  // This view's saves run one after another, and each (and Turn on) builds on
+  // the revision this view's own last save returned: a save started as a
+  // field is left never races the next one or Turn on, while a change from
+  // another view still reads as a conflict.
+  const saves = useRef<Promise<void>>(Promise.resolve());
+  const savedFrom = useRef(new Map<number, number>());
+  const ownRevision = useCallback((base: number) => {
+    let revision = base;
+    for (let next = savedFrom.current.get(revision); next !== undefined;) {
+      revision = next;
+      next = savedFrom.current.get(revision);
+    }
+    return revision;
+  }, []);
   const saveChoice = useCallback(
     async (next: AgentSetupChoice) => {
       if (!setup) throw new Error("This setup isn't ready yet. Try again in a moment.");
+      const base = setup.revision;
       setPending(next);
-      try {
-        keep(
-          await client.updateAgentSetup(workspaceId, session.id, {
-            expectedRevision: setup.revision,
+      const run = saves.current
+        .catch(() => undefined)
+        .then(async () => {
+          const expectedRevision = ownRevision(base);
+          const saved = await client.updateAgentSetup(workspaceId, session.id, {
+            expectedRevision,
             choice: agentSetupChoiceRequest(next),
-          }),
-        );
+          });
+          if (saved.revision !== expectedRevision) {
+            savedFrom.current.set(expectedRevision, saved.revision);
+          }
+          keep(saved);
+        });
+      saves.current = run;
+      try {
+        await run;
       } catch (error) {
         if (isRevisionConflict(error)) {
           await refetch().catch(() => undefined);
@@ -354,10 +378,28 @@ function AgentSetupChatParts({
         }
         throw error;
       } finally {
-        setPending(null);
+        // A later save still on its way keeps showing its own change.
+        if (saves.current === run) setPending(null);
       }
     },
-    [client, keep, refetch, session.id, setup, workspaceId],
+    [client, keep, ownRevision, refetch, session.id, setup, workspaceId],
+  );
+  /**
+   * Waits for this view's saves, then gives the revision Turn on should name.
+   * A save that failed stops it (once): the person sees why, and their edit.
+   */
+  const settledRevision = useCallback(
+    async (base: number) => {
+      const last = saves.current;
+      try {
+        await last;
+      } catch (error) {
+        if (saves.current === last) saves.current = Promise.resolve();
+        throw error;
+      }
+      return ownRevision(base);
+    },
+    [ownRevision],
   );
 
   // Connecting the last missing tool tells the chat to carry on, as a
@@ -454,6 +496,7 @@ function AgentSetupChatParts({
       setup={setup}
       onSetup={keep}
       saveChoice={saveChoice}
+      settledRevision={settledRevision}
     />
   );
 }
@@ -547,6 +590,7 @@ function AgentSetupReviewBody({
   setup,
   onSetup,
   saveChoice,
+  settledRevision,
 }: {
   session: SetupSession;
   events: readonly Pick<SessionEvent, "type">[];
@@ -559,6 +603,7 @@ function AgentSetupReviewBody({
   setup: AgentSetup | null;
   onSetup: (next: AgentSetup) => void;
   saveChoice: (next: AgentSetupChoice) => Promise<void>;
+  settledRevision: (base: number) => Promise<number>;
 }) {
   const context = useAppContext();
   const { client, accessContext } = context;
@@ -577,7 +622,6 @@ function AgentSetupReviewBody({
   const [focusOpen, setFocusOpen] = useState(false);
   const [focusDraft, setFocusDraft] = useState(choice.scope ?? "");
   const focusCancelled = useRef(false);
-  useEffect(() => setFocusDraft(choice.scope ?? ""), [choice.scope]);
   // What turning it on did, in this view; null when it was found already added.
   const [outcome, setOutcome] = useState<"on" | "no_trigger" | null>(null);
   const [pendingTrigger, setPendingTrigger] = useState<{
@@ -793,6 +837,17 @@ function AgentSetupReviewBody({
     if (busy || !setup || !setupAgentId) return;
     setBusy(true);
     try {
+      // A change still saving (a field left by this very click) goes first;
+      // if it couldn't be saved, nothing is turned on.
+      let expectedRevision: number;
+      try {
+        expectedRevision = await settledRevision(setup.revision);
+      } catch {
+        toast.error(`${name} isn't on yet`, {
+          description: "A change couldn't be saved. Check the review, then turn it on.",
+        });
+        return;
+      }
       const when = choice.when;
       // The server adds the agent once for this chat, with exactly the
       // choice it keeps, and its schedule (the Slack update line is the
@@ -816,7 +871,7 @@ function AgentSetupReviewBody({
       let activated;
       try {
         activated = await client.activateAgentSetup(workspaceId, session.id, {
-          expectedRevision: setup.revision,
+          expectedRevision,
           ...(nameIssue !== null && nameDraft.trim() ? { name: nameDraft.trim() } : {}),
           trigger,
         });
@@ -897,7 +952,14 @@ function AgentSetupReviewBody({
       return;
     }
     const next = focusDraft.trim() || null;
-    if (next !== choice.scope) save({ ...choice, scope: next }, "its focus");
+    if (next === choice.scope) return;
+    const typed = focusDraft;
+    void saveChoice({ ...choice, scope: next }).catch((failure) => {
+      // Kept as typed, to try again.
+      toast.error("Couldn't save its focus", { description: userErrorText(failure) });
+      setFocusDraft(typed);
+      setFocusOpen(true);
+    });
   };
   return (
     <>
@@ -1037,7 +1099,10 @@ function AgentSetupReviewBody({
                   size="sm"
                   className="pointer-coarse:h-11"
                   data-review-focus-edit=""
-                  onClick={() => setFocusOpen(true)}
+                  onClick={() => {
+                    setFocusDraft(choice.scope ?? "");
+                    setFocusOpen(true);
+                  }}
                 >
                   {choice.scope ? "Edit" : "Add focus"}
                 </Button>

@@ -1692,6 +1692,99 @@ test("a chat without tools has no first look, so its review offers no focus", as
   expect(container.querySelector("[data-review-focus]")).toBeNull();
 });
 
+/** A review whose next save waits until `release`, or fails with `fail`. */
+async function focusThenTurnOn(outcome: "saved" | "failed") {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const fake = client as typeof client & Record<string, unknown>;
+  const update = fake.updateAgentSetup as (...args: unknown[]) => Promise<unknown>;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.updateAgentSetup = async (...args: unknown[]) => {
+    await gate;
+    if (outcome === "failed") {
+      client.calls.push(["updateAgentSetup", ...args]);
+      throw setupError(503, "unavailable", "The server is busy.");
+    }
+    return update(...args);
+  };
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  const focus = panel.querySelector<HTMLElement>("[data-review-focus]")!;
+  await act(async () => focus.querySelector<HTMLElement>("[data-review-focus-edit]")!.click());
+  const input = focus.querySelector<HTMLInputElement>("input")!;
+  await act(async () => setInputValue(input, "Payments API"));
+  // Pressing Turn on first leaves the field (its save starts), then clicks.
+  await act(async () => input.blur());
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  const activations = () => client.calls.filter((call) => call[0] === "activateAgentSetup");
+  // Nothing is turned on while the change is still saving.
+  expect(activations()).toHaveLength(0);
+  await act(async () => release());
+  await flush();
+  await flush();
+  return { client, server, panel, focus, activations };
+}
+
+test("Turn on right after a focus waits for its save, and names the revision that save made", async () => {
+  const { server, activations } = await focusThenTurnOn("saved");
+  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
+  expect(activations()).toHaveLength(1);
+  expect((activations()[0]![3] as { expectedRevision: number }).expectedRevision).toBe(2);
+  expect(server.state.agentAdded).toBe(true);
+});
+
+test("Turn on right after a focus that couldn't be saved turns nothing on, and keeps it as typed", async () => {
+  const { server, focus, activations } = await focusThenTurnOn("failed");
+  expect(activations()).toHaveLength(0);
+  expect(server.state.agentAdded).toBe(false);
+  expect(server.state.revision).toBe(1);
+  expect(focus.querySelector<HTMLInputElement>("input")?.value).toBe("Payments API");
+});
+
+test("a change from another view still stops a Turn on that follows this view's own save", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  const focus = panel.querySelector<HTMLElement>("[data-review-focus]")!;
+  await act(async () => focus.querySelector<HTMLElement>("[data-review-focus-edit]")!.click());
+  const input = focus.querySelector<HTMLInputElement>("input")!;
+  await act(async () => setInputValue(input, "Payments API"));
+  await act(async () => input.blur());
+  await flush();
+  expect(server.state.revision).toBe(2);
+  // Another device changes it before this view hears about it.
+  server.state.choice = { ...WEEKLY, when: { kind: "manual" } };
+  server.state.revision = 3;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  const activation = client.calls.find((call) => call[0] === "activateAgentSetup")?.[3] as {
+    expectedRevision: number;
+  };
+  expect(activation.expectedRevision).toBe(2);
+  expect(server.state.agentAdded).toBe(false);
+});
+
 test("tools that fit a source only by a word in their name are suggested, never chosen", () => {
   const tools = [
     ...TOOLS,

@@ -1090,6 +1090,9 @@ should do" box, then the Ready-made cards). Code:
   template's **Approvals** for the tools it uses
   (Allow / Ask first / Block, from `setup.wontDoWithoutAsking`, kept per
   guardrail), and **Turn on**. Each change there is saved on the server.
+  A view's saves run one after another, each on the revision its last save
+  returned; **Turn on** waits for a change still saving (a field left by that
+  click) and turns nothing on if it couldn't be saved.
   **Change** reopens the card with the choices kept, saves them, then sends
   "Changed: …" to the chat. **Turn on** calls `activateAgentSetup`: the server
   adds the agent once for the chat (`editAccess: everyone`,
