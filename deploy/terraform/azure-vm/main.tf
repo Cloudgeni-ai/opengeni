@@ -6,7 +6,9 @@
 # With opengeni_vm_runs_sandboxes the Opengeni VM is a sandbox host too
 # (one machine for everything). With existing_control there is no Opengeni
 # VM: the hosts join a compute-control that runs elsewhere (for example in
-# AKS through the Helm chart).
+# AKS through the Helm chart). With host_subnet_id as well, those hosts are
+# private: in an existing subnet, with no public address and no network of
+# this module's.
 # Every machine runs the cloud-neutral scripts in deploy/bootstrap with the
 # Azure adapter (bootstrap/cloud/azure.sh) and its own user-assigned
 # managed identity. Each host's first certificate reaches it through a Key
@@ -17,14 +19,19 @@
 data "azurerm_client_config" "current" {}
 
 locals {
+  # stack: this module runs Opengeni itself. private: the hosts sit in the
+  # operator's subnet, with no public address.
   stack     = var.existing_control == null
+  private   = var.host_subnet_id != ""
   bootstrap = "${path.module}/../../bootstrap"
   tags      = merge({ "opengeni-deployment" = var.name_prefix }, var.tags)
   rg        = var.resource_group_name != "" ? data.azurerm_resource_group.existing[0] : azurerm_resource_group.main[0]
-  fixed = {
+  # host_subnet_id is added only when set, so deployments made before it
+  # existed keep the settings they recorded.
+  fixed = merge({
     region     = var.region, zone = var.zone, vnet_cidr = var.vnet_cidr, name_prefix = var.name_prefix, resource_group_name = var.resource_group_name,
     hosts_only = !local.stack, host_state_disk_gb = var.host_state_disk_gb, opengeni_vm_runs_sandboxes = var.opengeni_vm_runs_sandboxes
-  }
+  }, local.private ? { host_subnet_id = var.host_subnet_id } : {})
   subnet     = cidrsubnet(var.vnet_cidr, 8, 0)
   stack_ip   = cidrhost(local.subnet, 10)
   hosts_port = 30843
@@ -79,7 +86,8 @@ locals {
   })}") }
   # A host's settings (templates/sandbox-host.env.tftpl). Behind the
   # Opengeni VM, the agent link is reached at its private address and
-  # compute-control dials the host's private one.
+  # compute-control dials the host's private one. A private host
+  # (host_subnet_id) has only a private address, which it registers too.
   host_env = { for name in local.all_hosts : name => {
     archive       = local.archive
     bundle_key    = local.bundle_key
@@ -89,8 +97,8 @@ locals {
     control_url   = local.control_url
     # Guests may not reach their own host's public address; on the
     # Opengeni VM that is Opengeni's, which they need.
-    public_ip  = lookup(zipmap(local.host_names, azurerm_public_ip.host[*].ip_address), name, "")
-    advertise  = local.stack ? "private" : "public"
+    public_ip  = local.private ? "" : lookup(zipmap(local.host_names, azurerm_public_ip.host[*].ip_address), name, "")
+    advertise  = (local.stack || local.private) ? "private" : "public"
     stack_ip   = local.stack ? local.stack_ip : ""
     app_host   = local.stack ? "opengeni.${local.domain}" : ""
     base_image = var.images.host_base
@@ -103,7 +111,8 @@ locals {
 # Settings fixed at the first apply: a new region, zone, network range or
 # name prefix would replace the network, the storage or the Opengeni VM and
 # its data; setting existing_control would delete the Opengeni VM; a new
-# host disk size would not reach existing hosts.
+# host disk size would not reach existing hosts; setting, clearing or
+# changing host_subnet_id would move running hosts to another network.
 resource "terraform_data" "fixed" {
   input = local.fixed
 
@@ -135,7 +144,9 @@ data "azurerm_resource_group" "existing" {
 }
 
 # Network: one subnet; every machine has its own static public address.
+# None with host_subnet_id: private hosts join the operator's subnet.
 resource "azurerm_virtual_network" "main" {
+  count               = local.private ? 0 : 1
   name                = var.name_prefix
   location            = var.region
   resource_group_name = local.rg.name
@@ -144,10 +155,29 @@ resource "azurerm_virtual_network" "main" {
 }
 
 resource "azurerm_subnet" "main" {
+  count                = local.private ? 0 : 1
   name                 = "machines"
   resource_group_name  = local.rg.name
-  virtual_network_name = azurerm_virtual_network.main.name
+  virtual_network_name = azurerm_virtual_network.main[0].name
   address_prefixes     = [local.subnet]
+}
+
+# The network, its subnet and the subnet's rules became optional with
+# host_subnet_id: deployments made before that keep theirs, at these
+# addresses.
+moved {
+  from = azurerm_virtual_network.main
+  to   = azurerm_virtual_network.main[0]
+}
+
+moved {
+  from = azurerm_subnet.main
+  to   = azurerm_subnet.main[0]
+}
+
+moved {
+  from = azurerm_subnet_network_security_group_association.main
+  to   = azurerm_subnet_network_security_group_association.main[0]
 }
 
 # The machines' roles in the network rules, like security groups.
@@ -159,7 +189,10 @@ resource "azurerm_application_security_group" "host" {
 }
 
 # Inbound: only what each role serves (the Opengeni VM's rules are in
-# stack.tf); everything else, inside the network too, is denied.
+# stack.tf); everything else, inside the network too, is denied. The rules
+# sit on this module's subnet, or with host_subnet_id on each private
+# host's network interface (the subnet is the operator's, and any rules of
+# its own apply as well).
 resource "azurerm_network_security_group" "main" {
   name                = var.name_prefix
   location            = var.region
@@ -214,7 +247,14 @@ resource "azurerm_network_security_rule" "deny_vnet" {
 }
 
 resource "azurerm_subnet_network_security_group_association" "main" {
-  subnet_id                 = azurerm_subnet.main.id
+  count                     = local.private ? 0 : 1
+  subnet_id                 = azurerm_subnet.main[0].id
+  network_security_group_id = azurerm_network_security_group.main.id
+}
+
+resource "azurerm_network_interface_security_group_association" "host" {
+  count                     = local.private ? var.host_count : 0
+  network_interface_id      = azurerm_network_interface.host[count.index].id
   network_security_group_id = azurerm_network_security_group.main.id
 }
 
@@ -351,9 +391,11 @@ resource "azurerm_role_assignment" "host" {
 }
 
 # Hosts get static addresses: sandboxes reach Opengeni's public names
-# (files, relay) from them, and Opengeni admits exactly these.
+# (files, relay) from them, and Opengeni admits exactly these. Private
+# hosts (host_subnet_id) get none: their traffic leaves the way the
+# operator's subnet sends it (a NAT gateway or a firewall).
 resource "azurerm_public_ip" "host" {
-  count               = var.host_count
+  count               = local.private ? 0 : var.host_count
   name                = local.host_names[count.index]
   location            = var.region
   resource_group_name = local.rg.name
@@ -372,9 +414,9 @@ resource "azurerm_network_interface" "host" {
 
   ip_configuration {
     name                          = "primary"
-    subnet_id                     = azurerm_subnet.main.id
+    subnet_id                     = local.private ? var.host_subnet_id : azurerm_subnet.main[0].id
     private_ip_address_allocation = "Dynamic"
-    public_ip_address_id          = azurerm_public_ip.host[count.index].id
+    public_ip_address_id          = local.private ? null : azurerm_public_ip.host[count.index].id
   }
 }
 
@@ -444,6 +486,7 @@ resource "azurerm_linux_virtual_machine" "host" {
     azurerm_storage_blob.bundle, azurerm_storage_blob.host_env, azurerm_storage_blob.sandbox_host_script,
     azurerm_storage_blob.runner, azurerm_role_assignment.host, azurerm_subnet_network_security_group_association.main,
     azurerm_network_interface_application_security_group_association.host,
+    azurerm_network_interface_security_group_association.host, azurerm_network_security_rule.deny_vnet,
   ]
 }
 

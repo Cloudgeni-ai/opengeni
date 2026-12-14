@@ -231,7 +231,7 @@ resource "azurerm_network_interface" "stack" {
 
   ip_configuration {
     name                          = "primary"
-    subnet_id                     = azurerm_subnet.main.id
+    subnet_id                     = azurerm_subnet.main[0].id
     private_ip_address_allocation = "Static"
     private_ip_address            = local.stack_ip
     public_ip_address_id          = azurerm_public_ip.stack[0].id
