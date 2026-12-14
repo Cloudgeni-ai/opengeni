@@ -4,9 +4,16 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { AccessContext, WorkspaceCaptureManifest } from "@opengeni/sdk";
+import { OpenGeniClient } from "@opengeni/sdk";
 
+import { apiContractAdmission, isApiContractProtectedMutation } from "../apps/api/src/app";
 import { englishMessages } from "../packages/react/src/messages/en";
 import {
+  appMutationHeadersFrom,
+  controlFailureDetail,
+  isAppApiMutation,
+  redactFailureText,
+  sessionControlPath,
   assertCancelledPredecessorEvent,
   type CancelledPredecessorFence,
   createTerminalOutputProbe,
@@ -201,6 +208,106 @@ describe("workbench live acceptance preflight", () => {
     const script = await readFile(resolve(import.meta.dir, "workbench-live-acceptance.ts"), "utf8");
     expect(script).not.toContain("Pause this workstream");
     expect(script).not.toContain("Show session panel");
+  });
+
+  test("live Pause carries the app's own headers, which the API admits; the cookie alone is refused", async () => {
+    // The headers a real app mutation carries: the hosted app's API client is
+    // the SDK client with the browser's cookie (and, when the page has one,
+    // its account epoch, set by the web app's fetch).
+    let sent: Record<string, string> = {};
+    const appClient = new OpenGeniClient({
+      baseUrl: "https://app.example.test",
+      headers: { cookie: "session=secret", "x-opengeni-actor-epoch": "epoch-7" },
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        sent = Object.fromEntries(new Headers(init?.headers).entries());
+        return new Response("{}", {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch,
+    });
+    await appClient.pauseSession("ws-1", "s-1").catch(() => undefined);
+    const headers = appMutationHeadersFrom(sent);
+    expect(headers).not.toBeNull();
+    expect(Object.keys(headers!).sort()).toEqual([
+      "x-opengeni-actor-epoch",
+      "x-opengeni-api-contract",
+    ]);
+    expect(headers!["x-opengeni-actor-epoch"]).toBe("epoch-7");
+    // Nothing else is copied: no cookie, no authorization.
+    expect(JSON.stringify(headers)).not.toContain("secret");
+
+    const pathname = sessionControlPath("ws-1", "s-1");
+    expect(isApiContractProtectedMutation("POST", pathname)).toBe(true);
+    expect(
+      apiContractAdmission({
+        method: "POST",
+        pathname,
+        authorization: undefined,
+        claimedRevision: headers!["x-opengeni-api-contract"],
+      }),
+    ).toBe("admit");
+    // What #8904 sent: the page's cookie and nothing else.
+    expect(
+      apiContractAdmission({
+        method: "POST",
+        pathname,
+        authorization: undefined,
+        claimedRevision: undefined,
+      }),
+    ).toBe("reject");
+
+    // A request without the contract claim gives Pause nothing to copy.
+    expect(appMutationHeadersFrom({ "x-opengeni-actor-epoch": "epoch-7" })).toBeNull();
+    expect(appMutationHeadersFrom({ "X-OpenGeni-API-Contract": "rev" })).toEqual({
+      "x-opengeni-api-contract": "rev",
+    });
+  });
+
+  test("copies headers only from the app's own state changes on the API", () => {
+    const api = "https://app.example.test";
+    expect(isAppApiMutation("POST", `${api}/v1/workspaces/w/sessions/s/messages`, api)).toBe(true);
+    expect(isAppApiMutation("put", `${api}/v1/workspaces/w/sessions/s/composer-draft`, api)).toBe(
+      true,
+    );
+    expect(isAppApiMutation("GET", `${api}/v1/workspaces/w/sessions/s`, api)).toBe(false);
+    expect(isAppApiMutation("POST", "https://elsewhere.test/v1/x", api)).toBe(false);
+    expect(isAppApiMutation("POST", `${api}/assets/x`, api)).toBe(false);
+    expect(isAppApiMutation("POST", "not a url", api)).toBe(false);
+  });
+
+  test("reports a failed control's status, code and message, redacted", async () => {
+    const response = (status: number, body: string) => ({
+      status: () => status,
+      text: async () => body,
+    });
+    expect(
+      await controlFailureDetail(
+        response(
+          409,
+          JSON.stringify({
+            code: "API_CONTRACT_CHANGED",
+            message: "The service was updated. Reload this client before changing state.",
+            apiContractRevision: "rev",
+          }),
+        ),
+      ),
+    ).toBe(
+      "HTTP 409 (API_CONTRACT_CHANGED: The service was updated. Reload this client before changing state.)",
+    );
+    expect(await controlFailureDetail(response(502, "<html>bad gateway</html>"))).toBe("HTTP 502");
+    expect(await controlFailureDetail(response(401, "{}"))).toBe("HTTP 401");
+    const leaked = await controlFailureDetail(
+      response(
+        409,
+        JSON.stringify({
+          code: "bad code with spaces",
+          message: "Bearer abc.def refused for token opaque0123456789abcdefghijklmnopqrstuvwxyz",
+        }),
+      ),
+    );
+    expect(leaked).toBe("HTTP 409 (Bearer [redacted] refused for token [redacted])");
+    expect(redactFailureText("x".repeat(500))).toHaveLength(10);
   });
 
   test("recognises only the composer's Stop request on the session control route", () => {
