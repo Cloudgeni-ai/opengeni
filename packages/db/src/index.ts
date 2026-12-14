@@ -40072,6 +40072,9 @@ function scheduledRunFoldPage(input: {
  * runs themselves: each automation's first matching run in `order`, kept when
  * `withinPage` admits it (runs are in page order, so an automation whose first
  * matching run lies beyond the page has none within it).
+ * The `sessions` run check repeats the source's (the cursor copies it) so a
+ * project page can find its runs on `sessions_channel_scheduled_task_idx`
+ * instead of reading every chat in the project.
  */
 function scheduledRunMatchingHeads(input: {
   workspaceId: string;
@@ -40085,6 +40088,7 @@ function scheduledRunMatchingHeads(input: {
     from ${input.source.from}
     where ${input.source.workspaceId} = ${input.workspaceId}::uuid
       and ${input.source.taskId} is not null
+      and ${sessionScheduledTaskIdSql} is not null
       and ${input.matching}
       and ${input.withinPage}
     order by ${input.source.taskId}, ${sql.join([...input.order], sql`, `)}`;
@@ -41128,6 +41132,9 @@ async function readSessionListForSubject(
         // over all of them. A date window keeps the walk: a recent one ("from")
         // matches the newest runs, which the walk reaches first, and an upper
         // bound ("before") skips the newer runs inside the run index.
+        // A project page is one of these: few runs are filed in a project, so
+        // a walk would step over every automation's runs to find none of them.
+        // Chats outside any project (`channelId: null`) keep the walk.
         const foldSelective = Boolean(
           options.mineOnly ||
           options.needsYouOnly ||
@@ -41136,6 +41143,7 @@ async function readSessionListForSubject(
           options.sessionIds ||
           options.originSiteId ||
           options.siteAccessId ||
+          (options.channelId !== undefined && options.channelId !== null) ||
           // A scoped caller sees few runs: take heads from those, not from
           // every automation row security lets the walk visit.
           options.authorizationScope?.kind === "scoped" ||
@@ -67176,6 +67184,39 @@ export async function listMeterableWarmLeases(db: Database): Promise<MeterableWa
     leaseEpoch: Number(r.lease_epoch),
     backend: r.backend,
   }));
+}
+
+/**
+ * Of one workspace's listed warm leases, the groups whose box is asleep with
+ * its awake time before the sleep already metered: {@link accrueWarmSeconds}
+ * bounds a tick at `compute_asleep_since`, so for these it would lock the row
+ * and return nothing. Waking moves the cursor (recordComputeSandboxPower), so
+ * a group leaves this set when its box runs again. The 999 ms bound keeps
+ * every group that could still have a whole second to meter, including the
+ * millisecond its timestamps lose in JavaScript. One read, no row lock.
+ */
+export async function listAsleepMeteredWarmLeaseGroups(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sandboxGroupIds: readonly string[] },
+): Promise<Set<string>> {
+  if (input.sandboxGroupIds.length === 0) return new Set();
+  const rows = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      await rawRows<{ sandbox_group_id: string }>(
+        scopedDb,
+        sql`
+        select sandbox_group_id
+        from sandbox_leases
+        where workspace_id = ${input.workspaceId}
+          and sandbox_group_id = any(${`{${input.sandboxGroupIds.join(",")}}`}::uuid[])
+          and compute_asleep_since is not null
+          and last_meter_at > compute_asleep_since - interval '999 milliseconds'
+      `,
+      ),
+  );
+  return new Set(rows.map((row) => String(row.sandbox_group_id)));
 }
 
 /** Workspaces whose durable viewer-drain admission intent must be reevaluated
@@ -107823,6 +107864,7 @@ export * from "./session-unattended";
 export * from "./codemode-operations";
 export * from "./codemode-approvals";
 export * from "./tool-action-reviews";
+export * from "./session-tool-event-bindings";
 export * from "./browser-sessions";
 export * from "./browser-deadline-checkpoints";
 export * from "./sandbox-interaction-idle";
