@@ -184,6 +184,8 @@ export const GENERATED_ARTIFACTS_NOT_RECHECKED: Readonly<Record<string, string>>
     "one-off generator with no check mode; Batch does not check it",
   "packages/react-native/src/ui/web-tokens.gen.ts":
     "one-off generator with no check mode; Batch does not check it",
+  "scripts/ci/unit-shard-profile.gen.json":
+    "recorded from CI run timings by `bun scripts/ci/unit-shard-profile.ts`; a stale profile only skews shard packing, and its dependency fence falls back to size packing",
 };
 
 export type GeneratedArtifactResult = {
