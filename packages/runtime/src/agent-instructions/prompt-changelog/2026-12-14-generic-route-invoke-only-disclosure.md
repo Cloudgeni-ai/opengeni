@@ -47,6 +47,18 @@ provider does pass through is still bound, so nothing that worked stops working.
   declares none of them. The stored marker is unchanged, and a request that
   declares `tool_invoke` still gets the recorded text.
 
+Rolling deploy: `invokeOnly` is an additive marker field, so a worker from
+before this release reads a receipt that carries it as an earlier receipt. For
+the minutes both versions run, a chat whose requests alternate between them may
+get the earlier call-by-name text for a tool a new worker loaded (and no second
+declaration for a reloaded one), and misses the prompt cache when it changes
+side. That is the wording every chat gets today, nothing stored is rewritten,
+and it ends when the last old worker stops; a rollback behaves the same way.
+`docs/prompt-epochs.md` accepts the same for any release that rewords a
+prompt. Shipping the reader a release ahead of the writer would remove it, at
+the price of a second release or a setting to flip before the fix reaches
+anyone.
+
 Why it is general: it removes an instruction that only works on providers that
 pass undeclared function names through, and keeps the one that works on all of
 them. Native search routes are unchanged apart from the system prompt sentence.

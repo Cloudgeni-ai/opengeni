@@ -1504,7 +1504,11 @@ adapter sends the `tool_invoke`-only text only to a request that declares `tool_
 (`requestToolRouter`): a native-search request shows the declaration in the native form (load with
 `tool_search`, then call by name), and a request with no router (tool search turned off for a chat
 that keeps none) names the tools it declares itself as callable by name, or leaves the declaration
-out when it declares none of them. Stored history is not changed. A valid `tool_invoke` call is renamed to the exact real authorized tool and
+out when it declares none of them. Stored history is not changed. The marker field that selects the
+`tool_invoke`-only text (`invokeOnly`) is additive: a worker from before it reads the same receipt as
+an earlier one and sends the earlier call-by-name text, so during a rolling deploy a chat that moves
+between old and new workers may get the earlier wording and miss the prompt cache, as with any
+release that rewords the prompt ([prompt epochs](prompt-epochs.md#existing-sessions)). A valid `tool_invoke` call is renamed to the exact real authorized tool and
 bound through `resolveMissingFunctionTool` in that same model response before
 normal approval, guardrail, timeout, MCP error, and event handling. Leftover
 historical registration items stay out of provider and user-visible history.

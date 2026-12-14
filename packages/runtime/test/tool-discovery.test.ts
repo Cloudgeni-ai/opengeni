@@ -537,6 +537,57 @@ describe("compact candidates and exact schema loading", () => {
     expect(again).toHaveLength(8);
     expect(JSON.stringify(again.slice(0, 6))).toBe(JSON.stringify(reloaded));
   });
+  test("a reader that ignores invokeOnly gets the earlier projection of the same receipts", () => {
+    // During a rolling deploy a worker from before invokeOnly can read receipts
+    // a new worker wrote. The field is additive: without it the receipts are the
+    // earlier ones, byte for byte, so that worker sends what it always sent.
+    const runtime = new LazyToolRuntime("generic_dispatch", new Set());
+    runtime.refresh([candidate("tasks__get", "Get task")]);
+    const args = { query: "", names: ["tasks__get"] };
+    const load = (id: string) => {
+      const marked = transformGenericDispatchResponse(
+        { usage: new Usage(), output: [call(id, "tool_search", args)] },
+        runtime,
+      ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+      const marker = marked.providerData["opengeni.lazy_search.v1"]!;
+      const { invokeOnly, ...earlier } = marker;
+      expect(invokeOnly).toBe(true);
+      const result = {
+        type: "function_call_result",
+        callId: id,
+        name: "tool_search",
+        output: runtime.genericSearchOutput(args),
+      };
+      return {
+        written: [marked, result] as Record<string, unknown>[],
+        asOlderReaderSeesIt: [
+          { ...marked, providerData: { "opengeni.lazy_search.v1": earlier } },
+          result,
+        ] as Record<string, unknown>[],
+      };
+    };
+    const content = (item: unknown) => String((item as { content: unknown }).content);
+    const first = load("first");
+    const second = load("second");
+    // The only difference between the two receipts is the one field.
+    expect(Object.keys(first.written[0]!.providerData as object)).toEqual(
+      Object.keys(first.asOlderReaderSeesIt[0]!.providerData as object),
+    );
+    const older = expandInteractionFamilyDisclosures([
+      ...first.asOlderReaderSeesIt,
+      ...second.asOlderReaderSeesIt,
+    ]);
+    // One declaration with the earlier text, and no second one for the reload.
+    expect(older).toHaveLength(5);
+    expect(content(older[2])).toStartWith(
+      "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n",
+    );
+    const current = expandInteractionFamilyDisclosures([...first.written, ...second.written]);
+    expect(current).toHaveLength(5);
+    // Both readers declare the same definitions; only the instruction differs.
+    const definitions = (text: string) => text.slice(text.indexOf("\n") + 1);
+    expect(definitions(content(older[2]))).toBe(definitions(content(current[2])));
+  });
   test("compact hits do not suppress a subsequent full disclosure", () => {
     const selected = candidate("tasks__get", "Get task");
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());
