@@ -1,0 +1,299 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+  PAGE_PANE_ID,
+  PANE_MIN_HEIGHT,
+  PANE_MIN_WIDTH,
+  SINGLE_PAGE,
+  closePagePane,
+  dragDivider,
+  fitShares,
+  fits,
+  followRoute,
+  layoutRects,
+  leaves,
+  minimumSize,
+  movePane,
+  neighbourOf,
+  parseLayout,
+  parseStoredWorkbench,
+  removePane,
+  replaceItem,
+  resizeSplit,
+  splitPane,
+  zoneAt,
+  zoneRect,
+  type LayoutNode,
+  type PaneItem,
+  type PaneLeaf,
+  type PaneSplit,
+} from "./workbench-layout";
+
+const W = "0d9f1c2b-3a4e-4f5a-8b6c-7d8e9f0a1b2c";
+const CHAT_A = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+const CHAT_B = "2b3c4d5e-6f7a-4b2c-9d3e-4f5a6b7c8d9e";
+const CHAT_C = "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e0f";
+const APP = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f1a";
+
+const chat = (sessionId: string): PaneItem => ({ kind: "chat", sessionId });
+const leaf = (id: string, item: PaneItem): PaneLeaf => ({ type: "pane", id, item });
+
+/** The arrangement's shape in short: page `P`, panes by id, `row(…)` / `col(…)`. */
+function shape(node: LayoutNode): string {
+  if (node.type === "pane") return node.id === PAGE_PANE_ID ? "P" : node.id;
+  return `${node.direction === "row" ? "row" : "col"}(${node.children.map(shape).join(",")})`;
+}
+
+function sizesOf(node: LayoutNode): number[] {
+  return node.type === "split" ? node.sizes.map((size) => Math.round(size * 100) / 100) : [];
+}
+
+describe("splitting", () => {
+  test("each edge splits a pane on that side, left/right in a row and top/bottom in a column", () => {
+    expect(shape(splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!)).toBe(
+      "row(P,a)",
+    );
+    expect(shape(splitPane(SINGLE_PAGE, PAGE_PANE_ID, "left", leaf("a", chat(CHAT_A)))!)).toBe(
+      "row(a,P)",
+    );
+    expect(shape(splitPane(SINGLE_PAGE, PAGE_PANE_ID, "bottom", leaf("a", chat(CHAT_A)))!)).toBe(
+      "col(P,a)",
+    );
+    expect(shape(splitPane(SINGLE_PAGE, PAGE_PANE_ID, "top", leaf("a", chat(CHAT_A)))!)).toBe(
+      "col(a,P)",
+    );
+    expect(sizesOf(splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!)).toEqual(
+      [0.5, 0.5],
+    );
+  });
+
+  test("splits nest any way, and a split in its parent's direction joins the parent", () => {
+    const two = splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!;
+    // The pane beside split top/bottom: a 3-pane L.
+    const nested = splitPane(two, "a", "bottom", leaf("b", chat(CHAT_B)))!;
+    expect(shape(nested)).toBe("row(P,col(a,b))");
+    // Another pane to the right of the page joins the row instead of nesting.
+    const three = splitPane(two, PAGE_PANE_ID, "right", leaf("c", chat(CHAT_C)))!;
+    expect(shape(three)).toBe("row(P,c,a)");
+    expect(sizesOf(three)).toEqual([0.25, 0.25, 0.5]);
+    // Unknown panes split nothing.
+    expect(splitPane(two, "missing", "left", leaf("b", chat(CHAT_B)))).toBeNull();
+  });
+});
+
+describe("closing", () => {
+  test("a closed pane's room goes to its neighbour, and a split of one becomes that one", () => {
+    const three: PaneSplit = {
+      type: "split",
+      id: "s",
+      direction: "row",
+      children: [SINGLE_PAGE, leaf("a", chat(CHAT_A)), leaf("b", chat(CHAT_B))],
+      sizes: [0.5, 0.3, 0.2],
+    };
+    const closedMiddle = removePane(three, "a");
+    expect(shape(closedMiddle)).toBe("row(P,b)");
+    // The one before it takes the room.
+    expect(sizesOf(closedMiddle)).toEqual([0.8, 0.2]);
+    // The first takes from the one after it.
+    const firstGone = removePane({ ...three, children: [leaf("a", chat(CHAT_A)), SINGLE_PAGE, leaf("b", chat(CHAT_B))] }, "a");
+    expect(sizesOf(firstGone)).toEqual([0.8, 0.2]);
+    expect(removePane(removePane(three, "a"), "b")).toEqual(SINGLE_PAGE);
+    // The page's pane can't be removed this way.
+    expect(removePane(three, PAGE_PANE_ID)).toBe(three);
+  });
+
+  test("closing a nested pane collapses its split into the neighbour", () => {
+    const nested = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "bottom",
+      leaf("b", chat(CHAT_B)),
+    )!;
+    expect(shape(removePane(nested, "b"))).toBe("row(P,a)");
+    expect(shape(removePane(nested, "a"))).toBe("row(P,b)");
+  });
+
+  test("closing the page's pane makes its neighbour the page, to open on the page", () => {
+    const nested = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "bottom",
+      leaf("b", { kind: "app", appId: APP }),
+    )!;
+    expect(neighbourOf(nested, PAGE_PANE_ID)?.id).toBe("a");
+    const closed = closePagePane(nested)!;
+    expect(closed.promoted).toEqual(chat(CHAT_A));
+    // The page now stands where its neighbour was.
+    expect(shape(closed.root)).toBe("col(P,b)");
+    expect(closePagePane(SINGLE_PAGE)).toBeNull();
+  });
+});
+
+describe("moving", () => {
+  const nested = (): LayoutNode =>
+    splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "bottom",
+      leaf("b", chat(CHAT_B)),
+    )!;
+
+  test("a pane moves to another pane's edge, and swaps at its centre", () => {
+    expect(shape(movePane(nested(), "b", PAGE_PANE_ID, "left"))).toBe("row(b,P,a)");
+    expect(shape(movePane(nested(), "b", PAGE_PANE_ID, "top"))).toBe("row(col(b,P),a)");
+    expect(shape(movePane(nested(), "b", PAGE_PANE_ID, "center"))).toBe("row(b,col(a,P))");
+    // The page's pane moves like any other.
+    expect(shape(movePane(nested(), PAGE_PANE_ID, "b", "bottom"))).toBe("col(a,b,P)");
+    // Onto itself, nothing moves.
+    const same = nested();
+    expect(movePane(same, "a", "a", "left")).toBe(same);
+  });
+
+  test("a pane's item is replaced in place; the page's never is", () => {
+    const two = splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!;
+    expect(leaves(replaceItem(two, "a", chat(CHAT_B)))[1]!.item).toEqual(chat(CHAT_B));
+    expect(replaceItem(two, PAGE_PANE_ID, chat(CHAT_B))).toBe(two);
+  });
+
+  test("opening on the page what a pane shows puts the page in its place", () => {
+    const two = splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!;
+    // The page showed chat B; chat A, beside it, opens on the page.
+    const followed = followRoute(two, chat(CHAT_A), chat(CHAT_B));
+    expect(shape(followed)).toBe("row(a,P)");
+    expect(leaves(followed)[0]!.item).toEqual(chat(CHAT_B));
+    // With nothing shown before (a settings page), its place closes.
+    expect(followRoute(two, chat(CHAT_A), null)).toEqual(SINGLE_PAGE);
+    // Something no pane shows changes nothing.
+    expect(followRoute(two, chat(CHAT_C), chat(CHAT_B))).toBe(two);
+  });
+});
+
+describe("sizes", () => {
+  test("rects place each pane and divider, keeping each pane's minimum", () => {
+    const nested = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "bottom",
+      leaf("b", chat(CHAT_B)),
+    )!;
+    const { panes, dividers } = layoutRects(nested, 1200, 800);
+    expect(panes).toEqual([
+      { id: PAGE_PANE_ID, x: 0, y: 0, width: 600, height: 800 },
+      { id: "a", x: 600, y: 0, width: 600, height: 400 },
+      { id: "b", x: 600, y: 400, width: 600, height: 400 },
+    ]);
+    expect(dividers.map(({ direction, x, y, length }) => ({ direction, x, y, length }))).toEqual([
+      { direction: "row", x: 600, y: 0, length: 800 },
+      { direction: "column", x: 600, y: 400, length: 600 },
+    ]);
+    // A pane squeezed below its minimum by a narrow window takes it back.
+    const squeezed = resizeSplit(nested, (nested as PaneSplit).id, [0.9, 0.1]);
+    expect(layoutRects(squeezed, 1000, 800).panes[1]!.width).toBe(PANE_MIN_WIDTH);
+    expect(fitShares([0.5, 0.5], [100, 100], 150)).toEqual([75, 75]);
+  });
+
+  test("dragging a divider moves only its two neighbours, never past their minimum", () => {
+    const three: PaneSplit = {
+      type: "split",
+      id: "s",
+      direction: "row",
+      children: [SINGLE_PAGE, leaf("a", chat(CHAT_A)), leaf("b", chat(CHAT_B))],
+      sizes: [1 / 3, 1 / 3, 1 / 3],
+    };
+    const moved = dragDivider(three, 0, 500, 1500);
+    expect(moved.map((size) => Math.round(size * 1500))).toEqual([500, 500, 500]);
+    const wider = dragDivider(three, 0, 600, 1500);
+    expect(wider.map((size) => Math.round(size * 1500))).toEqual([600, 400, 500]);
+    // Past the next pane's minimum it stops there.
+    const far = dragDivider(three, 0, 990, 1500);
+    expect(far.map((size) => Math.round(size * 1500))).toEqual([1000 - PANE_MIN_WIDTH, PANE_MIN_WIDTH, 500]);
+  });
+
+  test("an arrangement fits only where every pane has its minimum", () => {
+    const nested = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "bottom",
+      leaf("b", chat(CHAT_B)),
+    )!;
+    expect(minimumSize(nested)).toEqual({ width: 2 * PANE_MIN_WIDTH, height: 2 * PANE_MIN_HEIGHT });
+    expect(fits(nested, 2 * PANE_MIN_WIDTH, 2 * PANE_MIN_HEIGHT)).toBe(true);
+    expect(fits(nested, 2 * PANE_MIN_WIDTH - 1, 900)).toBe(false);
+  });
+});
+
+describe("drop zones", () => {
+  test("near an edge is that edge, and the middle is the centre", () => {
+    const rect = { width: 1000, height: 600 };
+    expect(zoneAt(rect, 50, 300)).toBe("left");
+    expect(zoneAt(rect, 950, 300)).toBe("right");
+    expect(zoneAt(rect, 500, 30)).toBe("top");
+    expect(zoneAt(rect, 500, 580)).toBe("bottom");
+    expect(zoneAt(rect, 500, 300)).toBe("center");
+    expect(zoneRect({ x: 10, y: 0, width: 1000, height: 600 }, "right")).toEqual({
+      x: 510,
+      y: 0,
+      width: 500,
+      height: 600,
+    });
+    expect(zoneRect({ x: 0, y: 0, width: 1000, height: 600 }, "top").height).toBe(300);
+  });
+});
+
+describe("remembering", () => {
+  test("a stored arrangement reads back, checked", () => {
+    const nested = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "bottom",
+      leaf("b", { kind: "app", appId: APP }),
+    )!;
+    expect(parseLayout(JSON.parse(JSON.stringify(nested)))).toEqual(nested);
+    const stored = parseStoredWorkbench(
+      JSON.parse(JSON.stringify({ v: 2, byWorkspace: { [W]: nested, "not-an-id": nested } })),
+    );
+    expect(Object.keys(stored.byWorkspace)).toEqual([W]);
+  });
+
+  test("anything unreadable is the page alone; bad panes drop out", () => {
+    expect(parseLayout(null)).toEqual(SINGLE_PAGE);
+    expect(parseLayout({ type: "pane", id: "a", item: chat(CHAT_A) })).toEqual(SINGLE_PAGE);
+    // The page twice.
+    expect(
+      parseLayout({
+        type: "split",
+        id: "s",
+        direction: "row",
+        children: [SINGLE_PAGE, { ...SINGLE_PAGE }],
+        sizes: [1, 1],
+      }),
+    ).toEqual(SINGLE_PAGE);
+    // A pane whose chat isn't id-shaped, or shown twice, drops out.
+    const read = parseLayout({
+      type: "split",
+      id: "s",
+      direction: "row",
+      children: [
+        SINGLE_PAGE,
+        { type: "pane", id: "a", item: { kind: "chat", sessionId: "../../admin" } },
+        { type: "pane", id: "b", item: chat(CHAT_B) },
+        { type: "pane", id: "c", item: chat(CHAT_B) },
+      ],
+      sizes: [2, 1, 1, 1],
+    });
+    expect(shape(read)).toBe("row(P,b)");
+    expect(sizesOf(read)).toEqual([0.67, 0.33]);
+  });
+
+  test("the first version's chat beside the page reads as a row", () => {
+    const stored = parseStoredWorkbench({
+      side: { workspaceId: W, sessionId: CHAT_A },
+      swapped: true,
+      width: 520,
+    });
+    const tree = stored.byWorkspace[W]!;
+    expect(shape(tree).replace(/p[a-z0-9]+/, "a")).toBe("row(a,P)");
+    expect(leaves(tree)[0]!.item).toEqual(chat(CHAT_A));
+    expect(parseStoredWorkbench({ side: null, swapped: false }).byWorkspace).toEqual({});
+  });
+});

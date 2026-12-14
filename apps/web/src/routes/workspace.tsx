@@ -822,7 +822,7 @@ function AuthorizedWorkspaceShell({
           <RailProvider workspaceId={workspaceId}>
             {/* Chats side by side: shortcuts and menus act on the pane the
             person works in, so the workbench wraps the action system. */}
-            <WorkbenchProvider subjectId={context.accessContext.subjectId}>
+            <WorkbenchProvider subjectId={context.accessContext.subjectId} workspaceId={workspaceId}>
               <ActionsProvider>
                 {managementLocation ? (
                   <WorkspaceManagementShell

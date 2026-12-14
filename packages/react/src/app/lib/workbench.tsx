@@ -1,8 +1,9 @@
-// Chats side by side: the page's chat and one more beside it, as the person
-// arranges them. A host that has room for it (the web and desktop app) mounts
-// `WorkbenchProvider`; without it (embeds, phones) there is one pane and
-// "Open to the side" isn't offered. The arrangement is remembered per person
-// on this device.
+// Chats and apps side by side, as the person arranges them: the page (the
+// routed chat or app) is one pane among equals, and panes split left, right,
+// up or down, nested any way (lib/workbench-layout.ts). A host that has room
+// for it (the web and desktop app) mounts `WorkbenchProvider`; without it
+// (embeds, phones) there is one pane and "Open to the side" isn't offered.
+// The arrangement is remembered per person and workspace on this device.
 import type { ChatSession as Session } from "@opengeni/sdk";
 import {
   createContext,
@@ -12,26 +13,50 @@ import {
   useMemo,
   useRef,
   useState,
-  type Dispatch,
   type ReactNode,
   type SetStateAction,
 } from "react";
 
+import {
+  PAGE_PANE_ID,
+  SINGLE_PAGE,
+  closePagePane,
+  findLeaf,
+  fits,
+  followRoute,
+  isEntityId,
+  isSingle,
+  leafWithItem,
+  leaves,
+  movePane as moveLayoutPane,
+  newNodeId,
+  parseStoredWorkbench,
+  removePane,
+  replaceItem,
+  resizeSplit,
+  sameItem,
+  splitPane,
+  type DropZone,
+  type LayoutNode,
+  type PaneItem,
+  type StoredWorkbench,
+} from "./workbench-layout";
+
+export { isEntityId, PAGE_PANE_ID, type DropZone, type LayoutNode, type PaneItem };
+
 /** What a chat row carries while it is dragged: its id. */
 export const SESSION_DRAG_TYPE = "application/x-opengeni-session";
-/** And the workspace it is in, so a drop opens it there. */
+/** And the workspace it is in (an app's too), so a drop opens it there. */
 export const SESSION_WORKSPACE_DRAG_TYPE = "application/x-opengeni-session-workspace";
+/** What an app's sidebar row carries while it is dragged: its id. */
+export const APP_DRAG_TYPE = "application/x-opengeni-app";
+/** What a pane's header carries while it is dragged: the pane's id. */
+export const PANE_DRAG_TYPE = "application/x-opengeni-pane";
 
-const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Whether a value is shaped like a chat or workspace id. Ids from a drop
- * (any page can start a drag) or from storage go into API paths, so only
- * these are used.
- */
-export function isEntityId(value: unknown): value is string {
-  return typeof value === "string" && ID.test(value);
-}
+/** A dragged thing the workbench can open, read on drop. */
+export type WorkbenchDrag =
+  | { kind: "item"; item: PaneItem; workspaceId: string | null }
+  | { kind: "pane"; paneId: string };
 
 /** The chat a drop carries, or null when it carries none this app opens. */
 export function readSessionDrag(
@@ -43,108 +68,127 @@ export function readSessionDrag(
   return { sessionId, workspaceId: isEntityId(workspaceId) ? workspaceId : null };
 }
 
-export type WorkbenchPane = "main" | "side";
-
-export type SideChat = { workspaceId: string; sessionId: string };
-
-export type WorkbenchLayout = {
-  side: SideChat | null;
-  /** The side chat is on the left of the page's chat. */
-  swapped: boolean;
-  /** The side pane's width in CSS pixels. */
-  width: number;
-};
-
-export const SIDE_PANE_MIN_WIDTH = 360;
-export const SIDE_PANE_DEFAULT_WIDTH = 520;
-/** The page's chat keeps at least this much beside the side pane. */
-export const MAIN_PANE_MIN_WIDTH = 420;
-
-/** The side pane's width: the person's choice, kept within the room there is. */
-export function sidePaneWidth(chosen: number, maxWidth: number): number {
-  const upper = Math.max(SIDE_PANE_MIN_WIDTH, maxWidth);
-  return Math.min(Math.max(chosen, SIDE_PANE_MIN_WIDTH), upper);
+/**
+ * What a drop carries for the workbench: a pane, a chat or an app (a Site
+ * row's JSON payload names its app as `siteId`). Ids from a drop (any page
+ * can start a drag) go into API paths, so only id-shaped ones are used.
+ */
+export function readWorkbenchDrag(
+  dataTransfer: Pick<DataTransfer, "getData" | "types">,
+): WorkbenchDrag | null {
+  const types = Array.from(dataTransfer.types);
+  if (types.includes(PANE_DRAG_TYPE)) {
+    const paneId = dataTransfer.getData(PANE_DRAG_TYPE);
+    return /^[a-z0-9-]{1,40}$/i.test(paneId) ? { kind: "pane", paneId } : null;
+  }
+  const workspace = dataTransfer.getData(SESSION_WORKSPACE_DRAG_TYPE);
+  const workspaceId = isEntityId(workspace) ? workspace.toLowerCase() : null;
+  const chat = readSessionDrag(dataTransfer);
+  if (chat)
+    return {
+      kind: "item",
+      item: { kind: "chat", sessionId: chat.sessionId.toLowerCase() },
+      workspaceId,
+    };
+  let appId = types.includes(APP_DRAG_TYPE) ? dataTransfer.getData(APP_DRAG_TYPE) : "";
+  if (!isEntityId(appId) && types.includes(SITE_ROW_DRAG_TYPE)) {
+    try {
+      const site = JSON.parse(dataTransfer.getData(SITE_ROW_DRAG_TYPE)) as { siteId?: unknown };
+      appId = typeof site?.siteId === "string" ? site.siteId : "";
+    } catch {
+      appId = "";
+    }
+  }
+  return isEntityId(appId)
+    ? { kind: "item", item: { kind: "app", appId: appId.toLowerCase() }, workspaceId }
+    : null;
 }
 
-const DEFAULT_LAYOUT: WorkbenchLayout = {
-  side: null,
-  swapped: false,
-  width: SIDE_PANE_DEFAULT_WIDTH,
-};
+/** A Site row's drag type (components/rail/site-session-group-heading.tsx). */
+const SITE_ROW_DRAG_TYPE = "application/x-opengeni-site";
+
+/** Whether a drag carries something the workbench opens: a chat, an app or a pane. */
+export function dragCarriesWorkbenchItem(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false;
+  const types = Array.from(dataTransfer.types);
+  return [SESSION_DRAG_TYPE, APP_DRAG_TYPE, SITE_ROW_DRAG_TYPE, PANE_DRAG_TYPE].some((type) =>
+    types.includes(type),
+  );
+}
+
+/** A chat to open beside the page. */
+export type SideChat = { workspaceId: string; sessionId: string };
 
 function storageKey(subjectId: string | null): string {
   return `opengeni.workbench:${subjectId ?? "anonymous"}`;
 }
 
-/** The remembered layout, or the default for anything unreadable. */
-export function readWorkbenchLayout(subjectId: string | null): WorkbenchLayout {
+/** The remembered arrangement, or none for anything unreadable. */
+export function readStoredWorkbench(subjectId: string | null): StoredWorkbench {
   try {
     const raw = window.localStorage.getItem(storageKey(subjectId));
-    if (!raw) return DEFAULT_LAYOUT;
-    const value = JSON.parse(raw) as Partial<WorkbenchLayout> | null;
-    const side =
-      value?.side && isEntityId(value.side.workspaceId) && isEntityId(value.side.sessionId)
-        ? { workspaceId: value.side.workspaceId, sessionId: value.side.sessionId }
-        : null;
-    const width =
-      typeof value?.width === "number" && Number.isFinite(value.width)
-        ? Math.max(SIDE_PANE_MIN_WIDTH, Math.round(value.width))
-        : SIDE_PANE_DEFAULT_WIDTH;
-    return { side, swapped: value?.swapped === true, width };
+    return parseStoredWorkbench(raw ? JSON.parse(raw) : null);
   } catch {
-    return DEFAULT_LAYOUT;
+    return { v: 2, byWorkspace: {} };
   }
 }
 
-function writeWorkbenchLayout(subjectId: string | null, layout: WorkbenchLayout): void {
+function writeStoredWorkbench(subjectId: string | null, stored: StoredWorkbench): void {
   try {
-    window.localStorage.setItem(storageKey(subjectId), JSON.stringify(layout));
+    window.localStorage.setItem(storageKey(subjectId), JSON.stringify(stored));
   } catch {
-    // Storage can be off (private windows); the layout then lasts this visit.
+    // Storage can be off (private windows); the arrangement then lasts this visit.
   }
 }
-
-/** Opens a chat where "the side" is on the current page (an app's own chat panel). */
-export type SideOpener = (chat: SideChat) => void;
 
 export type Workbench = {
-  layout: WorkbenchLayout;
+  workspaceId: string;
+  /** This workspace's arrangement. */
+  layout: LayoutNode;
+  /** Changes the arrangement (kept for next time). */
+  change: (next: (current: LayoutNode) => LayoutNode) => void;
   /**
-   * Open a chat beside the page's chat (or in the page's own side, see
-   * `useSideOpener`); `at` puts the side pane on that side of the page's chat.
+   * Opens `item` at `zone` of pane `target`: in a new pane at that edge, or
+   * at the centre in place of what the pane shows. An item another pane
+   * already shows moves there instead. Not for the page's centre, which the
+   * caller opens by navigating.
    */
-  openToSide: (chat: SideChat, options?: { at?: "left" | "right" }) => void;
-  closeSide: () => void;
-  swap: () => void;
-  setWidth: (width: number) => void;
+  open: (item: PaneItem, target: string, zone: DropZone) => void;
+  /** Opens a chat beside the pane in use (or shows the pane that has it). */
+  openToSide: (chat: SideChat) => void;
+  /** Closes a pane other than the page's. */
+  closePane: (id: string) => void;
+  /**
+   * Closes the page's pane: its neighbour takes its place and becomes the
+   * page. Returns what the page should now open, or null when it's alone.
+   */
+  closePagePane: () => PaneItem | null;
+  movePane: (id: string, target: string, zone: DropZone) => void;
+  resize: (splitId: string, sizes: number[]) => void;
   /** The pane the person last worked in; shortcuts and menus act on it. */
-  focused: WorkbenchPane;
-  focusPane: (pane: WorkbenchPane) => void;
+  focused: string;
+  focusPane: (id: string) => void;
   /** Reads the focused pane without re-rendering (for event routing). */
-  focusedPaneRef: () => WorkbenchPane;
-  /** The side chat as its pane last read it. */
-  sideSession: Session | null;
-  setSideSession: Dispatch<SetStateAction<Session | null>>;
+  focusedPaneRef: () => string;
+  /** Each chat pane's chat, as the pane last read it. */
+  paneSessions: Readonly<Record<string, Session | null>>;
+  setPaneSession: (id: string, session: SetStateAction<Session | null>) => void;
   /**
-   * A page with its own side (an app's chat panel) takes "Open to the side"
-   * while shown; the newest one registered does. Returns its unregister.
+   * Whether the panes are shown (the shell reports it: a page that can be
+   * split, with room for the arrangement).
    */
-  registerPageOpener: (opener: SideOpener) => () => void;
-  /** Whether the current page has its own side (`useSideOpener`). */
-  pageHasSide: boolean;
-  /** Whether the current page shows a side pane (the shell reports it). */
-  sideShown: boolean;
-  setSideShown: (shown: boolean) => void;
-  /** Whether the current page has room for a side chat (the shell reports it). */
-  sideRoom: boolean;
-  setSideRoom: (room: boolean) => void;
+  splitShown: boolean;
+  setSplitShown: (shown: boolean) => void;
+  /** The room the panes have, in CSS pixels (the shell reports it). */
+  room: { width: number; height: number } | null;
+  setRoom: (room: { width: number; height: number } | null) => void;
 };
 
 const WorkbenchContext = createContext<Workbench | null>(null);
 
 /**
  * Only what a chat row needs for "Open to the side", apart from the rest, so
- * the sidebar's rows don't re-render as the panes change focus or the chat
+ * the sidebar's rows don't re-render as the panes change focus or a chat
  * beside updates.
  */
 export type OpenToSideAction = {
@@ -155,127 +199,221 @@ export type OpenToSideAction = {
 
 const OpenToSideContext = createContext<OpenToSideAction | null>(null);
 
+const NO_SESSIONS: Readonly<Record<string, Session | null>> = {};
+
 export function WorkbenchProvider(props: {
-  /** The person whose layout this is; each person's is kept apart. */
+  /** The person whose arrangement this is; each person's is kept apart. */
   subjectId: string | null;
+  /** The workspace on screen; each workspace has its own arrangement. */
+  workspaceId?: string | undefined;
   children?: ReactNode;
 }) {
   const subjectId = props.subjectId;
-  const [layout, setLayout] = useState<WorkbenchLayout>(() => readWorkbenchLayout(subjectId));
+  const workspaceId = (props.workspaceId ?? "").toLowerCase();
+  const [stored, setStored] = useState<StoredWorkbench>(() => readStoredWorkbench(subjectId));
   const loadedFor = useRef(subjectId);
   useEffect(() => {
     if (loadedFor.current === subjectId) return;
     loadedFor.current = subjectId;
-    setLayout(readWorkbenchLayout(subjectId));
+    setStored(readStoredWorkbench(subjectId));
   }, [subjectId]);
-  const update = useCallback((patch: (current: WorkbenchLayout) => WorkbenchLayout) => {
-    setLayout((current) => {
-      const next = patch(current);
-      if (next === current) return current;
-      writeWorkbenchLayout(loadedFor.current, next);
-      return next;
+  const workspaceRef = useRef(workspaceId);
+  workspaceRef.current = workspaceId;
+  const layout = stored.byWorkspace[workspaceId] ?? SINGLE_PAGE;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const change = useCallback((next: (current: LayoutNode) => LayoutNode) => {
+    const workspace = workspaceRef.current;
+    setStored((current) => {
+      const before = current.byWorkspace[workspace] ?? SINGLE_PAGE;
+      const after = next(before);
+      if (after === before) return current;
+      const byWorkspace = { ...current.byWorkspace };
+      if (isSingle(after)) delete byWorkspace[workspace];
+      else byWorkspace[workspace] = after;
+      const updated: StoredWorkbench = { v: 2, byWorkspace };
+      writeStoredWorkbench(loadedFor.current, updated);
+      return updated;
     });
   }, []);
-  const [focused, setFocused] = useState<WorkbenchPane>("main");
-  const focusedRef = useRef<WorkbenchPane>("main");
-  const focusPane = useCallback((pane: WorkbenchPane) => {
-    if (focusedRef.current === pane) return;
-    focusedRef.current = pane;
-    setFocused(pane);
+  const [focused, setFocused] = useState<string>(PAGE_PANE_ID);
+  const focusedRef = useRef<string>(PAGE_PANE_ID);
+  const focusPane = useCallback((id: string) => {
+    if (focusedRef.current === id) return;
+    focusedRef.current = id;
+    setFocused(id);
   }, []);
   const focusedPaneRef = useCallback(() => focusedRef.current, []);
-  const [sideSession, setSideSession] = useState<Session | null>(null);
-  const [sideShown, setSideShown] = useState(false);
-  const [sideRoom, setSideRoom] = useState(false);
-  const pageOpeners = useRef<SideOpener[]>([]);
-  const [pageHasSide, setPageHasSide] = useState(false);
-  const registerPageOpener = useCallback((opener: SideOpener) => {
-    pageOpeners.current = [...pageOpeners.current, opener];
-    setPageHasSide(true);
-    return () => {
-      pageOpeners.current = pageOpeners.current.filter((each) => each !== opener);
-      setPageHasSide(pageOpeners.current.length > 0);
-    };
+  const [paneSessions, setPaneSessions] = useState(NO_SESSIONS);
+  const setPaneSession = useCallback((id: string, action: SetStateAction<Session | null>) => {
+    setPaneSessions((current) => {
+      const before = current[id] ?? null;
+      const session = typeof action === "function" ? action(before) : action;
+      return session === before && id in current ? current : { ...current, [id]: session };
+    });
   }, []);
-  const openToSide = useCallback(
-    (chat: SideChat, options?: { at?: "left" | "right" }) => {
-      const pageOpener = pageOpeners.current.at(-1);
-      if (pageOpener) {
-        pageOpener(chat);
+  const [splitShown, setSplitShown] = useState(false);
+  const [room, setRoomState] = useState<{ width: number; height: number } | null>(null);
+  const roomRef = useRef(room);
+  roomRef.current = room;
+  const setRoom = useCallback((next: { width: number; height: number } | null) => {
+    setRoomState((current) =>
+      current?.width === next?.width && current?.height === next?.height ? current : next,
+    );
+  }, []);
+  const shownRef = useRef(splitShown);
+  shownRef.current = splitShown;
+  // A split that doesn't fit the room isn't made.
+  const roomFor = useCallback((next: LayoutNode | null): next is LayoutNode => {
+    const size = roomRef.current;
+    return next !== null && size !== null && fits(next, size.width, size.height);
+  }, []);
+  const open = useCallback(
+    (item: PaneItem, target: string, zone: DropZone) => {
+      const current = layoutRef.current;
+      const existing = leafWithItem(current, item);
+      if (existing) {
+        if (existing.id === target) {
+          focusPane(existing.id);
+          return;
+        }
+        const moved = moveLayoutPane(current, existing.id, target, zone);
+        if (roomFor(moved)) {
+          change(() => moved);
+          focusPane(existing.id);
+        }
         return;
       }
-      const swapped = options?.at === undefined ? undefined : options.at === "left";
-      update((current) =>
-        current.side?.sessionId === chat.sessionId &&
-        current.side.workspaceId === chat.workspaceId &&
-        (swapped === undefined || swapped === current.swapped)
-          ? current
-          : {
-              ...current,
-              side: { workspaceId: chat.workspaceId, sessionId: chat.sessionId },
-              swapped: swapped ?? current.swapped,
-            },
-      );
-      focusPane("side");
+      if (zone === "center") {
+        if (target === PAGE_PANE_ID || !findLeaf(current, target)) return;
+        change((latest) => replaceItem(latest, target, item));
+        focusPane(target);
+        return;
+      }
+      const id = newNodeId();
+      const next = splitPane(current, target, zone, { type: "pane", id, item });
+      if (!roomFor(next) || leaves(next).length > 6) return;
+      change(() => next);
+      focusPane(id);
     },
-    [focusPane, update],
+    [change, focusPane, roomFor],
   );
-  const closeSide = useCallback(() => {
-    update((current) => (current.side ? { ...current, side: null } : current));
-    setSideSession(null);
-    focusPane("main");
-  }, [focusPane, update]);
-  const swap = useCallback(
-    () => update((current) => ({ ...current, swapped: !current.swapped })),
-    [update],
+  const openToSide = useCallback(
+    (chat: SideChat) => {
+      if (chat.workspaceId.toLowerCase() !== workspaceRef.current) return;
+      const item: PaneItem = { kind: "chat", sessionId: chat.sessionId.toLowerCase() };
+      const current = layoutRef.current;
+      const existing = leafWithItem(current, item);
+      if (existing) {
+        focusPane(existing.id);
+        return;
+      }
+      const from = findLeaf(current, focusedRef.current) ?? findLeaf(current, PAGE_PANE_ID)!;
+      const id = newNodeId();
+      const leaf = { type: "pane" as const, id, item };
+      const beside = splitPane(current, from.id, "right", leaf);
+      if (roomFor(beside) && leaves(beside).length <= 6) {
+        change(() => beside);
+        focusPane(id);
+        return;
+      }
+      // No room for another pane: the chat takes the place of the one beside.
+      const other =
+        from.id !== PAGE_PANE_ID
+          ? from
+          : leaves(current).find((each) => each.id !== PAGE_PANE_ID);
+      if (!other) return;
+      change((latest) => replaceItem(latest, other.id, item));
+      focusPane(other.id);
+    },
+    [change, focusPane, roomFor],
   );
-  const setWidth = useCallback(
-    (width: number) =>
-      update((current) =>
-        current.width === Math.round(width) ? current : { ...current, width: Math.round(width) },
-      ),
-    [update],
+  const closePane = useCallback(
+    (id: string) => {
+      change((current) => removePane(current, id));
+      setPaneSessions((current) => {
+        if (!(id in current)) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      if (focusedRef.current === id) focusPane(PAGE_PANE_ID);
+    },
+    [change, focusPane],
   );
-  // A side chat that isn't shown can't be the focused one.
+  const closePage = useCallback((): PaneItem | null => {
+    const closed = closePagePane(layoutRef.current);
+    if (!closed) return null;
+    change(() => closed.root);
+    focusPane(PAGE_PANE_ID);
+    return closed.promoted;
+  }, [change, focusPane]);
+  const movePane = useCallback(
+    (id: string, target: string, zone: DropZone) => {
+      const moved = moveLayoutPane(layoutRef.current, id, target, zone);
+      if (moved === layoutRef.current || !roomFor(moved)) return;
+      change(() => moved);
+      focusPane(id);
+    },
+    [change, focusPane, roomFor],
+  );
+  const resize = useCallback(
+    (splitId: string, sizes: number[]) => change((current) => resizeSplit(current, splitId, sizes)),
+    [change],
+  );
+  // A pane that isn't shown can't be the focused one: once the panes hide,
+  // or when the focused pane leaves the arrangement. (A pane just opened is
+  // focused before the shell reports the panes shown.)
   useEffect(() => {
-    if (!sideShown) focusPane("main");
-  }, [focusPane, sideShown]);
+    if (!findLeaf(layout, focusedRef.current)) focusPane(PAGE_PANE_ID);
+  }, [focusPane, layout]);
+  const wasShown = useRef(splitShown);
+  useEffect(() => {
+    if (wasShown.current && !splitShown) focusPane(PAGE_PANE_ID);
+    wasShown.current = splitShown;
+  }, [focusPane, splitShown]);
   const value = useMemo<Workbench>(
     () => ({
+      workspaceId,
       layout,
+      change,
+      open,
       openToSide,
-      closeSide,
-      swap,
-      setWidth,
+      closePane,
+      closePagePane: closePage,
+      movePane,
+      resize,
       focused,
       focusPane,
       focusedPaneRef,
-      sideSession,
-      setSideSession,
-      registerPageOpener,
-      pageHasSide,
-      sideShown,
-      setSideShown,
-      sideRoom,
-      setSideRoom,
+      paneSessions,
+      setPaneSession,
+      splitShown,
+      setSplitShown,
+      room,
+      setRoom,
     }),
     [
-      closeSide,
+      change,
+      closePage,
+      closePane,
       focusPane,
       focused,
       focusedPaneRef,
       layout,
+      movePane,
+      open,
       openToSide,
-      pageHasSide,
-      registerPageOpener,
-      setWidth,
-      sideRoom,
-      sideSession,
-      sideShown,
-      swap,
+      paneSessions,
+      resize,
+      room,
+      setPaneSession,
+      setRoom,
+      splitShown,
+      workspaceId,
     ],
   );
-  const openAvailable = sideRoom || pageHasSide;
+  const openAvailable = canOpenToSide(value);
   const openAction = useMemo<OpenToSideAction>(
     () => ({ openToSide, available: openAvailable }),
     [openAvailable, openToSide],
@@ -298,41 +436,55 @@ export function useOpenToSideAction(): OpenToSideAction | null {
 }
 
 /**
- * While a page with its own side is shown (an app beside its chat), "Open to
- * the side" and dropping a chat open the chat there instead.
+ * Whether "Open to the side" can open a chat on the current page: the page
+ * can be split and there is room for another pane, or one beside to use.
  */
-export function useSideOpener(opener: SideOpener | null): void {
-  const workbench = useWorkbench();
-  const latest = useRef(opener);
-  latest.current = opener;
-  const registerPageOpener = workbench?.registerPageOpener;
-  const active = opener !== null;
-  useEffect(() => {
-    if (!registerPageOpener || !active) return;
-    return registerPageOpener((chat) => latest.current?.(chat));
-  }, [active, registerPageOpener]);
+export function canOpenToSide(
+  workbench: Pick<Workbench, "layout" | "room" | "splitShown" | "focused">,
+): boolean {
+  const room = workbench.room;
+  if (!room) return false;
+  if (!isSingle(workbench.layout) && !workbench.splitShown) return false;
+  const from = findLeaf(workbench.layout, workbench.focused) ?? findLeaf(workbench.layout, PAGE_PANE_ID);
+  if (!from) return false;
+  const probe = splitPane(workbench.layout, from.id, "right", {
+    type: "pane",
+    id: "probe",
+    item: { kind: "chat", sessionId: "00000000-0000-4000-8000-000000000000" },
+  });
+  return (probe !== null && fits(probe, room.width, room.height)) || !isSingle(workbench.layout);
 }
 
-/** Whether "Open to the side" can open a chat on the current page. */
-export function canOpenToSide(workbench: Workbench): boolean {
-  return workbench.sideRoom || workbench.pageHasSide;
+/** The item a page address shows: a chat, an app (or its Site view). */
+export function routeItemOf(pathname: string): PaneItem | null {
+  const chat = /^\/workspaces\/[^/]+\/sessions\/([^/]+)\/?$/.exec(pathname)?.[1];
+  if (chat && isEntityId(chat)) return { kind: "chat", sessionId: chat.toLowerCase() };
+  const app = /^\/workspaces\/[^/]+\/(?:apps|sites)\/([^/]+)(?:\/|$)/.exec(pathname)?.[1];
+  if (app && isEntityId(app)) return { kind: "app", appId: app.toLowerCase() };
+  return null;
 }
 
-/** Whether a drag carries a chat that can open to the side. */
-export function dragCarriesChat(dataTransfer: DataTransfer | null): boolean {
-  return Boolean(dataTransfer && Array.from(dataTransfer.types).includes(SESSION_DRAG_TYPE));
+/**
+ * Whether a page shows beside other panes: chats (a new chat's page too)
+ * and apps. Other pages (settings, lists) fill the canvas, and the
+ * arrangement comes back with the next chat or app.
+ */
+export function pageCanSplit(pathname: string): boolean {
+  return (
+    /^\/workspaces\/[^/]+\/sessions\/?$/.test(pathname) || routeItemOf(pathname) !== null
+  );
 }
 
 const SIDE_RETURN_KEY = "opengeni:workbench:side-return";
 const SIDE_RETURN_TTL_MS = 30 * 60_000;
 
 /**
- * The chat beside is leaving the page for a sign-in or checkout that comes
- * back to it opened alone: remember the page's chat to put back beside it.
+ * A chat in a pane is leaving the page for a sign-in or checkout that comes
+ * back to it opened alone: remember what the page showed, to put it back.
  */
 export function rememberSideReturn(entry: {
   workspaceId: string;
-  pageChatId: string;
+  page: PaneItem;
   sideChatId: string;
 }): void {
   try {
@@ -343,67 +495,83 @@ export function rememberSideReturn(entry: {
 }
 
 /**
- * On the chat beside's return, opened alone: the chat that was on the page,
- * to put back beside it. Read once; anything else is forgotten.
+ * On that chat's return, opened alone: what the page showed before, to put
+ * back. Read once; anything else is forgotten.
  */
-export function takeSideReturn(workspaceId: string, chatId: string): string | null {
+export function takeSideReturn(workspaceId: string, chatId: string): PaneItem | null {
   try {
     const raw = sessionStorage.getItem(SIDE_RETURN_KEY);
     if (raw === null) return null;
     sessionStorage.removeItem(SIDE_RETURN_KEY);
     const entry = JSON.parse(raw) as Record<string, unknown>;
+    const page = entry.page as Record<string, unknown> | null | undefined;
+    const item: PaneItem | null =
+      page?.kind === "chat" && isEntityId(page.sessionId)
+        ? { kind: "chat", sessionId: page.sessionId.toLowerCase() }
+        : page?.kind === "app" && isEntityId(page.appId)
+          ? { kind: "app", appId: page.appId.toLowerCase() }
+          : null;
     if (
       entry.workspaceId !== workspaceId ||
       entry.sideChatId !== chatId ||
       typeof entry.at !== "number" ||
       Date.now() - entry.at > SIDE_RETURN_TTL_MS ||
-      !isEntityId(entry.pageChatId) ||
-      entry.pageChatId === chatId
+      !item ||
+      sameItem(item, { kind: "chat", sessionId: chatId.toLowerCase() })
     )
       return null;
-    return entry.pageChatId;
+    return item;
   } catch {
     return null;
   }
 }
 
 /**
- * On each arrival on a chat page: back from a sign-in the chat beside
- * started, the chat that was on the page goes back beside it; otherwise a
- * chat beside that is now the page's own chat leaves the side. The note is
- * read once per arrival, kept in a ref so StrictMode's second effect run (or a
- * layout change from another tab) can't lose it.
+ * Keeps the panes in step with the page: when the page opens something
+ * another pane already shows, the page takes that pane's place and what the
+ * page showed goes where the page was (see `followRoute`). Back from a
+ * sign-in a chat in a pane started, what the page showed then comes back
+ * beside it. Run on each arrival; StrictMode's second run changes nothing.
  */
-export function useSideArrival({
+export function useWorkbenchRoute({
   workbench,
-  workspaceId,
-  routeChatId,
-  sideIsPageChat,
+  pathname,
 }: {
-  workbench: Pick<Workbench, "openToSide" | "closeSide"> | null | undefined;
-  workspaceId: string;
-  routeChatId: string | null;
-  sideIsPageChat: boolean;
+  workbench: Pick<Workbench, "change" | "workspaceId"> | null | undefined;
+  pathname: string;
 }): void {
-  const arrival = useRef<{ key: string; back: string | null; applied: boolean } | null>(null);
-  const openToSide = workbench?.openToSide;
-  const closeSide = workbench?.closeSide;
-  const active = Boolean(workbench);
+  const routeItem = routeItemOf(pathname);
+  const key = routeItem
+    ? routeItem.kind === "chat"
+      ? `chat:${routeItem.sessionId}`
+      : `app:${routeItem.appId}`
+    : null;
+  const previous = useRef<{ workspaceId: string; item: PaneItem | null } | null>(null);
+  const change = workbench?.change;
+  const workspaceId = workbench?.workspaceId ?? null;
   useEffect(() => {
-    if (!active || !routeChatId) return;
-    const key = `${workspaceId}:${routeChatId}`;
-    let current = arrival.current;
-    if (current?.key !== key) {
-      current = { key, back: takeSideReturn(workspaceId, routeChatId), applied: false };
-      arrival.current = current;
-    }
-    if (current.back) {
-      if (!current.applied) {
-        current.applied = true;
-        openToSide?.({ workspaceId, sessionId: current.back });
-      }
-      return;
-    }
-    if (sideIsPageChat) closeSide?.();
-  }, [active, closeSide, openToSide, routeChatId, sideIsPageChat, workspaceId]);
+    if (!change || workspaceId === null) return;
+    const before = previous.current?.workspaceId === workspaceId ? previous.current.item : null;
+    previous.current = { workspaceId, item: routeItem };
+    if (!routeItem) return;
+    const returned =
+      before === null && routeItem.kind === "chat"
+        ? takeSideReturn(workspaceId, routeItem.sessionId)
+        : null;
+    change((current) => {
+      const next = followRoute(current, routeItem, before ?? returned);
+      // Back from a sign-in whose arrangement is gone: what the page showed
+      // comes back beside it all the same.
+      if (next === current && returned && !leafWithItem(current, returned))
+        return (
+          splitPane(current, PAGE_PANE_ID, "right", {
+            type: "pane",
+            id: newNodeId(),
+            item: returned,
+          }) ?? current
+        );
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [change, key, workspaceId]);
 }

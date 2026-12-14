@@ -29,7 +29,8 @@ import { requestSessionSearch } from "../session-search-route";
 import { requestSessionComposerFocus } from "../session-focus";
 import { useSessionUiFeature } from "../session-ui-features";
 import { useUiEventTarget } from "../ui-events";
-import { useWorkbench } from "../workbench";
+import { PAGE_PANE_ID, useWorkbench } from "../workbench";
+import { findLeaf } from "../workbench-layout";
 import { t } from "../console-text";
 import { isPersonalWorkspace, navigableWorkspaces } from "../managed-self-context";
 import { workspacesByOrganization } from "../org";
@@ -197,16 +198,20 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const routeMeetingId = /\/meetings\/([^/]+)/.exec(pathname)?.[1] ?? null;
   const meetingOnScreen = useMeetingOnScreen(uiEvents);
   const toggleModelPicker = useComposerModelPicker(uiEvents);
-  // With two chats side by side, chat actions act on the one the person
-  // works in (lib/workbench.tsx).
+  // With chats side by side, chat actions act on the one the person works
+  // in (lib/workbench.tsx).
   const workbench = useWorkbench();
+  const focusedLeaf =
+    workbench?.splitShown && workbench.focused !== PAGE_PANE_ID
+      ? findLeaf(workbench.layout, workbench.focused)
+      : null;
+  const focusedSession = focusedLeaf ? workbench?.paneSessions[focusedLeaf.id] : null;
   const sideChat =
-    workbench?.sideShown &&
-    workbench.focused === "side" &&
-    workbench.sideSession &&
-    workbench.sideSession.id === workbench.layout.side?.sessionId &&
-    workbench.sideSession.workspaceId === workspaceId
-      ? workbench.sideSession
+    focusedLeaf?.item?.kind === "chat" &&
+    focusedSession &&
+    focusedSession.id === focusedLeaf.item.sessionId &&
+    focusedSession.workspaceId === workspaceId
+      ? focusedSession
       : null;
   const pageChat =
     app.session && app.session.id === routeChatId && app.session.workspaceId === workspaceId

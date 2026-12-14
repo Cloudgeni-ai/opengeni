@@ -129,6 +129,8 @@ import { repliesMuteLabel, type SessionRepliesMute } from "../../lib/inbox";
 import { labelEffort, type IntelligenceEffort } from "../../lib/session-tools";
 import type { LatencyMode, Session } from "../../types";
 import { usePage } from "../../lib/navigation";
+import { paneDragProps, usePaneChrome } from "../../lib/workbench-pane";
+import { PaneCloseButton } from "./pane-close-button";
 import { SessionAvatar } from "../session/session-avatar";
 import {
   SessionProfileEditorDialog,
@@ -373,6 +375,10 @@ export function SessionHeader({
   const [grantAdminOpen, setGrantAdminOpen] = useState(false);
   const shareLinksFeature = useSessionUiFeature("shareLinks");
   const calm = useSessionUiFeature("workbench");
+  // Side by side with other panes: the header ends with close and moves its
+  // pane when dragged. Share and the panel wait in "…", so every pane's
+  // header shows the same few controls.
+  const pane = usePaneChrome();
   // Only the person who started a top-level chat can share it; the server
   // decides whether links are on at all and says so in the dialog.
   const canShare =
@@ -461,6 +467,7 @@ export function SessionHeader({
   const inMenu = (part: SessionHeaderPart) =>
     calm
       ? CALM_HEADER_MENU_PARTS.has(part) ||
+        (pane !== null && part === "panel") ||
         (!CALM_HEADER_PINNED_PARTS.has(part) && overflow.collapsed.has(part))
       : overflow.collapsed.has(part);
   const part = overflow.partRef;
@@ -500,8 +507,9 @@ export function SessionHeader({
     // needs its own surface + a crisp divider to look intentional (and it lifts
     // the dark bar a touch above the canvas too).
     <header
-      data-window-drag
+      data-window-drag={pane ? undefined : ""}
       data-titlebar
+      {...paneDragProps(pane, !rename.editing)}
       aria-hidden={coveredByWindowLayer || undefined}
       {...inertProps(coveredByWindowLayer)}
       className="@container/titlebar isolate flex min-h-14 min-w-0 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 pb-1 pl-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-left))] pr-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-right))] pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur supports-[backdrop-filter]:bg-canvas/65"
@@ -822,7 +830,7 @@ export function SessionHeader({
             <KeyRoundIcon className="size-4" />
           </Button>
         ) : null}
-        {calm ? (
+        {calm && !pane ? (
           // The chat's link, behind one quiet icon; phones keep it in "…". Who
           // can see the chat is beside the title.
           <Popover.Root open={sharePopoverOpen} onOpenChange={setSharePopoverOpen}>
@@ -999,7 +1007,7 @@ export function SessionHeader({
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem
-              className={calm ? "sm:hidden" : undefined}
+              className={calm && !pane ? "sm:hidden" : undefined}
               aria-keyshortcuts={copyLinkKeys?.ariaKeys}
               onSelect={() => void chatOps.copyLink(session)}
             >
@@ -1015,7 +1023,7 @@ export function SessionHeader({
             </DropdownMenuItem>
             {canShare ? (
               <DropdownMenuItem
-                className={calm ? "sm:hidden" : undefined}
+                className={calm && !pane ? "sm:hidden" : undefined}
                 onSelect={() => {
                   afterMenuClose.current = () => setShareOpen(true);
                 }}
@@ -1142,6 +1150,7 @@ export function SessionHeader({
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
+        {pane ? <PaneCloseButton onClose={pane.close} /> : null}
         {canShare && context ? (
           <ShareChatDialog
             client={context.client}

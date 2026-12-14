@@ -1029,6 +1029,10 @@ const config = defineConfig({
     // that allowance grew by 8 KB.
     // Main alone then measured 194,934 unused bytes for those pages, over
     // its own 176 KB; this branch measured 193,338, so it grew to 192 KB.
+    // On 14 Dec 2026 main measured 196,538 (70 bytes under). The workbench's
+    // split panes reshuffled the settings group's entry-aware merge so a
+    // 1.3 KB settings hook (use-focus-on-navigation) shares the chunk with
+    // line-tabs, which People loads: 197,806, so it grew to 200 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1073,7 +1077,7 @@ const config = defineConfig({
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 192 * 1024,
+          allowanceBytes: 200 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,

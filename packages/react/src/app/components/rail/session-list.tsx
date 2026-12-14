@@ -6048,6 +6048,11 @@ function SessionRow(props: {
   // chat, with the pointer still on its row), so the hover card gives way, as
   // tooltips do.
   const [hoverOpen, setHoverOpen] = useState(false);
+  // Dragging the row (to split it beside a pane) is no hover. The card stays
+  // closed from the drag's start until the pointer really moves over the row
+  // again: after a drop the browser reports the pointer entering the row it
+  // left, with no move, and the card would open there and stay.
+  const hoverHeld = useRef(false);
   useEffect(() => {
     if (!hoverOpen || typeof document === "undefined") return;
     const close = () => setHoverOpen(false);
@@ -6187,7 +6192,9 @@ function SessionRow(props: {
             openDelay={100}
             closeDelay={80}
             open={hoverOpen && !contextMenuOpen}
-            onOpenChange={(open) => setHoverOpen(open && !contextMenuOpen)}
+            onOpenChange={(open) =>
+              setHoverOpen(open && !contextMenuOpen && !hoverHeld.current)
+            }
           >
             <HoverCardTrigger asChild>
               <Link
@@ -6208,12 +6215,17 @@ function SessionRow(props: {
                     return;
                   }
                   event.stopPropagation();
+                  hoverHeld.current = true;
+                  setHoverOpen(false);
                   event.dataTransfer.effectAllowed = "move";
                   event.dataTransfer.setData(SESSION_DRAG_TYPE, props.session.id);
                   event.dataTransfer.setData(
                     SESSION_WORKSPACE_DRAG_TYPE,
                     props.session.workspaceId,
                   );
+                }}
+                onPointerMove={() => {
+                  hoverHeld.current = false;
                 }}
                 {...openPrefetch}
                 data-session-index={props.index}

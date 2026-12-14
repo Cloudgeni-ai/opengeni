@@ -86,7 +86,7 @@ import type { SiteViewArtifactsReturn } from "../lib/routes";
 import { sessionDisplayTitle } from "../lib/session-rename";
 import { sessionSiteOrigin } from "../lib/session-site-origin";
 import { SessionUiFeaturesOff, useSessionUiFeature } from "../lib/session-ui-features";
-import { useSideOpener, useWorkbench } from "../lib/workbench";
+import { useWorkbench } from "../lib/workbench";
 import {
   SITE_CHAT_DEFAULT_WIDTH,
   SITE_CHAT_MAX_WIDTH,
@@ -650,8 +650,6 @@ export function AppPageChat({
   workspaceId,
   siteId,
   live,
-  initialConversation,
-  onScreen,
   layout,
   updateLayout,
   open,
@@ -661,10 +659,6 @@ export function AppPageChat({
   workspaceId: string;
   siteId: string;
   live: SiteLiveVersion;
-  /** A chat to show first (one opened to the side before the panel was). */
-  initialConversation?: string | undefined;
-  /** Whether the app is on screen, not kept open behind another page. */
-  onScreen: boolean;
   layout: SiteChatPanelLayout;
   updateLayout: (patch: Partial<SiteChatPanelLayout>) => void;
   open: boolean;
@@ -674,7 +668,7 @@ export function AppPageChat({
   const { client, accessContext } = useAppContext();
   const canPublish = hasWorkspacePermission(accessContext, workspaceId, "artifacts:publish");
   const publication = useSitePublicationLink({ client, workspaceId, siteId });
-  const [conversation, setConversation] = useState<string | undefined>(initialConversation);
+  const [conversation, setConversation] = useState<string | undefined>(undefined);
   const choose = useCallback(
     (search: { conversation?: string }) => setConversation(search.conversation),
     [],
@@ -689,7 +683,6 @@ export function AppPageChat({
       site={site}
       retrySite={live.retry}
       canPublish={canPublish}
-      onScreen={onScreen}
       conversation={conversation}
       startNew={false}
       publishing={false}
@@ -988,7 +981,6 @@ function SiteChatPanel({
   agentModel,
   onEvent,
   choose,
-  onScreen = true,
 }: {
   workspaceId: string;
   siteId: string;
@@ -1022,8 +1014,6 @@ function SiteChatPanel({
    * hold it; by default the Site view's address does.
    */
   choose?: ((search: { conversation?: string }, replace?: boolean) => void) | undefined;
-  /** Whether the app is on screen; one kept open behind another page takes no side chats. */
-  onScreen?: boolean;
 }) {
   const context = useAppContext();
   const api = useAppApi();
@@ -1102,16 +1092,6 @@ function SiteChatPanel({
     [artifactsReturn, navigate, page, publishing, siteId, workspaceId],
   );
   const toSite = choose ?? toSiteRoute;
-  // "Open to the side" and a chat dropped on the page open it here.
-  useSideOpener(
-    anyChat && onScreen
-      ? (chat) => {
-          if (chat.workspaceId !== workspaceId) return;
-          onOpen(true);
-          toSite({ conversation: chat.sessionId });
-        }
-      : null,
-  );
 
   // A link may name a conversation that isn't this Site's (beside the app
   // only where any chat may be), or one since archived or deleted; fall back

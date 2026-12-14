@@ -1,0 +1,539 @@
+// The workbench's arrangement as a tree, as in editor groups: each pane holds
+// the page (the routed chat or app, always exactly one) or a chat or an app
+// of its own, and splits lay their children side by side ("row") or one above
+// the other ("column"), nested any way. Pure, so every change is testable.
+
+/** What a pane other than the page shows. Its workspace is its tree's. */
+export type PaneItem = { kind: "chat"; sessionId: string } | { kind: "app"; appId: string };
+
+/** The pane that shows the routed page. */
+export const PAGE_PANE_ID = "main";
+
+export type PaneLeaf = { type: "pane"; id: string; item: PaneItem | null };
+export type PaneSplit = {
+  type: "split";
+  id: string;
+  direction: "row" | "column";
+  children: LayoutNode[];
+  /** Each child's share of the split, summing to 1. */
+  sizes: number[];
+};
+export type LayoutNode = PaneLeaf | PaneSplit;
+
+export type Edge = "left" | "right" | "top" | "bottom";
+export type DropZone = Edge | "center";
+
+/** A pane keeps at least this much room; a split that would leave less isn't offered. */
+export const PANE_MIN_WIDTH = 320;
+export const PANE_MIN_HEIGHT = 220;
+/** At most this many panes at once. */
+export const MAX_PANES = 6;
+const MAX_DEPTH = 6;
+
+export const SINGLE_PAGE: PaneLeaf = { type: "pane", id: PAGE_PANE_ID, item: null };
+
+const ENTITY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NODE_ID = /^[a-z0-9-]{1,40}$/i;
+
+export function isEntityId(value: unknown): value is string {
+  return typeof value === "string" && ENTITY_ID.test(value);
+}
+
+let counter = 0;
+/** A fresh pane or split id. */
+export function newNodeId(prefix: "p" | "s" = "p"): string {
+  counter = (counter + 1) % 1_000_000;
+  return `${prefix}${Date.now().toString(36)}${counter.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function sameItem(a: PaneItem | null, b: PaneItem | null): boolean {
+  if (!a || !b) return false;
+  if (a.kind === "chat" && b.kind === "chat") return a.sessionId === b.sessionId;
+  if (a.kind === "app" && b.kind === "app") return a.appId === b.appId;
+  return false;
+}
+
+export function leaves(node: LayoutNode): PaneLeaf[] {
+  return node.type === "pane" ? [node] : node.children.flatMap(leaves);
+}
+
+export function findLeaf(node: LayoutNode, id: string): PaneLeaf | null {
+  return leaves(node).find((leaf) => leaf.id === id) ?? null;
+}
+
+/** The pane that shows `item`, if one does. */
+export function leafWithItem(node: LayoutNode, item: PaneItem): PaneLeaf | null {
+  return leaves(node).find((leaf) => sameItem(leaf.item, item)) ?? null;
+}
+
+export function isSingle(node: LayoutNode): boolean {
+  return node.type === "pane";
+}
+
+function normalize(sizes: number[]): number[] {
+  const clean = sizes.map((size) => (Number.isFinite(size) && size > 0 ? size : 0));
+  const total = clean.reduce((sum, size) => sum + size, 0);
+  if (total <= 0) return clean.map(() => 1 / clean.length);
+  return clean.map((size) => size / total);
+}
+
+/** A split with one child is that child; a child split in the same direction joins its parent. */
+function tidy(node: LayoutNode): LayoutNode {
+  if (node.type === "pane") return node;
+  const children: LayoutNode[] = [];
+  const sizes: number[] = [];
+  node.children.forEach((child, index) => {
+    const tidied = tidy(child);
+    const share = node.sizes[index] ?? 0;
+    if (tidied.type === "split" && tidied.direction === node.direction) {
+      tidied.children.forEach((grandchild, inner) => {
+        children.push(grandchild);
+        sizes.push(share * (tidied.sizes[inner] ?? 0));
+      });
+    } else {
+      children.push(tidied);
+      sizes.push(share);
+    }
+  });
+  if (children.length === 1) return children[0]!;
+  return { ...node, children, sizes: normalize(sizes) };
+}
+
+function mapNode(node: LayoutNode, visit: (node: LayoutNode) => LayoutNode | null): LayoutNode | null {
+  const replaced = visit(node);
+  if (replaced !== node) return replaced;
+  if (node.type === "pane") return node;
+  const mapped = node.children.map((child) => mapNode(child, visit));
+  const sizes = [...node.sizes];
+  // A removed child's room goes to its neighbour: the one before it, or else after.
+  mapped.forEach((child, index) => {
+    if (child) return;
+    const share = sizes[index] ?? 0;
+    sizes[index] = 0;
+    let before = index - 1;
+    while (before >= 0 && !mapped[before]) before -= 1;
+    let after = index + 1;
+    while (after < mapped.length && !mapped[after]) after += 1;
+    const to = before >= 0 ? before : after < mapped.length ? after : -1;
+    if (to >= 0) sizes[to] = (sizes[to] ?? 0) + share;
+  });
+  const children = mapped.filter((child): child is LayoutNode => child !== null);
+  if (children.length === 0) return null;
+  return {
+    ...node,
+    children,
+    sizes: normalize(sizes.filter((_, index) => mapped[index] !== null)),
+  };
+}
+
+/** Splits pane `targetId` at `edge`, putting `leaf` on that side; null when there's no such pane. */
+export function splitPane(
+  root: LayoutNode,
+  targetId: string,
+  edge: Edge,
+  leaf: PaneLeaf,
+): LayoutNode | null {
+  if (!findLeaf(root, targetId)) return null;
+  const direction: PaneSplit["direction"] = edge === "left" || edge === "right" ? "row" : "column";
+  const before = edge === "left" || edge === "top";
+  const next = mapNode(root, (node) => {
+    if (node.type !== "pane" || node.id !== targetId) return node;
+    return {
+      type: "split",
+      id: newNodeId("s"),
+      direction,
+      children: before ? [leaf, node] : [node, leaf],
+      sizes: [0.5, 0.5],
+    };
+  });
+  return next ? tidy(next) : null;
+}
+
+/** Removes pane `id`; its room goes to its neighbour. The page's pane can't be removed this way. */
+export function removePane(root: LayoutNode, id: string): LayoutNode {
+  if (id === PAGE_PANE_ID) return root;
+  const next = mapNode(root, (node) => (node.type === "pane" && node.id === id ? null : node));
+  return next ? tidy(next) : SINGLE_PAGE;
+}
+
+/** The pane that takes over when `id` closes: the nearest pane in its neighbour's room. */
+export function neighbourOf(root: LayoutNode, id: string): PaneLeaf | null {
+  const walk = (node: LayoutNode): PaneLeaf | null | undefined => {
+    if (node.type === "pane") return undefined;
+    const index = node.children.findIndex((child) => child.type === "pane" && child.id === id);
+    if (index >= 0) {
+      const sibling = node.children[index > 0 ? index - 1 : index + 1];
+      if (!sibling) return null;
+      const near = leaves(sibling);
+      return (index > 0 ? near.at(-1) : near[0]) ?? null;
+    }
+    for (const child of node.children) {
+      const found = walk(child);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return walk(root) ?? null;
+}
+
+/**
+ * Closes the page's pane: its neighbour becomes the page (the caller then
+ * opens the neighbour's item on the page). Null when the page is alone.
+ */
+export function closePagePane(root: LayoutNode): { root: LayoutNode; promoted: PaneItem } | null {
+  const neighbour = neighbourOf(root, PAGE_PANE_ID);
+  if (!neighbour?.item) return null;
+  const promoted = neighbour.item;
+  const removed = mapNode(root, (node) =>
+    node.type === "pane" && node.id === PAGE_PANE_ID ? null : node,
+  );
+  if (!removed) return null;
+  const next = mapNode(removed, (node) =>
+    node.type === "pane" && node.id === neighbour.id ? { ...SINGLE_PAGE } : node,
+  );
+  return next ? { root: tidy(next), promoted } : null;
+}
+
+/** Moves pane `id` to `zone` of pane `targetId`: beside it, or swapped with it at its centre. */
+export function movePane(
+  root: LayoutNode,
+  id: string,
+  targetId: string,
+  zone: DropZone,
+): LayoutNode {
+  if (id === targetId) return root;
+  const moving = findLeaf(root, id);
+  const target = findLeaf(root, targetId);
+  if (!moving || !target) return root;
+  if (zone === "center") return swapPanes(root, id, targetId);
+  const without = mapNode(root, (node) => (node.type === "pane" && node.id === id ? null : node));
+  if (!without) return root;
+  return splitPane(tidy(without), targetId, zone, moving) ?? root;
+}
+
+/** Swaps two panes' places. */
+export function swapPanes(root: LayoutNode, a: string, b: string): LayoutNode {
+  const first = findLeaf(root, a);
+  const second = findLeaf(root, b);
+  if (!first || !second || a === b) return root;
+  return (
+    mapNode(root, (node) => {
+      if (node.type !== "pane") return node;
+      if (node.id === a) return second;
+      if (node.id === b) return first;
+      return node;
+    }) ?? root
+  );
+}
+
+/** Puts `item` in pane `id` in place of what it showed. */
+export function replaceItem(root: LayoutNode, id: string, item: PaneItem): LayoutNode {
+  if (id === PAGE_PANE_ID) return root;
+  return (
+    mapNode(root, (node) => (node.type === "pane" && node.id === id ? { ...node, item } : node)) ??
+    root
+  );
+}
+
+/**
+ * The page now shows `routeItem`. Where another pane already showed it, the
+ * page takes that pane's place (so the item stays where it was on screen)
+ * and the item the page showed before goes where the page was, or that
+ * place closes when there was none.
+ */
+export function followRoute(
+  root: LayoutNode,
+  routeItem: PaneItem | null,
+  previousItem: PaneItem | null,
+): LayoutNode {
+  if (!routeItem) return root;
+  const shown = leafWithItem(root, routeItem);
+  if (!shown) return root;
+  const swapped = swapPanes(root, PAGE_PANE_ID, shown.id);
+  if (previousItem && !sameItem(previousItem, routeItem) && !leafWithItem(swapped, previousItem))
+    return replaceItem(swapped, shown.id, previousItem);
+  return removePane(swapped, shown.id);
+}
+
+/** Sets a split's shares. */
+export function resizeSplit(root: LayoutNode, splitId: string, sizes: number[]): LayoutNode {
+  return (
+    mapNode(root, (node) =>
+      node.type === "split" && node.id === splitId && sizes.length === node.children.length
+        ? { ...node, sizes: normalize(sizes) }
+        : node,
+    ) ?? root
+  );
+}
+
+/** The room a node needs at least. */
+export function minimumSize(node: LayoutNode): { width: number; height: number } {
+  if (node.type === "pane") return { width: PANE_MIN_WIDTH, height: PANE_MIN_HEIGHT };
+  const each = node.children.map(minimumSize);
+  return node.direction === "row"
+    ? {
+        width: each.reduce((sum, size) => sum + size.width, 0),
+        height: Math.max(...each.map((size) => size.height)),
+      }
+    : {
+        width: Math.max(...each.map((size) => size.width)),
+        height: each.reduce((sum, size) => sum + size.height, 0),
+      };
+}
+
+/** Whether `node` fits in `width` × `height`. */
+export function fits(node: LayoutNode, width: number, height: number): boolean {
+  const need = minimumSize(node);
+  return need.width <= width && need.height <= height;
+}
+
+export type PaneRect = { id: string; x: number; y: number; width: number; height: number };
+export type DividerRect = {
+  splitId: string;
+  /** The divider sits after this child. */
+  index: number;
+  direction: PaneSplit["direction"];
+  x: number;
+  y: number;
+  /** Its length along the split's other axis. */
+  length: number;
+  /** The split's own box, for resizing. */
+  box: { x: number; y: number; width: number; height: number };
+};
+
+/**
+ * Where each pane and divider goes in a `width` × `height` box. Shares are
+ * kept where they leave every child its minimum; otherwise the short child
+ * takes room from its siblings.
+ */
+export function layoutRects(
+  root: LayoutNode,
+  width: number,
+  height: number,
+): { panes: PaneRect[]; dividers: DividerRect[] } {
+  const panes: PaneRect[] = [];
+  const dividers: DividerRect[] = [];
+  const place = (node: LayoutNode, x: number, y: number, w: number, h: number) => {
+    if (node.type === "pane") {
+      panes.push({ id: node.id, x, y, width: w, height: h });
+      return;
+    }
+    const row = node.direction === "row";
+    const total = row ? w : h;
+    const mins = node.children.map((child) => {
+      const need = minimumSize(child);
+      return row ? need.width : need.height;
+    });
+    const lengths = fitShares(node.sizes, mins, total);
+    let offset = 0;
+    node.children.forEach((child, index) => {
+      const length = lengths[index]!;
+      if (row) place(child, x + offset, y, length, h);
+      else place(child, x, y + offset, w, length);
+      offset += length;
+      if (index < node.children.length - 1)
+        dividers.push({
+          splitId: node.id,
+          index,
+          direction: node.direction,
+          x: row ? x + offset : x,
+          y: row ? y : y + offset,
+          length: row ? h : w,
+          box: { x, y, width: w, height: h },
+        });
+    });
+  };
+  place(root, 0, 0, width, height);
+  return { panes, dividers };
+}
+
+/** Lengths for `shares` of `total`, each at least its minimum when there is room for all. */
+export function fitShares(shares: number[], mins: number[], total: number): number[] {
+  const lengths = shares.map((share) => share * total);
+  const minTotal = mins.reduce((sum, min) => sum + min, 0);
+  if (minTotal >= total) {
+    // Too little room for everyone: share it by need.
+    return mins.map((min) => (minTotal > 0 ? (min / minTotal) * total : total / mins.length));
+  }
+  // Raise the short ones to their minimum, taking it from the others in proportion.
+  for (let pass = 0; pass < lengths.length; pass += 1) {
+    let deficit = 0;
+    let spare = 0;
+    lengths.forEach((length, index) => {
+      if (length < mins[index]!) deficit += mins[index]! - length;
+      else spare += length - mins[index]!;
+    });
+    if (deficit <= 0.5) break;
+    lengths.forEach((length, index) => {
+      if (length < mins[index]!) lengths[index] = mins[index]!;
+      else lengths[index] = length - ((length - mins[index]!) / spare) * deficit;
+    });
+  }
+  return lengths;
+}
+
+/**
+ * The shares after dragging the divider after child `index` of a split to
+ * `position` (px from the split's start), keeping both neighbours' minimums.
+ */
+export function dragDivider(
+  split: PaneSplit,
+  index: number,
+  position: number,
+  total: number,
+): number[] {
+  const row = split.direction === "row";
+  const mins = split.children.map((child) => {
+    const need = minimumSize(child);
+    return row ? need.width : need.height;
+  });
+  const lengths = fitShares(split.sizes, mins, total);
+  const start = lengths.slice(0, index).reduce((sum, length) => sum + length, 0);
+  const pair = lengths[index]! + lengths[index + 1]!;
+  const low = start + mins[index]!;
+  const high = start + pair - mins[index + 1]!;
+  if (high < low) return split.sizes;
+  const at = Math.min(Math.max(position, low), high);
+  const next = [...lengths];
+  next[index] = at - start;
+  next[index + 1] = pair - next[index]!;
+  return normalize(next);
+}
+
+/** The zone of a pane `rect` a point is over: an edge within 30% of it, else the centre. */
+export function zoneAt(rect: { width: number; height: number }, x: number, y: number): DropZone {
+  const fx = rect.width > 0 ? x / rect.width : 0.5;
+  const fy = rect.height > 0 ? y / rect.height : 0.5;
+  const distances: [Edge, number][] = [
+    ["left", fx],
+    ["right", 1 - fx],
+    ["top", fy],
+    ["bottom", 1 - fy],
+  ];
+  const [edge, distance] = distances.reduce((best, each) => (each[1] < best[1] ? each : best));
+  return distance < 0.3 ? edge : "center";
+}
+
+/** The part of a pane `rect` a drop on `zone` takes. */
+export function zoneRect<T extends { x: number; y: number; width: number; height: number }>(
+  rect: T,
+  zone: DropZone,
+): { x: number; y: number; width: number; height: number } {
+  const { x, y, width, height } = rect;
+  switch (zone) {
+    case "left":
+      return { x, y, width: width / 2, height };
+    case "right":
+      return { x: x + width / 2, y, width: width / 2, height };
+    case "top":
+      return { x, y, width, height: height / 2 };
+    case "bottom":
+      return { x, y: y + height / 2, width, height: height / 2 };
+    default:
+      return { x, y, width, height };
+  }
+}
+
+function parseItem(value: unknown): PaneItem | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (record.kind === "chat" && isEntityId(record.sessionId))
+    return { kind: "chat", sessionId: record.sessionId.toLowerCase() };
+  if (record.kind === "app" && isEntityId(record.appId))
+    return { kind: "app", appId: record.appId.toLowerCase() };
+  return null;
+}
+
+/**
+ * A stored tree, checked: ids well formed, the page exactly once, no item
+ * twice, at most {@link MAX_PANES} panes. Anything unreadable is the page alone.
+ */
+export function parseLayout(value: unknown): LayoutNode {
+  const seen = new Set<string>();
+  const items: PaneItem[] = [];
+  let page = 0;
+  const read = (node: unknown, depth: number): LayoutNode | null => {
+    if (!node || typeof node !== "object" || depth > MAX_DEPTH) return null;
+    const record = node as Record<string, unknown>;
+    if (typeof record.id !== "string" || !NODE_ID.test(record.id) || seen.has(record.id)) return null;
+    seen.add(record.id);
+    if (record.type === "pane") {
+      if (record.id === PAGE_PANE_ID) {
+        page += 1;
+        return page === 1 ? { type: "pane", id: PAGE_PANE_ID, item: null } : null;
+      }
+      const item = parseItem(record.item);
+      if (!item || items.some((other) => sameItem(other, item)) || items.length >= MAX_PANES - 1)
+        return null;
+      items.push(item);
+      return { type: "pane", id: record.id, item };
+    }
+    if (record.type !== "split" || (record.direction !== "row" && record.direction !== "column"))
+      return null;
+    if (!Array.isArray(record.children) || !Array.isArray(record.sizes)) return null;
+    const children: LayoutNode[] = [];
+    const sizes: number[] = [];
+    record.children.forEach((child, index) => {
+      const parsed = read(child, depth + 1);
+      if (!parsed) return;
+      children.push(parsed);
+      const size = (record.sizes as unknown[])[index];
+      sizes.push(typeof size === "number" && Number.isFinite(size) && size > 0 ? size : 0);
+    });
+    if (children.length === 0) return null;
+    return {
+      type: "split",
+      id: record.id,
+      direction: record.direction,
+      children,
+      sizes: normalize(sizes),
+    };
+  };
+  const root = read(value, 0);
+  if (!root || page !== 1) return SINGLE_PAGE;
+  return tidy(root);
+}
+
+/** The arrangement kept for one person: a tree per workspace. */
+export type StoredWorkbench = { v: 2; byWorkspace: Record<string, LayoutNode> };
+
+/**
+ * Reads what was stored, including the first version's one chat beside
+ * the page (`{ side, swapped }`).
+ */
+export function parseStoredWorkbench(value: unknown): StoredWorkbench {
+  const empty: StoredWorkbench = { v: 2, byWorkspace: {} };
+  if (!value || typeof value !== "object") return empty;
+  const record = value as Record<string, unknown>;
+  if (record.v === 2 && record.byWorkspace && typeof record.byWorkspace === "object") {
+    const byWorkspace: Record<string, LayoutNode> = {};
+    for (const [workspaceId, tree] of Object.entries(record.byWorkspace as object)) {
+      if (!isEntityId(workspaceId)) continue;
+      const parsed = parseLayout(tree);
+      if (!isSingle(parsed)) byWorkspace[workspaceId.toLowerCase()] = parsed;
+    }
+    return { v: 2, byWorkspace };
+  }
+  const side = record.side as Record<string, unknown> | null | undefined;
+  if (side && isEntityId(side.workspaceId) && isEntityId(side.sessionId)) {
+    const chat: PaneLeaf = {
+      type: "pane",
+      id: newNodeId(),
+      item: { kind: "chat", sessionId: side.sessionId.toLowerCase() },
+    };
+    const swapped = record.swapped === true;
+    return {
+      v: 2,
+      byWorkspace: {
+        [side.workspaceId.toLowerCase()]: {
+          type: "split",
+          id: newNodeId("s"),
+          direction: "row",
+          children: swapped ? [chat, SINGLE_PAGE] : [SINGLE_PAGE, chat],
+          sizes: [0.5, 0.5],
+        },
+      },
+    };
+  }
+  return empty;
+}
