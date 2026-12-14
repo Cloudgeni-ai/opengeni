@@ -224,6 +224,62 @@ try {
       sent.join(",") === `updateAgentSetup:1::,activateAgentSetup:2::${PLAN}`,
       `scope ${width}: Remove saves first, then Turn on approves the plan without it`,
     );
+    const told = await page.evaluate(() => (window as unknown as { __sent: string[] }).__sent);
+    check(
+      told.length === 1 && told[0]!.endsWith("It no longer looks only at Payments API."),
+      `scope ${width}: the chat is told it no longer looks only there`,
+    );
+    await page.context().close();
+  }
+
+  // The chat saves only its plan while the review is open: a review edit still
+  // saves (once more, on top), the new plan shows, and Turn on approves exactly it.
+  for (const [theme, width] of [
+    ["light", 1280],
+    ["light", 390],
+    ["dark", 1280],
+    ["dark", 390],
+  ] as const) {
+    const page = await open(
+      `view=review&scope=${encodeURIComponent("Payments API")}&plan=${encodeURIComponent(PLAN)}&theme=${theme}`,
+      width,
+    );
+    await page.locator("[data-review-scope]").waitFor();
+    await page.evaluate((plan) => {
+      (window as unknown as { __savePlan: (plan: string) => void }).__savePlan(plan);
+    }, NEW_PLAN);
+    await page.locator("[aria-label='Remove what it looks at']").click();
+    await page
+      .locator("[data-review-scope]")
+      .waitFor({ state: "detached", timeout: 5000 })
+      .catch(() => undefined);
+    check(
+      (await page.locator("[data-review-scope]").count()) === 0 &&
+        (await page.locator("[data-review-plan]").innerText()).includes("List unused databases"),
+      `plan-only ${width} ${theme}: the edit is kept and the chat's new plan shows`,
+    );
+    await page.mouse.move(0, 0);
+    await page.screenshot({
+      path: `${output}/review-plan-retry-${width}-${theme}.png`,
+      fullPage: true,
+    });
+    await press(page, "mouse");
+    await page
+      .locator("[data-agent-setup-done]")
+      .waitFor({ timeout: 5000 })
+      .catch(() => undefined);
+    const sent = await page.evaluate(() =>
+      (window as unknown as { __setupCalls: unknown[][] }).__setupCalls
+        .filter((call) => call[0] === "updateAgentSetup" || call[0] === "activateAgentSetup")
+        .map((call) => {
+          const request = call[1] as { expectedRevision: number; plan?: string };
+          return `${call[0]}:${request.expectedRevision}:${request.plan ?? ""}`;
+        }),
+    );
+    check(
+      sent.join(",") === `updateAgentSetup:1:,updateAgentSetup:2:,activateAgentSetup:3:${NEW_PLAN}`,
+      `plan-only ${width} ${theme}: one retry on top of the plan, then Turn on approves the plan shown`,
+    );
     await page.context().close();
   }
 

@@ -447,6 +447,22 @@ export function agentSetupKeptConnections(choice: AgentSetupChoice): string[] {
 }
 
 /**
+ * Whether a change takes away something a plan made before it may count on:
+ * a tool, its Slack updates channel or a repository. Adding never does.
+ */
+export function agentSetupRemovesAccess(before: AgentSetupChoice, after: AgentSetupChoice) {
+  const tools = new Set(after.tools);
+  if (before.tools.some((key) => !tools.has(key))) return true;
+  if (before.updates && before.updates.channel !== after.updates?.channel) return true;
+  const repositories = new Set(
+    agentSetupRepositories(after).map((repository) => repository.fullName),
+  );
+  return agentSetupRepositories(before).some(
+    (repository) => !repositories.has(repository.fullName),
+  );
+}
+
+/**
  * What to connect for a choice: the tools it uses that aren't connected,
  * and Slack once when it posts updates there.
  */
@@ -558,7 +574,7 @@ export function agentSetupTemplateInstructions(input: {
     "- Then say in one short message what you found (or that there was nothing to look at), and save its plan with agent_setup_plan_save: the concrete things it will do on its runs here, from what you found and its job, one per line. Don't repeat the plan in your message: the app shows it above Turn on (without that tool, write the plan in your message instead). Ask what to change, and save the whole plan again after each change they agree to.",
     "- Its runs follow its own instructions, the choices in the review under this chat and its saved plan. Never say a change is saved unless it was saved.",
     "- Don't create agents, automations, schedules or triggers, and don't turn anything on: the app shows the person a review with Turn on when you finish.",
-    "- If they change their choices later in this chat, connect only what is newly missing, and take a new look only when the tools changed.",
+    "- If they change their choices later in this chat, connect only what is newly missing, take a new look only when the tools changed, and save its plan again if it no longer fits.",
   ]
     .filter(Boolean)
     .join("\n");

@@ -5,7 +5,7 @@
 // `&when=manual|alerts` (alerts: its first event), `&events=off` (a server without event triggers),
 // `&clouds=<comma-separated clouds with a default identity>` (or `none`), as
 // seen by an admin.
-// `window.__setupCalls` lists the client calls.
+// `window.__setupCalls` lists the client calls; `window.__sent` what the chat was told.
 import { createRoot } from "react-dom/client";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { TooltipProvider } from "@opengeni/react/ui/tooltip";
@@ -36,6 +36,7 @@ const template = templates.find((entry) => entry.key === templateKey) ?? optimiz
 
 const client = fakeAgentsClient([], { templates });
 (window as unknown as { __setupCalls: unknown[] }).__setupCalls = client.calls;
+(window as unknown as { __sent: string[] }).__sent = [];
 const clouds = params.get("clouds");
 if (clouds !== null) {
   const on = clouds === "none" ? [] : clouds.split(",");
@@ -108,7 +109,7 @@ fake.getAgentSetup = async () => setupView();
 fake.updateAgentSetup = async (
   _workspaceId: string,
   _id: string,
-  request: { expectedRevision: number; choice: unknown },
+  request: { expectedRevision: number; choice?: unknown; plan?: string | null },
 ) => {
   client.calls.push(["updateAgentSetup", request]);
   const failing = save === "fail" || (save === "fail-once" && !state.failedOnce);
@@ -132,7 +133,8 @@ fake.updateAgentSetup = async (
       }),
     );
   }
-  state.choice = request.choice;
+  if (request.choice !== undefined) state.choice = request.choice;
+  if (request.plan !== undefined) state.plan = request.plan || null;
   state.revision += 1;
   return setupView();
 };
@@ -214,7 +216,11 @@ function Screen() {
         <AgentSetupReview
           session={session}
           events={[{ type: "turn.completed" } as never]}
-          onSend={async () => null}
+          onSend={async (text) => {
+            // What the chat is told, for the checks.
+            (window as unknown as { __sent: string[] }).__sent.push(text);
+            return null;
+          }}
         />
       </div>
     );

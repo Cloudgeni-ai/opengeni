@@ -1002,12 +1002,13 @@ function withSetupServer(
   fake.updateAgentSetup = async (
     workspaceId: string,
     id: string,
-    request: { expectedRevision: number; choice: unknown },
+    request: { expectedRevision: number; choice?: unknown; plan?: string | null },
   ) => {
     client.calls.push(["updateAgentSetup", workspaceId, id, request]);
     if (state.active) throw setupError(409, "agent_setup_already_on", "It is on.");
     if (request.expectedRevision !== state.revision) throw revisionConflict();
-    state.choice = request.choice;
+    if (request.choice !== undefined) state.choice = request.choice;
+    if (request.plan !== undefined) state.plan = request.plan || null;
     state.revision += 1;
     return view();
   };
@@ -1994,12 +1995,16 @@ test("an older setup's scope shows with the new plan, and Remove takes it out be
   const scoped = { ...WEEKLY, scope: "Payments API" };
   const server = withSetupServer(client, scoped);
   server.state.plan = "Rank the biggest cost savings first";
+  const sent: string[] = [];
   const container = await render(
     <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
         session={setupSession(scoped)}
         events={[{ type: "turn.completed" } as never]}
-        onSend={async () => null}
+        onSend={async (text) => {
+          sent.push(text);
+          return null;
+        }}
       />
     </AgentsTestHost>,
   );
@@ -2018,6 +2023,11 @@ test("an older setup's scope shows with the new plan, and Remove takes it out be
   };
   expect(update.expectedRevision).toBe(1);
   expect(update.choice.scope).toBeNull();
+  // Removing a scope isn't removing access: the plan stays.
+  expect("plan" in update).toBe(false);
+  // The chat's earlier instructions kept its plan to that scope: it's told.
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatch(/^Changed: .* It no longer looks only at Payments API\.$/u);
   expect(container.querySelector("[data-review-scope]")).toBeNull();
   expect(container.querySelector("[data-review-plan]")?.textContent).toContain(
     "Rank the biggest cost savings first",
@@ -2486,4 +2496,171 @@ test("a PR reviewer's Change offers no Slack updates, but one saved before shows
     expect((server.state.choice as { updates: unknown }).updates).toBeNull();
     expect((server.state.choice as { posts: unknown }).posts).toBe("bugs");
   }
+});
+
+// --- A review edit and the chat's plan -----------------------------------------
+
+/** A review over WEEKLY (or `choice`) with a plan, recording what the chat is told. */
+async function reviewWithPlan(choice: object = WEEKLY, plan: string | null = "Check the logs") {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, choice);
+  server.state.plan = plan;
+  const sent: string[] = [];
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(choice)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async (text) => {
+          sent.push(text);
+          return null;
+        }}
+      />
+    </AgentsTestHost>,
+  );
+  const updates = () =>
+    client.calls
+      .filter((call) => call[0] === "updateAgentSetup")
+      .map((call) => call[3] as { expectedRevision: number; choice?: unknown; plan?: unknown });
+  const activations = () =>
+    client.calls
+      .filter((call) => call[0] === "activateAgentSetup")
+      .map((call) => call[3] as { expectedRevision: number; plan?: string });
+  return { client, server, container, sent, updates, activations };
+}
+
+test("a review edit made while the chat saved only its plan is kept, once, and shows that plan", async () => {
+  const { container, server, sent, updates, activations } = await reviewWithPlan();
+  // The chat saves a new plan: same choice, next revision. This view hasn't heard.
+  server.state.plan = "Check the logs\nList noisy alerts";
+  server.state.revision = 2;
+  const rule = container.querySelector<HTMLElement>("[data-review-rule]")!;
+  await choose(rule, "Block", "Ask first");
+  await flush();
+  expect(updates().map((update) => update.expectedRevision)).toEqual([1, 2]);
+  expect(server.state.revision).toBe(3);
+  expect((server.state.choice as { approvals: unknown[] }).approvals).not.toEqual([]);
+  // The chat's plan is kept and now shown; Turn on approves exactly it.
+  expect(server.state.plan).toBe("Check the logs\nList noisy alerts");
+  expect(container.querySelector("[data-review-plan]")?.textContent).toBe(
+    "Its planCheck the logs\nList noisy alerts",
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  expect(activations()).toEqual([
+    expect.objectContaining({ expectedRevision: 3, plan: "Check the logs\nList noisy alerts" }),
+  ]);
+  expect(server.state.agentAdded).toBe(true);
+  // An approval takes nothing away: the chat isn't asked to redo its plan.
+  expect(sent).toEqual([]);
+});
+
+test("a review edit made while another view changed the choice isn't retried", async () => {
+  const { container, server, updates } = await reviewWithPlan();
+  // Another view changed the choice itself (the plan too, or not).
+  server.state.choice = { ...WEEKLY, tools: [] };
+  server.state.revision = 2;
+  const rule = container.querySelector<HTMLElement>("[data-review-rule]")!;
+  await choose(rule, "Block", "Ask first");
+  await flush();
+  expect(updates()).toHaveLength(1);
+  expect(server.state.revision).toBe(2);
+  expect((server.state.choice as { tools: string[] }).tools).toEqual([]);
+});
+
+test("taking access away clears a plan that may count on it and asks the chat for one that fits", async () => {
+  const repository = {
+    fullName: "acme/web",
+    githubRepositoryId: 1,
+    githubInstallationId: 9,
+    defaultBranch: "main",
+  };
+  // A repository taken away in the review.
+  {
+    const choice = { ...WEEKLY, repositories: [repository] };
+    const { container, server, sent, updates } = await reviewWithPlan(choice);
+    await act(async () =>
+      container.querySelector<HTMLElement>("[aria-label='Remove acme/web']")!.click(),
+    );
+    await flush();
+    expect(updates()).toEqual([expect.objectContaining({ expectedRevision: 1, plan: null })]);
+    expect(server.state.plan).toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/^Changed: .*Update its plan to fit\.$/u);
+    expect(container.querySelector("[data-review-plan]")).toBeNull();
+    container.remove();
+  }
+  // A tool taken away through Change.
+  {
+    const { container, server, sent, updates } = await reviewWithPlan();
+    await act(async () => button(container, "Change").click());
+    const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+    await act(async () =>
+      card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click(),
+    );
+    await act(async () => button(card, "Continue").click());
+    await flush();
+    expect(updates()).toEqual([expect.objectContaining({ plan: null })]);
+    expect(server.state.plan).toBeNull();
+    expect(sent[0]).toMatch(/^Changed: .*Update its plan to fit\.$/u);
+    container.remove();
+  }
+  // A change that takes nothing away keeps the plan; the chat hears the choice.
+  {
+    const { container, server, sent, updates } = await reviewWithPlan();
+    await act(async () => button(container, "Change").click());
+    const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+    await act(async () =>
+      card.querySelector<HTMLElement>("[aria-label='Change when it runs']")!.click(),
+    );
+    // A new time (When asked would also stop its Slack updates, which takes access away).
+    const time = card.querySelector<HTMLInputElement>("[data-setup-when-section] input")!;
+    await act(async () => setInputValue(time, "10:00"));
+    await act(async () => button(card, "Continue").click());
+    await flush();
+    expect(updates()).toHaveLength(1);
+    expect("plan" in updates()[0]!).toBe(false);
+    expect(server.state.plan).toBe("Check the logs");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("10:00");
+    expect(sent[0]).not.toContain("Update its plan");
+    container.remove();
+  }
+  // Without a plan, a repository taken away just saves.
+  {
+    const choice = { ...WEEKLY, repositories: [repository] };
+    const { container, sent, updates } = await reviewWithPlan(choice, null);
+    await act(async () =>
+      container.querySelector<HTMLElement>("[aria-label='Remove acme/web']")!.click(),
+    );
+    await flush();
+    expect(updates()).toHaveLength(1);
+    expect("plan" in updates()[0]!).toBe(false);
+    expect(sent).toEqual([]);
+    container.remove();
+  }
+});
+
+test("the setup chat saves its plan again when a change means it no longer fits", () => {
+  const text = model.agentSetupTemplateInstructions({
+    template: optimizer as never,
+    choice: model.parseAgentSetupChoice(WEEKLY)!,
+    events: [],
+    tools: TOOLS,
+  });
+  expect(text).toContain("save its plan again if it no longer fits");
+  expect(
+    model.agentSetupRemovesAccess(
+      model.parseAgentSetupChoice(WEEKLY)!,
+      model.parseAgentSetupChoice({ ...WEEKLY, tools: ["github.com", "linear.app"] })!,
+    ),
+  ).toBe(false);
+  expect(
+    model.agentSetupRemovesAccess(
+      model.parseAgentSetupChoice(WEEKLY)!,
+      model.parseAgentSetupChoice({ ...WEEKLY, updates: null })!,
+    ),
+  ).toBe(true);
 });

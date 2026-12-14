@@ -63,6 +63,7 @@ import {
   AGENT_SETUP_METADATA_KEY,
   AGENT_SETUP_SLACK,
   agentSetupChoiceMessage,
+  agentSetupRemovesAccess,
   agentSetupDefaultCadence,
   agentSetupEvents,
   agentSetupKeptConnections,
@@ -302,7 +303,11 @@ function AgentSetupChatParts({
   // this window comes back into view; a stale save still gets a 409.
   const setupKey = JSON.stringify(session.metadata?.[AGENT_SETUP_METADATA_KEY] ?? null);
   const [setup, setSetup] = useState<AgentSetup | null | undefined>(undefined);
+  // The choice at each revision this view has seen, so a conflict from the
+  // chat saving its plan alone (the same choice at a newer revision) shows.
+  const choiceAt = useRef(new Map<number, string>());
   const keep = useCallback((next: AgentSetup) => {
+    choiceAt.current.set(next.revision, JSON.stringify(next.choice));
     setSetup((current) => (current && current.revision > next.revision ? current : next));
   }, []);
   const refetch = useCallback(
@@ -348,18 +353,39 @@ function AgentSetupChatParts({
     return revision;
   }, []);
   const saveChoice = useCallback(
-    async (next: AgentSetupChoice) => {
+    async (next: AgentSetupChoice, options: { clearPlan?: boolean } = {}) => {
       if (!setup) throw new Error("This setup isn't ready yet. Try again in a moment.");
       const base = setup.revision;
       setPending(next);
+      const request = {
+        choice: agentSetupChoiceRequest(next),
+        ...(options.clearPlan ? { plan: null } : {}),
+      };
       const run = saves.current
         .catch(() => undefined)
         .then(async () => {
           const expectedRevision = ownRevision(base);
-          const saved = await client.updateAgentSetup(workspaceId, session.id, {
-            expectedRevision,
-            choice: agentSetupChoiceRequest(next),
-          });
+          let saved: AgentSetup;
+          try {
+            saved = await client.updateAgentSetup(workspaceId, session.id, {
+              expectedRevision,
+              ...request,
+            });
+          } catch (error) {
+            // The chat saving its plan meanwhile changes only the plan: this
+            // change goes on top of it, once. The new plan shows, and Turn
+            // on approves only the plan it shows.
+            if (!isRevisionConflict(error)) throw error;
+            const seen = choiceAt.current.get(expectedRevision);
+            const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
+            if (!latest || latest.active || seen !== JSON.stringify(latest.choice)) throw error;
+            keep(latest);
+            saved = await client.updateAgentSetup(workspaceId, session.id, {
+              expectedRevision: latest.revision,
+              ...request,
+            });
+            savedFrom.current.set(latest.revision, saved.revision);
+          }
           if (saved.revision !== expectedRevision) {
             savedFrom.current.set(expectedRevision, saved.revision);
           }
@@ -469,12 +495,15 @@ function AgentSetupChatParts({
             return;
           }
           skipping.current = true;
-          await saveChoice(
-            agentSetupWithout(
-              choice,
-              dropped.map((tool) => tool.key),
-            ),
-          )
+          const without = agentSetupWithout(
+            choice,
+            dropped.map((tool) => tool.key),
+          );
+          // A plan that counted on what it goes without is cleared; the chat
+          // was just told, and saves one that fits.
+          await saveChoice(without, {
+            clearPlan: !!setup?.plan && agentSetupRemovesAccess(choice, without),
+          })
             .catch((failure) =>
               toast.error("Couldn't save the change", { description: userErrorText(failure) }),
             )
@@ -605,7 +634,7 @@ function AgentSetupReviewBody({
   /** The server's setup for this chat; null when it couldn't be read. */
   setup: AgentSetup | null;
   onSetup: (next: AgentSetup) => void;
-  saveChoice: (next: AgentSetupChoice) => Promise<void>;
+  saveChoice: (next: AgentSetupChoice, options?: { clearPlan?: boolean }) => Promise<void>;
   settledRevision: (base: number) => Promise<number>;
 }) {
   const context = useAppContext();
@@ -826,24 +855,49 @@ function AgentSetupReviewBody({
     };
   const WhenIcon = WHEN_ICON[choice.when.kind];
 
-  async function changeChoice(next: AgentSetupChoice) {
+  /**
+   * Saves a change and tells the chat, with the whole choice. A plan that
+   * counted on something taken away is cleared in the same save, so it can't
+   * be turned on, and the chat is asked for one that fits.
+   */
+  async function saveAndTell(
+    next: AgentSetupChoice,
+    what: string,
+    { note = "", onSaved }: { note?: string; onSaved?: () => void } = {},
+  ) {
+    const clearPlan = !!setup?.plan && agentSetupRemovesAccess(choice, next);
     try {
-      await saveChoice(next);
+      await saveChoice(next, { clearPlan });
     } catch (failure) {
-      toast.error("Couldn't save the change", { description: userErrorText(failure) });
+      toast.error(`Couldn't save ${what}`, { description: userErrorText(failure) });
       return;
     }
-    setEditing(false);
-    const error = await onSend(`Changed: ${agentSetupChoiceMessage(next, agentEvents, tools)}`);
+    onSaved?.();
+    const error = await onSend(
+      `Changed: ${agentSetupChoiceMessage(next, agentEvents, tools)}${note}${
+        clearPlan ? " Update its plan to fit." : ""
+      }`,
+    );
     if (error) toast.error("Saved, but couldn't tell the chat", { description: error });
+  }
+
+  // The card closes once its change is saved; the chat hears of it after.
+  function changeChoice(next: AgentSetupChoice) {
+    return saveAndTell(next, "the change", { onSaved: () => setEditing(false) });
   }
 
   const save = (next: AgentSetupChoice, what: string) =>
     void saveChoice(next).catch((failure) =>
       toast.error(`Couldn't save ${what}`, { description: userErrorText(failure) }),
     );
-  const saveRepositories = (next: AgentRepository[]) =>
-    save({ ...choice, repositories: next }, "the repositories");
+  // Adding a repository just saves. Taking one away from a plan that may
+  // name it clears that plan and asks the chat for one that fits.
+  const saveRepositories = (next: AgentRepository[]) => {
+    const changed = { ...choice, repositories: next };
+    if (setup?.plan && agentSetupRemovesAccess(choice, changed))
+      void saveAndTell(changed, "the repositories");
+    else save(changed, "the repositories");
+  };
 
   const finish = async (result: "on" | "no_trigger") => {
     setOutcome(result);
@@ -1014,7 +1068,12 @@ function AgentSetupReviewBody({
                 className="pointer-coarse:h-11"
                 aria-label="Remove what it looks at"
                 disabled={busy}
-                onClick={() => save({ ...choice, scope: null }, "the change")}
+                // The chat's earlier instructions keep its plan to this: tell it.
+                onClick={() =>
+                  void saveAndTell({ ...choice, scope: null }, "the change", {
+                    note: ` It no longer looks only at ${scope}.`,
+                  })
+                }
               >
                 Remove
               </Button>
