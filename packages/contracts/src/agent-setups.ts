@@ -44,21 +44,35 @@ export const AGENT_SETUP_DESCRIBE_MAX_LENGTH = 2_000;
 /** The plan the setup chat proposes, which the person approves with Turn on. */
 export const AGENT_SETUP_PLAN_MAX_LENGTH = 1_000;
 /**
- * Plain text the person sees exactly as the agent will read it: `\n` line
- * breaks and tabs, and no other control, format (zero-width, bidi, tag),
- * private-use, unassigned or lone surrogate characters, line separators, or
- * variation selectors, which could carry hidden text; one text or emoji style
- * selector (U+FE0E, U+FE0F) at a time stays. Checked in code, not as a schema
- * `pattern`.
+ * What a plan may not hold, so the person sees it exactly as the agent will
+ * read it: control, format (zero-width, bidi, tag), private-use, unassigned
+ * or lone surrogate characters, line separators and variation selectors,
+ * which could carry hidden text. `\n` line breaks and tabs stay, and so do
+ * one joiner or non-joiner (Persian, joined emoji) and one text or emoji
+ * style selector at a time; runs of them don't.
  */
-export const AGENT_SETUP_PLAN_TEXT =
-  /^(?:[\n\t]|(?![\u180B-\u180F\uFE00-\uFE0D\u{E0100}-\u{E01EF}]|[\uFE0E\uFE0F]{2})[^\p{C}\p{Zl}\p{Zp}])*$/u;
+const AGENT_SETUP_PLAN_HIDDEN =
+  /[\u180B-\u180F\uFE00-\uFE0D\u{E0100}-\u{E01EF}]|[\uFE0E\uFE0F]{2}|[\u200C\u200D]{2}|[\u200C\u200D\uFE0E\uFE0F]{3}|(?![\n\t\u200C\u200D])[\p{C}\p{Zl}\p{Zp}]/u;
+
+/** Why a plan isn't plain text, naming the first character refused; null when it is. */
+export function agentSetupPlanTextIssue(plan: string): string | null {
+  const found = AGENT_SETUP_PLAN_HIDDEN.exec(plan)?.[0];
+  if (found === undefined) return null;
+  const point = (found.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
+  return `A plan is plain text: remove the hidden or control character U+${point}${
+    found.length > 2 || /^(.)\1$/u.test(found) ? " and the ones next to it" : ""
+  }.`;
+}
+
 const agentSetupPlanText = () =>
   z
     .string()
     .trim()
     .max(AGENT_SETUP_PLAN_MAX_LENGTH)
-    .refine((plan) => AGENT_SETUP_PLAN_TEXT.test(plan), { message: "A plan is plain text." });
+    .superRefine((plan, ctx) => {
+      const issue = agentSetupPlanTextIssue(plan);
+      if (issue) ctx.addIssue({ code: "custom", message: issue });
+    });
 /** A client's schedule value, kept as it was sent. */
 const AGENT_SETUP_CADENCE_MAX_BYTES = 4_096;
 
@@ -229,7 +243,7 @@ function counter(value: unknown): number {
 function agentSetupPlanOf(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const plan = value.trim().slice(0, AGENT_SETUP_PLAN_MAX_LENGTH).trim();
-  return plan && AGENT_SETUP_PLAN_TEXT.test(plan) ? plan : null;
+  return plan && agentSetupPlanTextIssue(plan) === null ? plan : null;
 }
 
 /**
