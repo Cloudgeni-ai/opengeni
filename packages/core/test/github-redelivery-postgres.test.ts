@@ -399,6 +399,8 @@ describe("GitHub webhook reconciler", () => {
       expect(await pass(github)).toMatchObject({ redelivered: 1 });
       expect(github.redeliverCalls).toContain(late.id);
     }
+    // A refused request waits like any other, so the pair comes back less and less often.
+    expect(github.redeliverCalls.filter((id) => id === stuck[0]!.id).length).toBeLessThan(5);
   });
 
   test("a delivery GitHub keeps refusing doesn't hold up the others and is given up after three refusals", async () => {

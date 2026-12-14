@@ -261,35 +261,35 @@ export async function listDueGitHubWebhookRedeliveries(
 
 /**
  * Record what came of asking GitHub to redeliver a delivery, while this pass
- * still holds its claim: `requested` (its wait doubles), `refused` (its wait
- * starts; when `counted`, given up at the `giveUpAfter`th refusal) or `gone`
- * (GitHub no longer has it; given up). `settled` tells whether it is given up
- * or settled now.
+ * still holds its claim: `requested` or `refused` (asked for either way: its
+ * wait doubles), `refusal_confirmed` (the refusal was about this delivery,
+ * not throttling: given up at the `giveUpAfter`th) or `gone` (GitHub no
+ * longer has it; given up). `settled` tells whether it is given up or
+ * settled now.
  */
 export async function recordGitHubWebhookRedelivery(
   db: Database,
   appId: string,
   generation: number,
   input:
-    | { guid: string; outcome: "requested"; at: Date }
-    | { guid: string; outcome: "refused"; counted: boolean; giveUpAfter: number; at: Date }
+    | { guid: string; outcome: "requested" | "refused"; at: Date }
+    | { guid: string; outcome: "refusal_confirmed"; giveUpAfter: number }
     | { guid: string; outcome: "gone" },
 ): Promise<{ recorded: boolean; settled: boolean }> {
-  const requested = input.outcome === "requested";
-  const refused = input.outcome === "refused" && input.counted;
-  // A refusal also starts the delivery's wait, so the next ones are asked for first.
   const at =
     input.outcome === "requested" || input.outcome === "refused" ? input.at.toISOString() : null;
-  const giveUpAfter = input.outcome === "refused" ? Math.max(1, input.giveUpAfter) : 1;
+  const confirmed = input.outcome === "refusal_confirmed";
+  const giveUpAfter = input.outcome === "refusal_confirmed" ? Math.max(1, input.giveUpAfter) : 1;
   const rows = await rawRows<{ guid: string; settled: boolean }>(
     db,
     sql`update github_webhook_delivery_states
-      set redeliveries = case when ${requested} then redeliveries + 1 else redeliveries end,
+      set redeliveries = case when ${at}::timestamptz is null
+          then redeliveries else redeliveries + 1 end,
         last_requested_at = coalesce(${at}::timestamptz, last_requested_at),
-        refusals = case when ${refused} then refusals + 1 else refusals end,
+        refusals = case when ${confirmed} then refusals + 1 else refusals end,
         settled = settled
           or ${input.outcome === "gone"}
-          or (${refused} and refusals + 1 >= ${giveUpAfter}),
+          or (${confirmed} and refusals + 1 >= ${giveUpAfter}),
         updated_at = now()
       where app_id = ${appId} and guid = ${input.guid}
         and exists (select 1 from github_webhook_reconciliations reconciliation

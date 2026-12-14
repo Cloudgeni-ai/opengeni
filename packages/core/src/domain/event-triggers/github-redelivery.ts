@@ -362,20 +362,18 @@ async function redeliverDue(
   let redelivered = 0;
   let failures = 0;
   let stopped = false;
-  // Deliveries GitHub refused (400 or 422) since it last took one. GitHub
-  // also answers 422 when it throttles, so a refusal starts the delivery's
-  // wait at once (the others go first) but counts toward giving it up only
-  // when GitHub then takes a later request, or when the batch ended without
-  // another one to tell by.
+  // Deliveries GitHub refused (400 or 422) since it last took one. A refused
+  // request waits like any other (the others go first, and its wait doubles),
+  // but GitHub also answers 422 when it throttles, so a refusal counts
+  // toward giving the delivery up only when GitHub then takes a later
+  // request, or when the batch ended without another one to tell by.
   const refused: string[] = [];
   const countRefusals = async () => {
     for (const guid of refused.splice(0)) {
       const outcome = await recordGitHubWebhookRedelivery(db, github.appId, generation, {
         guid,
-        outcome: "refused",
-        counted: true,
+        outcome: "refusal_confirmed",
         giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
-        at: clock(),
       });
       if (outcome.settled) {
         deps.observability?.warn(
@@ -418,8 +416,6 @@ async function redeliverDue(
         await recordGitHubWebhookRedelivery(db, github.appId, generation, {
           guid: delivery.guid,
           outcome: "refused",
-          counted: false,
-          giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
           at: clock(),
         });
         refused.push(delivery.guid);

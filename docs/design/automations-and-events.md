@@ -385,7 +385,8 @@ has.
     when 40 were due the next pass follows a minute later, so a delivery
     lost while Opengeni was down arrives soon after it is back, and stored
     deliveries skip a redelivery by its id. A refused redelivery (400 or
-    422) starts the delivery's wait, so the others go first. GitHub also
+    422) waits like any other request, so the others go first and its
+    wait doubles. GitHub also
     answers 422 when it throttles, so a refusal counts toward giving the
     delivery up (at three) only when GitHub takes a later request of the
     pass, or a short batch had nothing after it; two refusals in a row
