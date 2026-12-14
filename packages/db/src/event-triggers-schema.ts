@@ -379,7 +379,7 @@ export const githubWebhookReconciliations = pgTable("github_webhook_reconciliati
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// Migration 2009: per delivery that failed or was redelivered, what the
+// Migration 2010: per delivery that failed or was redelivered, what the
 // GitHub webhook reconciler has read of its attempts, deployment-wide.
 export const githubWebhookDeliveryStates = pgTable(
   "github_webhook_delivery_states",
