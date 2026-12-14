@@ -10,6 +10,7 @@ import {
 } from "@opengeni/observability";
 import {
   appendSessionHistoryItems,
+  getSessionTurnHistoryTail,
   sessionTurnFinalReplyFacts,
   sessionTurnHasFinalReplyNudge,
   getSessionEvent,
@@ -84,6 +85,9 @@ import {
   queueSandboxSetupNotice,
   softSetupFailureNotice,
   type SoftSetupFailure,
+  CONSECUTIVE_TOOL_FAILURE_LIMIT,
+  seedToolFailureLoopGuard,
+  toolFailureStopMessage,
   withoutAppendedCommandCompletions,
 } from "@opengeni/runtime";
 import {
@@ -166,6 +170,8 @@ import {
   type InteractionPauseCall,
 } from "./interaction-pause";
 import {
+  CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+  goalContinuationFailedRationale,
   modelCallProcessingResidency,
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
@@ -256,6 +262,9 @@ import {
   inputWaitReplyMessage,
   inputWaitReplyRefusal,
   latestDurableTurnMessageText,
+  isToolFailureStopHistoryItem,
+  toolFailureStopHistoryItem,
+  toolFailureStopReplyMessage,
 } from "./input-wait-reply";
 import { waitForTurnOperation } from "./sandbox-provision";
 import {
@@ -839,6 +848,24 @@ export async function runTurnStreamAttempt(
         },
       });
       runInput = prepared.input;
+      // A retried or resumed attempt keeps the turn's failed tool calls
+      // (tool-failure-loop-guard.ts). Replayed once per attempt; optional.
+      await (async () =>
+        seedToolFailureLoopGuard(
+          agent,
+          await getSessionTurnHistoryTail(db, {
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: activeTurnId,
+            limit: 2 * CONSECUTIVE_TOOL_FAILURE_LIMIT,
+            types: ["function_call", "function_call_result"],
+          }),
+        ))().catch((error: unknown) => {
+        observability.warn("tool failure history read failed", {
+          ...safeErrorDiagnostic(error),
+          origin: "worker",
+        });
+      });
       historySink.providerArtifactCandidates = prepared.providerArtifactCandidates;
       historySink.seedHistoryFootprint(prepared.historyFootprint, prepared.historyRecovery);
       if (prepared.historyRecovery) {
@@ -3070,10 +3097,29 @@ export async function runTurnStreamAttempt(
     // A goal completion that carried a reply ends the turn at the tool
     // boundary like a wait, but that reply is the turn's final answer: it
     // settles exactly like an answered turn, never as a wait.
-    const completionReply =
+    // So does a turn the harness stopped because its tool calls kept
+    // failing: its notice is the final answer, and an active goal pauses
+    // so a continuation does not start the same loop again.
+    const toolFailureStop =
       eventing.preparedTools?.inputWaitYield?.yielded === true
+        ? eventing.preparedTools.inputWaitYield.toolFailureStop
+        : null;
+    const completionReply = toolFailureStop
+      ? toolFailureStopMessage(toolFailureStop, {
+          suggestAnotherModel: billingState.isByokTurn === true,
+        })
+      : eventing.preparedTools?.inputWaitYield?.yielded === true
         ? (eventing.preparedTools.inputWaitYield.finalReply ?? null)
         : null;
+    if (toolFailureStop) {
+      observability.warn("turn stopped after repeated failing tool calls", {
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        tool: toolFailureStop.toolName,
+        rule: toolFailureStop.rule,
+        failures: toolFailureStop.failures,
+      });
+    }
     const inputWaitYielded =
       eventing.preparedTools?.inputWaitYield?.yielded === true && completionReply === null;
     const streamFinalOutput =
@@ -3168,6 +3214,33 @@ export async function runTurnStreamAttempt(
         }),
     });
     await historySink.reconcileConversationTruth({ requireDurable: true });
+    // The harness's notice ends a stopped turn in history too, so the model's
+    // next turn sees how this one ended.
+    if (toolFailureStop) {
+      const [last] = await getSessionTurnHistoryTail(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        limit: 1,
+      });
+      if (!isToolFailureStopHistoryItem(last, finalOutput)) {
+        const appended = await appendSessionHistoryItems(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+          expectedExecutionGeneration: attempt.executionGeneration,
+          expectedAttemptId: input.attemptId,
+          items: [
+            {
+              position: await nextSessionHistoryPosition(db, input.workspaceId, input.sessionId),
+              item: toolFailureStopHistoryItem(finalOutput),
+            },
+          ],
+        });
+        if (!appended) return claimedResult({ status: "cancelled" });
+      }
+    }
     // Op-stream durability fence: the tool outputs are now durably in the
     // history store (a redispatch would NOT re-execute them), so this
     // turn's settled ops may advance their acked frontier — journal persist
@@ -3191,7 +3264,9 @@ export async function runTurnStreamAttempt(
                   payload:
                     completionReply === null
                       ? { text: finalOutput }
-                      : goalCompleteReplyMessage(finalOutput, input.attemptId),
+                      : toolFailureStop
+                        ? toolFailureStopReplyMessage(finalOutput, input.attemptId)
+                        : goalCompleteReplyMessage(finalOutput, input.attemptId),
                 },
               ]),
           ...(waitReplyMessage
@@ -3210,6 +3285,17 @@ export async function runTurnStreamAttempt(
         turnStatus: "completed",
         sessionStatus: "idle",
         activeTurnId: null,
+        ...(toolFailureStop
+          ? {
+              allowanceGoalPause: {
+                reason: CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+                rationale: goalContinuationFailedRationale(
+                  { error: finalOutput },
+                  { sessionFailed: false },
+                ),
+              },
+            }
+          : {}),
       }))
     ) {
       return claimedResult({ status: "cancelled" });

@@ -528,6 +528,11 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
     or a message continues the goal, rather than goal Resume).
     This generalizes #8488's plan-block pause (`model_plan`, kept for
     existing rows).
+  - A turn the harness stopped because its tool calls kept failing (see
+    "Failing tool-call loops" in `docs/run-lifecycle.md`) completes with the
+    harness's notice and pauses an active goal the same way (reason
+    `continuation_failed`, the notice as rationale), whether or not the turn
+    was a continuation, unless directed input is already waiting.
   - A failure with a `resetsAt` (a usage limit, a capacity reset) keeps the
     goal active; the materializer's next wake waits until that time (bounded
     to 8 days) instead of the idle backoff's 5-minute polling.
