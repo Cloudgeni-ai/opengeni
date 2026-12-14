@@ -158,8 +158,12 @@ export type ScheduledTaskOrchestrationIdentity = Pick<
  * then drain the buffer under the new schedule. Without a row the schedule
  * is created at `nowMs`. `clockRevision` is the task's clock revision read
  * in the same snapshot as `applied`; fires due under the old schedule keep
- * the revision it was applied with. Returns the row to save and every fire
- * it enqueued.
+ * the revision it was applied with. A new revision (a timing edit, pause or
+ * resume) also drops the occurrence buffered behind a running fire: it is
+ * the old schedule's, and started later it would carry the new revision and
+ * run as the new schedule's (for a one-shot, using up its one start). A sync
+ * at the same revision keeps it. Returns the row to save and every fire it
+ * enqueued.
  */
 export async function applyScheduledTaskSchedule(input: {
   tx: Database;
@@ -181,6 +185,9 @@ export async function applyScheduledTaskSchedule(input: {
     alreadyStarted.push(...before.alreadyStarted);
     base = before.row;
     state = updatedScheduleFireState(scheduleFireStateOfRow(base), applied, nowMs);
+    if (input.clockRevision !== base.appliedClockRevision) {
+      state = { ...state, bufferedFireAtMs: null };
+    }
   } else {
     state = initialScheduleFireState(applied, nowMs);
     base = {

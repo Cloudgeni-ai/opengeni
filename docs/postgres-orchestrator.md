@@ -373,7 +373,11 @@ tasks across tenants without a SECURITY DEFINER routine.
   that schedule carries it, as a Temporal Schedule's action does. Once a
   timing edit or pause commits, a fire of the replaced schedule is obsolete
   at admission, whether it was queued before the edit or ticked before the
-  synchronizer applied it.
+  synchronizer applied it. Applying a new revision also drops an occurrence
+  buffered behind a running fire (`BUFFER_ONE`): started later, it would
+  carry the new revision. Temporal keeps such a start across an update and
+  starts it with the new action, so on Temporal it still runs; a sync at
+  the same revision keeps the buffer on both.
 - **Tick** (control workers). Claims due claims rows with `SKIP LOCKED`,
   then per task, in its workspace scope, locks the row, runs one scheduler
   pass and enqueues each start as `scheduledTaskFireWorkflow` under

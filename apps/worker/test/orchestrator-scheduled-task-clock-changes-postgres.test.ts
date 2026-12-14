@@ -678,6 +678,72 @@ describe("schedule edits", () => {
       expect(old.appliedSchedule).toEqual(daily("Europe/Oslo", 9, 0));
     });
   }, 180_000);
+
+  /**
+   * An hourly BUFFER_ONE schedule whose 07:00 UTC fire (15 June 2027) still
+   * runs at 08:00, so 08:00 waits in the buffer; `edit` changes the task at
+   * 08:05 and the synchronizer applies it at 08:10, before 07:00's fire ends.
+   */
+  async function bufferedAcrossEdit(edit: (task: ScheduledTask) => Promise<void>) {
+    const task = await syncTask({ type: "interval", everySeconds: 3600 }, "buffer_one");
+    const { jobs: recording, started } = recordingJobs();
+    const running = new Set<string>();
+    const jobs = {
+      startWorkflow: recording.startWorkflow,
+      async latestRun(workflowId: string) {
+        if (running.has(workflowId)) return "RUNNING";
+        return recording.latestRun(workflowId);
+      },
+    } as unknown as ScheduledFireJobs;
+    const sinceMs = Date.parse("2027-06-15T06:50:00Z");
+    await tick(task, jobs, sinceMs, ownedRow(task, sinceMs, "buffer_one"));
+    await tick(task, jobs, Date.parse("2027-06-15T07:00:30Z"));
+    expect(started.map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
+      "2027-06-15T07:00:00.000Z",
+    ]);
+    running.add(started[0]!);
+    const waiting = await tick(task, jobs, Date.parse("2027-06-15T08:00:30Z"));
+    expect(waiting.bufferedFireAtMs).toBe(Date.parse("2027-06-15T08:00:00Z"));
+    expect(started).toHaveLength(1);
+
+    await edit(task);
+    await applyEdit(task, jobs, Date.parse("2027-06-15T08:10:00Z"));
+    // 07:00's fire ends; the next pass sees nothing running.
+    running.delete(started[0]!);
+    return { task, jobs, started };
+  }
+
+  test("an occurrence buffered behind a running fire is dropped by a timing edit; the one-shot runs at its time", async () => {
+    const { task, jobs, started } = await bufferedAcrossEdit(async (edited) => {
+      await updateScheduledTask(client.db, edited.workspaceId, edited.id, {
+        schedule: { type: "once", runAt: "2027-06-15T10:00:00Z", timeZone: "UTC" },
+      });
+    });
+    const row = await tick(task, jobs, Date.parse("2027-06-15T08:10:30Z"));
+    expect(row.bufferedFireAtMs).toBeNull();
+    expect(started).toHaveLength(1);
+
+    await tick(task, jobs, Date.parse("2027-06-15T10:00:30Z"));
+    expect(started.slice(1).map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
+      "2027-06-15T10:00:00.000Z",
+    ]);
+    expect(await fire(task, started[1]!)).toMatchObject({ action: "handed_off" });
+  }, 180_000);
+
+  test("an occurrence buffered behind a running fire survives a sync that keeps the clock", async () => {
+    // A name change leaves the clock revision as it is.
+    const { task, jobs, started } = await bufferedAcrossEdit(async (edited) => {
+      await updateScheduledTask(client.db, edited.workspaceId, edited.id, {
+        name: "Orders sync 2",
+      });
+    });
+    const row = await tick(task, jobs, Date.parse("2027-06-15T08:10:30Z"));
+    expect(started.slice(1).map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
+      "2027-06-15T08:00:00.000Z",
+    ]);
+    expect(row.bufferedFireAtMs).toBeNull();
+    expect(await fire(task, started[1]!)).toMatchObject({ action: "handed_off" });
+  }, 180_000);
 });
 
 /**
