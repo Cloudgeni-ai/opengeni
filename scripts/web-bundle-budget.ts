@@ -100,12 +100,15 @@ export type PageGraph = Readonly<{
  * review code itself loads only with a chat.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_350_093, gzip: 626_114, files: 54 } },
+  // 14 Dec 2026: main f1a565da measures 2,360,974 raw and 629,103 gzip in 54
+  // files; the agent setup contract and SDK calls (#8916) add about 12 KB raw,
+  // 6 KB gzip and one file.
+  { name: "first load", routes: [], measured: { raw: 2_372_544, gzip: 635_111, files: 55 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
     // 14 Dec 2026: the shared session view's guided setup card and review (job
-    // sources, cloud lines, Focus, run now) and the agent setup SDK calls (#8916):
+    // sources, cloud lines, plan, run now) and the agent setup SDK calls (#8916):
     // about 25 KB raw, 13 KB gzip and 3 files over main.
     measured: { raw: 5_352_848, gzip: 1_586_656, files: 159 },
   },
