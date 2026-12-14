@@ -642,7 +642,6 @@ function MembersSectionContent({
   const [savingIds, setSavingIds] = useState<string[]>([]);
   const [removeTarget, setRemoveTarget] = useState<WorkspaceMember | null>(null);
   const [reviewing, setReviewing] = useState<SlackUserLinkAccessRequest | null>(null);
-  const ownAccessRefreshRef = useRef<Promise<void>>(Promise.resolve());
   const [localView, setLocalView] = useState<AccessView>(null);
   const view = controlledView !== undefined ? controlledView : localView;
   const setView = (next: AccessView) => {
@@ -811,20 +810,14 @@ function MembersSectionContent({
   }
 
   // Your own rights changed: the rest of the app reads them from the access
-  // context. Refreshes run one after another, so the last one (started after
-  // the last change) is the one that lands. A failure warns softly, as after
+  // context (the newest refresh wins there). A failure warns softly, as after
   // creating a workspace.
   function refreshOwnAccess() {
-    ownAccessRefreshRef.current = ownAccessRefreshRef.current
-      .then(() => context.refreshPrincipalAccess())
-      .then(
-        () => undefined,
-        () => {
-          toast.warning("Permissions may be out of date", {
-            description: "Reload if something looks off.",
-          });
-        },
-      );
+    context.refreshPrincipalAccess().catch(() => {
+      toast.warning("Permissions may be out of date", {
+        description: "Reload if something looks off.",
+      });
+    });
   }
 
   async function changeMemberRole(member: WorkspaceMember, role: WorkspaceAccessLevel) {
@@ -993,12 +986,14 @@ function MembersSectionContent({
       lastManagerSubjectId,
     });
   // The editor follows the row's own rule (a bookmarked link included); a
-  // locked role shows the list instead.
+  // locked role, or an API key (not listed here), shows the list instead.
   const customMember =
     view?.kind === "custom" && canManage
       ? members.find(
           (member) =>
-            member.subjectId === view.subjectId && roleMenuActions(rowOf(member)).customize,
+            member.subjectId === view.subjectId &&
+            !isApiKeySubject(member.subjectId) &&
+            roleMenuActions(rowOf(member)).customize,
         )
       : undefined;
   if (customMember) {

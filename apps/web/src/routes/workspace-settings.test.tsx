@@ -421,6 +421,28 @@ describe("workspace access settings convergence", () => {
     } finally {
       await rendered.unmount();
     }
+
+    // API keys aren't listed here, so a link to one opens the list too.
+    listWorkspaceMembers.mockImplementation(async () => [
+      { ...callerMember },
+      {
+        subjectId: "api_key:ops",
+        subjectLabel: "Ops key",
+        role: "member",
+        permissions: ["workspace:read"],
+        createdAt: "2026-08-10T12:00:00.000Z",
+      },
+    ]);
+    const keyLink = await renderMembers(true, workspaceA, {
+      kind: "custom",
+      subjectId: "api_key:ops",
+    });
+    try {
+      expect(keyLink.container.textContent).not.toContain("Custom permissions for");
+      expect(keyLink.container.textContent).not.toContain("Ops key");
+    } finally {
+      await keyLink.unmount();
+    }
   });
 
   test("a refused Slack request list leaves the section out, with no error", async () => {

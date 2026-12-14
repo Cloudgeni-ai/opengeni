@@ -20,6 +20,7 @@ import {
   type WorkspaceClientConfig,
 } from "./lib/workspace-client-config";
 import { markIntegrationConnectRedirect } from "./lib/integration-connect-redirect";
+import { createNewestWins } from "./lib/newest-wins";
 import { userErrorText } from "../ui/api-error";
 import {
   hasWorkspacePermission,
@@ -564,6 +565,8 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const authPrincipalIdRef = useRef<string | null>(null);
   const accessPrincipalIdRef = useRef<string | null>(null);
   const managedSelfContextIdentityRef = useRef<ManagedSelfContextIdentity | null>(null);
+  // Overlapping principal-access refreshes: the newest one wins.
+  const [startPrincipalRefresh] = useState(() => createNewestWins<boolean>());
   // Every default-enabled tool is selected when it first appears. Explicit
   // deselections survive subsequent catalog refreshes.
   const seenCapabilityToolIds = useRef<Set<string>>(new Set());
@@ -2838,7 +2841,10 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     },
     [navigate, revalidatePrincipalAccess],
   );
-  async function refreshPrincipalAccess(): Promise<boolean> {
+  function refreshPrincipalAccess(): Promise<boolean> {
+    return startPrincipalRefresh(loadPrincipalAccess);
+  }
+  async function loadPrincipalAccess(newer: () => Promise<boolean> | null): Promise<boolean> {
     if (!clientConfig || !authReady) return false;
     let acceptedPrincipal = principalTransitionIdentity.current;
     const acceptedManagedIdentity =
@@ -2861,6 +2867,9 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       client.listWorkspaces(),
       selfContextPromise,
     ]);
+    // A newer refresh started after this one read: it has the later state.
+    const handOver = newer();
+    if (handOver) return await handOver;
     if (!ownsPrincipalTransition(principalTransitionIdentity.current, acceptedPrincipal)) {
       return false;
     }
