@@ -18,7 +18,14 @@ import {
 
 // capability_authorization_request is derived like wait_for_input: the turn
 // gate gives it to agents with workspaceConnectors or workspaceAdmin.
-const RUNTIME_TOOLS = ["set_session_title", "wait_for_input", "capability_authorization_request"];
+// agent_setup_plan_save belongs to a ready-made agent's setup chat, which
+// alone lists it, whatever its agent's capabilities.
+const RUNTIME_TOOLS = [
+  "set_session_title",
+  "wait_for_input",
+  "capability_authorization_request",
+  "agent_setup_plan_save",
+];
 const SANDBOX_TOOLS = ["command_wait", "command_read"];
 
 describe("agent capability registry", () => {

@@ -1166,23 +1166,40 @@ routes in `apps/api/src/routes/agents.ts`.
 
 - `GET /v1/workspaces/:id/sessions/:sessionId/agent-setup` (SDK
   `getAgentSetup`) returns the `choice` (`when`, `tools`, `updates`,
-  `repositories`, `scope`, `approvals`, `posts`), its `revision`, `active` (turned
+  `repositories`, `scope`, `approvals`, `posts`), the `plan` agreed in the
+  chat (or null), its `revision`, `active` (turned
   on), the `agentId` the chat fixes (null for a described setup),
   `agentAdded`, `triggerAdded` and `triggerTaskId` (while the trigger
   exists); 404 `agent_setup_not_found` for any other chat. A stored choice
   is read leniently: what can't be read is left out.
-- `PUT` (SDK `updateAgentSetup`) with `{expectedRevision, choice}` saves a
-  change for every view (a choice without `posts` keeps the stored one, so
-  older clients don't clear it; null resets it); a stale revision is 409
+- `PUT` (SDK `updateAgentSetup`) with `{expectedRevision, choice?, plan?}`
+  saves a change for every view; what it leaves out stays (a choice without
+  `posts` keeps the stored one, so older clients don't clear it; null resets
+  it). `plan` is the plan the setup chat proposed and the person agreed
+  (plain text, at most 1,000 characters); null or empty clears it. Only a
+  ready-made agent's setup keeps one (422 `agent_setup_not_ready_made`
+  otherwise), and a save with neither `choice` nor `plan` is 400. A stale revision is 409
   `agent_setup_revision_conflict`, a setup already on 409
   `agent_setup_already_on`, and choices making more Can use rules than an
   agent keeps 422 `agent_setup_too_many_rules`. Only the person who started
   the chat may change it or turn it on; an agent's own credentials never
   may. Every saved change appends `session.agent_setup.changed` to the chat,
   so open views read the setup again.
+- The setup chat saves its plan itself with the first-party tool
+  `agent_setup_plan_save({plan})` (`apps/api/src/mcp/agent-setup-tools.ts`):
+  only a ready-made agent's setup chat lists it, whatever its selection,
+  so every other chat's tool list is unchanged, and it is never passed to a
+  child. It saves the plan alone at the next revision, as a person's `PUT`
+  with only `plan` would, and refuses once the agent is on. It never turns
+  the agent on: the person does, with the plan shown (see `activate`).
+  A ready-made setup chat's Can use floor doesn't apply to it, since it
+  is Opengeni's own tool and changes nothing outside the chat's setup.
 - `POST .../agent-setup/activate` (SDK `activateAgentSetup`) with
-  `{expectedRevision, name?, trigger?}` turns a ready-made agent's setup on (422
-  `agent_setup_not_ready_made` for one described in words). The first call
+  `{expectedRevision, name?, plan?, trigger?}` turns a ready-made agent's setup on (422
+  `agent_setup_not_ready_made` for one described in words). `plan` is the
+  plan the view showed (left out: none); unless it is the setup's, the call
+  is 409 `agent_setup_revision_conflict`, so a view that doesn't show the
+  plan can't turn it on. The first call
   fixes the choice at that revision; the agent and its trigger are made
   from it, and later changes happen on the agent's page. It adds the agent
   once, under the id the chat fixes and the ready-made name unless `name`
@@ -1191,6 +1208,8 @@ routes in `apps/api/src/routes/agents.ts`.
   it posts as "What to post: …" when the template's `setup.posts` offers a
   choice (`critical`, `bugs` or `all`) and the person chose other than that
   default (the template's Instructions already describe the default), and
+  the plan last, as "Plan agreed at setup (the rules above come first):"
+  followed by its text, from the revision being turned on only, and
   Can use made of the template's rules with the person's approvals, every
   unchosen connection blocked and the chosen ones allowed (Slack too when
   updates post through the person's Slack); a rule for any connection

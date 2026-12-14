@@ -9,6 +9,12 @@ export type FirstPartyToolAuthorization = {
    * the session has full access. Never carried into a child's selection.
    */
   personSessionRequired?: true;
+  /**
+   * Registered only in a ready-made agent's guided setup chat, whatever the
+   * selection, and never in any other chat. Never carried into a child's
+   * selection.
+   */
+  setupChatRequired?: true;
   allOf?: readonly Permission[];
   anyOf?: readonly Permission[];
 };
@@ -150,6 +156,8 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   session_human_input_respond: { sessionRequired: true, allOf: ["sessions:control"] },
   set_other_session_title: { allOf: ["sessions:control"] },
   bot_template_save: { sessionRequired: true, allOf: ["sessions:create"] },
+  // Saves its own setup chat's plan; Turn on, by the person, applies it.
+  agent_setup_plan_save: { sessionRequired: true, setupChatRequired: true },
   interaction_discover: { sessionRequired: true, allOf: ["sessions:read"] },
   browser_open: { sessionRequired: true, allOf: ["sessions:control"] },
   browser_tabs: { sessionRequired: true, allOf: ["sessions:control"] },

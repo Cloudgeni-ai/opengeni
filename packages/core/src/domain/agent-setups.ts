@@ -232,13 +232,15 @@ const POSTS_WORDS: Record<AgentSetupPosts, string> = {
 };
 
 /**
- * The agent's Instructions with what it posts (see `agentSetupPosts`) and
- * the setup's scope in words, each when it has one.
+ * The agent's Instructions with what it posts (see `agentSetupPosts`), the
+ * setup's scope in words and the plan agreed in its chat, each when it has
+ * one. The plan comes last and yields to everything above it.
  */
 export function agentSetupInstructions(
   instructions: string,
   scope: string | null,
   posts: AgentSetupPosts | null = null,
+  plan: string | null = null,
 ): string {
   const paragraphs = [instructions.trim()];
   if (posts) {
@@ -248,6 +250,8 @@ export function agentSetupInstructions(
   }
   const words = scope?.trim();
   if (words) paragraphs.push(`What to look at: ${words}`);
+  const agreed = plan?.trim();
+  if (agreed) paragraphs.push(`Plan agreed at setup (the rules above come first):\n${agreed}`);
   if (paragraphs.length === 1) return instructions;
   return paragraphs.filter(Boolean).join("\n\n");
 }

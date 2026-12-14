@@ -15,6 +15,7 @@ import {
   createAgent,
   createDb,
   createSession,
+  getSessionAgentSetupMetadata,
   getSessionCanUseChain,
   withSessionRlsActorContext,
   type DbClient,
@@ -23,6 +24,9 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import { readyMadeAgentSetup } from "../src/mcp/agent-setup-tools";
+import { callOrganizationAction } from "../src/organization-mcp";
 
 // Guided agent setup through the API (real PostgreSQL): the setup kept on
 // its chat with a revision, changed only by the person who started it, and
@@ -35,6 +39,7 @@ let shared: SharedTestDatabase | null = null;
 let client: DbClient;
 let app: ReturnType<typeof createApp>;
 let settings: Settings;
+let deps: ApiRouteDeps;
 
 type Workspace = { accountId: string; workspaceId: string };
 
@@ -144,7 +149,7 @@ beforeAll(async () => {
     delegationSecret: DELEGATION_SECRET,
     sandboxBackend: "none",
   });
-  const deps = {
+  deps = {
     settings,
     db: client.db,
     bus: new MemoryEventBus(),
@@ -659,6 +664,332 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     } finally {
       reviewer.setup!.posts = offered;
     }
+  });
+
+  test("a plan is saved on its own, kept by other saves and reaches Instructions only as turned on", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup plan");
+    // People with accounts, so an app action can run as them.
+    const [aliceId, bobId] = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const id of [aliceId, bobId]) {
+      await shared.admin`insert into auth_users (id, name, email, email_verified)
+        values (${id}, ${id}, ${`${id}@example.test`}, true)`;
+      await member(workspace, `user:${id}`);
+      await shared.admin`update workspace_memberships set role = 'member',
+        permissions = ${shared.admin.json(PERSON)}
+        where workspace_id = ${workspace.workspaceId} and subject_id = ${`user:${id}`}`;
+    }
+    const alice = await bearer(workspace, `user:${aliceId}`);
+    const bob = await bearer(workspace, `user:${bobId}`);
+    const triage = agentTemplateByKey("triage")!;
+    const choice = { when: { kind: "manual" }, tools: ["linear.app"], scope: "the API" };
+    const chat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    const first = await call(alice, "GET", path);
+    expect(first.json.setup.plan).toBeNull();
+
+    // The setup chat saves the plan as the person, through the app action
+    // admin_action_call runs (after they allow it in the chat), with only the
+    // plan: the choice stays. Someone else can't, that way either.
+    const asPerson = async (subjectId: string, body: Record<string, unknown>) => {
+      const result = await callOrganizationAction(
+        {
+          caller: {
+            kind: "person",
+            accountId: workspace.accountId,
+            subjectId,
+            access: {
+              preset: "custom",
+              permissions: PERSON,
+              workspaceScope: { kind: "selected", workspaceIds: [workspace.workspaceId] },
+            },
+          },
+          origin: "http://opengeni.test",
+          dispatch: async (request) => await app.fetch(request),
+        },
+        {
+          id: "PUT /v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup",
+          pathParameters: { workspaceId: workspace.workspaceId, sessionId: chat },
+          query: {},
+          body,
+        },
+      );
+      return JSON.parse((result.content[0] as { text: string }).text) as {
+        status: number;
+        body: any;
+      };
+    };
+    const refused = await asPerson(`user:${bobId}`, { expectedRevision: 0, plan: "Other." });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.message).toBe(
+      "Only the person who started this setup can change it or turn it on.",
+    );
+    const planned = await asPerson(`user:${aliceId}`, {
+      expectedRevision: 0,
+      plan: "  Label new issues first.\nThen close duplicates.  ",
+    });
+    expect(planned.status, JSON.stringify(planned.body)).toBe(200);
+    expect(planned.body.setup).toMatchObject({
+      revision: 1,
+      plan: "Label new issues first.\nThen close duplicates.",
+      choice: first.json.setup.choice,
+    });
+    // A save of the choice alone (any client that predates plans) keeps the plan.
+    const chosen = await call(alice, "PUT", path, {
+      expectedRevision: 1,
+      choice: { ...choice, tools: ["linear.app", "github.com"] },
+    });
+    expect(chosen.status, JSON.stringify(chosen.json)).toBe(200);
+    expect(chosen.json.setup).toMatchObject({
+      revision: 2,
+      plan: "Label new issues first.\nThen close duplicates.",
+      choice: { tools: ["linear.app", "github.com"] },
+    });
+    // Stale, too long, or from someone else: refused, nothing changes.
+    expect((await call(alice, "PUT", path, { expectedRevision: 1, plan: "Other." })).status).toBe(
+      409,
+    );
+    expect(
+      (await call(alice, "PUT", path, { expectedRevision: 2, plan: "p".repeat(1_001) })).status,
+    ).toBe(400);
+    expect((await call(bob, "PUT", path, { expectedRevision: 2, plan: "Other." })).status).toBe(
+      403,
+    );
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      revision: 2,
+      plan: "Label new issues first.\nThen close duplicates.",
+    });
+
+    // The person reviewed revision 2; a plan saved after that makes that Turn on stale.
+    const replanned = await call(alice, "PUT", path, {
+      expectedRevision: 2,
+      plan: "Close duplicates only.",
+    });
+    expect(replanned.json.setup.revision).toBe(3);
+    const stale = await call(alice, "POST", `${path}/activate`, {
+      expectedRevision: 2,
+      plan: "Label new issues first.\nThen close duplicates.",
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.json.error.details.code).toBe("agent_setup_revision_conflict");
+    // A view that shows no plan, or another one, can't turn it on either.
+    for (const plan of [undefined, null, "Label new issues first.\nThen close duplicates."]) {
+      const unseen = await call(alice, "POST", `${path}/activate`, {
+        expectedRevision: 3,
+        ...(plan === undefined ? {} : { plan }),
+      });
+      expect(unseen.status).toBe(409);
+      expect(unseen.json.error.details.code).toBe("agent_setup_revision_conflict");
+    }
+    expect((await call(alice, "GET", path)).json.setup.active).toBe(false);
+
+    const on = await call(alice, "POST", `${path}/activate`, {
+      expectedRevision: 3,
+      plan: "Close duplicates only.",
+    });
+    expect(on.status, JSON.stringify(on.json)).toBe(200);
+    expect(on.json.setup.plan).toBe("Close duplicates only.");
+    expect(on.json.agent.instructions).toBe(
+      agentSetupInstructions(triage.instructions, "the API", null, "Close duplicates only."),
+    );
+    expect(on.json.agent.instructions).toEndWith(
+      "\n\nWhat to look at: the API\n\nPlan agreed at setup (the rules above come first):\nClose duplicates only.",
+    );
+    // Once on, the plan is fixed like the choice.
+    const after = await call(alice, "PUT", path, { expectedRevision: 3, plan: "Something else." });
+    expect(after.status).toBe(409);
+    expect(after.json.error.details.code).toBe("agent_setup_already_on");
+    // Turn on again (as when its trigger failed) finds the same agent.
+    const again = await call(alice, "POST", `${path}/activate`, {
+      expectedRevision: 3,
+      plan: "Close duplicates only.",
+    });
+    expect(again.status, JSON.stringify(again.json)).toBe(200);
+    expect(again.json.agentCreated).toBe(false);
+    // Plain text only.
+    expect(
+      (await call(alice, "PUT", path, { expectedRevision: 3, plan: "Close\u0000 duplicates." }))
+        .status,
+    ).toBe(400);
+
+    // Cleared (null or empty), it adds nothing.
+    const other = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    const otherPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${other}/agent-setup`;
+    expect(
+      (await call(alice, "PUT", otherPath, { expectedRevision: 0, plan: "A plan." })).json.setup
+        .plan,
+    ).toBe("A plan.");
+    const cleared = await call(alice, "PUT", otherPath, { expectedRevision: 1, plan: "  " });
+    expect(cleared.json.setup.plan).toBeNull();
+    expect(
+      (await call(alice, "PUT", otherPath, { expectedRevision: 2, plan: "Again." })).json.setup
+        .plan,
+    ).toBe("Again.");
+    // A choice with `posts` but no plan keeps the plan.
+    const withPosts = await call(alice, "PUT", otherPath, {
+      expectedRevision: 3,
+      choice: { ...choice, posts: null },
+    });
+    expect(withPosts.json.setup).toMatchObject({ revision: 4, plan: "Again." });
+    for (const [revision, plan] of [
+      [4, null],
+      [5, ""],
+    ] as const) {
+      const none = await call(alice, "PUT", otherPath, { expectedRevision: revision, plan });
+      expect(none.status, JSON.stringify(none.json)).toBe(200);
+      expect(none.json.setup).toMatchObject({ revision: revision + 1, plan: null });
+    }
+    // A save of nothing changes nothing.
+    const empty = await call(alice, "PUT", otherPath, { expectedRevision: 6 });
+    expect(empty.status).toBe(400);
+    expect((await call(alice, "GET", otherPath)).json.setup.revision).toBe(6);
+    // A described agent's chat adds its agent itself: no plan to keep.
+    const described = await setupChat(workspace, alice, { v: 1, describe: "An agent", choice });
+    const describedPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${described}/agent-setup`;
+    const describedPlan = await call(alice, "PUT", describedPath, {
+      expectedRevision: 0,
+      plan: "A plan.",
+    });
+    expect(describedPlan.status).toBe(422);
+    expect(describedPlan.json.error.details.code).toBe("agent_setup_not_ready_made");
+    expect(
+      (await call(alice, "PUT", describedPath, { expectedRevision: 0, plan: null })).status,
+    ).toBe(200);
+    const plain = await call(alice, "POST", `${otherPath}/activate`, {
+      expectedRevision: 6,
+      plan: null,
+      name: "Triage without a plan",
+    });
+    expect(plain.status, JSON.stringify(plain.json)).toBe(200);
+    expect(plain.json.agent.instructions).toBe(
+      agentSetupInstructions(triage.instructions, "the API"),
+    );
+  });
+
+  test("the setup chat's tool saves a plan only the person turns on", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup plan tool");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const triage = agentTemplateByKey("triage")!;
+    const choice = { when: { kind: "manual" }, tools: ["linear.app"], scope: "the API" };
+    const chat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    const described = await setupChat(workspace, alice, {
+      v: 1,
+      describe: "Watch the support queue",
+      choice,
+    });
+    const plainChat = await call(
+      alice,
+      "POST",
+      `/v1/workspaces/${workspace.workspaceId}/sessions`,
+      {
+        initialMessage: "Hello",
+        model: "scripted-model",
+      },
+    );
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    // The chat's own agent, through the tool its chat lists.
+    const tool = (sessionId: string) => {
+      const server = buildOpenGeniMcpServer(
+        deps,
+        {
+          ...workspace,
+          subjectId: "worker:first-party-mcp",
+          permissions: ["workspace:read", "sessions:create", "sessions:read"],
+          metadata: { delegated: true, sessionId, firstPartyMcpTools: [] },
+        },
+        { setupChat: true },
+      ) as unknown as {
+        _registeredTools: Record<
+          string,
+          { handler: (args: unknown, extra: unknown) => Promise<{ content: { text: string }[] }> }
+        >;
+      };
+      return async (plan: string | null) =>
+        JSON.parse(
+          (await server._registeredTools.agent_setup_plan_save!.handler({ plan }, {})).content[0]!
+            .text,
+        ) as { plan: string | null; revision: number };
+    };
+    const save = tool(chat);
+    const changes = async () =>
+      (
+        await shared!.admin<{ count: number }[]>`
+          select count(*)::int as count from session_events
+          where session_id = ${chat} and type = 'session.agent_setup.changed'`
+      )[0]!.count;
+
+    // Which chats list it: a ready-made agent's setup only.
+    const kind = async (sessionId: string, workspaceId = workspace.workspaceId) =>
+      readyMadeAgentSetup(
+        await getSessionAgentSetupMetadata(client.db, { workspaceId, sessionId }),
+      );
+    expect(await kind(chat)).toBe(true);
+    expect(await kind(described)).toBe(false);
+    expect(await kind(plainChat.json.id)).toBe(false);
+    expect(await kind(chat, (await freshWorkspace("elsewhere")).workspaceId)).toBe(false);
+
+    // Saving changes only the plan, at the next revision, and tells open views.
+    const reviewed = (await call(alice, "GET", path)).json.setup;
+    expect(await save("  Label new issues first.  ")).toEqual({
+      plan: "Label new issues first.",
+      revision: 1,
+    });
+    expect(await changes()).toBe(1);
+    const read = (await call(alice, "GET", path)).json.setup;
+    expect(read).toMatchObject({ revision: 1, plan: "Label new issues first.", active: false });
+    expect(read.choice).toEqual(reviewed.choice);
+    // A Turn on from the view before the save is refused: the person hasn't seen it.
+    const stale = await call(alice, "POST", `${path}/activate`, { expectedRevision: 0 });
+    expect(stale.status).toBe(409);
+    expect(stale.json.error.details.code).toBe("agent_setup_revision_conflict");
+    expect((await call(alice, "GET", path)).json.setup.active).toBe(false);
+    // Null removes it; saving again replaces it.
+    expect(await save(null)).toEqual({ plan: null, revision: 2 });
+    expect(await save("")).toEqual({ plan: null, revision: 3 });
+    expect(await save("Close duplicates only.")).toEqual({
+      plan: "Close duplicates only.",
+      revision: 4,
+    });
+    // A save by the person meanwhile keeps the plan; the tool saves on top of it.
+    const chosen = await call(alice, "PUT", path, {
+      expectedRevision: 4,
+      choice: { ...choice, tools: ["github.com"] },
+    });
+    expect(chosen.json.setup).toMatchObject({ revision: 5, plan: "Close duplicates only." });
+    expect(await save("Close duplicates, then label.")).toEqual({
+      plan: "Close duplicates, then label.",
+      revision: 6,
+    });
+    expect((await call(alice, "GET", path)).json.setup.choice.tools).toEqual(["github.com"]);
+
+    // The tool never turns the agent on; the person does, naming the plan they saw.
+    expect(
+      await shared.admin`select 1 from agents where workspace_id = ${workspace.workspaceId}`,
+    ).toHaveLength(0);
+    const on = await call(alice, "POST", `${path}/activate`, {
+      expectedRevision: 6,
+      plan: "Close duplicates, then label.",
+    });
+    expect(on.status, JSON.stringify(on.json)).toBe(200);
+    expect(on.json.agent.instructions).toBe(
+      agentSetupInstructions(triage.instructions, "the API", null, "Close duplicates, then label."),
+    );
+    // Once on, the tool refuses and nothing changes.
+    await expect(save("Something else.")).rejects.toThrow("The agent is on");
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      revision: 6,
+      plan: "Close duplicates, then label.",
+    });
+
+    // Outside a ready-made agent's setup, it refuses.
+    for (const other of [described, plainChat.json.id as string]) {
+      await expect(tool(other)("A plan.")).rejects.toThrow("isn't a ready-made agent's setup");
+    }
+    const describedSetup = await shared.admin<{ agent_setup: Record<string, unknown> }[]>`
+      select metadata -> 'agentSetup' as agent_setup from sessions where id = ${described}`;
+    expect(describedSetup[0]!.agent_setup.plan).toBeUndefined();
   });
 
   test("a first record with odd server keys still changes and turns on", async () => {

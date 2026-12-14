@@ -1242,6 +1242,7 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "session_human_input_respond",
   "set_other_session_title",
   "bot_template_save",
+  "agent_setup_plan_save",
   "interaction_discover",
   "browser_open",
   "browser_tabs",
@@ -1695,6 +1696,8 @@ export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
       name === "slack_bot_send_prepared_message") &&
     // Only chats started from Slack in an installation with Slack agents get these.
     !name.startsWith("slack_agent_") &&
+    // Only a ready-made agent's setup chat lists it, whatever the selection.
+    name !== "agent_setup_plan_save" &&
     !name.startsWith("fiken_") &&
     !name.startsWith("atlassian_"),
 ) satisfies readonly FirstPartyMcpToolName[];
@@ -14143,6 +14146,14 @@ export const IncidentTelemetrySeriesMetadata = /* @__PURE__ */ defineSchema(() =
 );
 export type IncidentTelemetrySeriesMetadata = z.infer<typeof IncidentTelemetrySeriesMetadata>;
 
+/**
+ * A first-party tool an incident preflight may name: any but a setup chat's
+ * own, so adding that tool left every other chat's tool schemas unchanged.
+ */
+const IncidentTelemetryFirstPartyMcpToolName = /* @__PURE__ */ defineSchema(() =>
+  FirstPartyMcpToolName.exclude(["agent_setup_plan_save"]),
+);
+
 export const IncidentTelemetryDataRoute = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("kind", [
     z
@@ -14154,7 +14165,7 @@ export const IncidentTelemetryDataRoute = /* @__PURE__ */ defineSchema(() =>
     z
       .object({
         kind: z.literal("first_party"),
-        tool: FirstPartyMcpToolName,
+        tool: IncidentTelemetryFirstPartyMcpToolName,
       })
       .strict(),
     z
@@ -14181,7 +14192,10 @@ export const IncidentTelemetryPreflight = /* @__PURE__ */ defineSchema(() =>
       // validator requires every entry to already be present in agentConfig.
       requiredResources: z.array(ResourceRef).max(100).default([]),
       requiredMcpServerIds: z.array(SessionMcpServerId).max(64).default([]),
-      requiredFirstPartyMcpTools: z.array(FirstPartyMcpToolName).max(100).default([]),
+      requiredFirstPartyMcpTools: z
+        .array(IncidentTelemetryFirstPartyMcpToolName)
+        .max(100)
+        .default([]),
       requiredFirstPartyMcpPermissions: z.array(Permission).max(100).default([]),
       requiredRig: z
         .object({
