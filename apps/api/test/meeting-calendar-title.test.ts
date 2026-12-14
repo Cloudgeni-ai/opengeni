@@ -687,6 +687,62 @@ describe("meetings about to start", () => {
     ]);
   });
 
+  test("a calendar with more events than one page is listed as far as read, and still unread", async () => {
+    const google = connection();
+    const graph = connection({
+      providerDomain: "graph.microsoft.com",
+      grantedScopes: ["Calendars.Read"],
+    });
+    const outlookPage = {
+      value: [
+        {
+          id: "evt-o",
+          subject: "Outlook sync",
+          isAllDay: false,
+          isCancelled: false,
+          showAs: "busy",
+          start: { dateTime: "2026-10-30T13:00:00.0000000" },
+          end: { dateTime: "2026-10-30T13:30:00.0000000" },
+          onlineMeeting: { joinUrl: "https://teams.microsoft.com/l/meetup-join/abc" },
+        },
+      ],
+      "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?$skip=25",
+    };
+    const read = (googleAnswer: () => Response) =>
+      upcomingMeetings(
+        {
+          listConnections: async () => [google, graph],
+          credentialHeaders: async () => ({ Authorization: "Bearer calendar-token" }),
+          fetch: (async (url: string) =>
+            url.startsWith("https://graph.microsoft.com/")
+              ? Response.json(outlookPage)
+              : googleAnswer()) as unknown as typeof fetch,
+          googleCalendarEnabled: true,
+        },
+        { subjectId: owner, now },
+      );
+    // Google fails, and Outlook has a second page: neither is a full read.
+    const failing = await read(() => new Response("busy", { status: 503 }));
+    expect(failing.complete).toBe(false);
+    expect(failing.unread).toEqual([google.id, graph.id]);
+    expect(failing.meetings.map((meeting) => [meeting.title, meeting.source])).toEqual([
+      ["Outlook sync", graph.id],
+    ]);
+    // Alone, a second page still makes the read incomplete; Google's too.
+    expect((await read(() => Response.json({ items: [] }))).unread).toEqual([graph.id]);
+    const googlePaged = await upcomingMeetings(
+      {
+        listConnections: async () => [google],
+        credentialHeaders: async () => ({ Authorization: "Bearer calendar-token" }),
+        fetch: (async () =>
+          Response.json({ items: [], nextPageToken: "page-2" })) as unknown as typeof fetch,
+        googleCalendarEnabled: true,
+      },
+      { subjectId: owner, now },
+    );
+    expect(googlePaged.unread).toEqual([google.id]);
+  });
+
   test("at the time limit, the calendars read in time count and the slow one is unread", async () => {
     const google = connection();
     const graph = connection({

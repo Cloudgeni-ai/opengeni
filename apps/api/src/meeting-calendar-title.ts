@@ -363,10 +363,10 @@ export type MeetingCalendarLookup = {
 };
 
 const GOOGLE_FIELDS =
-  "items(id,summary,status,visibility,eventType,start,end,attendees(self,responseStatus))";
+  "nextPageToken,items(id,summary,status,visibility,eventType,start,end,attendees(self,responseStatus))";
 /** With what joining needs: the call's link, wherever the event keeps it. */
 const GOOGLE_JOIN_FIELDS =
-  "items(id,summary,status,visibility,eventType,start,end,attendees(self,responseStatus)," +
+  "nextPageToken,items(id,summary,status,visibility,eventType,start,end,attendees(self,responseStatus)," +
   "hangoutLink,conferenceData(entryPoints(entryPointType,uri)),location,description)";
 const GRAPH_SELECT = "id,subject,isAllDay,isCancelled,sensitivity,showAs,start,end,responseStatus";
 const GRAPH_JOIN_SELECT = `${GRAPH_SELECT},onlineMeeting,onlineMeetingUrl,location,body`;
@@ -387,7 +387,13 @@ function eventsRequest(
     url.searchParams.set("singleEvents", "true");
     url.searchParams.set("maxResults", "25");
     url.searchParams.set("fields", window.join ? GOOGLE_JOIN_FIELDS : GOOGLE_FIELDS);
-    return { url: url.toString(), headers: {}, parse: googleCalendarEvents };
+    return {
+      url: url.toString(),
+      headers: {},
+      parse: googleCalendarEvents,
+      more: (body: unknown) =>
+        typeof (body as { nextPageToken?: unknown } | null)?.nextPageToken === "string",
+    };
   }
   const url = new URL(GRAPH_CALENDAR_VIEW_URL);
   url.searchParams.set("startDateTime", from);
@@ -403,6 +409,8 @@ function eventsRequest(
         : 'outlook.timezone="UTC"',
     },
     parse: graphCalendarEvents,
+    more: (body: unknown) =>
+      typeof (body as { "@odata.nextLink"?: unknown } | null)?.["@odata.nextLink"] === "string",
   };
 }
 
@@ -434,11 +442,16 @@ async function readMeetingCalendars(
     }
   };
   // Each calendar's events once read; what was read by the time limit counts.
+  // A calendar with more pages than the one read counts its events, but is
+  // still unread: its other events may be missing.
   let connections: ConnectionMetadataWithVerification[] | null = null;
   const found = new Map<string, MeetingCalendarEvent[]>();
+  const truncated = new Set<string>();
   const outcome = () => {
     const read = connections ?? [];
-    const unread = read.filter((connection) => !found.has(connection.id)).map(({ id }) => id);
+    const unread = read
+      .filter((connection) => !found.has(connection.id) || truncated.has(connection.id))
+      .map(({ id }) => id);
     return {
       connected: read.length > 0,
       complete: unread.length === 0,
@@ -464,8 +477,13 @@ async function readMeetingCalendars(
         problem(connection.providerDomain, `HTTP ${response.status}`);
         return;
       }
-      const events = request.parse(await response.json());
+      const body: unknown = await response.json();
+      const events = request.parse(body);
       if (!timeout.aborted) {
+        if (request.more(body)) {
+          truncated.add(connection.id);
+          problem(connection.providerDomain, "more events than one page");
+        }
         found.set(
           connection.id,
           events.map((event) => ({ ...event, source: connection.id })),
