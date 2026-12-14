@@ -92,8 +92,66 @@ export function upsertWorkspace(workspaces: Workspace[], workspace: Workspace): 
   return [...workspaces, workspace];
 }
 
-/** A local change to the workspace list (create, rename, delete, …). */
-export type WorkspaceListChange = (workspaces: Workspace[]) => Workspace[];
+/**
+ * A local change to the workspace list, from a server response. Each one
+ * applies to the list in state as is, and replays onto a list read before it
+ * only where that list doesn't already have something newer.
+ */
+export type WorkspaceListChange = {
+  apply: (workspaces: Workspace[]) => Workspace[];
+  replay: (listed: Workspace[]) => Workspace[];
+};
+
+function newerOrSame(a: Workspace, b: Workspace): boolean {
+  return !(Date.parse(b.updatedAt) > Date.parse(a.updatedAt));
+}
+
+/** A workspace this person created: added, unless the list says otherwise already. */
+export function workspaceCreated(workspace: Workspace): WorkspaceListChange {
+  return {
+    apply: (all) => upsertWorkspace(all, workspace),
+    replay: (listed) =>
+      listed.some((candidate) => candidate.id === workspace.id) ? listed : [...listed, workspace],
+  };
+}
+
+/**
+ * A workspace as the server returned it after a change. Replayed only over an
+ * older listed copy; never re-adds one the list no longer has.
+ */
+export function workspaceUpdated(workspace: Workspace): WorkspaceListChange {
+  const replace = (all: Workspace[], whenListed: boolean) =>
+    all.map((candidate) =>
+      candidate.id === workspace.id && (!whenListed || newerOrSame(workspace, candidate))
+        ? workspace
+        : candidate,
+    );
+  return {
+    apply: (all) => upsertWorkspace(all, workspace),
+    replay: (listed) => replace(listed, true),
+  };
+}
+
+/** A workspace this person deleted. */
+export function workspaceRemoved(workspaceId: string): WorkspaceListChange {
+  const remove = (all: Workspace[]) => all.filter((workspace) => workspace.id !== workspaceId);
+  return { apply: remove, replay: remove };
+}
+
+/** A new pause state; replayed only over an older revision. */
+export function workspaceInferenceChanged(
+  workspaceId: string,
+  inferenceControl: Workspace["inferenceControl"],
+): WorkspaceListChange {
+  const set = (all: Workspace[], whenListed: boolean) =>
+    all.map((workspace) =>
+      workspace.id === workspaceId &&
+      (!whenListed || workspace.inferenceControl.revision < inferenceControl.revision)
+        ? { ...workspace, inferenceControl }
+        : workspace,
+    );
+  return { apply: (all) => set(all, false), replay: (listed) => set(listed, true) };
+}
 
 /**
  * Local workspace changes, so a list read while they happened can replay
@@ -110,11 +168,11 @@ export function createWorkspaceChangeLog(limit = 100) {
       log.push({ sequence, change });
       if (log.length > limit) log = log.slice(-limit);
     },
-    /** The listed workspaces with every change made since `mark` applied on top. */
+    /** The listed workspaces with every change made since `mark` replayed on top. */
     replay(listed: Workspace[], since: number): Workspace[] {
       return log
         .filter((entry) => entry.sequence > since)
-        .reduce((workspaces, entry) => entry.change(workspaces), listed);
+        .reduce((workspaces, entry) => entry.change.replay(workspaces), listed);
     },
   };
 }

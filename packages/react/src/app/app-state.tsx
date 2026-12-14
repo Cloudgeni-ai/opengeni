@@ -135,6 +135,10 @@ import { useManualRepositoryCatalogReconciliation } from "./lib/use-manual-repos
 import {
   createWorkspaceChangeLog,
   upsertWorkspace,
+  workspaceCreated,
+  workspaceInferenceChanged,
+  workspaceRemoved,
+  workspaceUpdated,
   type WorkspaceListChange,
 } from "./lib/workspaces";
 import { deleteWorkspaceWithReconciliation } from "./lib/workspace-deletion";
@@ -471,7 +475,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const [workspaceChanges] = useState(() => createWorkspaceChangeLog());
   const changeWorkspaces = (change: WorkspaceListChange) => {
     workspaceChanges.record(change);
-    setWorkspaces(change);
+    setWorkspaces(change.apply);
   };
   const [managedSelfContext, setManagedSelfContext] = useState<ManagedSelfContext | null>(null);
   const [slackLinkContinuationWorkspaceId, setSlackLinkContinuationWorkspaceId] = useState<
@@ -1126,6 +1130,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           request: () => readAccess(() => client.listOrganizationMemberships()),
         })
       : Promise.resolve(null);
+    const bootWorkspaceChangesBeforeRead = workspaceChanges.mark();
     void Promise.all([
       readAccess(() => client.getAccessContext()),
       readAccess(() => client.listWorkspaces()),
@@ -1165,7 +1170,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         // different one forgets them before any session route can render.
         claimHumanInputDraftOwner(context.subjectId);
         setAccessContext(context);
-        setWorkspaces(nextWorkspaces);
+        setWorkspaces(workspaceChanges.replay(nextWorkspaces, bootWorkspaceChangesBeforeRead));
         setManagedSelfContext(nextManagedSelfContext);
       })
       .catch((error) => {
@@ -1360,7 +1365,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       });
       return null;
     }
-    changeWorkspaces((current) => upsertWorkspace(current, created));
+    changeWorkspaces(workspaceCreated(created));
     captureProductEvent("workspace_created", {
       $insert_id: `workspace_created:${created.id}`,
       account_id: created.accountId,
@@ -1394,7 +1399,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.updateWorkspace(workspaceId, { name }),
       });
       if (update.status === "stale") return null;
-      changeWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces(workspaceUpdated(update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to rename workspace", {
@@ -1422,21 +1427,14 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     });
     if (update.status === "stale") return false;
     const response = update.value;
-    changeWorkspaces((all) =>
-      all.map((workspace) =>
-        workspace.id === workspaceId
-          ? {
-              ...workspace,
-              inferenceControl: {
-                state: response.state,
-                revision: response.revision,
-                reason: null,
-                changedBy: null,
-                changedAt: new Date().toISOString(),
-              },
-            }
-          : workspace,
-      ),
+    changeWorkspaces(
+      workspaceInferenceChanged(workspaceId, {
+        state: response.state,
+        revision: response.revision,
+        reason: null,
+        changedBy: null,
+        changedAt: new Date().toISOString(),
+      }),
     );
     return true;
   }
@@ -1450,7 +1448,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.getWorkspace(workspaceId),
       });
       if (refresh.status === "stale") return;
-      changeWorkspaces((current) => upsertWorkspace(current, refresh.value));
+      changeWorkspaces(workspaceUpdated(refresh.value));
     },
     [captureWorkspaceInvocation, client, ownsWorkspaceInvocation],
   );
@@ -1470,7 +1468,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.updateWorkspaceSettings(workspaceId, settings),
       });
       if (update.status === "stale") return null;
-      changeWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces(workspaceUpdated(update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to update workspace settings", {
@@ -1495,7 +1493,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           }),
       });
       if (update.status === "stale") return null;
-      changeWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces(workspaceUpdated(update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to update the workspace default sandbox environment", {
@@ -1686,7 +1684,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       });
       return false;
     }
-    changeWorkspaces((current) => current.filter((workspace) => workspace.id !== workspaceId));
+    changeWorkspaces(workspaceRemoved(workspaceId));
     try {
       const accessRefresh = await runCurrentTransitionInvocation({
         isCurrent: ownsInvocation,

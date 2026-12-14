@@ -1,37 +1,70 @@
 import { describe, expect, test } from "bun:test";
 
 import type { Workspace } from "../types";
-import { createWorkspaceChangeLog, upsertWorkspace } from "./workspaces";
+import {
+  createWorkspaceChangeLog,
+  workspaceCreated,
+  workspaceInferenceChanged,
+  workspaceRemoved,
+  workspaceUpdated,
+} from "./workspaces";
 
-const ws = (id: string, name: string) => ({ id, name }) as unknown as Workspace;
+const ws = (id: string, name: string, updatedAt = "2026-12-14T15:00:00.000Z", revision = 1) =>
+  ({
+    id,
+    name,
+    updatedAt,
+    inferenceControl: { state: "active", revision },
+  }) as unknown as Workspace;
+const names = (workspaces: Workspace[]) => workspaces.map((workspace) => workspace.name);
 
 describe("createWorkspaceChangeLog", () => {
-  test("a list read before a rename or deletion gets them replayed", () => {
+  test("a list read before a rename, deletion or creation gets them replayed", () => {
     const changes = createWorkspaceChangeLog();
-    changes.record((all) => upsertWorkspace(all, ws("a", "Before the read")));
+    changes.record(workspaceUpdated(ws("a", "Before the read")));
     const since = changes.mark();
-    changes.record((all) => upsertWorkspace(all, ws("a", "Renamed")));
-    changes.record((all) => all.filter((workspace) => workspace.id !== "b"));
-    changes.record((all) => upsertWorkspace(all, ws("c", "Created")));
+    changes.record(workspaceUpdated(ws("a", "Renamed", "2026-12-14T15:00:05.000Z")));
+    changes.record(workspaceRemoved("b"));
+    changes.record(workspaceCreated(ws("c", "Created")));
     const listed = [ws("a", "Old name"), ws("b", "Deleted meanwhile")];
-    expect(changes.replay(listed, since).map((workspace) => workspace.name)).toEqual([
-      "Renamed",
-      "Created",
-    ]);
+    expect(names(changes.replay(listed, since))).toEqual(["Renamed", "Created"]);
   });
 
   test("changes made before the read are already in the list", () => {
     const changes = createWorkspaceChangeLog();
-    changes.record((all) => all.filter((workspace) => workspace.id !== "a"));
+    changes.record(workspaceRemoved("a"));
     const listed = [ws("a", "Re-added since")];
     expect(changes.replay(listed, changes.mark())).toEqual(listed);
+  });
+
+  test("a replay never undoes someone else's newer change", () => {
+    const changes = createWorkspaceChangeLog();
+    const since = changes.mark();
+    changes.record(workspaceUpdated(ws("a", "Mine", "2026-12-14T15:00:01.000Z")));
+    changes.record(workspaceUpdated(ws("gone", "Deleted by someone else")));
+    changes.record(
+      workspaceInferenceChanged("b", {
+        state: "paused",
+        revision: 2,
+        reason: null,
+        changedBy: null,
+        changedAt: null,
+      }),
+    );
+    const listed = [
+      ws("a", "Theirs, later", "2026-12-14T15:00:09.000Z"),
+      ws("b", "B", undefined, 3),
+    ];
+    const replayed = changes.replay(listed, since);
+    expect(names(replayed)).toEqual(["Theirs, later", "B"]);
+    expect(replayed[1]!.inferenceControl.revision).toBe(3);
   });
 
   test("keeps only the newest changes", () => {
     const changes = createWorkspaceChangeLog(2);
     for (const name of ["1", "2", "3"]) {
-      changes.record((all) => [...all, ws(name, name)]);
+      changes.record(workspaceCreated(ws(name, name)));
     }
-    expect(changes.replay([], 0).map((workspace) => workspace.id)).toEqual(["2", "3"]);
+    expect(names(changes.replay([], 0))).toEqual(["2", "3"]);
   });
 });
