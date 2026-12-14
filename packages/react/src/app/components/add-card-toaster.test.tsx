@@ -48,7 +48,7 @@ const tryAgain = () =>
     (button) => button.textContent === "Try again",
   );
 
-test("Try again stays after a second fast failure, and goes once the card is confirmed", async () => {
+test("Try again stays until the checkout is answered, then the toast closes by itself", async () => {
   // A checkout whose confirmation got no definite answer before this load.
   holdCardConfirmation({
     accountId: "account-card",
@@ -62,7 +62,8 @@ test("Try again stays after a second fast failure, and goes once the card is con
   await act(async () =>
     root.render(
       <>
-        <Toaster />
+        {/* A short default lifetime, so "stays" and "closes by itself" show quickly. */}
+        <Toaster duration={300} />
         <CardRequiredGate />
       </>,
     ),
@@ -70,6 +71,11 @@ test("Try again stays after a second fast failure, and goes once the card is con
   await settle(50);
   expect(confirmBillingCardVerification).toHaveBeenCalledTimes(1);
   expect(tryAgain()).toBeDefined();
+  // Left alone well past a toast's lifetime, it is still there: the checkout
+  // is still kept, and this is the way to confirm it without a reload.
+  await settle(1500);
+  expect(tryAgain()).toBeDefined();
+  expect(document.body.querySelector("[data-close-button]")).not.toBeNull();
 
   // Pressed, and the server fails again at once: longer than a dismissed
   // toast takes to leave, Try again is still there for the same checkout.
@@ -83,15 +89,18 @@ test("Try again stays after a second fast failure, and goes once the card is con
   // The server answers: the same toast says so, with nothing left to retry.
   confirmBillingCardVerification.mockImplementation(async () => verifiedStatus);
   await act(async () => tryAgain()!.click());
-  await settle(600);
+  await settle(100);
+  expect(document.body.textContent).toContain("Card added");
   expect(confirmBillingCardVerification.mock.calls).toEqual([
     [{ accountId: "account-card", checkoutSessionId: "cs_test_kept" }],
     [{ accountId: "account-card", checkoutSessionId: "cs_test_kept" }],
     [{ accountId: "account-card", checkoutSessionId: "cs_test_kept" }],
   ]);
   expect(heldCardConfirmation()).toBeNull();
-  expect(document.body.textContent).toContain("Card added");
   expect(document.body.textContent).not.toContain("Couldn't verify the card");
   expect(tryAgain()).toBeUndefined();
+  // The answer closes by itself, like any other toast.
+  await settle(1500);
+  expect(document.body.textContent).not.toContain("Card added");
   await act(async () => root.unmount());
-});
+}, 30_000);

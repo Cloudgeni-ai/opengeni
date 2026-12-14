@@ -115,8 +115,12 @@ function useCardVerificationReturn(): void {
             });
             return;
           }
+          // Stays until it is answered or closed: the checkout is still
+          // kept, and this is where it is confirmed again without a reload.
           toast.error("Couldn't verify the card", {
             id,
+            duration: Number.POSITIVE_INFINITY,
+            closeButton: true,
             description: userErrorText(error),
             action: {
               label: "Try again",
@@ -156,5 +160,13 @@ function useCardVerificationReturn(): void {
 }
 
 // A toast replaced under the same id keeps what the new one leaves out, so
-// each replacement says that it has no description and no Try again.
-const NO_TOAST_EXTRAS = { description: undefined, action: undefined };
+// each replacement says that it has no description and no Try again, and
+// that it closes by itself again like any other toast. Sonner's types leave
+// `undefined` out of these, but it is how a replacement returns to the
+// toaster's own defaults.
+const NO_TOAST_EXTRAS = {
+  description: undefined,
+  action: undefined,
+  duration: undefined,
+  closeButton: undefined,
+} as Record<never, never>;
