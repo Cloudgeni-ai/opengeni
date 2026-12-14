@@ -405,6 +405,27 @@ export function paneBeside(root: LayoutNode, id: string, side: Edge): string | n
   return best?.id ?? null;
 }
 
+const EDGES: readonly Edge[] = ["left", "right", "top", "bottom"];
+
+/**
+ * The sides pane `id` can move toward from the keyboard: a pane is beside it
+ * there, and the move changes the arrangement and still fits `room` (the
+ * same check the drop preview makes), so every move offered does something.
+ */
+export function paneMoveSides(
+  root: LayoutNode,
+  id: string,
+  room: { width: number; height: number } | null,
+): Edge[] {
+  if (!room) return [];
+  return EDGES.filter((side) => {
+    const target = paneBeside(root, id, side);
+    if (!target) return false;
+    const moved = movePane(root, id, target, side);
+    return moved !== root && fits(moved, room.width, room.height);
+  });
+}
+
 /** Whether another pane can be added: below the cap and still fitting. */
 export function canAddPane(
   next: LayoutNode | null,

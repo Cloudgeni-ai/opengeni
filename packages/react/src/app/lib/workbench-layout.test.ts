@@ -21,6 +21,7 @@ import {
   movePane,
   neighbourOf,
   paneBeside,
+  paneMoveSides,
   panesInPageOrder,
   parseLayout,
   parseStoredWorkbench,
@@ -685,5 +686,42 @@ describe("replacing and keyboard moves", () => {
     // Moving the page up past y swaps them in their column; left past x leaves it.
     expect(shape(movePane(tree, PAGE_PANE_ID, "y", "top"))).toBe("row(x,col(P,y))");
     expect(shape(movePane(tree, PAGE_PANE_ID, "x", "left"))).toBe("row(P,x,y)");
+  });
+
+  test("⌘K offers a move only where it changes the arrangement and still fits", () => {
+    const tree: LayoutNode = {
+      type: "split",
+      id: "r",
+      direction: "row",
+      children: [
+        SINGLE_PAGE,
+        {
+          type: "split",
+          id: "c",
+          direction: "column",
+          children: [
+            {
+              type: "split",
+              id: "t",
+              direction: "row",
+              children: [leaf("p3", chat(CHAT_A)), leaf("p2", chat(CHAT_B))],
+              sizes: [0.5, 0.5],
+            },
+            leaf("p1", chat(CHAT_C)),
+          ],
+          sizes: [0.5, 0.5],
+        },
+      ],
+      sizes: [0.34, 0.66],
+    };
+    // Down makes three rows, 660 px tall: not in 649, but in 700.
+    expect(paneMoveSides(tree, "p3", { width: 1455, height: 649 })).toEqual(["left", "right"]);
+    expect(paneMoveSides(tree, "p3", { width: 1455, height: 700 })).toEqual([
+      "left",
+      "right",
+      "bottom",
+    ]);
+    expect(paneMoveSides(tree, "p3", null)).toEqual([]);
+    expect(paneMoveSides(SINGLE_PAGE, PAGE_PANE_ID, { width: 1455, height: 700 })).toEqual([]);
   });
 });

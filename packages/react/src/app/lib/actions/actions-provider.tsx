@@ -30,7 +30,7 @@ import { requestSessionComposerFocus } from "../session-focus";
 import { useSessionUiFeature } from "../session-ui-features";
 import { useUiEventTarget } from "../ui-events";
 import { PAGE_PANE_ID, useWorkbench } from "../workbench";
-import { findLeaf, paneBeside, type Edge } from "../workbench-layout";
+import { findLeaf, paneBeside, paneMoveSides, type Edge } from "../workbench-layout";
 import { t } from "../console-text";
 import { isPersonalWorkspace, navigableWorkspaces } from "../managed-self-context";
 import { workspacesByOrganization } from "../org";
@@ -76,7 +76,6 @@ import {
 
 const CommandMenu = lazy(() => import("../../components/command-menu/command-menu"));
 
-const PANE_SIDES: readonly Edge[] = ["left", "right", "top", "bottom"];
 const NO_PANE_SIDES: readonly Edge[] = [];
 const ShortcutSheet = lazy(() => import("../../components/command-menu/shortcut-sheet"));
 const loadChatSwitcher = () => import("../../components/command-menu/chat-switcher");
@@ -208,12 +207,10 @@ export function ActionsProvider(props: { children: ReactNode }) {
   workbenchRef.current = workbench;
   const paneLayout = workbench?.splitShown ? workbench.layout : null;
   const focusedPane = workbench?.focused ?? PAGE_PANE_ID;
+  const paneRoom = workbench?.room ?? null;
   const paneSides = useMemo(
-    () =>
-      paneLayout
-        ? PANE_SIDES.filter((side) => paneBeside(paneLayout, focusedPane, side) !== null)
-        : NO_PANE_SIDES,
-    [paneLayout, focusedPane],
+    () => (paneLayout ? paneMoveSides(paneLayout, focusedPane, paneRoom) : NO_PANE_SIDES),
+    [paneLayout, focusedPane, paneRoom],
   );
   const focusedLeaf =
     workbench?.splitShown && workbench.focused !== PAGE_PANE_ID
