@@ -222,8 +222,7 @@ export async function upsertWorkspaceCloudIdentity(
       updatedAt: sql`now()`,
     };
     if (input.expectedUpdatedAt === null) {
-      // Any unique conflict means the cloud already has its default (or, while
-      // the one-row-per-cloud index remains, any identity).
+      // A unique conflict means the cloud already has its default.
       const [created] = await scopedDb
         .insert(workspaceCloudIdentities)
         .values(values)
@@ -249,8 +248,7 @@ export async function upsertWorkspaceCloudIdentity(
       if (!updated) throw new WorkspaceCloudIdentityChangedError();
       return updated;
     }
-    // The default-only index is the arbiter (with the one-row-per-cloud index
-    // too, while it remains: both name the same row).
+    // The default-only index is the arbiter.
     const [row] = await scopedDb
       .insert(workspaceCloudIdentities)
       .values(values)
