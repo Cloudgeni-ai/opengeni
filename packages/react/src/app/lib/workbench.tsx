@@ -300,8 +300,8 @@ export function WorkbenchProvider(props: {
   // screen, where the panes this window hides give way. Either way what was
   // placed shows where it was put, and no item is ever in two panes.
   const place = useCallback(
-    (edit: (tree: LayoutNode) => LayoutNode | null) => {
-      change((whole) => placeInWhole(whole, roomRef.current, edit), { whole: true });
+    (edit: (tree: LayoutNode) => LayoutNode | null, options?: { replaces?: string }) => {
+      change((whole) => placeInWhole(whole, roomRef.current, edit, options), { whole: true });
     },
     [change],
   );
@@ -322,7 +322,7 @@ export function WorkbenchProvider(props: {
       }
       if (zone === "center") {
         if (target === PAGE_PANE_ID || !findLeaf(current, target)) return;
-        place((tree) => replaceItem(withoutItem(tree, item), target, item));
+        place((tree) => replaceItem(withoutItem(tree, item), target, item), { replaces: target });
         focusPane(target);
         return;
       }
@@ -356,7 +356,9 @@ export function WorkbenchProvider(props: {
       const other =
         from.id !== PAGE_PANE_ID ? from : leaves(current).find((each) => each.id !== PAGE_PANE_ID);
       if (!other) return;
-      place((tree) => replaceItem(withoutItem(tree, item), other.id, item));
+      place((tree) => replaceItem(withoutItem(tree, item), other.id, item), {
+        replaces: other.id,
+      });
       focusPane(other.id);
     },
     [focusPane, place, roomForAnother],

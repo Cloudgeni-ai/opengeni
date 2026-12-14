@@ -17,8 +17,10 @@ import {
   leaves,
   MAX_PANES,
   minimumSize,
+  findLeaf,
   movePane,
   neighbourOf,
+  paneBeside,
   panesInPageOrder,
   parseLayout,
   parseStoredWorkbench,
@@ -28,6 +30,7 @@ import {
   resizeSplit,
   splitPane,
   swapPanes,
+  withoutItem,
   zoneAt,
   zoneRect,
   type DropZone,
@@ -612,5 +615,75 @@ describe("remembering", () => {
     expect(shape(tree).replace(/p[a-z0-9]+/, "a")).toBe("row(a,P)");
     expect(leaves(tree)[0]!.item).toEqual(chat(CHAT_A));
     expect(parseStoredWorkbench({ side: null, swapped: false }).byWorkspace).toEqual({});
+  });
+});
+
+describe("replacing and keyboard moves", () => {
+  test("replacing a pane in a smaller window keeps an unrelated hidden pane", () => {
+    const saved: LayoutNode = {
+      type: "split",
+      id: "r",
+      direction: "row",
+      children: [
+        leaf("pb", chat(CHAT_B)),
+        leaf("pa", chat(CHAT_A)),
+        {
+          type: "split",
+          id: "c",
+          direction: "column",
+          children: [leaf("pc", chat(CHAT_C)), SINGLE_PAGE],
+          sizes: [0.5, 0.5],
+        },
+      ],
+      sizes: [0.3, 0.3, 0.4],
+    };
+    const room = { width: 700, height: 500 };
+    expect(shape(fitToRoom(saved, room.width, room.height))).toBe("row(pb,P)");
+    const item = chat(CHAT_A);
+    const placed = placeInWhole(
+      saved,
+      room,
+      (tree) => replaceItem(withoutItem(tree, item), "pb", item),
+      { replaces: "pb" },
+    );
+    expect(shape(placed)).toBe("row(pb,col(pc,P))");
+    expect(findLeaf(placed, "pb")?.item).toEqual(item);
+    expect(
+      leaves(placed).filter((each) => each.item?.kind === "chat" && each.item.sessionId === CHAT_A),
+    ).toHaveLength(1);
+    // Without `replaces`, the stricter match falls back to what was on screen.
+    const strict = placeInWhole(saved, room, (tree) =>
+      replaceItem(withoutItem(tree, item), "pb", item),
+    );
+    expect(shape(strict)).toBe("row(pb,P)");
+  });
+
+  test("the pane beside the focused one, on each side", () => {
+    const tree: LayoutNode = {
+      type: "split",
+      id: "r",
+      direction: "row",
+      children: [
+        leaf("x", chat(CHAT_A)),
+        {
+          type: "split",
+          id: "c",
+          direction: "column",
+          children: [leaf("y", chat(CHAT_B)), SINGLE_PAGE],
+          sizes: [0.5, 0.5],
+        },
+      ],
+      sizes: [0.5, 0.5],
+    };
+    expect(paneBeside(tree, PAGE_PANE_ID, "left")).toBe("x");
+    expect(paneBeside(tree, PAGE_PANE_ID, "top")).toBe("y");
+    expect(paneBeside(tree, PAGE_PANE_ID, "right")).toBeNull();
+    expect(paneBeside(tree, PAGE_PANE_ID, "bottom")).toBeNull();
+    expect(paneBeside(tree, "x", "right")).not.toBeNull();
+    expect(paneBeside(tree, "x", "left")).toBeNull();
+    expect(paneBeside(SINGLE_PAGE, PAGE_PANE_ID, "left")).toBeNull();
+    // Moving the page up past y swaps them in their column; left past x leaves it.
+    expect(shape(movePane(tree, PAGE_PANE_ID, "y", "top"))).toBe("row(x,col(P,y))");
+    expect(shape(movePane(tree, PAGE_PANE_ID, "x", "left"))).toBe("row(P,x,y)");
   });
 });

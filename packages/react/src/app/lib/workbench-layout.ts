@@ -234,13 +234,13 @@ export function swapPanes(root: LayoutNode, a: string, b: string): LayoutNode {
   );
 }
 
-/** Puts `item` in pane `id` in place of what it showed. */
 /** `root` without the pane that shows `item` (never the page's), if one does. */
 export function withoutItem(root: LayoutNode, item: PaneItem): LayoutNode {
   const shown = leafWithItem(root, item);
   return shown && shown.id !== PAGE_PANE_ID ? removePane(root, shown.id) : root;
 }
 
+/** Puts `item` in pane `id` in place of what it showed. */
 export function replaceItem(root: LayoutNode, id: string, item: PaneItem): LayoutNode {
   if (id === PAGE_PANE_ID) return root;
   return (
@@ -328,12 +328,17 @@ export function fitToRoom(root: LayoutNode, width: number, height: number): Layo
  * saved arrangement when the window then shows exactly what placing it on
  * screen would, the same panes in the same places; otherwise to what's on
  * screen, the panes the window hides giving way. Either way what was placed
- * shows where it was put. Null from `edit` changes nothing.
+ * shows where it was put. A replacement in place (`replaces`, the pane that
+ * gets the item) also keeps the whole arrangement when it shows every pane
+ * on screen and more: removing a hidden copy of the item can free room for
+ * another hidden pane, which then comes back instead of being lost.
+ * Null from `edit` changes nothing.
  */
 export function placeInWhole(
   whole: LayoutNode,
   room: { width: number; height: number } | null,
   edit: (tree: LayoutNode) => LayoutNode | null,
+  options?: { replaces?: string },
 ): LayoutNode {
   if (!room) return edit(whole) ?? whole;
   const shown = fitToRoom(whole, room.width, room.height);
@@ -346,7 +351,8 @@ export function placeInWhole(
   // window may hide, which fitting would otherwise hand on differently.
   const kept = carrySizes(edited, onScreen);
   const want = layoutRects(onScreen, room.width, room.height).panes;
-  const got = layoutRects(fitToRoom(kept, room.width, room.height), room.width, room.height).panes;
+  const fitted = fitToRoom(kept, room.width, room.height);
+  const got = layoutRects(fitted, room.width, room.height).panes;
   const same =
     want.length === got.length &&
     want.every((pane) => {
@@ -359,7 +365,44 @@ export function placeInWhole(
         Math.abs(other.height - pane.height) <= 1
       );
     });
-  return same ? kept : onScreen;
+  if (same) return kept;
+  const replaces = options?.replaces;
+  if (replaces !== undefined && findLeaf(fitted, replaces)) {
+    const shownIds = new Set(got.map((pane) => pane.id));
+    if (want.every((pane) => shownIds.has(pane.id))) return kept;
+  }
+  return onScreen;
+}
+
+/**
+ * The pane beside `id` on `side`, sharing the longest stretch of that edge,
+ * if one does: where moving the pane that way from the keyboard puts it.
+ */
+export function paneBeside(root: LayoutNode, id: string, side: Edge): string | null {
+  const spans = new Map<string, Span>();
+  unitSpans(root, { x: 0, y: 0, width: 1, height: 1 }, spans);
+  const at = spans.get(id);
+  if (!at) return null;
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  let best: { id: string; overlap: number } | null = null;
+  for (const [other, span] of spans) {
+    if (other === id) continue;
+    const touches =
+      side === "left"
+        ? near(span.x + span.width, at.x)
+        : side === "right"
+          ? near(at.x + at.width, span.x)
+          : side === "top"
+            ? near(span.y + span.height, at.y)
+            : near(at.y + at.height, span.y);
+    if (!touches) continue;
+    const overlap =
+      side === "left" || side === "right"
+        ? Math.min(at.y + at.height, span.y + span.height) - Math.max(at.y, span.y)
+        : Math.min(at.x + at.width, span.x + span.width) - Math.max(at.x, span.x);
+    if (overlap > 1e-6 && (!best || overlap > best.overlap)) best = { id: other, overlap };
+  }
+  return best?.id ?? null;
 }
 
 /** Whether another pane can be added: below the cap and still fitting. */
