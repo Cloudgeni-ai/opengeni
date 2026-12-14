@@ -10,7 +10,7 @@ import { CircleAlertIcon } from "lucide-react";
 import type { EventSource, EventTypeDescriptor } from "@opengeni/sdk";
 
 import { useOpenGeniText } from "../../messages/runtime";
-import { apiErrorFacts } from "../../ui/api-error";
+import { apiErrorFacts, isOutcomeUnknown } from "../../ui/api-error";
 import { Button } from "../../ui/button";
 import { Field, TextArea, TextInput } from "../../ui/field";
 import { cn } from "../../lib/cn";
@@ -81,7 +81,8 @@ export function AutomationForm({
   }
   const [issues, setIssues] = useState<AutomationDraftIssues>({});
   const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  // An outcome-unknown failure may have saved: its sentence says so, with no "Couldn't save" headline.
+  const [failure, setFailure] = useState<{ text: string; outcomeUnknown: boolean } | null>(null);
   const derivedName = useMemo(() => deriveAutomationName(draft.instructions), [draft.instructions]);
   const update = (patch: Partial<AutomationDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
@@ -105,7 +106,7 @@ export function AutomationForm({
     try {
       await onSubmit(draft);
     } catch (error) {
-      setFailure(errorSentence(error));
+      setFailure({ text: errorSentence(error), outcomeUnknown: isOutcomeUnknown(error) });
     } finally {
       setSaving(false);
     }
@@ -170,7 +171,14 @@ export function AutomationForm({
         >
           <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 break-words">
-            <span className="font-medium">{t("automations.form.saveFailed")}</span> {failure}
+            {failure.outcomeUnknown ? (
+              failure.text
+            ) : (
+              <>
+                <span className="font-medium">{t("automations.form.saveFailed")}</span>{" "}
+                {failure.text}
+              </>
+            )}
           </span>
         </p>
       ) : null}

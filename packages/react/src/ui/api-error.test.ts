@@ -179,6 +179,36 @@ describe("api errors in product words", () => {
     );
   });
 
+  test("a 503 says what the server said, and a failure that may have saved says to check first", () => {
+    const refusal =
+      "The scheduler can't take this schedule right now, so the change was not saved. Try again later.";
+    const failure = (status: number, message: string, outcomeUnknown: boolean) =>
+      new OpenGeniApiError(
+        status,
+        JSON.stringify({
+          error: {
+            message,
+            requestId: REFERENCE,
+            code: status === 503 ? "upstream_unavailable" : "internal_error",
+            retryable: status === 503,
+            outcomeUnknown,
+            details: { code: "scheduled_task_scheduler_refused" },
+          },
+        }),
+        { mutation: true },
+      );
+    expect(apiErrorAdvice(failure(503, refusal, false))).toBe(refusal);
+    // An unreadable 503 message keeps the generic advice.
+    expect(apiErrorAdvice(failure(503, "scheduled_task_scheduler_refused", false))).toBe(
+      "Opengeni couldn't finish the request. Try again in a moment.",
+    );
+    const checkFirst = "It may have gone through. Reload the page and check before trying again.";
+    for (const status of [500, 503])
+      expect(apiErrorAdvice(failure(status, "The schedule could not be registered.", true))).toBe(
+        checkFirst,
+      );
+  });
+
   test("a closed passkey prompt says to use a passkey, not that permission is missing", () => {
     const stepUp = (passkeyRegistered: boolean) =>
       new OpenGeniApiError(

@@ -219,6 +219,42 @@ function runningDatabaseRecovery(error: unknown) {
   return postClaimDatabaseRecoveryFailure({ error, ...identity, requireDatabaseProvenance: true });
 }
 
+test("a claimed turn's connection refused at login (28P01) enters exact-attempt recovery", () => {
+  // Run-input preparation and other work between the claim and the first
+  // model call open fresh pool connections; a password rotation refuses them
+  // with 28P01 before any statement ran, so nothing was applied. That turn
+  // recovers instead of failing the user's message.
+  const persistence = new SessionEventPersistenceError(
+    {
+      code: "db_failure",
+      sqlState: "28P01",
+      stage: "session_events.append_for_turn_attempt",
+      eventTypes: ["session.turn.started"],
+      correlationId: "test-login-refused",
+      attempts: 1,
+      retryOutcome: "not_retryable",
+      database: {},
+    },
+    rawDatabaseFailure("28P01", "password authentication failed"),
+  );
+  for (const error of [
+    rawDatabaseFailure("28P01", "password authentication failed"),
+    persistence,
+    new ToolCallError("Failed to run function tools", rawDatabaseFailure("28P01")),
+  ]) {
+    expect(runningDatabaseRecovery(error)).toMatchObject({
+      type: "OpenGeniPostClaimDatabaseRecovery",
+      details: [{ ...identity, code: "db_failure" }],
+    });
+  }
+  // A login-shaped code without own-client provenance, or a configuration
+  // refusal (28000), is still not recovery authority.
+  expect(
+    runningDatabaseRecovery(Object.assign(new Error("provider login"), { code: "28P01" })),
+  ).toBeNull();
+  expect(runningDatabaseRecovery(rawDatabaseFailure("28000"))).toBeNull();
+});
+
 test("a running turn's own deadlock or serialization rollback enters exact-attempt recovery", () => {
   // The victim transaction certainly did not commit, so it is at least as safe
   // as an own-client outage. A tool wrapper does not grant or remove authority.

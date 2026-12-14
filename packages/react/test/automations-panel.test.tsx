@@ -425,6 +425,38 @@ test("an empty form says what is missing and saves nothing", async () => {
   expect(client.createScheduledTask).not.toHaveBeenCalled();
 });
 
+test("a save that may have gone through says so, without claiming it failed", async () => {
+  const { OpenGeniApiError } = await import("@opengeni/sdk");
+  const answer = (message: string, outcomeUnknown: boolean) =>
+    new OpenGeniApiError(
+      outcomeUnknown ? 500 : 503,
+      JSON.stringify({ error: { message, code: "internal_error", outcomeUnknown } }),
+      { mutation: true },
+    );
+  const client = fakeClient({ sources: "off" });
+  const container = await render(client);
+  await click(button(container, "New automation"));
+  await change(container.querySelector("textarea")!, "Check the orders and tell me what changed.");
+
+  const maybeSaved =
+    "The schedule could not be registered, and the change may still be saved. Check the scheduled task before retrying.";
+  client.createScheduledTask.mockImplementationOnce(async () => {
+    throw answer(maybeSaved, true);
+  });
+  await click(button(container, "Create automation"));
+  expect(container.querySelector('[role="alert"]')?.textContent?.trim()).toBe(maybeSaved);
+
+  const notSaved =
+    "The scheduler can't take this schedule right now, so the change was not saved. Try again later.";
+  client.createScheduledTask.mockImplementationOnce(async () => {
+    throw answer(notSaved, false);
+  });
+  await click(button(container, "Create automation"));
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    `Couldn't save the automation ${notSaved}`,
+  );
+});
+
 test("the host's MCP server is offered before its source exists, and saving adds it once", async () => {
   const client = fakeClient({ sources: [] });
   const container = await render(client, {

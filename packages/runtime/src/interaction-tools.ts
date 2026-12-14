@@ -4300,6 +4300,7 @@ function firstPartyInteractionClient(
     rawFetch,
     {
       requireHttpsOutsideLocalTest: false,
+      internalDestination: true,
       ...(process.versions.bun ? { pinResolvedDestination: false } : {}),
     },
   );

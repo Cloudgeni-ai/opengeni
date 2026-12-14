@@ -82,7 +82,16 @@ export type SessionWorkflowClient = {
      */
     onFailure?: (tx: Database, error: unknown) => Promise<Error | null>;
   }) => Promise<void>;
-  deleteScheduledTaskSchedule: (input: { temporalScheduleId: string }) => Promise<void>;
+  /**
+   * Remove a deleted task's schedule. `workspaceId` and `scheduledTaskId`
+   * (from the cleanup claim) let the Postgres orchestrator also drop the
+   * task's orchestration row; without them only the Temporal Schedule goes.
+   */
+  deleteScheduledTaskSchedule: (input: {
+    temporalScheduleId: string;
+    workspaceId?: string;
+    scheduledTaskId?: string | null;
+  }) => Promise<void>;
   triggerScheduledTask: (input: {
     task: ScheduledTask;
     agentRunUsageIdempotencyKey: string;
@@ -194,6 +203,14 @@ export type SessionWorkflowClient = {
     bundle: { byteLength: number; sha256: string };
   }) => Promise<void>;
   check?: () => Promise<void>;
+  /**
+   * Set only by clients that run the Postgres orchestrator: its readiness
+   * (the API's `/readyz` reports it as `orchestrator`). `temporalCheck` is
+   * then Temporal's part alone, absent when this process does not use
+   * Temporal (`/readyz` then has no `temporal` entry).
+   */
+  orchestratorCheck?: () => Promise<void>;
+  temporalCheck?: () => Promise<void>;
 };
 
 export type DocumentIndexClient = {

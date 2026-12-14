@@ -21,7 +21,11 @@ import { compactGeneratedImageHistory } from "../generated-images";
 import { compactRetainedScreenshotHistory } from "../retained-screenshots";
 import type { turnInput } from "../run-input";
 import { safeErrorDiagnostic } from "./errors";
-import { historyRowsToAppend, isModelOrToolProgressHistoryItem } from "./history";
+import {
+  historyRowsToAppend,
+  isModelOrToolProgressHistoryItem,
+  isProviderSettledHostedCall,
+} from "./history";
 import { runMandatoryHistoryPersistenceStep } from "./quiescence";
 import type { TurnMediaArtifacts } from "./media-artifacts";
 import { HistoryPrefixGuard } from "./history-prefix";
@@ -45,7 +49,54 @@ type HistoryCheckpointOptions = {
   completedToolCallIds?: string[];
   /** Commit the prepared history with a structural event's existing write fence. */
   persist?: (history: SessionEventMutation<"event">) => Promise<boolean>;
+  /**
+   * The SDK run items of the model response this checkpoint commits with
+   * (`persist` carries its usage and events). A response that settles no
+   * call of ours (a reply: messages, reasoning and provider-settled hosted
+   * calls) commits its history items in that same write, although the SDK
+   * adds them to its history only after it.
+   */
+  responseItems?: readonly unknown[] | null;
 };
+
+// A response of only these items leaves no tool call for us to settle: the
+// SDK history the run reaches next is the current one followed by them. A
+// provider-hosted call (web search, image generation) qualifies once the
+// provider settled it: its call and result are one item, nothing to pair.
+const REPLY_ITEM_TYPES = new Set(["message_output_item", "reasoning_item"]);
+
+function isReplyItem(item: unknown): item is object {
+  if (!item || typeof item !== "object") return false;
+  const { type, rawItem } = item as { type?: unknown; rawItem?: unknown };
+  if (REPLY_ITEM_TYPES.has(String(type))) return true;
+  return type === "tool_call_item" && isProviderSettledHostedCall(rawItem);
+}
+
+function replyItems(items: readonly unknown[] | null | undefined): object[] {
+  if (!items?.length) return [];
+  const objects = items.filter(isReplyItem);
+  return objects.length === items.length ? objects : [];
+}
+
+/**
+ * `state.history` as the SDK will compute it once it has added `items` to
+ * its generated items: the SDK's own getter, evaluated over a view whose
+ * generated items end with the ones it does not hold yet. Items it already
+ * holds are not added again. Null when the state has no generated items.
+ */
+function sdkHistoryWith(
+  state: object,
+  items: readonly object[],
+): { history: unknown; missing: object[] } | null {
+  const generated = (state as { _generatedItems?: unknown })._generatedItems;
+  if (!Array.isArray(generated)) return null;
+  const missing = items.filter((item) => !generated.includes(item));
+  if (missing.length === 0) return { history: (state as { history?: unknown }).history, missing };
+  const view = Object.create(state, {
+    _generatedItems: { value: [...generated, ...missing] },
+  }) as { history?: unknown };
+  return { history: view.history, missing };
+}
 
 /**
  * Dual-write of conversation truth (issue #35): completed items are reconciled
@@ -69,10 +120,19 @@ type HistoryCheckpointOptions = {
  * a result, the SDK history is stable and this scalar append watermark is valid
  * again. The sanitizer remains the final call/result pairing guard for every
  * other reconcile.
+ *
+ * A reply commits ahead of the SDK. The response's `agent.message.completed`
+ * commits with its usage, and the SDK adds the response's items to its
+ * history only after that commit. Their history rows commit in the same write
+ * (`responseItems`), so a reply is never shown without being in history. Until
+ * the SDK holds those items, every checkpoint reads history with them.
  */
 export class TurnHistorySink {
   private readonly prefix = new HistoryPrefixGuard();
   private checkpointTail: Promise<void> = Promise.resolve();
+  // Reply items this sink made durable before the SDK added them to the
+  // state's history (see `responseItems`), for that state only.
+  private aheadOfSdk: { state: object; items: object[] } | null = null;
   // Serialized form of the envelope this sink last made durable. This sink is
   // the envelope's only writer, and reconcile runs at every model-call and
   // turn boundary, so an unchanged envelope needs no further write.
@@ -182,7 +242,16 @@ export class TurnHistorySink {
     const durableTurnId = turnId;
     let persistenceAttempted = false;
     try {
-      const rawHistory = (stream.state as { history?: unknown[] }).history;
+      const state = stream.state as object;
+      const carried = this.aheadOfSdk?.state === state ? this.aheadOfSdk.items : [];
+      const reply = replyItems(options.persist ? options.responseItems : null);
+      const ahead = [...carried, ...reply.filter((item) => !carried.includes(item))];
+      const withAhead = ahead.length > 0 ? sdkHistoryWith(state, ahead) : null;
+      const rawHistory = withAhead
+        ? withAhead.history
+        : (stream.state as { history?: unknown[] }).history;
+      // Without generated items the reply cannot be placed: it commits later.
+      if (!withAhead) this.aheadOfSdk = null;
       if (Array.isArray(rawHistory)) {
         const typedHistory = rawHistory as Array<Record<string, unknown>>;
         const verifiedKeys = this.prefix.verify(
@@ -272,6 +341,9 @@ export class TurnHistorySink {
           this.prefix.acknowledge(verifiedKeys, nextWatermark);
           this.persistedHistoryCount = nextWatermark;
           this.nextHistoryPosition = nextPosition;
+          if (withAhead) {
+            this.aheadOfSdk = withAhead.missing.length ? { state, items: withAhead.missing } : null;
+          }
         }
         if (writes) this.retireSettledCompletedToolCallIds(durableHistory, completedToolCallIds);
       } else if (options.requireDurable) {
