@@ -494,6 +494,12 @@ function AgentTriggerDialogBody({
     try {
       created = await client.createEventSource(workspaceId, keyed ?? request);
     } catch (error) {
+      // The key made one from another view's request (another language or visibility).
+      if (keyed && (error as { status?: unknown } | null)?.status === 409) {
+        throw new Error("This webhook was already added in another view. Reload to use it.", {
+          cause: error,
+        });
+      }
       // An older server refuses the key; it still takes the rest.
       if (!keyed || !refusesIdempotencyKey(error)) throw error;
       created = await client.createEventSource(workspaceId, request);

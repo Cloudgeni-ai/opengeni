@@ -1944,6 +1944,21 @@ test("an older server that refuses the key still makes the webhook, once, withou
   expect(dialog.textContent).toContain("Signing secret");
 });
 
+test("a keyed Create webhook whose key made one from another request says to reload", async () => {
+  const { client, open } = await renderFirstAlert();
+  client.createEventSource = async () => {
+    throw Object.assign(new Error("Opengeni API 409"), { status: 409, body: "{}" });
+  };
+  const dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  expect(dialog.textContent).toContain(
+    "This webhook was already added in another view. Reload to use it.",
+  );
+  expect(dialog.querySelector("[data-agent-trigger-webhook]")).toBeNull();
+});
+
 test("a keyed Create webhook that gets another tab's webhook shows its URL, not a secret", async () => {
   const { client, open, webhookUrl } = await renderFirstAlert();
   client.listEventSources = async () => [];
