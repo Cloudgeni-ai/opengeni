@@ -127,7 +127,7 @@ the sync's schedule with no session. Its `tool` is
 "app_server_run"}`) and its arguments are that tool's request (`path`,
 optionally `method`, `headers`, `body`), checked when the sync is saved; a
 `siteId` is dropped (another app's is refused), and personal syncs and
-`paging` are refused. Each run runs the app's current code once, exactly as
+`paging` are refused. Each attempt runs the app's current code once, just as
 `app_server_run` does for the owner (`appServerRunAnswer`): the owner must
 still be a member who manages the app and may publish (`artifacts:publish`),
 the code runs as the app on its publisher's authority with the app's rate
@@ -140,9 +140,18 @@ one record per run with `recordsPath: "response"`, `key: "runId"` and
 `removeMissing: true`, which keeps only the latest. Code that throws, times
 out or answers 4xx or 5xx fails the sync run; its error names the server
 run, whose output stays where only managers who may use the code's tools
-read it. A run can be retried after a
-lost lease, so the code may run again: keep it safe to repeat. Before the
-write the target is marked with what the version that ran may reach, as the
+read it.
+
+A lost lease can cause a second execution of the same sync. Use
+`env.syncRunId` as the deduplication key, for example as a unique snapshot
+key or as part of the receiving service's idempotency key for each operation.
+It stays the same on a retry and changes at the next sync. `env.runId` and
+`response.runId` identify one execution, not the sync. The database records
+both IDs on new sync attempts. This is still at-least-once execution, not a
+guarantee of exactly-once external effects. Older APIs or gateways may omit
+`syncRunId` during an upgrade; do not substitute the attempt ID.
+
+Before the write the target is marked with what the version that ran may reach, as the
 code's own writes are ([Stored tool data](app-server-code.md#stored-tool-data));
 if a new version was published meanwhile, nothing is stored. Other syncs
 behave as before.

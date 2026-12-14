@@ -746,6 +746,8 @@ function issueText(issues: ReadonlyArray<{ path: readonly PropertyKey[]; message
     .join("; ");
 }
 
+type AppServerSync = { chainDepth: number; syncRunId?: string };
+
 export type AppServerRunInput = {
   scope: { accountId: string; workspaceId: string };
   siteId: string;
@@ -754,6 +756,7 @@ export type AppServerRunInput = {
   request: unknown;
   /** The automation chain depth of the sync run that started it, carried by its writes. */
   chainDepth?: number;
+  syncRunId?: string;
 };
 
 /**
@@ -793,12 +796,15 @@ export async function runAppServer(
     if (!member) throw notPermitted();
   }
   const runId = crypto.randomUUID();
+  const syncIdentity =
+    input.trigger === "sync" && input.syncRunId ? { syncRunId: input.syncRunId } : {};
   const startedAt = Date.now();
   const started = await startAppServerRun(
     deps.db,
     input.scope,
     {
       id: runId,
+      ...syncIdentity,
       siteId: input.siteId,
       versionId: deployment.versionId,
       trigger: input.trigger,
@@ -853,6 +859,7 @@ export async function runAppServer(
       ),
       context: {
         runId,
+        ...syncIdentity,
         appId: input.siteId,
         versionId: deployment.versionId,
         trigger: input.trigger,
@@ -1846,7 +1853,7 @@ export async function testAppServer(
   grant: AccessGrant,
   siteId: string,
   request: unknown,
-  sync?: { chainDepth: number },
+  sync?: AppServerSync,
 ): Promise<AppServerFetchResponse> {
   const { access, scope } = await managerScope(deps, grant, siteId);
   // An agent runs it as the person whose turn it is (its own subject is never a member).
@@ -1858,6 +1865,7 @@ export async function testAppServer(
     trigger: sync ? "sync" : "manual",
     request,
     ...(sync ? { chainDepth: sync.chainDepth } : {}),
+    ...(sync?.syncRunId ? { syncRunId: sync.syncRunId } : {}),
   });
 }
 
@@ -1874,7 +1882,7 @@ export async function appServerRunAnswer(
   grant: AccessGrant,
   siteId: string,
   request: unknown,
-  sync?: { chainDepth: number },
+  sync?: AppServerSync,
 ) {
   const response = await testAppServer(deps, grant, siteId, request, sync);
   const run = await appServerRun(deps, grant, siteId, response.runId);
