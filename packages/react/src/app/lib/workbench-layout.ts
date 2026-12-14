@@ -183,8 +183,13 @@ export function neighbourOf(root: LayoutNode, id: string): PaneLeaf | null {
  * Closes the page's pane: its neighbour becomes the page (the caller then
  * opens the neighbour's item on the page). Null when the page is alone.
  */
-export function closePagePane(root: LayoutNode): { root: LayoutNode; promoted: PaneItem } | null {
-  const neighbour = neighbourOf(root, PAGE_PANE_ID);
+export function closePagePane(
+  root: LayoutNode,
+  /** Where the neighbour is chosen: the panes on screen, when fewer than `root`'s. */
+  shown: LayoutNode = root,
+): { root: LayoutNode; promoted: PaneItem } | null {
+  const near = neighbourOf(shown, PAGE_PANE_ID);
+  const neighbour = near ? findLeaf(root, near.id) : null;
   if (!neighbour?.item) return null;
   const promoted = neighbour.item;
   const removed = mapNode(root, (node) =>

@@ -151,7 +151,9 @@ export type Workbench = {
   /**
    * Changes the arrangement (kept for next time): the panes on screen, or
    * with `whole` the arrangement as saved, panes a smaller window hides
-   * included.
+   * included. Closing, resizing and replacing keep hidden panes; a pane
+   * added or moved in a smaller window makes what's on screen the
+   * arrangement, so what was placed always shows where it was put.
    */
   change: (next: (current: LayoutNode) => LayoutNode, options?: { whole?: boolean }) => void;
   /**
@@ -309,7 +311,8 @@ export function WorkbenchProvider(props: {
       }
       if (zone === "center") {
         if (target === PAGE_PANE_ID || !findLeaf(current, target)) return;
-        change((latest) => replaceItem(latest, target, item));
+        // In place: the panes a smaller window hides stay as they are.
+        change((whole) => replaceItem(whole, target, item), { whole: true });
         focusPane(target);
         return;
       }
@@ -344,14 +347,15 @@ export function WorkbenchProvider(props: {
       const other =
         from.id !== PAGE_PANE_ID ? from : leaves(current).find((each) => each.id !== PAGE_PANE_ID);
       if (!other) return;
-      change((latest) => replaceItem(latest, other.id, item));
+      change((whole) => replaceItem(whole, other.id, item), { whole: true });
       focusPane(other.id);
     },
     [change, focusPane, roomForAnother],
   );
   const closePane = useCallback(
     (id: string) => {
-      change((current) => removePane(current, id));
+      // From the whole arrangement: panes a smaller window hides stay.
+      change((whole) => removePane(whole, id), { whole: true });
       setPaneSessions((current) => {
         if (!(id in current)) return current;
         const next = { ...current };
@@ -363,9 +367,11 @@ export function WorkbenchProvider(props: {
     [change, focusPane],
   );
   const closePage = useCallback((): PaneItem | null => {
-    const closed = closePagePane(layoutRef.current);
+    const shown = layoutRef.current;
+    const closed = closePagePane(shown);
     if (!closed) return null;
-    change(() => closed.root);
+    // The neighbour on screen takes the page, in the whole arrangement.
+    change((whole) => closePagePane(whole, shown)?.root ?? closed.root, { whole: true });
     focusPane(PAGE_PANE_ID);
     return closed.promoted;
   }, [change, focusPane]);

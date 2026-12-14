@@ -192,6 +192,38 @@ describe("the workbench", () => {
     await view.unmount();
   });
 
+  test("closing a pane in a smaller window keeps the panes it hides", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const first = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "right"),
+    );
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    await view.run((workbench) => workbench.closePane(first));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    // Closing the page: its neighbour on screen takes its place, the hidden pane stays.
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_C }, PAGE_PANE_ID, "right"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,3c,2b)");
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(P,3c)");
+    let promoted: unknown = null;
+    await view.run((workbench) => {
+      promoted = workbench.closePagePane();
+    });
+    expect(promoted).toEqual({ kind: "chat", sessionId: CHAT_C });
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.unmount();
+  });
+
   test("two windows keep each other's workspaces' arrangements", async () => {
     const other = await mountWorkbench({ subjectId: "me", workspaceId: OTHER_WORKSPACE });
     const view = await mountWorkbench({ subjectId: "me" });
