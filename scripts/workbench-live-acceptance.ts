@@ -3647,17 +3647,13 @@ async function proveLivePauseCancellation(input: {
   // The hosted composer's run control is Stop (#8765) and no hosted surface
   // offers Pause, which stays a supported session control (API and SDK). Send
   // the composer's former Pause request through the page's own authenticated
-  // browser context, with the API contract and account headers the page's
-  // own last admitted request carried; the page then reconciles the paused
-  // workstream, and the Resume below is still its real control.
-  const appHeaders = input.appMutationHeaders();
-  if (!appHeaders) {
-    throw new Error("the page made no admitted request whose headers live Pause could carry");
-  }
-  const pauseResponse = await page.request.post(sessionControlUrl(apiUrl, workspaceId, sessionId), {
-    headers: appHeaders,
-    data: { action: "pause", clientEventId: `workbench-pause:${crypto.randomUUID()}` },
-    timeout: 30_000,
+  // browser context; the page then reconciles the paused workstream, and the
+  // Resume below is still its real control.
+  const pauseResponse = await sendLivePause(page.request, {
+    apiUrl,
+    workspaceId,
+    sessionId,
+    appHeaders: input.appMutationHeaders(),
   });
   if (pauseResponse.status() !== 200) {
     throw new Error(`live Pause returned ${await controlFailureDetail(pauseResponse)}`);
@@ -3946,6 +3942,35 @@ export function recordAppMutationHeaders(
 }
 
 const FAILURE_TEXT_LIMIT = 300;
+
+/**
+ * Sends live Pause through a browser context's request API, with the API
+ * contract and account headers the page's own last admitted request carried:
+ * a cookie-only mutation is refused as API_CONTRACT_CHANGED outside tests.
+ */
+export async function sendLivePause<Response>(
+  request: {
+    post(
+      url: string,
+      options: { headers: Record<string, string>; data: unknown; timeout: number },
+    ): Promise<Response>;
+  },
+  input: {
+    apiUrl: string;
+    workspaceId: string;
+    sessionId: string;
+    appHeaders: Record<string, string> | null;
+  },
+): Promise<Response> {
+  if (!input.appHeaders) {
+    throw new Error("the page made no admitted request whose headers live Pause could carry");
+  }
+  return await request.post(sessionControlUrl(input.apiUrl, input.workspaceId, input.sessionId), {
+    headers: input.appHeaders,
+    data: { action: "pause", clientEventId: `workbench-pause:${crypto.randomUUID()}` },
+    timeout: 30_000,
+  });
+}
 
 /** A failure message that never carries a bearer token or other long opaque value. */
 export function redactFailureText(text: string): string {

@@ -10,6 +10,8 @@ import { apiContractAdmission, isApiContractProtectedMutation } from "../apps/ap
 import { englishMessages } from "../packages/react/src/messages/en";
 import {
   appMutationHeadersFrom,
+  recordAppMutationHeaders,
+  sendLivePause,
   controlFailureDetail,
   isAppApiMutation,
   redactFailureText,
@@ -262,6 +264,83 @@ describe("workbench live acceptance preflight", () => {
     expect(appMutationHeadersFrom({ "X-OpenGeni-API-Contract": "rev" })).toEqual({
       "x-opengeni-api-contract": "rev",
     });
+  });
+
+  test("live Pause sends the headers the page's own admitted mutation carried", async () => {
+    const api = "https://app.example.test";
+    // What the hosted app's API client sends on a real mutation (its Steer).
+    let appRequestHeaders: Record<string, string> = {};
+    const appClient = new OpenGeniClient({
+      baseUrl: api,
+      headers: { cookie: "session=secret", "x-opengeni-actor-epoch": "epoch-7" },
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        appRequestHeaders = Object.fromEntries(new Headers(init?.headers).entries());
+        return new Response("{}", { status: 500, headers: { "content-type": "application/json" } });
+      }) as typeof fetch,
+    });
+    await appClient.pauseSession("ws-1", "s-1").catch(() => undefined);
+
+    // The page as the recorder sees it: one response per finished request.
+    const listeners: Array<(response: unknown) => void> = [];
+    const page = {
+      on: (event: string, listener: (response: unknown) => void) => {
+        if (event === "response") listeners.push(listener);
+      },
+    } as unknown as Parameters<typeof recordAppMutationHeaders>[0];
+    const recorded = recordAppMutationHeaders(page, api);
+    const finish = (method: string, url: string, ok: boolean, headers: Record<string, string>) => {
+      for (const listener of listeners) {
+        listener({
+          ok: () => ok,
+          request: () => ({
+            method: () => method,
+            url: () => url,
+            allHeaders: async () => headers,
+          }),
+        });
+      }
+    };
+    // The same headers on a refused request or a read are never copied.
+    finish("POST", `${api}/v1/workspaces/ws-1/sessions/s-1/messages`, false, appRequestHeaders);
+    finish("GET", `${api}/v1/workspaces/ws-1/sessions/s-1`, true, appRequestHeaders);
+    await Bun.sleep(0);
+    expect(recorded()).toBeNull();
+
+    // The Pause request the API sees, judged by the real contract fence.
+    const sent: Array<{ url: string; headers: Record<string, string> }> = [];
+    const browserRequest = {
+      post: async (
+        url: string,
+        options: { headers: Record<string, string>; data: unknown; timeout: number },
+      ) => {
+        const headers = Object.fromEntries(
+          Object.entries(options.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]),
+        );
+        sent.push({ url, headers });
+        const verdict = apiContractAdmission({
+          method: "POST",
+          pathname: new URL(url).pathname,
+          authorization: headers.authorization,
+          claimedRevision: headers["x-opengeni-api-contract"],
+        });
+        return { status: () => (verdict === "admit" ? 200 : 409) };
+      },
+    };
+    const target = { apiUrl: api, workspaceId: "ws-1", sessionId: "s-1" };
+    await expect(
+      sendLivePause(browserRequest, { ...target, appHeaders: recorded() }),
+    ).rejects.toThrow("no admitted request");
+    expect(sent).toHaveLength(0);
+
+    finish("POST", `${api}/v1/workspaces/ws-1/sessions/s-1/messages`, true, appRequestHeaders);
+    await Bun.sleep(0);
+    const pause = await sendLivePause(browserRequest, { ...target, appHeaders: recorded() });
+    expect(pause.status()).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(new URL(sent[0]!.url).pathname).toBe(sessionControlPath("ws-1", "s-1"));
+    expect(sent[0]!.headers["x-opengeni-actor-epoch"]).toBe("epoch-7");
+    expect(sent[0]!.headers.cookie).toBeUndefined();
+    expect(sent[0]!.headers.authorization).toBeUndefined();
   });
 
   test("copies headers only from the app's own state changes on the API", () => {
