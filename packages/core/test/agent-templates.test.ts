@@ -296,8 +296,13 @@ describe("ready-made agents", () => {
     ]);
     expect(responder?.instructions).not.toContain('"Bug fixer" agent');
     expect(responder?.instructions).toContain("open a pull request");
+    expect(responder?.instructions).toContain(
+      "on a new branch of your own, never the default branch",
+    );
+    expect(responder?.instructions).toContain("Never merge or deploy it.");
     expect(responder?.instructions).toContain("don't call it fixed before a person merges it");
-    // It can push and open pull requests on what it's given, never merge them.
+    // Can use blocks merging only. Its own branch and PR come from its
+    // Instructions; other writes are limited by the repository's branch protection.
     expect(responder?.toolPermissions).toEqual([
       { connector: "github.com", tool: "merge_pull_request", permission: "block" },
       { connector: "github.com", tool: "pull_request_merge", permission: "block" },

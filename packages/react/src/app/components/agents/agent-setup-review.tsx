@@ -298,9 +298,17 @@ function AgentSetupChatParts({
   // this window comes back into view; a stale save still gets a 409.
   const setupKey = JSON.stringify(session.metadata?.[AGENT_SETUP_METADATA_KEY] ?? null);
   const [setup, setSetup] = useState<AgentSetup | null | undefined>(undefined);
-  const keep = useCallback(
-    (next: AgentSetup) =>
-      setSetup((current) => (current && current.revision > next.revision ? current : next)),
+  // The newest setup the server confirmed, readable at once (before a render),
+  // so Turn on can check what was really saved.
+  const confirmed = useRef<AgentSetup | null>(null);
+  const keep = useCallback((next: AgentSetup) => {
+    if (!confirmed.current || confirmed.current.revision <= next.revision) {
+      confirmed.current = next;
+    }
+    setSetup((current) => (current && current.revision > next.revision ? current : next));
+  }, []);
+  const confirmedChoice = useCallback(
+    () => (confirmed.current ? parseAgentSetupChoice(confirmed.current.choice) : null),
     [],
   );
   const refetch = useCallback(
@@ -498,6 +506,7 @@ function AgentSetupChatParts({
       onSetup={keep}
       saveChoice={saveChoice}
       settledRevision={settledRevision}
+      confirmedChoice={confirmedChoice}
     />
   );
 }
@@ -592,6 +601,7 @@ function AgentSetupReviewBody({
   onSetup,
   saveChoice,
   settledRevision,
+  confirmedChoice,
 }: {
   session: SetupSession;
   events: readonly Pick<SessionEvent, "type">[];
@@ -605,6 +615,8 @@ function AgentSetupReviewBody({
   onSetup: (next: AgentSetup) => void;
   saveChoice: (next: AgentSetupChoice) => Promise<void>;
   settledRevision: (base: number) => Promise<number>;
+  /** The choice as the server last confirmed it, after this view's saves. */
+  confirmedChoice: () => AgentSetupChoice | null;
 }) {
   const context = useAppContext();
   const { client, accessContext } = context;
@@ -621,7 +633,20 @@ function AgentSetupReviewBody({
   // Its focus (the choice's scope), offered quietly after the first look:
   // closed until Add focus or Edit, saved when the field is left.
   const [focusOpen, setFocusOpen] = useState(false);
-  const [focusDraft, setFocusDraft] = useState(choice.scope ?? "");
+  const [focusDraft, setFocusDraftState] = useState(choice.scope ?? "");
+  // The same, readable by Turn on without waiting for a render.
+  const focusEdit = useRef<{ open: boolean; draft: string }>({
+    open: false,
+    draft: choice.scope ?? "",
+  });
+  const setFocusDraft = (draft: string) => {
+    focusEdit.current.draft = draft;
+    setFocusDraftState(draft);
+  };
+  const showFocus = (open: boolean) => {
+    focusEdit.current.open = open;
+    setFocusOpen(open);
+  };
   const focusCancelled = useRef(false);
   const focusClosing = useRef(false);
   // What turning it on did, in this view; null when it was found already added.
@@ -643,6 +668,11 @@ function AgentSetupReviewBody({
     setupRef.current = setup;
   }, [setup]);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
+  // Running it now adds its schedule and starts a run: both need their permissions.
+  const canRunNow =
+    canAdd &&
+    hasWorkspacePermission(accessContext, workspaceId, "scheduled_tasks:manage") &&
+    hasWorkspacePermission(accessContext, workspaceId, "scheduled_tasks:run");
   const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
   // The clouds its job reads from, through the workspace's default identity for each.
   const jobClouds = agentSetupClouds(template);
@@ -860,6 +890,16 @@ function AgentSetupReviewBody({
       let expectedRevision: number;
       try {
         expectedRevision = await settledRevision(setup.revision);
+        // A focus typed but not saved (its save failed, or it was cleared)
+        // is saved first, and Turn on goes ahead only once the server has it.
+        const edit = focusEdit.current;
+        const saved = confirmedChoice() ?? choice;
+        const typed = edit.draft.trim() || null;
+        if (edit.open && typed !== saved.scope) {
+          await saveChoice({ ...saved, scope: typed });
+          expectedRevision = await settledRevision(setup.revision);
+          if ((confirmedChoice()?.scope ?? null) !== typed) throw new Error("focus not saved");
+        }
       } catch {
         toast.error(`${name} isn't on yet`, {
           description: "A change couldn't be saved. Check the review, then turn it on.",
@@ -953,9 +993,10 @@ function AgentSetupReviewBody({
       }
       onSetup(activated.setup);
       const taskId = activated.setup.triggerTaskId;
-      if (when.kind === "schedule" && runNow && taskId) {
+      if (when.kind === "schedule" && runNow && canRunNow) {
         // Asked for: one run now, once (the same id never starts a second).
         try {
+          if (!taskId) throw new Error("Its schedule wasn't found. Run it from its page.");
           await client.triggerScheduledTask(workspaceId, taskId, {
             triggerId: `agent-setup-first-run:${session.id}`,
           });
@@ -983,7 +1024,7 @@ function AgentSetupReviewBody({
     // so nothing moves under a press (on Turn on, say) before it lands.
     if (focusClosing.current) {
       focusClosing.current = false;
-      setFocusOpen(false);
+      showFocus(false);
     }
     if (focusCancelled.current) {
       focusCancelled.current = false;
@@ -997,7 +1038,7 @@ function AgentSetupReviewBody({
       // Kept as typed, to try again.
       toast.error("Couldn't save its focus", { description: userErrorText(failure) });
       setFocusDraft(typed);
-      setFocusOpen(true);
+      showFocus(true);
     });
   };
   return (
@@ -1141,7 +1182,7 @@ function AgentSetupReviewBody({
                 data-review-focus-edit=""
                 onClick={() => {
                   setFocusDraft(choice.scope ?? "");
-                  setFocusOpen(true);
+                  showFocus(true);
                 }}
               >
                 {choice.scope ? "Edit" : "Add focus"}
@@ -1225,7 +1266,7 @@ function AgentSetupReviewBody({
           </div>
         ) : null}
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-4 py-3">
-          {canAdd && choice.when.kind === "schedule" ? (
+          {canRunNow && choice.when.kind === "schedule" ? (
             // Its schedule's first run otherwise waits for the next time it's due.
             <div className="mr-auto flex min-w-0 items-center gap-2">
               <Switch
@@ -1253,7 +1294,11 @@ function AgentSetupReviewBody({
               disabled={busy || !setup || (nameIssue !== null && !nameDraft.trim())}
               onClick={() => void turnOn()}
             >
-              {busy ? "Turning on…" : runNow ? "Turn on and run now" : "Turn on"}
+              {busy
+                ? "Turning on…"
+                : runNow && canRunNow && choice.when.kind === "schedule"
+                  ? "Turn on and run now"
+                  : "Turn on"}
             </Button>
           ) : (
             <p className="m-0 mr-auto text-xs text-fg-muted">

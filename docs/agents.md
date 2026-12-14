@@ -923,7 +923,7 @@ Opengeni's own GitHub tools) and suggested triggers:
 | Bug fixer | Reproduces and fixes a bug in a pull request | PR reviewer | An issue is labelled `bug` |
 | PR reviewer | Reviews pull requests with the bundled `code-review` Skill, and again after new commits | None | A pull request opens, is ready for review, is reopened or gets new commits, one run per pull request after 120 quiet seconds; someone on the team mentions it on a pull request (one click) |
 | CVE scanner | Checks lockfiles and container images against known advisories (GitHub advisories, or osv-scanner or trivy in its sandbox), ranks by reachability and severity, fixes safe upgrades in one pull request, reports the rest | PR reviewer | Every Monday at 08:00; a pull request opens or is ready for review |
-| Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the cause and a mitigation, and opens a pull request with the fix when the cause is in code it can reach | | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
+| Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the cause and a mitigation, and opens a pull request with the fix when the cause is in code it can reach, on its own branch (never the default branch; it never merges or deploys). Its Can use blocks merging only; the repository's branch protection limits other writes | | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |
 | Product analyst | Reads product analytics in PostHog and writes a short weekly report of what changed and why | None | Every Monday at 09:00 |
 | Optimizer | Finds the cost, performance and CI improvements worth making, opens pull requests for safe ones and proposes the rest | None | Every Monday at 09:00 |
@@ -1045,8 +1045,9 @@ should do" box, then the Ready-made cards). Code:
   way; the choice is kept as `posts` and written into its Instructions at
   Turn on. Its verdict, findings table and counts, on a first review and a
   re-review, cover only what it posts; with a limit and nothing open at that
-  level the verdict is "No findings at this level", and it doesn't approve
-  while a finding it left out is still open.
+  level the verdict is "No findings at this level". At every level it doesn't
+  approve while any Critical or Bug finding is open, posted or not; nits never
+  hold an approval back.
 - **Continue** starts an ordinary chat (`context.startSession`, the
   workspace's model, shown with its payment source) whose first message is the
   choices in words, with session `instructions` that say what to do with them

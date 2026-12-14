@@ -1,8 +1,10 @@
 // A ready-made agent's guided setup in a browser: the production card and
 // the setup chat's review, with an in-memory client. Nothing reaches a server.
 // `?view=card|review`, `&template=<key>`, `&theme=light|dark`,
-// `&save=<ms>|fail` (how a review save answers), `&tools=none`,
-// `&when=manual`, `&events=off` (a server without event triggers).
+// `&save=<ms>|fail|fail-once` (how a review save answers), `&tools=none`,
+// `&when=manual`, `&events=off` (a server without event triggers),
+// `&clouds=<comma-separated clouds with a default identity>` (or `none`), as
+// seen by an admin.
 // `window.__setupCalls` lists the client calls.
 import { createRoot } from "react-dom/client";
 import { OpenGeniApiError } from "@opengeni/sdk";
@@ -34,6 +36,18 @@ const template = templates.find((entry) => entry.key === templateKey) ?? optimiz
 
 const client = fakeAgentsClient([], { templates });
 (window as unknown as { __setupCalls: unknown[] }).__setupCalls = client.calls;
+const clouds = params.get("clouds");
+if (clouds !== null) {
+  const on = clouds === "none" ? [] : clouds.split(",");
+  (client as unknown as Record<string, unknown>).listAgentCloudIdentities = async () =>
+    on.map((cloud, index) => ({
+      id: `00000000-0000-4000-8000-00000000000${index}`,
+      cloud,
+      name: `${cloud}-readonly`,
+      default: true,
+      enabled: true,
+    }));
+}
 
 const choice = {
   when:
@@ -60,6 +74,7 @@ const state = {
   revision: 1,
   agentAdded: false,
   taskId: null as string | null,
+  failedOnce: false,
 };
 const setupView = () => ({
   sessionId: SESSION_ID,
@@ -81,8 +96,10 @@ fake.updateAgentSetup = async (
   request: { expectedRevision: number; choice: unknown },
 ) => {
   client.calls.push(["updateAgentSetup", request]);
-  await new Promise((resolve) => setTimeout(resolve, save === "fail" ? 600 : Number(save)));
-  if (save === "fail") {
+  const failing = save === "fail" || (save === "fail-once" && !state.failedOnce);
+  await new Promise((resolve) => setTimeout(resolve, failing ? 600 : Number(save) || 0));
+  if (failing) {
+    state.failedOnce = true;
     throw new OpenGeniApiError(
       503,
       JSON.stringify({ error: { code: "unavailable", message: "The server is busy." } }),
@@ -134,11 +151,20 @@ const context = appContext(client, {
       {
         workspaceId: WORKSPACE_ID,
         subjectId: "user-me",
-        permissions: ["sessions:read", "sessions:create", "scheduled_tasks:manage"],
+        permissions: [
+          "sessions:read",
+          "sessions:create",
+          "scheduled_tasks:manage",
+          "scheduled_tasks:run",
+          ...(clouds !== null ? ["workspace:admin"] : []),
+        ],
       },
     ],
     accountGrants: [],
   },
+  ...(clouds !== null
+    ? { workspaces: [{ id: WORKSPACE_ID, accountId: "acct", kind: "shared", name: "Team" }] }
+    : {}),
   workspaceMcpCatalogReady: true,
   workspaceCapabilityCatalog: [],
   githubStatus: { status: "bound" },

@@ -250,7 +250,7 @@ describe("guided agent setup", () => {
 
   test("each posting level adds one paragraph before the scope; none adds nothing", () => {
     const shared =
-      "in inline comments and the summary alike. The verdict and counts cover only those findings, on re-reviews too. Don't mention the ones you left out, and don't approve while one is still open.";
+      "in inline comments and the summary alike. The verdict and counts cover only those findings, on re-reviews too. Don't mention the ones you left out. Don't approve while any Critical or Bug finding is open, posted or not.";
     const levels = {
       critical: "only Critical findings",
       bugs: "only Critical and Bug findings, no nits",

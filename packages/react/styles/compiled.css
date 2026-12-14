@@ -7414,6 +7414,12 @@
       z-index: calc(0 * -1);
     }
   }
+:where(.og-root).before\:hidden,:where(.og-root) .before\:hidden {
+    &::before {
+      content: var(--tw-content);
+      display: none;
+    }
+  }
 :where(.og-root).before\:h-0\.5,:where(.og-root) .before\:h-0\.5 {
     &::before {
       content: var(--tw-content);

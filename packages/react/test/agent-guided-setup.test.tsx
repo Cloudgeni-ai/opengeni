@@ -136,7 +136,12 @@ function setupContext(client: object, patch: Record<string, unknown> = {}) {
         {
           workspaceId: WORKSPACE_ID,
           subjectId: "user-me",
-          permissions: ["sessions:read", "sessions:create", "scheduled_tasks:manage"],
+          permissions: [
+            "sessions:read",
+            "sessions:create",
+            "scheduled_tasks:manage",
+            "scheduled_tasks:run",
+          ],
         },
       ],
       accountGrants: [],
@@ -657,6 +662,11 @@ test("a job's clouds show the workspace's default identity once, or where to add
   expect(clouds[0]!.textContent).toContain(
     "AWS through the workspace's default identity, prod-readonly",
   );
+  // Its own mark, in the same 24px tile as the tool rows.
+  const tile = (line: Element | null) => line?.querySelector("[data-slot='logo-tile']");
+  expect(tile(clouds[0]!)?.getAttribute("data-size")).toBe("sm");
+  expect(tile(clouds[0]!)?.querySelector("svg")).not.toBeNull();
+  expect(clouds[0]!.querySelector("[data-setup-cloud-generic]")).toBeNull();
   expect(clouds[0]!.querySelector("[role='switch']")).toBeNull();
   expect(container.querySelector("[data-setup-clouds]")?.textContent).not.toContain("Connected");
   // Someone who can't add one isn't sent to Settings for the others.
@@ -667,7 +677,23 @@ test("a job's clouds show the workspace's default identity once, or where to add
   expect(container.querySelector("[data-setup-cloud-missing]")?.textContent).toContain(
     "No Google Cloud or Azure identity yet. Add one in Settings.",
   );
+  // A line about several clouds shows a plain cloud, not one provider's mark.
+  const several = container.querySelector("[data-setup-cloud-missing]");
+  expect(tile(several)?.getAttribute("data-size")).toBe("sm");
+  expect(tile(several)?.querySelector("[data-setup-cloud-generic]")).not.toBeNull();
   expect(container.querySelector("[data-setup-cloud-settings]")).not.toBeNull();
+  await unmount();
+  // A line about one cloud shows that cloud's mark.
+  identities = [
+    { id: "aws-1", cloud: "aws", name: "prod-readonly", default: true, enabled: true },
+    { id: "gcp-1", cloud: "gcp", name: "analytics", default: true, enabled: true },
+  ];
+  container = await render(page(true));
+  const one = container.querySelector("[data-setup-cloud-missing]");
+  expect(one?.textContent).toContain("No Azure identity yet.");
+  expect(tile(one)?.getAttribute("data-size")).toBe("sm");
+  expect(tile(one)?.querySelector("svg")).not.toBeNull();
+  expect(one?.querySelector("[data-setup-cloud-generic]")).toBeNull();
   await unmount();
   // With none on, nobody is told it's connected.
   identities = [];
@@ -676,6 +702,9 @@ test("a job's clouds show the workspace's default identity once, or where to add
   expect(container.querySelector("[data-setup-cloud-missing]")?.textContent).toContain(
     "No AWS, Google Cloud or Azure identity yet. An admin adds one in Settings.",
   );
+  expect(
+    container.querySelector("[data-setup-cloud-missing] [data-setup-cloud-generic]"),
+  ).not.toBeNull();
 });
 
 test("tool search puts names that start with the search first", () => {
@@ -1808,19 +1837,73 @@ test("only a schedule offers a run now: an agent run when asked doesn't", async 
   expect(panel.querySelector("[data-turn-on]")?.textContent).toBe("Turn on");
 });
 
-/** A review whose next save waits until `release`, or fails with `fail`. */
-async function focusThenTurnOn(outcome: "saved" | "failed") {
+test("a run now is offered only to someone who may add and run schedules", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
-  const server = withSetupServer(client, WEEKLY);
+  withSetupServer(client, WEEKLY);
+  const context = setupContext(client, GITHUB_ON) as { accessContext: AccessContextLike };
+  context.accessContext.workspaceGrants[0]!.permissions = [
+    "sessions:read",
+    "sessions:create",
+    "scheduled_tasks:manage",
+  ];
+  const container = await render(
+    <AgentsTestHost context={context as never}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  expect(panel.querySelector("[data-turn-on-run-now]")).toBeNull();
+  expect(panel.querySelector("[data-turn-on]")?.textContent).toBe("Turn on");
+});
+
+test("a run now asked for whose schedule can't be found says it didn't start, and starts nothing", async () => {
+  const { client, container, panel, runs } = await runNowReview(WEEKLY);
+  const fake = client as typeof client & Record<string, unknown>;
+  const activate = fake.activateAgentSetup as (...args: unknown[]) => Promise<{
+    setup: Record<string, unknown>;
+  }>;
+  // On, but its schedule isn't visible to this person (access changed meanwhile).
+  fake.activateAgentSetup = async (...args: unknown[]) => {
+    const activated = await activate(...args);
+    return { ...activated, setup: { ...activated.setup, triggerTaskId: null } };
+  };
+  await act(async () => panel.querySelector<HTMLElement>("[data-turn-on-run-now]")!.click());
+  await act(async () => panel.querySelector<HTMLElement>("[data-turn-on]")!.click());
+  await flush();
+  expect(runs()).toHaveLength(0);
+  const done = container.querySelector("[data-agent-setup-done]")?.textContent ?? "";
+  expect(done).toContain("Its first run didn't start; run it from its page.");
+  expect(done).not.toContain("has started");
+});
+
+type AccessContextLike = { workspaceGrants: { permissions: string[] }[] };
+
+/**
+ * A review whose first save waits until `release`, then saves, fails, or
+ * fails once (later saves go through).
+ */
+async function focusThenTurnOn(
+  outcome: "saved" | "failed" | "failed-once",
+  initial: Record<string, unknown> = WEEKLY,
+  typed = "Payments API",
+) {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, initial);
   const fake = client as typeof client & Record<string, unknown>;
   const update = fake.updateAgentSetup as (...args: unknown[]) => Promise<unknown>;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let failures = 0;
   fake.updateAgentSetup = async (...args: unknown[]) => {
     await gate;
-    if (outcome === "failed") {
+    if (outcome === "failed" || (outcome === "failed-once" && failures === 0)) {
+      failures += 1;
       client.calls.push(["updateAgentSetup", ...args]);
       throw setupError(503, "unavailable", "The server is busy.");
     }
@@ -1829,7 +1912,7 @@ async function focusThenTurnOn(outcome: "saved" | "failed") {
   const container = await render(
     <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
-        session={setupSession(WEEKLY)}
+        session={setupSession(initial)}
         events={[{ type: "turn.completed" } as never]}
         onSend={async () => null}
       />
@@ -1839,7 +1922,7 @@ async function focusThenTurnOn(outcome: "saved" | "failed") {
   const focus = panel.querySelector<HTMLElement>("[data-review-focus]")!;
   await act(async () => focus.querySelector<HTMLElement>("[data-review-focus-edit]")!.click());
   const input = focus.querySelector<HTMLInputElement>("input")!;
-  await act(async () => setInputValue(input, "Payments API"));
+  await act(async () => setInputValue(input, typed));
   // Pressing Turn on first leaves the field (its save starts), then clicks.
   const turnOn = button(panel, "Turn on");
   const before = focus.innerHTML;
@@ -1857,7 +1940,8 @@ async function focusThenTurnOn(outcome: "saved" | "failed") {
   await act(async () => release());
   await flush();
   await flush();
-  return { client, server, panel, focus, activations };
+  const saves = () => client.calls.filter((call) => call[0] === "updateAgentSetup");
+  return { client, server, panel, focus, activations, saves };
 }
 
 test("Turn on right after a focus waits for its save, and names the revision that save made", async () => {
@@ -1874,6 +1958,62 @@ test("Turn on right after a focus that couldn't be saved turns nothing on, and k
   expect(server.state.agentAdded).toBe(false);
   expect(server.state.revision).toBe(1);
   expect(focus.querySelector<HTMLInputElement>("input")?.value).toBe("Payments API");
+});
+
+test("pressing Turn on again after a focus couldn't be saved saves it first, then turns it on with it", async () => {
+  const { server, panel, focus, activations, saves } = await focusThenTurnOn("failed-once");
+  expect(activations()).toHaveLength(0);
+  // Pressed again without going back into the field.
+  expect(document.activeElement).not.toBe(focus.querySelector("input"));
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  const last = saves().at(-1)![3] as { choice: { scope: string | null } };
+  expect(last.choice.scope).toBe("Payments API");
+  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
+  expect(activations()).toHaveLength(1);
+  expect((activations()[0]![3] as { expectedRevision: number }).expectedRevision).toBe(2);
+  expect(server.state.agentAdded).toBe(true);
+});
+
+test("pressing Turn on again while the focus still can't be saved turns nothing on", async () => {
+  const { server, panel, focus, activations, saves } = await focusThenTurnOn("failed");
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  expect(saves()).toHaveLength(2);
+  expect(activations()).toHaveLength(0);
+  expect(server.state.agentAdded).toBe(false);
+  expect(focus.querySelector<HTMLInputElement>("input")?.value).toBe("Payments API");
+});
+
+test("a cleared focus that couldn't be saved is cleared by the next Turn on, not kept", async () => {
+  const { server, panel, activations, saves } = await focusThenTurnOn(
+    "failed-once",
+    { ...WEEKLY, scope: "Payments API" },
+    "",
+  );
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  const last = saves().at(-1)![3] as { choice: { scope: string | null } };
+  expect(last.choice.scope).toBeNull();
+  expect((server.state.choice as { scope: string | null }).scope).toBeNull();
+  expect(activations()).toHaveLength(1);
+  expect(server.state.agentAdded).toBe(true);
+});
+
+test("a change from another view stops the Turn on that saves a focus left unsaved", async () => {
+  const { server, panel, activations } = await focusThenTurnOn("failed-once");
+  // Another device changes it before this view hears about it.
+  server.state.choice = { ...WEEKLY, when: { kind: "manual" } };
+  server.state.revision = 2;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  expect(activations()).toHaveLength(0);
+  expect(server.state.agentAdded).toBe(false);
+  expect((server.state.choice as { when: { kind: string } }).when.kind).toBe("manual");
 });
 
 test("a change from another view still stops a Turn on that follows this view's own save", async () => {

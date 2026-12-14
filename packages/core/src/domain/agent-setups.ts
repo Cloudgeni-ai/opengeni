@@ -243,7 +243,7 @@ export function agentSetupInstructions(
   const paragraphs = [instructions.trim()];
   if (posts) {
     paragraphs.push(
-      `What to post: review as thoroughly as always, then post ${POSTS_WORDS[posts]}, in inline comments and the summary alike. The verdict and counts cover only those findings, on re-reviews too. Don't mention the ones you left out, and don't approve while one is still open.`,
+      `What to post: review as thoroughly as always, then post ${POSTS_WORDS[posts]}, in inline comments and the summary alike. The verdict and counts cover only those findings, on re-reviews too. Don't mention the ones you left out. Don't approve while any Critical or Bug finding is open, posted or not.`,
     );
   }
   const words = scope?.trim();
