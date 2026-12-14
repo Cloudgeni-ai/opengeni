@@ -16,6 +16,8 @@
 --
 -- Where the previous release never ran 2011's reconciler (it never wrote
 -- these), this only makes the first scan read the whole three days.
+-- A pass already running is fenced off (a new claim generation, no lease),
+-- so it saves nothing more.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
@@ -32,5 +34,7 @@ SET scanned_through_at = NULL,
   scan_top_at = NULL,
   scan_failures = 0,
   settled_before = NULL,
+  claim_generation = claim_generation + 1,
+  lease_until = NULL,
   updated_at = now();
 ALTER TABLE github_webhook_reconciliations FORCE ROW LEVEL SECURITY;
