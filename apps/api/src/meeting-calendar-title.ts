@@ -537,8 +537,12 @@ export async function meetingCalendarTitle(
 
 /** How far ahead the upcoming meetings are read. */
 export const UPCOMING_MEETINGS_AHEAD_MS = 20 * 60_000;
-/** A meeting that started at most this long ago may still be joined. */
-export const UPCOMING_MEETINGS_STARTED_MS = 5 * 60_000;
+/**
+ * A meeting that started at most this long ago may still be joined: the
+ * desktop app's reminder waits this long for a person who joins a few
+ * minutes in (its `JOIN_LATE_MS`).
+ */
+export const UPCOMING_MEETINGS_STARTED_MS = 15 * 60_000;
 
 /** A meeting about to start, with the link that joins it. */
 export type UpcomingMeeting = {

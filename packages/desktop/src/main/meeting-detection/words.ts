@@ -30,11 +30,16 @@ export interface MeetingWords {
   /** Closes the question and keeps recording. */
   keepRecording: string;
   /**
-   * Why it asks when the call still holds the microphone but the calendar
-   * meeting has ended. Added later, so an app's own words may lack it and the
-   * English is shown.
+   * No longer shown: the calendar alone no longer asks whether the meeting is
+   * over (see `callQuiet`).
    */
   calendarEnded?: string;
+  /**
+   * Why it asks when the call still holds the microphone, the calendar
+   * meeting has ended and nobody else has been heard for `{minutes}` minutes.
+   * Added later, so an app's own words may lack it and the English is shown.
+   */
+  callQuiet?: string;
   /** Said when nobody answered whether the meeting was over, so its recording stopped. */
   autoStopped?: string;
   /** Why it stopped. `{minutes}`: how long nobody answered. */
@@ -88,6 +93,7 @@ export const ENGLISH_MEETING_WORDS: Required<MeetingWords> = {
   stop: "Stop recording",
   keepRecording: "Keep recording",
   calendarEnded: "The meeting on your calendar has ended. Still recording.",
+  callQuiet: "Nobody else has been heard for {minutes} minutes. Still recording.",
   autoStopped: "Recording stopped",
   autoStoppedReason: "The meeting seemed over, with no answer for {minutes} minutes.",
   recordingStarted: "Recording this call",

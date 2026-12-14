@@ -175,6 +175,11 @@ function render(state) {
   card.classList.add("in");
   return Math.ceil(document.body.getBoundingClientRect().height);
 }
+// A waiting reminder says again when its meeting started, in place.
+function retell(shown, reason) {
+  if (shown !== token || !settle) return;
+  document.getElementById("reason").textContent = reason;
+}
 </script>
 </body>
 </html>`;

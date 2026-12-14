@@ -507,6 +507,8 @@ describe("meetings about to start", () => {
           start: inMinutes(-3),
           end: inMinutes(27),
         },
+        // Started 10 minutes ago: someone who waits to join may still want it.
+        { ...base, ...link, id: "late", title: "Late", start: inMinutes(-10), end: inMinutes(20) },
         { ...base, ...link, id: "old", title: "Old", start: inMinutes(-20), end: inMinutes(10) },
         { ...base, ...link, id: "far", title: "Far", start: inMinutes(30), end: inMinutes(60) },
         {
@@ -542,6 +544,7 @@ describe("meetings about to start", () => {
       now,
     );
     expect(listed.map((meeting) => meeting.id)).toEqual([
+      "late",
       "running",
       "short",
       "accepted",
@@ -549,7 +552,7 @@ describe("meetings about to start", () => {
       "secret",
       "later",
     ]);
-    expect(listed[1]).toEqual({
+    expect(listed[2]).toEqual({
       id: "short",
       provider: "google",
       title: "Short",

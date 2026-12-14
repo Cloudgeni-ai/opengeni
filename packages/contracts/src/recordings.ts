@@ -576,7 +576,7 @@ export type UpcomingMeeting = z.infer<typeof UpcomingMeeting>;
 
 /**
  * `GET /v1/workspaces/:workspaceId/upcoming-meetings`: the caller's meetings
- * with a join link that start in the next 20 minutes or started in the last 5,
+ * with a join link that start in the next 20 minutes or started in the last 15,
  * soonest first. `calendar` is `none` when the caller has no calendar this
  * deployment can read (Google Calendar or Outlook, connected as themselves).
  */

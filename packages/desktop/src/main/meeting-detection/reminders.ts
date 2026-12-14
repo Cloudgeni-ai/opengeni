@@ -3,10 +3,13 @@
 // screen offers to join it and start its recording in one click, the way a
 // meeting notes app does. Only the active account's calendar is read (from
 // its server, `GET …/upcoming-meetings`), so only that account reminds, and
-// the meeting is recorded there. Each meeting is offered once: choosing it,
-// closing the card or letting it time out all end the offer. A meeting
-// already under way for a while is not offered at all, nor is one whose call
-// the person already turned down recording (Not now) and is still on.
+// the meeting is recorded there. The card waits for the person, who may join
+// a few minutes in: it stays until they choose it or close it, a call starts,
+// or the meeting is well under way or over. Each meeting is offered once,
+// though a card that gave way to a question about the call before, or to
+// another account, comes back while it can still be used. A meeting already
+// well under way is not offered at all, nor is one whose call the person
+// already turned down recording (Not now) and is still on.
 
 import type { MeetingPromptOutcome, ShownPrompt } from "./index";
 
@@ -34,8 +37,23 @@ export interface UpcomingMeetings {
 
 /** The card shows this long before a meeting starts, on time: its own timer puts it up. */
 export const REMIND_BEFORE_MS = 30_000;
-/** A meeting that started this long ago is no longer offered, and its card goes away then. */
-export const JOIN_LATE_MS = 5 * 60_000;
+/**
+ * A meeting that started this long ago is well under way: it is no longer
+ * offered, and its card goes then (or when the meeting ends, if sooner).
+ * Until then the card waits for a person who joins a few minutes in.
+ */
+export const JOIN_LATE_MS = 15 * 60_000;
+/**
+ * Servers from before {@link JOIN_LATE_MS} grew list a meeting only until
+ * this long after its start: one such a server leaves out later than that
+ * has only aged out of its list, so its card stays.
+ */
+const LISTED_LATE_MS = 5 * 60_000;
+/**
+ * A card still up this long past its time (its timer was held, or the
+ * computer slept) is taken back.
+ */
+const OVERDUE_MS = 60_000;
 /** How often the calendar is read. */
 export const POLL_MS = 5 * 60_000;
 /** How often once a meeting is about to start, so a moved or cancelled one isn't offered. */
@@ -121,13 +139,14 @@ function key(accountId: string, meeting: CalendarMeeting): string {
   return `${accountId}|${meeting.provider}|${meeting.id}|${meeting.startsAt}`;
 }
 
-/** Whether `meeting`'s card is due at `now`: within {@link REMIND_BEFORE_MS} of its start, and not long started. */
+/** Until when `meeting` is offered: {@link JOIN_LATE_MS} after its start, or its end if sooner. */
+export function joinableUntil(meeting: CalendarMeeting): number {
+  return Math.min(meeting.startsAt + JOIN_LATE_MS, meeting.endsAt);
+}
+
+/** Whether `meeting`'s card is due at `now`: within {@link REMIND_BEFORE_MS} of its start, and not well under way. */
 export function reminderDue(meeting: CalendarMeeting, now: number): boolean {
-  return (
-    meeting.startsAt - now <= REMIND_BEFORE_MS &&
-    now - meeting.startsAt < JOIN_LATE_MS &&
-    now < meeting.endsAt
-  );
+  return meeting.startsAt - now <= REMIND_BEFORE_MS && now < joinableUntil(meeting);
 }
 
 /** A reminder on the card: the meeting, whose account it is, and whether it switches recordings. */
@@ -138,9 +157,16 @@ export interface JoinReminder {
   replace: boolean;
   /** When the card showed, for "Starting now". */
   shownAt: number;
-  /** How long the card stays up: until a few minutes after the meeting started. */
+  /** How long the card stays up: until the meeting is well under way, or ends. */
   timeoutMs: number;
 }
+
+/**
+ * How a reminder's card ended: as any card's, or `set-aside` when a question
+ * about the call before it (it ended) took its place, so it comes back once
+ * the card is free.
+ */
+export type ReminderOutcome = MeetingPromptOutcome | "set-aside";
 
 export interface CalendarReminderOptions {
   /** The active, signed-in account, or null. Only it is read and reminds. */
@@ -161,7 +187,7 @@ export interface CalendarReminderOptions {
   /** Another question is on the card that a reminder must not replace (a call just started). */
   busy(): boolean;
   /** Put a reminder on the card; `done` runs once when the person acts or it times out. */
-  present(reminder: JoinReminder, done: (outcome: MeetingPromptOutcome) => void): ShownPrompt;
+  present(reminder: JoinReminder, done: (outcome: ReminderOutcome) => void): ShownPrompt;
   /** The person chose to join: open the meeting and start its recording. */
   join(reminder: JoinReminder): void;
   /** Whether the active account has a calendar changed. */
@@ -175,7 +201,8 @@ export interface CalendarReminderOptions {
  * at a time for the meeting about to start. With several meetings at once,
  * the soonest (the server lists the one the person answered first at the
  * same start) is offered; once the person chooses, closes or lets it time
- * out, every meeting due then counts as offered.
+ * out, every meeting due then counts as offered. A reminder set aside (see
+ * {@link ReminderOutcome}) or taken back for another account isn't.
  */
 export class CalendarReminders {
   private timer: NodeJS.Timeout | null = null;
@@ -190,7 +217,12 @@ export class CalendarReminders {
   private readonly offered = new Set<string>();
   /** Meetings whose call the person turned down recording: the call's app, by meeting. */
   private readonly declined = new Map<string, string>();
-  private shown: { key: string; reminder: JoinReminder; handle: ShownPrompt } | null = null;
+  private shown: {
+    key: string;
+    reminder: JoinReminder;
+    /** Takes the card back; `offered` false when it may come back (another account). */
+    handle: { close(offered: boolean): void };
+  } | null = null;
 
   constructor(private readonly options: CalendarReminderOptions) {}
 
@@ -243,7 +275,8 @@ export class CalendarReminders {
     this.accountId = id;
     this.upcoming = null;
     this.fetchedAt = 0;
-    this.close();
+    // Not used, only out of sight: switching back offers it again while it can be.
+    this.close({ offered: false });
     this.options.onCalendar?.(null);
     if (this.timer) this.tick();
   }
@@ -277,8 +310,17 @@ export class CalendarReminders {
     }
     const meetings = this.upcoming.meetings;
     if (this.shown) {
-      // Cancelled or moved: its card goes.
-      const still = meetings.some((meeting) => key(accountId, meeting) === this.shown?.key);
+      const { meeting, shownAt, timeoutMs } = this.shown.reminder;
+      // Left up past its time: the card's own timer was held, or the computer slept.
+      if (now >= shownAt + timeoutMs + OVERDUE_MS) {
+        this.close();
+        return;
+      }
+      // Cancelled or moved: its card goes. An older server stops listing a
+      // meeting a few minutes after its start; that one only aged out.
+      const still =
+        meetings.some((listed) => key(accountId, listed) === this.shown?.key) ||
+        now - meeting.startsAt >= LISTED_LATE_MS;
       if (!still) this.close();
       return;
     }
@@ -315,7 +357,7 @@ export class CalendarReminders {
       meeting,
       replace: since !== null,
       shownAt: now,
-      timeoutMs: Math.max(MIN_CARD_MS, meeting.startsAt + JOIN_LATE_MS - now),
+      timeoutMs: Math.max(MIN_CARD_MS, joinableUntil(meeting) - now),
     };
     const shownKey = key(accountId, meeting);
     this.options.log(`Meeting reminders: offered a meeting (${meeting.provider}).`);
@@ -324,6 +366,12 @@ export class CalendarReminders {
       if (!open) return;
       open = false;
       if (this.shown?.key === shownKey) this.shown = null;
+      if (outcome === "set-aside") {
+        // Not answered: it comes back once the card is free, while it can be used.
+        this.options.log("Meeting reminders: the reminder gave way to another question.");
+        this.scheduleDue(this.now());
+        return;
+      }
       // Every meeting due now was offered with it: "Not now" means not now.
       for (const other of this.upcoming?.meetings ?? []) {
         if (reminderDue(other, this.now())) this.remember(key(accountId, other));
@@ -344,11 +392,11 @@ export class CalendarReminders {
       key: shownKey,
       reminder,
       handle: {
-        close: () => {
+        close: (offered) => {
           if (!open) return;
           open = false;
-          // Taken back (cancelled, account changed, turned off) is not offered again either.
-          this.remember(shownKey);
+          // Taken back (cancelled, turned off) is not offered again either.
+          if (offered) this.remember(shownKey);
           handle.close();
         },
       },
@@ -498,10 +546,10 @@ export class CalendarReminders {
     }
   }
 
-  private close(): void {
+  private close({ offered = true }: { offered?: boolean } = {}): void {
     const shown = this.shown;
     this.shown = null;
-    shown?.handle.close();
+    shown?.handle.close(offered);
   }
 
   private now(): number {

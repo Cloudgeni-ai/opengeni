@@ -30,6 +30,8 @@ const MAX_HEIGHT = 320;
 export const MEETING_CARD_TIMEOUT_MS = 45_000;
 /** How often the card looks whether the pointer is on it, which holds it. */
 const POINTER_MS = 200;
+/** How often a reminder that waits says again when its meeting started ("Started 2 min ago"). */
+const RETELL_MS = 15_000;
 
 const ACTIONS = { act: "chosen", dismiss: "dismissed", expire: "expired" } as const;
 
@@ -71,6 +73,10 @@ export interface MeetingPromptCardOptions {
   answerMs?: number;
   /** How often the card looks whether the pointer is on it. */
   pointerMs?: number;
+  /** How often a waiting reminder's line is brought up to date. */
+  retellMs?: number;
+  /** The clock, for that line. */
+  now?: () => number;
 }
 
 export class MeetingPromptCard implements MeetingPromptView {
@@ -85,6 +91,8 @@ export class MeetingPromptCard implements MeetingPromptView {
   private showing = false;
   /** Looks, while a card shows, whether the pointer is on it. */
   private pointer: ReturnType<typeof setInterval> | null = null;
+  /** Keeps a waiting reminder's line current, while it shows. */
+  private retell: ReturnType<typeof setInterval> | null = null;
   private tokens = 0;
 
   constructor(private readonly options: MeetingPromptCardOptions = {}) {}
@@ -106,6 +114,7 @@ export class MeetingPromptCard implements MeetingPromptView {
     this.current = null;
     this.showing = false;
     this.stopPointer();
+    this.stopRetell();
     if (this.window && !this.window.isDestroyed()) this.window.destroy();
     this.window = null;
     this.loaded = null;
@@ -122,6 +131,7 @@ export class MeetingPromptCard implements MeetingPromptView {
   private hide(): void {
     this.showing = false;
     this.stopPointer();
+    this.stopRetell();
     if (this.window && !this.window.isDestroyed()) this.window.hide();
   }
 
@@ -136,6 +146,7 @@ export class MeetingPromptCard implements MeetingPromptView {
       this.loaded = null;
       this.showing = false;
       this.stopPointer();
+      this.stopRetell();
     }
     if (!window.isDestroyed()) window.destroy();
   }
@@ -246,7 +257,7 @@ export class MeetingPromptCard implements MeetingPromptView {
     if (this.current?.token !== token) return false;
     if (window.isDestroyed()) throw new Error("The window was destroyed while its page loaded");
     const words = this.words();
-    const text = promptText(prompt, words);
+    const text = promptText(prompt, words, this.now());
     const state = {
       token,
       title:
@@ -258,7 +269,7 @@ export class MeetingPromptCard implements MeetingPromptView {
       timeoutMs:
         prompt.kind === "stop"
           ? 0
-          : // A reminder stays until a few minutes after its meeting started.
+          : // A reminder waits until its meeting is well under way, or ends.
             prompt.kind === "join"
             ? prompt.reminder.timeoutMs
             : (this.options.timeoutMs ?? MEETING_CARD_TIMEOUT_MS),
@@ -278,7 +289,46 @@ export class MeetingPromptCard implements MeetingPromptView {
     window.showInactive();
     this.showing = true;
     this.watchPointer(window, token);
+    if (prompt.kind === "join") this.keepCurrent(window, prompt, token, text.reason);
     return true;
+  }
+
+  /**
+   * A reminder waits while its meeting starts: its line goes from "Starting
+   * now" to "Started 1 min ago" and on, in place, without showing the card
+   * again.
+   */
+  private keepCurrent(
+    window: BrowserWindow,
+    prompt: MeetingPrompt,
+    token: number,
+    shown: string,
+  ): void {
+    this.stopRetell();
+    let said = shown;
+    const look = () => {
+      if (this.current?.token !== token || this.window !== window || window.isDestroyed()) {
+        this.stopRetell();
+        return;
+      }
+      const reason = promptText(prompt, this.words(), this.now()).reason;
+      if (reason === said) return;
+      said = reason;
+      window.webContents
+        .executeJavaScript(`retell(${token}, ${JSON.stringify(reason)})`)
+        .catch(() => undefined);
+    };
+    this.retell = setInterval(look, this.options.retellMs ?? RETELL_MS);
+    this.retell.unref?.();
+  }
+
+  private stopRetell(): void {
+    if (this.retell) clearInterval(this.retell);
+    this.retell = null;
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
   }
 
   /**

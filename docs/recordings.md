@@ -494,20 +494,25 @@ calendar: {
 
 `GET /v1/workspaces/:workspaceId/upcoming-meetings` returns the caller's own
 meetings from their connected Google Calendar or Outlook Calendar that start
-within twenty minutes (or started up to five minutes ago) and have a Google
+within twenty minutes (or started up to fifteen minutes ago) and have a Google
 Meet, Zoom, Microsoft Teams or Webex link, skipping declined, cancelled and
 all-day events: `{ calendar: "connected" | "none", complete, meetings: [{ id,
 provider, title, private, startsAt, endsAt, joinUrl, service, unanswered }] }`.
 `complete` is false when a calendar couldn't be read in time, so the list may
 miss meetings; the desktop then keeps the ones it knew. 30 seconds before
 one starts, the card says "<title> · Starting now · Google Meet" with Join
-and start recording and Not now. Join opens the link and starts a recording
+and start recording and Not now. The card waits for a person who joins a few
+minutes in: its line becomes "Started 3 min ago", and it stays until they
+choose, a call starts, or the meeting is fifteen minutes under way or ends.
+Join opens the link and starts a recording
 with that `calendarEvent`, named after it (after the service for a
 private event). While another meeting is being recorded the button is Join
 and record this one, which stops and keeps that recording first; a recording
 started up to ten minutes before the meeting counts as joining it, so there is
 no card. Each meeting is offered once, only for the active account, and a
-reminder never covers a question to record a call that just started. The
+reminder never covers a question to record a call that just started. A
+reminder that gives way to the question about the call before it (that call
+ended), or to another account, comes back while it can still be used. The
 person turns reminders off with `update({ calendarReminders: false })`;
 `status()` also says whether a calendar is connected (`calendar`), so
 settings can offer to connect one.

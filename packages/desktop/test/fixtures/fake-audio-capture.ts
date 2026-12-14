@@ -2,7 +2,9 @@
 // ramp of float samples, and stops when stdin closes. FAKE_CAPTURE_MODE=error
 // fails like a denied permission; =crash exits without saying why; =slow
 // starts after 300 ms; =ask says macOS is asking, then starts after 300 ms;
-// =ask-denied says macOS is asking, then fails as denied after 300 ms.
+// =ask-denied says macOS is asking, then fails as denied after 300 ms;
+// =silent writes only silence; =late-sound writes silence, then the ramp
+// 300 ms later.
 export {};
 
 const mode = process.env.FAKE_CAPTURE_MODE ?? "ok";
@@ -23,13 +25,16 @@ process.stderr.write(
 );
 // 250 samples (a quarter second at 1 kHz) in odd-sized writes, so the reader
 // has to join samples split across chunks.
-const samples = new Float32Array(250).map((_, index) => index / 1000);
-const bytes = Buffer.from(samples.buffer);
-for (let offset = 0; offset < bytes.length; offset += 37) {
-  process.stdout.write(
-    bytes.subarray(offset, Math.min(bytes.length, offset + 37)),
-  );
+const ramp = new Float32Array(250).map((_, index) => index / 1000);
+function write(samples: Float32Array) {
+  const bytes = Buffer.from(samples.buffer);
+  for (let offset = 0; offset < bytes.length; offset += 37) {
+    process.stdout.write(bytes.subarray(offset, Math.min(bytes.length, offset + 37)));
+  }
 }
+if (mode === "silent" || mode === "late-sound") write(new Float32Array(250));
+else write(ramp);
+if (mode === "late-sound") setTimeout(() => write(ramp), 300);
 process.stdin.on("data", () => undefined);
 process.stdin.on("end", () => {
   process.stderr.write(

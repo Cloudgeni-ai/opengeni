@@ -35,7 +35,7 @@ class Page implements SystemAudioTarget {
   }
 }
 
-function captures(mode = "ok", startTimeoutMs?: number) {
+function captures(mode = "ok", startTimeoutMs?: number, now?: () => number) {
   process.env.FAKE_CAPTURE_MODE = mode;
   return new SystemAudioCaptures({
     helperPath: process.execPath,
@@ -46,6 +46,7 @@ function captures(mode = "ok", startTimeoutMs?: number) {
     platform: "linux",
     osRelease: "6.8.0",
     ...(startTimeoutMs === undefined ? {} : { startTimeoutMs }),
+    ...(now ? { now } : {}),
   });
 }
 
@@ -76,6 +77,27 @@ describe("system audio", () => {
     expect(all[249]).toBeCloseTo(0.249, 5);
     // Batches of at least a tenth of a second, the rest when the capture ends.
     for (const batch of page.samples.slice(0, -1)) expect(batch.length).toBeGreaterThanOrEqual(100);
+  });
+
+  test("tells since when the audio has been silent: from its start, or the last sound", async () => {
+    let clock = 1_000;
+    const audio = captures("late-sound", undefined, () => clock);
+    // Nothing recorded: it can't tell.
+    expect(audio.quietSince()).toBeNull();
+    const page = new Page(1);
+    const started = await audio.start(page);
+    clock = 2_000;
+    await Bun.sleep(150);
+    // Only silence so far: quiet since the audio started flowing.
+    expect(audio.quietSince()).toBe(1_000);
+    clock = 3_000;
+    await Bun.sleep(400);
+    // Then sound: quiet only since it was heard.
+    expect(audio.quietSince()).toBe(3_000);
+    audio.stop(started.captureId, page);
+    // Ending: it can't tell any more.
+    expect(audio.quietSince()).toBeNull();
+    await page.whenEnded();
   });
 
   test("a helper error rejects the start with the app's plain sentence", async () => {

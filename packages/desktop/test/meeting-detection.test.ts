@@ -14,6 +14,7 @@ import {
   ENDED_AFTER_MS,
   identifyCallApp,
   isOwnApp,
+  joinPrompt,
   MeetingDetection,
   MeetingDetectionStore,
   MeetingPrompter,
@@ -1496,6 +1497,59 @@ describe("the card outlives its page", () => {
     c.view.destroy();
   });
 
+  test("a waiting reminder keeps its line current in place, without showing the card again", async () => {
+    FakeBrowserWindow.made = [];
+    FakeWebContents.answer = unanswered;
+    const start = Date.parse("2026-12-14T10:00:00Z");
+    let clock = start - 30_000;
+    const view = new MeetingPromptCard({
+      platform: "darwin",
+      icon: () => null,
+      answerMs: 20,
+      retellMs: 5,
+      now: () => clock,
+    });
+    const reminder = joinPrompt({
+      accountId: "a",
+      meeting: {
+        id: "evt",
+        provider: "google",
+        title: "Weekly sync",
+        private: false,
+        startsAt: start,
+        endsAt: start + 30 * 60_000,
+        joinUrl: "https://meet.google.com/abc-defg-hij",
+        service: "Google Meet",
+      },
+      replace: false,
+      shownAt: clock,
+      timeoutMs: 15 * 60_000 + 30_000,
+    });
+    view.show(reminder, () => undefined);
+    await settle();
+    const window = FakeBrowserWindow.made[0]!;
+    const rendered = window.webContents.scripts.find((script) => script.startsWith("render("))!;
+    expect(JSON.parse(rendered.slice("render(".length, -1))).toMatchObject({
+      reason: "Starting now · Google Meet",
+      timeoutMs: 15 * 60_000 + 30_000,
+    });
+    const retold = () =>
+      window.webContents.scripts.filter((script) => script.startsWith("retell("));
+    await settle();
+    // Nothing changed yet: nothing sent.
+    expect(retold()).toEqual([]);
+    clock = start + 2 * 60_000;
+    await settle();
+    await settle();
+    expect(retold()).toEqual([`retell(1, ${JSON.stringify("Started 2 min ago · Google Meet")})`]);
+    // Shown once: the line changes in place.
+    expect(window.shows).toBe(1);
+    view.destroy();
+    clock = start + 5 * 60_000;
+    await settle();
+    expect(retold()).toHaveLength(1);
+  });
+
   test("a page that died while hidden: the next question shows in a fresh window", async () => {
     const c = card(unanswered);
     c.view.show(call, () => undefined).close();
@@ -1618,10 +1672,11 @@ function cardPage(options: { afterHoverMs?: number } = {}) {
   });
   const page = new Function(
     "document",
-    `${script}\nreturn { render, answer, hold: typeof hold === "function" ? hold : () => {} };`,
+    `${script}\nreturn { render, answer, retell, hold: typeof hold === "function" ? hold : () => {} };`,
   )(document) as {
     render(state: Record<string, unknown>): number;
     answer(): Promise<string | null>;
+    retell(shown: number, reason: string): void;
     hold(on: boolean): void;
   };
   const ask = (token: number, timeoutMs = 20) => {
@@ -1646,6 +1701,7 @@ function cardPage(options: { afterHoverMs?: number } = {}) {
     },
     element: (id: string) => document.getElementById(id),
     hold: (on: boolean) => page.hold(on),
+    retell: (shown: number, reason: string) => page.retell(shown, reason),
     press: (id: "act" | "dismiss") => document.getElementById(id).dispatchEvent(new Event("click")),
     /** What Chromium replays when the window shows again: the pointer where it last was. */
     replay: () => {
@@ -1704,6 +1760,27 @@ describe("the card's page", () => {
     const next = page.ask(2);
     page.replay();
     expect(await after(next, 80)).toBe("expire/2");
+  });
+
+  test("a waiting reminder's line is told again in place, only while that card is asking", async () => {
+    const page = cardPage();
+    const reminder = page.show({
+      question: "Weekly sync",
+      reason: "Starting now · Google Meet",
+      action: "Join and start recording",
+      dismiss: "Not now",
+      timeoutMs: 1_000,
+    });
+    page.retell(1, "Started 2 min ago · Google Meet");
+    expect(page.element("reason").textContent).toBe("Started 2 min ago · Google Meet");
+    // A line meant for another card is ignored.
+    page.retell(2, "Started 9 min ago · Zoom");
+    expect(page.element("reason").textContent).toBe("Started 2 min ago · Google Meet");
+    page.press("dismiss");
+    expect(await reminder).toBe("dismiss/1");
+    // Once answered, a late line doesn't change it.
+    page.retell(1, "Started 3 min ago · Google Meet");
+    expect(page.element("reason").textContent).toBe("Started 2 min ago · Google Meet");
   });
 
   test("every way out answers the same way: the buttons, Escape and the time running out", async () => {
