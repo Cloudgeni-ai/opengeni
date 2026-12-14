@@ -35,10 +35,7 @@ import {
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
 import { useAppBadge } from "@opengeni/react/app/lib/app-badges";
-import {
-  APP_DRAG_TYPE,
-  SESSION_WORKSPACE_DRAG_TYPE,
-} from "@opengeni/react/app/lib/workbench";
+import { APP_DRAG_TYPE, SESSION_WORKSPACE_DRAG_TYPE } from "@opengeni/react/app/lib/workbench";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { cn } from "@opengeni/react/app/lib/utils";
 import {

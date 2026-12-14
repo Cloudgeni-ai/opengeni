@@ -6192,9 +6192,7 @@ function SessionRow(props: {
             openDelay={100}
             closeDelay={80}
             open={hoverOpen && !contextMenuOpen}
-            onOpenChange={(open) =>
-              setHoverOpen(open && !contextMenuOpen && !hoverHeld.current)
-            }
+            onOpenChange={(open) => setHoverOpen(open && !contextMenuOpen && !hoverHeld.current)}
           >
             <HoverCardTrigger asChild>
               <Link

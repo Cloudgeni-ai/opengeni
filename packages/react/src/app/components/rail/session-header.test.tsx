@@ -11,7 +11,9 @@ import { PaneChromeContext, type PaneChrome } from "../../lib/workbench-pane";
 import type { Session } from "../../types";
 
 function WithPaneChrome(props: { value: PaneChrome; children: ReactNode }) {
-  return <PaneChromeContext.Provider value={props.value}>{props.children}</PaneChromeContext.Provider>;
+  return (
+    <PaneChromeContext.Provider value={props.value}>{props.children}</PaneChromeContext.Provider>
+  );
 }
 
 import { SessionHeader } from "./session-header";
@@ -1070,11 +1072,7 @@ describe("the calm workbench header", () => {
     const chrome = { paneId: "p1", close: () => closed++ };
     try {
       await act(async () =>
-        root.render(
-          <WithPaneChrome value={chrome}>
-            {render(session, "idle")}
-          </WithPaneChrome>,
-        ),
+        root.render(<WithPaneChrome value={chrome}>{render(session, "idle")}</WithPaneChrome>),
       );
       const header = container.querySelector("header")!;
       // Not a window-drag region: the header is the pane's handle instead.
@@ -1086,8 +1084,9 @@ describe("the calm workbench header", () => {
       const close = container.querySelector<HTMLButtonElement>("[data-pane-close]")!;
       // Close is the last control, after "…".
       expect(
-        container.querySelector('[aria-label="More session actions"]')!.compareDocumentPosition(close) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
+        container
+          .querySelector('[aria-label="More session actions"]')!
+          .compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       await act(async () => close.click());
       expect(closed).toBe(1);

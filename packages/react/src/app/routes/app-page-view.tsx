@@ -266,28 +266,28 @@ export function AppPage({
         ) : null}
         {/* What the app shows isn't the pane's header. */}
         <PaneChromeContext.Provider value={null}>
-        <SiteView
-          client={client}
-          workspaceId={workspaceId}
-          siteId={appId}
-          toolBridge={toolBridge}
-          viewer={viewer}
-          siteLocation={siteHref}
-          onSiteLocationChange={onSiteLocationChange}
-          theme={resolvedTheme}
-          showToolbar={false}
-          renderTitle={fullScreen ? renderTitle : undefined}
-          liveStatus={fullScreen ? siteControls : null}
-          versionControl={fullScreen ? versionMenu : null}
-          fullScreen={fullScreen}
-          onFullScreenChange={setFullScreen}
-          reloadToken={reloadToken}
-          versionId={artifact ? (artifact.currentVersion?.id ?? null) : undefined}
-          watch={live.watch}
-          archivedMessage="This app is archived."
-          loadingLabel="Opening app…"
-          instant
-        />
+          <SiteView
+            client={client}
+            workspaceId={workspaceId}
+            siteId={appId}
+            toolBridge={toolBridge}
+            viewer={viewer}
+            siteLocation={siteHref}
+            onSiteLocationChange={onSiteLocationChange}
+            theme={resolvedTheme}
+            showToolbar={false}
+            renderTitle={fullScreen ? renderTitle : undefined}
+            liveStatus={fullScreen ? siteControls : null}
+            versionControl={fullScreen ? versionMenu : null}
+            fullScreen={fullScreen}
+            onFullScreenChange={setFullScreen}
+            reloadToken={reloadToken}
+            versionId={artifact ? (artifact.currentVersion?.id ?? null) : undefined}
+            watch={live.watch}
+            archivedMessage="This app is archived."
+            loadingLabel="Opening app…"
+            instant
+          />
         </PaneChromeContext.Provider>
       </div>
       {canChat && chatMounted ? (
