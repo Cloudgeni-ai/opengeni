@@ -226,7 +226,7 @@ CREATE INDEX usage_allowance_pending_workspace_idx
 CREATE INDEX usage_allowance_pending_ledger_idx
   ON opengeni_private.usage_allowance_pending (ledger_id) WHERE ledger_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
-  'Allowance debits and unbilled usage not folded into the allowance counters yet (2008).';
+  'Allowance debits and unbilled usage not folded into the allowance counters yet (2009).';
 
 CREATE TABLE opengeni_private.usage_allowance_fold_state (
     workspace_id uuid PRIMARY KEY,
@@ -252,7 +252,7 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
-  'Per workspace: the allowance fold watermark (2008).';
+  'Per workspace: the allowance fold watermark (2009).';
 
 -- A workspace's members at one membership revision of its account, written
 -- by the first debit of that revision (a debit committing meanwhile may write
@@ -285,7 +285,7 @@ CREATE INDEX usage_allowance_rosters_current_idx
 CREATE INDEX usage_allowance_rosters_superseded_idx
   ON opengeni_private.usage_allowance_rosters (superseded_at) WHERE superseded_at IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
-  'Per workspace and membership revision: the allowance members a queued debit saw (2008).';
+  'Per workspace and membership revision: the allowance members a queued debit saw (2009).';
 
 -- Per data schema: where maintenance's walk over the accounts (marking
 -- rosters behind a membership change) resumes, and when the next round
@@ -298,7 +298,7 @@ CREATE TABLE opengeni_private.usage_allowance_roster_sweeps (
     next_at timestamp with time zone NOT NULL DEFAULT '-infinity'
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_roster_sweeps IS
-  'Per data schema: the allowance roster sweep position (2008).';
+  'Per data schema: the allowance roster sweep position (2009).';
 INSERT INTO opengeni_private.usage_allowance_roster_sweeps (data_schema) VALUES (current_schema())
   ON CONFLICT DO NOTHING;
 
@@ -519,7 +519,7 @@ END $body$
 $create$, data_schema);
 
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
-  -- order, exactly as the triggers applied each before 2008. The caller holds
+  -- order, exactly as the triggers applied each before 2009. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION fold_usage_allowance_pending(p_account uuid, p_workspace uuid, p_limit integer)
