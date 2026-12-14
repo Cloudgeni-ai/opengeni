@@ -69,7 +69,7 @@ export const AGENT_SETUP_EVENTS_OFF =
 const NO_SUGGESTIONS: readonly string[] = [];
 const NO_SOURCES: readonly SetupSource[] = [];
 const MANUAL_NOTE = "It runs when you ask in its chat, or mention it in another.";
-const OTHER_EVENT_NOTE = "Pick its source, event and filters when you turn it on.";
+const OTHER_EVENT_NOTE = "Pick its source, event and filters just before you turn it on.";
 
 /** The card's choices as they stand, and the rows it shows: kept while the person connects a tool. */
 export interface AgentSetupDraft {

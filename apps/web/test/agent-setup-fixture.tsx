@@ -3,6 +3,7 @@
 // `?view=card|review`, `&template=<key>`, `&theme=light|dark`,
 // `&save=<ms>|fail|fail-once` (how a review save answers), `&tools=none`,
 // `&when=manual|alerts` (alerts: its first event), `&events=off` (a server without event triggers),
+// `&webhook=1` (the workspace already has a webhook source for alerts),
 // `&clouds=<comma-separated clouds with a default identity>` (or `none`), as
 // seen by an admin.
 // `window.__setupCalls` lists the client calls; `window.__sent` what the chat was told.
@@ -34,7 +35,12 @@ const SESSION_ID = "77777777-7777-4777-8777-777777777777";
 const templates = [prReviewer, optimizer, incidentResponder];
 const template = templates.find((entry) => entry.key === templateKey) ?? optimizer;
 
-const client = fakeAgentsClient([], { templates });
+const client = fakeAgentsClient([], {
+  templates,
+  ...(params.get("webhook") === "1"
+    ? { eventSources: [{ id: "source-hook", name: "Alerts", kind: "webhook", status: "active" }] }
+    : {}),
+});
 (window as unknown as { __setupCalls: unknown[] }).__setupCalls = client.calls;
 (window as unknown as { __sent: string[] }).__sent = [];
 const clouds = params.get("clouds");

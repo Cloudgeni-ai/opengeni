@@ -1014,10 +1014,9 @@ should do" box, then the Ready-made cards). Code:
   daily instead, keeps **Alerts / Schedule / When asked** in view: Alerts
   shows its event ("When an alert arrives") with a pencil for its other
   events, Schedule its daily 08:00 log check with a pencil for the time, and
-  each keeps its own details when another is picked. Its webhook is made in
-  the trigger step right after Turn on, which shows its URL; the review says
-  so once ("You get its webhook URL when you turn it on."), and closing that
-  step leaves it added with **Add its trigger** to try again. The card shows
+  each keeps its own details when another is picked. Its webhook comes in
+  the trigger step, before anything is added; the review says so once ("You
+  get its webhook URL in the next step."). The card shows
   no model line. A described agent starts on the schedule its words name ("every
   Friday" is every Friday at 09:00), else When asked.
 - **What should it have access to?** lists only what matters for the job:
@@ -1102,7 +1101,12 @@ should do" box, then the Ready-made cards). Code:
   returned; **Turn on** waits for a change still saving and turns nothing on
   if it couldn't be saved. **Turn on** sends the plan it shows (`plan`), so a
   plan the chat saved since gets a 409: the review then shows the new plan and
-  turns nothing on until the next press. There is no Focus: a `scope` saved by an older
+  turns nothing on until the next press. A review save refused only because
+  the chat saved a plan meanwhile (same choice, newer revision) is retried once
+  at that revision; any other conflict is shown. A change that removes access
+  (a tool, a repository, Slack updates or an older scope) also clears the saved
+  plan and tells the chat to update it, so Turn on never applies a plan written
+  for access the agent no longer has. There is no Focus: a `scope` saved by an older
   setup is kept, shown with the plan as "It looks at: …" with **Remove**,
   told to the chat (its plan keeps to it) and still written as "What to look
   at" at Turn on unless removed first.
@@ -1118,16 +1122,24 @@ should do" box, then the Ready-made cards). Code:
   repositories, what it posts and approvals; every connection it doesn't use
   blocked) and, for a schedule, its one trigger with a fixed id. The server
   adds the Slack update line to the trigger's prompt. Activating again, from
-  any view, returns the same agent and adds nothing. An event first adds the
-  agent, then opens the trigger dialog (every source, event type, filter and
-  webhook, starting from the chosen suggestion; **Another event** starts
-  empty; no "full form" link, so it can't go around the setup), which saves
-  through activate too, so a setup adds at most one trigger; once it has
-  added one (even if removed since), the dialog doesn't open again. If only
-  the trigger fails, or the dialog is closed, the agent stays added and the
-  card under the chat says its trigger isn't on yet, from the server's
-  record, so also after a reload; for an event it offers **Add its trigger**,
-  which opens the dialog again. With GitHub chosen and no repository picked,
+  any view, returns the same agent and adds nothing. For an event the review's
+  button is **Set up its trigger**: it opens the trigger dialog first (every
+  source, event type, filter and webhook, starting from the chosen suggestion;
+  **Another event** starts empty; no "full form" link, so it can't go around
+  the setup), and nothing is added until that dialog's last button, **Turn
+  on**, sends the trigger with activate at the revision and plan the review
+  showed, so the agent and its trigger are added together and a setup adds at
+  most one trigger. Closing the dialog adds nothing and keeps the review. A
+  source the suggestion still needs (a webhook for alerts) is added on its
+  own page first, which shows its URL and secret; that source stays in the
+  workspace even if the setup is never turned on. A refusal before anything
+  is added (a plan saved since, a stale revision) returns to the review, which
+  says why. Once a trigger was added (even if removed since), the dialog
+  doesn't open again. If the agent is added but its trigger fails, the agent
+  stays added and the card under the chat says its trigger isn't on yet, from
+  the server's record, so also after a reload; it offers **Add its trigger**,
+  which opens the dialog again, as for an older setup whose agent was added
+  before its trigger. With GitHub chosen and no repository picked,
   the review says "None picked yet". After Turn on the choice is fixed: a later
   save gets 409 `agent_setup_already_on` and changes happen on the agent's
   page. If the agent can't be added (a repository the GitHub connection

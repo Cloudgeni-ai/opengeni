@@ -125,7 +125,8 @@ function openedWords(names: readonly string[]): string {
 }
 
 export interface AgentTriggerDialogProps {
-  agent: Agent;
+  /** The agent it starts; a guided setup's agent before it is added has only these. */
+  agent: Pick<Agent, "id" | "name" | "visibility" | "repositories">;
   workspaceId: string;
   /** A suggested trigger to start from; undefined starts at the picker. */
   suggestion?: AgentTemplateTrigger | undefined;
@@ -141,6 +142,8 @@ export interface AgentTriggerDialogProps {
    * that keeps it elsewhere (a guided setup, which adds it at most once).
    */
   createTask?: ((request: CreateScheduledTaskRequest) => Promise<ScheduledTask>) | undefined;
+  /** Saving it turns the agent on with it (a guided setup's last step): it reads Turn on. */
+  turnsOn?: boolean | undefined;
   /**
    * The full New automation form, for settings this dialog doesn't show,
    * starting at the source picked here when there is one, with the note,
@@ -209,6 +212,7 @@ function AgentTriggerDialogBody({
   onOpenChange,
   onCreated,
   createTask,
+  turnsOn,
   onOpenFullForm,
   onAddSource,
 }: AgentTriggerDialogProps) {
@@ -619,7 +623,9 @@ function AgentTriggerDialogBody({
           : "Add a source"
     : awaitingSecret && pasted
       ? `Save ${pasted.secretName}`
-      : "Add automation";
+      : turnsOn
+        ? "Turn on"
+        : "Add automation";
   const shownWebhook =
     webhook && pick?.kind === "source" && pick.sourceId === webhook.sourceId ? webhook : null;
   // The full form can start at a source the person has (not a stand-in).
@@ -704,7 +710,9 @@ function AgentTriggerDialogBody({
         visibility === "private" ? "Only you see it." : "Visible to the workspace."
       }`}
       submitLabel={submitLabel}
-      pendingLabel={awaitingSecret ? "Saving…" : ready ? "Adding…" : "Working…"}
+      pendingLabel={
+        awaitingSecret ? "Saving…" : ready ? (turnsOn ? "Turning on…" : "Adding…") : "Working…"
+      }
       onSubmit={submit}
       error={error ?? undefined}
       footerStart={

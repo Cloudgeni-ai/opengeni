@@ -235,12 +235,12 @@ function whenDetail(choice: AgentSetupChoice, events: readonly AgentSetupEvent[]
   if (choice.when.kind === "event") {
     const key = choice.when.key;
     const event = events.find((entry) => entry.key === key);
-    // An alert's webhook is made in the trigger step right after Turn on.
+    // Its trigger is set up in the next step, which turns it on.
     const confirm = agentSetupEventIsWebhook(event)
-      ? "You get its webhook URL when you turn it on."
+      ? "You get its webhook URL in the next step."
       : event?.suggestion
-        ? "You confirm the event's details when you turn it on."
-        : "You pick its source, event and filters when you turn it on.";
+        ? "You confirm the event's details in the next step."
+        : "You pick its source, event and filters in the next step.";
     return [reports, confirm].filter(Boolean).join(" ");
   }
   return reports;
@@ -656,9 +656,13 @@ function AgentSetupReviewBody({
   const [firstRun, setFirstRun] = useState<"started" | "failed" | null>(null);
   // Set for the whole of one Turn on, so a second press before it renders starts nothing.
   const turning = useRef(false);
+  // The trigger dialog: for a new event setup, the step before anything is
+  // added (`turnsOn`: its Turn on adds the agent and the trigger together,
+  // with the plan shown); for an added agent, its trigger only.
   const [pendingTrigger, setPendingTrigger] = useState<{
-    agent: Agent;
+    agent: Pick<Agent, "id" | "name" | "visibility" | "repositories">;
     suggestion: AgentTemplateTrigger | null;
+    turnsOn: { plan: string | null } | null;
   } | null>(null);
   // The dialog also closes after it saves; that close isn't a cancel.
   const triggerSaved = useRef(false);
@@ -702,7 +706,7 @@ function AgentSetupReviewBody({
       const event = agentEvents.find((entry) => entry.key === key);
       triggerSaved.current = false;
       setOutcome(null);
-      setPendingTrigger({ agent, suggestion: event?.suggestion ?? null });
+      setPendingTrigger({ agent, suggestion: event?.suggestion ?? null, turnsOn: null });
     } catch (error) {
       toast.error("Couldn't open its trigger", { description: userErrorText(error) });
     } finally {
@@ -904,6 +908,46 @@ function AgentSetupReviewBody({
     await invalidateSharedQueries(client, [AGENT_SETUP_QUERY]);
   };
 
+  /**
+   * A Turn on the server refused before adding anything: a change from
+   * another view (shown, with its plan) or a name taken in Slack (asked
+   * for) is handled here. Its agent removed, or anything else, is thrown.
+   */
+  const refused = async (error: unknown, shownPlan: string | null) => {
+    if (isRevisionConflict(error)) {
+      // Changed in another view: show that before turning anything on.
+      const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
+      if (latest) onSetup(latest);
+      if (latest && (latest.plan ?? null) !== shownPlan) {
+        toast.error(`${name}'s plan changed`, {
+          description: "Check its plan, then turn it on.",
+        });
+      } else {
+        toast.error(`${name} changed in another view`, {
+          description: "Check the review, then turn it on.",
+        });
+      }
+      return;
+    }
+    const code = setupErrorCode(error);
+    if (code === "agent_slack_name_taken" || code === "agent_slack_name_invalid") {
+      setNameIssue(userErrorText(error));
+      setNameDraft((current) => current || name);
+      return;
+    }
+    if (code === "agent_setup_agent_removed") {
+      const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
+      if (latest) onSetup(latest);
+      throw new Error(`${name} was removed after it was turned on. Set it up again from Agents.`, {
+        cause: error,
+      });
+    }
+    throw error;
+  };
+
+  /** The name Turn on gives it: the ready-made one, or another when Slack has that one. */
+  const nameToGive = () => (nameIssue !== null && nameDraft.trim() ? nameDraft.trim() : null);
+
   const turnOn = async () => {
     const setupAgentId = setup?.agentId;
     if (busy || turning.current || !setup || !setupAgentId) return;
@@ -928,6 +972,24 @@ function AgentSetupReviewBody({
         return;
       }
       const when = choice.when;
+      if (when.kind === "event") {
+        // An event is set up first, in the trigger dialog (its source, event
+        // type, filters and webhook); the dialog's Turn on adds the agent and
+        // the trigger together, with the plan shown here. Closing it adds nothing.
+        const event = agentEvents.find((entry) => entry.key === when.key);
+        triggerSaved.current = false;
+        setPendingTrigger({
+          agent: {
+            id: setupAgentId,
+            name: nameToGive() ?? name,
+            visibility: "workspace",
+            repositories: agentSetupRepositories(choice),
+          },
+          suggestion: event?.suggestion ?? null,
+          turnsOn: { plan: shownPlan },
+        });
+        return;
+      }
       // The server adds the agent once for this chat, with exactly the
       // choice it keeps, and its schedule (the Slack update line is the
       // server's to add). A second click, tab or device gets the same agent
@@ -951,43 +1013,13 @@ function AgentSetupReviewBody({
       try {
         activated = await client.activateAgentSetup(workspaceId, session.id, {
           expectedRevision,
-          ...(nameIssue !== null && nameDraft.trim() ? { name: nameDraft.trim() } : {}),
+          ...(nameToGive() ? { name: nameToGive()! } : {}),
           ...(shownPlan !== null ? { plan: shownPlan } : {}),
           trigger,
         });
       } catch (error) {
-        if (isRevisionConflict(error)) {
-          // Changed in another view: show that before turning anything on.
-          const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
-          if (latest) onSetup(latest);
-          if (latest && (latest.plan ?? null) !== shownPlan) {
-            toast.error(`${name}'s plan changed`, {
-              description: "Check its plan, then turn it on.",
-            });
-          } else {
-            toast.error(`${name} changed in another view`, {
-              description: "Check the review, then turn it on.",
-            });
-          }
-          return;
-        }
-        const code = setupErrorCode(error);
-        if (code === "agent_slack_name_taken" || code === "agent_slack_name_invalid") {
-          setNameIssue(userErrorText(error));
-          setNameDraft((current) => current || name);
-          return;
-        }
-        if (code === "agent_setup_agent_removed") {
-          const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
-          if (latest) onSetup(latest);
-          throw new Error(
-            `${name} was removed after it was turned on. Set it up again from Agents.`,
-            {
-              cause: error,
-            },
-          );
-        }
-        throw error;
+        await refused(error, shownPlan);
+        return;
       }
       const agent = activated.agent;
       if (agent) setAddedName(agent.name);
@@ -997,26 +1029,6 @@ function AgentSetupReviewBody({
         toast.error(`Added ${name}, but couldn't turn on its trigger`, { description: reason });
         onSetup(activated.setup);
         await finish("no_trigger");
-        return;
-      }
-      if (when.kind === "event") {
-        // An event is confirmed in the trigger dialog: its source, event
-        // type, filters and webhook, from the chosen suggestion if any.
-        // It saves through activate too, so the setup adds at most one;
-        // turned on before (another tab), it opens only if none was added.
-        onSetup(activated.setup);
-        if (activated.setup.triggerAdded) {
-          await finish("on");
-          return;
-        }
-        const event = agentEvents.find((entry) => entry.key === when.key);
-        if (!agent) {
-          // Added, but not visible to this person any more: its page takes over.
-          await finish("no_trigger");
-          return;
-        }
-        triggerSaved.current = false;
-        setPendingTrigger({ agent, suggestion: event?.suggestion ?? null });
         return;
       }
       onSetup(activated.setup);
@@ -1281,9 +1293,12 @@ function AgentSetupReviewBody({
             >
               {busy
                 ? "Turning on…"
-                : runNow && canRunNow && choice.when.kind === "schedule"
-                  ? "Turn on and run now"
-                  : "Turn on"}
+                : choice.when.kind === "event"
+                  ? // Its event comes first; that step's Turn on adds it.
+                    "Set up its trigger"
+                  : runNow && canRunNow && choice.when.kind === "schedule"
+                    ? "Turn on and run now"
+                    : "Turn on"}
             </Button>
           ) : (
             <p className="m-0 mr-auto text-xs text-fg-muted">
@@ -1299,23 +1314,59 @@ function AgentSetupReviewBody({
           suggestion={pendingTrigger.suggestion ?? undefined}
           repositories={repositories.map((repository) => repository.fullName)}
           open
+          turnsOn={pendingTrigger.turnsOn !== null}
           onOpenChange={(open) => {
             if (open || triggerSaved.current) return;
-            // The agent is added either way; its trigger can be added on its page.
             setPendingTrigger(null);
-            void finish("no_trigger");
+            // Closed before its Turn on: nothing was added, and the review
+            // keeps every choice. An added agent's trigger can be added later.
+            if (setupRef.current?.agentAdded) void finish("no_trigger");
           }}
           createTask={async (request) => {
             // The setup's one trigger, with the Slack update line the server adds.
             const current = setupRef.current;
             if (!current) throw new Error("This setup isn't ready yet. Try again in a moment.");
-            const activated = await client.activateAgentSetup(workspaceId, session.id, {
-              expectedRevision: current.revision,
-              trigger: request,
-            });
+            let activated;
+            const turnsOn = pendingTrigger.turnsOn;
+            if (turnsOn && !current.agentAdded) {
+              // Turn on: the agent and its trigger together, once.
+              if (turning.current) throw new Error(`${name} is turning on.`);
+              turning.current = true;
+              setBusy(true);
+              try {
+                activated = await client.activateAgentSetup(workspaceId, session.id, {
+                  expectedRevision: await settledRevision(current.revision),
+                  ...(nameToGive() ? { name: nameToGive()! } : {}),
+                  ...(turnsOn.plan !== null ? { plan: turnsOn.plan } : {}),
+                  trigger: request,
+                });
+              } catch (error) {
+                // Whether anything was added, for a close after this.
+                const latest = await client
+                  .getAgentSetup(workspaceId, session.id)
+                  .catch(() => null);
+                if (latest) onSetup(latest);
+                if (latest?.agentAdded) throw error;
+                // Refused before anything was added: back to the review, which says why.
+                await refused(error, turnsOn.plan);
+                setPendingTrigger(null);
+                throw new Error(`${name} isn't on yet.`, { cause: error });
+              } finally {
+                turning.current = false;
+                setBusy(false);
+              }
+            } else {
+              activated = await client.activateAgentSetup(workspaceId, session.id, {
+                expectedRevision: current.revision,
+                trigger: request,
+              });
+            }
             onSetup(activated.setup);
+            if (activated.agent) setAddedName(activated.agent.name);
             if (activated.triggerError)
-              throw new Error(agentSetupTriggerErrorText(activated.triggerError));
+              throw new Error(
+                `${activated.agentCreated ? `${name} is added, but its trigger isn't on. ` : ""}${agentSetupTriggerErrorText(activated.triggerError)}`,
+              );
             const taskId = activated.setup.triggerTaskId;
             if (!taskId) throw new Error("Its trigger couldn't be added. Add it on its page.");
             return await client.getScheduledTask(workspaceId, taskId);

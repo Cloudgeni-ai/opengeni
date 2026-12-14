@@ -1378,7 +1378,7 @@ const ANOTHER_EVENT = {
   approvals: [],
 };
 
-test("an event opens the trigger dialog after the agent is added, once per setup", async () => {
+test("an event's trigger is set up first: closing adds nothing, and its Turn on adds both once", async () => {
   const client = fakeAgentsClient([], { templates: [incident] });
   const server = withSetupServer(client, ANOTHER_EVENT, "incident-responder");
   const context = setupContext(client, { clientConfig: { eventTriggers: { enabled: true } } });
@@ -1393,21 +1393,30 @@ test("an event opens the trigger dialog after the agent is added, once per setup
   );
   const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
   expect(panel.querySelector("[data-review-when]")?.textContent).toBe("On another event");
-  expect(panel.textContent).toContain(
-    "You pick its source, event and filters when you turn it on.",
-  );
-  await act(async () => button(panel, "Turn on").click());
+  expect(panel.textContent).toContain("You pick its source, event and filters in the next step.");
+  // One action: no Turn on before the event is set up.
+  expect(panel.querySelector("[data-turn-on]")?.textContent).toBe("Set up its trigger");
+  await act(async () => button(panel, "Set up its trigger").click());
   await flush();
-  const first = client.calls.find((call) => call[0] === "activateAgentSetup")?.[3] as {
-    trigger: unknown;
-  };
-  // The agent is added first, without a trigger; the dialog picks the event.
-  expect(first.trigger).toBeNull();
-  expect(server.state.agentAdded).toBe(true);
-  expect(document.querySelector("[role='dialog']")).not.toBeNull();
-  expect(client.calls.some((call) => call[0] === "createScheduledTask")).toBe(false);
-  await unmount();
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+  expect(dialog).not.toBeNull();
+  // Nothing is added to open it.
+  expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
+  expect(server.state.agentAdded).toBe(false);
+  // The setup's trigger saves through the setup: no way around it from here.
+  expect(dialog.querySelector("[data-agent-trigger-full-form]")).toBeNull();
+  await act(async () => button(dialog, "Cancel").click());
+  await flush();
+  // Closed: nothing added, and the review is back with its choices.
+  expect(document.querySelector("[role='dialog']")).toBeNull();
+  expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
+  expect(container.querySelector("[data-agent-setup-review]")).not.toBeNull();
+  expect(container.querySelector("[data-agent-setup-done]")).toBeNull();
+  expect(container.querySelector("[data-review-when]")?.textContent).toBe("On another event");
   // Its trigger added (from any view), then removed: opening it again adds no second one.
+  await unmount();
+  server.state.active = true;
+  server.state.agentAdded = true;
   server.state.triggerAdded = true;
   server.state.triggerTaskId = null;
   const again = await render(
@@ -1421,6 +1430,108 @@ test("an event opens the trigger dialog after the agent is added, once per setup
   );
   expect(again.querySelector("[data-agent-setup-review]")).toBeNull();
   expect(again.querySelector("[data-agent-setup-done]")).not.toBeNull();
+});
+
+const GITHUB_SOURCE = { id: "source-gh", name: "Acme GitHub", kind: "github", status: "active" };
+const ON_PULL_REQUESTS = {
+  ...ANOTHER_EVENT,
+  when: { kind: "event", key: "template:0" },
+  tools: ["github.com"],
+};
+
+/** A PR reviewer's setup starting on its pull request event, its source in place. */
+async function eventReview(patch: { plan?: string | null; createTaskError?: unknown } = {}) {
+  const client = fakeAgentsClient([], {
+    templates: [reviewer],
+    eventSources: [GITHUB_SOURCE],
+    ...(patch.createTaskError ? { createTaskError: patch.createTaskError } : {}),
+  });
+  const server = withSetupServer(client, ON_PULL_REQUESTS, "pr-reviewer");
+  server.state.plan = patch.plan ?? null;
+  const context = setupContext(client, {
+    ...GITHUB_ON,
+    clientConfig: { eventTriggers: { enabled: true } },
+  });
+  const container = await render(
+    <AgentsTestHost context={context}>
+      <AgentSetupReview
+        session={setupSession(ON_PULL_REQUESTS, {}, "pr-reviewer")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Set up its trigger").click());
+  await flush();
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+  const activations = () =>
+    client.calls
+      .filter((call) => call[0] === "activateAgentSetup")
+      .map((call) => call[3] as { expectedRevision: number; plan?: string; trigger: unknown });
+  return { client, server, container, dialog, activations };
+}
+
+test("the trigger step's Turn on adds the agent and its trigger together, once, with the plan shown", async () => {
+  const { server, container, dialog, activations } = await eventReview({
+    plan: "Flag missing tests",
+  });
+  expect(button(dialog, "Turn on")).toBeTruthy();
+  expect(activations()).toHaveLength(0);
+  // Two presses before it renders still turn it on once.
+  await act(async () => {
+    button(dialog, "Turn on").click();
+    button(dialog, "Turn on").click();
+  });
+  await flush();
+  await flush();
+  expect(activations()).toHaveLength(1);
+  expect(activations()[0]).toMatchObject({ expectedRevision: 1, plan: "Flag missing tests" });
+  expect(activations()[0]!.trigger).toMatchObject({
+    events: { triggers: [expect.objectContaining({ sourceId: "source-gh" })] },
+  });
+  expect(server.state.agentAdded).toBe(true);
+  expect(server.state.triggerAdded).toBe(true);
+  expect(document.querySelector("[role='dialog']")).toBeNull();
+  expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain("is on.");
+});
+
+test("a Turn on refused in the trigger step adds nothing and goes back to the review, which shows why", async () => {
+  const { server, container, dialog, activations } = await eventReview({
+    plan: "Flag missing tests",
+  });
+  // The chat saves another plan while the trigger is being set up.
+  server.state.plan = "Flag missing tests\nList risky migrations";
+  server.state.revision = 2;
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  expect(activations()).toHaveLength(1);
+  expect(server.state.agentAdded).toBe(false);
+  expect(document.querySelector("[role='dialog']")).toBeNull();
+  expect(container.querySelector("[data-review-plan]")?.textContent).toBe(
+    "Its planFlag missing tests\nList risky migrations",
+  );
+  expect(container.querySelector("[data-turn-on]")?.textContent).toBe("Set up its trigger");
+});
+
+test("a trigger that fails after the agent is added says so, and closing offers Add its trigger", async () => {
+  const { server, container, dialog, activations } = await eventReview({
+    createTaskError: new Error("The source is paused."),
+  });
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  expect(activations()).toHaveLength(1);
+  expect(server.state.agentAdded).toBe(true);
+  expect(server.state.triggerAdded).toBe(false);
+  // Said in the dialog, which stays open to try again.
+  expect(dialog.textContent).toContain("is added, but its trigger isn't on.");
+  await act(async () => button(dialog, "Cancel").click());
+  await flush();
+  const done = container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
+  expect(done.textContent).toContain("Its trigger isn't on yet.");
+  expect(button(done, "Add its trigger")).toBeTruthy();
 });
 
 test("someone else's setup chat shows no review", async () => {
@@ -2295,7 +2406,7 @@ test("without event triggers, the incident responder's Alerts says why and can't
   expect(card.querySelector("[data-setup-events-off]")).not.toBeNull();
 });
 
-test("the review says once that an alert's webhook comes when it's turned on", async () => {
+test("the review says once that an alert's webhook comes in the trigger step", async () => {
   const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
   const client = fakeAgentsClient([], { templates: [incident] });
   withSetupServer(client, alert, "incident-responder");
@@ -2315,7 +2426,7 @@ test("the review says once that an alert's webhook comes when it's turned on", a
   );
   const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
   expect(panel.querySelector("[data-review-when]")?.textContent).toBe("When an alert arrives");
-  expect(panel.textContent).toContain("You get its webhook URL when you turn it on.");
+  expect(panel.textContent).toContain("You get its webhook URL in the next step.");
   expect(panel.textContent!.split("webhook")).toHaveLength(2);
 });
 

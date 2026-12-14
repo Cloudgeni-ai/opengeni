@@ -473,6 +473,103 @@ try {
     }
   }
 
+  // An event's trigger is set up before anything is added: closing it (Escape
+  // or Cancel) adds nothing and keeps the review; without a webhook its step
+  // goes to add one, still adding nothing; with one, its Turn on adds the agent
+  // and the trigger together, once.
+  for (const theme of ["light", "dark"]) {
+    for (const width of [1280, 390]) {
+      for (const close of ["Escape", "Cancel"] as const) {
+        const what = `event ${close} ${width} ${theme}`;
+        const shot = async (page: Page, name: string) => {
+          if (close !== "Escape") return;
+          await page.mouse.move(0, 0);
+          // A double press selects a word; the picture shouldn't.
+          await page.evaluate(() => window.getSelection()?.removeAllRanges());
+          await page.waitForTimeout(300);
+          await page.screenshot({
+            path: `${output}/event-${name}-${width}-${theme}.png`,
+            fullPage: true,
+          });
+        };
+        let page = await open(
+          `view=review&template=incident-responder&when=alerts&theme=${theme}`,
+          width,
+        );
+        let action = page.locator("[data-turn-on]");
+        await action.waitFor();
+        await shot(page, "review");
+        check(
+          (await action.textContent()) === "Set up its trigger",
+          `${what}: one action, Set up its trigger`,
+        );
+        let dialog = page.locator("[role='dialog']");
+        await action.click();
+        await dialog.waitFor();
+        await shot(page, "dialog");
+        check(
+          (await calls(page, "activateAgentSetup")) === 0,
+          `${what}: opening its trigger adds nothing`,
+        );
+        if (close === "Escape") await page.keyboard.press("Escape");
+        else await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await dialog.waitFor({ state: "detached", timeout: 3000 }).catch(() => undefined);
+        await shot(page, "closed");
+        check(
+          (await dialog.count()) === 0 &&
+            (await calls(page, "activateAgentSetup")) === 0 &&
+            (await page.locator("[data-agent-setup-done]").count()) === 0 &&
+            (await page.locator("[data-review-when]").textContent()) === "When an alert arrives",
+          `${what}: closing adds nothing and the review keeps its choices`,
+        );
+        await action.click();
+        await dialog.waitFor();
+        await dialog.getByRole("button", { name: "Add a webhook", exact: true }).click();
+        await dialog.waitFor({ state: "detached", timeout: 3000 }).catch(() => undefined);
+        check(
+          (await calls(page, "activateAgentSetup")) === 0 &&
+            (await calls(page, "createEventSource")) === 0 &&
+            (await page.locator("[data-agent-setup-done]").count()) === 0,
+          `${what}: going to add its webhook adds nothing`,
+        );
+        await page.context().close();
+
+        // Back with the webhook added: its Turn on is the last step.
+        page = await open(
+          `view=review&template=incident-responder&when=alerts&webhook=1&theme=${theme}`,
+          width,
+        );
+        action = page.locator("[data-turn-on]");
+        dialog = page.locator("[role='dialog']");
+        await action.click();
+        await dialog.waitFor();
+        await dialog.getByRole("button", { name: "Turn on", exact: true }).waitFor();
+        await shot(page, "turn-on");
+        check(
+          (await calls(page, "activateAgentSetup")) === 0,
+          `${what}: its trigger with a webhook still adds nothing before Turn on`,
+        );
+        await dialog.getByRole("button", { name: "Turn on", exact: true }).dblclick();
+        await page
+          .locator("[data-agent-setup-done]")
+          .waitFor({ timeout: 5000 })
+          .catch(() => undefined);
+        await shot(page, "done");
+        const activations = await page.evaluate(() =>
+          (window as unknown as { __setupCalls: unknown[][] }).__setupCalls
+            .filter((call) => call[0] === "activateAgentSetup")
+            .map((call) => (call[1] as { trigger: unknown }).trigger !== null),
+        );
+        check(
+          activations.join(",") === "true" &&
+            (await page.locator("[data-agent-setup-done]").innerText()).includes("is on."),
+          `${what}: its Turn on adds the agent and its trigger together, once`,
+        );
+        await page.context().close();
+      }
+    }
+  }
+
   // The PR reviewer posts on the pull request: no Slack updates offered. Other jobs keep them.
   for (const [template, offered] of [
     ["pr-reviewer", false],
