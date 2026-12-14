@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { deterministicUnitTestShards } from "./run-unit-shard";
+import { deterministicUnitTestShards, unitTestFinishedRecord } from "./run-unit-shard";
 import { unitShardLogTimes } from "./unit-shard-profile";
 import { UNIT_SHARD_PROFILE, discoverTestFiles, unitShardWeights } from "./workspace";
 
@@ -109,4 +109,28 @@ test("a file's time is its own Ran line, matched to the line that started it", (
   expect(times.get("packages/db/test/quick.test.ts")).toBe(2500);
   expect(times.get("packages/db/test/slow.test.ts")).toBeCloseTo(414_070, 0);
   expect(times.has("packages/db/test/killed.test.ts")).toBe(false);
+});
+
+test("two files that start milliseconds apart get no guessed time", () => {
+  // The first file's Ran line, minus its time, lands on the second file's
+  // start; the second never finishes. Neither may be credited.
+  const log = [
+    "2026-12-14T01:00:00.000Z [unit-shard] batch: processPool=4 files=packages/a/test/first.test.ts",
+    "2026-12-14T01:00:00.004Z [unit-shard] batch: processPool=4 files=packages/a/test/second.test.ts",
+    "2026-12-14T01:00:30.008Z Ran 1 test across 1 file. [30.00s]",
+  ].join("\n");
+  expect(unitShardLogTimes(log).size).toBe(0);
+});
+
+test("the runner's finished records give each file its exact time", () => {
+  const log = [
+    "2026-12-14T01:00:00.000Z [unit-shard] batch: processPool=4 files=packages/a/test/first.test.ts",
+    "2026-12-14T01:00:00.004Z [unit-shard] batch: processPool=4 files=packages/a/test/second.test.ts",
+    "2026-12-14T01:00:00.008Z [unit-shard] batch: processPool=4 files=packages/a/test/failed.test.ts",
+    `2026-12-14T01:00:30.010Z Ran 1 test across 1 file. [30.00s]`,
+    `2026-12-14T01:00:30.011Z ${unitTestFinishedRecord(["packages/a/test/first.test.ts"], 0, 30_011.4)}`,
+    `2026-12-14T01:00:31.000Z ${unitTestFinishedRecord(["packages/a/test/failed.test.ts"], 1, 30_992)}`,
+  ].join("\n");
+  const times = unitShardLogTimes(log);
+  expect([...times]).toEqual([["packages/a/test/first.test.ts", 30_011]]);
 });

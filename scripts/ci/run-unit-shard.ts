@@ -415,6 +415,7 @@ async function run(
   process.stdout.write(
     `[unit-shard] ${isolated ? "isolated" : "batch"}: ${describeTestConcurrencyBudget(budget)} processPool=${processConcurrency} innerConcurrency=${innerConcurrency} files=${files.join(", ")}\n`,
   );
+  const startedAt = performance.now();
   const child = Bun.spawn(args, {
     cwd: process.cwd(),
     env: sanitizedTestEnvironment(),
@@ -423,10 +424,23 @@ async function run(
     stderr: "inherit",
   });
   const exitCode = await child.exited;
+  process.stdout.write(unitTestFinishedRecord(files, exitCode, performance.now() - startedAt));
   if (exitCode !== 0) {
     process.stderr.write(`[unit-shard] failed: exitCode=${exitCode} files=${files.join(", ")}\n`);
   }
   return exitCode;
+}
+
+/**
+ * The line a shard log gets when a test process ends: its exact files and
+ * elapsed time, which unit-shard-profile.ts reads to time each file.
+ */
+export function unitTestFinishedRecord(
+  files: readonly string[],
+  exitCode: number,
+  elapsedMs: number,
+): string {
+  return `[unit-shard] finished: exitCode=${exitCode} elapsedMs=${Math.round(elapsedMs)} files=${files.join(", ")}\n`;
 }
 
 // The parallel phase's slots on CI's unit shard runners (`concurrency=4` in a

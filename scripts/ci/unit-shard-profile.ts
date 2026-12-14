@@ -4,9 +4,10 @@
 //   bun scripts/ci/unit-shard-profile.ts <runId>[:<attempt>] ...
 //
 // Each file's weight is the lower median of its observed times. A time is the
-// `Ran N tests across 1 file. [T]` that bun prints when the file's process
-// ends, matched to the `[unit-shard] ...: files=<path>` line that started it
-// T earlier, so a killed file (no Ran line) is never counted.
+// runner's `[unit-shard] finished:` record for a single-file process that
+// passed. Logs from before that record match bun's `Ran N tests across 1 file.
+// [T]` line to the one start line T earlier; when two starts are that close,
+// the time is dropped rather than guessed. A killed file is never counted.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,40 +18,58 @@ import { UNIT_SHARD_PROFILE } from "./workspace";
 const REPOSITORY = "Cloudgeni-ai/opengeni";
 const START = /\[unit-shard\] [A-Za-z-]+: .*files=(\S+)/;
 const RAN = /Ran \d+ tests? across 1 file\. \[([\d.]+)(ms|s)\]/;
+const FINISHED = /\[unit-shard\] finished: exitCode=(\d+) elapsedMs=(\d+) files=(\S+)$/;
+// Bun's own clock starts just after the runner logs the start line: within
+// 50 ms in 99% and 100 ms in 99.9% of 26,626 Batch CI files. Times print to
+// 10 ms, so the window also reaches a little past the start.
+const STARTUP_MS = 250;
+const ROUNDING_MS = 60;
 
 /** File times in milliseconds from one unit shard job log. */
 export function unitShardLogTimes(log: string): Map<string, number> {
+  const lines = log.split("\n");
+  if (lines.some((line) => FINISHED.test(line))) {
+    const times = new Map<string, number>();
+    for (const line of lines) {
+      const finished = line.match(FINISHED);
+      if (finished && finished[1] === "0") times.set(finished[3]!, Number(finished[2]));
+    }
+    return times;
+  }
   const starts: { path: string; at: number; matched: boolean }[] = [];
   const times = new Map<string, number>();
-  for (const line of log.split("\n")) {
+  for (const line of lines) {
     const at = Date.parse(line.slice(0, line.indexOf(" ")));
     const start = line.match(START);
     if (start) {
-      starts.push({ path: start[1]!, at, matched: false });
+      if (!start[1]!.endsWith(",")) starts.push({ path: start[1]!, at, matched: false });
       continue;
     }
     const ran = line.match(RAN);
     if (!ran || Number.isNaN(at)) continue;
     const milliseconds = Number(ran[1]) * (ran[2] === "ms" ? 1 : 1000);
     const startedAt = at - milliseconds;
-    let best: (typeof starts)[number] | undefined;
-    for (const candidate of starts) {
-      if (candidate.matched || candidate.at > at + 500) continue;
-      if (!best || Math.abs(candidate.at - startedAt) < Math.abs(best.at - startedAt)) {
-        best = candidate;
-      }
-    }
-    if (!best || Math.abs(best.at - startedAt) > 3000) continue;
-    best.matched = true;
-    times.set(best.path, milliseconds);
+    const candidates = starts.filter(
+      (candidate) =>
+        !candidate.matched &&
+        candidate.at <= startedAt + ROUNDING_MS &&
+        candidate.at >= startedAt - STARTUP_MS,
+    );
+    if (candidates.length !== 1) continue;
+    candidates[0]!.matched = true;
+    times.set(candidates[0]!.path, milliseconds);
   }
   return times;
 }
 
 function gh(args: string[]): string {
-  const result = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  if (result.status !== 0) throw new Error(`gh ${args.join(" ")}: ${result.stderr.trim()}`);
-  return result.stdout;
+  // GitHub's log endpoints answer 502 now and then; a later try succeeds.
+  for (let attempt = 1; ; attempt++) {
+    const result = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (result.status === 0) return result.stdout;
+    if (attempt === 4) throw new Error(`gh ${args.join(" ")}: ${result.stderr.trim()}`);
+    Bun.sleepSync(attempt * 3000);
+  }
 }
 
 function sha256(path: string): string {
