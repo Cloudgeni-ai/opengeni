@@ -1499,7 +1499,9 @@ describe("the card outlives its page", () => {
 
   test("a waiting reminder keeps its line current in place, without showing the card again", async () => {
     FakeBrowserWindow.made = [];
-    FakeWebContents.answer = unanswered;
+    // The longer line wraps: the page needs a taller window.
+    FakeWebContents.answer = (code) =>
+      code.startsWith("retell(") ? Promise.resolve(144) : unanswered(code);
     const start = Date.parse("2026-12-14T10:00:00Z");
     let clock = start - 30_000;
     const view = new MeetingPromptCard({
@@ -1528,6 +1530,10 @@ describe("the card outlives its page", () => {
     view.show(reminder, () => undefined);
     await settle();
     const window = FakeBrowserWindow.made[0]!;
+    // Kept out of screen shares: it names the meeting.
+    expect(window.contentProtected).toBe(true);
+    const before = window.getBounds();
+    expect(before.height).toBe(120);
     const rendered = window.webContents.scripts.find((script) => script.startsWith("render("))!;
     expect(JSON.parse(rendered.slice("render(".length, -1))).toMatchObject({
       reason: "Starting now · Google Meet",
@@ -1544,6 +1550,8 @@ describe("the card outlives its page", () => {
     expect(retold()).toEqual([`retell(1, ${JSON.stringify("Started 2 min ago · Google Meet")})`]);
     // Shown once: the line changes in place.
     expect(window.shows).toBe(1);
+    // The window grows where it is, so the buttons aren't cut off.
+    expect(window.getBounds()).toEqual({ ...before, height: 144 });
     view.destroy();
     clock = start + 5 * 60_000;
     await settle();
@@ -1676,7 +1684,7 @@ function cardPage(options: { afterHoverMs?: number } = {}) {
   )(document) as {
     render(state: Record<string, unknown>): number;
     answer(): Promise<string | null>;
-    retell(shown: number, reason: string): void;
+    retell(shown: number, reason: string): number | null;
     hold(on: boolean): void;
   };
   const ask = (token: number, timeoutMs = 20) => {
@@ -1771,10 +1779,10 @@ describe("the card's page", () => {
       dismiss: "Not now",
       timeoutMs: 1_000,
     });
-    page.retell(1, "Started 2 min ago · Google Meet");
+    expect(page.retell(1, "Started 2 min ago · Google Meet")).toBe(120);
     expect(page.element("reason").textContent).toBe("Started 2 min ago · Google Meet");
     // A line meant for another card is ignored.
-    page.retell(2, "Started 9 min ago · Zoom");
+    expect(page.retell(2, "Started 9 min ago · Zoom")).toBeNull();
     expect(page.element("reason").textContent).toBe("Started 2 min ago · Google Meet");
     page.press("dismiss");
     expect(await reminder).toBe("dismiss/1");

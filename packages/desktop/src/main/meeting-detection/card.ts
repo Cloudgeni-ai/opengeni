@@ -22,6 +22,14 @@ import {
 const WIDTH = 360 + MEETING_CARD_MARGIN * 2;
 const MIN_HEIGHT = 96;
 const MAX_HEIGHT = 320;
+
+/** The window height for what the page measured. */
+function cardHeight(measured: unknown): number {
+  return Math.min(
+    MAX_HEIGHT,
+    Math.max(MIN_HEIGHT, typeof measured === "number" ? measured : MIN_HEIGHT),
+  );
+}
 /**
  * How long a question to record, or the note that a call is being recorded,
  * stays up; hovering holds it. A question to stop stays until it is
@@ -193,6 +201,8 @@ export class MeetingPromptCard implements MeetingPromptView {
       },
     });
     window.setAlwaysOnTop(true, "screen-saver");
+    // Kept out of screen shares and recordings: it can name the next meeting.
+    window.setContentProtection(true);
     // skipTransformProcessType keeps the app's Dock icon on macOS.
     window.setVisibleOnAllWorkspaces(true, {
       visibleOnFullScreen: true,
@@ -280,10 +290,7 @@ export class MeetingPromptCard implements MeetingPromptView {
     )) as unknown;
     if (this.current?.token !== token) return false;
     if (window.isDestroyed()) throw new Error("The window was destroyed while its page rendered");
-    const height = Math.min(
-      MAX_HEIGHT,
-      Math.max(MIN_HEIGHT, typeof measured === "number" ? measured : MIN_HEIGHT),
-    );
+    const height = cardHeight(measured);
     const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     window.setBounds(cardBounds(display.workArea, height));
     window.showInactive();
@@ -316,6 +323,14 @@ export class MeetingPromptCard implements MeetingPromptView {
       said = reason;
       window.webContents
         .executeJavaScript(`retell(${token}, ${JSON.stringify(reason)})`)
+        .then((measured: unknown) => {
+          // A longer line may wrap: the window grows with it, where it is.
+          if (typeof measured !== "number" || this.current?.token !== token) return;
+          if (window.isDestroyed()) return;
+          const bounds = window.getBounds();
+          const height = cardHeight(measured);
+          if (height !== bounds.height) window.setBounds({ ...bounds, height });
+        })
         .catch(() => undefined);
     };
     this.retell = setInterval(look, this.options.retellMs ?? RETELL_MS);

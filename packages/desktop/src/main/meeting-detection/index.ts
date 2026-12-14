@@ -450,6 +450,11 @@ export class MeetingPrompter {
      * Without it the question stays until answered.
      */
     private readonly unanswered: UnansweredStop | null = null,
+    /**
+     * A call came back on the microphone while asking whether the meeting is
+     * over, so the question was taken back: the person is in a call again.
+     */
+    private readonly rejoined: (() => void) | null = null,
   ) {}
 
   setEnabled(enabled: boolean, now: number): void {
@@ -552,6 +557,7 @@ export class MeetingPrompter {
       [...this.calls.values()].some((call) => call.active && now - call.since >= PROMPT_AFTER_MS)
     ) {
       this.close();
+      this.rejoined?.();
     }
     if (
       shown?.kind === "stop" &&
@@ -597,6 +603,14 @@ export class MeetingPrompter {
     const call = [...this.calls].find(([id, entry]) => entry.active && this.recorded.has(id));
     if (!call) return false;
     this.present({ kind: "stop", app: call[1].app, calendar: true }, now);
+    return true;
+  }
+
+  /** Take back the calendar's question to stop, if it is up; true when it was. */
+  withdrawCalendarQuestion(): boolean {
+    const shown = this.shown?.prompt;
+    if (shown?.kind !== "stop" || !shown.calendar) return false;
+    this.close();
     return true;
   }
 
@@ -1100,6 +1114,8 @@ export class MeetingDetection {
           this.deliver(promptRequest({ kind: "stop", app }), { quiet: true });
         },
       },
+      // Back in a call: a reminder that gave way to the question isn't offered again.
+      () => this.reminders?.callResumed(),
     );
     const calendar = options.calendar;
     this.reminders = calendar
@@ -1116,7 +1132,11 @@ export class MeetingDetection {
           // The calendar's question gives way: the reminder offers to switch.
           busy: () => {
             const prompt = this.onCard?.prompt;
-            return prompt?.kind === "record" || (prompt?.kind === "stop" && !prompt.calendar);
+            return (
+              prompt?.kind === "record" ||
+              prompt?.kind === "stopped" ||
+              (prompt?.kind === "stop" && !prompt.calendar)
+            );
           },
           present: (reminder, done) => this.showCard(joinPrompt(reminder), done, setAside),
           join: (reminder) => {
@@ -1480,10 +1500,17 @@ export class MeetingDetection {
    * ago and nobody else has been heard for {@link QUIET_CALL_MS}, but its call
    * still holds the microphone, so the call ending never asked: ask once
    * whether the meeting is over. The calendar alone doesn't ask: the meeting
-   * may be running over. A reminder for the next meeting on the card goes
-   * first.
+   * may be running over. Someone heard again takes the question back; it may
+   * ask again after another quiet stretch. A reminder for the next meeting on
+   * the card goes first.
    */
   private checkCalendarEnd(now: number): void {
+    const quietSince = this.audioQuietSince();
+    const quiet = quietSince !== null && now - quietSince >= QUIET_CALL_MS;
+    if (!quiet && this.prompter.withdrawCalendarQuestion()) {
+      this.options.log("Meeting detection: someone was heard again; took the question back.");
+      this.askedToStop = false;
+    }
     const since = this.recordingSince;
     // Only the active account's calendar is read, so only its recording is asked about.
     if (!this.reminders || since === null || this.askedToStop) return;
@@ -1491,8 +1518,7 @@ export class MeetingDetection {
     this.recordedMeeting ??= this.reminders.meetingRecorded(since);
     const meeting = this.recordedMeeting;
     if (!meeting || now < meeting.endsAt + CALENDAR_OVERRUN_MS) return;
-    const quietSince = this.audioQuietSince();
-    if (quietSince === null || now - quietSince < QUIET_CALL_MS) return;
+    if (!quiet) return;
     if (this.onCard?.prompt.kind === "join") return;
     if (this.prompter.calendarEnded(now)) {
       this.options.log(

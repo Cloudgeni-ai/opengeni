@@ -770,15 +770,15 @@ describe("the reminder waits for the person", () => {
     run.subject.shutdown();
   });
 
-  test("a server that lists a meeting only 5 minutes after its start doesn't take the card down", async () => {
+  test("a meeting taken off the calendar after its start takes its card down", async () => {
     const run = reminders();
     await run.at(START - REMIND_BEFORE_MS);
     const card = run.shown()[0]!;
-    run.setBody({ calendar: "connected", complete: true, meetings: [] });
     await run.at(START + 5 * MINUTE);
     expect(card.closed).toBe(false);
+    run.setBody({ calendar: "connected", complete: true, meetings: [] });
     await run.at(START + 10 * MINUTE);
-    expect(card.closed).toBe(false);
+    expect(card.closed).toBe(true);
     run.subject.shutdown();
   });
 
@@ -846,6 +846,63 @@ describe("the reminder waits for the person", () => {
     });
     back.done("chosen");
     expect(run.opened).toEqual(["https://meet.google.com/abc-defg-hij"]);
+    run.subject.shutdown();
+  });
+
+  /** An earlier call, recorded, runs into the meeting; it ends after the reminder shows. */
+  async function backToBack() {
+    const run = reminders();
+    const page = new FakePage(1);
+    run.subject.listen(page, true);
+    await run.at(START - 40 * MINUTE);
+    run.microphone([zoom], START - 40 * MINUTE);
+    run.microphone([zoom], START - 40 * MINUTE + PROMPT_AFTER_MS);
+    run.cards[0]!.done("chosen");
+    run.subject.setRecording(page, true);
+    run.microphone([zoom], START - MINUTE);
+    await run.at(START - REMIND_BEFORE_MS);
+    run.microphone([], START + MINUTE);
+    run.microphone([], START + MINUTE + ENDED_AFTER_MS);
+    const stop = run.cards.at(-1)!;
+    expect(stop.prompt.kind).toBe("stop");
+    return { ...run, page, stop };
+  }
+
+  test("back in a call while asked whether the one before is over: the reminder doesn't come back", async () => {
+    const run = await backToBack();
+    // The person joined the meeting by hand: a call holds the microphone again.
+    run.microphone([zoom], START + 2 * MINUTE);
+    run.microphone([zoom], START + 2 * MINUTE + PROMPT_AFTER_MS);
+    expect(run.stop.closed).toBe(true);
+    expect(run.log).toContain(
+      "Meeting reminders: back in a call; the reminder that gave way is over.",
+    );
+    // Offering to join, and switch the recording, would open the meeting twice.
+    for (let time = START + 3 * MINUTE; time <= START + 15 * MINUTE; time += MINUTE) {
+      await run.at(time);
+    }
+    expect(joinCards(run)).toHaveLength(1);
+    expect(run.opened).toEqual([]);
+    run.subject.shutdown();
+  });
+
+  test("the recording stopping by itself says so before the reminder comes back", async () => {
+    const run = await backToBack();
+    // Nobody answers, and no call is on: the recording stops by itself.
+    const stoppedAt = START + MINUTE + ENDED_AFTER_MS + STOP_UNANSWERED_MS;
+    run.microphone([], stoppedAt);
+    expect(run.page.sent.at(-1)).toEqual({ kind: "stop", app: "Zoom" });
+    run.subject.setRecording(run.page, false);
+    const note = run.cards.at(-1)!;
+    expect(note.prompt.kind).toBe("stopped");
+    // The note stays its time; the reminder waits for it.
+    await run.at(stoppedAt + REMINDER_TICK_MS);
+    expect(note.closed).toBe(false);
+    expect(joinCards(run)).toHaveLength(1);
+    note.done("expired");
+    await run.at(stoppedAt + 2 * REMINDER_TICK_MS);
+    expect(joinCards(run)).toHaveLength(2);
+    expect(promptText(joinCards(run)[1]!.prompt).action).toBe("Join and start recording");
     run.subject.shutdown();
   });
 });
@@ -938,6 +995,26 @@ describe("a meeting tab left on the microphone", () => {
     expect(run.stops()).toHaveLength(0);
     run.microphone([meet], end + 25 * MINUTE);
     expect(run.stops()).toHaveLength(1);
+    run.subject.shutdown();
+  });
+
+  test("someone heard again while it asks takes the question back; it may ask after another quiet stretch", async () => {
+    const left = end - 2 * MINUTE;
+    const run = await joined(left + QUIET_CALL_MS, (time) => (time < left ? time : left));
+    expect(run.stops()).toHaveLength(1);
+    const card = run.stops()[0]!;
+    // The meeting goes on after all: someone speaks.
+    const heard = left + QUIET_CALL_MS + 3 * MINUTE;
+    run.setQuietSince(heard);
+    run.microphone([meet], heard);
+    expect(card.closed).toBe(true);
+    expect(run.log).toContain(
+      "Meeting detection: someone was heard again; took the question back.",
+    );
+    run.microphone([meet], heard + QUIET_CALL_MS - MINUTE);
+    expect(run.stops()).toHaveLength(1);
+    run.microphone([meet], heard + QUIET_CALL_MS);
+    expect(run.stops()).toHaveLength(2);
     run.subject.shutdown();
   });
 

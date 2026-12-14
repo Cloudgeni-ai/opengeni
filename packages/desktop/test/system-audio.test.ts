@@ -86,12 +86,15 @@ describe("system audio", () => {
     expect(audio.quietSince()).toBeNull();
     const page = new Page(1);
     const started = await audio.start(page);
-    clock = 2_000;
-    await Bun.sleep(150);
     // Only silence so far: quiet since the audio started flowing.
     expect(audio.quietSince()).toBe(1_000);
+    // The sound comes 300 ms after the start: by then, it is 3_000.
     clock = 3_000;
-    await Bun.sleep(400);
+    const deadline = Date.now() + 5_000;
+    while (!page.samples.some((batch) => batch.some((sample) => sample > 0))) {
+      if (Date.now() > deadline) throw new Error("the sound never came");
+      await Bun.sleep(10);
+    }
     // Then sound: quiet only since it was heard.
     expect(audio.quietSince()).toBe(3_000);
     audio.stop(started.captureId, page);

@@ -512,7 +512,8 @@ started up to ten minutes before the meeting counts as joining it, so there is
 no card. Each meeting is offered once, only for the active account, and a
 reminder never covers a question to record a call that just started. A
 reminder that gives way to the question about the call before it (that call
-ended), or to another account, comes back while it can still be used. The
+ended), or to another account, comes back while it can still be used, unless
+the person is back in a call by then. The
 person turns reminders off with `update({ calendarReminders: false })`;
 `status()` also says whether a calendar is connected (`calendar`), so
 settings can offer to connect one.

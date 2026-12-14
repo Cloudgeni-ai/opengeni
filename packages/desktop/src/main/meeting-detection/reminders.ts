@@ -7,7 +7,8 @@
 // a few minutes in: it stays until they choose it or close it, a call starts,
 // or the meeting is well under way or over. Each meeting is offered once,
 // though a card that gave way to a question about the call before, or to
-// another account, comes back while it can still be used. A meeting already
+// another account, comes back while it can still be used (not once the person
+// is back in a call). A meeting already
 // well under way is not offered at all, nor is one whose call the person
 // already turned down recording (Not now) and is still on.
 
@@ -43,12 +44,6 @@ export const REMIND_BEFORE_MS = 30_000;
  * Until then the card waits for a person who joins a few minutes in.
  */
 export const JOIN_LATE_MS = 15 * 60_000;
-/**
- * Servers from before {@link JOIN_LATE_MS} grew list a meeting only until
- * this long after its start: one such a server leaves out later than that
- * has only aged out of its list, so its card stays.
- */
-const LISTED_LATE_MS = 5 * 60_000;
 /**
  * A card still up this long past its time (its timer was held, or the
  * computer slept) is taken back.
@@ -215,6 +210,8 @@ export class CalendarReminders {
   /** Bumped when the account changes, so a read for the one before is ignored. */
   private generation = 0;
   private readonly offered = new Set<string>();
+  /** Reminders that gave way to a question about the call before, to come back. */
+  private readonly aside = new Set<string>();
   /** Meetings whose call the person turned down recording: the call's app, by meeting. */
   private readonly declined = new Map<string, string>();
   private shown: {
@@ -310,18 +307,14 @@ export class CalendarReminders {
     }
     const meetings = this.upcoming.meetings;
     if (this.shown) {
-      const { meeting, shownAt, timeoutMs } = this.shown.reminder;
+      const { shownAt, timeoutMs } = this.shown.reminder;
       // Left up past its time: the card's own timer was held, or the computer slept.
       if (now >= shownAt + timeoutMs + OVERDUE_MS) {
         this.close();
         return;
       }
-      // Cancelled or moved: its card goes. An older server stops listing a
-      // meeting a few minutes after its start; that one only aged out.
-      const still =
-        meetings.some((listed) => key(accountId, listed) === this.shown?.key) ||
-        now - meeting.startsAt >= LISTED_LATE_MS;
-      if (!still) this.close();
+      // Cancelled or moved: its card goes.
+      if (!meetings.some((listed) => key(accountId, listed) === this.shown?.key)) this.close();
       return;
     }
     if (this.options.busy()) return;
@@ -360,6 +353,7 @@ export class CalendarReminders {
       timeoutMs: Math.max(MIN_CARD_MS, joinableUntil(meeting) - now),
     };
     const shownKey = key(accountId, meeting);
+    this.aside.delete(shownKey);
     this.options.log(`Meeting reminders: offered a meeting (${meeting.provider}).`);
     let open = true;
     const handle = this.options.present(reminder, (outcome) => {
@@ -368,6 +362,7 @@ export class CalendarReminders {
       if (this.shown?.key === shownKey) this.shown = null;
       if (outcome === "set-aside") {
         // Not answered: it comes back once the card is free, while it can be used.
+        this.aside.add(shownKey);
         this.options.log("Meeting reminders: the reminder gave way to another question.");
         this.scheduleDue(this.now());
         return;
@@ -406,6 +401,18 @@ export class CalendarReminders {
   /** The reminder on the card, if any. */
   showing(): JoinReminder | null {
     return this.shown?.reminder ?? null;
+  }
+
+  /**
+   * A call came back on the microphone while a question about the call
+   * before was up: the person is in a call (maybe this meeting's, joined by
+   * hand), so a reminder that gave way to that question isn't offered again.
+   */
+  callResumed(): void {
+    if (this.aside.size === 0) return;
+    for (const asideKey of this.aside) this.remember(asideKey);
+    this.aside.clear();
+    this.options.log("Meeting reminders: back in a call; the reminder that gave way is over.");
   }
 
   /**
