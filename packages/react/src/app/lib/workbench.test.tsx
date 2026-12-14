@@ -583,6 +583,17 @@ describe("the panes follow the page", () => {
     await view.unmount();
   });
 
+  test("a chat a narrow window hides beside the page, opened on the page, isn't shown twice once it widens", async () => {
+    store(beside(CHAT_B));
+    const view = await arrive("me", chatPath(CHAT_A));
+    await act(async () => view.workbench().setRoom({ width: 500, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("P");
+    await view.navigate(chatPath(CHAT_B));
+    await act(async () => view.workbench().setRoom({ width: 1400, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(1a,P)");
+    await view.unmount();
+  });
+
   test("arriving fresh on the chat beside closes its pane", async () => {
     store(beside(CHAT_B));
     const view = await arrive("me", chatPath(CHAT_B));

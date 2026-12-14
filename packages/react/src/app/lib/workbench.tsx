@@ -147,8 +147,12 @@ export type Workbench = {
   workspaceId: string;
   /** This workspace's arrangement. */
   layout: LayoutNode;
-  /** Changes the arrangement (kept for next time). */
-  change: (next: (current: LayoutNode) => LayoutNode) => void;
+  /**
+   * Changes the arrangement (kept for next time): the panes on screen, or
+   * with `whole` the arrangement as saved, panes a smaller window hides
+   * included.
+   */
+  change: (next: (current: LayoutNode) => LayoutNode, options?: { whole?: boolean }) => void;
   /**
    * Opens `item` at `zone` of pane `target`: in a new pane at that edge, or
    * at the centre in place of what the pane shows. An item another pane
@@ -233,12 +237,13 @@ export function WorkbenchProvider(props: {
   );
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
-  const change = useCallback((next: (current: LayoutNode) => LayoutNode) => {
+  const change = useCallback<Workbench["change"]>((next, options) => {
     const workspace = workspaceRef.current;
     setStored((current) => {
       const size = roomRef.current;
       const savedBefore = current.byWorkspace[workspace] ?? SINGLE_PAGE;
-      const before = size ? fitToRoom(savedBefore, size.width, size.height) : savedBefore;
+      const before =
+        size && !options?.whole ? fitToRoom(savedBefore, size.width, size.height) : savedBefore;
       const after = next(before);
       if (after === before) return current;
       // Other windows keep their own workspaces' arrangements: start from
@@ -572,20 +577,25 @@ export function useWorkbenchRoute({
       before === null && routeItem.kind === "chat"
         ? takeSideReturn(workspaceId, routeItem.sessionId)
         : null;
-    change((current) => {
-      const next = followRoute(current, routeItem, before ?? returned);
-      // Back from a sign-in whose arrangement is gone: what the page showed
-      // comes back beside it all the same.
-      if (next === current && returned && !leafWithItem(current, returned))
-        return (
-          splitPane(current, PAGE_PANE_ID, "right", {
-            type: "pane",
-            id: newNodeId(),
-            item: returned,
-          }) ?? current
-        );
-      return next;
-    });
+    // The whole arrangement: a chat a smaller window hides beside the page
+    // must not show twice once the window widens again.
+    change(
+      (current) => {
+        const next = followRoute(current, routeItem, before ?? returned);
+        // Back from a sign-in whose arrangement is gone: what the page showed
+        // comes back beside it all the same.
+        if (next === current && returned && !leafWithItem(current, returned))
+          return (
+            splitPane(current, PAGE_PANE_ID, "right", {
+              type: "pane",
+              id: newNodeId(),
+              item: returned,
+            }) ?? current
+          );
+        return next;
+      },
+      { whole: true },
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [change, key, workspaceId]);
 }

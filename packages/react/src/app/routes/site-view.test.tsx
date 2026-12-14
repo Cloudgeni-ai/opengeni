@@ -1670,6 +1670,31 @@ test("an app opened as a page has the app's header and offers its chat from one 
   expect(navigations).toEqual([]);
 });
 
+test("in a split, an app pane whose app can't load still has its header and close", async () => {
+  const { AppPage } = await import("./app-page-view");
+  const { PaneChromeContext } = await import("../lib/workbench-pane");
+  siteDetails = () => Promise.reject(new Error("gone"));
+  let closed = 0;
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <PaneChromeContext.Provider value={{ paneId: "p1", close: () => (closed += 1) }}>
+        <AppPage workspaceId={workspaceId} appId={siteId} siteHref="/" active={false} inPane />
+      </PaneChromeContext.Provider>,
+    );
+  });
+  await settle();
+  const header = container.querySelector("[data-app-page-header]")!;
+  expect(header.getAttribute("data-pane-drag")).toBe("p1");
+  expect(header.textContent).toBe("App");
+  await act(async () =>
+    header.querySelector<HTMLButtonElement>("button[aria-label='Close pane']")!.click(),
+  );
+  expect(closed).toBe(1);
+});
+
 test("the app page moves its controls into the same frame and returns focus on exit", async () => {
   permissions = [];
   const container = await renderAppPage();

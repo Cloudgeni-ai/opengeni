@@ -4,6 +4,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactEle
 
 import { SiteView } from "../../components/artifacts/site-view";
 import { Button } from "../../ui/button";
+import { Skeleton } from "../../ui/skeleton";
 import { useAppContext } from "../app-context";
 import {
   SiteActionsMenu,
@@ -26,6 +27,7 @@ import { useSiteLiveVersion } from "../lib/site-live-version";
 import { cn } from "../lib/utils";
 import { PaneChromeContext, paneDragProps, usePaneChrome } from "../lib/workbench-pane";
 import { PaneCloseButton } from "../components/rail/pane-close-button";
+import { PANE_TITLE_CLASS } from "../components/rail/pane-title-header";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 import { APP_PAGE_ROUTE, splitAppSiteHref } from "./app-page";
 
@@ -223,20 +225,31 @@ export function AppPage({
       {onScreen ? <RecordAppOpened workspaceId={workspaceId} appId={appId} /> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Kept while the chat is open, so opening it doesn't resize the app. */}
-        {!fullScreen && !inBar && artifact && pane ? (
+        {/* In a split the header shows from the start, so a pane whose app
+            can't load (deleted, no longer shared) can still be closed. */}
+        {!fullScreen && !inBar && pane ? (
           <div
             data-app-page-header=""
             {...paneDragProps(pane)}
             className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
           >
-            {renderTitle?.(
-              <span
-                tabIndex={0}
-                className="min-w-0 truncate rounded-sm text-[15px] leading-6 font-semibold tracking-[-0.01em] text-fg transition-opacity group-data-[pane-unfocused]/pane:opacity-55 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden"
-                title={artifact.title}
-              >
-                {artifact.title}
-              </span>,
+            {artifact ? (
+              renderTitle?.(
+                <span
+                  tabIndex={0}
+                  className={cn(
+                    PANE_TITLE_CLASS,
+                    "rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+                  )}
+                  title={artifact.title}
+                >
+                  {artifact.title}
+                </span>,
+              )
+            ) : live.failed ? (
+              <span className={PANE_TITLE_CLASS}>App</span>
+            ) : (
+              <Skeleton className="h-3.5 w-40" aria-label="Loading app" />
             )}
             <span className="ml-auto flex shrink-0 items-center gap-1">
               {controls}
