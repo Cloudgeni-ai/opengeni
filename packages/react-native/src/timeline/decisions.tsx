@@ -940,7 +940,7 @@ export interface ApprovalStripMessages {
    * needed"); several read "3 waiting".
    */
   status?: string | undefined;
-  /** The tool's readable name, the card's title when the runtime gives none. */
+  /** The tool's readable name, preferred over a runtime title only in the compact loading state. */
   formatToolName: (name: string) => string;
 }
 
@@ -1589,7 +1589,10 @@ export function ApprovalStrip({
   const fallback = pendingApprovalReview(approval, {
     formatToolName: messages.formatToolName,
     approveLabel: answer?.approve ?? messages.approve,
-    titleOnly: loading && !showArgumentsWhileLoading,
+    titleOnly:
+      loading && !showArgumentsWhileLoading
+        ? { t, hasHostFormatter: Boolean(overrides?.formatToolName) }
+        : undefined,
   });
   const loaded = read.status === "loaded" ? read.review : undefined;
   // An app action's question keeps its Allow / Cancel answers.

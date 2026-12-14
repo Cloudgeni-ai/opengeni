@@ -1961,6 +1961,8 @@ While a review loads, the card shows the call's arguments by default. If your
 loader resolves IDs to names, pass `showArgumentsWhileLoading={false}` to
 `ApprovalSurface` (or set it in `SessionConversation`'s `approvalProps`). The
 card keeps the heading, account and loading status until the review arrives.
+For that heading it prefers `toolAction.<toolName>.title`, then your
+`messages.formatToolName`, then the runtime title or the standard tool name.
 Approve waits either way; Decline stays available. This changes only the pending
 display, not the arguments passed to your loader, the standard card when no
 review is found, or how a failed read is handled. With a full client,

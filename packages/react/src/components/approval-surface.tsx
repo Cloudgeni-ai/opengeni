@@ -753,6 +753,7 @@ export function ApprovalSurface({
                     approval={approval}
                     loadReview={sharedLoadReview}
                     showArgumentsWhileLoading={showArgumentsWhileLoading}
+                    hasHostFormatter={Boolean(overrides?.formatToolName)}
                     loadDetails={loadDetails}
                     messages={messages}
                     statusLabel={statusLabel}
@@ -827,6 +828,7 @@ function ApprovalRequest({
   approval,
   loadReview,
   showArgumentsWhileLoading,
+  hasHostFormatter,
   loadDetails,
   messages,
   custom,
@@ -841,6 +843,7 @@ function ApprovalRequest({
   approval: PendingApproval;
   loadReview: ApprovalSurfaceProps["loadReview"];
   showArgumentsWhileLoading: boolean;
+  hasHostFormatter: boolean;
   messages: ApprovalSurfaceMessages;
   /** The card's status line: the host's words, or how many wait in the stack. */
   statusLabel: string;
@@ -960,14 +963,14 @@ function ApprovalRequest({
   const answer = approvalAnswerLabels(t, toolName);
   const loading = Boolean(reviewLoader && !loaded && !failed && !legacy);
   const titleOnly = loading && !showArgumentsWhileLoading;
-  const fallback = useMemo<ToolActionReview>(
-    () =>
-      wordedToolActionReview(
-        pendingApprovalReview(stableApproval, { formatToolName, approveLabel, titleOnly }),
-        t,
-      ),
-    [stableApproval, formatToolName, approveLabel, titleOnly, t],
-  );
+  const fallback = useMemo<ToolActionReview>(() => {
+    const review = pendingApprovalReview(stableApproval, {
+      formatToolName,
+      approveLabel,
+      titleOnly: titleOnly ? { t, hasHostFormatter } : undefined,
+    });
+    return titleOnly ? review : wordedToolActionReview(review, t);
+  }, [stableApproval, formatToolName, approveLabel, titleOnly, hasHostFormatter, t]);
   const loadLegacyDetails = useCallback<ToolReviewDetailsLoader>(
     async (value, path, offset) => ({
       version: 1,

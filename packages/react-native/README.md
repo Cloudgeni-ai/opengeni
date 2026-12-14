@@ -197,6 +197,9 @@ ignored. While the review loads, the card shows the tool's title and arguments
 and holds Approve (Decline still works). Set `showArgumentsWhileLoading={false}`
 on either component to keep the title and account without showing identifiers
 while your loader looks up names. The loader still receives the full call.
+That loading title uses `toolAction.<toolName>.title`, then your `formatToolName`
+(`messages` on `ApprovalStrip`, `approvalMessages` on `NativeSessionScreen`),
+then the runtime title or the standard tool name.
 With a full client, `NativeSessionScreen` tries the saved review if your loader
 returns `null`. If no review is found (`null` or a 404 `OpenGeniApiError`),
 the standard card appears. Any other failure shows the

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactNode } from "react";
 import { OpenGeniApiError, type ToolActionReview } from "@opengeni/sdk";
 import type { PendingApproval } from "@opengeni/react/session";
+import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
 import {
   flush,
   registerDom,
@@ -266,6 +267,29 @@ describe("ApprovalStrip loadReview", () => {
     await act(async () => button("Decline")!.click());
     expect(decided).toEqual(["call-move:reject"]);
   });
+
+  test.each(["catalog", "formatter"])(
+    "a compact card prefers the host %s to the supplied title",
+    async (source) => {
+      const catalog = source === "catalog";
+      mounted = await renderComponent(
+        <OpenGeniMessagesProvider
+          messages={catalog ? { "toolAction.move_card.title": "Flytt kort" } : {}}
+        >
+          <ApprovalStrip
+            approvals={[approval]}
+            messages={{ formatToolName: () => "Flytt oppgave" }}
+            loadReview={() => new Promise<ToolActionReview>(() => {})}
+            showArgumentsWhileLoading={false}
+            onDecide={() => undefined}
+          />
+        </OpenGeniMessagesProvider>,
+      );
+      expect(text()).toContain(catalog ? "Flytt kort" : "Flytt oppgave");
+      expect(text()).not.toContain("Move Card");
+      expect(text()).not.toContain("crd_7Q2x9");
+    },
+  );
 
   test("a compact read hides identifiers even on a retry with Details open", async () => {
     const pending = deferred<ToolActionReview>();
