@@ -45,4 +45,20 @@ test("an app's address comes back as it was after a trip through the router", as
   expect(router.state.matches.at(-1)?.routeId).toBe(app.id);
   const escaped = matchAppPage(router.state.location.pathname, undefined)!.siteHref;
   expect(decodeURIComponent(escaped)).toBe("/files/$id/{name}");
+  // A stray `%`, or an escape that doesn't decode, still lands on the app page.
+  for (const [href, expected] of [
+    ["/discount/50%", "/discount/50%25"],
+    ["/%E0%A4%A/ok%20x", "/%25E0%25A4%25A/ok%20x"],
+    ["/%FF", "/%25FF"],
+  ] as const) {
+    await router.navigate(appPageLocation(WORKSPACE, APP, href) as never);
+    expect(router.state.matches.at(-1)?.routeId).toBe(app.id);
+    const shown = matchAppPage(router.state.location.pathname, undefined)?.siteHref;
+    expect(same(shown!)).toBe(same(expected));
+  }
+  // `..`, encoded or not, never leaves the app.
+  for (const href of ["/a/../../settings", "/%2E%2E/%2e%2e/settings"]) {
+    const location = appPageLocation(WORKSPACE, APP, href);
+    expect(location.to).toBe(`/workspaces/${WORKSPACE}/apps/${APP}/settings`);
+  }
 });

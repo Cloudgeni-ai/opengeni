@@ -78,6 +78,9 @@ export function splitAppSiteHref(href: string): { splat: string; at: string | un
  * Where the page goes to show an app at its own address: a ready-made path,
  * which the router keeps as it is (`%20` and `%2F` included), with only what
  * it would read as a parameter (`$`, `{`, `}`) escaped; and the rest as `at`.
+ * The path is tidied first, so `..` (encoded too) never leaves the app, and
+ * a stray `%` or a segment that doesn't decode is escaped as text, so the
+ * router still matches the app page.
  */
 export function appPageLocation(
   workspaceId: string,
@@ -85,7 +88,19 @@ export function appPageLocation(
   href: string,
 ): { to: string; search: { at?: string } } {
   const { splat, at } = splitAppSiteHref(href);
-  const path = splat.replace(/[${}]/gu, (char) => encodeURIComponent(char));
+  const clean = new URL(`/${splat}`, "https://app.invalid").pathname
+    .replace(/^\/+/u, "")
+    .split("/")
+    .map((segment) => {
+      try {
+        decodeURIComponent(segment);
+        return segment;
+      } catch {
+        return segment.replace(/%/gu, "%25");
+      }
+    })
+    .join("/");
+  const path = clean.replace(/[${}]/gu, (char) => encodeURIComponent(char));
   return {
     to: `/workspaces/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}${path ? `/${path}` : ""}`,
     search: at ? { at } : {},
