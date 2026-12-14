@@ -372,7 +372,8 @@ function stream(
 
 /** One instance per authenticated request. Never cache a mapping across actors. */
 export class TextChoiceRequest {
-  static readonly Refused = class extends Error {};
+  // Inferring the anonymous subclass also exports Node's stack-trace hooks to browsers.
+  static readonly Refused: new () => Error = class extends Error {};
   context!: SessionProxyContext;
   admissionResponse?: Response;
   private catalogRead?: Promise<TextChoiceCatalog>;
