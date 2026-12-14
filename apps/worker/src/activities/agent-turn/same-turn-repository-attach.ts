@@ -184,9 +184,11 @@ export function createSameTurnRepositoryAttach(
         // and clone into the box (the clone skips what is already there).
         const starting = deps.startingSandbox?.() ?? null;
         const started = starting ? await starting : null;
-        // A box start already under way failed: the turn remembers that and
-        // starts no other box, so nothing clones it this turn.
-        if (starting && !started && !deps.sandbox()) return notCloned();
+        // A box start already under way failed. When the turn remembers that
+        // failure it starts no other box, so nothing clones it this turn; a
+        // retryable failure is forgotten, and the next use starts a box that
+        // clones it (the reply below).
+        if (starting && !started && !deps.sandbox() && deps.startingSandbox?.()) return notCloned();
         const sandbox = started ?? deps.sandbox();
         if (sandbox?.established.backendId === "selfhosted") return notCloned();
         if (!sandbox) {

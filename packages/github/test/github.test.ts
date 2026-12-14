@@ -1096,12 +1096,15 @@ describe("GitHub App installation repository lookup", () => {
           candidates,
         });
       await expect(find(["a", "a/../../../../user", "a/./b", "a/.hidden"])).resolves.toBe("a");
+      // A control character in one candidate skips only that one.
+      await expect(find(["a", "a/docs\n", "", "a\u0000"])).resolves.toBe("a");
       // Only invalid names: no token is minted and nothing is requested.
       const before = urls.length;
       await expect(find(["..", "a/..", "x.lock", "a/b.lock/c"])).resolves.toBeNull();
       expect(urls).toHaveLength(before);
       for (const url of urls) expect(new URL(url).pathname).not.toMatch(/^\/users?(\/|$)/);
       expect(urls.filter((url) => url.includes("/branches/"))).toEqual([
+        "https://api.github.com/repos/acme/app/branches/a",
         "https://api.github.com/repos/acme/app/branches/a",
       ]);
     } finally {

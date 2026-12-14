@@ -29,8 +29,12 @@ const credentials = {
 };
 
 function setup(options: {
-  /** `starting`: a lazy box another call starts while this attach mints; `startFails`: that start fails. */
-  sandbox: "live" | "lazy" | "machine" | "starting" | "startFails";
+  /**
+   * `starting`: a lazy box another call starts while this attach mints;
+   * `startFails`: that start fails and the turn remembers it;
+   * `startFailsRetryable`: it fails and the turn forgets it (the next use starts a box).
+   */
+  sandbox: "live" | "lazy" | "machine" | "starting" | "startFails" | "startFailsRetryable";
   mintFails?: boolean;
   /** Each mint's outcome, by call number from 1; overrides `mintFails`. */
   mint?: (call: number) => "fail" | "none" | "ok";
@@ -76,7 +80,10 @@ function setup(options: {
   const concurrency = { active: 0, max: 0 };
   let mints = 0;
   let liveBox: unknown =
-    options.sandbox === "lazy" || options.sandbox === "starting" || options.sandbox === "startFails"
+    options.sandbox === "lazy" ||
+    options.sandbox === "starting" ||
+    options.sandbox === "startFails" ||
+    options.sandbox === "startFailsRetryable"
       ? null
       : sandbox;
   let starting: Promise<unknown> | null = null;
@@ -103,6 +110,15 @@ function setup(options: {
       if (options.sandbox === "startFails" && !starting) {
         // Another call's box start fails; the turn remembers it and starts no other.
         starting = new Promise((resolve) => setTimeout(() => resolve(null), 20));
+      }
+      if (options.sandbox === "startFailsRetryable" && !starting) {
+        // A retryable failure: the provisioner forgets the start.
+        starting = new Promise((resolve) =>
+          setTimeout(() => {
+            starting = null;
+            resolve(null);
+          }, 20),
+        );
       }
       const planned = options.mint?.(mints) ?? (options.mintFails ? "fail" : "ok");
       if (planned === "fail") throw new Error("mint refused");
@@ -188,6 +204,14 @@ describe("same-turn repository attach", () => {
     expect(Array.isArray(output)).toBe(true);
     expect(messageOf((output as unknown[])[0])).toContain("when this turn first uses it");
     expect(minted).toEqual([resource]);
+    expect(sent).toEqual([]);
+  });
+
+  // Regression (round-4 review): a retryable start failure is forgotten, so
+  // the next use starts a box that clones it this turn.
+  test("a box start that fails retryably still says it clones on first use", async () => {
+    const { call, sent } = setup({ sandbox: "startFailsRetryable" });
+    expect(messageOf(await call(mcpText(apiResult)))).toContain("when this turn first uses it");
     expect(sent).toEqual([]);
   });
 

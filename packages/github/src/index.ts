@@ -1223,14 +1223,14 @@ export async function findGitHubAppRepositoryBranch(
     input.repositoryId <= 0 ||
     requested.length === 0 ||
     requested.length > GITHUB_BRANCH_CANDIDATE_LIMIT ||
-    requested.some(
-      (name) => name.length === 0 || name.length > 1024 || /[\u0000-\u001f\u007f]/u.test(name),
-    )
+    requested.some((name) => name.length > 1024)
   ) {
     throw new GitHubAppApiError("GitHub branch lookup requires bounded exact repository input");
   }
   // Only names git accepts as a branch reach a request URL: a `.` or `..`
   // part would resolve to another GitHub API path that receives the token.
+  // An empty name or one with a control character is skipped the same way,
+  // so one bad candidate never stops the others.
   const candidates = requested.filter(isGitBranchName);
   if (candidates.length === 0) return null;
   if (input.signal?.aborted) throw new GitHubAppApiError("GitHub branch lookup was stopped");
