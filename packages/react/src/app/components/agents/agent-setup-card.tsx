@@ -97,13 +97,34 @@ function DoneButton({ label, onDone }: { label: string; onDone: () => void }) {
       type="button"
       variant="ghost"
       size="sm"
-      className="pointer-coarse:h-11"
+      // On a heading's line: touch gets a 44px target without the line growing.
+      className="relative -my-1 shrink-0 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:-translate-y-1/2"
       aria-label={label}
       data-setup-done=""
       onClick={onDone}
     >
       Done
     </Button>
+  );
+}
+
+/** A question's heading, with Done right-aligned on the same line while its editor is open. */
+function HeadingLine({
+  id,
+  title,
+  done,
+}: {
+  id: string;
+  title: string;
+  done: { label: string; onDone: () => void } | null;
+}) {
+  return (
+    <div className="flex min-h-6 min-w-0 items-center gap-2" data-setup-heading="">
+      <h3 id={id} className="m-0 min-w-0 flex-1 text-xs font-medium text-fg-muted">
+        {title}
+      </h3>
+      {done ? <DoneButton label={done.label} onDone={done.onDone} /> : null}
+    </div>
   );
 }
 
@@ -130,25 +151,23 @@ function Question({
 } & Record<`data-${string}`, string>) {
   return (
     <div className="flex flex-col gap-3 border-t border-border px-4 pt-3.5 pb-4" {...props}>
-      <div className="flex min-w-0 items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <h3 id={id} className="m-0 text-xs font-medium text-fg-muted">
-            {title}
-          </h3>
-          {editing ? null : (
+      {editing ? (
+        <HeadingLine id={id} title={title} done={{ label: `Done: ${title}`, onDone }} />
+      ) : (
+        <div className="flex min-w-0 items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 id={id} className="m-0 text-xs font-medium text-fg-muted">
+              {title}
+            </h3>
             <p className="m-0 pt-1 text-sm leading-5 font-medium text-fg" data-setup-summary="">
               {summary}
             </p>
-          )}
-        </div>
-        {editing ? (
-          <DoneButton label={`Done: ${title}`} onDone={onDone} />
-        ) : (
+          </div>
           <IconButton label={changeLabel} data-setup-change="" onClick={onEdit}>
             <PencilIcon />
           </IconButton>
-        )}
-      </div>
+        </div>
+      )}
       {children}
     </div>
   );
@@ -472,46 +491,50 @@ export function AgentSetupCard({
   ) : null;
   const cloudLines = agentSetupCloudLines(sourceClouds, clouds);
   // It always reports in Opengeni: the one choice is whether Slack hears too.
-  const slackRows = runsOnItsOwn ? (
-    <>
-      <ListRow
-        leading={<ToolLogo tool={{ ...slack, name: "Slack" }} />}
-        title="Also post to Slack"
-        status={
-          !updatesOn ? undefined : slack.connected ? (
-            <StatusBadge variant="dot" tone="success">
-              Connected
-            </StatusBadge>
-          ) : (
-            connectStatus({ ...slack, name: "Slack" })
-          )
-        }
-        control={
-          <Switch
-            size="sm"
-            aria-label="Also post to Slack"
-            checked={updatesOn}
-            onCheckedChange={setUpdatesOn}
-            data-setup-updates-switch=""
-          />
-        }
-      />
-      {updatesOn ? (
-        // Its channel belongs to the Slack row, as repositories do to GitHub's.
-        <li className="col-span-full min-w-0 pr-3 pb-2.5 pl-9 before:hidden">
-          <Input
-            aria-label="Slack channel"
-            value={channel}
-            placeholder="#channel"
-            suppressAutofill
-            onChange={(change) => setChannel(change.target.value)}
-            className="h-8 w-full sm:w-64 pointer-coarse:h-11"
-            data-setup-updates-channel=""
-          />
-        </li>
-      ) : null}
-    </>
-  ) : null;
+  // A job that posts where it works (PR reviewer, on the pull request) isn't
+  // offered Slack updates; one saved before still shows, so it can be turned off.
+  const offersUpdates = postsDefault === null || initial.updates !== null;
+  const slackRows =
+    runsOnItsOwn && offersUpdates ? (
+      <>
+        <ListRow
+          leading={<ToolLogo tool={{ ...slack, name: "Slack" }} />}
+          title="Also post to Slack"
+          status={
+            !updatesOn ? undefined : slack.connected ? (
+              <StatusBadge variant="dot" tone="success">
+                Connected
+              </StatusBadge>
+            ) : (
+              connectStatus({ ...slack, name: "Slack" })
+            )
+          }
+          control={
+            <Switch
+              size="sm"
+              aria-label="Also post to Slack"
+              checked={updatesOn}
+              onCheckedChange={setUpdatesOn}
+              data-setup-updates-switch=""
+            />
+          }
+        />
+        {updatesOn ? (
+          // Its channel belongs to the Slack row, as repositories do to GitHub's.
+          <li className="col-span-full min-w-0 pr-3 pb-2.5 pl-9 before:hidden">
+            <Input
+              aria-label="Slack channel"
+              value={channel}
+              placeholder="#channel"
+              suppressAutofill
+              onChange={(change) => setChannel(change.target.value)}
+              className="h-8 w-full sm:w-64 pointer-coarse:h-11"
+              data-setup-updates-channel=""
+            />
+          </li>
+        ) : null}
+      </>
+    ) : null;
 
   return (
     <section
@@ -524,9 +547,18 @@ export function AgentSetupCard({
           // Its three ways to run stay in view; each keeps its own time or
           // event while another is picked, and only its details open on demand.
           <>
-            <h3 id={headingId} className="m-0 text-xs font-medium text-fg-muted">
-              When should it run?
-            </h3>
+            <HeadingLine
+              id={headingId}
+              title="When should it run?"
+              done={
+                editingWhen && kind !== "manual"
+                  ? {
+                      label: kind === "event" ? "Done: its event" : "Done: its time",
+                      onDone: () => setEditingWhen(false),
+                    }
+                  : null
+              }
+            />
             <SegmentedControl<Kind>
               aria-labelledby={headingId}
               variant="outlined"
@@ -540,56 +572,49 @@ export function AgentSetupCard({
               }}
               data-setup-when=""
             />
-            <div className="flex min-h-8 min-w-0 items-center gap-2">
-              {editingWhen ? (
-                <span className="min-w-0 flex-1" />
-              ) : (
+            {editingWhen && kind !== "manual" ? (
+              whenEditor
+            ) : (
+              <div className="flex min-h-8 min-w-0 items-center gap-2">
                 <p
                   className={`m-0 min-w-0 flex-1 text-sm leading-5 ${kind === "manual" ? "text-fg-muted" : "font-medium text-fg"}`}
                   data-setup-when-summary=""
                 >
                   {kind === "manual" ? MANUAL_NOTE : whenSentence}
                 </p>
-              )}
-              {kind === "manual" ? null : editingWhen ? (
-                <DoneButton
-                  label={kind === "event" ? "Done: its event" : "Done: its time"}
-                  onDone={() => setEditingWhen(false)}
-                />
-              ) : (
-                <IconButton
-                  label={kind === "event" ? "Change its event" : "Change its time"}
-                  data-setup-when-change=""
-                  onClick={() => setEditingWhen(true)}
-                >
-                  <PencilIcon />
-                </IconButton>
-              )}
-            </div>
-            {editingWhen ? whenEditor : null}
+                {kind === "manual" ? null : (
+                  <IconButton
+                    label={kind === "event" ? "Change its event" : "Change its time"}
+                    data-setup-when-change=""
+                    onClick={() => setEditingWhen(true)}
+                  >
+                    <PencilIcon />
+                  </IconButton>
+                )}
+              </div>
+            )}
           </>
         ) : (
           <>
-            <div className="flex min-w-0 items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <h3 id={headingId} className="m-0 text-xs font-medium text-fg-muted">
-                  When should it run?
-                </h3>
-                {editingWhen ? null : (
+            {editingWhen ? (
+              <HeadingLine
+                id={headingId}
+                title="When should it run?"
+                done={{ label: "Done: When should it run?", onDone: () => setEditingWhen(false) }}
+              />
+            ) : (
+              <div className="flex min-w-0 items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <h3 id={headingId} className="m-0 text-xs font-medium text-fg-muted">
+                    When should it run?
+                  </h3>
                   <p
                     className="m-0 pt-1 text-sm leading-5 font-medium text-fg"
                     data-setup-when-summary=""
                   >
                     {whenSentence}
                   </p>
-                )}
-              </div>
-              {editingWhen ? (
-                <DoneButton
-                  label="Done: When should it run?"
-                  onDone={() => setEditingWhen(false)}
-                />
-              ) : (
+                </div>
                 <IconButton
                   label="Change when it runs"
                   data-setup-when-change=""
@@ -597,8 +622,8 @@ export function AgentSetupCard({
                 >
                   <PencilIcon />
                 </IconButton>
-              )}
-            </div>
+              </div>
+            )}
             {editingWhen ? (
               <>
                 <SegmentedControl<Kind>

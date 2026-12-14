@@ -314,6 +314,127 @@ try {
     );
     await page.context().close();
   }
+  // Done sits right-aligned on its heading's line, and opening or closing an
+  // editor never moves the Alerts / Schedule / When asked control. Click,
+  // touch and Enter on Done all close it, keeping the change.
+  for (const theme of ["light", "dark"]) {
+    for (const width of [1280, 390]) {
+      for (const input of ["mouse", "touch", "keyboard"] as const) {
+        const what = `done ${input} ${width} ${theme}`;
+        const page = await open(
+          `view=card&template=incident-responder&clouds=none&theme=${theme}`,
+          width,
+          input === "touch",
+        );
+        const section = page.locator("[data-setup-when-section]");
+        const control = page.locator("[data-setup-when]");
+        const heading = section.locator("[data-setup-heading]");
+        await control.waitFor();
+        const [controlBefore, headingBefore] = [
+          await control.boundingBox(),
+          await heading.boundingBox(),
+        ];
+        await page.locator("[aria-label='Change its event']").click();
+        const done = section.locator("[data-setup-done]");
+        await done.waitFor();
+        const [doneBox, headingOpen, controlOpen, sectionBox] = [
+          await done.boundingBox(),
+          await heading.boundingBox(),
+          await control.boundingBox(),
+          await section.boundingBox(),
+        ];
+        const padding = await section.evaluate(
+          (node) => Number.parseFloat(getComputedStyle(node).paddingRight) || 0,
+        );
+        const doneMiddle = doneBox ? doneBox.y + doneBox.height / 2 : -1;
+        check(
+          (await heading.locator("[data-setup-done]").count()) === 1 &&
+            !!headingOpen &&
+            doneMiddle >= headingOpen.y &&
+            doneMiddle <= headingOpen.y + headingOpen.height,
+          `${what}: Done is on the heading's line`,
+        );
+        check(
+          !!doneBox &&
+            !!sectionBox &&
+            Math.abs(doneBox.x + doneBox.width - (sectionBox.x + sectionBox.width - padding)) <= 2,
+          `${what}: Done is right-aligned`,
+        );
+        check(
+          headingBefore?.height === headingOpen?.height && controlBefore?.y === controlOpen?.y,
+          `${what}: opening adds no space and the control stays put`,
+        );
+        await section.locator("[data-setup-events] [role='radio']").nth(1).click();
+        if (input === "mouse") await done.click();
+        else if (input === "touch") await done.tap();
+        else {
+          await done.focus();
+          await page.keyboard.press("Enter");
+        }
+        await done.waitFor({ state: "detached", timeout: 2000 }).catch(() => undefined);
+        check(
+          (await done.count()) === 0 &&
+            (await page.locator("[data-setup-when-summary]").textContent()) ===
+              "When someone posts in a Slack channel" &&
+            (await control.boundingBox())?.y === controlBefore?.y,
+          `${what}: Done closes it, keeps the change, and the control stays put`,
+        );
+        // Schedule's time: the same place for Done.
+        await page.locator("[data-setup-when] [role='radio']").nth(1).click();
+        await page.locator("[aria-label='Change its time']").click();
+        check(
+          (await heading.locator("[aria-label='Done: its time']").count()) === 1 &&
+            (await control.boundingBox())?.y === controlBefore?.y,
+          `${what}: its time's Done is on the heading's line too`,
+        );
+        await page.context().close();
+      }
+      // Another job's When and the reviewer's posts: Done on the heading's line.
+      const page = await open(`view=card&template=pr-reviewer&theme=${theme}`, width);
+      for (const [section, change] of [
+        ["[data-setup-when-section]", "Change when it runs"],
+        ["[data-setup-posts]", "Change what it posts"],
+      ] as const) {
+        await page.locator(`[aria-label='${change}']`).click();
+        const box = page.locator(section);
+        const [doneBox, headingBox] = [
+          await box.locator("[data-setup-done]").boundingBox(),
+          await box.locator("[data-setup-heading]").boundingBox(),
+        ];
+        const middle = doneBox ? doneBox.y + doneBox.height / 2 : -1;
+        check(
+          !!headingBox && middle >= headingBox.y && middle <= headingBox.y + headingBox.height,
+          `done ${section} ${width} ${theme}: Done is on the heading's line`,
+        );
+        await box.locator("[data-setup-done]").click();
+        check(
+          (await box.locator("[data-setup-done]").count()) === 0 &&
+            (await page.locator(`[aria-label='${change}']`).count()) === 1,
+          `done ${section} ${width} ${theme}: Done closes it`,
+        );
+      }
+      await page.context().close();
+    }
+  }
+
+  // The PR reviewer posts on the pull request: no Slack updates offered. Other jobs keep them.
+  for (const [template, offered] of [
+    ["pr-reviewer", false],
+    ["optimizer", true],
+    ["incident-responder", true],
+  ] as const) {
+    const page = await open(`view=card&template=${template}&clouds=none`, 1280);
+    await page.locator("[data-agent-setup-card]").waitFor();
+    check(
+      ((await page.locator("[data-setup-updates-switch]").count()) === 1) === offered &&
+        (await page.locator("[data-agent-setup-card]").innerText()).includes(
+          "Also post to Slack",
+        ) === offered,
+      `slack ${template}: ${offered ? "offers" : "doesn't offer"} Slack updates`,
+    );
+    await page.context().close();
+  }
+
   // Without event triggers on this server, Alerts says why and can't be picked.
   const off = await open("view=card&template=incident-responder&clouds=none&events=off", 1280);
   const alerts = off.locator("[data-setup-when] [role='radio']").first();

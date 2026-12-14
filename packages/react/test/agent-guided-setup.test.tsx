@@ -2334,3 +2334,156 @@ test("the setup chat's plan tool is never offered in a tool picker, even without
     FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => isSetupChatFirstPartyMcpTool(name)).sort(),
   );
 });
+
+// --- Where Done sits, and who is offered Slack updates -------------------------
+
+/** Done sits inside the heading's own line, never on a row of its own. */
+function doneOnHeading(section: HTMLElement) {
+  const done = section.querySelector<HTMLElement>("[data-setup-done]");
+  expect(done).not.toBeNull();
+  const heading = done!.closest<HTMLElement>("[data-setup-heading]");
+  expect(heading).not.toBeNull();
+  expect(heading!.querySelector("h3")).not.toBeNull();
+  // The heading's line comes first in its section.
+  expect(section.querySelector("[data-setup-heading]")).toBe(heading);
+}
+
+test("Done sits on its heading's line in every editor, and the incident's control stays put", async () => {
+  const client = fakeAgentsClient([], { templates: [reviewer, incident] });
+  const reviewerPage = await render(
+    <AgentsTestHost context={setupContext(client)}>
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="pr-reviewer"
+        startChat={async () => true}
+      />
+    </AgentsTestHost>,
+  );
+  const card = reviewerPage.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  const whenSection = card.querySelector<HTMLElement>("[data-setup-when-section]")!;
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change when it runs']")!.click(),
+  );
+  doneOnHeading(whenSection);
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Done: When should it run?']")!.click(),
+  );
+  expect(whenSection.querySelector("[data-setup-done]")).toBeNull();
+  const posts = card.querySelector<HTMLElement>("[data-setup-posts]")!;
+  await act(async () =>
+    posts.querySelector<HTMLElement>("[aria-label='Change what it posts']")!.click(),
+  );
+  doneOnHeading(posts);
+  await act(async () =>
+    posts.querySelector<HTMLElement>("[aria-label='Done: What should it post?']")!.click(),
+  );
+  expect(posts.querySelector("[data-setup-done]")).toBeNull();
+  expect(posts.querySelector("[aria-label='Change what it posts']")).not.toBeNull();
+
+  const incidentPage = await render(
+    <AgentsTestHost
+      context={setupContext(client, { clientConfig: { eventTriggers: { enabled: true } } })}
+    >
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="incident-responder"
+        startChat={async () => true}
+      />
+    </AgentsTestHost>,
+  );
+  const incidentCard = incidentPage.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  const section = incidentCard.querySelector<HTMLElement>("[data-setup-when-section]")!;
+  const control = section.querySelector("[data-setup-when]");
+  // The control is the same element, right after the heading, open or closed.
+  const afterHeading = () => section.querySelector("[data-setup-heading]")?.nextElementSibling;
+  expect(afterHeading()).toBe(control);
+  for (const [change, done] of [
+    ["Change its event", "Done: its event"],
+    ["Change its time", "Done: its time"],
+  ] as const) {
+    if (change === "Change its time") {
+      await act(async () =>
+        section.querySelectorAll<HTMLElement>("[data-setup-when] [role='radio']")[1]!.click(),
+      );
+    }
+    await act(async () => section.querySelector<HTMLElement>(`[aria-label='${change}']`)!.click());
+    doneOnHeading(section);
+    expect(section.querySelector("[data-setup-when]")).toBe(control);
+    expect(afterHeading()).toBe(control);
+    await act(async () => section.querySelector<HTMLElement>(`[aria-label='${done}']`)!.click());
+    expect(section.querySelector("[data-setup-done]")).toBeNull();
+    expect(section.querySelector("[data-setup-when]")).toBe(control);
+    expect(section.querySelector(`[aria-label='${change}']`)).not.toBeNull();
+  }
+  // When asked has nothing to edit, so no Done.
+  await act(async () =>
+    section.querySelectorAll<HTMLElement>("[data-setup-when] [role='radio']")[2]!.click(),
+  );
+  expect(section.querySelector("[data-setup-done]")).toBeNull();
+});
+
+test("a PR reviewer posts on the pull request and isn't offered Slack updates; other jobs still are", async () => {
+  const client = fakeAgentsClient([], { templates: [reviewer, optimizer, incident] });
+  const offered: Record<string, boolean> = {};
+  for (const templateKey of ["pr-reviewer", "optimizer", "incident-responder"]) {
+    const container = await render(
+      <AgentsTestHost
+        context={setupContext(client, { clientConfig: { eventTriggers: { enabled: true } } })}
+      >
+        <AgentSetupPage
+          workspaceId={WORKSPACE_ID}
+          templateKey={templateKey}
+          startChat={async () => true}
+        />
+      </AgentsTestHost>,
+    );
+    const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+    offered[templateKey] = card.querySelector("[data-setup-updates-switch]") !== null;
+    if (templateKey === "pr-reviewer") {
+      expect(card.textContent).not.toMatch(/Also post to Slack/u);
+      // Its posting level is still asked.
+      expect(card.querySelector("[data-setup-posts]")).not.toBeNull();
+    }
+  }
+  expect(offered).toEqual({ "pr-reviewer": false, optimizer: true, "incident-responder": true });
+});
+
+test("a PR reviewer's Change offers no Slack updates, but one saved before shows and can be removed", async () => {
+  for (const updates of [null, { channel: "#eng" }]) {
+    const choice = { ...WEEKLY, updates, posts: "bugs" };
+    const client = fakeAgentsClient([], { templates: [reviewer] });
+    const server = withSetupServer(client, choice, "pr-reviewer");
+    const container = await render(
+      <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+        <AgentSetupReview
+          session={setupSession(choice, {}, "pr-reviewer")}
+          events={[{ type: "turn.completed" } as never]}
+          onSend={async () => null}
+        />
+      </AgentsTestHost>,
+    );
+    const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+    // A saved destination is disclosed in the review; none is invented.
+    expect(panel.querySelector("[data-review-updates]") !== null).toBe(updates !== null);
+    await act(async () => button(container, "Change").click());
+    const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+    const toggle = card.querySelector<HTMLElement>("[data-setup-updates-switch]");
+    if (updates === null) {
+      expect(toggle).toBeNull();
+      continue;
+    }
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    expect(card.querySelector<HTMLInputElement>("[data-setup-updates-channel]")?.value).toBe(
+      "#eng",
+    );
+    await act(async () => toggle!.click());
+    // Off, it stays in view so it can be turned back on.
+    expect(card.querySelector("[data-setup-updates-switch]")?.getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    await act(async () => button(card, "Continue").click());
+    await flush();
+    expect((server.state.choice as { updates: unknown }).updates).toBeNull();
+    expect((server.state.choice as { posts: unknown }).posts).toBe("bugs");
+  }
+});
