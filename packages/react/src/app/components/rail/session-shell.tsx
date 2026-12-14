@@ -72,6 +72,7 @@ import {
   isSingle,
   panesInPageOrder,
   SINGLE_PAGE,
+  splitAppSiteHref,
   type PaneRect,
 } from "../../lib/workbench-layout";
 import { PaneChromeContext, type PaneChrome } from "../../lib/workbench-pane";
@@ -283,6 +284,13 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
+  // An app page's own rest (`?tab=2`), so an app moved into a pane keeps its page.
+  const appAt = useRouterState({
+    select: (state) => {
+      const at = (state.location.search as Record<string, unknown> | undefined)?.at;
+      return typeof at === "string" ? at : undefined;
+    },
+  });
   const headerInWindowBar = chatHeaderInWindowBar({
     platform: desktopPlatform,
     mobile: rail.isMobile,
@@ -381,7 +389,7 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
     observer.observe(canvas);
     return () => observer.disconnect();
   }, [workbench !== null]); // eslint-disable-line react-hooks/exhaustive-deps
-  const routeItem = routeItemOf(pathname);
+  const routeItem = routeItemOf(pathname, appAt);
   // Chats and apps share the canvas with other panes; other pages fill it.
   const splitPage = workbench !== null && pageCanSplit(pathname);
   const layout = workbench?.layout ?? SINGLE_PAGE;
@@ -408,7 +416,7 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
     },
     [setRoom, setSplitShown],
   );
-  useWorkbenchRoute({ workbench, pathname });
+  useWorkbenchRoute({ workbench, pathname, at: appAt });
   const workspaceId = rail.workspaceId;
   const openOnPage = useCallback(
     (item: PaneItem) => {
@@ -418,11 +426,8 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
           params: { workspaceId, sessionId: item.sessionId },
         });
       else {
-        // The app's own page, if it has one: `/reports?tab=2` → path and rest.
-        const href = item.href ?? "/";
-        const cut = href.search(/[?#]/u);
-        const splat = (cut < 0 ? href : href.slice(0, cut)).replace(/^\/+/u, "");
-        const at = cut < 0 ? undefined : href.slice(cut);
+        // At the app's own page, if it has one.
+        const { splat, at } = splitAppSiteHref(item.href ?? "/");
         void navigate({
           to: "/workspaces/$workspaceId/apps/$appId/$",
           params: { workspaceId, appId: item.appId, _splat: splat },

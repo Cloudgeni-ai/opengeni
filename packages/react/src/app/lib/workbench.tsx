@@ -38,6 +38,7 @@ import {
   placeInWhole,
   removePane,
   replaceItem,
+  withAppPage,
   withoutItem,
   resizeSplit,
   sameItem,
@@ -320,13 +321,16 @@ export function WorkbenchProvider(props: {
       const current = layoutRef.current;
       const existing = leafWithItem(current, item);
       if (existing) {
+        // Dropped again from an entry for another of its pages: that page.
+        const atPage = (tree: LayoutNode) => withAppPage(tree, existing.id, item);
         if (existing.id === target) {
+          if (atPage(current) !== current) change((whole) => atPage(whole), { whole: true });
           focusPane(existing.id);
           return;
         }
         const moved = moveLayoutPane(current, existing.id, target, zone);
         if (!roomFor(moved)) return;
-        place((tree) => moveLayoutPane(tree, existing.id, target, zone));
+        place((tree) => moveLayoutPane(atPage(tree), existing.id, target, zone));
         focusPane(existing.id);
         return;
       }
@@ -342,7 +346,7 @@ export function WorkbenchProvider(props: {
       place((tree) => splitPane(withoutItem(tree, item), target, zone, leaf));
       focusPane(id);
     },
-    [focusPane, place, roomFor, roomForAnother],
+    [change, focusPane, place, roomFor, roomForAnother],
   );
   const openToSide = useCallback(
     (chat: SideChat) => {
@@ -514,12 +518,21 @@ export function canOpenToSide(
   return canAddPane(probe, room) || !isSingle(workbench.layout);
 }
 
-/** The item a page address shows: a chat, an app (or its Site view). */
-export function routeItemOf(pathname: string): PaneItem | null {
+/**
+ * The item a page address shows: a chat, an app (or its Site view). An app
+ * page keeps its own page (`/apps/<id>/reports` with `at` `?tab=2`), so it
+ * opens there if it moves into a pane.
+ */
+export function routeItemOf(pathname: string, at?: unknown): PaneItem | null {
   const chat = /^\/workspaces\/[^/]+\/sessions\/([^/]+)\/?$/.exec(pathname)?.[1];
   if (chat && isEntityId(chat)) return { kind: "chat", sessionId: chat.toLowerCase() };
+  const appPage = /^\/workspaces\/[^/]+\/apps\/([^/]+)(?:\/(.*))?$/.exec(pathname);
+  if (appPage && isEntityId(appPage[1])) {
+    const rest = typeof at === "string" && /^[?#]/u.test(at) ? at : "";
+    return appItem(appPage[1], `/${appPage[2] ?? ""}${rest}`);
+  }
   const app = /^\/workspaces\/[^/]+\/(?:apps|sites)\/([^/]+)(?:\/|$)/.exec(pathname)?.[1];
-  if (app && isEntityId(app)) return { kind: "app", appId: app.toLowerCase() };
+  if (app && isEntityId(app)) return appItem(app);
   return null;
 }
 
@@ -566,7 +579,7 @@ export function takeSideReturn(workspaceId: string, chatId: string): PaneItem | 
       page?.kind === "chat" && isEntityId(page.sessionId)
         ? { kind: "chat", sessionId: page.sessionId.toLowerCase() }
         : page?.kind === "app" && isEntityId(page.appId)
-          ? { kind: "app", appId: page.appId.toLowerCase() }
+          ? appItem(page.appId, page.href)
           : null;
     if (
       entry.workspaceId !== workspaceId ||
@@ -593,11 +606,14 @@ export function takeSideReturn(workspaceId: string, chatId: string): PaneItem | 
 export function useWorkbenchRoute({
   workbench,
   pathname,
+  at,
 }: {
   workbench: Pick<Workbench, "change" | "workspaceId"> | null | undefined;
   pathname: string;
+  /** The app page's own rest (`?tab=2`), from the `at` search. */
+  at?: unknown;
 }): void {
-  const routeItem = routeItemOf(pathname);
+  const routeItem = routeItemOf(pathname, at);
   const key = routeItem
     ? routeItem.kind === "chat"
       ? `chat:${routeItem.sessionId}`

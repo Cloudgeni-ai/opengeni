@@ -66,6 +66,26 @@ export function appItem(appId: string, href?: unknown): PaneItem {
     : { kind: "app", appId: appId.toLowerCase() };
 }
 
+/** An app's own address (`/reports?tab=2`) as its page path and the rest. */
+export function splitAppSiteHref(href: string): { splat: string; at: string | undefined } {
+  const cut = href.search(/[?#]/u);
+  const pathname = cut < 0 ? href : href.slice(0, cut);
+  const rest = cut < 0 ? "" : href.slice(cut);
+  return { splat: pathname.replace(/^\/+/u, ""), at: rest || undefined };
+}
+
+/** `root` with pane `id`'s app opened at `item`'s page, when it shows that app. */
+export function withAppPage(root: LayoutNode, id: string, item: PaneItem): LayoutNode {
+  if (item.kind !== "app") return root;
+  const leaf = findLeaf(root, id);
+  if (!leaf?.item || leaf.item.kind !== "app" || leaf.item.appId !== item.appId) return root;
+  if ((leaf.item.href ?? undefined) === (item.href ?? undefined)) return root;
+  return (
+    mapNode(root, (node) => (node.type === "pane" && node.id === id ? { ...node, item } : node)) ??
+    root
+  );
+}
+
 let counter = 0;
 /** A fresh pane or split id. */
 export function newNodeId(prefix: "p" | "s" = "p"): string {

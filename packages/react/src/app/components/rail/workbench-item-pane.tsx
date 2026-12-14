@@ -90,7 +90,13 @@ function ChatPane({
   // coming back, what the page showed returns beside it.
   const page = usePage();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const pageItem = routeItemOf(pathname);
+  const pageAt = useRouterState({
+    select: (state) => {
+      const at = (state.location.search as Record<string, unknown> | undefined)?.at;
+      return typeof at === "string" ? at : undefined;
+    },
+  });
+  const pageItem = routeItemOf(pathname, pageAt);
   const pageKey = pageItem ? JSON.stringify(pageItem) : null;
   const panePage = useMemo(
     () =>

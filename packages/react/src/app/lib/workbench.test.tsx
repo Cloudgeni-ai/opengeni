@@ -135,6 +135,34 @@ describe("the workbench", () => {
     await view.unmount();
   });
 
+  test("an open app dropped from an entry for one of its pages shows that page", async () => {
+    const view = await mountWorkbench();
+    await view.run((workbench) =>
+      workbench.open({ kind: "app", appId: APP }, PAGE_PANE_ID, "right"),
+    );
+    const pane = leaves(view.workbench().layout)[1]!.id;
+    const appAt = () => leaves(view.workbench().layout).find((each) => each.id === pane)!.item;
+    // Onto itself: same pane, now at that page.
+    await view.run((workbench) =>
+      workbench.open({ kind: "app", appId: APP, href: "/reports" }, pane, "center"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,app:4d)");
+    expect(appAt()).toEqual({ kind: "app", appId: APP, href: "/reports" });
+    // Onto another pane's edge: moved there, at that page.
+    await view.run((workbench) =>
+      workbench.open({ kind: "app", appId: APP, href: "/team?tab=2" }, PAGE_PANE_ID, "left"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");
+    expect(appAt()).toEqual({ kind: "app", appId: APP, href: "/team?tab=2" });
+    // From the app's own entry: moved, at its root, as clicking that entry opens it.
+    await view.run((workbench) =>
+      workbench.open({ kind: "app", appId: APP }, PAGE_PANE_ID, "right"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,app:4d)");
+    expect(appAt()).toEqual({ kind: "app", appId: APP });
+    await view.unmount();
+  });
+
   test("makes no split the room can't hold", async () => {
     const view = await mountWorkbench({ room: { width: 700, height: 900 } });
     await view.run((workbench) =>
@@ -469,6 +497,21 @@ describe("dragging onto the workbench", () => {
     expect(routeItemOf(`/workspaces/${WORKSPACE}/apps/${APP}/releases`)).toEqual({
       kind: "app",
       appId: APP,
+      href: "/releases",
+    });
+    // An app page keeps its own page, so moved into a pane it opens there.
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/apps/${APP}/reports`, "?tab=monthly")).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/reports?tab=monthly",
+    });
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/apps/${APP}`, "not-a-rest")).toEqual({
+      kind: "app",
+      appId: APP,
+    });
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/sites/${APP}`)).toEqual({
+      kind: "app",
+      appId: APP,
     });
     expect(pageCanSplit(`/workspaces/${WORKSPACE}/sessions`)).toBe(true);
     expect(pageCanSplit(`/workspaces/${WORKSPACE}/sites/${APP}`)).toBe(true);
@@ -641,28 +684,28 @@ describe("the page as a chat in a pane sees it", () => {
 });
 
 describe("the panes follow the page", () => {
-  async function arrive(subjectId: string, initialPath: string) {
+  async function arrive(subjectId: string, initialPath: string, initialAt?: string) {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
     const seen: { current: Workbench | null } = { current: null };
-    function Probe({ pathname }: { pathname: string }) {
+    function Probe({ pathname, at }: { pathname: string; at?: string | undefined }) {
       const workbench = useWorkbench();
       seen.current = workbench;
-      useWorkbenchRoute({ workbench, pathname });
+      useWorkbenchRoute({ workbench, pathname, at });
       return null;
     }
-    const draw = (pathname: string) =>
+    const draw = (pathname: string, at?: string) =>
       act(async () =>
         root.render(
           <StrictMode>
             <WorkbenchProvider subjectId={subjectId} workspaceId={WORKSPACE}>
-              <Probe pathname={pathname} />
+              <Probe pathname={pathname} at={at} />
             </WorkbenchProvider>
           </StrictMode>,
         ),
       );
-    await draw(initialPath);
+    await draw(initialPath, initialAt);
     return {
       workbench: () => seen.current!,
       navigate: draw,
@@ -714,6 +757,19 @@ describe("the panes follow the page", () => {
     store(beside(CHAT_B));
     const view = await arrive("me", chatPath(CHAT_B));
     expect(shape(view.workbench().layout)).toBe("P");
+    await view.unmount();
+  });
+
+  test("an app the page showed at one of its pages keeps that page in the pane it moves to", async () => {
+    store(beside(CHAT_B));
+    const view = await arrive("me", `/workspaces/${WORKSPACE}/apps/${APP}/reports`, "?tab=2");
+    await view.navigate(chatPath(CHAT_B));
+    expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");
+    expect(leaves(view.workbench().layout)[0]!.item).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/reports?tab=2",
+    });
     await view.unmount();
   });
 
