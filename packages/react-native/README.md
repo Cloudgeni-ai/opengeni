@@ -109,17 +109,29 @@ const controller = useOpenGeniNativeSession({
   workspaceId,
   sessionId,
   composerOptions: {
-    sendExtras: () => ({ modelContext: selectionRef.current }),
-    onSubmitted: (_text, { clientEventId, modelContext }) => {
-      if (clientEventId && modelContext) rememberSelection(clientEventId, modelContext);
-      selectionRef.current = undefined;
+    sendExtras: () => {
+      const selection = selectionRef.current;
+      return selection ? { hostAttachmentId: selection.id, modelContext: selection.text } : {};
+    },
+    onSubmitted: () => select(undefined),
+    restoreHostAttachment: (id) => {
+      const original = snapshots.get(id);
+      if (!original || selectionRef.current) return false;
+      select(original);
+      return true;
     },
   },
 });
 ```
 
-Here `selectionRef.current` holds a short string or `undefined`. Keep the
-getter pure and synchronous: it can also run during render. `onSubmitted`
+Here `select` updates `selectionRef.current` synchronously and updates the UI.
+The host keeps immutable `{ id, text }` snapshots per signed-in account. Use a
+non-secret, opaque ID, not the text. `controller.composer.optimisticMessages`
+exposes `hostAttachmentId` while pending or failed, including after restart
+with persistent storage. The ID stays local. Retry needs no lookup. Edit of a
+refused attachment requires a handler that restores the same ID and text.
+
+Keep the getter pure and synchronous: it can also run during render. `onSubmitted`
 runs synchronously for a fresh Send, Queue or Steer, not for a blocked send
 or a retry of the same operation. It reports local submission, not server
 acceptance. Treat the input as read-only. Ready native files are added to any

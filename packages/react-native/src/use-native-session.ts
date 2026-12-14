@@ -143,7 +143,9 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
    * delivery. A sendExtras getter must be pure: the composer also reads it
    * during render. Native uploads still block sending and contribute files.
    */
-  composerOptions?: Pick<UseComposerOptions, "sendExtras" | "onSubmitted"> | undefined;
+  composerOptions?:
+    | Pick<UseComposerOptions, "sendExtras" | "onSubmitted" | "restoreHostAttachment">
+    | undefined;
   /**
    * What an ordinary Send does while the agent is working: `queue` (default)
    * runs it after the current turn; `steer` has the agent read it within
@@ -228,6 +230,7 @@ export function useOpenGeniNativeSession(
       }),
     busySend: input.busySend,
     offerQueue: input.offerQueue,
+    restoreHostAttachment: host?.restoreHostAttachment,
     sendExtras: () => {
       const extras = typeof host?.sendExtras === "function" ? host.sendExtras() : host?.sendExtras;
       return {

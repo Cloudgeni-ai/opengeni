@@ -806,10 +806,30 @@ date or time in `modelContext`. Initial
 later delegation or finalized transcript entry instead. Values are trimmed,
 non-empty, and capped at 32768 characters.
 
-For the stock React Native composer, pass `composerOptions.sendExtras` to
-`useOpenGeniNativeSession` and use `composerOptions.onSubmitted` to associate
-the captured context with its local `clientEventId` before delivery. See the
-[native selection example](../packages/react-native/README.md#attach-the-current-selection-to-a-message).
+For the stock `useSessionConversation` and `useOpenGeniNativeSession` composers,
+return the current selection's `modelContext` and an opaque, non-empty
+`hostAttachmentId` together from `composerOptions.sendExtras`. Keep this getter
+pure: it also runs during render. `composerOptions.onSubmitted` gets the message
+input and its `clientEventId` at local submission, before delivery, without the
+local ID. Clear the submitted selection here, not when a network reply arrives.
+
+- The ID identifies an immutable snapshot in the host's own account-scoped
+  store. Read it on `composer.optimisticMessages` to identify pending or failed
+  messages. It follows the existing local queue's lifetime, including restarts
+  with persistent storage. It is not sent to the server, included in shared
+  drafts or available from history. `draftPersistence: "local"` is memory only.
+- A refused marked message stays on its failed row instead of returning text
+  alone. Retry uses the original context, even with a different selection in
+  the box. An uncertain retry keeps the same request ID; retry after a known
+  refusal gets a new one. Neither is another local submission.
+- For Edit, implement `composerOptions.restoreHostAttachment(id)`. Return true
+  only after synchronously restoring the same ID **and** original context to the
+  getter. If unavailable, explain this in the host and return false without
+  changing the selection. The row stays put. Editing starts a new draft; the
+  host owns its selection from then on. See the [native selection example](../packages/react-native/README.md#attach-the-current-selection-to-a-message).
+
+Omit the ID for ambient context that should not follow a refused message back
+to the composer. This keeps the ordinary draft and refusal behavior.
 
 ## Ports
 

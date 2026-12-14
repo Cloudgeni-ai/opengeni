@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import type { DraftTimelineAnnotation, SendMessageInput } from "@opengeni/sdk";
+import {
+  OpenGeniApiError,
+  type DraftTimelineAnnotation,
+  type SendMessageInput,
+} from "@opengeni/sdk";
 import { SessionConversationView } from "../src/components/session-conversation";
 import {
   useSessionConversation,
@@ -345,6 +349,100 @@ test("host send guards augment stock read-only admission rather than replace it"
     expect(f.sent).toEqual([]);
   } finally {
     await hook.unmount();
+  }
+});
+
+test("Edit only restores a refused selection when the host can reattach its exact snapshot", async () => {
+  const f = fixture();
+  let selected: string | undefined = "A";
+  let blocked = false;
+  let restores = 0;
+  let mode: "decline" | "throw" | "wrong" | "restore" = "decline";
+  const submit = f.client.submitComposerDraft;
+  f.client.submitComposerDraft = async () => {
+    throw new OpenGeniApiError(402, "", { code: "payment_required", retryable: false });
+  };
+  let chat!: SessionConversationController;
+  function Host({ allow }: { allow: boolean }) {
+    chat = useSessionConversation(f.sessionId, {
+      client: f.client,
+      workspaceId: WORKSPACE_ID,
+      composerOptions: {
+        sendExtras: () =>
+          selected
+            ? {
+                hostAttachmentId: selected,
+                modelContext: mode === "wrong" ? "wrong" : `record ${selected}`,
+              }
+            : {},
+        sendBlocked: () => blocked,
+        onSubmitted: () => {
+          selected = undefined;
+        },
+        restoreHostAttachment: allow
+          ? (id: string) => {
+              restores++;
+              if (mode === "throw") throw new Error("Unavailable");
+              if (mode === "decline") return false;
+              selected = id;
+              return true;
+            }
+          : undefined,
+      },
+    });
+    return <SessionConversationView conversation={chat} />;
+  }
+  const view = await renderComponent(<Host allow={false} />);
+  try {
+    await flush(30);
+    await actRun(() => chat.composer.setValue("Compare records"));
+    await actRun(() => chat.composer.send());
+    await flush(50);
+    const id = chat.composer.optimisticMessages![0]!.clientEventId;
+    const edit = () =>
+      Array.from(view.container.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Edit message",
+      );
+    await actRun(() => chat.composer.restoreOptimisticMessage?.(id));
+    expect(chat.composer.value).toBe("");
+    expect(edit()).toBeUndefined();
+    expect(view.container.textContent).not.toContain("record A");
+    await view.rerender(<Host allow />);
+    const staleRestore = chat.composer.restoreOptimisticMessage!;
+    await actRun(() => chat.composer.setValue("New draft"));
+    await actRun(() => staleRestore(id));
+    expect(chat.composer.value).toBe("New draft");
+    await actRun(() => chat.composer.setValue(""));
+    selected = "B";
+    await actRun(() => staleRestore(id));
+    expect(selected).toBe("B");
+    selected = undefined;
+    blocked = true;
+    await actRun(() => staleRestore(id));
+    expect(restores).toBe(0);
+    blocked = false;
+    for (const attempt of ["decline", "throw", "wrong"] as const) {
+      mode = attempt;
+      await actRun(() => staleRestore(id));
+      expect(chat.composer.value).toBe("");
+      expect(chat.composer.optimisticMessages).toHaveLength(1);
+      selected = undefined;
+    }
+    expect(restores).toBe(3);
+    mode = "restore";
+    f.client.submitComposerDraft = submit;
+    await view.rerender(<Host allow />);
+    expect(edit()).toBeDefined();
+    await actRun(() => edit()!.click());
+    expect(chat.composer.value).toBe("Compare records");
+    expect(selected).toBe("A");
+    expect(chat.composer.optimisticMessages).toHaveLength(0);
+    await actRun(() => chat.composer.setValue("Compare totals"));
+    await actRun(() => chat.composer.send());
+    await flush(50);
+    expect(f.sent[0]).toMatchObject({ text: "Compare totals", modelContext: "record A" });
+  } finally {
+    await view.unmount();
   }
 });
 

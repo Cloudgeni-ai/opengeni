@@ -47,10 +47,16 @@ export type ComposerPolicy = {
   latencyMode: LatencyMode;
 };
 
-export type ComposerSendExtras = Omit<
-  SendMessageInput,
-  "text" | "clientEventId" | "annotations" | "model" | "reasoningEffort" | "latencyMode"
->;
+type ComposerHostAttachment = {
+  /** Opaque, non-secret local snapshot ID. Retained with an unsent message, never sent. */
+  hostAttachmentId?: string | undefined;
+};
+
+export type ComposerSendExtras = ComposerHostAttachment &
+  Omit<
+    SendMessageInput,
+    "text" | "clientEventId" | "annotations" | "model" | "reasoningEffort" | "latencyMode"
+  >;
 
 /** Unsent local content handed off from a new-conversation composer. */
 export type InitialComposerDraft = {
@@ -99,6 +105,12 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
      * to this composer draft; attachments and credentials may remain host-owned.
      */
     sendExtras?: ComposerSendExtras | (() => ComposerSendExtras) | undefined;
+    /**
+     * Edit a refused host attachment only if the host can synchronously put
+     * its original snapshot back in sendExtras. Return true once the getter
+     * reports the same hostAttachmentId and modelContext. Retry needs no hook.
+     */
+    restoreHostAttachment?: ((hostAttachmentId: string) => boolean) | undefined;
     /**
      * Fail-closed delivery guard evaluated at send time. Attachment hosts use
      * this to preserve unresolved upload cards until the operator waits,
@@ -170,7 +182,7 @@ function initialComposerShadow(
   };
 }
 
-type PendingComposerOperation = {
+type PendingComposerOperation = ComposerHostAttachment & {
   delivery: "send" | "steer";
   /**
    * Sent as `steer_or_send` (Send under `busySend: "steer"`): the server
@@ -205,7 +217,7 @@ type StoredPendingComposerOperation = Omit<PendingComposerOperation, "input" | "
   hasMcpCredentialUpdates: boolean;
 };
 
-export type ComposerOptimisticMessage = {
+export type ComposerOptimisticMessage = ComposerHostAttachment & {
   clientEventId: string;
   delivery: "send" | "steer";
   destination: "chat" | "queue";
@@ -222,6 +234,8 @@ export type ComposerOptimisticMessage = {
   correlationId?: string | undefined;
   /** False for a definitive refusal that requires changing payment or allowance settings. */
   retryable?: boolean | undefined;
+  /** False when this row cannot be returned to the box even if it is empty. */
+  canRestore?: boolean | undefined;
   outcomeUnknown?: boolean | undefined;
   /**
    * Under `offlineSendQueue`, why a message that is still sending waits:
@@ -459,7 +473,8 @@ function restoreOptimisticSendOperations(
 ): OptimisticSendOperation[] {
   if (!key) return [];
   const stored = storedOptimisticSendOperations(key);
-  return stored.map(({ hasMcpCredentialUpdates, untried, ...operation }, index) => {
+  return stored.map((storedOperation, index) => {
+    const { hasMcpCredentialUpdates, untried, hostAttachmentId, ...operation } = storedOperation;
     // Never tried, and stored behind a message still unsent: the queue had
     // not reached it, so it cannot have arrived. Anything else (a message an
     // earlier version stored, too) may have been tried, and is checked first.
@@ -471,6 +486,7 @@ function restoreOptimisticSendOperations(
         .some((earlier) => earlier.state === "sending" || earlier.state === "failed");
     return {
       ...operation,
+      ...hostAttachment(hostAttachmentId),
       delivery: "send",
       steerOrSend: operation.steerOrSend === true,
       destination: operation.destination === "queue" ? "queue" : "chat",
@@ -688,8 +704,10 @@ function readStoredPendingComposerOperation(
     ) {
       return null;
     }
+    const { hostAttachmentId, ...operation } = record as StoredPendingComposerOperation;
     return {
-      ...(record as StoredPendingComposerOperation),
+      ...operation,
+      ...hostAttachment(hostAttachmentId),
       steerOrSend: record.steerOrSend === true,
       annotationsAtSend: timelineAnnotationList(record.annotationsAtSend)
         ? record.annotationsAtSend
@@ -1320,6 +1338,8 @@ export function useComposer(
   // callers passing inline functions) does not invalidate `send`.
   const sendExtrasRef = useRef(options.sendExtras);
   sendExtrasRef.current = options.sendExtras;
+  const restoreHostAttachmentRef = useRef(options.restoreHostAttachment);
+  restoreHostAttachmentRef.current = options.restoreHostAttachment;
   const sendDestinationRef = useRef(options.sendDestination);
   sendDestinationRef.current = options.sendDestination;
   const busySend: ComposerBusySend = options.busySend ?? "queue";
@@ -3458,11 +3478,14 @@ export function useComposer(
        */
       const giveBack = (operation: PendingComposerOperation, cause: unknown): boolean => {
         const textTaken = operation.clearDraftOnAccept;
+        // The box cannot recreate a host selection. Keep the original input
+        // for Retry, even when the host has already cleared the selection.
         const boxUntouched =
+          !operation.hostAttachmentId &&
           (!textTaken || valueRef.current === "") &&
           annotationsRef.current.length === 0 &&
           restoredResourcesRef.current.length === 0 &&
-          (resolveSendExtras(sendExtrasRef.current).resources?.length ?? 0) === 0;
+          !hasHostDraftContent(resolveSendExtras(sendExtrasRef.current));
         if (owned() && boxUntouched) {
           localEditRevision.current += 1;
           if (textTaken) {
@@ -3478,6 +3501,7 @@ export function useComposer(
         }
         const problem = asError(cause);
         const failed: OptimisticSendOperation = {
+          ...hostAttachment(operation.hostAttachmentId),
           clientEventId: operation.input.clientEventId ?? generateClientEventId(),
           delivery: operation.delivery,
           // Retried, it still goes to the running turn when there is one.
@@ -3683,6 +3707,7 @@ export function useComposer(
         const takesText = explicit === undefined;
         const draftBase = draftRef.current;
         fresh = {
+          ...hostAttachment(extras.hostAttachmentId),
           delivery,
           ...(delivery === "steer" && steerOrSend && !steerOrSendUnsupportedRef.current
             ? { steerOrSend: true }
@@ -4047,6 +4072,7 @@ export function useComposer(
         (candidate) => candidate.state !== "failed" || candidate.outcomeUnknown === true,
       );
       const operation: OptimisticSendOperation = {
+        ...hostAttachment(extras.hostAttachmentId),
         clientEventId,
         delivery: "send",
         ...(steerOrSend && !steerOrSendUnsupportedRef.current ? { steerOrSend: true } : {}),
@@ -4131,6 +4157,12 @@ export function useComposer(
       if (
         busySendRef.current === "steer" &&
         pendingOperationRef.current?.delivery !== "send" &&
+        // A host attachment taken back to edit already has a place in
+        // the offline queue. Replace it there, still using steer_or_send.
+        !(
+          explicit === undefined &&
+          optimisticSendsRef.current.some((entry) => entry.editing && entry.hostAttachmentId)
+        ) &&
         takesBusyPath()
       ) {
         return await dispatch("steer", explicit, true);
@@ -4680,7 +4712,7 @@ export function useComposer(
       valueRef.current.length > 0 ||
       annotationsRef.current.length > 0 ||
       restoredResourcesRef.current.length > 0 ||
-      (extras.resources?.length ?? 0) > 0 ||
+      hasHostDraftContent(extras) ||
       (current?.sourceTurnId !== null && current?.sourceTurnId !== undefined)
     );
   }, []);
@@ -4697,7 +4729,37 @@ export function useComposer(
       const operation = optimisticSendsRef.current.find(
         (candidate) => candidate.clientEventId === clientEventId,
       );
-      if (!operation || operation.state !== "failed" || operation.outcomeUnknown) return;
+      if (
+        !operation ||
+        operation.state !== "failed" ||
+        operation.outcomeUnknown ||
+        operation.editing
+      )
+        return;
+      if (operation.hostAttachmentId) {
+        if (disposedRef.current || !ownsStorage() || sendBlockedRef.current?.()) return;
+        const revision = localEditRevision.current;
+        try {
+          if (restoreHostAttachmentRef.current?.(operation.hostAttachmentId) !== true) return;
+          // A React state update alone isn't synchronous. Never detach the
+          // text from its row on a stale, missing or changed snapshot.
+          const restored = resolveSendExtras(sendExtrasRef.current);
+          if (
+            restored.hostAttachmentId !== operation.hostAttachmentId ||
+            restored.modelContext !== operation.input.modelContext ||
+            targetKeyRef.current !== targetKey ||
+            disposedRef.current ||
+            !ownsStorage() ||
+            localEditRevision.current !== revision ||
+            pendingOperationRef.current ||
+            !optimisticSendsRef.current.includes(operation)
+          )
+            return;
+        } catch {
+          // Host couldn't reopen the selection. The failed row still owns it.
+          return;
+        }
+      }
       // Restoring is a new draft edit, not a retry. Keep the user's current model
       // selection and never copy credentials from the old rejected request.
       localEditRevision.current += 1;
@@ -4725,7 +4787,14 @@ export function useComposer(
           : current.filter((candidate) => candidate.clientEventId !== clientEventId),
       );
     },
-    [draftLoading, hasDraftContent, replaceOptimisticSends, setOptimisticDraftShadow, targetKey],
+    [
+      draftLoading,
+      hasDraftContent,
+      ownsStorage,
+      replaceOptimisticSends,
+      setOptimisticDraftShadow,
+      targetKey,
+    ],
   );
 
   // A message taken back to edit stops holding the ones behind it once the
@@ -4796,6 +4865,12 @@ export function useComposer(
               ...item
             }) => {
               const waiting = waitingFor?.get(item.clientEventId);
+              if (item.hostAttachmentId && item.state === "failed") {
+                item.canRestore =
+                  !item.outcomeUnknown &&
+                  Boolean(options.restoreHostAttachment) &&
+                  !sendBlockedRef.current?.();
+              }
               return waiting ? { ...item, waiting } : item;
             },
           ),
@@ -4803,6 +4878,7 @@ export function useComposer(
           ? [
               {
                 clientEventId: visibleSteering.clientEventId,
+                ...hostAttachment(pendingOperationRef.current?.hostAttachmentId),
                 delivery: "steer" as const,
                 destination: "chat" as const,
                 text: visibleSteering.text,
@@ -4966,6 +5042,14 @@ export function isComposerDraftEvent(event: Pick<SessionEvent, "type">): boolean
 export const FILE_ONLY_MESSAGE_TEXT = (t: OpenGeniText) =>
   t("hooks.useComposer.seeAttachedContext");
 
+function hasHostDraftContent(extras: ComposerSendExtras): boolean {
+  return Boolean(extras.hostAttachmentId) || (extras.resources?.length ?? 0) > 0;
+}
+
+function hostAttachment(id: unknown): ComposerHostAttachment {
+  return typeof id === "string" && id.trim() ? { hostAttachmentId: id } : {};
+}
+
 /** Resolve possibly-deferred extras to a concrete bag (function evaluated now). */
 export function resolveSendExtras(
   extras: ComposerSendExtras | (() => ComposerSendExtras) | undefined,
@@ -4983,7 +5067,8 @@ export function composeSendInput(
   extras: ComposerSendExtras | (() => ComposerSendExtras) | undefined,
   bound: Partial<SendMessageInput> = {},
 ): SendMessageInput {
-  return { ...resolveSendExtras(extras), ...bound, text, clientEventId };
+  const { hostAttachmentId: _local, ...wire } = resolveSendExtras(extras);
+  return { ...wire, ...bound, text, clientEventId };
 }
 
 /** Submit on plain Enter; Shift+Enter inserts a newline. Exported for tests. */

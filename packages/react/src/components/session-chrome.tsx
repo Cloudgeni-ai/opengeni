@@ -1954,7 +1954,9 @@ function QueuePanel({
                     {t("sessionChrome.retry")}
                   </button>
                 ) : null}
-                {message.retryable === false && onRestoreOptimistic ? (
+                {message.retryable === false &&
+                message.canRestore !== false &&
+                onRestoreOptimistic ? (
                   <button
                     type="button"
                     className="rounded-og-sm px-1.5 py-1 font-medium hover:bg-og-surface-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"

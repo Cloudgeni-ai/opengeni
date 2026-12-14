@@ -104,9 +104,10 @@ function server() {
 
 async function openNative(
   composerOptions: Parameters<typeof useOpenGeniNativeSession>[0]["composerOptions"],
+  storage = new Map<string, string>(),
+  sessionId = crypto.randomUUID(),
+  running = false,
 ) {
-  const storage = new Map<string, string>();
-  const sessionId = crypto.randomUUID();
   const { state, client } = server();
   const requests: SubmitComposerDraftRequest[] = [];
   const submit = client.submitComposerDraft;
@@ -114,7 +115,8 @@ async function openNative(
     requests.push(request);
     return submit(workspace, session, request);
   };
-  client.getSession = async () => ({ id: sessionId, status: "idle" }) as never;
+  client.getSession = async () =>
+    ({ id: sessionId, status: running ? "running" : "idle" }) as never;
   client.getQueue = async () => ({ items: [], pendingInputs: [] }) as never;
   client.listHumanInputRequests = async () => [];
   client.findGoal = async () => null;
@@ -140,6 +142,7 @@ async function openNative(
       workspaceId: WORKSPACE_ID,
       sessionId,
       composerOptions,
+      busySend: running ? "steer" : "queue",
       readThrough: null,
       offlineSendQueue: true,
     });
@@ -151,8 +154,60 @@ async function openNative(
     </OpenGeniReactNativeProvider>,
   );
   await flush(10);
-  return { ...view, chat: () => current, requests, client, state, storage };
+  return { ...view, chat: () => current, requests, client, state, storage, sessionId };
 }
+
+test("a refused native message can be identified and safely edited after restarting the app", async () => {
+  const attachment = { hostAttachmentId: "choice-1", modelContext: "original record" };
+  const first = await openNative({ sendExtras: attachment });
+  try {
+    first.state.refuse = true;
+    await actRun(() => first.chat().composer.send("Explain this"));
+    await flush(50);
+    expect(first.chat().composer.optimisticMessages![0]?.state).toBe("failed");
+    expect(first.requests[0]).not.toHaveProperty("hostAttachmentId");
+  } finally {
+    await first.unmount();
+  }
+  await flush(10);
+  let current: typeof attachment | undefined;
+  const second = await openNative(
+    {
+      sendExtras: () => current ?? {},
+      restoreHostAttachment: (id: string) => {
+        if (id !== attachment.hostAttachmentId) return false;
+        current = attachment;
+        return true;
+      },
+      onSubmitted: () => {
+        current = undefined;
+      },
+    },
+    first.storage,
+    first.sessionId,
+    true,
+  );
+  try {
+    const row = second.chat().composer.optimisticMessages![0]!;
+    expect(row).toMatchObject({ state: "failed", hostAttachmentId: "choice-1" });
+    expect(JSON.stringify(row)).not.toContain("original record");
+    expect(second.chat().composer.working).toBe(true);
+    await actRun(() => second.chat().composer.sendToQueue!("After"));
+    await actRun(() => second.chat().composer.restoreOptimisticMessage!(row.clientEventId));
+    expect(second.chat().composer.value).toBe("Explain this");
+    expect(current).toEqual(attachment);
+    await actRun(() => second.chat().composer.setValue("Explain the totals"));
+    await actRun(() => second.chat().composer.send());
+    await flush(2_000);
+    expect(second.requests[0]?.delivery).toBe("steer_or_send");
+    expect(second.requests.map((input) => [input.text, input.modelContext])).toEqual([
+      ["Explain the totals", "original record"],
+      ["After", undefined],
+    ]);
+  } finally {
+    await second.unmount();
+  }
+});
 
 test("identical sends before a render bind the selection to the right local operation", async () => {
   const submitted: SendMessageInput[] = [];
@@ -285,14 +340,17 @@ test("blocked uploads keep the selection; Queue merges files and Steer reports i
 test("a native send with an unknown outcome keeps its ID and context after restart", async () => {
   const submitted: SendMessageInput[] = [];
   const view = await openNative({
-    sendExtras: { modelContext: "original record" },
+    sendExtras: { modelContext: "original record", hostAttachmentId: "original" },
     onSubmitted: (_text, input) => void submitted.push(input),
   });
   try {
     view.state.online = false;
     expect(await actRun(() => view.chat().composer.send("Explain this"))).toBe(true);
     await flush(2_000);
-    expect(view.chat().composer.optimisticMessages![0]?.waiting).toBe("connection");
+    expect(view.chat().composer.optimisticMessages![0]).toMatchObject({
+      waiting: "connection",
+      hostAttachmentId: "original",
+    });
     expect(view.requests.length).toBeGreaterThan(0);
     expect(submitted).toHaveLength(1);
   } finally {
@@ -312,6 +370,7 @@ test("a native send with an unknown outcome keeps its ID and context after resta
     expect(view.state.accepted).toHaveLength(1);
     expect(view.requests).toHaveLength(attempts + 1);
     for (const request of view.requests) {
+      expect(request).not.toHaveProperty("hostAttachmentId");
       expect(request).toMatchObject({
         clientEventId: submitted[0]!.clientEventId,
         modelContext: "original record",
