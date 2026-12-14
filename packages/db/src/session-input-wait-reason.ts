@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { SESSION_WAITING_ON_REASON_MAX_LENGTH } from "@opengeni/contracts";
-import { rawRows, type Database } from "./database";
+import { rawRows, withRlsContext, type Database } from "./database";
 
 /**
  * What an open approval or question asks of the person, in one plain line,
@@ -242,4 +242,47 @@ export async function sessionInputWaitFacts(
       { subjectId: row.subjectId ?? null, reason: sessionInputWaitReason(pauseOf(row)) },
     ]),
   );
+}
+
+/**
+ * The titles a turn's approval cards show, by call id, from the reviews its
+ * gate saved for them (a Gmail review words its own title from the
+ * arguments, so it has none here). The worker names each approval of a pause
+ * with it, so the inbox item and the phone push say what the card says.
+ * Reads through `connector_action_requests_identity_uq`.
+ */
+export async function approvalReviewTitles(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    approvalIds: readonly string[];
+  },
+): Promise<Map<string, string>> {
+  const ids = [...new Set(input.approvalIds)];
+  if (ids.length === 0) return new Map();
+  const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
+  const rows = await withRlsContext(db, scope, async (scoped) =>
+    rawRows<{ approvalId: string; title: string }>(
+      scoped,
+      sql`
+      select request.approval_id as "approvalId",
+        btrim(request.review_context ->> 'title') as title
+      from connector_action_requests request
+      where request.account_id = ${input.accountId}::uuid
+        and request.workspace_id = ${input.workspaceId}::uuid
+        and request.session_id = ${input.sessionId}::uuid
+        and request.turn_id = ${input.turnId}::uuid
+        and request.approval_id in (${sql.join(
+          ids.map((id) => sql`${id}`),
+          sql`, `,
+        )})
+        and request.review_context ->> 'kind' is distinct from 'gmail'
+        and nullif(btrim(request.review_context ->> 'title'), '') is not null
+    `,
+    ),
+  );
+  return new Map(rows.map((row) => [row.approvalId, row.title]));
 }

@@ -38,12 +38,17 @@ import {
   ModelContextSnapshotContentCache,
   updateSessionTitleWithEvent,
   withDatabaseQueryCancellation,
+  approvalReviewTitles,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { handOverWaitToSteer } from "./waiting-steer";
 import { withRetainedResultRedaction } from "./secret-output-redaction";
 import { withAppActionApprovalTitle } from "./app-action-confirmation";
-import { withApprovalDisplayTitle } from "./approval-display-title";
+import {
+  approvalCallId,
+  withApprovalDisplayTitle,
+  withApprovalReviewTitle,
+} from "./approval-display-title";
 import { startSteerWatch, type SteerWatch } from "./steer-watch";
 import { logContextCompactionFailure, logContextCompactionRequest } from "./compaction-diagnostics";
 import { recordProviderRecoveryOutcome } from "./provider-recovery-metrics";
@@ -2910,6 +2915,19 @@ export async function runTurnStreamAttempt(
       // History plus the exact approval suffix now own the complete response.
       await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
       await finishParallelSessionTitle();
+      // What each approval's card asks, so the inbox and the phone push say
+      // it too. Presentation only; without it they keep the tool's label.
+      const reviewTitles = await (async () =>
+        await approvalReviewTitles(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+          approvalIds: requestedApprovals.flatMap((approval) => {
+            const id = approvalCallId(approval);
+            return id ? [id] : [];
+          }),
+        }))().catch(() => new Map<string, string>());
       // Held task-usage receipts are durable before the attempt waits on a
       // person (the resume may run in another worker process).
       await flushHeldSessionUsageReceipts(db, input.sessionId);
@@ -2926,9 +2944,12 @@ export async function runTurnStreamAttempt(
                         withPublicApprovalFields(
                           withApprovalDisplayTitle(
                             withAppActionApprovalTitle(
-                              withMcpToolDisplayMetadata(
-                                eventing.preparedTools?.mcpServers ?? [],
-                                approval,
+                              withApprovalReviewTitle(
+                                withMcpToolDisplayMetadata(
+                                  eventing.preparedTools?.mcpServers ?? [],
+                                  approval,
+                                ),
+                                reviewTitles,
                               ),
                               {
                                 workspaceId: input.workspaceId,

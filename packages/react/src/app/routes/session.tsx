@@ -3249,11 +3249,14 @@ function SessionChatPane(props: {
   );
   // What the chat waits on the person for, in the composer's status row: the
   // first waiting approval's card title (or the open question), which opens
-  // that card. The sidebar and inbox say the same from `waitingOn.reason`.
+  // that card. The sidebar says the same from `waitingOn.reason`; the inbox
+  // and phone push from the pause's display title.
   const timelineNodeRef = useRef<HTMLElement | null>(null);
+  const [timelineNode, setTimelineNode] = useState<HTMLElement | null>(null);
   const timelineRef = useCallback(
     (node: HTMLElement | null) => {
       timelineNodeRef.current = node;
+      setTimelineNode(node);
       timelineBoxRef(node);
     },
     [timelineBoxRef],
@@ -3279,28 +3282,70 @@ function SessionChatPane(props: {
   const needsYouCount = firstWaitingApproval
     ? waitingApprovals.length
     : props.humanInput.requests.length;
+  const needsYouCardSelector =
+    needsYouKind === "approval"
+      ? "[data-og-approval-surface]"
+      : needsYouKind === "question"
+        ? "[data-human-input-timeline-surface]"
+        : null;
+  // The row speaks only while the card itself is out of view (scrolled
+  // away), so it never repeats a card the person is looking at. Unknown
+  // until the card is measured, so it doesn't flash on open.
+  const [needsYouCardInView, setNeedsYouCardInView] = useState<boolean | null>(null);
+  useEffect(() => {
+    const root = timelineNode;
+    if (!needsYouCardSelector || !root) {
+      setNeedsYouCardInView(null);
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      setNeedsYouCardInView(false);
+      return;
+    }
+    let observed: Element | null = null;
+    const visibility = new IntersectionObserver(
+      (entries) => {
+        const latest = entries[entries.length - 1];
+        if (latest) setNeedsYouCardInView(latest.isIntersecting);
+      },
+      { threshold: 0.2 },
+    );
+    const attach = () => {
+      const card = root.querySelector(needsYouCardSelector);
+      if (card === observed) return;
+      if (observed) visibility.unobserve(observed);
+      observed = card;
+      if (card) visibility.observe(card);
+      else setNeedsYouCardInView(null);
+    };
+    attach();
+    const changes = new MutationObserver(attach);
+    changes.observe(root, { childList: true, subtree: true });
+    return () => {
+      changes.disconnect();
+      visibility.disconnect();
+    };
+  }, [needsYouCardSelector, timelineNode]);
   const needsYou = useMemo(
     () =>
-      needsYouKind && needsYouTitle !== null
+      needsYouKind && needsYouCardSelector && needsYouTitle !== null && needsYouCardInView === false
         ? {
             kind: needsYouKind,
             title: needsYouTitle,
             count: needsYouCount,
             onOpen: () => {
-              const card = timelineNodeRef.current?.querySelector<HTMLElement>(
-                needsYouKind === "approval"
-                  ? "[data-og-approval-surface]"
-                  : "[data-human-input-timeline-surface]",
-              );
+              const card =
+                timelineNodeRef.current?.querySelector<HTMLElement>(needsYouCardSelector);
               if (!card) return;
-              card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+              // Centered, so its buttons clear the composer below the list.
+              card.scrollIntoView({ block: "center", behavior: "smooth" });
               card.querySelector<HTMLElement>("h3, [role=heading], button")?.focus({
                 preventScroll: true,
               });
             },
           }
         : null,
-    [needsYouKind, needsYouTitle, needsYouCount],
+    [needsYouKind, needsYouCardSelector, needsYouTitle, needsYouCount, needsYouCardInView],
   );
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.

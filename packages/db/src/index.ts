@@ -7,7 +7,11 @@ export {
   withAgentRepositoryResources,
 } from "./agent-session-repositories";
 export * from "./account-denial";
-export { readableApprovalToolName, sessionInputWaitReason } from "./session-input-wait-reason";
+export {
+  approvalReviewTitles,
+  readableApprovalToolName,
+  sessionInputWaitReason,
+} from "./session-input-wait-reason";
 import { sessionInputWaitFacts } from "./session-input-wait-reason";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";

@@ -380,9 +380,12 @@ An open question or approval also sets the chat's `waitingOn` (the person the
 turn works for, with what the card asks as its reason), shown as "Waiting on
 <person>" in the header and the session list, and in the session list's hover
 card. In the chat, the composer's status row leads with "Needs your approval"
-(or "Needs your answer") and the card's title; tapping it brings the card into
-view. Nothing is added to the model's context for this. The inbox item and the
-phone push for the same pause already name the card's title. Each approval
+(or "Needs your answer") and the card's title while the card is scrolled out of
+view; tapping it brings the card into view. Nothing is added to the model's
+context for this. The worker names each approval of a pause with the title its
+saved review card shows (`display.title`, for example "Attach acme/api to this
+chat" rather than the tool's label), so the inbox item and the phone push say
+what the card says. Each approval
 pushes once: a turn that pauses again for approvals it already paused for (a
 resumed or retried attempt, or a re-freeze after one of several was decided)
 sends no second push, while an MCP server's new question about a call still

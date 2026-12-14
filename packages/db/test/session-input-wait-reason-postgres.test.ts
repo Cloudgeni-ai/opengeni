@@ -4,6 +4,7 @@ import {
   acceptSessionApprovalDecision,
   applySessionTurnSettlement,
   appendSessionEvents,
+  approvalReviewTitles,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
@@ -211,6 +212,29 @@ describe("waitingOn says what the open card asks", () => {
         ${shared!.admin.json({ kind: "generic", title: "Attach acme/api to this chat" })},
         'pending')`;
     expect((await waitingOn(started))?.reason).toBe("Attach acme/api to this chat");
+    // The worker names the pause's approvals with the same titles; a Gmail
+    // review words its own, so it has none to give.
+    await shared!.admin`
+      insert into connector_action_requests
+        (account_id, workspace_id, session_id, turn_id, creation_attempt_id,
+         creation_execution_generation, approval_id, initiator_kind, initiator_subject_id,
+         connection_id, server_id, tool_name, action_name, policy_source, policy_decision,
+         action_fingerprint, review_context, status)
+      values (${started.grant.accountId}, ${started.workspaceId}, ${started.session.id},
+        ${started.turn.id}, ${started.attemptId}, ${started.turn.executionGeneration},
+        'call-gmail', 'subject', ${started.grant.subjectId}, 'session-mcp:gmail:hash',
+        'gmail', 'batch_modify_messages', 'batch_modify_messages', 'default', 'ask',
+        ${"e".repeat(64)},
+        ${shared!.admin.json({ kind: "gmail", title: "Modify messages" })},
+        'pending')`;
+    const titles = await approvalReviewTitles(db(), {
+      accountId: started.grant.accountId,
+      workspaceId: started.workspaceId,
+      sessionId: started.session.id,
+      turnId: started.turn.id,
+      approvalIds: ["call-attach", "call-gmail", "call-unknown"],
+    });
+    expect([...titles]).toEqual([["call-attach", "Attach acme/api to this chat"]]);
   });
 
   test("a later pause without display keeps the words the first one showed", async () => {
