@@ -365,7 +365,7 @@ export function AgentSetupCard({
         type="button"
         variant="outline"
         size="xs"
-        className="pointer-coarse:h-9"
+        className="pointer-coarse:h-11"
         aria-label={`Connect ${tool.name}`}
         data-setup-connect={tool.key}
         onClick={() => onConnect(tool, { choice, shown })}

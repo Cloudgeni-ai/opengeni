@@ -149,6 +149,26 @@ describe("ready-made agents", () => {
     expect(instructions).not.toContain("Review level");
   });
 
+  test("PR reviewer's verdict, table and counts cover only what it posts, first review and re-review alike", () => {
+    const template = agentTemplateByKey("pr-reviewer");
+    const instructions = template?.instructions ?? "";
+    expect(template?.setup?.posts).toBe("bugs");
+    // Filtered by What to post, nothing open reads as neutral, never an all-clear.
+    expect(instructions).toContain(
+      'When What to post limits what you post, write "✅ No findings at this level" instead of "✅ Looks good".',
+    );
+    expect(instructions).toContain(
+      "a table with one row per posted Critical and Bug finding still open",
+    );
+    expect(instructions).toContain(
+      "Base the verdict and counts on every posted finding still open.",
+    );
+    expect(instructions).not.toContain("Base the verdict and counts on every finding still open.");
+    // It still reviews everything and never merges.
+    expect(instructions).toContain("keep going after the first finding");
+    expect(instructions).toContain("Never merge");
+  });
+
   test("PR reviewer posts one scannable review: verdict heading, spaced summary, inline findings with fixes, folded evidence and nits", () => {
     const instructions = agentTemplateByKey("pr-reviewer")?.instructions ?? "";
     const step = (n: number) => {
@@ -183,7 +203,7 @@ describe("ready-made agents", () => {
     expect(post).toContain("No praise");
     // What only a person can do is a checklist, and the evidence is folded away.
     expect(post).toContain("**Before merge**: a task list (- [ ])");
-    expect(post).toContain("a table with one row per Critical and Bug finding still open");
+    expect(post).toContain("a table with one row per posted Critical and Bug finding still open");
     expect(post).toContain("<details><summary>What I checked</summary>");
     expect(post).toContain("what you did not run");
     expect(instructions).toContain("say what you need from them in the Before merge list.");
@@ -201,8 +221,8 @@ describe("ready-made agents", () => {
     const rereview = step(7);
     expect(rereview).toContain("On a re-review");
     expect(rereview).toContain("post only new findings");
-    // Earlier open findings still count, so a re-review never reads cleaner than the PR is.
-    expect(rereview).toContain("Base the verdict and counts on every finding still open.");
+    // Earlier open findings it posted still count, so a re-review never reads cleaner than the PR is.
+    expect(rereview).toContain("Base the verdict and counts on every posted finding still open.");
     // A question gets an answer in its thread, not another review.
     expect(instructions).toContain(
       "in the same thread for an inline comment, instead of posting a new review",

@@ -572,6 +572,12 @@ function AgentSetupReviewBody({
   const [nameIssue, setNameIssue] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState("");
   const [addedName, setAddedName] = useState<string | null>(null);
+  // Its focus (the choice's scope), offered quietly after the first look:
+  // closed until Add focus or Edit, saved when the field is left.
+  const [focusOpen, setFocusOpen] = useState(false);
+  const [focusDraft, setFocusDraft] = useState(choice.scope ?? "");
+  const focusCancelled = useRef(false);
+  useEffect(() => setFocusDraft(choice.scope ?? ""), [choice.scope]);
   // What turning it on did, in this view; null when it was found already added.
   const [outcome, setOutcome] = useState<"on" | "no_trigger" | null>(null);
   const [pendingTrigger, setPendingTrigger] = useState<{
@@ -883,6 +889,16 @@ function AgentSetupReviewBody({
 
   const usesGitHub = choice.tools.includes(AGENT_SETUP_GITHUB);
   const slack = toolOf(AGENT_SETUP_SLACK);
+  const saveFocus = () => {
+    setFocusOpen(false);
+    if (focusCancelled.current) {
+      focusCancelled.current = false;
+      setFocusDraft(choice.scope ?? "");
+      return;
+    }
+    const next = focusDraft.trim() || null;
+    if (next !== choice.scope) save({ ...choice, scope: next }, "its focus");
+  };
   return (
     <>
       <section
@@ -992,6 +1008,58 @@ function AgentSetupReviewBody({
                 </p>
               )}
             </div>
+          </div>
+        ) : null}
+        {choice.tools.length > 0 ? (
+          <div className="border-t border-border px-4 pt-3 pb-3" data-review-focus="">
+            <div className="flex min-w-0 items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <h3 className="m-0 text-xs font-medium text-fg-muted">
+                  {focusOpen ? (
+                    <label htmlFor={`agent-setup-focus-${session.id}`}>Focus</label>
+                  ) : (
+                    "Focus"
+                  )}
+                </h3>
+                {focusOpen ? null : (
+                  <p
+                    className={`m-0 pt-1 text-sm ${choice.scope ? "text-fg" : "text-fg-muted"}`}
+                    data-review-focus-summary=""
+                  >
+                    {choice.scope ?? "Everything it can reach"}
+                  </p>
+                )}
+              </div>
+              {focusOpen ? null : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="pointer-coarse:h-11"
+                  data-review-focus-edit=""
+                  onClick={() => setFocusOpen(true)}
+                >
+                  {choice.scope ? "Edit" : "Add focus"}
+                </Button>
+              )}
+            </div>
+            {focusOpen ? (
+              <Input
+                id={`agent-setup-focus-${session.id}`}
+                className="mt-2"
+                autoFocus
+                value={focusDraft}
+                placeholder="Projects, services or areas to look at first"
+                maxLength={500}
+                onChange={(event) => setFocusDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  // Leaving the field saves it (once); Escape leaves it unchanged.
+                  if (event.key === "Escape") focusCancelled.current = true;
+                  if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+                }}
+                onBlur={saveFocus}
+              />
+            ) : null}
           </div>
         ) : null}
         {guardrails.length > 0 ? (

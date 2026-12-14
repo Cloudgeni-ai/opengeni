@@ -1593,18 +1593,30 @@ test("an event whose trigger isn't added says so after a reload, and Add its tri
   expect(dialog!.querySelector("[data-agent-trigger-full-form]")).toBeNull();
 });
 
-test("the setup chat asks nothing about scope, and offers to tune it after the first look", () => {
+test("the setup chat asks nothing about scope, and points to the review's focus after the first look", () => {
   const instructions = model.agentSetupTemplateInstructions({
     template: { name: "Optimizer", instructions: "Find improvements." },
-    choice: { ...(WEEKLY as object), tools: ["github.com"], scope: "Payments" } as never,
+    choice: { ...(WEEKLY as object), tools: ["github.com"] } as never,
     events: [],
     tools: [],
   });
   expect(instructions).not.toContain("request_human_input");
   expect(instructions).toContain("Don't ask about its scope or priorities");
   expect(instructions).toContain("The review under this chat is where they pick its repositories");
-  expect(instructions).toContain("After the first look, offer in one sentence to tune");
-  expect(instructions).not.toContain("Payments");
+  // Only the review saves a focus: the chat points there, and doesn't offer to tune it itself.
+  expect(instructions).toContain(
+    "they can add a focus in the review under this chat; only what is saved there is kept.",
+  );
+  expect(instructions).not.toContain("offer in one sentence to tune");
+  expect(instructions).not.toContain("focus on:");
+  // A focus saved in the review (and kept through Change) reaches the next chat.
+  const focused = model.agentSetupTemplateInstructions({
+    template: { name: "Optimizer", instructions: "Find improvements." },
+    choice: { ...(WEEKLY as object), tools: ["github.com"], scope: "Payments" } as never,
+    events: [],
+    tools: [],
+  });
+  expect(focused).toContain("- They asked it to focus on: Payments");
   // A reviewer's posting level is said once.
   const reviewing = model.agentSetupTemplateInstructions({
     template: { name: "PR reviewer", instructions: "Review." },
@@ -1613,6 +1625,71 @@ test("the setup chat asks nothing about scope, and offers to tune it after the f
     tools: [],
   });
   expect(reviewing).toContain("- It posts critical issues and bugs.");
+});
+
+test("after the first look the review offers a focus, closed until asked, saved when left", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const focus = container.querySelector<HTMLElement>("[data-review-focus]")!;
+  expect(focus.querySelector("h3")?.textContent).toBe("Focus");
+  expect(focus.querySelector("[data-review-focus-summary]")?.textContent).toBe(
+    "Everything it can reach",
+  );
+  expect(focus.querySelector("input")).toBeNull();
+  const edit = () => focus.querySelector<HTMLElement>("[data-review-focus-edit]")!;
+  expect(edit().textContent).toBe("Add focus");
+  // Escape leaves it as it was, and saves nothing.
+  await act(async () => edit().click());
+  let input = focus.querySelector<HTMLInputElement>("input")!;
+  await act(async () => setInputValue(input, "Ignored"));
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  await flush();
+  expect(client.calls.some((call) => call[0] === "updateAgentSetup")).toBe(false);
+  expect(focus.querySelector("[data-review-focus-summary]")?.textContent).toBe(
+    "Everything it can reach",
+  );
+  // Enter saves it once, on the server, as the choice's scope.
+  await act(async () => edit().click());
+  input = focus.querySelector<HTMLInputElement>("input")!;
+  expect(input.value).toBe("");
+  await act(async () => setInputValue(input, "  Payments API  "));
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await flush();
+  const saves = client.calls.filter((call) => call[0] === "updateAgentSetup");
+  expect(saves).toHaveLength(1);
+  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
+  expect(focus.querySelector("[data-review-focus-summary]")?.textContent).toBe("Payments API");
+  expect(edit().textContent).toBe("Edit");
+});
+
+test("a chat without tools has no first look, so its review offers no focus", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const none = { ...WEEKLY, tools: [] };
+  withSetupServer(client, none);
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(none)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelector("[data-agent-setup-review]")).not.toBeNull();
+  expect(container.querySelector("[data-review-focus]")).toBeNull();
 });
 
 test("tools that fit a source only by a word in their name are suggested, never chosen", () => {
@@ -1716,6 +1793,8 @@ test("a chosen tool that isn't connected connects from the card, and the choices
   const connect = card.querySelector<HTMLButtonElement>("[data-setup-connect='neon.com']")!;
   expect(connect.textContent).toBe("Connect");
   expect(connect.getAttribute("aria-label")).toBe("Connect Neon Postgres");
+  // As tall as the rows' other controls on a touch screen (44px).
+  expect(connect.className).toContain("pointer-coarse:h-11");
   await act(async () => connect.click());
   expect(connects).toEqual(["neon.com"]);
   // Back from signing in: the same choices, Neon included.

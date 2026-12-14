@@ -507,8 +507,8 @@ function connectLines(missing: readonly AgentSetupTool[]): string[] {
 /**
  * The setup chat's hidden instructions for a ready-made agent: connect only
  * what is missing, ask nothing about scope or priorities, take a read-only
- * first look with only the chosen tools, offer to tune it after that, and
- * leave turning it on to the review.
+ * first look with only the chosen tools, point to the review's focus after
+ * that, and leave turning it on to the review.
  */
 export function agentSetupTemplateInstructions(input: {
   template: Pick<AgentTemplate, "name" | "instructions">;
@@ -539,9 +539,10 @@ export function agentSetupTemplateInstructions(input: {
           repositories.length > 0
             ? `- It looks at these repositories: ${namesList(repositories)}.`
             : "",
+          choice.scope ? `- They asked it to focus on: ${choice.scope}` : "",
           "- Don't ask about its scope or priorities: it works on everything its tools reach. The review under this chat is where they pick its repositories.",
           "- Then take a first look as this agent and report what you found in a short message. Read only: open no pull requests or issues, post no messages and change nothing, even where its job says it does; it does that once it's turned on.",
-          "- After the first look, offer in one sentence to tune what it focuses on.",
+          "- After the first look, say in one sentence that they can add a focus in the review under this chat; only what is saved there is kept.",
         ]
       : []),
     "- Don't create agents, automations, schedules or triggers, and don't turn anything on: the app shows the person a review with Turn on when you finish.",

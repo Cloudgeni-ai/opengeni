@@ -247,7 +247,7 @@ describe("guided agent setup", () => {
 
   test("each posting level adds one paragraph before the scope; none adds nothing", () => {
     const shared =
-      "This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. It doesn't change whether you approve or merge.";
+      "This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. Findings you leave out still count when you decide whether to approve.";
     const levels = {
       critical: "only Critical findings",
       bugs: "only Critical and Bug findings, no nits",

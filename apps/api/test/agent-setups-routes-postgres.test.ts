@@ -631,7 +631,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
         return on.json.agent.instructions as string;
       };
       const posted = (words: string) =>
-        `\n\nWhat to post: review as thoroughly as always, then post ${words}. This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. It doesn't change whether you approve or merge.`;
+        `\n\nWhat to post: review as thoroughly as always, then post ${words}. This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. Findings you leave out still count when you decide whether to approve.`;
       const base = reviewer.instructions.trim();
       expect(await turnOn("pr-reviewer", "critical")).toBe(base + posted("only Critical findings"));
       expect(await turnOn("pr-reviewer", "critical", "all")).toBe(

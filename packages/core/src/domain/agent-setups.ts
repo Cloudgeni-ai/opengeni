@@ -240,7 +240,7 @@ export function agentSetupInstructions(
   const paragraphs = [instructions.trim()];
   if (posts) {
     paragraphs.push(
-      `What to post: review as thoroughly as always, then post ${POSTS_WORDS[posts]}. This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. It doesn't change whether you approve or merge.`,
+      `What to post: review as thoroughly as always, then post ${POSTS_WORDS[posts]}. This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. Findings you leave out still count when you decide whether to approve.`,
     );
   }
   const words = scope?.trim();

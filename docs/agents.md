@@ -1040,7 +1040,10 @@ should do" box, then the Ready-made cards). Code:
   `setup.posts`): **Critical issues only**, **Critical issues and bugs** (the
   default) or **Everything, including nits**. It reviews everything either
   way; the choice is kept as `posts` and written into its Instructions at
-  Turn on.
+  Turn on. Its verdict, findings table and counts, on a first review and a
+  re-review, cover only what it posts; with a limit and nothing open at that
+  level the verdict is "No findings at this level", and findings it leaves
+  out still count when it decides whether to approve.
 - **Where should it report?** When it runs on its own: **In Opengeni** by
   default, or also to a Slack channel (**Also post to Slack**).
 - **Continue** starts an ordinary chat (`context.startSession`, the
@@ -1070,7 +1073,8 @@ should do" box, then the Ready-made cards). Code:
   not cloud access: the chat can use the workspace's default cloud identity,
   and only its instructions ask it to change nothing there. The chat doesn't ask
   about scope or priorities: the review is where repositories are chosen, and
-  after its first look it offers in one sentence to tune what it focuses on. A
+  after its first look it says in one sentence that a focus can be added in
+  the review (only what is saved there is kept). A
   described agent follows the bundled `agents` Skill with exactly the chosen
   trigger; it is saved when the person confirms there, as before. Its tools
   reach that Skill as words: only the setup chat itself runs under the
@@ -1080,7 +1084,10 @@ should do" box, then the Ready-made cards). Code:
   creator sees a review under the chat: **How <agent> runs**, when it runs,
   what it uses (Connected or Not connected, Slack updates as their own row),
   **Repositories it looks at** when it uses GitHub, **What it posts** for PR
-  reviewer, its template's **Approvals** for the tools it uses
+  reviewer, **Focus** (closed, "Everything it can reach", until **Add focus**;
+  saved as `scope` when the field is left, kept through Change, and written
+  as "What to look at" at Turn on; only for a chat with tools), its
+  template's **Approvals** for the tools it uses
   (Allow / Ask first / Block, from `setup.wontDoWithoutAsking`, kept per
   guardrail), and **Turn on**. Each change there is saved on the server.
   **Change** reopens the card with the choices kept, saves them, then sends
