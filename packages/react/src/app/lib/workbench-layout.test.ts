@@ -22,6 +22,7 @@ import {
   panesInPageOrder,
   parseLayout,
   parseStoredWorkbench,
+  placeInWhole,
   removePane,
   replaceItem,
   resizeSplit,
@@ -29,6 +30,7 @@ import {
   swapPanes,
   zoneAt,
   zoneRect,
+  type DropZone,
   type Edge,
   type LayoutNode,
   type PaneItem,
@@ -444,6 +446,96 @@ describe("sizes", () => {
     const back = carrySizes(saved, resizeSplit(shown, shown.id, asked));
     expect(shape(back)).toBe(shape(saved));
     expect(sizesOf(fitToRoom(back, 500, 700))).toEqual(asked);
+  });
+
+  test("a placement in a smaller window shows exactly as on screen, keeping hidden panes where it can", () => {
+    const room = { width: 1231, height: 600 };
+    const saved: LayoutNode = {
+      type: "split",
+      id: "r",
+      direction: "row",
+      children: [
+        SINGLE_PAGE,
+        leaf("p2", chat(CHAT_A)),
+        leaf("p1", chat(CHAT_B)),
+        leaf("p0", chat(CHAT_C)),
+      ],
+      sizes: [0.22, 0.25, 0.43, 0.1],
+    };
+    const move = (tree: LayoutNode) => movePane(tree, PAGE_PANE_ID, "p1", "left");
+    const placed = placeInWhole(saved, room, move);
+    const onScreen = move(fitToRoom(saved, room.width, room.height));
+    expect(shape(placed)).toBe("row(p2,P,p1,p0)");
+    const px = (tree: LayoutNode) =>
+      layoutRects(tree, room.width, room.height).panes.map(
+        (pane) => `${pane.id}:${Math.round(pane.x)}+${Math.round(pane.width)}`,
+      );
+    expect(px(fitToRoom(placed, room.width, room.height))).toEqual(px(onScreen));
+
+    let seed = 11;
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed / 2_147_483_648;
+    };
+    const edges: Edge[] = ["left", "right", "top", "bottom"];
+    const zones: DropZone[] = [...edges, "center"];
+    let keptHidden = 0;
+    for (let round = 0; round < 600; round += 1) {
+      let layout: LayoutNode = SINGLE_PAGE;
+      const count = 3 + Math.floor(random() * 4);
+      for (let index = 1; index < count; index += 1) {
+        const all = leaves(layout);
+        const target = all[Math.floor(random() * all.length)]!.id;
+        layout =
+          splitPane(
+            layout,
+            target,
+            edges[Math.floor(random() * 4)]!,
+            leaf(`p${index}`, chat(CHAT_A)),
+          ) ?? layout;
+      }
+      layout = resizeSplit(
+        layout,
+        layout.id,
+        layout.type === "split" ? layout.sizes.map(() => 0.2 + random()) : [],
+      );
+      const size = {
+        width: 400 + Math.floor(random() * 1600),
+        height: 300 + Math.floor(random() * 900),
+      };
+      const shown = fitToRoom(layout, size.width, size.height);
+      const visible = leaves(shown);
+      if (visible.length < 2) continue;
+      const a = visible[Math.floor(random() * visible.length)]!.id;
+      const b = visible[Math.floor(random() * visible.length)]!.id;
+      const kind = Math.floor(random() * 3);
+      const zone = zones[Math.floor(random() * 5)]!;
+      const edge = edges[Math.floor(random() * 4)]!;
+      const edit =
+        kind === 0
+          ? (tree: LayoutNode) => movePane(tree, a, b, zone)
+          : kind === 1
+            ? (tree: LayoutNode) => splitPane(tree, b, edge, leaf("new", chat(CHAT_B)))
+            : (tree: LayoutNode) => replaceItem(tree, b, chat(CHAT_C));
+      const expected = edit(shown);
+      if (!expected || !fits(expected, size.width, size.height)) continue;
+      const result = placeInWhole(layout, size, edit);
+      const fitted = fitToRoom(result, size.width, size.height);
+      const want = layoutRects(expected, size.width, size.height).panes;
+      const got = layoutRects(fitted, size.width, size.height).panes;
+      expect(got.map((pane) => pane.id).sort()).toEqual(want.map((pane) => pane.id).sort());
+      for (const pane of want) {
+        const other = got.find((each) => each.id === pane.id)!;
+        expect(Math.abs(other.x - pane.x) + Math.abs(other.width - pane.width)).toBeLessThanOrEqual(
+          2,
+        );
+        expect(
+          Math.abs(other.y - pane.y) + Math.abs(other.height - pane.height),
+        ).toBeLessThanOrEqual(2);
+      }
+      if (leaves(result).length > leaves(fitted).length) keptHidden += 1;
+    }
+    expect(keptHidden).toBeGreaterThan(20);
   });
 });
 

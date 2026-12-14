@@ -323,6 +323,45 @@ export function fitToRoom(root: LayoutNode, width: number, height: number): Layo
   return current === root ? root : tidy(current);
 }
 
+/**
+ * Applies a placement (adding, moving or replacing a pane) to the whole
+ * saved arrangement when the window then shows exactly what placing it on
+ * screen would, the same panes in the same places; otherwise to what's on
+ * screen, the panes the window hides giving way. Either way what was placed
+ * shows where it was put. Null from `edit` changes nothing.
+ */
+export function placeInWhole(
+  whole: LayoutNode,
+  room: { width: number; height: number } | null,
+  edit: (tree: LayoutNode) => LayoutNode | null,
+): LayoutNode {
+  if (!room) return edit(whole) ?? whole;
+  const shown = fitToRoom(whole, room.width, room.height);
+  const onScreen = edit(shown);
+  if (!onScreen) return whole;
+  if (shown === whole) return onScreen;
+  const edited = edit(whole);
+  if (!edited || leaves(edited).length > MAX_PANES) return onScreen;
+  // Shares as placed: a moved pane's old share went to a neighbour the
+  // window may hide, which fitting would otherwise hand on differently.
+  const kept = carrySizes(edited, onScreen);
+  const want = layoutRects(onScreen, room.width, room.height).panes;
+  const got = layoutRects(fitToRoom(kept, room.width, room.height), room.width, room.height).panes;
+  const same =
+    want.length === got.length &&
+    want.every((pane) => {
+      const other = got.find((each) => each.id === pane.id);
+      return (
+        other !== undefined &&
+        Math.abs(other.x - pane.x) <= 1 &&
+        Math.abs(other.y - pane.y) <= 1 &&
+        Math.abs(other.width - pane.width) <= 1 &&
+        Math.abs(other.height - pane.height) <= 1
+      );
+    });
+  return same ? kept : onScreen;
+}
+
 /** Whether another pane can be added: below the cap and still fitting. */
 export function canAddPane(
   next: LayoutNode | null,

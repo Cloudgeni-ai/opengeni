@@ -29,12 +29,12 @@ import {
   followRoute,
   isEntityId,
   isSingle,
-  MAX_PANES,
   leafWithItem,
   leaves,
   movePane as moveLayoutPane,
   newNodeId,
   parseStoredWorkbench,
+  placeInWhole,
   removePane,
   replaceItem,
   withoutItem,
@@ -301,25 +301,7 @@ export function WorkbenchProvider(props: {
   // placed shows where it was put, and no item is ever in two panes.
   const place = useCallback(
     (edit: (tree: LayoutNode) => LayoutNode | null) => {
-      change(
-        (whole) => {
-          const size = roomRef.current;
-          const fit = (tree: LayoutNode) =>
-            size ? fitToRoom(tree, size.width, size.height) : tree;
-          const onScreen = edit(fit(whole));
-          if (!onScreen) return whole;
-          const kept = edit(whole);
-          const ids = (tree: LayoutNode) =>
-            leaves(tree)
-              .map((each) => each.id)
-              .sort()
-              .join();
-          if (kept && leaves(kept).length <= MAX_PANES && ids(fit(kept)) === ids(onScreen))
-            return kept;
-          return onScreen;
-        },
-        { whole: true },
-      );
+      change((whole) => placeInWhole(whole, roomRef.current, edit), { whole: true });
     },
     [change],
   );
