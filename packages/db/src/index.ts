@@ -84,10 +84,8 @@ export {
   enqueueScheduledTaskScheduleReconciliation,
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
-  enqueueCreatedScheduledTaskScheduleRegistration,
   pendingScheduledTaskScheduleReconciliationId,
   discardScheduledTaskScheduleReconciliation,
-  SCHEDULED_TASK_CREATED_REGISTRATION_GRACE_SECONDS,
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
 export * from "./scheduled-task-run-summaries";

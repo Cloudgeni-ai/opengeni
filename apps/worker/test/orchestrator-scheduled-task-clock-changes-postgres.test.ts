@@ -146,24 +146,32 @@ type FireResult = { action: string; reason?: string; runId?: string };
 
 /** Run one fire the engine started, as its job does: the workflow id is the producer key. */
 async function fire(task: ScheduledTask, workflowId: string): Promise<FireResult> {
+  const clockRevision = startedClockRevisions.get(workflowId);
   return (await scheduler().dispatchScheduledTaskRun({
     workspaceId: task.workspaceId,
     taskId: task.id,
     triggerType: "scheduled",
     producerKey: workflowId,
+    ...(clockRevision === undefined ? {} : { clockRevision }),
   })) as FireResult;
 }
 
 const runCount = async (task: ScheduledTask) =>
   (await listScheduledTaskRuns(client.db, task.workspaceId, task.id)).length;
 
+/** The clock revision each fire the engine started carries in its input. */
+const startedClockRevisions = new Map<string, number>();
+
 /** Job queue stand-in: records the fires the engine starts; nothing is running. */
 function recordingJobs() {
   const started: string[] = [];
   const jobs = {
-    async startWorkflow(request: { workflowId: string }) {
+    async startWorkflow(request: { workflowId: string; input?: { clockRevision?: number } }) {
       if (started.includes(request.workflowId)) return "already_started";
       started.push(request.workflowId);
+      if (request.input?.clockRevision !== undefined) {
+        startedClockRevisions.set(request.workflowId, request.input.clockRevision);
+      }
       return "started";
     },
     async latestRun(workflowId: string) {
@@ -532,8 +540,11 @@ describe("schedule edits", () => {
       });
       await saveScheduledTaskOrchestration(tx, applied.row);
     });
-    // The queued fire runs now, against the edited schedule.
-    expect(await fire(task, started[1]!)).toMatchObject({ action: "handed_off" });
+    // The queued fire, processed now, belongs to the old schedule.
+    expect(await fire(task, started[1]!)).toEqual({
+      action: "blocked",
+      reason: "scheduled_fire_obsolete",
+    });
 
     await tick(task, jobs, Date.parse(input.nextIso) + 30_000);
     expect(
@@ -544,7 +555,7 @@ describe("schedule edits", () => {
     ).toEqual([new Date(input.nextIso).toISOString()]);
     // The new time is a run of its own, not the queued fire's.
     expect(await fire(task, started[2]!)).toMatchObject({ action: "handed_off" });
-    expect(await runCount(task)).toBe(3);
+    expect(await runCount(task)).toBe(2);
   }
 
   test("a fire of the earlier time processed after an edit leaves the new time's run", async () => {

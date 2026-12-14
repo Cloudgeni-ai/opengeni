@@ -12,6 +12,7 @@ import {
   createDb,
   listScheduledTaskRuns,
   markScheduledTaskTemporalSpecSynced,
+  readScheduledTaskClockRevision,
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
@@ -125,14 +126,19 @@ function fireKey(task: ScheduledTask, firedAt: Date): string {
   return `${task.temporalScheduleId}-workflow-${firedAt.toISOString().replace(/\.\d{3}Z$/, "Z")}`;
 }
 
-function fire(task: ScheduledTask, firedAt: Date) {
+function fire(task: ScheduledTask, firedAt: Date, clockRevision?: number) {
   return scheduler().dispatchScheduledTaskRun({
     workspaceId: task.workspaceId,
     taskId: task.id,
     triggerType: "scheduled",
     producerKey: fireKey(task, firedAt),
+    ...(clockRevision === undefined ? {} : { clockRevision }),
   });
 }
+
+/** The clock revision the edited task's Temporal schedule carries in its fires. */
+const currentClockRevision = (task: ScheduledTask) =>
+  readScheduledTaskClockRevision(client.db, { workspaceId: task.workspaceId, taskId: task.id });
 
 async function runCount(task: ScheduledTask) {
   return (await listScheduledTaskRuns(client.db, task.workspaceId, task.id)).length;
@@ -340,15 +346,16 @@ test("a fire of the earlier time processed after an edit leaves the new time's r
   await updateScheduledTask(client.db, task.workspaceId, task.id, {
     schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 15, minute: 0 },
   });
-  // The queued 09:00 fire runs now, against the edited schedule.
-  expect(await fire(task, new Date("2027-06-15T07:00:00Z"))).toMatchObject({
-    action: "handed_off",
+  // The queued 09:00 fire, processed now, belongs to the old schedule.
+  expect(await fire(task, new Date("2027-06-15T07:00:00Z"))).toEqual({
+    action: "blocked",
+    reason: "scheduled_fire_obsolete",
   });
   // 15:00 is a run of its own, not the queued 09:00 fire's.
-  expect(await fire(task, new Date("2027-06-15T13:00:00Z"))).toMatchObject({
-    action: "handed_off",
-  });
-  expect(await runCount(task)).toBe(3);
+  expect(
+    await fire(task, new Date("2027-06-15T13:00:00Z"), await currentClockRevision(task)),
+  ).toMatchObject({ action: "handed_off" });
+  expect(await runCount(task)).toBe(2);
 }, 180_000);
 
 test("on the day the clocks go back, a fire of the earlier time leaves the new time's run", async () => {
@@ -362,15 +369,16 @@ test("on the day the clocks go back, a fire of the earlier time leaves the new t
   await updateScheduledTask(client.db, task.workspaceId, task.id, {
     schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 2 },
   });
-  // The queued 09:01 fire runs now, against the edited schedule.
-  expect(await fire(task, new Date("2027-10-31T08:01:00Z"))).toMatchObject({
-    action: "handed_off",
+  // The queued 09:01 fire, processed now, belongs to the old schedule.
+  expect(await fire(task, new Date("2027-10-31T08:01:00Z"))).toEqual({
+    action: "blocked",
+    reason: "scheduled_fire_obsolete",
   });
   // 09:02 is a run of its own, not the queued 09:01 fire's.
-  expect(await fire(task, new Date("2027-10-31T08:02:00Z"))).toMatchObject({
-    action: "handed_off",
-  });
-  expect(await runCount(task)).toBe(3);
+  expect(
+    await fire(task, new Date("2027-10-31T08:02:00Z"), await currentClockRevision(task)),
+  ).toMatchObject({ action: "handed_off" });
+  expect(await runCount(task)).toBe(2);
 }, 180_000);
 
 test("a calendar fire asks for its Temporal spec to be written again until it is", async () => {

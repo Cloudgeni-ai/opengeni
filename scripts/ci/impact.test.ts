@@ -1444,7 +1444,8 @@ describe("orchestrator fault-injection selection", () => {
     ])
       expect([path, createImpactPlan([path]).faultInjectionRequired]).toEqual([path, true]);
     for (const path of [
-      "packages/db/src/index.ts",
+      // (packages/db/src/index.ts reads scheduled_task_fire_state since main's #8936.)
+      "packages/db/src/raw-rows.ts",
       "packages/db/drizzle/0977_baseline_01.sql",
       // Tests that use the orchestrator do not change it; CI planning names its tables.
       "test/integration/worker-restart.integration.ts",

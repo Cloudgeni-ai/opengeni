@@ -62,7 +62,6 @@ import {
   deleteScheduledTask,
   acknowledgeScheduledTaskScheduleReconciliation,
   discardScheduledTaskScheduleReconciliation,
-  enqueueCreatedScheduledTaskScheduleRegistration,
   enqueueScheduledTaskScheduleReconciliation,
   pendingScheduledTaskScheduleReconciliationId,
   wakeScheduledTaskEventSubscriptions,
@@ -869,9 +868,9 @@ export async function createValidatedScheduledTask(input: {
         ...(creatorLocked ? { creatorLocked } : {}),
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
       });
-      // Committed with the row, so a schedule the request never registers
-      // (a stopped process, a lost answer) is still registered by the pump.
-      await enqueueCreatedScheduledTaskScheduleRegistration(transaction, task);
+      // createScheduledTask commits the schedule's registration entry with
+      // the row, so a schedule the request never registers (a stopped
+      // process, a lost answer) is still registered by the pump.
       await recordScheduledTaskAccountChoiceChanges(transaction, {
         grant: input.grant,
         taskId: task.id,

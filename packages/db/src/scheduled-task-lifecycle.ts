@@ -103,41 +103,6 @@ export async function enqueueScheduledTaskScheduleReconciliation(
   if (rows.length !== 1) throw new Error("Scheduled task not found for schedule reconciliation");
 }
 
-/**
- * How long a new task's registration entry waits before the lifecycle pump
- * takes it: the creating request normally registers the schedule within its
- * own write deadlines and settles the entry itself.
- */
-export const SCHEDULED_TASK_CREATED_REGISTRATION_GRACE_SECONDS = 30;
-
-/**
- * Commit a new task's schedule registration with its row (transactional
- * outbox). The creating request registers the schedule right after the commit
- * and settles this entry; when it never gets there (the process stopped, the
- * write failed after the commit, the answer was lost), the lifecycle pump
- * registers the schedule from the saved row instead. A manual task has no
- * schedule to register. Never replaces a newer entry for the task.
- */
-export async function enqueueCreatedScheduledTaskScheduleRegistration(
-  db: Database,
-  task: {
-    id: string;
-    accountId: string;
-    workspaceId: string;
-    temporalScheduleId: string;
-    schedule: { type: string };
-  },
-): Promise<void> {
-  if (task.schedule.type === "manual") return;
-  await withWorkspaceRls(db, task.workspaceId, (scopedDb) =>
-    scopedDb.execute(sql`
-      insert into scheduled_task_schedule_outbox(account_id, workspace_id, temporal_schedule_id, task_id, next_attempt_at)
-      values (${task.accountId}, ${task.workspaceId}, ${task.temporalScheduleId}, ${task.id},
-        now() + make_interval(secs => ${SCHEDULED_TASK_CREATED_REGISTRATION_GRACE_SECONDS}))
-      on conflict (task_id) do nothing`),
-  );
-}
-
 /** The task's pending reconciliation entry id, or null when none is queued. */
 export async function pendingScheduledTaskScheduleReconciliationId(
   db: Database,

@@ -629,6 +629,21 @@ test("a refused edit is undone and reported, not kept as a silent pending retry"
   expect((await getScheduledTask(client.db, workspace.workspaceId, original.id))?.schedule).toEqual(
     original.schedule,
   );
+  // What is left to write is the restored schedule under its new clock
+  // revision (the restore is a save with its own receipt), not the edit.
+  const installed: ScheduledTask[] = [];
+  const up = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (current) => {
+      installed.push(current);
+    },
+    remove: async () => {},
+  });
+  await reconcileExhaustedScheduledTasks({ db: client.db, sync: (pending) => up.sync(pending) });
+  expect(installed.filter((current) => current.id === original.id).map((t) => t.schedule)).toEqual([
+    original.schedule,
+  ]);
   expect(await outboxEntries(original.id)).toBe(0);
 });
 
@@ -719,10 +734,10 @@ test("a refused pause whose retry cannot be queued still answers paused", async 
 test("a created task whose schedule the request never registered is registered by the pump", async () => {
   if (!available) return;
   const created = await createdThroughTheApi();
-  // The create's registration is committed with the row, not yet due: the
-  // request itself registers the schedule first.
+  // The create's registration entry is committed with the row (main #8936:
+  // every save has its own receipt, due at once).
   expect(await outboxEntries(created.id)).toBe(1);
-  expect(await pendingReconciliations(created.id)).toHaveLength(0);
+  expect(await pendingReconciliations(created.id)).toHaveLength(1);
 
   // The request stops before Temporal answers (a lost answer, a stopped
   // process, a failed commit): the saved task has no schedule yet.
