@@ -1667,8 +1667,9 @@ export class AgentSetupTriggerBusyError extends Error {
 /**
  * Claims a guided setup chat's trigger for `claimId` until `leaseMs` from now
  * (database time), kept on its record as `triggerClaim`. True when claimed:
- * no claim stood, or the one that did has run out. One short statement, so
- * no connection is held while the claim stands.
+ * no claim stood, or the one that did has run out or ends later than any
+ * lease could (one written with the chat, not by a Turn on). One short
+ * statement, so no connection is held while the claim stands.
  */
 export async function claimSessionAgentSetupTrigger(
   db: Database,
@@ -1687,7 +1688,9 @@ export async function claimSessionAgentSetupTrigger(
           and (coalesce(jsonb_typeof(metadata -> 'agentSetup' -> 'triggerClaim' -> 'until'), 'null')
               <> 'number'
             or (metadata -> 'agentSetup' -> 'triggerClaim' ->> 'until')::numeric
-              <= floor(extract(epoch from clock_timestamp()) * 1000))
+              <= floor(extract(epoch from clock_timestamp()) * 1000)
+            or (metadata -> 'agentSetup' -> 'triggerClaim' ->> 'until')::numeric
+              > floor(extract(epoch from clock_timestamp()) * 1000) + ${leaseMs}::bigint)
         returning id::text as id`,
     ),
   );
