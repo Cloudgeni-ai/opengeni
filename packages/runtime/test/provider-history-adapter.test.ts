@@ -15,6 +15,7 @@ import {
   isToolDisclosureText,
   MACHINE_CONTINUATION_TEXT,
   projectHistoryForProvider,
+  requestToolRouter,
   ProviderHistoryIncompatibleError,
   responsesRouteDeclaresAdditionalTools,
   responsesRouteHoistsSystemMessages,
@@ -70,35 +71,58 @@ describe("tool disclosure projection", () => {
     expect(projectHistoryForProvider(history, "responses")).toEqual(projected);
   });
 
-  test("a native search request reads a tool_invoke-only declaration as a native one", () => {
+  test("a tool_invoke-only declaration is sent as recorded only to a request that declares tool_invoke", () => {
     const invokeOnly = toolDisclosureItem([OBSERVE], { viaToolInvoke: true, invokeOnly: true });
     const native = toolDisclosureItem([OBSERVE], { viaToolInvoke: false });
-    const content = (item: Record<string, unknown>, options = {}) =>
-      (
-        projectHistoryForProvider([item], "responses", options)[0] as {
-          providerData: { content: unknown };
-        }
-      ).providerData.content;
-    // The request has no tool_invoke, and it binds a call by name.
-    expect(content(invokeOnly, { nativeToolSearch: true })).toBe(native.content);
-    // A generic Responses route keeps the recorded text.
-    expect(content(invokeOnly)).toBe(invokeOnly.content);
-    // The earlier text also offered the call by name: sent as recorded.
-    expect(content(disclosure, { nativeToolSearch: true })).toBe(disclosure.content);
+    const fn = (name: string) => ({ type: "function", name });
+    const generic = requestToolRouter([fn("tool_search"), fn("tool_invoke")]);
+    const nativeSearch = requestToolRouter([
+      { type: "hosted_tool", providerData: { type: "tool_search" } },
+    ]);
+    const declared = requestToolRouter([fn(String(OBSERVE.name)), fn("exec_command")]);
+    const undeclared = requestToolRouter([fn("exec_command")]);
+    expect(generic).toEqual({ kind: "tool_invoke" });
+    expect(nativeSearch).toEqual({ kind: "native_search" });
+    expect(declared.kind).toBe("none");
+    const byName = `These tools are now available: ${String(OBSERVE.name)}. Call them by name.`;
+    const text = (item: Record<string, unknown>) =>
+      typeof item.content === "string"
+        ? item.content
+        : (item.providerData as { content: unknown }).content;
+    for (const api of ["responses", "chat", "anthropic-messages"] as const) {
+      const sent = (item: Record<string, unknown>, options = {}) =>
+        projectHistoryForProvider([item], api, options).map(text);
+      // No router given, or a generic request: the recorded text.
+      expect(sent(invokeOnly)).toEqual([invokeOnly.content]);
+      expect(sent(invokeOnly, { toolRouter: generic })).toEqual([invokeOnly.content]);
+      // Native search has no tool_invoke, and it binds a call by name.
+      expect(sent(invokeOnly, { toolRouter: nativeSearch })).toEqual([native.content]);
+      // No router: the request declares the tool itself, or the notice is left out.
+      expect(sent(invokeOnly, { toolRouter: declared })).toEqual([byName]);
+      expect(sent(invokeOnly, { toolRouter: undeclared })).toEqual([]);
+      // The earlier text also offered the call by name: sent as recorded.
+      for (const toolRouter of [nativeSearch, declared, undeclared])
+        expect(sent(disclosure, { toolRouter })).toEqual([disclosure.content]);
+    }
+    expect(isToolDisclosureText(byName)).toBe(true);
     // A hoisting route's machine-origin user message carries the same text.
     const hoisted = projectHistoryForProvider(
       [{ type: "message", role: "user", content: "open the page" }, invokeOnly],
       "responses",
-      { nativeToolSearch: true, runtimeNoticesAsMachineInput: true },
+      { toolRouter: nativeSearch, runtimeNoticesAsMachineInput: true },
     )[1] as { role: string; content: string };
     expect(hoisted.role).toBe("user");
     expect(hoisted.content).toEndWith(String(native.content));
-    // Chat and Claude requests are generic: they keep tool_invoke.
-    for (const api of ["chat", "anthropic-messages"] as const) {
-      expect(
-        (projectHistoryForProvider([invokeOnly], api)[0] as { content: unknown }).content,
-      ).toBe(invokeOnly.content);
-    }
+    // A route that declares the tools natively ignores the text.
+    expect(
+      projectHistoryForProvider([invokeOnly], "responses", {
+        toolRouter: undeclared,
+        declaresAdditionalTools: true,
+      })[0],
+    ).toEqual({
+      type: "unknown",
+      providerData: { type: "additional_tools", role: "developer", tools: [OBSERVE] },
+    });
   });
 
   test("only verified Responses routes receive additional_tools", () => {

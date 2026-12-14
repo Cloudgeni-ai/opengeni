@@ -36,12 +36,16 @@ provider does pass through is still bound, so nothing that worked stops working.
   the new text, the first time it is loaded again. A chat whose system prompt
   and tool descriptions are still the earlier ones would otherwise never read
   the new instruction for that tool. The earlier message stays as sent.
-  A native-search Responses request has no `tool_invoke`. When a chat switches
-  to such a route, a message recorded with the new text is shown there in the
-  native form ("These tools are now available: ... Load them with tool_search
-  using names ..., then call them by name."), since that route binds a call by
-  name. The stored marker is unchanged, and a generic route still gets the
-  recorded text.
+  The new text is true only for a request that declares `tool_invoke`, so every
+  adapter (Responses, Chat, Claude) reads the request's own tool list before
+  sending a message recorded with it. A native-search request, which a chat
+  reaches by switching model, gets the native form ("These tools are now
+  available: ... Load them with tool_search using names ..., then call them by
+  name."). A request with no router, which a chat without a kept router gets
+  once tool search is turned off, gets "These tools are now available: ...
+  Call them by name." for the tools it declares itself, and no message when it
+  declares none of them. The stored marker is unchanged, and a request that
+  declares `tool_invoke` still gets the recorded text.
 
 Why it is general: it removes an instruction that only works on providers that
 pass undeclared function names through, and keeps the one that works on all of

@@ -44,14 +44,13 @@ export type ProviderHistoryOptions = {
    */
   declaresAdditionalTools?: boolean;
   /**
-   * The Responses request searches tools natively, so it declares no
-   * tool_invoke. A declaration recorded on a generic route that offers
-   * tool_invoke alone (see `toolDisclosureItem`) then gets the native text:
-   * load the tools with tool_search, then call them by name. A chat reaches
-   * this by switching model; the earlier text also offered the call by name
-   * and is sent as recorded.
+   * The router the request being built carries (`requestToolRouter`). A
+   * declaration recorded on a generic route that offers tool_invoke alone
+   * (see `toolDisclosureItem`) is sent as recorded only to a request that
+   * declares tool_invoke (`withDisclosuresForRequestTools`). Omitted keeps
+   * every declaration as recorded.
    */
-  nativeToolSearch?: boolean;
+  toolRouter?: RequestToolRouter;
   /**
    * The session's {@link SearchRecordForm} for earlier hosted searches. Without
    * it, each search keeps the form marked on it, else the original `assistant`.
@@ -167,22 +166,80 @@ function nativeSearchDisclosureText(names: string[]): string {
   return `${TOOL_DISCLOSURE_TEXT_BY_NAME}${names.join(", ")}. Load them with tool_search using names ${JSON.stringify(names)}, then call them by name.`;
 }
 
+/** How the request being built lets the model reach a tool that is not declared in it. */
+export type RequestToolRouter =
+  /** `tool_invoke` is declared: a generic route. */
+  | { kind: "tool_invoke" }
+  /** The hosted `tool_search` tool is declared: a native search route. */
+  | { kind: "native_search" }
+  /** Neither: no router. `declared` holds the function tools the request declares. */
+  | { kind: "none"; declared: ReadonlySet<string> };
+
+/** Reads {@link RequestToolRouter} from the tools of the request being built. */
+export function requestToolRouter(
+  tools: ReadonlyArray<{
+    type: string;
+    name?: string | undefined;
+    providerData?: Record<string, unknown> | undefined;
+  }>,
+): RequestToolRouter {
+  if (tools.some((tool) => tool.type === "function" && tool.name === "tool_invoke"))
+    return { kind: "tool_invoke" };
+  if (
+    tools.some((tool) => tool.type === "hosted_tool" && tool.providerData?.type === "tool_search")
+  )
+    return { kind: "native_search" };
+  return {
+    kind: "none",
+    declared: new Set(
+      tools.flatMap((tool) =>
+        tool.type === "function" && typeof tool.name === "string" ? [tool.name] : [],
+      ),
+    ),
+  };
+}
+
 /**
- * The text of a tool declaration for a Responses request. A declaration that
- * offers tool_invoke alone names a function a native search request does not
- * have, and forbids the call by name that such a request binds, so there it
- * reads as a native declaration of the same tools.
+ * A declaration that offers tool_invoke alone is true only for a request that
+ * declares tool_invoke. A chat reaches another kind of request by switching to
+ * a native search route, or when the deployment turns tool search off and its
+ * router is not kept. There the same tools read as that request can call
+ * them: loaded with native tool_search, or by name when the request declares
+ * them itself; a declaration none of whose tools the request declares is left
+ * out. Stored history is not changed. The earlier text, which also offered
+ * the call by name, is sent as recorded.
  */
-function responsesDisclosureContent(
-  item: Record<string, unknown>,
-  tools: Record<string, unknown>[],
+function withDisclosuresForRequestTools(
+  items: Array<Record<string, unknown>>,
   options: ProviderHistoryOptions,
-): unknown {
-  return options.nativeToolSearch &&
-    typeof item.content === "string" &&
-    item.content.startsWith(TOOL_DISCLOSURE_TEXT_INVOKE_ONLY)
-    ? nativeSearchDisclosureText(tools.map((tool) => String(tool.name)))
-    : item.content;
+): Array<Record<string, unknown>> {
+  const router = options.toolRouter;
+  // An additional_tools item declares the tools themselves; its text is unused.
+  if (!router || router.kind === "tool_invoke" || options.declaresAdditionalTools) return items;
+  let changed = false;
+  const projected = items.flatMap((item) => {
+    const tools = disclosedTools(item);
+    if (
+      !tools ||
+      typeof item.content !== "string" ||
+      !item.content.startsWith(TOOL_DISCLOSURE_TEXT_INVOKE_ONLY)
+    )
+      return [item];
+    changed = true;
+    const names = tools.map((tool) => String(tool.name));
+    if (router.kind === "native_search")
+      return [{ ...item, content: nativeSearchDisclosureText(names) }];
+    const declared = names.filter((name) => router.declared.has(name));
+    return declared.length > 0
+      ? [
+          {
+            ...item,
+            content: `${TOOL_DISCLOSURE_TEXT_BY_NAME}${declared.join(", ")}. Call them by name.`,
+          },
+        ]
+      : [];
+  });
+  return changed ? projected : items;
 }
 
 function disclosedTools(item: Record<string, unknown>): Record<string, unknown>[] | null {
@@ -633,7 +690,11 @@ export function projectHistoryForProvider(
     projected.length === items.length && projected.every((item, index) => item === items[index])
       ? items
       : projected;
-  return projectWireHistory(withWireValidFunctionCallArguments(input), providerApi, options);
+  return projectWireHistory(
+    withWireValidFunctionCallArguments(withDisclosuresForRequestTools(input, options)),
+    providerApi,
+    options,
+  );
 }
 
 /**
@@ -719,12 +780,8 @@ function projectWireHistory(
     let started = false;
     // Later runtime notices this request sends as user messages.
     const machineNotices = new Set<Record<string, unknown>>();
-    const projected = items.map((canonical): Projected => {
-      const tools = disclosedTools(canonical);
-      const content = tools
-        ? responsesDisclosureContent(canonical, tools, options)
-        : canonical.content;
-      const item = content === canonical.content ? canonical : { ...canonical, content };
+    const projected = items.map((item): Projected => {
+      const tools = disclosedTools(item);
       if (!isSystemMessage(item)) started = true;
       else if (started && options.runtimeNoticesAsMachineInput) {
         const notice = machineOriginNotice(item);
@@ -750,7 +807,7 @@ function projectWireHistory(
             scopedToolCallArtifact(item, options) ??
             foreignReasoning(item, providerApi) ??
             portableChatMetadata(item));
-      changed ||= next !== canonical;
+      changed ||= next !== item;
       return next;
     });
     const wire = changed ? withoutOmittedReasoning(projected) : items;

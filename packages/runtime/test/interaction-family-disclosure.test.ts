@@ -26,7 +26,10 @@ import {
 import { anthropicMessages } from "../src/anthropic-messages";
 import { baseModelInputFilterForSettings } from "../src/model-input";
 import { modelRequestPolicyForProvider } from "../src/model-provider-request-policy";
-import { OpenGeniResponsesModel } from "../src/model-provider-routing";
+import {
+  OpenGeniChatCompletionsModel,
+  OpenGeniResponsesModel,
+} from "../src/model-provider-routing";
 import { ReplayableJsonOpenAI, requestBodyText } from "../src/replayable-json-body";
 import { interactionToolInputJsonSchema } from "../src/interaction-tool-json-schema";
 import { projectHistoryForProvider, TOOL_DISCLOSURE_KEY } from "../src/provider-history-adapter";
@@ -583,5 +586,95 @@ describe("a generic declaration after a switch to native search", () => {
     const { developer } = await nativeRequest(genericLoad(false));
     expect(developer).toHaveLength(1);
     expect(developer[0]).toContain("Call one by its name, or through tool_invoke");
+  });
+
+  /**
+   * Tool search turned off for a chat that keeps no router: the next Chat
+   * Completions request declares the tool itself and has neither control.
+   */
+  async function routerOffChatRequest(history: Array<Record<string, unknown>>, declared: string[]) {
+    const bodies: Array<Record<string, unknown>> = [];
+    const provider = {
+      id: "organization-compatible-test",
+      label: "Compatible",
+      kind: "direct-compatible-organization",
+      api: "chat",
+      builtin: false,
+    } as unknown as ResolvedModelProvider;
+    const client = new ReplayableJsonOpenAI(
+      {
+        apiKey: "fixture-key",
+        baseURL: "https://compatible.example.test/v1",
+        maxRetries: 0,
+        fetch: (async (_url, init) => {
+          bodies.push(JSON.parse(await requestBodyText(init?.body)));
+          const chunk = (delta: unknown, finish: string | null) => ({
+            id: "gen_fixture",
+            object: "chat.completion.chunk",
+            model: "compatible-model",
+            created: 1,
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          });
+          const frames = [chunk({ role: "assistant", content: "Done." }, null), chunk({}, "stop")];
+          return new Response(
+            `${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("")}data: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }) as typeof globalThis.fetch,
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(provider) },
+    );
+    const chat = new OpenGeniChatCompletionsModel(
+      client,
+      "compatible-model",
+      undefined,
+      provider.id,
+    );
+    const agent = new Agent({
+      name: "router-off-test",
+      instructions: "Use tools.",
+      model: "fixture",
+      tools: declared.map((name) => interactionTool(name, [])),
+    });
+    const runner = new Runner({
+      tracingDisabled: true,
+      modelProvider: { getModel: () => chat } satisfies ModelProvider,
+    });
+    const result = await runner.run(agent, history as never, {
+      stream: true,
+      historyOwnership: "external",
+      maxTurns: 2,
+      callModelInputFilter: baseModelInputFilterForSettings(
+        testSettings({ sandboxBackend: "none" }),
+      ),
+    });
+    for await (const _event of result.toStream()) void _event;
+    await result.completed;
+    expect(bodies).toHaveLength(1);
+    const body = bodies[0]!;
+    const toolNames = ((body.tools ?? []) as Array<{ function: { name: string } }>).map(
+      (entry) => entry.function.name,
+    );
+    return { toolNames, messages: JSON.stringify(body.messages) };
+  }
+
+  test("with the router off, a Chat request that declares the tool says to call it by name", async () => {
+    const { toolNames, messages } = await routerOffChatRequest(genericLoad(true), [WEATHER]);
+    expect(toolNames).toEqual([WEATHER]);
+    expect(messages).toContain(`These tools are now available: ${WEATHER}. Call them by name.`);
+    expect(messages).not.toContain("tool_invoke:");
+    expect(messages).not.toContain("Do not call one by its own name");
+  });
+
+  test("with the router off, a declaration of tools the request does not declare is left out", async () => {
+    const { toolNames, messages } = await routerOffChatRequest(genericLoad(true), ["other__tool"]);
+    expect(toolNames).toEqual(["other__tool"]);
+    expect(messages).not.toContain("These tools are now available");
+    expect(messages).not.toContain("Do not call one by its own name");
+  });
+
+  test("with the router off, a declaration recorded under the earlier text is sent as recorded", async () => {
+    const { messages } = await routerOffChatRequest(genericLoad(false), [WEATHER]);
+    expect(messages).toContain("Call one by its name, or through tool_invoke");
   });
 });

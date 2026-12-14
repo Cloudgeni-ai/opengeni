@@ -32,6 +32,7 @@ import {
   artifactOrigin,
   MACHINE_CONTINUATION_TEXT,
   projectHistoryForProvider,
+  requestToolRouter,
 } from "./provider-history-adapter";
 import {
   claudeSignedThinkingBlock,
@@ -1186,6 +1187,7 @@ export function buildAnthropicRequest(
     typeof request.input === "string"
       ? request.input
       : (projectHistoryForProvider(request.input, "anthropic-messages", {
+          toolRouter: requestToolRouter(request.tools),
           // Claude's own signed thinking is handled below and never becomes text.
           isRejectedArtifact: (item) =>
             !claudeSignedThinkingBlock(item) &&

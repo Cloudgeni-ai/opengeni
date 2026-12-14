@@ -1499,9 +1499,12 @@ matching definitions, and tells the model to call those tools through `tool_invo
 request never declares them, and a provider that accepts only declared function names turns a call
 by the tool's own name into a call to a tool the request did declare. A by-name call that a
 provider passes through is still bound. A tool first declared under the earlier call-by-name text is
-declared once more, with the `tool_invoke`-only text, the first time it is loaded again. When the
-chat later switches to a native-search Responses route, which has no `tool_invoke`, the request
-shows that declaration in the native form instead (load with `tool_search`, then call by name). A valid `tool_invoke` call is renamed to the exact real authorized tool and
+declared once more, with the `tool_invoke`-only text, the first time it is loaded again. Every
+adapter sends the `tool_invoke`-only text only to a request that declares `tool_invoke`
+(`requestToolRouter`): a native-search request shows the declaration in the native form (load with
+`tool_search`, then call by name), and a request with no router (tool search turned off for a chat
+that keeps none) names the tools it declares itself as callable by name, or leaves the declaration
+out when it declares none of them. Stored history is not changed. A valid `tool_invoke` call is renamed to the exact real authorized tool and
 bound through `resolveMissingFunctionTool` in that same model response before
 normal approval, guardrail, timeout, MCP error, and event handling. Leftover
 historical registration items stay out of provider and user-visible history.
