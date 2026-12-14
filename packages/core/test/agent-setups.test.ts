@@ -286,4 +286,21 @@ describe("guided agent setup", () => {
       }
     }
   });
+
+  test("a plan agreed at setup comes last, framed under the rules above; none adds nothing", () => {
+    const plan = "Check the three slowest CI jobs first.\nReport only what changed.";
+    const framed = `Plan agreed at setup (the rules above come first):\n${plan}`;
+    expect(agentSetupInstructions("Optimize.", null, null, ` ${plan}\n`)).toBe(
+      `Optimize.\n\n${framed}`,
+    );
+    expect(agentSetupInstructions(" Review. ", "the API", "critical", plan)).toBe(
+      `${agentSetupInstructions("Review.", "the API", "critical")}\n\n${framed}`,
+    );
+    for (const none of [null, "", "  \n "]) {
+      expect(agentSetupInstructions("Optimize.", null, null, none)).toBe("Optimize.");
+      expect(agentSetupInstructions("Optimize.", "the API", null, none)).toBe(
+        agentSetupInstructions("Optimize.", "the API"),
+      );
+    }
+  });
 });

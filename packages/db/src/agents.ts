@@ -1654,6 +1654,27 @@ export async function setSessionAgentSetupFields(
 }
 
 /**
+ * A chat's guided setup record (`metadata.agentSetup`) as stored, under its
+ * metadata key so `agentSetupRecordOf` reads it; null for a chat without
+ * one, or no such chat in the workspace.
+ */
+export async function getSessionAgentSetupMetadata(
+  db: Database,
+  input: { workspaceId: string; sessionId: string },
+): Promise<{ agentSetup: unknown } | null> {
+  return await withWorkspaceRls(db, input.workspaceId, async (tx) => {
+    const [row] = await rawRows<{ agent_setup: unknown }>(
+      tx,
+      sql`select metadata -> 'agentSetup' as agent_setup from sessions
+        where workspace_id = ${input.workspaceId}::uuid and id = ${input.sessionId}::uuid`,
+    );
+    return row && row.agent_setup !== null && row.agent_setup !== undefined
+      ? { agentSetup: row.agent_setup }
+      : null;
+  });
+}
+
+/**
  * The agent a chat was started with, read from the chat's workspace (the
  * agent's home). `agentChat` stays true when the agent was deleted since, so
  * callers can post as plain Opengeni rather than as the chat's own title.

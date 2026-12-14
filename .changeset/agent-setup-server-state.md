@@ -2,4 +2,4 @@
 "@opengeni/sdk": minor
 ---
 
-Guided agent setups are kept on their chat: `getAgentSetup`, `updateAgentSetup` (at a revision) and `activateAgentSetup`, which turns a ready-made agent's setup on once, with its chosen tools, scope, approvals, trigger and, for a template whose `setup.posts` offers it, what it posts (`AgentSetupPosts`: `critical`, `bugs` or `all`). A saved change appends the `session.agent_setup.changed` session event.
+Guided agent setups are kept on their chat: `getAgentSetup`, `updateAgentSetup` (at a revision; a save may carry the choice, the `plan` agreed in the chat, or both) and `activateAgentSetup`, which turns a ready-made agent's setup on once, with its chosen tools, scope, approvals, trigger, the agreed plan (named in the request as the plan shown) and, for a template whose `setup.posts` offers it, what it posts (`AgentSetupPosts`: `critical`, `bugs` or `all`). A ready-made agent's setup chat saves its plan with the first-party tool `agent_setup_plan_save`, which no other chat lists. A saved change appends the `session.agent_setup.changed` session event.

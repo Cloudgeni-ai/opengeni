@@ -104,9 +104,14 @@ describe("first-party MCP tool-name contract", () => {
           !(RETIRED_AGENT_LEARNING_TOOL_NAMES as readonly string[]).includes(name) &&
           !(RETIRED_SECRET_TOOL_NAMES as readonly string[]).includes(name) &&
           !(RETIRED_SESSION_TOOL_NAMES as readonly string[]).includes(name) &&
-          firstPartyMcpToolAliasTarget(name) === undefined,
+          firstPartyMcpToolAliasTarget(name) === undefined &&
+          // Listed by a ready-made agent's setup chat alone, never selected.
+          name !== "agent_setup_plan_save",
       ),
     ).toEqual([...EXPLICIT_ONLY_CONNECTOR_TOOLS]);
+    expect(DEFAULT_FIRST_PARTY_MCP_TOOLS as readonly string[]).not.toContain(
+      "agent_setup_plan_save",
+    );
   });
 
   test("every hidden alias (a former tool name) still resolves to its current tool", () => {

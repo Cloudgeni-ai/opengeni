@@ -164,6 +164,7 @@ import {
   reapExpiredManagedAuthSessionSets,
   resolveSessionAdminAuthority,
   sessionStartedByPerson,
+  getSessionAgentSetupMetadata,
   rlsContextForWorkspace,
   SessionRepositoryRemovedError,
   withSubscriptionAccountAdministrators,
@@ -343,9 +344,11 @@ import {
   buildOpenGeniMcpProtocolServer,
   buildOpenGeniMcpServer,
   isOpenGeniMcpProtocolOnlyMessage,
+  mcpMessageNeedsSetupChat,
   mcpMessageNeedsSlackBotAvailability,
   resolveSlackBotToolAvailability,
 } from "./mcp/server";
+import { readyMadeAgentSetup } from "./mcp/agent-setup-tools";
 import {
   buildWorkspaceToolGatewayMcpServer,
   approveWorkspaceToolGatewayCall,
@@ -2619,7 +2622,7 @@ export function createAppComposition(
           typeof boundSessionId === "string"
             ? { accountId: grant.accountId, workspaceId, sessionId: boundSessionId }
             : null;
-        const [, [mcpDeps, startedByPerson, fullAccess, slackBotAvailable]] =
+        const [, [mcpDeps, startedByPerson, fullAccess, slackBotAvailable, setupChat]] =
           await alongsideAuthorization(authorizeBoundSession(), () =>
             Promise.all([
               resolveWorkspaceMcpRouteDeps(routeDeps, grant),
@@ -2636,12 +2639,24 @@ export function createAppComposition(
               mcpRequestNeedsSlackBotAvailability(boundedRequest).then((needed) =>
                 needed ? resolveSlackBotToolAvailability(routeDeps.db, grant) : undefined,
               ),
+              // Fixed for the session's life: a ready-made agent's setup chat.
+              // Read only for a tool listing or its tool's call.
+              sessionScope
+                ? mcpRequestNeedsSetupChat(boundedRequest).then(async (needed) =>
+                    needed
+                      ? readyMadeAgentSetup(
+                          await getSessionAgentSetupMetadata(routeDeps.db, sessionScope),
+                        )
+                      : false,
+                  )
+                : false,
             ]),
           );
         reads.handOffToToolDispatch();
         const mcp = buildOpenGeniMcpServer(mcpDeps, grant, {
           requestOrigin: new URL(c.req.url).origin,
           slackBotAvailable,
+          setupChat,
           organizationAuthority: authorization,
           nangoReplacedSocialProviders: nangoReplacedSocialProviders(
             await nangoBackendsFor(routeDeps.db, routeDeps.settings),
@@ -3512,6 +3527,16 @@ async function mcpRequestNeedsSlackBotAvailability(request: Request): Promise<bo
     return false;
   }
   return (Array.isArray(body) ? body : [body]).some(mcpMessageNeedsSlackBotAvailability);
+}
+
+async function mcpRequestNeedsSetupChat(request: Request): Promise<boolean> {
+  let body: unknown;
+  try {
+    body = await request.clone().json();
+  } catch {
+    return false;
+  }
+  return (Array.isArray(body) ? body : [body]).some(mcpMessageNeedsSetupChat);
 }
 
 async function requireMcpAccessGrantAuthorization(

@@ -891,6 +891,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       templateKey: record.templateKey,
       describe: record.describe,
       choice: record.choice,
+      plan: record.plan,
       revision: record.revision,
       active: record.activatedRevision !== null || record.agentAdded,
       agentId,
@@ -908,15 +909,16 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
   });
 
   /**
-   * Saves a changed choice, at the revision the reader saw, for every view of
-   * the chat. Once on, the agent's own page changes it.
+   * Saves a changed choice or plan, at the revision the reader saw, for every
+   * view of the chat; what a save leaves out stays. Once on, the agent's own
+   * page changes it.
    */
   app.put(setupBase, async (c) => {
     const context = await requestContext(c, "sessions:create");
     const { sessionId, record } = await requireSetupChat(c, context, true);
     const request = await parseRequestJson(c, UpdateAgentSetupRequest);
-    // A client that predates `posts` leaves it out: keep the stored one.
-    const sent = (await readRequestJson(c)) as { choice: object };
+    // A client that predates `posts` or `plan` leaves it out: keep the stored one.
+    const sent = (await readRequestJson(c)) as { choice?: object; plan?: unknown };
     const alreadyOn = () =>
       setupError(
         409,
@@ -929,14 +931,33 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (record.templateKey && (await getAgent(db, context.home, agentSetupAgentId(sessionId)))) {
       throw alreadyOn();
     }
-    const choice: AgentSetupChoice = Object.hasOwn(sent.choice, "posts")
-      ? request.choice
-      : { ...request.choice, posts: record.choice.posts };
+    const choice: AgentSetupChoice = !request.choice
+      ? record.choice
+      : sent.choice && Object.hasOwn(sent.choice, "posts")
+        ? request.choice
+        : { ...request.choice, posts: record.choice.posts };
+    const plan = Object.hasOwn(sent, "plan") ? request.plan || null : record.plan;
     const template = record.templateKey ? agentTemplateByKey(record.templateKey) : undefined;
+    if (!request.choice && !Object.hasOwn(sent, "plan")) {
+      throw new ApiHttpError(400, {
+        code: "validation_failed",
+        message: "Send a choice, a plan or both.",
+        retryable: false,
+      });
+    }
+    // Only a ready-made agent's Turn on adds a plan; a described one's chat adds its agent itself.
+    if (!template && plan !== null) {
+      throw setupError(
+        422,
+        "agent_setup_not_ready_made",
+        "Only a ready-made agent's setup keeps a plan; this chat adds its agent itself.",
+      );
+    }
     if (template) setupAgentRules(template, choice);
     const next: AgentSetupRecord = {
       ...record,
       choice,
+      plan,
       revision: request.expectedRevision + 1,
     };
     const saved =
@@ -944,7 +965,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       (await saveSetup(
         context,
         sessionId,
-        { choice: next.choice, revision: next.revision },
+        { choice: next.choice, plan: next.plan, revision: next.revision },
         { revision: request.expectedRevision, activatedRevision: null },
       ));
     if (!saved) {
@@ -982,6 +1003,14 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         "This setup was changed in another window. Check it again before turning it on.",
       );
     if (request.expectedRevision !== record.revision) throw conflict();
+    // The plan the person saw, so a view that doesn't show it can't turn it on.
+    if ((request.plan || null) !== record.plan) {
+      throw setupError(
+        409,
+        "agent_setup_revision_conflict",
+        "This setup's plan isn't the one shown. Check it again before turning it on.",
+      );
+    }
     const template = record.templateKey ? agentTemplateByKey(record.templateKey) : undefined;
     if (!template) {
       throw setupError(
@@ -1036,6 +1065,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
               template.instructions,
               choice.scope,
               agentSetupPosts(template.setup?.posts, choice.posts),
+              record.plan,
             ),
             memoryEnabled: template.memoryEnabled,
             toolPermissions: setupAgentRules(template, choice),

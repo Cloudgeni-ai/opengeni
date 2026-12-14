@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   ActivateAgentSetupRequest,
+  AGENT_SETUP_PLAN_MAX_LENGTH,
+  AgentSetup,
   AgentSetupChoice,
   ReadyMadeSetup,
   UpdateAgentSetupRequest,
@@ -26,6 +28,7 @@ describe("agent setup records", () => {
     expect(record).toEqual({
       templateKey: "triage",
       describe: null,
+      plan: null,
       revision: 0,
       activatedRevision: null,
       agentAdded: false,
@@ -116,7 +119,7 @@ describe("agent setup records", () => {
         UpdateAgentSetupRequest.parse({
           expectedRevision: 0,
           choice: { when: { kind: "manual" }, tools: [], posts },
-        }).choice.posts,
+        }).choice?.posts,
       ).toBe(posts);
     }
     expect(read({ when: { kind: "manual" }, tools: [] })).toBeNull();
@@ -135,17 +138,72 @@ describe("agent setup records", () => {
   test("requests name the revision they were made at", () => {
     const choice = { when: { kind: "manual" }, tools: [], updates: "" };
     expect(
-      UpdateAgentSetupRequest.parse({ expectedRevision: 0, choice }).choice.updates,
+      UpdateAgentSetupRequest.parse({ expectedRevision: 0, choice }).choice?.updates,
     ).toBeNull();
     expect(
       UpdateAgentSetupRequest.parse({ expectedRevision: 0, choice: { ...choice, posts: null } })
-        .choice.posts,
+        .choice?.posts,
     ).toBeNull();
     expect(
       UpdateAgentSetupRequest.safeParse({ expectedRevision: 0, choice: { ...choice, posts: "x" } })
         .success,
     ).toBe(false);
     expect(UpdateAgentSetupRequest.safeParse({ choice }).success).toBe(false);
+  });
+
+  test("a plan is kept trimmed within its limit; a save may carry only the plan", () => {
+    const choice = { when: { kind: "manual" }, tools: [] };
+    const read = (plan: unknown) =>
+      agentSetupRecordOf({ agentSetup: { v: 1, templateKey: "optimizer", choice, plan } })?.plan;
+    expect(read("  Check the slowest jobs first.\n")).toBe("Check the slowest jobs first.");
+    expect(read(undefined)).toBeNull();
+    expect(read("   ")).toBeNull();
+    expect(read({ text: "x" })).toBeNull();
+    expect(read("p".repeat(AGENT_SETUP_PLAN_MAX_LENGTH + 50))).toHaveLength(
+      AGENT_SETUP_PLAN_MAX_LENGTH,
+    );
+
+    const plan = UpdateAgentSetupRequest.parse({ expectedRevision: 2, plan: " A plan. " });
+    expect(plan).toEqual({ expectedRevision: 2, plan: "A plan." });
+    expect(UpdateAgentSetupRequest.parse({ expectedRevision: 2, plan: null }).plan).toBeNull();
+    expect(
+      UpdateAgentSetupRequest.safeParse({
+        expectedRevision: 2,
+        plan: "p".repeat(AGENT_SETUP_PLAN_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(UpdateAgentSetupRequest.safeParse({ expectedRevision: 2, plan: 7 }).success).toBe(false);
+    // Plain text: line breaks and tabs, no other control characters.
+    expect(UpdateAgentSetupRequest.safeParse({ expectedRevision: 2, plan: "a\n\tb" }).success).toBe(
+      true,
+    );
+    for (const control of ["\u0000", "\u0007", "\u001b[2J", "\u007f"]) {
+      expect(
+        UpdateAgentSetupRequest.safeParse({ expectedRevision: 2, plan: `a${control}b` }).success,
+      ).toBe(false);
+    }
+    // Turn on names the plan the person saw.
+    expect(ActivateAgentSetupRequest.parse({ expectedRevision: 3, plan: " A plan. " }).plan).toBe(
+      "A plan.",
+    );
+    expect(ActivateAgentSetupRequest.parse({ expectedRevision: 3 }).plan).toBeUndefined();
+    // A setup from a server that predates plans reads as none.
+    const setup = AgentSetup.parse({
+      sessionId: "00000000-0000-4000-8000-000000000001",
+      templateKey: "optimizer",
+      describe: null,
+      choice,
+      revision: 0,
+      active: false,
+      agentId: null,
+      agentAdded: false,
+      triggerAdded: false,
+      triggerTaskId: null,
+    });
+    expect(setup.plan).toBeNull();
+  });
+
+  test("activation requests are strict", () => {
     expect(ActivateAgentSetupRequest.safeParse({ expectedRevision: 1, extra: 1 }).success).toBe(
       false,
     );
