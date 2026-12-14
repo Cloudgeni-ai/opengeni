@@ -439,6 +439,10 @@ const ACCESS_GATES: Readonly<Record<string, string | null>> = {
   requireWorkspaceContributorGrant: "sessions:create",
   requireWorkspaceSettingsGrant: "workspace:admin",
   requireWorkspaceSettingsAuthorization: "workspace:admin",
+  // A shared workspace's Members surface: `await requireWorkspaceMemberManagementAuthority(c, deps, workspaceId, "members:manage")`.
+  // Organization admins also get in through their managed session; the
+  // permission is what everyone else needs.
+  requireWorkspaceMemberManagementAuthority: null,
 };
 
 /**

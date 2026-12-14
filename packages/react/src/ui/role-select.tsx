@@ -71,6 +71,8 @@ export interface RoleSelectProps<R extends string = string> {
   customLabel?: string | undefined;
   /** The person whose role this is, for confirmations and screen readers. */
   subjectName?: string | undefined;
+  /** The role is the viewer's own, so confirmations speak to them ("Make yourself…"). */
+  subjectIsYou?: boolean | undefined;
   disabled?: boolean | undefined;
   /** Shown in a tooltip on the disabled control, and read by screen readers. */
   disabledReason?: string | undefined;
@@ -117,6 +119,22 @@ export function needsEscalationConfirm<R extends string>(
 ): boolean {
   if (to === null || to === from) return false;
   return Boolean(roles.find((role) => role.id === to)?.escalation);
+}
+
+/**
+ * The escalation confirm's copy. For your own role it speaks to you, with the
+ * catalog line, since escalation copy describes someone else.
+ */
+export function escalationConfirmCopy(
+  role: Pick<RoleOption, "label" | "description" | "escalation">,
+  subject: { name?: string | undefined; isYou?: boolean | undefined },
+): { title: string; description: string } {
+  const who = subject.isYou ? "yourself" : (subject.name ?? "this person");
+  return {
+    title: `Make ${who} ${withArticle(role.label)}?`,
+    description:
+      typeof role.escalation === "string" && !subject.isYou ? role.escalation : role.description,
+  };
 }
 
 // The one menu surface and option row (menu-styles.ts), as in select-menu.tsx:
@@ -172,6 +190,7 @@ export function RoleSelect<R extends string>({
   noAccessDescription = NO_ACCESS_DESCRIPTION,
   customLabel = CUSTOM_ROLE_LABEL,
   subjectName,
+  subjectIsYou,
   disabled,
   disabledReason,
   pending: pendingProp,
@@ -213,26 +232,28 @@ export function RoleSelect<R extends string>({
   };
 
   // Escalation asks first, in the same dialog anatomy as every other confirm.
-  const confirmation = confirming ? (
-    <FormDialog
-      open
-      size="sm"
-      onOpenChange={(open) => {
-        if (!open) setConfirming(null);
-      }}
-      title={`Make ${subjectName ?? "this person"} ${withArticle(confirming.label)}?`}
-      description={
-        typeof confirming.escalation === "string" ? confirming.escalation : confirming.description
-      }
-      submitLabel={`Make ${confirming.label.toLowerCase()}`}
-      initialFocus="cancel"
-      onSubmit={() => {
-        const next = confirming.id;
-        setConfirming(null);
-        void commit(next);
-      }}
-    />
-  ) : null;
+  const confirmCopy = confirming
+    ? escalationConfirmCopy(confirming, { name: subjectName, isYou: subjectIsYou })
+    : null;
+  const confirmation =
+    confirming && confirmCopy ? (
+      <FormDialog
+        open
+        size="sm"
+        onOpenChange={(open) => {
+          if (!open) setConfirming(null);
+        }}
+        title={confirmCopy.title}
+        description={confirmCopy.description}
+        submitLabel={`Make ${confirming.label.toLowerCase()}`}
+        initialFocus="cancel"
+        onSubmit={() => {
+          const next = confirming.id;
+          setConfirming(null);
+          void commit(next);
+        }}
+      />
+    ) : null;
 
   if (variant === "text") {
     return (

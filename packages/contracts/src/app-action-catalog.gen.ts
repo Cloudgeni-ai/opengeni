@@ -223,7 +223,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "adoptBrowserSessionWorkingCopy",
@@ -7452,7 +7453,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMemberCandidatesResponse",
       "WorkspaceMemberCandidate"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "listWorkspaceMembers",
@@ -7462,7 +7464,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMembersResponse",
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listWorkspaceOpenRouterCustomModels",
@@ -9691,7 +9694,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId",
     "request": [],
-    "response": []
+    "response": [],
+    "permission": "members:manage"
   },
   {
     "id": "removeWorkspaceSkill",
@@ -12148,7 +12152,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "updateWorkspaceModelAccessPolicy",
