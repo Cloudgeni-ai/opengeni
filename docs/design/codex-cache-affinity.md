@@ -295,6 +295,10 @@ session; this deliberately changes provider routing metadata, not model input.
 
 ## Not adopted: one cohort per account (October 20, 2026)
 
+Scope: models before GPT-5.6, and the Codex affinity header. For the built-in
+OpenAI/Azure route on GPT-5.6 and later, see the December 14, 2026 section
+below.
+
 A broader cohort was tried and reverted: one key per Opengeni account, used as
 both this header and the OpenAI/Azure `prompt_cache_key`. It made new tenant
 sessions of an embedding product start warm, but it routes every session of an
@@ -307,6 +311,10 @@ most of the cached volume. The cohort stays workspace and person, and the body
 buckets per shared prefix, needs measurement under real concurrent load first.
 
 ## Decision: no cross-session caching on other routes (October 22, 2026)
+
+Scope: models before GPT-5.6, the Codex affinity header, and every route other
+than the built-in OpenAI/Azure route. The December 14, 2026 section below
+supersedes it for the built-in route on GPT-5.6 and later.
 
 This question has been reopened several times; this section settles it.
 
@@ -333,3 +341,58 @@ lever.
 Reopen only with a measurement showing a route's first-request uncached input
 above 10% of that route's input cost over seven days, or when a provider offers
 an explicit cross-request cache handle that does not depend on routing keys.
+
+## Decision: workspace key on the built-in route for GPT-5.6 and later (December 14, 2026)
+
+This supersedes the October 22 decision for the built-in OpenAI/Azure route on
+GPT-5.6 and later models only. Earlier models, the Codex affinity header, and
+the registry, Codex and Claude routes are unchanged.
+
+- On GPT-5.6 and later, OpenAI and Azure OpenAI route prompt caches
+  automatically; OpenAI's prompt-caching guide says the key is not needed to
+  optimize caching. `prompt_cache_key` only separates cache accounting, so
+  requests under different keys never share a cached prefix. A per-session key
+  makes every new session write the shared tools-and-instructions prefix again.
+- On those models the built-in route sends one key per workspace:
+  `sha256(JSON.stringify(["opengeni-prompt-cache-workspace-v1", workspaceId]))`
+  in hex (`apps/worker/src/activities/agent-turn/prompt-cache-key.ts`). Keys
+  differ per workspace, so caches are never shared across workspaces or
+  tenants, and the raw workspace id is never sent. The turn and its compaction
+  requests carry the same key. Model ids that do not parse as GPT-5.6+ (for
+  example a custom Azure deployment name) keep the session id.
+- `OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session` restores per-session keys.
+
+Why this does not repeat the account cohort (#5161, reverted by #5179): that
+cohort shared one key across an account on models where OpenAI routes by key
+and advises about 15 requests per minute per key, so a busy key could overflow
+to cold machines and lose long sessions' cached history. On GPT-5.6 and later
+the key does not route. The registry azure-sol route (gpt-6.1-sol) sends no
+key at all; its cached share by provider-wide request rate in 5-minute windows
+was 92.1% under 5 rpm (495M input tokens), 93.2% at 5–10 rpm (301M), 95.3% at
+10–15 rpm (139M), 91.8% at 15–30 rpm (46M) and 95.9% above 30 rpm (48M, peak
+70 rpm). Caching does not degrade above 15 rpm. One workspace key on the
+built-in route peaks well below these rates: the busiest built-in workspace
+reached 12 rpm, and two customer workspaces burst to 49 and 35 rpm, all in
+short sessions.
+
+Evidence (production, seven days, from `opengeni_model_tokens_total` and usage
+facts, excluding session-title calls and prompts under 1,024 tokens; warm
+means a cost per token under 0.05 micro-USD, where cold first calls sit at
+about 0.14–0.15):
+
+- Customers: 705 first calls, 0.3% warm; 30 later calls, 70% warm.
+- The synthetic uptime prober: 12,584 first calls, 0% warm; 2,213 later calls,
+  99.9% warm.
+- The built-in route overall: 260M input tokens, 15% cached and 84% cache
+  writes. Expected saving about $110/month in production and $11/month in
+  staging.
+
+Later calls are already warm; the waste is the first call of every new
+session.
+
+Watch after release: the built-in route's first-call warm share should rise
+from about 0% toward the registry route's level, and its later-call warm share
+must stay at about 99.9% for the prober and must not fall for customers. Any
+drop means setting `OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`. Known
+effect: the prober's first calls become warm, so its first-call latency no
+longer reflects a brand-new workspace's cold first call.

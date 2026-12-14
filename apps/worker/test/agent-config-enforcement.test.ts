@@ -56,6 +56,10 @@ import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../src/activities/agent-turn/agent-build";
 import {
+  prepareCompaction,
+  type CompactionPrepDeps,
+} from "../src/activities/agent-turn/compaction-prep";
+import {
   prepareTurnToolPolicy,
   prepareTurnToolRuntime,
   type PrepareTurnToolRuntimeDeps,
@@ -172,6 +176,12 @@ type FixtureOptions = {
   firstRequestToolsRevision?: number;
   /** The turn's upstream model on the built-in route (default `scripted-model`). */
   upstreamModelId?: string;
+  /**
+   * Resolve `upstreamModelId` through the catalog to the built-in provider
+   * (`provider.builtin`), as a registry-era turn does, instead of the legacy
+   * `resolvedModel: null` fallback.
+   */
+  resolvedBuiltin?: boolean;
   /** OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE for this deployment (default `workspace`). */
   promptCacheKeyScope?: Settings["openaiPromptCacheKeyScope"];
 };
@@ -221,6 +231,9 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
         }
       : {}),
     ...(options.modelId ? { openaiModel: options.modelId } : {}),
+    ...(options.resolvedBuiltin
+      ? { openaiModel: options.upstreamModelId ?? "scripted-model" }
+      : {}),
     ...(options.promptCacheKeyScope
       ? { openaiPromptCacheKeyScope: options.promptCacheKeyScope }
       : {}),
@@ -506,9 +519,17 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     // and request context below remain the media admission boundary.
     const resolvedModel: BuildTurnAgentDeps["resolvedModel"] = options.subscription
       ? resolveTurnModel(settings, options.modelId ?? "")
-      : null;
-    if (options.subscription) {
-      if (!resolvedModel || resolvedModel.provider.kind !== options.subscription) {
+      : options.resolvedBuiltin
+        ? resolveTurnModel(settings, settings.openaiModel)
+        : null;
+    if (options.resolvedBuiltin && resolvedModel?.provider.builtin !== true) {
+      throw new Error("resolvedBuiltin fixture requires the built-in provider's model");
+    }
+    if (options.subscription || options.resolvedBuiltin) {
+      if (
+        !resolvedModel ||
+        (options.subscription && resolvedModel.provider.kind !== options.subscription)
+      ) {
         throw new Error("subscription fixture requires an exposed model of the selected provider");
       }
       turnExecutionPolicy = resolveTurnExecutionPolicyV1(settings, {
@@ -567,9 +588,55 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       ...(options.cancellationSignal ? { cancellationSignal: options.cancellationSignal } : {}),
     } as PrepareTurnToolRuntimeDeps);
     preparationPhase = "agent-build";
+    // The production compaction preparation derives this turn's prompt-cache
+    // key; the worker hands that one key to the agent build and to every
+    // compaction request (run.ts), so both always carry the same key.
+    const compactionPrep = await prepareCompaction({
+      input,
+      settings,
+      db: {} as CompactionPrepDeps["db"],
+      bus: {} as CompactionPrepDeps["bus"],
+      observability: createObservability(settings, { component: "worker" }),
+      cancellationSignal: undefined,
+      control: context.control,
+      attempt: context.attempt,
+      billingState: context.billingState,
+      eventing: context.eventing as CompactionPrepDeps["eventing"],
+      providerTurn: context.providerTurn,
+      leases: {} as CompactionPrepDeps["leases"],
+      media: {} as CompactionPrepDeps["media"],
+      claimedResult: (() => {
+        throw new Error("fixture turns never exit during compaction preparation");
+      }) as unknown as CompactionPrepDeps["claimedResult"],
+      claimedModelUsageSourceKeys: new Set(),
+      emittedModelUsageSourceKeys: new Set(),
+      modelUsageDispatchId: "fixture-dispatch",
+      turn: turn as unknown as CompactionPrepDeps["turn"],
+      session: session as unknown as CompactionPrepDeps["session"],
+      agentPrompt: null,
+      turnExecutionPolicy,
+      resolvedModel,
+      workspaceAgentInstructions: null,
+      workspaceAgentIdentity: null,
+      structuredWorkspacePolicyActive: false,
+      workspaceMemory: null,
+      lazyToolTransport: undefined,
+      rigVersion: null,
+      rigName: null,
+      compactionModelHistoryProjector: undefined,
+      summarizeContextForCompaction: async () => {
+        throw new Error("fixture turns never summarize");
+      },
+      withProviderRequestContext: (fn) => fn(),
+      withCodexRemoteCompaction: (fn) => fn(),
+    } as unknown as CompactionPrepDeps);
+    if (!("ok" in compactionPrep)) throw new Error("fixture compaction preparation exited");
+    const compactionPromptCacheKey = compactionPrep.ok.promptCacheKey;
     const built = await buildTurnAgent({
       ...context,
       ...toolRuntime,
+      ...(compactionPromptCacheKey ? { promptCacheKey: compactionPromptCacheKey } : {}),
+      ...(options.resolvedBuiltin ? { resolvedModel } : {}),
       ...(options.workspaceGovernance !== undefined
         ? { workspaceGovernance: options.workspaceGovernance }
         : {}),
@@ -703,6 +770,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       preparation: preparation!,
       buildOptions: buildOptions!,
       resolvedModel,
+      compactionPromptCacheKey,
       mediaAttachment: {
         image: buildOptions?.imageGeneration?.kind ?? null,
         video: buildOptions?.videoGeneration !== undefined,
@@ -2213,27 +2281,56 @@ describe("built-in route prompt_cache_key scope reaches the production model req
     (request.modelSettings.providerData as { prompt_cache_key?: unknown } | undefined)
       ?.prompt_cache_key;
 
-  test("a GPT-5.6+ model sends the workspace hash; the rest of the request is byte-identical to the per-session key", async () => {
-    const workspace = await captureWorkerRequest({ upstreamModelId: "gpt-6-luna" });
-    const session = await captureWorkerRequest({
-      upstreamModelId: "gpt-6-luna",
-      promptCacheKeyScope: "session",
-    });
-    const workspaceKey = cacheKeyOf(workspace.request);
-    expect(workspaceKey).toBe(workspacePromptCacheKey(SCOPE.workspaceId));
-    expect(workspaceKey).toMatch(/^[a-f0-9]{64}$/u);
-    expect(JSON.stringify(workspace.request)).not.toContain(SCOPE.workspaceId);
-    expect(JSON.stringify(workspace.request)).not.toContain(SCOPE.sessionId);
-    // The switch restores the session id exactly as before.
-    expect(cacheKeyOf(session.request)).toBe(SCOPE.sessionId);
-    // Nothing the model sees, and no other request field, changes.
-    expect(withoutCacheKey(workspace.request)).toBe(withoutCacheKey(session.request));
-  });
+  // Each case runs the whole worker preparation; give it room under load.
+  const INTEGRATION_TIMEOUT_MS = 30_000;
 
-  test("models before GPT-5.6 keep the per-session routing key under the workspace default", async () => {
-    for (const upstreamModelId of ["gpt-5.5", "gpt-5.4-mini", "scripted-model"]) {
-      const captured = await captureWorkerRequest({ upstreamModelId });
-      expect(cacheKeyOf(captured.request)).toBe(SCOPE.sessionId);
-    }
-  });
+  for (const route of ["legacy fallback", "resolved built-in"] as const) {
+    const resolvedBuiltin = route === "resolved built-in";
+
+    test(
+      `${route}: a GPT-5.6+ model sends the workspace hash on the turn and its compaction; the rest of the request is byte-identical to the per-session key`,
+      async () => {
+        const workspace = await captureWorkerRequest({
+          upstreamModelId: "gpt-6-luna",
+          resolvedBuiltin,
+        });
+        const session = await captureWorkerRequest({
+          upstreamModelId: "gpt-6-luna",
+          resolvedBuiltin,
+          promptCacheKeyScope: "session",
+        });
+        if (resolvedBuiltin) {
+          expect(workspace.resolvedModel?.provider.builtin).toBe(true);
+          expect(workspace.resolvedModel?.configured.upstreamModelId).toBe("gpt-6-luna");
+        } else {
+          expect(workspace.resolvedModel).toBeNull();
+        }
+        const workspaceKey = cacheKeyOf(workspace.request);
+        expect(workspaceKey).toBe(workspacePromptCacheKey(SCOPE.workspaceId));
+        expect(workspaceKey).toMatch(/^[a-f0-9]{64}$/u);
+        // Compaction requests carry the same key as the turn request.
+        expect(workspace.compactionPromptCacheKey).toBe(workspaceKey);
+        expect(JSON.stringify(workspace.request)).not.toContain(SCOPE.workspaceId);
+        expect(JSON.stringify(workspace.request)).not.toContain(SCOPE.sessionId);
+        // The switch restores the session id exactly as before, on both.
+        expect(cacheKeyOf(session.request)).toBe(SCOPE.sessionId);
+        expect(session.compactionPromptCacheKey).toBe(SCOPE.sessionId);
+        // Nothing the model sees, and no other request field, changes.
+        expect(withoutCacheKey(workspace.request)).toBe(withoutCacheKey(session.request));
+      },
+      INTEGRATION_TIMEOUT_MS,
+    );
+
+    test(
+      `${route}: models before GPT-5.6 keep the per-session routing key on the turn and its compaction under the workspace default`,
+      async () => {
+        for (const upstreamModelId of ["gpt-5.5", "gpt-5.4-mini", "scripted-model"]) {
+          const captured = await captureWorkerRequest({ upstreamModelId, resolvedBuiltin });
+          expect(cacheKeyOf(captured.request)).toBe(SCOPE.sessionId);
+          expect(captured.compactionPromptCacheKey).toBe(SCOPE.sessionId);
+        }
+      },
+      INTEGRATION_TIMEOUT_MS,
+    );
+  }
 });

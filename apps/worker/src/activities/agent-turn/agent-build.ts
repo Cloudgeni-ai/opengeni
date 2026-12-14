@@ -56,7 +56,6 @@ import { publishStartupProgress } from "./model-usage";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
-import { promptCacheKeyForTurn } from "./prompt-cache-key";
 import {
   executeGatewayImageGeneration,
   GatewayImageApiError,
@@ -1263,16 +1262,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
             }
           : // LEGACY global-client fallback (resolveTurnModel returned null → the model
             // is not in the registry, served by the built-in OpenAI/Azure Responses
-            // client). Same key compaction-prep derives for this turn.
-            {
-              promptCacheKey: promptCacheKeyForTurn({
-                settings: runSettings,
-                resolvedModel: null,
-                upstreamModelId: turnExecutionPolicy.upstreamModelId,
-                workspaceId: input.workspaceId,
-                sessionId: input.sessionId,
-              })!,
-            }),
+            // client). Both branches send the key compaction-prep derived for
+            // this turn, so the turn and its compaction always share one key.
+            { ...(promptCacheKey ? { promptCacheKey } : {}) }),
         onRetainableSessionImageOutput: media.retainSessionImageAtToolBoundary,
         skillCatalog: deps.skillCatalog,
         skillCatalogInHistory: true,

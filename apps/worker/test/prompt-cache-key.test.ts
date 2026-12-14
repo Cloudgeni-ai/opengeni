@@ -131,6 +131,60 @@ describe("promptCacheKeyForTurn", () => {
     expect(key({ upstreamModelId: "custom-azure-deployment" })).toBe(SESSION_A);
   });
 
+  test("legacy Azure deployment mode classifies the one deployment that serves every model", () => {
+    const deploymentMode = (azureOpenaiDeployment: string | undefined) =>
+      ({
+        openaiPromptCacheKeyScope: "workspace",
+        openaiProvider: "azure",
+        azureOpenaiDeployment,
+      }) as const;
+    // The catalog id says GPT-6.2, but the deployment actually serving it is GPT-5.5.
+    for (const resolvedModel of [builtin, null]) {
+      expect(
+        key({
+          settings: deploymentMode("gpt-5.5"),
+          resolvedModel,
+          upstreamModelId: "gpt-6.2-astra",
+        }),
+      ).toBe(SESSION_A);
+      expect(
+        key({
+          settings: deploymentMode("prod-chat"),
+          resolvedModel,
+          upstreamModelId: "gpt-6.2-astra",
+        }),
+      ).toBe(SESSION_A);
+      expect(
+        key({ settings: deploymentMode(undefined), resolvedModel, upstreamModelId: "gpt-6-luna" }),
+      ).toBe(SESSION_A);
+      // A GPT-5.6+ deployment gets the workspace key whatever the catalog id says.
+      expect(
+        key({
+          settings: deploymentMode("gpt-6-luna"),
+          resolvedModel,
+          upstreamModelId: "scripted-model",
+        }),
+      ).toBe(workspacePromptCacheKey(WORKSPACE_A));
+    }
+  });
+
+  test("Azure on the /openai/v1 base URL and OpenAI classify the turn's own model", () => {
+    const baseUrlMode = {
+      openaiPromptCacheKeyScope: "workspace",
+      openaiProvider: "azure",
+      azureOpenaiBaseUrl: "https://example.openai.azure.com/openai/v1",
+      azureOpenaiDeployment: "gpt-5.5",
+    } as const;
+    expect(key({ settings: baseUrlMode, upstreamModelId: "gpt-6-luna" })).toBe(
+      workspacePromptCacheKey(WORKSPACE_A),
+    );
+    expect(key({ settings: baseUrlMode, upstreamModelId: "gpt-5.5" })).toBe(SESSION_A);
+    const openai = { openaiPromptCacheKeyScope: "workspace", openaiProvider: "openai" } as const;
+    expect(key({ settings: openai, upstreamModelId: "gpt-6-luna" })).toBe(
+      workspacePromptCacheKey(WORKSPACE_A),
+    );
+  });
+
   test("Codex and Claude keep the session id they also read as session identity", () => {
     expect(key({ resolvedModel: codex, upstreamModelId: "gpt-6.1-sol" })).toBe(SESSION_A);
     expect(key({ resolvedModel: claude, upstreamModelId: "claude-opus-5-5" })).toBe(SESSION_A);

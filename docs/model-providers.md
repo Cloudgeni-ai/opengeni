@@ -142,7 +142,11 @@ key, a workspace's sessions can read each other's cached prefix. Different
 workspaces still never share a cache, and the raw id is never sent. Models before
 GPT-5.6 use the key as a routing hint with a per-key throughput limit, and an
 Azure deployment whose name is not a recognized model id cannot be classified,
-so both keep the session id. `OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`
+so both keep the session id. The classified id is the model the built-in route
+actually serves: the turn's model on OpenAI and on Azure with
+`OPENGENI_AZURE_OPENAI_BASE_URL`, and `OPENGENI_AZURE_OPENAI_DEPLOYMENT` on
+Azure without a base URL, where that one deployment serves every model.
+`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`
 restores the session id for every model. Registry providers send no key, and Codex
 and native Claude keep the session id because they also read it as session
 identity. Nothing the model sees changes.

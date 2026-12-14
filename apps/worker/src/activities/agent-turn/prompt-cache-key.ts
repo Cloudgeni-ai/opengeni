@@ -34,15 +34,37 @@ export function workspacePromptCacheKey(workspaceId: string): string {
 }
 
 /**
+ * The model id that identifies what the built-in route actually serves. On
+ * built-in Azure without a base URL (legacy deployment mode), the client
+ * calls `${endpoint}/openai/deployments/${azureOpenaiDeployment}` for every
+ * catalog model, so that one deployment is the served model and its name is
+ * what gets classified. Otherwise the turn's upstream model id is the served
+ * model (the OpenAI model, or the Azure deployment on the `/openai/v1` base URL).
+ */
+export function builtinServedModelId(
+  settings: Partial<
+    Pick<Settings, "openaiProvider" | "azureOpenaiBaseUrl" | "azureOpenaiDeployment">
+  >,
+  upstreamModelId: string,
+): string {
+  if (settings.openaiProvider === "azure" && !settings.azureOpenaiBaseUrl) {
+    return settings.azureOpenaiDeployment ?? "";
+  }
+  return upstreamModelId;
+}
+
+/**
  * The `prompt_cache_key` a turn sends, or undefined when its transport must
  * not carry one. Only the built-in OpenAI/Azure route (resolved, or the legacy
  * global fallback when `resolvedModel` is null) on a GPT-5.6+ model uses the
  * workspace key, unless `OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`.
- * Every other accepted route keeps the session id: Codex and Claude also read
- * it as session identity.
+ * The model is the one the built-in route actually serves (see
+ * `builtinServedModelId`). Every other accepted route keeps the session id:
+ * Codex and Claude also read it as session identity.
  */
 export function promptCacheKeyForTurn(input: {
-  settings: Pick<Settings, "openaiPromptCacheKeyScope">;
+  settings: Pick<Settings, "openaiPromptCacheKeyScope"> &
+    Partial<Pick<Settings, "openaiProvider" | "azureOpenaiBaseUrl" | "azureOpenaiDeployment">>;
   resolvedModel: Parameters<typeof acceptsPromptCacheKeyForTurn>[0];
   upstreamModelId: string;
   workspaceId: string;
@@ -53,7 +75,9 @@ export function promptCacheKeyForTurn(input: {
   if (
     builtin &&
     input.settings.openaiPromptCacheKeyScope === "workspace" &&
-    promptCacheKeySeparatesAccountingOnly(input.upstreamModelId)
+    promptCacheKeySeparatesAccountingOnly(
+      builtinServedModelId(input.settings, input.upstreamModelId),
+    )
   ) {
     return workspacePromptCacheKey(input.workspaceId);
   }
