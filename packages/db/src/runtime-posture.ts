@@ -2383,7 +2383,7 @@ export const FORCE_RLS_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
-  // 2010_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
+  // 2011_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
@@ -2980,7 +2980,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
-  // 2010_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
+  // 2011_github_webhook_delivery_states: the GitHub webhook reconciler's per-delivery state.
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",

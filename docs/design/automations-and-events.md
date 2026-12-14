@@ -373,7 +373,7 @@ has.
     records tens of thousands of attempts a day, so the first scan can be
     hundreds of pages: each page is saved as it is read (the scan position,
     and per failed or redelivered delivery what its attempts say, in
-    `github_webhook_delivery_states`, migration 2010), a pass reads for at
+    `github_webhook_delivery_states`, migration 2011), a pass reads for at
     most two minutes, and the next pass continues a minute later. A page
     that fails loses nothing read before it, and the pass still asks for
     the redeliveries due, unless it hasn't read the scan's newest page (a

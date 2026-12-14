@@ -7,7 +7,7 @@ import { rawRows, type Database } from "./database";
 // every delivery GitHub recorded is settled, so a pass reads back only that
 // far. Deployment-wide; it holds no workspace data.
 //
-// Migration 2010. A pass reads the App's attempts in steps and saves each page
+// Migration 2011. A pass reads the App's attempts in steps and saves each page
 // as it goes: scanned_through_at is the newest attempt a finished scan
 // covered (never moved back), scan_cursor and scan_top_at where the scan in
 // progress continues and the newest attempt it started from.
