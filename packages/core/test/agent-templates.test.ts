@@ -266,7 +266,15 @@ describe("ready-made agents", () => {
     expect(opens?.quietSeconds).toBe(30);
     // A run that starts late has nothing to review twice.
     expect(opens?.instructions).toContain(
-      "If it is closed, merged or a draft by now, or you already reviewed its current head or a review of that commit is under way, stop without posting.",
+      "If it is closed, merged or a draft by now, or you already posted a review of its current head, stop without posting.",
+    );
+    // Only a recent start comment means a review is under way: one left behind
+    // by a run that ended early must not keep the commit unreviewed.
+    expect(opens?.instructions).toContain(
+      'a "Reviewing" comment of yours for it that is less than 30 minutes old',
+    );
+    expect(opens?.instructions).toContain(
+      "An older one was left behind by a run that ended early, so review the commit",
     );
     expect(opens?.triggers[0]?.conditions).toEqual([
       { field: "data.pull_request.draft", op: "equals", value: false },
