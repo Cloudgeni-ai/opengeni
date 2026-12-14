@@ -2464,7 +2464,9 @@ function preemptedAnthropicMessage(
   const texts = new Map<number, string[]>();
   const add = (item: number, block: Json) => {
     if (typeof block?.text !== "string" || block.text.length === 0) return;
-    texts.set(item, [...(texts.get(item) ?? []), block.text]);
+    const group = texts.get(item);
+    if (group) group.push(block.text);
+    else texts.set(item, [block.text]);
   };
   const earlier = (merged?.content as Json[] | undefined) ?? [];
   let runStart: number | undefined;

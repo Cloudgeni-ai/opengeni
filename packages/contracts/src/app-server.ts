@@ -272,6 +272,8 @@ export type AppServerTrigger = "request" | "manual" | "sync";
 /** The run context the gateway hands the isolate with each request (never cached with the code). */
 export type AppServerRunContext = {
   runId: string;
+  /** Stable across reclaims of a single sync run. Not a capability. */
+  syncRunId?: string;
   appId: string;
   versionId: string;
   trigger: AppServerTrigger;

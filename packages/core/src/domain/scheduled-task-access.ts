@@ -962,7 +962,9 @@ export async function withScheduledTaskRunAccessFailures<T extends ScheduledTask
   );
   const byRun = new Map<string, typeof events>();
   for (const event of events) {
-    byRun.set(event.runId, [...(byRun.get(event.runId) ?? []), event]);
+    const group = byRun.get(event.runId);
+    if (group) group.push(event);
+    else byRun.set(event.runId, [event]);
   }
   const names =
     events.length > 0

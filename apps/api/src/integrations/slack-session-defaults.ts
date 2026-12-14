@@ -63,7 +63,9 @@ export function selectFormRepositoryResources(
     (left, right) => left.installationId - right.installationId || left.id - right.id,
   );
   for (const repository of ordered) {
-    byId.set(repository.id, [...(byId.get(repository.id) ?? []), repository]);
+    const group = byId.get(repository.id);
+    if (group) group.push(repository);
+    else byId.set(repository.id, [repository]);
     const key = githubUriKey(repository.cloneUrl);
     if (key && !byUri.has(key)) byUri.set(key, repository);
   }

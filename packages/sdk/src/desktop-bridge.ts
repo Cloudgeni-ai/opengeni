@@ -53,6 +53,8 @@ export type DesktopCapability =
   | "computerCapabilities"
   /** A still of the window's page, taken without a prompt (for feedback reports). */
   | "captureWindow"
+  /** Pick a window or screen from a list with thumbnails, and take its picture. */
+  | "screenPicker"
   /** A shortcut dictates anywhere: the text lands where the person is typing. */
   | "dictation";
 
@@ -338,6 +340,31 @@ export type DesktopAppShotResult =
 export interface DesktopAppShotMeeting {
   positionMilliseconds: number;
 }
+
+/** A window or screen the person can pick to take a picture of. */
+export interface DesktopScreenSource {
+  /** Pass it to `screenPicker.capture`. */
+  id: string;
+  kind: "window" | "screen";
+  /** The window's title, or the screen's name. */
+  name: string;
+  /** The app a window belongs to, where the system says. */
+  app?: string;
+  /** A small picture of it now, as an image data URL, when the system gave one. */
+  thumbnail?: string;
+  /** The app's icon, as a PNG data URL, where there is one. */
+  appIcon?: string;
+}
+
+export type DesktopScreenSourcesResult =
+  | { ok: true; sources: DesktopScreenSource[] }
+  | {
+      ok: false;
+      code: DesktopAppShotErrorCode;
+      permission?: DesktopAppShotPermissionId;
+      /** A plain English sentence. */
+      message: string;
+    };
 
 /** What became of a capture taken during a meeting, for the app to say while its window is away. */
 export type DesktopAppShotMeetingImage =
@@ -823,6 +850,24 @@ export interface DesktopBridge {
     /** Settings, permissions or the shortcut's state changed. */
     onChange(listener: () => void): Unsubscribe;
   };
+  /**
+   * Pick what to take a picture of. With the `screenPicker` capability.
+   * The app's own windows aren't listed, and its window stays where it is.
+   */
+  readonly screenPicker?: {
+    /**
+     * The windows open now (in front first, where the system says) and the
+     * screens; only one kind when `kind` says. The screens come at once, and
+     * the windows can take a second or two, so a list can ask for each.
+     */
+    sources(kind?: DesktopScreenSource["kind"]): Promise<DesktopScreenSourcesResult>;
+    /**
+     * The picture of one source, full size. A window carries its app, title
+     * and, where the system allows, its text and page address, as the
+     * shortcut's capture does. Nothing is sent anywhere by itself.
+     */
+    capture(sourceId: string): Promise<DesktopAppShotResult>;
+  };
   /** The app's own updates. With the `updates` capability. */
   readonly updates?: {
     state(): Promise<DesktopUpdateState>;
@@ -976,6 +1021,8 @@ export const DESKTOP_IPC = {
   appShotsMeetingImage: "og:app-shots:meeting-image",
   appShotsSendToChat: "og:app-shots:send-to-chat",
   appShotsChanged: "og:app-shots:changed",
+  screenPickerSources: "og:screen-picker:sources",
+  screenPickerCapture: "og:screen-picker:capture",
   updatesState: "og:updates:state",
   updatesInstall: "og:updates:install",
   updatesChanged: "og:updates:changed",

@@ -2176,3 +2176,242 @@ test("output release refuses divergent, malformed and nonterminal frontiers befo
   expect(rig.transport.decodedAcks().some((value) => value.final)).toBe(false);
   expect(rig.runner.runs.get(rig.opId)!.startCount).toBe(1);
 });
+
+test("a read of a known op stores output in bounded batches and pauses the runner while storing", async () => {
+  const { runner, transport, session } = buildRig({
+    adoptBackgroundCommand: async () => ({ commandId: "large-command" }),
+  });
+  const frameBytes = 32 * 1024;
+  const frameCount = 128; // 4 MiB of retained output
+  const line = (index: number) => `${String(index).padStart(6, "0")}${"x".repeat(frameBytes - 6)}`;
+  runner.script("large_read:0", {
+    creditFlow: true,
+    frames: Array.from({ length: frameCount }, (_, index) => ({
+      channel: "stdout" as const,
+      bytes: line(index),
+    })),
+  });
+  const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+  await runWithToolCallCorrelation("large_read", () => session.execCommand({ cmd: "work" }));
+
+  const windowBytes = 64 * 1024;
+  const batchUnits = 256 * 1024;
+  let delivered = 0;
+  let stored = 0;
+  let peakHeld = 0;
+  const reader = new OpStreamExecClient({
+    workspaceId: WORKSPACE,
+    agentId: AGENT,
+    connectionInstanceId: CONNECTION_INSTANCE,
+    epoch: 0,
+    rpcSubject: `agent.${WORKSPACE}.${AGENT}.connection.${CONNECTION_INSTANCE}.rpc`,
+    controlRpc: {
+      request: async (subject, request, opts) => runner.request(subject, request, opts),
+    },
+    transport: {
+      subscribe: async (subject, handler) =>
+        transport.subscribe(subject, (payload) => {
+          delivered += payload.byteLength;
+          peakHeld = Math.max(peakHeld, delivered - stored);
+          handler(payload);
+        }),
+      publish: (subject, payload) => transport.publish(subject, payload),
+    },
+    controlTimeoutMs: 1000,
+    windowBytes,
+    captureBatchUnits: batchUnits,
+    retryClock: { sleep: async () => {}, jitter: () => 0.5 },
+  });
+  const batches: number[] = [];
+  const chunks: string[] = [];
+  const result = await reader.readExisting("large_read:0", 10_000, async (frames) => {
+    const units = frames.reduce((sum, frame) => sum + frame.chunk.length, 0);
+    batches.push(units);
+    // Storing takes time; the runner must wait for it instead of filling memory.
+    await Bun.sleep(2);
+    chunks.push(...frames.map((frame) => frame.chunk));
+    stored += units;
+  });
+  expect(result.status).toBe("completed");
+  expect(chunks.join("")).toBe(Array.from({ length: frameCount }, (_, i) => line(i)).join(""));
+  // Stored in many bounded batches, not once with everything at the end.
+  expect(batches.length).toBeGreaterThanOrEqual(
+    (frameCount * frameBytes) / (batchUnits + windowBytes) - 1,
+  );
+  expect(Math.max(...batches)).toBeLessThanOrEqual(batchUnits + windowBytes + frameBytes);
+  // Never more than about one batch plus one window held unstored (frame
+  // framing adds a few bytes per frame).
+  expect(peakHeld).toBeLessThanOrEqual(batchUnits + 2 * windowBytes + frameBytes);
+});
+
+test("a failed batch fails the read and grants no further credit", async () => {
+  const { runner, transport, session } = buildRig({
+    adoptBackgroundCommand: async () => ({ commandId: "failing-command" }),
+  });
+  runner.script("failing_read:0", {
+    creditFlow: true,
+    frames: Array.from({ length: 64 }, () => ({
+      channel: "stdout" as const,
+      bytes: "y".repeat(32 * 1024),
+    })),
+  });
+  const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+  await runWithToolCallCorrelation("failing_read", () => session.execCommand({ cmd: "work" }));
+  let delivered = 0;
+  const reader = new OpStreamExecClient({
+    workspaceId: WORKSPACE,
+    agentId: AGENT,
+    connectionInstanceId: CONNECTION_INSTANCE,
+    epoch: 0,
+    rpcSubject: `agent.${WORKSPACE}.${AGENT}.connection.${CONNECTION_INSTANCE}.rpc`,
+    controlRpc: {
+      request: async (subject, request, opts) => runner.request(subject, request, opts),
+    },
+    transport: {
+      subscribe: async (subject, handler) =>
+        transport.subscribe(subject, (payload) => {
+          delivered += payload.byteLength;
+          handler(payload);
+        }),
+      publish: (subject, payload) => transport.publish(subject, payload),
+    },
+    controlTimeoutMs: 1000,
+    windowBytes: 64 * 1024,
+    captureBatchUnits: 128 * 1024,
+    retryClock: { sleep: async () => {}, jitter: () => 0.5 },
+  });
+  let calls = 0;
+  await expect(
+    reader.readExisting("failing_read:0", 10_000, async () => {
+      calls += 1;
+      throw new Error("persistence failed");
+    }),
+  ).rejects.toThrow("persistence failed");
+  expect(calls).toBe(1);
+  expect(delivered).toBeLessThan(64 * 32 * 1024);
+});
+
+function batchedReader(
+  runner: FakeOpRunner,
+  transport: InMemoryOpStreamTransport,
+  captureBatchUnits: number,
+  windowBytes = 64 * 1024,
+): OpStreamExecClient {
+  return new OpStreamExecClient({
+    workspaceId: WORKSPACE,
+    agentId: AGENT,
+    connectionInstanceId: CONNECTION_INSTANCE,
+    epoch: 0,
+    rpcSubject: `agent.${WORKSPACE}.${AGENT}.connection.${CONNECTION_INSTANCE}.rpc`,
+    controlRpc: {
+      request: async (subject, request, opts) => runner.request(subject, request, opts),
+    },
+    transport,
+    controlTimeoutMs: 1000,
+    windowBytes,
+    captureBatchUnits,
+    retryClock: { sleep: async () => {}, jitter: () => 0.5 },
+  });
+}
+
+test("observing a retained command after a failed read keeps each chunk once", async () => {
+  const { runner, transport, session } = buildRig({
+    adoptBackgroundCommand: async () => ({ commandId: "observed-command" }),
+  });
+  const frames = Array.from({ length: 32 }, (_, index) => `${index}:${"z".repeat(16 * 1024)}`);
+  runner.script("observed_read:0", {
+    creditFlow: true,
+    frames: frames.map((bytes) => ({ channel: "stdout" as const, bytes })),
+  });
+  const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+  await runWithToolCallCorrelation("observed_read", () => session.execCommand({ cmd: "work" }));
+  // As an earlier attempt that lost its answer leaves it: a pinned reader and
+  // the output observed so far.
+  const internals = session as unknown as {
+    inFlightOpStreamClients: Map<string, OpStreamExecClient>;
+    inFlightOpStreamOutput: Map<string, unknown>;
+  };
+  internals.inFlightOpStreamClients.set(
+    "observed_read:0",
+    batchedReader(runner, transport, 64 * 1024),
+  );
+  internals.inFlightOpStreamOutput.set("observed_read:0", {
+    stdout: [],
+    stderr: [],
+    applied: { stdout: 0n, stderr: 0n },
+  });
+  const exit = runner.runs.get("observed_read:0")!.exit;
+  const digest = exit.digests.stdout!;
+  exit.digests.stdout = "invalid";
+  // Batches are stored before the exit's digest fails the read.
+  await expect(session.observeExecCommand("observed_read:0")).rejects.toThrow("digest mismatch");
+  exit.digests.stdout = digest;
+  const observed = await session.observeExecCommand("observed_read:0");
+  expect(observed.status).toBe("completed");
+  expect(observed.status === "completed" && observed.result.stdout).toBe(frames.join(""));
+});
+
+test("observing after a rejected read returns the verified output, not the rejected bytes", async () => {
+  const { runner, transport, session } = buildRig({
+    adoptBackgroundCommand: async () => ({ commandId: "rejected-read-command" }),
+  });
+  const frames = Array.from({ length: 32 }, () => "a".repeat(16 * 1024));
+  runner.script("rejected_read:0", {
+    creditFlow: true,
+    frames: frames.map((bytes) => ({ channel: "stdout" as const, bytes })),
+  });
+  const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+  await runWithToolCallCorrelation("rejected_read", () => session.execCommand({ cmd: "work" }));
+  const internals = session as unknown as {
+    inFlightOpStreamClients: Map<string, OpStreamExecClient>;
+    inFlightOpStreamOutput: Map<string, unknown>;
+  };
+  internals.inFlightOpStreamClients.set(
+    "rejected_read:0",
+    batchedReader(runner, transport, 64 * 1024),
+  );
+  internals.inFlightOpStreamOutput.set("rejected_read:0", {
+    stdout: [],
+    stderr: [],
+    applied: { stdout: 0n, stderr: 0n },
+  });
+  // The first frame arrives corrupted: it is stored in an early batch, then
+  // the exit's digest rejects the read.
+  const first = runner.runs.get("rejected_read:0")!.frames[0]!;
+  if (first.body?.$case !== "data") throw new Error("expected a data frame");
+  const good = first.body.data.bytes;
+  first.body.data.bytes = new TextEncoder().encode("b".repeat(16 * 1024));
+  await expect(session.observeExecCommand("rejected_read:0")).rejects.toThrow("digest mismatch");
+  first.body.data.bytes = good;
+  const observed = await session.observeExecCommand("rejected_read:0");
+  expect(observed.status).toBe("completed");
+  expect(observed.status === "completed" && observed.result.stdout).toBe(frames.join(""));
+});
+
+test("a failed read returns only once no batch of it is still being stored", async () => {
+  const { runner, transport, session } = buildRig({
+    adoptBackgroundCommand: async () => ({ commandId: "slow-store-command" }),
+  });
+  runner.script("slow_store:0", {
+    creditFlow: true,
+    frames: Array.from({ length: 32 }, () => ({
+      channel: "stdout" as const,
+      bytes: "w".repeat(16 * 1024),
+    })),
+  });
+  const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+  await runWithToolCallCorrelation("slow_store", () => session.execCommand({ cmd: "work" }));
+  runner.runs.get("slow_store:0")!.exit.digests.stdout = "invalid";
+  let storing = 0;
+  // A full window: the exit, and its digest failure, arrive while the first
+  // batch is still being stored.
+  const reader = batchedReader(runner, transport, 200 * 1024, OP_STREAM_DEFAULT_WINDOW_BYTES);
+  await expect(
+    reader.readExisting("slow_store:0", 10_000, async () => {
+      storing += 1;
+      await Bun.sleep(100);
+      storing -= 1;
+    }),
+  ).rejects.toThrow("digest mismatch");
+  expect(storing).toBe(0);
+});

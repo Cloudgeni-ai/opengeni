@@ -6,7 +6,6 @@
  * chat instead. Loaded only when a capture arrives, so the recorder provider
  * doesn't carry the recordings client.
  */
-import { RECORDING_IMAGE_TEXT_MAX_CHARS, type RecordingImageContext } from "@opengeni/contracts";
 import type {
   DesktopAppShot,
   DesktopAppShotResult,
@@ -21,7 +20,10 @@ import {
 } from "../hooks/use-recordings";
 import { createOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { formatClock } from "../recordings-model";
+import { meetingImageContext } from "./meeting-image-context";
 import { prepareMeetingImage } from "./meeting-image-file";
+
+export { meetingImageContext };
 
 /** The host's text, or English outside every messages provider. */
 type HostText = OpenGeniText | null;
@@ -46,22 +48,6 @@ function imageClient(base: object): ImageClient | null {
     typeof client.deleteRecordingImage === "function"
     ? (client as ImageClient)
     : null;
-}
-
-/** What a meeting keeps of the captured window besides its picture. */
-export function meetingImageContext(shot: DesktopAppShot): RecordingImageContext {
-  const text = shot.text?.trim() ? shot.text : undefined;
-  const cut = text !== undefined && text.length > RECORDING_IMAGE_TEXT_MAX_CHARS;
-  const app = shot.app.trim().slice(0, 200);
-  return {
-    ...(app ? { app } : {}),
-    ...(shot.title ? { title: shot.title.slice(0, 1_000) } : {}),
-    ...(text !== undefined
-      ? { text: cut ? text.slice(0, RECORDING_IMAGE_TEXT_MAX_CHARS) : text }
-      : {}),
-    ...(shot.textTruncated || cut ? { textTruncated: true } : {}),
-    ...(shot.browser?.url && shot.browser.url.length <= 4_096 ? { url: shot.browser.url } : {}),
-  };
 }
 
 /** Captures added to a meeting this visit, by image, while they can still go to a chat instead. */
