@@ -201,7 +201,9 @@ export async function reconcileGitHubWebhookDeliveries(
     const receiver = baseUrl ? githubWebhookUrl(baseUrl) : null;
     const webhookUrl = await github.getWebhookUrl();
     if (!receiver || !webhookUrl || !sameUrl(webhookUrl, receiver)) {
-      // Not ours to repeat; nothing before now needs looking at later.
+      // Not ours to repeat; nothing before now needs looking at later. The
+      // scan's boundary is set a listing delay ahead, so the next scan,
+      // which reads back a listing delay before it, starts reading at now.
       const now = clock();
       step = "database";
       await finishGitHubWebhookReconciliation(db, appId, claim.generation, {
@@ -209,7 +211,7 @@ export async function reconcileGitHubWebhookDeliveries(
         outcome: {
           kind: "success",
           settledBefore: now,
-          restartScanThrough: now,
+          restartScanThrough: new Date(now.getTime() + LISTING_DELAY_MS),
         },
       });
       return { ran: true, redelivered: 0, unsettled: 0, caughtUp: true, examined: 0 };
@@ -365,8 +367,7 @@ async function redeliverDue(
   // Deliveries GitHub refused (400 or 422) since it last took one. A refused
   // request waits like any other (the others go first, and its wait doubles),
   // but GitHub also answers 422 when it throttles, so a refusal counts
-  // toward giving the delivery up only when GitHub then takes a later
-  // request, or when the batch ended without another one to tell by.
+  // toward giving the delivery up only when GitHub then takes a later request.
   const refused: string[] = [];
   const countRefusals = async () => {
     for (const guid of refused.splice(0)) {
@@ -447,8 +448,5 @@ async function redeliverDue(
       at: clock(),
     });
   }
-  // Nothing after a refused delivery to tell by. A full batch may have run
-  // into GitHub's limit; a short one, most likely not.
-  if (!stopped && due.length < MAX_REDELIVERIES_PER_PASS) await countRefusals();
   return { redelivered, more: !stopped && due.length >= MAX_REDELIVERIES_PER_PASS };
 }

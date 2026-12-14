@@ -403,25 +403,43 @@ describe("GitHub webhook reconciler", () => {
     expect(github.redeliverCalls.filter((id) => id === stuck[0]!.id).length).toBeLessThan(5);
   });
 
-  test("a delivery GitHub keeps refusing doesn't hold up the others and is given up after three refusals", async () => {
+  test("a delivery GitHub keeps refusing while taking the next one is given up after three refusals", async () => {
     const github = fakeGitHub();
     const refused = github.add("refused", 10 * MINUTE, 0);
-    for (let index = 0; index < 4; index += 1) github.add(`fine-${index}`, 9 * MINUTE, 0);
+    // Its receiver keeps failing, so it is asked for again each time too.
+    github.add("flaky", 9 * MINUTE, 0);
     github.hooks.redeliver = (attempt) =>
       attempt.guid === "refused" ? new FakeGitHubError(400) : null;
+    github.hooks.redeliveryStatus = () => 503;
     const warnings: string[] = [];
-    expect(await pass(github, warnings)).toMatchObject({ redelivered: 4, unsettled: 5 });
+    expect(await pass(github, warnings)).toMatchObject({ redelivered: 1, unsettled: 2 });
     // Its wait has started, like a redelivery's: asked again once a scan read past it.
     github.advance(MINUTE);
-    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    expect(await pass(github, warnings)).toMatchObject({ redelivered: 0, unsettled: 2 });
     github.advance(10 * MINUTE);
-    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    expect(await pass(github, warnings)).toMatchObject({ redelivered: 1, unsettled: 2 });
     github.advance(11 * MINUTE);
-    expect(await pass(github, warnings)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(await pass(github, warnings)).toMatchObject({ redelivered: 1, unsettled: 1 });
     expect(github.redeliverCalls.filter((id) => id === refused.id).length).toBe(3);
     expect(warnings.filter((message) => message.includes("giving it up"))).toEqual([
       "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
     ]);
+  });
+
+  test("a lone delivery GitHub refuses with 422s isn't given up, since that may be throttling", async () => {
+    const github = fakeGitHub();
+    const lone = github.add("lone", 10 * MINUTE, 0);
+    github.hooks.redeliver = () => new FakeGitHubError(422);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    // Each refusal doubles its wait: 2, 4 and 8 minutes, and a scan must read past it.
+    for (const minutes of [11, 11, 15]) {
+      github.advance(minutes * MINUTE);
+      expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    }
+    expect(github.redeliverCalls.filter((id) => id === lone.id).length).toBe(4);
+    github.hooks.redeliver = () => null;
+    github.advance(20 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 1, unsettled: 1 });
   });
 
   test("a rate-limited redelivery stops the pass's redeliveries", async () => {
@@ -469,10 +487,17 @@ describe("GitHub webhook reconciler", () => {
     expect(new Set(github.redeliverCalls).size).toBe(45);
   });
 
-  test("an App that sends its webhooks elsewhere is left alone", async () => {
+  test("an App that sends its webhooks elsewhere is left alone, also what was pending before", async () => {
     const github = fakeGitHub();
-    github.add("elsewhere", 10 * MINUTE, 502);
+    // Found while the App sent its webhooks here, but GitHub limited the request.
+    const pending = github.add("pending", 20 * MINUTE, 502);
+    github.hooks.redeliver = () => new FakeGitHubError(429);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    github.hooks.redeliver = () => null;
+    // Then it sends them to another receiver, where one fails.
+    github.add("elsewhere", 2 * MINUTE, 502);
     github.port.getWebhookUrl = async () => "https://ci.example/hooks/github";
+    const listed = github.listCalls.length;
     expect(await pass(github)).toEqual({
       ran: true,
       redelivered: 0,
@@ -480,11 +505,12 @@ describe("GitHub webhook reconciler", () => {
       caughtUp: true,
       examined: 0,
     });
-    expect(github.listCalls).toEqual([]);
+    expect(github.listCalls.length).toBe(listed);
     // Pointed here later: only what came after is looked at.
     github.port.getWebhookUrl = async () => RECEIVER;
     github.advance(10 * MINUTE);
     expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(github.redeliverCalls).toEqual([pending.id]);
   });
 
   test("folding pages is order-free and idempotent", async () => {
@@ -543,5 +569,16 @@ describe("GitHub webhook reconciler", () => {
     expect(await fold([attempts.slice(2), attempts.slice(0, 2)])).toEqual(together);
     expect(await fold(attempts.map((attempt) => [attempt]).reverse())).toEqual(together);
     expect(await fold([attempts, attempts.slice(1), attempts])).toEqual(together);
+
+    // A first attempt that succeeded, then a failed redelivery someone asked
+    // for: settled whichever scan reads which.
+    const redelivered = [
+      { id: 5, guid: "c", deliveredAt: at(6), statusCode: 200, redelivery: false },
+      { id: 6, guid: "c", deliveredAt: at(5), statusCode: 502, redelivery: true },
+    ];
+    const unsettled = (rows: { guid: string; settled: boolean }[]) =>
+      rows.filter((row) => !row.settled).map((row) => row.guid);
+    expect(unsettled(await fold([[redelivered[0]!], [redelivered[1]!]]))).toEqual([]);
+    expect(unsettled(await fold([[redelivered[1]!], [redelivered[0]!]]))).toEqual([]);
   });
 });
