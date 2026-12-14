@@ -13,6 +13,7 @@ import {
   recordSandboxProviderMissingBeforeCapture,
   recordSandboxRotationBacklogGauges,
   recordSandboxCheckpointStalenessGauges,
+  recordSandboxOrphanSweepFailure,
   runtimeMetricsHooksForObservability,
 } from "../src/observability-metrics";
 import { recordWorkspaceCaptureCompleted } from "../src/activities/workspace-capture";
@@ -24,6 +25,27 @@ function workerObservability() {
 }
 
 describe("sandbox checkpoint and deadline metrics", () => {
+  test("orphan sweep failures name an oversized provider list apart from other errors", async () => {
+    const observability = workerObservability();
+    recordSandboxOrphanSweepFailure(observability, "compute", {
+      kind: "response_too_large",
+      message: "compute control service GET /v1/sandboxes answered more than 67108864 bytes",
+    });
+    recordSandboxOrphanSweepFailure(observability, "modal", new Error("boom"));
+    recordSandboxOrphanSweepFailure(observability, "compute", null);
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(
+      /opengeni_sandbox_orphan_sweep_failures_total\{[^}]*provider="compute"[^}]*reason="response_too_large"[^}]*\} 1/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_sandbox_orphan_sweep_failures_total\{[^}]*provider="modal"[^}]*reason="error"[^}]*\} 1/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_sandbox_orphan_sweep_failures_total\{[^}]*provider="compute"[^}]*reason="error"[^}]*\} 1/,
+    );
+    expect(metrics).not.toContain("67108864");
+  });
+
   test("physical capture timing uses bounded backend and outcome labels", async () => {
     const observability = workerObservability();
     const hooks = runtimeMetricsHooksForObservability(observability);

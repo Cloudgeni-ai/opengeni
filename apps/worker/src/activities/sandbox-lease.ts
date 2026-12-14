@@ -281,6 +281,7 @@ import {
   recordModalSandboxInventoryGauges,
   recordInteractionOnlyLeaseGauges,
   recordSandboxOrphansTerminated,
+  recordSandboxOrphanSweepFailure,
   recordSandboxCommandContainment,
   recordSandboxIdleInteractionRelease,
   recordSandboxProviderMissingBeforeCapture,
@@ -1637,6 +1638,7 @@ export function createSandboxLeaseActivities(
         modalOrphansTerminated = await sweepModalOrphans(settings, db, observability);
         recordSandboxOrphansTerminated(observability, modalOrphansTerminated);
       } catch (error) {
+        recordSandboxOrphanSweepFailure(observability, "modal", error);
         observability.warn("sandbox reaper: Modal orphan sweep failed", {
           error: errorMessage(error),
         });
@@ -1649,6 +1651,7 @@ export function createSandboxLeaseActivities(
           await sweepComputeOrphanSandboxes(settings, db, observability),
         );
       } catch (error) {
+        recordSandboxOrphanSweepFailure(observability, "compute", error);
         observability.warn("sandbox reaper: compute orphan sweep failed", {
           error: errorMessage(error),
         });

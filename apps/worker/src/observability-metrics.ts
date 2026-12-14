@@ -1850,6 +1850,25 @@ export function recordSandboxOrphansTerminated(observability: Observability, cou
   });
 }
 
+/** A provider orphan sweep that failed. `response_too_large` means the
+ * provider's sandbox list passed the compute control answer bound, so orphans
+ * are not being cleaned up until the list shrinks or is paged. */
+export function recordSandboxOrphanSweepFailure(
+  observability: Observability,
+  provider: "modal" | "compute",
+  error: unknown,
+): void {
+  const kind =
+    error && typeof error === "object" && "kind" in error
+      ? (error as { kind: unknown }).kind
+      : null;
+  observability.incrementCounter({
+    name: "opengeni_sandbox_orphan_sweep_failures_total",
+    help: "Failed provider-side orphan sandbox sweeps by provider and reason.",
+    labels: { provider, reason: kind === "response_too_large" ? "response_too_large" : "error" },
+  });
+}
+
 export type SandboxCheckpointArtifactMetricState =
   | "candidate"
   | "current"

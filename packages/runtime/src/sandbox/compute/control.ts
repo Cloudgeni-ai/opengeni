@@ -45,6 +45,10 @@ const RETRYABLE_KINDS: ReadonlySet<ComputeControlErrorKind> = new Set([
  * the worker's memory. */
 export const COMPUTE_CONTROL_RESPONSE_MAX_BYTES = 64 * 1024 * 1024;
 
+/** The most bytes read from a failed answer: only its code and the first 500
+ * characters of its message are kept. */
+const COMPUTE_CONTROL_ERROR_BODY_MAX_BYTES = 64 * 1024;
+
 /** The body as text, reading at most `maxBytes`; a longer body is cancelled
  * as soon as it passes the bound. */
 async function readBoundedText(
@@ -519,16 +523,19 @@ export class ComputeControlClient {
       else controller.signal.addEventListener("abort", fail, { once: true });
     });
     ended.catch(() => {});
-    const readText = (response: Response): Promise<string> =>
+    const readText = (
+      response: Response,
+      maxBytes: number = this.responseMaxBytes,
+    ): Promise<string> =>
       Promise.race([
         readBoundedText(
           response,
-          this.responseMaxBytes,
+          maxBytes,
           () =>
             new ComputeControlError({
               kind: "response_too_large",
               status: response.status,
-              message: `compute control service ${method} ${route} answered more than ${this.responseMaxBytes} bytes`,
+              message: `compute control service ${method} ${route} answered more than ${maxBytes} bytes`,
             }),
         ),
         ended,
@@ -555,7 +562,9 @@ export class ComputeControlClient {
         throw error instanceof ComputeControlError ? error : unanswered(error);
       }
       if (!response.ok) {
-        const { code, message } = await errorBody(response, readText);
+        const { code, message } = await errorBody(response, (failed) =>
+          readText(failed, Math.min(this.responseMaxBytes, COMPUTE_CONTROL_ERROR_BODY_MAX_BYTES)),
+        );
         throw new ComputeControlError({
           kind: kindFor(response.status, code),
           status: response.status,

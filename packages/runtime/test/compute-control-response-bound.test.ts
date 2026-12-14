@@ -78,3 +78,28 @@ test("a declared length over the bound fails before the body is read", async () 
   await expect(client.list()).rejects.toMatchObject({ kind: "response_too_large" });
   expect(state.pulled).toBeLessThanOrEqual(1);
 });
+
+test("a failed answer reads only a small error body", async () => {
+  let pulled = 0;
+  const fetchImpl = (async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        if (pulled > 256) return controller.close();
+        controller.enqueue(new Uint8Array(64 * 1024).fill(120));
+      },
+    });
+    return new Response(stream, { status: 400 });
+  }) as unknown as typeof fetch;
+  const client = new ComputeControlClient({
+    baseUrl: "http://control.test",
+    apiKey: "k",
+    fetch: fetchImpl,
+    sleep: async () => {},
+  });
+  const error = await client.list().catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(ComputeControlError);
+  expect((error as Error).message).toBe("compute control service GET /v1/sandboxes: HTTP 400");
+  // Stopped after 64 KiB, not at the end of the 16 MiB body.
+  expect(pulled).toBeLessThanOrEqual(3);
+});
