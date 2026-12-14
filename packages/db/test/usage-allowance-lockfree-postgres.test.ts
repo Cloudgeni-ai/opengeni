@@ -1960,48 +1960,81 @@ describe("allowance writes take no workspace-wide lock (2013)", () => {
   });
 
   // Round 16: a fold held back that way read its whole batch (up to 20,000
-  // rows) before stopping at the first; it now tests that row alone.
-  test("a fold held back by an open settlement reads one queued row, not its batch", async () => {
-    const held = await fixture(1);
-    const expiresAt = new Date(Date.now() + 1_500);
-    await grantWorkspaceCredits(app.db, {
-      ...held,
-      operationId: "expiring",
-      credits: 100,
-      expiresAt: expiresAt.toISOString(),
-    });
-    const commitUsage = await holdUsage(held, 101);
+  // rows) before stopping at the first; it now tests that row alone. Round
+  // 17: once the queue had planner statistics, that row's read walked the
+  // primary key over every older queued row of the table.
+  test("a fold held back by an open settlement reads one queued row, not its batch, with or without statistics", async () => {
+    // Older queued rows of another workspace, which a walk of the primary
+    // key would read first.
+    const other = await fixture(1_000_000);
+    await queueDirect(other, 10_000);
+    // Autovacuum must not analyze the queue during the case without statistics.
+    await shared.admin`alter table opengeni_private.usage_allowance_pending set (autovacuum_enabled=false)`;
+    const reads: Record<string, number> = {};
     try {
-      await until(expiresAt);
-      await queueDirect(held, 2_000);
-      const { rows, read } = await shared.admin.begin(async (tx) => {
-        await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${held.workspaceId}`}, 0))`;
-        const [fold] = await tx`select fold_usage_allowance_pending(${held.accountId}::uuid,
-          ${held.workspaceId}::uuid, 20000) as n`;
-        // This transaction's reads of the queue table, by any scan.
-        const [stats] =
-          await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
-          from pg_stat_xact_user_tables
-          where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
-        return { rows: fold!.n as number, read: stats!.read as number };
-      });
-      expect({ rows, queued: await pendingRows(held.workspaceId) }).toEqual({
-        rows: 0,
-        queued: 2_000,
-      });
-      // 2,000 before round 16.
-      expect(read).toBeLessThan(10);
+      for (const analyzed of [false, true]) {
+        const held = await fixture(1);
+        const expiresAt = new Date(Date.now() + 1_500);
+        await grantWorkspaceCredits(app.db, {
+          ...held,
+          operationId: "expiring",
+          credits: 100,
+          expiresAt: expiresAt.toISOString(),
+        });
+        const commitUsage = await holdUsage(held, 101);
+        try {
+          await until(expiresAt);
+          await queueDirect(held, 2_000);
+          if (analyzed) {
+            await shared.admin`analyze opengeni_private.usage_allowance_pending`;
+          } else {
+            await shared.admin`delete from pg_statistic
+              where starelid='opengeni_private.usage_allowance_pending'::regclass`;
+            await shared.admin`update pg_class set reltuples=-1,relpages=0,relallvisible=0
+              where oid='opengeni_private.usage_allowance_pending'::regclass`;
+          }
+          const { rows, read } = await shared.admin.begin(async (tx) => {
+            await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${held.workspaceId}`}, 0))`;
+            const [fold] = await tx`select fold_usage_allowance_pending(${held.accountId}::uuid,
+              ${held.workspaceId}::uuid, 20000) as n`;
+            // This transaction's reads of the queue table, by any scan.
+            const [stats] =
+              await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
+              from pg_stat_xact_user_tables
+              where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
+            return { rows: fold!.n as number, read: stats!.read as number };
+          });
+          expect({ analyzed, rows, queued: await pendingRows(held.workspaceId) }).toEqual({
+            analyzed,
+            rows: 0,
+            queued: 2_000,
+          });
+          reads[analyzed ? "analyzed" : "unanalyzed"] = read;
+        } finally {
+          await commitUsage();
+        }
+        await foldUsageAllowances(shared.admin, held.workspaceId);
+        expect({
+          analyzed,
+          queued: await pendingRows(held.workspaceId),
+          read: await rawUsage(held),
+        }).toMatchObject({
+          analyzed,
+          queued: 0,
+          read: { used: 2_101, includedUsed: 1, grantsUsed: 100 },
+        });
+      }
     } finally {
-      await commitUsage();
+      await shared.admin`alter table opengeni_private.usage_allowance_pending reset (autovacuum_enabled)`;
+      await foldUsageAllowances(shared.admin, other.workspaceId);
     }
-    await foldUsageAllowances(shared.admin, held.workspaceId);
+    // Before round 16, the batch (2,000) or more; on round 16 after
+    // ANALYZE, the 10,000 older rows of the other workspace and more.
     expect({
-      queued: await pendingRows(held.workspaceId),
-      read: await rawUsage(held),
-    }).toMatchObject({
-      queued: 0,
-      read: { used: 2_101, includedUsed: 1, grantsUsed: 100 },
-    });
+      unanalyzed: reads.unanalyzed! < 10,
+      analyzed: reads.analyzed! < 10,
+      reads,
+    }).toMatchObject({ unanalyzed: true, analyzed: true });
   });
 
   test("an edit waits for a settlement already open, so it counts before the edit", async () => {

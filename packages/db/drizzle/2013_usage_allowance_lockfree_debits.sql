@@ -691,13 +691,20 @@ DECLARE
   seg_at timestamptz; seg_now timestamptz; seg_last integer;
   included bigint; grant_used bigint; pending bigint; take bigint; allocations jsonb;
   h timestamptz; lo timestamptz; bounded boolean := p_horizon IS NOT NULL AND p_horizon<'infinity';
-  -- The workspace's oldest queued row. A cursor is planned to return its
-  -- first rows fast, so it walks the (workspace_id, id) index in order and
-  -- stops at the first row, where a LIMIT 1 query can be planned as a
-  -- bitmap scan and sort that reads every queued row of the workspace.
-  first_pending CURSOR FOR SELECT q.settled_at,q.edit_xid FROM opengeni_private.usage_allowance_pending q
-    WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema ORDER BY q.id;
-  first_settled timestamptz; first_edit xid8; first_found boolean;
+  -- The workspace's oldest queued row: the first row in (workspace_id, id)
+  -- order from (p_workspace, the lowest id) on, which is this workspace's
+  -- if it has any (a row of a later workspace means it has none). Only the
+  -- (workspace_id, id) index gives that order and range, so the cursor,
+  -- planned to return its first row fast, walks that index from this
+  -- workspace's first row and stops there, with or without statistics. An
+  -- equality on workspace_id, or a LIMIT 1, can be planned as a bitmap scan
+  -- and sort over every queued row of the workspace, or a walk of the
+  -- primary key over every older queued row of the table.
+  first_pending CURSOR FOR SELECT q.workspace_id,q.settled_at,q.edit_xid
+    FROM opengeni_private.usage_allowance_pending q
+    WHERE (q.workspace_id,q.id)>(p_workspace,-9223372036854775808) AND q.data_schema=v_data_schema
+    ORDER BY q.workspace_id,q.id;
+  first_workspace uuid; first_settled timestamptz; first_edit xid8; first_found boolean;
 BEGIN
   PERFORM 1 FROM workspaces WHERE id=p_workspace AND account_id=p_account FOR KEY SHARE;
   IF NOT FOUND THEN
@@ -755,8 +762,8 @@ BEGIN
       SELECT watermark,edit_xid,edit_committed_at INTO wm,f_edit,f_seen
         FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
       OPEN first_pending;
-      FETCH first_pending INTO first_settled,first_edit;
-      first_found := FOUND;
+      FETCH first_pending INTO first_workspace,first_settled,first_edit;
+      first_found := FOUND AND first_workspace=p_workspace;
       CLOSE first_pending;
       eff := NULL;
       -- With an own edit, the batch starts at the first row only if that row
