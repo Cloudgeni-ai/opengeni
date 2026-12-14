@@ -10,14 +10,19 @@ afterAll(() => {
 });
 
 const toasts: string[] = [];
-/** The action the newest error toast offered, if any. */
+/** The action the newest error toast offered, if any, and that toast's id. */
 let offered: { label: string; onClick: () => void } | undefined;
+let offeredId: string | undefined;
 mock.module("../lib/toast", () => ({
   toast: {
     success: (title: string) => void toasts.push(`success: ${title}`),
-    error: (title: string, options?: { action?: { label: string; onClick: () => void } }) => {
+    error: (
+      title: string,
+      options?: { id?: string; action?: { label: string; onClick: () => void } },
+    ) => {
       toasts.push(`error: ${title}`);
       offered = options?.action;
+      offeredId = options?.id;
     },
   },
 }));
@@ -96,6 +101,7 @@ beforeEach(() => {
   document.body.replaceChildren();
   toasts.length = 0;
   offered = undefined;
+  offeredId = undefined;
   replaced.length = 0;
   address = new URLSearchParams();
   confirmBillingCardVerification.mockClear();
@@ -225,7 +231,7 @@ test("a confirmation that never reached the server is kept, and the next load co
   expect(confirmBillingCardVerification).toHaveBeenCalledTimes(2);
 });
 
-test("a rejected card is final, and a server failure keeps the checkout without asking again on load", async () => {
+test("a rejected card is final, and a server failure keeps the checkout with Try again on every load", async () => {
   // 409: the route's answer for a card Stripe does not confirm or that is not accepted.
   address = await pressInChat("success");
   confirmBillingCardVerification.mockImplementationOnce(async () => {
@@ -251,10 +257,26 @@ test("a rejected card is final, and a server failure keeps the checkout without 
     expect(toasts).toEqual(["error: Couldn't verify the card"]);
     expect(offered?.label).toBe("Try again");
     expect(heldCardConfirmation()?.checkoutSessionId).toBe("cs_test_chat");
-    // The next load tries again by itself, without another error.
+    const firstId = offeredId;
+    // The next load tries again by itself. Still failing: Try again is
+    // offered for the same checkout, in the same toast.
+    offered = undefined;
     await mountGate();
-    expect(toasts).toEqual(["error: Couldn't verify the card"]);
+    expect(confirmBillingCardVerification).toHaveBeenCalledTimes(3);
+    expect(toasts).toEqual(["error: Couldn't verify the card", "error: Couldn't verify the card"]);
+    expect(offered).toMatchObject({ label: "Try again" });
+    expect(offeredId).toBe("card-confirm:cs_test_chat");
+    expect(offeredId).toBe(firstId);
     expect(heldCardConfirmation()?.attempt).toBe(attempt);
+    // Try again from that load confirms the same checkout, not a new one.
+    await act(async () => {
+      offered!.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(confirmBillingCardVerification.mock.calls.at(-1)).toEqual([
+      { accountId: "account-card", checkoutSessionId: "cs_test_chat" },
+    ]);
+    toasts.length = 1;
   } finally {
     confirmBillingCardVerification.mockImplementation(async () => ({
       accountId: "account-card",

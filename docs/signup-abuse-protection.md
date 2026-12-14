@@ -589,8 +589,9 @@ organization's Usage page). The confirm route answers 409 only for a
 card Stripe does not confirm or that is not accepted; a Stripe or database
 failure is a server error. A confirmation that gets no definite answer (the
 request never arrived, a timeout, a rate limit, or a server error) keeps the
-returned checkout in the tab: Try again, or the next page load, confirms that
-same checkout, and the chat it was started from still continues
+returned checkout in the tab: Try again (offered after every failed try,
+the page's own on load included), or the next page load, confirms that same
+checkout, and the chat it was started from still continues
 (`cardVerificationConfirmationSettled` is the one rule both sides follow). A member whose card status read is
 refused for permission is told to ask the owner instead of being offered Add
 a card.

@@ -81,7 +81,7 @@ function useCardVerificationReturn(): void {
     // verified, or refused) ends it. A request that never arrived or a server
     // failure decides nothing: the checkout stays kept, Try again confirms
     // that same one, and so does the next page load.
-    const confirm = (returned: CardConfirmation, quiet = false) => {
+    const confirm = (returned: CardConfirmation) => {
       client
         .confirmBillingCardVerification({
           accountId: returned.accountId,
@@ -102,9 +102,11 @@ function useCardVerificationReturn(): void {
             toast.error("Couldn't verify the card", { description: userErrorText(error) });
             return;
           }
-          // A try the page made by itself on load does not interrupt again.
-          if (quiet) return;
+          // One toast per checkout, replaced by each failed try (a try the
+          // page made by itself on load included), so Try again is always
+          // there for the same checkout and never stacks.
           toast.error("Couldn't verify the card", {
+            id: `card-confirm:${returned.checkoutSessionId}`,
             description: userErrorText(error),
             action: { label: "Try again", onClick: () => confirm(returned) },
           });
@@ -114,7 +116,7 @@ function useCardVerificationReturn(): void {
       // No return in this address: a checkout whose confirmation got no
       // definite answer before (a reload after a failure) is confirmed now.
       const held = heldCardConfirmation();
-      if (held) confirm(held, true);
+      if (held) confirm(held);
       return;
     }
     forgetCardVerificationReturn();
