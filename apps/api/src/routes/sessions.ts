@@ -422,6 +422,7 @@ import {
   SessionAuthorizationUnavailableError,
   SessionTenancyManagedHumanRequiredError,
   SessionTenancyPersistenceOutcomeUnknownError,
+  type AccessGrantAuthorization,
   type ResolvedSessionAuthorization,
 } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
@@ -1619,8 +1620,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-event-bindings", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const auth = await requireAccessGrantAuthorization(c, deps, workspaceId, "sessions:read");
-    if (!externalActorContinuationForAuthorization(auth) || hidesCreditUsage(c, auth.grant))
-      throw new HTTPException(404, { message: "Not found" });
+    if (!isToolPresentationRead(c, auth)) throw new HTTPException(404, { message: "Not found" });
     const input = parseRequestBody(
       z
         .object({
@@ -1651,14 +1651,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-reviews/:approvalId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
-    const { expectedTurnId } = parseRequestQuery(
-      z.object({ expectedTurnId: z.string().uuid().optional() }),
-      c.req.query(),
-      { status: 400, message: "Invalid review request" },
-    );
+    const auth = await requireAccessGrantAuthorization(c, deps, workspaceId, "sessions:read");
+    const { grant } = auth;
     const input = {
-      expectedTurnId,
+      expectedTurnId: presentationReviewTurnId(c, auth),
       accountId: grant.accountId,
       workspaceId,
       sessionId: c.req.param("sessionId"),
@@ -8204,6 +8200,21 @@ export function commandConflictResponse(c: Context, error: unknown): Response {
     return c.json({ code: error.code, message: error.message }, 403);
   }
   throw error;
+}
+
+function isToolPresentationRead(c: Context, auth: AccessGrantAuthorization): boolean {
+  return !!externalActorContinuationForAuthorization(auth) && !hidesCreditUsage(c, auth.grant);
+}
+
+// Only the embedding server ties a saved review to a matched event. Ordinary
+// browser and agent reads keep looking up a review by its approval id alone.
+function presentationReviewTurnId(c: Context, auth: AccessGrantAuthorization) {
+  if (!isToolPresentationRead(c, auth)) return undefined;
+  return parseRequestQuery(
+    z.object({ expectedTurnId: z.string().uuid().optional() }),
+    c.req.query(),
+    { status: 400, message: "Invalid review request" },
+  ).expectedTurnId;
 }
 
 function compactSessionResponse(c: Context): boolean {

@@ -460,6 +460,12 @@ describe("session proxy real PostgreSQL", () => {
       await expect(
         f.actor.requestJson("GET", reviewPath, undefined, { expectedTurnId: "invalid" }),
       ).rejects.toMatchObject({ status: 400 });
+      // Only server-side presentation reads interpret this precondition.
+      await expect(
+        f.actor.withSessionResponse("chat").requestJson("GET", reviewPath, undefined, {
+          expectedTurnId: "invalid",
+        }),
+      ).rejects.toMatchObject({ status: 404 });
       await expect(
         f.actor.requestJson("GET", reviewPath, undefined, { expectedTurnId: crypto.randomUUID() }),
       ).rejects.toMatchObject({ status: 404 });
