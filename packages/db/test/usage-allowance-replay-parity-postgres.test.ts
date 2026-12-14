@@ -265,10 +265,20 @@ const rollback = new Error("roll the fold back");
  * Opens a grant expiring at `expiresAt` and holds it open, then settles a
  * debit and unbilled usage in a transaction of `racer` held open too. Returns
  * the commit: the grant first, then the usage.
+ * With `editsTwice`, the usage commits at once and the grant's transaction
+ * then grants again before it is held, so that second edit folds while the
+ * first is uncommitted and must leave the usage queued.
  */
-async function grantOpenAcross(run: Run, expiresAt: Date, racer: postgres.Sql) {
+async function grantOpenAcross(
+  run: Run,
+  expiresAt: Date,
+  racer: postgres.Sql,
+  editsTwice: boolean,
+) {
   const { scope } = run;
   const opened = Promise.withResolvers<void>();
+  const raced = Promise.withResolvers<void>();
+  const edited = Promise.withResolvers<void>();
   const releaseGrant = Promise.withResolvers<void>();
   const grant = withRlsContext(app.db, scope, async (tx) => {
     await grantWorkspaceCredits(tx, {
@@ -278,9 +288,22 @@ async function grantOpenAcross(run: Run, expiresAt: Date, racer: postgres.Sql) {
       expiresAt: expiresAt.toISOString(),
     });
     opened.resolve();
+    if (editsTwice) {
+      await raced.promise;
+      await grantWorkspaceCredits(tx, {
+        ...scope,
+        operationId: `g${(run.grants += 1)}`,
+        credits: 5,
+        expiresAt: null,
+      });
+      edited.resolve();
+    }
     await releaseGrant.promise;
   });
-  grant.catch(opened.reject);
+  grant.catch((error: unknown) => {
+    opened.reject(error);
+    edited.reject(error);
+  });
   await opened.promise;
   const settled = Promise.withResolvers<void>();
   const releaseUsage = Promise.withResolvers<void>();
@@ -292,10 +315,15 @@ async function grantOpenAcross(run: Run, expiresAt: Date, racer: postgres.Sql) {
       values (${scope.accountId},${scope.workspaceId},'model_usage_debit',-30,'test',
         ${crypto.randomUUID()},${crypto.randomUUID()})`;
     settled.resolve();
-    await releaseUsage.promise;
+    if (!editsTwice) await releaseUsage.promise;
   });
   usage.catch(settled.reject);
   await settled.promise;
+  if (editsTwice) {
+    await usage;
+    raced.resolve();
+    await edited.promise;
+  }
   return async () => {
     releaseGrant.resolve();
     await grant;
@@ -393,10 +421,13 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
   // On every other workspace, a grant open across the expiry, with usage
   // settling while it is open (the grant folds the queue first, so the
   // others keep their queued rows across the expiry). Every race holds a
-  // connection of its own until it commits.
+  // connection of its own until it commits. On every fourth, the usage
+  // commits while the grant is open and the grant's transaction edits again.
   const racing = runs.filter((run) => run.seed % 2 === 0);
   const racer = postgres(shared.adminUrl, { max: racing.length, onnotice: () => undefined });
-  const races = await Promise.all(racing.map((run) => grantOpenAcross(run, expiry, racer)));
+  const races = await Promise.all(
+    racing.map((run) => grantOpenAcross(run, expiry, racer, run.seed % 4 === 0)),
+  );
   await Bun.sleep(Math.max(0, expiry.getTime() - Date.now() + 100));
   for (const commit of races) await commit();
   await racer.end();

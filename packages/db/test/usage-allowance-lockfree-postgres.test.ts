@@ -1417,6 +1417,90 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     });
   });
 
+  test("usage committing between two edits of one transaction counts after that transaction commits", async () => {
+    // Two video refunds in one transaction (video-generation.ts), or a refund
+    // and a grant: the second edit folds while the first is uncommitted. The
+    // usage did not see the first edit, so, as when it waited for the edit's
+    // lock on main, it counts after the commit, when the grant has expired.
+    for (const second of ["refund", "grant", "rolled back"] as const) {
+      const scope = await fixture(1);
+      const expiresAt = new Date(Date.now() + 2_500);
+      await grantWorkspaceCredits(app.db, {
+        ...scope,
+        operationId: "expiring",
+        credits: 100,
+        expiresAt: expiresAt.toISOString(),
+      });
+      const videos = [
+        { operationId: crypto.randomUUID(), credits: 50 },
+        { operationId: crypto.randomUUID(), credits: 10 },
+      ] as const;
+      for (const { operationId, credits } of videos) {
+        await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+            source_type,source_id,idempotency_key)
+          values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${-credits},
+            'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
+      }
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      expect(await rawUsage(scope)).toMatchObject({
+        used: 60,
+        includedUsed: 1,
+        grantsUsed: 59,
+        grantsRemaining: 41,
+      });
+      const refund = async (tx: AppDb, video: (typeof videos)[number]) =>
+        await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,
+            amount_micros,source_type,source_id,idempotency_key)
+          values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${video.credits},
+            'video_generation_operation',${video.operationId},
+            ${`credit:video_generation_refund:${video.operationId}`})`);
+      const firstEdit = Promise.withResolvers<void>();
+      const usageCommitted = Promise.withResolvers<void>();
+      const secondEdit = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const edits = withRlsContext(app.db, scope, async (tx) => {
+        await refund(tx, videos[0]);
+        firstEdit.resolve();
+        await usageCommitted.promise;
+        if (second === "grant") {
+          await grantWorkspaceCredits(tx, { ...scope, operationId: "second", credits: 1 });
+        } else await refund(tx, videos[1]);
+        secondEdit.resolve();
+        await release.promise;
+        if (second === "rolled back") throw new Error("rolled back");
+      });
+      const outcome = edits.then(
+        () => "committed",
+        (error: Error) => error.message,
+      );
+      void outcome.then(() => {
+        firstEdit.reject(new Error("ended early"));
+        secondEdit.reject(new Error("ended early"));
+      });
+      await firstEdit.promise;
+      await (await holdUsage(scope, 60))();
+      usageCommitted.resolve();
+      await secondEdit.promise;
+      if (second !== "rolled back") await until(expiresAt);
+      release.resolve();
+      expect(await outcome).toBe(second === "rolled back" ? "rolled back" : "committed");
+      // Main: the usage waited for the edits and counted after the grant
+      // expired; after a rollback it counted then, before the expiry.
+      const expected = {
+        refund: { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 },
+        grant: { used: 70, includedUsed: 1, grantsUsed: 11, grantsRemaining: 0 },
+        "rolled back": { used: 120, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 },
+      }[second];
+      const read = await rawUsage(scope);
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      expect({ second, read, folded: await rawUsage(scope) }).toMatchObject({
+        second,
+        read: expected,
+        folded: expected,
+      });
+    }
+  });
+
   test("usage that settles while an edit is open across a period end counts in the new period", async () => {
     const scope = await fixture(1_000);
     const end = new Date(Date.now() + 1_500);
