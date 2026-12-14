@@ -17,7 +17,7 @@ import {
   withRlsContext,
 } from "../src/index";
 
-// 2011: recording a debit or unbilled usage appends one queue row and takes
+// 2012: recording a debit or unbilled usage appends one queue row and takes
 // no lock or row that the workspace's other writers share; the fold applies
 // the queue later and usage/check add what is not folded yet.
 
@@ -200,13 +200,26 @@ async function queueDirect(scope: Scope, rows: number) {
 }
 
 /**
- * Rounds of concurrent checks while a background pass runs every 150 ms, as
+ * One round of concurrent checks while the test holds the workspace's
+ * allowance lock (the checks must not wait for it, so they finish while it
+ * is held: a check that waited would hang until the lock is released), then
+ * rounds of concurrent checks while a background pass runs every 150 ms, as
  * the worker's does, until the queue is empty (at most `rounds`); returns
  * each round's slowest check and the queue after it.
  */
 async function concurrentChecks(scope: Scope, rounds: number, readers: number) {
   const slowest: number[] = [];
   const pending: number[] = [];
+  const release = await holdFence(scope);
+  try {
+    // Generous for a loaded machine; the lock stays held until it ends.
+    await within(
+      10_000,
+      Promise.all(Array.from({ length: readers }, () => checkWorkspaceAllowance(app.db, scope))),
+    );
+  } finally {
+    await release();
+  }
   const state = { done: false };
   const passes = (async () => {
     while (!state.done) {
@@ -338,9 +351,9 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   }
 }
 
-describe("allowance writes take no workspace-wide lock (2011)", () => {
+describe("allowance writes take no workspace-wide lock (2012)", () => {
   test("a debit and unbilled usage complete while the allowance fence and its rows are held", async () => {
-    // Fails before 2011: the debit waits for the fence and the rows.
+    // Fails before 2012: the debit waits for the fence and the rows.
     const scope = await fixture(100, [["bought", 50]]);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10));
     await maintainWorkspaceAllowances(app.db, { limit: 100 });
@@ -835,9 +848,8 @@ describe("allowance writes take no workspace-wide lock (2011)", () => {
     const [grant] = await shared.admin`select extract(epoch from expires_at)*1000 as at
       from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId}`;
     await Bun.sleep(Math.max(0, Number(grant!.at) - Date.now() + 200));
-    const { slowest, pending } = await concurrentChecks(scope, 40, 4);
+    const { pending } = await concurrentChecks(scope, 40, 4);
     expect(pending.at(-1)).toBe(0);
-    expect(Math.max(...slowest)).toBeLessThan(CHECK_BOUND_MS);
     expect(await rawUsage(scope)).toMatchObject({
       used: 40_000,
       includedUsed: 40_000,
@@ -854,10 +866,16 @@ describe("allowance writes take no workspace-wide lock (2011)", () => {
     await queueDirect(scope, 40_000);
     await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
     await applyCreditLedgerEntry(app.db, debitInput(scope, 25));
-    expect(await rawUsage(scope)).toMatchObject({ used: 25, includedUsed: 25 });
-    const { slowest, pending } = await concurrentChecks(scope, 40, 4);
+    // The read across the period end takes no lock either: it finishes while
+    // the test holds the workspace's allowance lock.
+    const release = await holdFence(scope);
+    try {
+      expect(await within(10_000, rawUsage(scope))).toMatchObject({ used: 25, includedUsed: 25 });
+    } finally {
+      await release();
+    }
+    const { pending } = await concurrentChecks(scope, 40, 4);
     expect(pending.at(-1)).toBe(0);
-    expect(Math.max(...slowest)).toBeLessThan(CHECK_BOUND_MS);
     expect(await rawUsage(scope)).toMatchObject({ used: 25, includedUsed: 25 });
     const [old] =
       await shared.admin`select used::int from opengeni_private.workspace_allowance_counters

@@ -92,7 +92,10 @@
 --   no one takes that key exclusively, so writers never wait on it or on
 --   each other. One read of pg_locks gives the earliest an open settlement
 --   can have settled (usage_allowance_settlement_horizon); a maintenance
---   pass reads it at most once for all its workspaces. A fold whose
+--   pass reads it once for all its workspaces, and again only for a
+--   workspace whose grant expiry or period end passes while the pass is
+--   handling it (after the pass checked it and before its fold or rollover
+--   check does), which then reads its own. A fold whose
 --   next row would move the watermark past a boundary after that stops
 --   before the row and leaves it and the rest queued (a read still replays
 --   them); maintenance skips the rollover and watermark of a workspace with
@@ -279,7 +282,7 @@ CREATE INDEX usage_allowance_pending_workspace_idx
 CREATE INDEX usage_allowance_pending_ledger_idx
   ON opengeni_private.usage_allowance_pending (ledger_id) WHERE ledger_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
-  'Allowance debits and unbilled usage not folded into the allowance counters yet (2011).';
+  'Allowance debits and unbilled usage not folded into the allowance counters yet (2012).';
 
 CREATE TABLE opengeni_private.usage_allowance_fold_state (
     workspace_id uuid PRIMARY KEY,
@@ -305,7 +308,7 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
-  'Per workspace: the allowance fold watermark (2011).';
+  'Per workspace: the allowance fold watermark (2012).';
 
 -- A workspace's members at one membership revision of its account, written
 -- by the first debit of that revision (a debit committing meanwhile may write
@@ -338,7 +341,7 @@ CREATE INDEX usage_allowance_rosters_current_idx
 CREATE INDEX usage_allowance_rosters_superseded_idx
   ON opengeni_private.usage_allowance_rosters (superseded_at) WHERE superseded_at IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
-  'Per workspace and membership revision: the allowance members a queued debit saw (2011).';
+  'Per workspace and membership revision: the allowance members a queued debit saw (2012).';
 
 -- Per data schema: where maintenance's walk over the accounts (marking
 -- rosters behind a membership change) resumes, and when the next round
@@ -351,7 +354,7 @@ CREATE TABLE opengeni_private.usage_allowance_roster_sweeps (
     next_at timestamp with time zone NOT NULL DEFAULT '-infinity'
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_roster_sweeps IS
-  'Per data schema: the allowance roster sweep position (2011).';
+  'Per data schema: the allowance roster sweep position (2012).';
 INSERT INTO opengeni_private.usage_allowance_roster_sweeps (data_schema) VALUES (current_schema())
   ON CONFLICT DO NOTHING;
 
@@ -643,7 +646,7 @@ END $body$
 $create$, data_schema);
 
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
-  -- order, exactly as the triggers applied each before 2011. The caller holds
+  -- order, exactly as the triggers applied each before 2012. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
   -- It never moves the watermark past a grant expiry or a period end that a
   -- settlement still open may have settled before: it stops before the
@@ -652,8 +655,9 @@ $create$, data_schema);
   -- settlement still open can have settled at; NULL reads it
   -- (usage_allowance_settlement_horizon) when a boundary has passed since
   -- the watermark. Maintenance passes it from its pass's one read of
-  -- pg_locks, or NULL with no boundary since the watermark; an earlier
-  -- horizon only stops sooner. Edits and refunds pass 'infinity': they
+  -- pg_locks, or NULL when it saw no boundary since the watermark (this
+  -- then reads its own only if one has passed since that check); an
+  -- earlier horizon only stops sooner. Edits and refunds pass 'infinity': they
   -- waited for the settlements open when they started, and any opened
   -- since counts no earlier than their commit.
   EXECUTE format($create$
@@ -1888,9 +1892,10 @@ DECLARE
   -- holds each workspace lock it took only briefly.
   fold_budget integer:=50000; fold_rows integer; fold_cap integer;
   as_of timestamptz; maintained_wm timestamptz; open_from timestamptz; crossing_open boolean;
-  -- The pass reads pg_locks at most once, when the first workspace with a
-  -- grant expiry or period end since its watermark needs the open
-  -- settlements: snap_at (taken before the read), and per fence class the
+  -- The pass reads pg_locks once, when the first workspace with a grant
+  -- expiry or period end since its watermark needs the open settlements
+  -- (a workspace whose boundary passes after this check, while the pass
+  -- handles it, has its fold or rollover check read its own): snap_at (taken before the read), and per fence class the
   -- oldest second held. A settlement missing from it took its fence after
   -- snap_at, so settles after it, or has ended (committed ones are in the
   -- queue reads that follow); one that ended since is only held back to the
@@ -2131,9 +2136,9 @@ BEGIN
       -- watermark would then count after it; main's writer held the lock
       -- until it committed and the pass skipped the workspace. Skip it the
       -- same way: it stays due for the next pass. The open settlements are
-      -- read before the queue (the pass's snapshot above; read here only if
-      -- a boundary passed since), so one that commits in between is in the
-      -- queue.
+      -- read before the queue (the pass's snapshot above, or read here if
+      -- a boundary passed only after the check above), so one that commits
+      -- in between is in the queue.
       as_of:=clock_timestamp();
       maintained_wm:=(SELECT state.watermark FROM opengeni_private.usage_allowance_fold_state state
         WHERE state.workspace_id=target.workspace_id);
