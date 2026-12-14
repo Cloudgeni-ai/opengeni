@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { RunContext } from "@openai/agents";
-import { dir, file, Manifest, SandboxAgent, type SandboxSessionLike } from "@openai/agents/sandbox";
+import {
+  dir,
+  file,
+  gitRepo,
+  Manifest,
+  SandboxAgent,
+  type SandboxSessionLike,
+} from "@openai/agents/sandbox";
 import {
   recordDeliveredDirectories,
   recordLazyMaterializedDirectories,
@@ -290,6 +297,40 @@ describe("delivered file directories", () => {
     await expect(applyManifestToProvidedSession(session, target)).rejects.toThrow(
       "cannot replace manifest entry types",
     );
+  });
+
+  test("a delivered path inside a new entry stays with the SDK", async () => {
+    for (const parent of [dir(), gitRepo({ repo: "acme/app", ref: "main" })]) {
+      const nested = new Manifest({
+        ...base,
+        entries: { "src/app": parent, "src/app/data": dir(), "files/a": dir() },
+      });
+      const { session, materialized } = provided(base);
+      recordDeliveredDirectories(session, nested, new Set(["src/app/data", "files/a"]));
+      expect(Object.keys(session.state.manifest.entries)).toEqual(["files/a"]);
+      await applyManifestToProvidedSession(session, nested);
+      expect(materialized.sort()).toEqual(["src/app", "src/app/data"]);
+      const alone = provided(base);
+      await applyManifestToProvidedSession(alone.session, nested);
+      expect(session.state.manifest.entries).toEqual(alone.session.state.manifest.entries);
+    }
+    // Delivered at both levels: both are recorded and nothing is hidden.
+    const both = new Manifest({
+      ...base,
+      entries: { "f/a": dir(), "f/a/b": dir(), "f/a/b/c": dir() },
+    });
+    const { session, materialized } = provided(base);
+    recordDeliveredDirectories(session, both, new Set(["f/a/b", "f/a/b/c"]));
+    expect(Object.keys(session.state.manifest.entries)).toEqual([]);
+    await applyManifestToProvidedSession(session, both);
+    expect(materialized.sort()).toEqual(["f/a", "f/a/b", "f/a/b/c"]);
+    const all = provided(base);
+    recordDeliveredDirectories(all.session, both, new Set(["f/a", "f/a/b", "f/a/b/c"]));
+    expect(Object.keys(all.session.state.manifest.entries).sort()).toEqual([
+      "f/a",
+      "f/a/b",
+      "f/a/b/c",
+    ]);
   });
 
   test("nothing delivered or nothing new keeps the manifest object", () => {

@@ -8,6 +8,7 @@ import {
   type PreparedAgentInput,
   type RunCredentialCommandSession,
 } from "@opengeni/runtime";
+import { normalizeResourceMountPath } from "@opengeni/contracts";
 import {
   recordSandboxSharedPreparation,
   recordTurnStartupPhase,
@@ -72,6 +73,38 @@ export function eagerSandboxIdentity(
   sandboxState: EagerOwnedSandboxSetupDeps["sandboxState"],
 ): string | null {
   return sandboxIdentity(sandboxState);
+}
+
+/**
+ * The directories one file delivery created in `box`: each successfully
+ * delivered download's mount path, as a normalized manifest path. The delivery
+ * command creates every segment of it as a real directory. A path a failed
+ * download shares stays with the SDK.
+ */
+export function deliveredSandboxDirectories(
+  box: string | null,
+  downloads: readonly { fileId: string; mountPath: string }[],
+  failedFileIds: ReadonlySet<string>,
+): DeliveredSandboxDirectories | undefined {
+  if (!box) return undefined;
+  try {
+    const failedPaths = new Set(
+      downloads
+        .filter((download) => failedFileIds.has(download.fileId))
+        .map((download) => normalizeResourceMountPath(download.mountPath)),
+    );
+    const paths = new Set(
+      downloads
+        .filter((download) => !failedFileIds.has(download.fileId))
+        .map((download) => normalizeResourceMountPath(download.mountPath))
+        .filter((path) => !failedPaths.has(path)),
+    );
+    return paths.size > 0 ? { box, paths } : undefined;
+  } catch {
+    // Delivery normalizes the same paths first; this only ever skips the
+    // shortcut, never changes how the turn goes.
+    return undefined;
+  }
 }
 
 /**

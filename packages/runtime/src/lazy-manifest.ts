@@ -97,10 +97,24 @@ export function recordDeliveredDirectories(
   }
   const emptyDirectory = new Manifest({ entries: { placeholder: { type: "dir" } } }).entries
     .placeholder;
-  const recorded = Object.entries(targetEntries).filter(
-    ([path, entry]) =>
-      !(path in currentEntries) && delivered.has(path) && isDeepStrictEqual(entry, emptyDirectory),
+  const additions = Object.keys(targetEntries).filter((path) => !(path in currentEntries));
+  const recordable = new Set(
+    additions.filter(
+      (path) => delivered.has(path) && isDeepStrictEqual(targetEntries[path], emptyDirectory),
+    ),
   );
+  // The SDK treats every parent of a recorded path as present, so a recorded
+  // path must not hide a new entry above it (a repository a file sits in).
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const path of recordable) {
+      if (additions.some((other) => !recordable.has(other) && path.startsWith(`${other}/`))) {
+        recordable.delete(path);
+        changed = true;
+      }
+    }
+  }
+  const recorded = Object.entries(targetEntries).filter(([path]) => recordable.has(path));
   if (recorded.length === 0) return;
   session.state.manifest = new Manifest({
     ...current,

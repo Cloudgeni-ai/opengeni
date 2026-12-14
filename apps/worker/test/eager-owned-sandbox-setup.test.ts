@@ -10,6 +10,7 @@ import {
 } from "@opengeni/contracts";
 import {
   createEagerOwnedSandboxSetup,
+  deliveredSandboxDirectories,
   eagerSandboxIdentity,
   runEagerOwnedSandboxSetup,
   type EagerOwnedSandboxSetupDeps,
@@ -379,6 +380,33 @@ describe("directories the worker delivered before the first model request", () =
     );
     expect(Object.keys(lazy.box.state.manifest.entries)).toEqual([]);
   }, 10_000);
+
+  test("the delivered set holds only paths every download of which succeeded", () => {
+    const delivered = deliveredSandboxDirectories(
+      "1:box-a",
+      [
+        { fileId: "ok", mountPath: "files/ok" },
+        { fileId: "failed", mountPath: "files/failed" },
+        { fileId: "shared-ok", mountPath: "files/shared" },
+        { fileId: "shared-failed", mountPath: "files/shared" },
+      ],
+      new Set(["failed", "shared-failed"]),
+    );
+    expect(delivered).toEqual({ box: "1:box-a", paths: new Set(["files/ok"]) });
+    expect(
+      deliveredSandboxDirectories(
+        "1:box-a",
+        [{ fileId: "x", mountPath: "files/x" }],
+        new Set(["x"]),
+      ),
+    ).toBeUndefined();
+    expect(
+      deliveredSandboxDirectories(null, [{ fileId: "x", mountPath: "files/x" }], new Set()),
+    ).toBeUndefined();
+    expect(
+      deliveredSandboxDirectories("1:box-a", [{ fileId: "x", mountPath: "../x" }], new Set()),
+    ).toBeUndefined();
+  });
 
   test("a failed setup records nothing and surfaces its own error", async () => {
     const turn = eagerTurn();

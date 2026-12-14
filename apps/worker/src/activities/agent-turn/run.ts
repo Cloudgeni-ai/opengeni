@@ -19,11 +19,7 @@ import { orgAgentEndUserSubject, resolveOrgAgentToolLogins } from "./org-agent-t
 import { lazyProvisionEnabled, routingEnabled } from "../../sandbox-routing";
 import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createAttemptVaultAccess } from "./secret-resolver";
-import {
-  normalizeResourceMountPath,
-  promptEpochModelKey,
-  resolveAgentToolFamilies,
-} from "@opengeni/contracts";
+import { promptEpochModelKey, resolveAgentToolFamilies } from "@opengeni/contracts";
 import {
   freezeAgentLearningPolicy,
   recoverLegacyKnowledgeConfirmations,
@@ -105,6 +101,7 @@ import { ToolResultStore } from "./tool-result-store";
 import { attendanceChangeNote } from "./unattended";
 import {
   createEagerOwnedSandboxSetup,
+  deliveredSandboxDirectories,
   eagerSandboxIdentity,
   hasEagerOwnedSandboxSetup,
   type DeliveredSandboxDirectories,
@@ -2379,23 +2376,11 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   const succeededFileIds = downloadsToMaterialize
                     .map((download) => download.fileId)
                     .filter((fileId) => !failedFileIds.has(fileId));
-                  // Each delivered file's directory now exists in this box as a
-                  // real directory. A path any failed download shares stays
-                  // with the SDK.
-                  const failedPaths = new Set(
-                    downloadsToMaterialize
-                      .filter((download) => failedFileIds.has(download.fileId))
-                      .map((download) => normalizeResourceMountPath(download.mountPath)),
+                  deliveredFileDirectories = deliveredSandboxDirectories(
+                    deliveryBox,
+                    downloadsToMaterialize,
+                    failedFileIds,
                   );
-                  const deliveredPaths = new Set(
-                    downloadsToMaterialize
-                      .filter((download) => !failedFileIds.has(download.fileId))
-                      .map((download) => normalizeResourceMountPath(download.mountPath))
-                      .filter((path) => !failedPaths.has(path)),
-                  );
-                  if (deliveryBox && deliveredPaths.size > 0) {
-                    deliveredFileDirectories = { box: deliveryBox, paths: deliveredPaths };
-                  }
                   if (succeededFileIds.length > 0) {
                     await markSandboxFileResourcesMaterialized(db, {
                       accountId: input.accountId,
