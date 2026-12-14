@@ -2470,6 +2470,11 @@ export const FORCE_RLS_TABLES = [
   "nango_usage_events",
   "network_routes",
   "new_session_drafts",
+  "orchestrator_cutover_marker",
+  "orchestrator_processes",
+  "orchestrator_sessions",
+  "orchestrator_turn_dispatches",
+  "orchestrator_workspace_engines",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",
@@ -2598,6 +2603,8 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_event_settings",
   // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
   "scheduled_task_fire_state",
+  "scheduled_task_orchestration",
+  "scheduled_task_orchestration_claims",
   "scheduled_task_personal_resource_authorities",
   "scheduled_task_personal_resource_snapshots",
   "scheduled_task_reusable_connection_materializations",
@@ -2633,6 +2640,8 @@ export const FORCE_RLS_TABLES = [
   "session_goals",
   "session_history_items",
   "session_human_input_requests",
+  "session_list_hint_outbox",
+  "session_list_hint_pumps",
   "session_list_snapshots",
   "session_mcp_servers",
   "session_message_search_texts",
@@ -3014,6 +3023,11 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
   "new_session_drafts",
+  // 2017: processes that acknowledge Postgres orchestrator workspace moves.
+  "orchestrator_processes",
+  // 2013: Postgres orchestrator session leases and turn dispatches.
+  "orchestrator_sessions",
+  "orchestrator_turn_dispatches",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",
@@ -3083,6 +3097,10 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_settings",
   // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
   "scheduled_task_fire_state",
+  // 2015_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
+  // (workspace RLS) and its content-free claim rows (read across workspaces by the tick).
+  "scheduled_task_orchestration",
+  "scheduled_task_orchestration_claims",
   "scheduled_task_schedule_outbox",
   "scheduled_task_start_pacing",
   "secret_approval_rules",
@@ -3096,6 +3114,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_goals",
   "session_history_items",
   "session_human_input_requests",
+  // 2018: session-list hints queued while an API process drains them, and the draining processes.
+  "session_list_hint_outbox",
+  "session_list_hint_pumps",
   "session_list_snapshots",
   "session_mcp_servers",
   "session_pending_tool_calls",
@@ -3338,6 +3359,20 @@ export const RUNTIME_READ_ONLY_TABLES = [
 // exact FORCE-RLS/grant posture until a later contract release retires it.
 export const RUNTIME_READ_UPDATE_TABLES = ["workspace_session_activity_revisions"] as const;
 
+/** Rows the runtime reads, advances and removes, but only an operator creates. */
+export const RUNTIME_READ_UPDATE_DELETE_TABLES = [
+  // 2016: workspaces on the Postgres orchestrator while the default is Temporal;
+  // moves are started by the operator script on the maintenance connection.
+  "orchestrator_workspace_engines",
+] as const;
+
+/** Tables whose runtime UPDATE is granted on exactly these columns, never the whole table. */
+export const RUNTIME_UPDATE_COLUMNS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  // 2016: the runtime makes a move effective and settles it; the target engine
+  // and the request time stay the operator's.
+  orchestrator_workspace_engines: ["state", "effective_at", "settled_at", "updated_at"],
+});
+
 /** Append-only evidence/revision tables are insertable and queryable, never mutable. */
 export const RUNTIME_READ_INSERT_TABLES = [
   // 1243_agents: immutable agent revisions.
@@ -3463,6 +3498,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "interaction_operations",
   "interaction_resource_operations",
   "network_routes",
+  // 2013: set once the Postgres orchestrator ran on this database.
+  "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",
   "scheduled_task_runs",
@@ -3645,6 +3682,12 @@ export const RUNTIME_TABLE_PRIVILEGES: RuntimeTablePrivilegeContract = Object.fr
   ),
   ...Object.fromEntries(
     RUNTIME_READ_UPDATE_TABLES.map((table) => [table, ["SELECT", "UPDATE"] as const]),
+  ),
+  ...Object.fromEntries(
+    RUNTIME_READ_UPDATE_DELETE_TABLES.map((table) => [
+      table,
+      ["SELECT", "UPDATE", "DELETE"] as const,
+    ]),
   ),
   ...Object.fromEntries(
     RUNTIME_READ_INSERT_TABLES.map((table) => [table, ["SELECT", "INSERT"] as const]),
@@ -3853,6 +3896,8 @@ export type RuntimeTablePosture = {
   trigger: boolean;
   /** Effective column ACLs, kept separate so they cannot satisfy table grants. */
   columnPrivileges?: string[];
+  /** Columns with their own runtime UPDATE grant (RUNTIME_UPDATE_COLUMNS). */
+  updateColumns?: string[] | undefined;
   extraPrivileges?: string[];
   hasInheritance?: boolean | undefined;
 };
@@ -4369,6 +4414,7 @@ async function inspectRuntimeCatalogPosture(
     can_references: boolean;
     can_trigger: boolean;
     column_privileges: string[];
+    update_columns: string[] | null;
     extra_privileges: string[];
     has_inheritance: boolean;
   }>(
@@ -4406,7 +4452,15 @@ async function inspectRuntimeCatalogPosture(
         ARRAY(SELECT privilege FROM unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) privilege
           WHERE has_table_privilege(current_user, c.oid, privilege)
             OR EXISTS (SELECT 1 FROM unnest(column_acls.attnums) attnum
-              WHERE has_column_privilege(current_user, c.oid, attnum, privilege))) as column_privileges
+              WHERE has_column_privilege(current_user, c.oid, attnum, privilege))) as column_privileges,
+        -- Only for the few tables with a column-limited UPDATE contract.
+        CASE WHEN c.relname IN (${sql.join(
+          Object.keys(RUNTIME_UPDATE_COLUMNS).map((name) => sql`${name}`),
+          sql`, `,
+        )}) THEN ARRAY(SELECT a.attname::text FROM pg_attribute a
+          WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+            AND has_column_privilege(current_user, c.oid, a.attnum, 'UPDATE')
+          ORDER BY a.attname) END as update_columns
       from pg_class c
       join pg_namespace n on n.oid = c.relnamespace
       left join (
@@ -4445,6 +4499,7 @@ async function inspectRuntimeCatalogPosture(
       references: row.can_references,
       trigger: row.can_trigger,
       columnPrivileges: row.column_privileges,
+      updateColumns: row.update_columns ?? undefined,
       extraPrivileges: row.extra_privileges,
       hasInheritance: row.has_inheritance,
     }));
@@ -5157,16 +5212,31 @@ function evaluateRuntimeDatabaseContract(
     if (!knownTables.has(table.name) && table.hasInheritance) {
       violations.push(`unknown table ${table.name} has an inheritance or partition relationship`);
     }
-    const privileges = [
-      ["SELECT", table.select],
-      ["INSERT", table.insert],
-      ["UPDATE", table.update],
-      ["DELETE", table.delete],
-      ["TRUNCATE", table.truncate],
-      ["REFERENCES", table.references],
-      ["TRIGGER", table.trigger],
-    ] as const;
     const expectedPrivileges = new Set<string>(tablePrivileges[table.name] ?? []);
+    // A column-limited UPDATE is checked column by column, not as a table grant.
+    const updateColumns = expectedPrivileges.has("UPDATE")
+      ? RUNTIME_UPDATE_COLUMNS[table.name]
+      : undefined;
+    if (updateColumns) {
+      const expected = [...updateColumns].sort().join(", ");
+      const granted = table.update ? "every column" : (table.updateColumns ?? []).join(", ");
+      if (granted !== expected) {
+        violations.push(
+          `table ${table.name} must grant runtime UPDATE on exactly (${expected}), not (${granted})`,
+        );
+      }
+    }
+    const privileges = (
+      [
+        ["SELECT", table.select],
+        ["INSERT", table.insert],
+        ["UPDATE", table.update],
+        ["DELETE", table.delete],
+        ["TRUNCATE", table.truncate],
+        ["REFERENCES", table.references],
+        ["TRIGGER", table.trigger],
+      ] as const
+    ).filter(([privilege]) => !(updateColumns && privilege === "UPDATE"));
     // Before a provider's receipt, provisioning still grants its legacy
     // tables full DML (an older binary's world): tolerated, since the missing
     // receipt is reported and refuses readiness on its own.

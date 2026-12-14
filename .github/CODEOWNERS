@@ -1,2 +1,7 @@
 # Code owners. GitHub requests a review from the owners of the files a pull
 # request changes. The last line that matches a path decides its owner.
+
+# The Temporal session workflow and its Postgres port change together
+# (apps/worker/test/orchestrator-session-workflow-pin.test.ts).
+/apps/worker/src/workflows/session.ts @benyhh
+/apps/worker/src/orchestrator/session-loop.ts @benyhh

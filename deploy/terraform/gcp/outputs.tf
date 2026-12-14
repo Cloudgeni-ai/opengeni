@@ -35,7 +35,7 @@ output "postgres_host" {
 
 output "temporal_host" {
   description = "Temporal host to use for OPENGENI_TEMPORAL_HOST."
-  value       = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : var.temporal.existing_host
+  value       = var.temporal.mode == "none" ? null : (var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : var.temporal.existing_host)
 }
 
 output "object_storage_backend" {
@@ -50,14 +50,24 @@ output "object_storage_bucket" {
 
 output "helm_set_values" {
   description = "Non-secret Helm values that connect Opengeni workloads to this GCP substrate."
-  value = {
-    "global.imageRegistry"                                          = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
-    "serviceAccount.annotations.iam\\.gke\\.io/gcp-service-account" = google_service_account.runtime.email
-    "config.OPENGENI_TEMPORAL_HOST"                                 = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : try(var.temporal.existing_host, null)
-    "config.OPENGENI_TEMPORAL_NAMESPACE"                            = var.temporal.namespace
-    "config.OPENGENI_TEMPORAL_TASK_QUEUE"                           = var.temporal.task_queue
-    "config.OPENGENI_OBJECT_STORAGE_BACKEND"                        = "gcs"
-    "config.OPENGENI_OBJECT_STORAGE_BUCKET"                         = var.object_storage.mode == "managed" ? google_storage_bucket.files[0].name : var.object_storage.bucket
-    "config.OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID"                 = var.project_id
-  }
+  value = merge(
+    {
+      "global.imageRegistry"                                          = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
+      "serviceAccount.annotations.iam\\.gke\\.io/gcp-service-account" = google_service_account.runtime.email
+      "config.OPENGENI_OBJECT_STORAGE_BACKEND"                        = "gcs"
+      "config.OPENGENI_OBJECT_STORAGE_BUCKET"                         = var.object_storage.mode == "managed" ? google_storage_bucket.files[0].name : var.object_storage.bucket
+      "config.OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID"                 = var.project_id
+    },
+    # Postgres-only installs (temporal.mode = none) carry no Temporal settings.
+    { for key, value in {
+      "config.OPENGENI_TEMPORAL_HOST"       = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : try(var.temporal.existing_host, null)
+      "config.OPENGENI_TEMPORAL_NAMESPACE"  = var.temporal.namespace
+      "config.OPENGENI_TEMPORAL_TASK_QUEUE" = var.temporal.task_queue
+    } : key => value if var.temporal.mode != "none" },
+    # Only non-default engine settings, so default plans are unchanged.
+    { for key, value in {
+      "orchestrator.backend" = var.orchestrator.backend
+      "orchestrator.drain"   = var.orchestrator.drain
+    } : key => value if value != (key == "orchestrator.backend" ? "temporal" : "auto") },
+  )
 }

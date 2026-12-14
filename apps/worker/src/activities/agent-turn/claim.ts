@@ -19,6 +19,8 @@ import {
   getInteractionInterventionResumeForEvent,
   installOrReadTurnExecutionPolicyForAttempt,
   loadModelProviderExecutionInputs,
+  readCommittedTurnFinalAnswer,
+  recordUsageEvent,
   requestSessionTurnRecovery,
   requireSession,
   readCodexCapacityRecovery,
@@ -1065,6 +1067,54 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     durationSeconds: (performance.now() - activityStarted) / 1_000,
   });
   const turnStartSettlementStartedAt = performance.now();
+  // A recovered turn whose answer is already committed settles with it. The
+  // interrupted attempt committed the reply (conversation history and the
+  // shown `agent.message.completed`) and lost the turn before it settled (a
+  // Pause, a lost lease, a worker death, a database restart). Running the
+  // model again from that history would answer the person a second time.
+  // A turn whose answer did not commit, or that has newer input, runs again.
+  const committedAnswer =
+    turn.executionGeneration > 1 &&
+    turn.source !== "compaction" &&
+    !humanInputResume &&
+    !interactionInterventionResume
+      ? await readCommittedTurnFinalAnswer(db, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: attempt.turnId!,
+        })
+      : null;
+  if (committedAnswer !== null) {
+    if (
+      !(await eventing.settle({
+        events: [
+          { type: "turn.completed", payload: { output: committedAnswer } },
+          { type: "session.status.changed", payload: { status: "idle" } },
+        ],
+        turnStatus: "completed",
+        sessionStatus: "idle",
+        activeTurnId: null,
+      }))
+    ) {
+      return { exit: claimedResult({ status: "cancelled" }) };
+    }
+    control.turnMetricOutcome = "completed";
+    control.activityStatus = "idle";
+    await recordUsageEvent(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      eventType: "agent_run.completed",
+      quantity: 1,
+      unit: "run",
+      sourceResourceType: "session_turn",
+      sourceResourceId: attempt.turnId!,
+      sessionId: input.sessionId,
+      turnId: attempt.turnId!,
+      turnAttemptId: input.attemptId,
+      idempotencyKey: `usage:agent_run.completed:${attempt.turnId!}`,
+    });
+    return { exit: claimedResult({ status: "idle" }) };
+  }
   if (sessionUsageLimitRefusal) {
     // The task's usage limit is reached before any provider or sandbox work:
     // a typed non-failure stop that leaves the session usable and pauses an

@@ -9,6 +9,7 @@ import {
   PR_INVENTORY_TESTS,
   PR_LANE_DEFINITIONS,
   PR_AUTHORED_UNIT_CAP,
+  PR_AUTHORED_UNIT_SECONDS,
   PR_CLOSURE_SUITE_DISTANCE,
   PR_DIRECT_TEST_FAN_IN,
   PR_DIRECT_UNIT_CAP,
@@ -20,6 +21,7 @@ import {
   PR_UNIT_MENTION_CAP,
   PR_UNIT_SAMPLE_SECONDS,
   PR_UNIT_SECONDS,
+  PR_UNIT_PROCESS_POOL,
   browserLaneMatrix,
   changedTestDependents,
   changedTestFanIn,
@@ -31,6 +33,7 @@ import {
   isHarnessFile,
   isWorkspaceTestSupport,
   manifestReachRoots,
+  medianUnitMilliseconds,
   prSelectionSignals,
   reactCleanUnitFiles,
   reactTestReachesChange,
@@ -39,6 +42,7 @@ import {
   selectPrFastPlan,
   selectPrSharedTests,
   shardMatrix,
+  unitSecondsWithProfile,
   type PrBrowserE2eContext,
   type PrSelectionSignals,
 } from "./pr-fast-plan";
@@ -113,11 +117,173 @@ test("the PR's own tests run beyond the cap; the sample is capped and determinis
     dirs,
   );
   expect(renamed.prAdmissionUnits.authoredCount).toBe(PR_AUTHORED_UNIT_CAP);
-  expect(renamed.prAdmissionUnits.authoredDeferred).toHaveLength(2);
-  expect(deferredAuthoredUnitWarning(renamed.prAdmissionUnits.authoredDeferred)).toStartWith(
-    "::warning title=Authored unit tests deferred to Batch::2 changed unit test file(s)",
+  // Past the count cap the rest run in the shared-module shards, not Batch.
+  expect(renamed.prAdmissionUnits.authoredOverflow).toHaveLength(2);
+  const overflowShared = selectPrSharedTests(
+    { mode: "full", unitTests: many },
+    renamed.unitTests,
+    undefined,
+    undefined,
+    renamed.prAdmissionUnits.authoredOverflow,
+  );
+  expect(overflowShared.unitTests).toEqual(renamed.prAdmissionUnits.authoredOverflow);
+  expect(overflowShared.summary.authoredDeferred).toEqual([]);
+  expect(deferredAuthoredUnitWarning(["packages/a/test/x.test.ts"])).toStartWith(
+    "::warning title=Authored unit tests deferred to Batch::1 changed unit test file(s)",
   );
   expect(deferredAuthoredUnitWarning([])).toBeNull();
+});
+test("a few slow authored unit files overflow from the fast checks to the shared-module shards", () => {
+  // PR #8574: its own PostgreSQL orchestrator suites took about four times
+  // their fixed per-file guess, and 72 of them took the fast checks to
+  // 14m54s of a 15-minute timeout. A file counts for its time, not its number.
+  const quick = Array.from({ length: 10 }, (_, i) => `packages/a/test/quick${i}.test.ts`);
+  const slow = ["a", "b", "c", "d"].map((name) => `packages/a/test/slow-${name}-postgres.test.ts`);
+  const seconds = (path: string) => (path.includes("/slow-") ? 100 : 1);
+  const unitTests = [...quick, ...slow];
+  const selected = selectPrFastPlan(
+    { ...plan, changedFiles: unitTests, unitTests },
+    dirs,
+    () => true,
+    undefined,
+    seconds,
+  );
+  // The quick ones first, then the slow ones while they fit the budget.
+  expect(selected.unitTests).toEqual([...quick, slow[0]!]);
+  expect(selected.prAdmissionUnits.authoredOverflow).toEqual(slow.slice(1));
+  const shared = selectPrSharedTests(
+    { mode: "focused", unitTests },
+    selected.unitTests,
+    undefined,
+    seconds,
+    selected.prAdmissionUnits.authoredOverflow,
+  );
+  expect(shared.unitTests).toEqual(slow.slice(1));
+  expect(shared.matrix).toEqual(shardMatrix(Math.ceil((3 * 100) / PR_SHARED_SHARD_SECONDS)));
+  expect(shared.summary).toMatchObject({ authoredCount: 3, authoredDeferred: [] });
+});
+test("authored unit files stay within the seconds budget; past the shards they are deferred with a warning", () => {
+  const tests = (prefix: string, count: number) =>
+    Array.from({ length: count }, (_, i) => `packages/a/test/${prefix}${i}.test.ts`);
+  const slow = tests("slow", 3);
+  const module = tests("module", 2);
+  const unitTests = [...slow, ...module];
+  const huge = PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS * 0.6;
+  const seconds = (path: string) => (path.includes("/slow") ? huge : 1);
+  const selected = selectPrFastPlan(
+    { ...plan, mode: "full", changedFiles: ["packages/a/src/x.ts", ...slow], unitTests },
+    dirs,
+    () => true,
+    undefined,
+    seconds,
+  );
+  // None fits the fast checks' budget.
+  expect(huge).toBeGreaterThan(PR_AUTHORED_UNIT_SECONDS);
+  expect(selected.prAdmissionUnits).toMatchObject({
+    authoredCount: 0,
+    authoredSeconds: 0,
+    authoredBudgetSeconds: PR_AUTHORED_UNIT_SECONDS,
+    authoredOverflow: slow,
+  });
+  for (const path of slow) expect(selected.unitTests).not.toContain(path);
+  const shared = selectPrSharedTests(
+    { mode: "full", unitTests },
+    selected.unitTests,
+    { directTestDependents: new Map([["packages/a/src/x.ts", module]]) },
+    seconds,
+    selected.prAdmissionUnits.authoredOverflow,
+  );
+  // The PR's own files go ahead of the shared module's tests.
+  expect(shared.unitTests).toEqual([
+    slow[0]!,
+    ...module.filter((p) => !selected.unitTests.includes(p)),
+  ]);
+  expect(shared.summary.authoredDeferred).toEqual(slow.slice(1));
+  expect(deferredAuthoredUnitWarning(shared.summary.authoredDeferred)).toContain(
+    `${slow[1]}%0A${slow[2]}`,
+  );
+  // Every authored file runs somewhere on the PR or is named in the warning.
+  expect(
+    [...selected.unitTests, ...shared.unitTests, ...shared.summary.authoredDeferred].filter(
+      (path) => slow.includes(path),
+    ),
+  ).toHaveLength(slow.length);
+  // Cheap files fill the budget up to PR_AUTHORED_UNIT_SECONDS, never past it.
+  const many = tests("many", 100);
+  const budgeted = selectPrFastPlan(
+    { ...plan, changedFiles: many, unitTests: many },
+    dirs,
+    () => true,
+    undefined,
+    () => PR_UNIT_SECONDS.alone,
+  );
+  expect(budgeted.prAdmissionUnits.authoredCount).toBe(
+    Math.floor(PR_AUTHORED_UNIT_SECONDS / PR_UNIT_SECONDS.alone),
+  );
+  expect(budgeted.prAdmissionUnits.authoredSeconds).toBeLessThanOrEqual(PR_AUTHORED_UNIT_SECONDS);
+  expect(
+    budgeted.prAdmissionUnits.authoredCount + budgeted.prAdmissionUnits.authoredOverflow.length,
+  ).toBe(many.length);
+});
+test("a measured unit time replaces the source estimate, at the fast job's pool for parallel files", () => {
+  const sources = new Map([
+    ["packages/a/test/slow-postgres.test.ts", "const db = await acquireSharedTestDatabase();"],
+    ["packages/a/test/alone.test.ts", "// opengeni:test-saturates-cpu\ntest('x', f);"],
+    ["packages/a/test/unmeasured.test.ts", "test('x', () => {});"],
+  ]);
+  const seconds = unitSecondsWithProfile(
+    new Map([
+      ["packages/a/test/slow-postgres.test.ts", 60_000],
+      ["packages/a/test/alone.test.ts", 20_000],
+    ]),
+    (path) => sources.get(path) ?? null,
+  );
+  expect(seconds("packages/a/test/slow-postgres.test.ts")).toBe(60 / PR_UNIT_PROCESS_POOL);
+  expect(seconds("packages/a/test/alone.test.ts")).toBe(20);
+  expect(seconds("packages/a/test/unmeasured.test.ts")).toBe(PR_UNIT_SECONDS.ordinary);
+  expect(seconds("packages/a/test/missing.test.ts")).toBe(PR_UNIT_SECONDS.ordinary);
+  expect(
+    unitSecondsWithProfile(
+      null,
+      (path) => sources.get(path) ?? null,
+    )("packages/a/test/slow-postgres.test.ts"),
+  ).toBe(PR_UNIT_SECONDS.postgres);
+});
+test("a PR's new unit file counts as its kind's measured median, not the fixed guess", () => {
+  const sources = new Map([
+    ["packages/a/test/old-a-postgres.test.ts", "test('x', f);"],
+    ["packages/a/test/old-b-postgres.test.ts", "test('x', f);"],
+    ["packages/a/test/old-c-postgres.test.ts", "test('x', f);"],
+    ["packages/a/test/old-alone.test.ts", "// opengeni:test-saturates-cpu\ntest('x', f);"],
+    ["packages/a/test/new-postgres.test.ts", "const db = await acquireSharedTestDatabase();"],
+    ["packages/a/test/new-alone.test.ts", "// opengeni:test-saturates-cpu\ntest('x', f);"],
+    ["packages/a/test/new-plain.test.ts", "test('x', () => {});"],
+    ["packages/a/test/other-postgres.test.ts", "test('x', f);"],
+  ]);
+  const read = (path: string) => sources.get(path) ?? null;
+  const profile = new Map([
+    ["packages/a/test/old-a-postgres.test.ts", 12_000],
+    ["packages/a/test/old-b-postgres.test.ts", 30_000],
+    ["packages/a/test/old-c-postgres.test.ts", 20_000],
+    ["packages/a/test/old-alone.test.ts", 16_000],
+  ]);
+  const medians = medianUnitMilliseconds(profile, read);
+  expect(medians).toEqual({ postgres: 20_000, alone: 16_000 });
+  const seconds = unitSecondsWithProfile(new Map(), read, {
+    paths: new Set([
+      "packages/a/test/new-postgres.test.ts",
+      "packages/a/test/new-alone.test.ts",
+      "packages/a/test/new-plain.test.ts",
+    ]),
+    medians,
+  });
+  // Ten seconds of a two-process pool, not the five-second guess.
+  expect(seconds("packages/a/test/new-postgres.test.ts")).toBe(20 / PR_UNIT_PROCESS_POOL);
+  expect(seconds("packages/a/test/new-alone.test.ts")).toBe(16);
+  // A kind the profile has no file of keeps its guess.
+  expect(seconds("packages/a/test/new-plain.test.ts")).toBe(PR_UNIT_SECONDS.ordinary);
+  // A file the PR did not write keeps its source estimate.
+  expect(seconds("packages/a/test/other-postgres.test.ts")).toBe(PR_UNIT_SECONDS.postgres);
 });
 test("the sample spends an estimated-seconds budget: equal ties go to a touched workspace, then the cheapest", () => {
   // A central module's change reaches tests in many workspaces equally.

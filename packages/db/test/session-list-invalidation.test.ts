@@ -47,7 +47,8 @@ afterAll(async () => {
   await listener?.end();
   await client?.close();
   await shared?.release();
-});
+  // Releasing the shared cluster can take seconds on a loaded machine.
+}, 60_000);
 
 test("hint IDs use list RLS, exact host scope and current membership", async () => {
   const id = crypto.randomUUID();
@@ -121,7 +122,7 @@ test("one listener serves consumers and forces reconciliation after connection l
     const backends = await shared.admin<{ pid: number }[]>`
       select pid from pg_stat_activity where datname=current_database()
         and usename=${new URL(shared.appUrl).username}
-        and query='select current_schema() as schema'`;
+        and (query='select current_schema() as schema' or query like 'with beat as (%')`;
     expect(backends).toHaveLength(1);
     await shared.admin`select pg_terminate_backend(${backends[0]!.pid})`;
     await waitFor(() => first.filter((event) => event.type === "connected").length === 2);
@@ -334,6 +335,313 @@ test("a schedule timing edit alone refreshes lists, since it decides the upcomin
   await updateScheduledTask(client.db, grant.workspaceId, task.id, { name: "Renamed" });
   await drain();
   expect(changes).toHaveLength(0);
+});
+
+async function listFixture(name: string) {
+  const id = crypto.randomUUID();
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: id,
+    accountName: name,
+    workspaceExternalSource: "test",
+    workspaceExternalId: id,
+    workspaceName: name,
+    subjectId: `reader:${id}`,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    initialMessage: name,
+    model: "test-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    resources: [],
+    metadata: {},
+  });
+  await drain();
+  changes.length = 0;
+  return {
+    workspaceId: grant.workspaceId,
+    sessionId: session.id,
+    hint: {
+      schema: "public",
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      subjectId: null,
+      all: false,
+    },
+  };
+}
+
+test("while a pump drains, list writes commit without NOTIFY and N writes become one hint", async () => {
+  const fixture = await listFixture("Queued hints");
+  // A listening process whose next drain is far off: its first drain at
+  // connect registers it as a pump.
+  const source = createSessionListChangeSource(shared.appUrl, {
+    reconnectDelayMs: 5,
+    hintPump: { intervalMs: 60_000 },
+  });
+  const received: SessionListNotification[] = [];
+  const release = source.subscribe((event) => received.push(event));
+  let closed = false;
+  try {
+    await waitFor(() => received.some((event) => event.type === "connected"));
+    await waitFor(async () => {
+      // Before migration 2018 there is nothing to register in.
+      const [table] = await shared.admin<{ missing: boolean }[]>`
+        select to_regclass('session_list_hint_pumps') is null as missing`;
+      if (table!.missing) return true;
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps
+        where alive_until > clock_timestamp()`;
+      return pumps!.count === 1;
+    });
+
+    for (let i = 0; i < 25; i++) {
+      await shared.admin`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    }
+    await shared.admin.begin(async (tx) => {
+      await tx`update sessions set title='Queued',title_source='user' where id=${fixture.sessionId}`;
+      await tx`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    });
+    await drain();
+    // The 26 commits sent nothing themselves (each used to notify at commit).
+    expect(changes).toEqual([]);
+    expect(received.filter((event) => event.type === "change")).toEqual([]);
+    const [queued] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(queued!.count).toBeGreaterThanOrEqual(26);
+
+    // A closing pump leaves and drains: one hint for the 26 writes, after commit.
+    release();
+    await source.close();
+    closed = true;
+    await waitFor(() => changes.length > 0);
+    await drain();
+    expect(changes).toEqual([fixture.hint]);
+    const [left] = await shared.admin<{ outbox: number; pumps: number }[]>`
+      select (select count(*) from session_list_hint_outbox)::int as outbox,
+        (select count(*) from session_list_hint_pumps)::int as pumps`;
+    expect(left).toEqual({ outbox: 0, pumps: 0 });
+  } finally {
+    if (!closed) {
+      release();
+      await source.close();
+    }
+  }
+
+  // A draining process sends each committed write's hint; a rolled-back one queues nothing.
+  const fast = createSessionListChangeSource(shared.appUrl, {
+    reconnectDelayMs: 5,
+    hintPump: { intervalMs: 20 },
+  });
+  const events: SessionListNotification[] = [];
+  const releaseFast = fast.subscribe((event) => events.push(event));
+  try {
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps
+        where alive_until > clock_timestamp()`;
+      return pumps!.count === 1;
+    });
+    changes.length = 0;
+    await expect(
+      shared.admin.begin(async (tx) => {
+        await tx`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+        throw new Error("rollback fixture");
+      }),
+    ).rejects.toThrow("rollback fixture");
+    const [afterRollback] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(afterRollback!.count).toBe(0);
+    await shared.admin`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    await waitFor(() => events.some((event) => event.type === "change"));
+    await drain();
+    expect(changes).toEqual([fixture.hint]);
+    expect(events.filter((event) => event.type === "change")).toEqual([
+      { type: "change", change: fixture.hint },
+    ]);
+  } finally {
+    releaseFast();
+    await fast.close();
+  }
+});
+
+test("a writer that queued a hint while the last pump left is notified when it commits after", async () => {
+  const fixture = await listFixture("Retiring pump");
+  const source = createSessionListChangeSource(shared.appUrl, {
+    reconnectDelayMs: 5,
+    hintPump: { intervalMs: 60_000 },
+  });
+  const release = source.subscribe(() => undefined);
+  const writer = await shared.admin.reserve();
+  let closing: Promise<void> | undefined;
+  let open = false;
+  try {
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps
+        where alive_until > clock_timestamp()`;
+      return pumps!.count === 1;
+    });
+    changes.length = 0;
+    // The writer sees the pump and queues its hint, then stays open while the
+    // last pump leaves (an API process stopping in a rollback).
+    await writer`begin`;
+    open = true;
+    await writer`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    release();
+    closing = source.close();
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps`;
+      return pumps!.count === 0;
+    });
+    // Time for a final drain that does not wait for the writer to run.
+    await Promise.race([closing, Bun.sleep(300)]);
+    await writer`commit`;
+    open = false;
+    await closing;
+    await drain();
+    // The listener still connected (an older binary's) receives the hint.
+    expect(changes).toEqual([fixture.hint]);
+    const [left] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(left!.count).toBe(0);
+  } finally {
+    if (open) await writer`rollback`;
+    writer.release();
+    if (!closing) {
+      release();
+      closing = source.close();
+    }
+    await closing;
+    await shared.admin`delete from session_list_hint_outbox`;
+  }
+});
+
+test("a writer that commits after the last pump stopped waiting for it sends its own hint", async () => {
+  const fixture = await listFixture("Late commit");
+  const source = createSessionListChangeSource(shared.appUrl, {
+    reconnectDelayMs: 5,
+    hintPump: { intervalMs: 60_000, retireFenceMs: 100 },
+  });
+  const release = source.subscribe(() => undefined);
+  const writer = await shared.admin.reserve();
+  let closed = false;
+  let open = false;
+  try {
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps
+        where alive_until > clock_timestamp()`;
+      return pumps!.count === 1;
+    });
+    changes.length = 0;
+    await writer`begin`;
+    open = true;
+    await writer`update sessions set title='Late',title_source='user' where id=${fixture.sessionId}`;
+    await writer`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    // The last pump leaves, gives up waiting for the open writer and drains.
+    release();
+    await source.close();
+    closed = true;
+    await writer`commit`;
+    open = false;
+    // No other write follows: the commit itself sends the hint.
+    await drain();
+    expect(changes).toEqual([fixture.hint]);
+    const [left] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(left!.count).toBe(0);
+  } finally {
+    if (open) await writer`rollback`;
+    writer.release();
+    if (!closed) {
+      release();
+      await source.close();
+    }
+    await shared.admin`delete from session_list_hint_outbox`;
+  }
+}, 30_000);
+
+test("a late writer with more hints than one batch sends them all as it commits", async () => {
+  const fixture = await listFixture("Late large commit");
+  const source = createSessionListChangeSource(shared.appUrl, {
+    reconnectDelayMs: 5,
+    hintPump: { intervalMs: 60_000, retireFenceMs: 100 },
+  });
+  const release = source.subscribe(() => undefined);
+  const writer = await shared.admin.reserve();
+  let closed = false;
+  let open = false;
+  const extra = 10_000;
+  try {
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps
+        where alive_until > clock_timestamp()`;
+      return pumps!.count === 1;
+    });
+    changes.length = 0;
+    await writer`begin`;
+    open = true;
+    // A real list write queues the first hint and arms the commit check;
+    // then the same transaction queues 10,000 more distinct hints, one
+    // batch's worth past it.
+    await writer`update sessions set title='Late large',title_source='user' where id=${fixture.sessionId}`;
+    await writer`insert into session_list_hint_outbox (payload)
+      select (${JSON.stringify(fixture.hint)}::jsonb
+        || jsonb_build_object('sessionId', gen_random_uuid()))::text
+      from generate_series(1, ${extra})`;
+    release();
+    await source.close();
+    closed = true;
+    await writer`commit`;
+    open = false;
+    await drain();
+    expect(changes).toHaveLength(extra + 1);
+    expect(changes).toContainEqual(fixture.hint);
+    const [left] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(left!.count).toBe(0);
+  } finally {
+    if (open) await writer`rollback`;
+    writer.release();
+    if (!closed) {
+      release();
+      await source.close();
+    }
+    await shared.admin`delete from session_list_hint_outbox`;
+  }
+}, 60_000);
+
+test("without a live pump, writes notify as before and send what an expired pump left", async () => {
+  const fixture = await listFixture("Expired pump");
+  const left = { ...fixture.hint, sessionId: crypto.randomUUID() };
+  await shared.admin`insert into session_list_hint_pumps (pump_id, alive_until)
+    values (${crypto.randomUUID()}, clock_timestamp() - interval '1 second')`;
+  await shared.admin`insert into session_list_hint_outbox (payload) values (${JSON.stringify(left)})`;
+  try {
+    await shared.admin`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    await drain();
+    expect(changes).toHaveLength(2);
+    expect(changes).toContainEqual(left);
+    expect(changes).toContainEqual(fixture.hint);
+    const [queued] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(queued!.count).toBe(0);
+
+    changes.length = 0;
+    await shared.admin`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    await drain();
+    expect(changes).toEqual([fixture.hint]);
+  } finally {
+    await shared.admin`delete from session_list_hint_pumps`;
+    await shared.admin`delete from session_list_hint_outbox`;
+  }
 });
 
 test("a project's avatar or description change refreshes lists, since the sidebar shows them", async () => {
