@@ -26,12 +26,19 @@ locals {
   bootstrap = "${path.module}/../../bootstrap"
   tags      = merge({ "opengeni-deployment" = var.name_prefix }, var.tags)
   rg        = var.resource_group_name != "" ? data.azurerm_resource_group.existing[0] : azurerm_resource_group.main[0]
+  # The private hosts' subnet id with its fixed path segments spelled the
+  # way AzureRM insists on. Azure itself answers /resourcegroups/ in
+  # places, which the provider refuses; the names in the id stay as given.
+  host_subnet_id = !local.private ? "" : try(format(
+    "/subscriptions/%s/resourceGroups/%s/providers/Microsoft.Network/virtualNetworks/%s/subnets/%s",
+    regex("(?i)^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\\.Network/virtualNetworks/([^/]+)/subnets/([^/]+)$", var.host_subnet_id)...
+  ), var.host_subnet_id)
   # host_subnet_id is added only when set, so deployments made before it
   # existed keep the settings they recorded.
   fixed = merge({
     region     = var.region, zone = var.zone, vnet_cidr = var.vnet_cidr, name_prefix = var.name_prefix, resource_group_name = var.resource_group_name,
     hosts_only = !local.stack, host_state_disk_gb = var.host_state_disk_gb, opengeni_vm_runs_sandboxes = var.opengeni_vm_runs_sandboxes
-  }, local.private ? { host_subnet_id = var.host_subnet_id } : {})
+  }, local.private ? { host_subnet_id = local.host_subnet_id } : {})
   subnet     = cidrsubnet(var.vnet_cidr, 8, 0)
   stack_ip   = cidrhost(local.subnet, 10)
   hosts_port = 30843
@@ -414,7 +421,7 @@ resource "azurerm_network_interface" "host" {
 
   ip_configuration {
     name                          = "primary"
-    subnet_id                     = local.private ? var.host_subnet_id : azurerm_subnet.main[0].id
+    subnet_id                     = local.private ? local.host_subnet_id : azurerm_subnet.main[0].id
     private_ip_address_allocation = "Dynamic"
     public_ip_address_id          = local.private ? null : azurerm_public_ip.host[count.index].id
   }

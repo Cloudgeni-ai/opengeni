@@ -407,8 +407,10 @@ host_private_ips`). What you provide:
    cluster's virtual network or one peered with it, with one free address
    per host. Whoever applies needs to join machines to it
    (`Microsoft.Network/virtualNetworks/subnets/join/action`, which Network
-   Contributor on the subnet has). `host_subnet_id` is fixed after the
-   first apply.
+   Contributor on the subnet has). `host_subnet_id` is its resource id,
+   as `az network vnet subnet show -g <group> --vnet-name <network> -n
+   <subnet> --query id -o tsv` prints it, and is fixed after the first
+   apply.
 2. **A way out.** The hosts get no public IP and this module adds no
    outbound path: attach a NAT gateway to the subnet, or route it to your
    firewall. Without one a host cannot fetch its settings and its install

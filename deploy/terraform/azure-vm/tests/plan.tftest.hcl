@@ -298,7 +298,7 @@ run "private_hosts_join_an_existing_subnet" {
     error_message = "private hosts: this module creates no network and attaches nothing to the operator's subnet"
   }
   assert {
-    condition     = alltrue([for n in azurerm_network_interface.host : n.ip_configuration[0].subnet_id == var.host_subnet_id && n.ip_configuration[0].public_ip_address_id == null]) && length(output.host_private_ips) == 2
+    condition     = alltrue([for n in azurerm_network_interface.host : n.ip_configuration[0].subnet_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts" && n.ip_configuration[0].public_ip_address_id == null]) && length(output.host_private_ips) == 2
     error_message = "each private host has one interface, in the given subnet, with no public address"
   }
   assert {
@@ -334,6 +334,24 @@ run "host_args_and_ssh_reach_private_hosts" {
   assert {
     condition     = length(azurerm_network_security_rule.ssh) == 1 && azurerm_network_security_rule.ssh[0].source_address_prefixes == toset(["10.60.32.0/27"]) && length(azurerm_public_ip.host) == 0
     error_message = "with ssh_public_key, SSH to private hosts opens to allowed_cidrs only, over their private addresses"
+  }
+}
+
+run "a_subnet_id_as_azure_spells_it_is_the_same_subnet" {
+  command   = plan
+  state_key = "private_hosts"
+
+  variables {
+    allowed_cidrs    = ["10.60.32.0/27"]
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+    host_subnet_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/network-rg/providers/microsoft.network/virtualnetworks/aks/subnets/sandbox-hosts"
+    host_args        = "--reach opengeni.internal.example.com:443 --reach relay.internal.example.com:443"
+    ssh_public_key   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz operator"
+  }
+
+  assert {
+    condition     = alltrue([for n in azurerm_network_interface.host : n.ip_configuration[0].subnet_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network-rg/providers/Microsoft.Network/virtualNetworks/aks/subnets/sandbox-hosts"])
+    error_message = "the fixed segments of a subnet id reach AzureRM in the spelling it accepts (/resourceGroups/, Microsoft.Network, virtualNetworks), so an id Azure printed as /resourcegroups/ plans, and names the same subnet as before"
   }
 }
 
