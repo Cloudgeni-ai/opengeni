@@ -246,20 +246,22 @@ function approvalTargetFacts(approval: PendingApproval): {
  */
 export function pendingApprovalReview(
   approval: PendingApproval,
-  options: { formatToolName: (name: string) => string; approveLabel: string },
+  options: {
+    formatToolName: (name: string) => string;
+    approveLabel: string;
+    /** While a review loads, keep the heading and account without deriving facts from the call. */
+    titleOnly?: boolean;
+  },
 ): ToolActionReview {
   const toolName = approvalToolName(approval);
+  const args = options.titleOnly ? undefined : approval.arguments;
   const context = {
     kind: "generic" as const,
     title: approval.display?.title ?? options.formatToolName(toolName),
-    ...approvalTargetFacts(approval),
+    ...(!options.titleOnly && approvalTargetFacts(approval)),
   };
   // The host's approve word is given here, so the plain default's code is not kept.
-  const { approveLabelCode: _plainDefault, ...action } = toolReviewAction(
-    toolName,
-    approval.arguments,
-    context,
-  );
+  const { approveLabelCode: _plainDefault, ...action } = toolReviewAction(toolName, args, context);
   return {
     version: 1,
     id: approval.id,
@@ -269,12 +271,12 @@ export function pendingApprovalReview(
     ...action,
     toolName,
     ...(approval.display?.accountLabel ? { accountLabel: approval.display.accountLabel } : {}),
-    ...toolReviewFields(approval.arguments, context, toolName),
+    ...toolReviewFields(args, context, toolName),
     reason: "",
     createdAt: "",
     updatedAt: "",
     approveLabel: options.approveLabel,
     availableActions: approval.arguments === undefined ? [] : ["approve", "reject"],
-    detailsAvailable: approval.arguments !== undefined,
+    detailsAvailable: args !== undefined,
   };
 }

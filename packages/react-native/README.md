@@ -175,6 +175,7 @@ import { pendingApprovalReview } from "@opengeni/react/approval-review-model";
 
 <NativeSessionScreen
   controller={controller}
+  showArgumentsWhileLoading={false}
   loadReview={async (approval) => {
     if (approval.display?.toolName !== "move_card") return null; // standard card
     const { cardId } = approval.arguments as { cardId: string };
@@ -192,9 +193,13 @@ import { pendingApprovalReview } from "@opengeni/react/approval-review-model";
 
 The review only changes what the card says; the approval decided is always the
 one the agent asked for, and a review whose `id` is not the approval's is
-ignored. While the review loads, the card shows the tool's title and holds
-Approve (Reject still works). Resolving `null`, or rejecting with a 404
-`OpenGeniApiError`, keeps the standard card. Any other failure shows the
+ignored. While the review loads, the card shows the tool's title and arguments
+and holds Approve (Decline still works). Set `showArgumentsWhileLoading={false}`
+on either component to keep the title and account without showing identifiers
+while your loader looks up names. The loader still receives the full call.
+With a full client, `NativeSessionScreen` tries the saved review if your loader
+returns `null`. If no review is found (`null` or a 404 `OpenGeniApiError`),
+the standard card appears. Any other failure shows the
 standard card, still decidable, with Try again. `availableActions` decides
 whether Approve is offered, and `approvedBy` / `accountOwnerLabel` say who may
 approve. A question from the tool's MCP server is never read as a review.

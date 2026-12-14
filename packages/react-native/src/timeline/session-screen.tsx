@@ -153,6 +153,8 @@ export interface NativeSessionScreenProps extends Omit<
    * saved review. See `ApprovalStrip`'s `loadReview`.
    */
   loadReview?: ApprovalStripProps["loadReview"];
+  /** Whether the card shows the call's arguments while waiting for a review. Defaults to true. */
+  showArgumentsWhileLoading?: ApprovalStripProps["showArgumentsWhileLoading"];
   /**
    * Whether several waiting actions offer Approve all (Decline all always
    * shows). See `ApprovalStrip`'s `allowApproveAll`.
@@ -215,6 +217,7 @@ export function NativeSessionScreen({
   humanInputMessages,
   approvalMessages,
   loadReview,
+  showArgumentsWhileLoading,
   allowApproveAll,
   client,
   inChatConnect,
@@ -252,6 +255,7 @@ export function NativeSessionScreen({
               humanInputMessages={humanInputMessages}
               approvalMessages={approvalMessages}
               loadReview={loadReview}
+              showArgumentsWhileLoading={showArgumentsWhileLoading}
               allowApproveAll={allowApproveAll}
               client={client}
               inChatConnect={inChatConnect}
@@ -322,6 +326,7 @@ function SessionScreenBody({
   humanInputMessages,
   approvalMessages,
   loadReview,
+  showArgumentsWhileLoading,
   allowApproveAll,
   client,
   inChatConnect,
@@ -735,6 +740,7 @@ function SessionScreenBody({
                   onCollapsedChange={setApprovalsFolded}
                   messages={approvalMessages}
                   loadReview={approvalReviews}
+                  showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
                   onDecide={(id, decision, answer) =>
                     (decision === "approve"

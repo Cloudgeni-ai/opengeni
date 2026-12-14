@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { createElement, type ReactNode } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { flush, registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
@@ -203,6 +203,7 @@ const noop = async () => {};
 function Screen(props: {
   agentSignals?: unknown;
   loadReview?: unknown;
+  showArgumentsWhileLoading?: boolean;
   approvals?: unknown[];
   fullClient?: unknown;
 }) {
@@ -268,6 +269,7 @@ function Screen(props: {
       createElement("div", { "data-testid": "above-composer" }, composer.above),
     ...(props.agentSignals === undefined ? {} : { agentSignals: props.agentSignals }),
     ...(props.loadReview === undefined ? {} : { loadReview: props.loadReview }),
+    showArgumentsWhileLoading: props.showArgumentsWhileLoading,
     ...(props.fullClient === undefined ? {} : { client: props.fullClient }),
   } as never);
 }
@@ -349,6 +351,28 @@ test("the chips float over the conversation; the queue stays with the composer",
   expect(above?.textContent).toContain("1\u00a0queued");
   // The chips keep their names beside a queue (no icon-only compact form).
   expect(lane?.textContent).toContain("1\u00a0agent");
+  await view.unmount();
+});
+
+test("the screen can defer arguments until the host and saved reviews both return empty", async () => {
+  let finish!: () => void;
+  const pending = new Promise<null>((resolve) => {
+    finish = () => resolve(null);
+  });
+  const view = await renderComponent(
+    createElement(Screen, {
+      approvals: [{ id: "call-1", name: "deploy", arguments: { environmentId: "env-543" } }],
+      loadReview: async () => null,
+      fullClient: { getToolActionReview: () => pending },
+      showArgumentsWhileLoading: false,
+    }),
+  );
+  await flush();
+  expect(view.container.textContent).toContain("Loading action details");
+  expect(view.container.textContent).not.toContain("env-543");
+  await act(async () => finish());
+  await flush();
+  expect(view.container.textContent).toContain("env-543");
   await view.unmount();
 });
 

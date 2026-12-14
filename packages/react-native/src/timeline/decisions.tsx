@@ -984,6 +984,8 @@ export interface ApprovalStripProps {
    * never changes.
    */
   loadReview?: ApprovalReviewLoader | undefined;
+  /** Set false to show only the heading and account until the review arrives. Defaults to true. */
+  showArgumentsWhileLoading?: boolean | undefined;
   /**
    * With several actions waiting, whether the stack offers "Approve all"
    * (default true). Turn it off when any waiting action should be approved
@@ -1410,6 +1412,7 @@ export function ApprovalStrip({
   onDecide,
   messages: overrides,
   loadReview,
+  showArgumentsWhileLoading = true,
   collapsed: collapsedProp,
   onCollapsedChange,
   allowApproveAll = true,
@@ -1581,15 +1584,15 @@ export function ApprovalStrip({
   const key = keyOf(approval);
   const toolName = approvalToolName(approval);
   const answer = approvalAnswerLabels(t, toolName);
+  const read = reviews.state(approval);
+  const loading = read.status === "loading";
   const fallback = pendingApprovalReview(approval, {
     formatToolName: messages.formatToolName,
     approveLabel: answer?.approve ?? messages.approve,
+    titleOnly: loading && !showArgumentsWhileLoading,
   });
-  const read = reviews.state(approval);
-  const loading = read.status === "loading";
   const loaded = read.status === "loaded" ? read.review : undefined;
-  // An app action's question keeps its Allow / Cancel answers. While its
-  // review loads, the card shows what the call itself says.
+  // An app action's question keeps its Allow / Cancel answers.
   const review = loaded
     ? answer
       ? { ...loaded, approveLabel: answer.approve }
@@ -1629,7 +1632,8 @@ export function ApprovalStrip({
   const canApprove = reviewDecides
     ? loaded.availableActions.includes("approve")
     : fallback.availableActions.includes("approve") || approval.arguments === undefined || loading;
-  const showDetails = details[approval.id] === true;
+  // Details may already be open when a failed read is retried.
+  const showDetails = review.detailsAvailable && details[approval.id] === true;
   const changes = review.changes ?? [];
   const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
   // As on the web: open while some fields it sets show only as sent.
