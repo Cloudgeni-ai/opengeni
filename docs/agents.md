@@ -1128,7 +1128,7 @@ routes in `apps/api/src/routes/agents.ts`.
 
 - `GET /v1/workspaces/:id/sessions/:sessionId/agent-setup` (SDK
   `getAgentSetup`) returns the `choice` (`when`, `tools`, `updates`,
-  `repositories`, `scope`, `approvals`), its `revision`, `active` (turned
+  `repositories`, `scope`, `approvals`, `posts`), its `revision`, `active` (turned
   on), the `agentId` the chat fixes (null for a described setup),
   `agentAdded`, `triggerAdded` and `triggerTaskId` (while the trigger
   exists); 404 `agent_setup_not_found` for any other chat. A stored choice
@@ -1148,7 +1148,9 @@ routes in `apps/api/src/routes/agents.ts`.
   from it, and later changes happen on the agent's page. It adds the agent
   once, under the id the chat fixes and the ready-made name unless `name`
   gives another: `editAccess: everyone`, the chosen
-  repositories, the scope as "What to look at: …" in its Instructions, and
+  repositories, the scope as "What to look at: …" in its Instructions, what
+  it posts as "What to post: …" when the template's `setup.posts` offers a
+  choice (`critical`, `bugs` or `all`; the choice, else that default), and
   Can use made of the template's rules with the person's approvals, every
   unchosen connection blocked and the chosen ones allowed (Slack too when
   updates post through the person's Slack); a rule for any connection

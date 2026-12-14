@@ -6,6 +6,7 @@ import {
   agentSetupCanUseRuleSets,
   agentSetupPreviewRules,
   agentSetupTriggerTaskId,
+  agentTemplateByKey,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
@@ -589,6 +590,65 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     );
     expect(pendingPut.status).toBe(409);
     expect(pendingPut.json.error.details.code).toBe("agent_setup_already_on");
+  });
+
+  test("what a reviewer posts is kept, changed and written into its Instructions at Turn on", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup posts");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const reviewer = agentTemplateByKey("pr-reviewer")!;
+    const triage = agentTemplateByKey("triage")!;
+    // The PR reviewer offers the choice with "bugs" by default (its template sets this).
+    const offered = reviewer.setup!.posts;
+    reviewer.setup!.posts = "bugs";
+    try {
+      const turnOn = async (templateKey: string, posts: string | null, changeTo?: string) => {
+        const chat = await setupChat(workspace, alice, {
+          v: 1,
+          templateKey,
+          choice: { when: { kind: "manual" }, tools: ["github.com"], posts },
+        });
+        const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+        expect((await call(alice, "GET", path)).json.setup.choice.posts).toBe(posts);
+        let revision = 0;
+        if (changeTo) {
+          const put = await call(alice, "PUT", path, {
+            expectedRevision: 0,
+            choice: { when: { kind: "manual" }, tools: ["github.com"], posts: changeTo },
+          });
+          expect(put.status, JSON.stringify(put.json)).toBe(200);
+          expect(put.json.setup.choice.posts).toBe(changeTo);
+          expect((await call(alice, "GET", path)).json.setup.choice.posts).toBe(changeTo);
+          revision = 1;
+        }
+        const on = await call(alice, "POST", `${path}/activate`, {
+          expectedRevision: revision,
+          name: `${templateKey} ${posts ?? "default"} ${changeTo ?? ""}`.trim(),
+        });
+        expect(on.status, JSON.stringify(on.json)).toBe(200);
+        expect(on.json.setup.choice.posts).toBe(changeTo ?? posts);
+        return on.json.agent.instructions as string;
+      };
+      const posted = (words: string) =>
+        `\n\nWhat to post: review as thoroughly as always, then post ${words}. This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. It doesn't change whether you approve or merge.`;
+      const base = reviewer.instructions.trim();
+      expect(await turnOn("pr-reviewer", "critical")).toBe(base + posted("only Critical findings"));
+      expect(await turnOn("pr-reviewer", "critical", "all")).toBe(
+        base + posted("every finding, with nits in the Nits block"),
+      );
+      expect(await turnOn("pr-reviewer", "bugs")).toBe(
+        base + posted("only Critical and Bug findings, no nits"),
+      );
+      // No choice: the template's default.
+      expect(await turnOn("pr-reviewer", null)).toBe(
+        base + posted("only Critical and Bug findings, no nits"),
+      );
+      // A template that offers no choice ignores one.
+      expect(await turnOn("triage", "all")).toBe(triage.instructions);
+    } finally {
+      reviewer.setup!.posts = offered;
+    }
   });
 
   test("a first record with odd server keys still changes and turns on", async () => {

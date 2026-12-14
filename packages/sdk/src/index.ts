@@ -91,6 +91,7 @@ export type {
   ActivateAgentSetupResponse,
   AgentSetup,
   AgentSetupChoice,
+  AgentSetupPosts,
   AgentSetupErrorCode,
   AgentSetupResponse,
   AgentSetupUpdates,

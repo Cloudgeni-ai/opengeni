@@ -13499,6 +13499,7 @@
         "$": "object",
         "$.approvals": "array?",
         "$.approvals[]": "ref(AgentToolPermissionRule)",
+        "$.posts": "ref(AgentSetupPosts)? null",
         "$.repositories": "array?",
         "$.repositories[]": "ref(AgentRepositoryInput)",
         "$.scope": "string? null",
@@ -13506,6 +13507,15 @@
         "$.tools[]": "string",
         "$.updates": "ref(AgentSetupUpdates)? null",
         "$.when": "ref(AgentSetupWhen)!"
+      }
+    },
+    "AgentSetupPosts": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"all\\\"\",\"\\\"bugs\\\"\",\"\\\"critical\\\"\"]"
       }
     },
     "AgentSetupResponse": {
@@ -29833,6 +29843,7 @@
         "$.connections[]": "ref(SetupConnection)",
         "$.firstJob": "string! null",
         "$.firstMessage": "string! null",
+        "$.posts": "ref(AgentSetupPosts)! null",
         "$.repository": "enum! null=[\"\\\"optional\\\"\",\"\\\"required\\\"\"]",
         "$.sources": "array!",
         "$.sources[]": "ref(SetupSource)",
@@ -41090,6 +41101,7 @@
       "AgentSetup": "type",
       "AgentSetupChoice": "type",
       "AgentSetupErrorCode": "type",
+      "AgentSetupPosts": "type",
       "AgentSetupResponse": "type",
       "AgentSetupUpdates": "type",
       "AgentSetupWhen": "type",

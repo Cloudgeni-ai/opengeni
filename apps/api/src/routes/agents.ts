@@ -87,6 +87,7 @@ import {
   agentSetupAgentId,
   agentSetupAgentRules,
   agentSetupInstructions,
+  agentSetupPosts,
   agentSetupRunPrompt,
   agentSetupTriggerTaskId,
   agentModelSettingForSave,
@@ -1026,7 +1027,11 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
             visibility: "workspace",
             // Shared agents added in the app stay editable by everyone (docs/agents.md).
             editAccess: "everyone",
-            instructions: agentSetupInstructions(template.instructions, choice.scope),
+            instructions: agentSetupInstructions(
+              template.instructions,
+              choice.scope,
+              agentSetupPosts(template.setup?.posts, choice.posts),
+            ),
             memoryEnabled: template.memoryEnabled,
             toolPermissions: setupAgentRules(template, choice),
             skills: template.skills,

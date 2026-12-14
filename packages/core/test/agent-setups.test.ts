@@ -11,10 +11,12 @@ import {
   agentSetupAgentRules,
   agentSetupCanUseRuleSets,
   agentSetupInstructions,
+  agentSetupPosts,
   agentSetupPreviewRules,
   agentSetupRunPrompt,
   agentSetupTriggerTaskId,
 } from "../src/index";
+import { agentTemplates } from "../src/agent-templates";
 
 // Guided agent setup (docs/agents.md): what a setup's stored choice means
 // for the agent Turn on adds, and for its own chat before then.
@@ -29,6 +31,7 @@ function choice(partial: Partial<AgentSetupChoice> = {}): AgentSetupChoice {
     repositories: [],
     scope: null,
     approvals: [],
+    posts: null,
     ...partial,
   };
 }
@@ -231,5 +234,48 @@ describe("guided agent setup", () => {
     );
     expect(agentSetupRunPrompt(prompt, { channel: "ops" })).toBe(prompt);
     expect(agentSetupRunPrompt("Check the queue.", null)).toBe("Check the queue.");
+  });
+
+  test("what it posts: the choice, else the template's default, only when the template offers it", () => {
+    expect(agentSetupPosts("bugs", null)).toBe("bugs");
+    for (const posts of ["critical", "bugs", "all"] as const) {
+      expect(agentSetupPosts("bugs", posts)).toBe(posts);
+      expect(agentSetupPosts(null, posts)).toBeNull();
+      expect(agentSetupPosts(undefined, posts)).toBeNull();
+    }
+  });
+
+  test("each posting level adds one paragraph before the scope; none adds nothing", () => {
+    const shared =
+      "This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. It doesn't change whether you approve or merge.";
+    const levels = {
+      critical: "only Critical findings",
+      bugs: "only Critical and Bug findings, no nits",
+      all: "every finding, with nits in the Nits block",
+    } as const;
+    for (const [posts, words] of Object.entries(levels) as [keyof typeof levels, string][]) {
+      const paragraph = `What to post: review as thoroughly as always, then post ${words}. ${shared}`;
+      expect(agentSetupInstructions("Review.", null, posts)).toBe(`Review.\n\n${paragraph}`);
+      expect(agentSetupInstructions(" Review. ", "the API", posts)).toBe(
+        `Review.\n\n${paragraph}\n\nWhat to look at: the API`,
+      );
+    }
+    expect(agentSetupInstructions("Review.", null, null)).toBe("Review.");
+    expect(agentSetupInstructions("Review.", null)).toBe("Review.");
+  });
+
+  test("a template that offers no posting choice gets the same Instructions whatever is chosen", () => {
+    for (const template of agentTemplates()) {
+      if (template.setup?.posts) continue;
+      for (const posts of [null, "critical", "bugs", "all"] as const) {
+        expect(
+          agentSetupInstructions(
+            template.instructions,
+            "the API",
+            agentSetupPosts(template.setup?.posts, posts),
+          ),
+        ).toBe(agentSetupInstructions(template.instructions, "the API"));
+      }
+    }
   });
 });
