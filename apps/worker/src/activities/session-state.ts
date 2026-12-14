@@ -2,6 +2,7 @@ import { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "./agent-turn/provider-re
 import { settleRecordedModelUsage } from "./agent-turn/model-usage";
 import {
   settleSessionAttemptInterruptions,
+  appliedSessionAttemptInterruptionDecision,
   applySessionTurnSettlement,
   enqueueSessionWorkflowWake,
   failSessionWorkBeforeAttemptClaim,
@@ -77,6 +78,7 @@ import { SESSION_READ_ONLY_FAILURE_MESSAGE, SESSION_READ_ONLY_FAILURE_TYPE } fro
 
 export type SessionStateActivityOverrides = Partial<{
   settleSessionAttemptInterruptions: typeof settleSessionAttemptInterruptions;
+  appliedSessionAttemptInterruptionDecision: typeof appliedSessionAttemptInterruptionDecision;
   applySessionTurnSettlement: typeof applySessionTurnSettlement;
   enqueueSessionWorkflowWake: typeof enqueueSessionWorkflowWake;
   failSessionWorkBeforeAttemptClaim: typeof failSessionWorkBeforeAttemptClaim;
@@ -123,6 +125,9 @@ export function createSessionStateActivities(
 ) {
   const settleSessionAttemptInterruptionsFn =
     overrides.settleSessionAttemptInterruptions ?? settleSessionAttemptInterruptions;
+  const appliedSessionAttemptInterruptionDecisionFn =
+    overrides.appliedSessionAttemptInterruptionDecision ??
+    appliedSessionAttemptInterruptionDecision;
   const applySessionTurnSettlementFn =
     overrides.applySessionTurnSettlement ?? applySessionTurnSettlement;
   const enqueueSessionWorkflowWakeFn =
@@ -530,6 +535,28 @@ export function createSessionStateActivities(
     }
     await refreshQueuedTurnsGauge(db, observability, countQueuedTurnsFn, recordTurnsQueuedGaugeFn);
     return { action: applied.action };
+  }
+
+  /**
+   * Read-only, Postgres engine: the decision a settlement already applied
+   * for this exact attempt (see appliedSessionAttemptInterruptionDecision).
+   * A session loop that re-attaches to a running turn reads it when its own
+   * settlement answers `stale`, so a cancel decided by a loop that stopped
+   * before it cancelled the turn is still carried out. Temporal workflows
+   * never call it: their history replays the settlement's result.
+   */
+  async function readAppliedSessionInterruption(
+    input: SettleSessionInterruptionsInput,
+  ): Promise<{ applied: "paused" | "continue" | null }> {
+    const { db } = await services();
+    return {
+      applied: await appliedSessionAttemptInterruptionDecisionFn(
+        db,
+        input.workspaceId,
+        input.sessionId,
+        input.attemptId,
+      ),
+    };
   }
 
   /** Persist an exact activity-owned physical-quiescence proof through the
@@ -1025,6 +1052,8 @@ export function createSessionStateActivities(
       settleUnlessDeleted(input, { action: "stale" as const }, () =>
         settleSessionInterruptions(input),
       ),
+    readAppliedSessionInterruption: (input: SettleSessionInterruptionsInput) =>
+      settleUnlessDeleted(input, { applied: null }, () => readAppliedSessionInterruption(input)),
     // A late proof can also reach a session archived after its turn was
     // cancelled; its receipt can then never commit (see above).
     persistSessionAttemptQuiescence: (input: PersistSessionAttemptQuiescenceInput) =>

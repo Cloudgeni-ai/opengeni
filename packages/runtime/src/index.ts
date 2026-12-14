@@ -7495,6 +7495,8 @@ export async function prepareAgentTools(
               }
             },
             ...(firstParty ? { requireHttpsOutsideLocalTest: false } : {}),
+            // The internal tools address: retry a failed lookup with backoff.
+            ...(firstParty ? { internalDestination: true } : {}),
             ...(useBunNativeFetch && !isCodexAppsMcpServer(config)
               ? { usePinnedRequestTransport: true }
               : useBunNativeFetch

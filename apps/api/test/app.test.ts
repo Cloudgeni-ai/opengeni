@@ -41,6 +41,7 @@ import {
   applyCapabilityEnablement,
   createCatalogItem,
   discoverMcpRegistryCapabilities,
+  ScheduledTaskSyncError,
   settingsWithCodexAppsMcpServer,
   settingsWithMcpCapabilityServers,
   validateMcpCapabilityConnection,
@@ -1175,6 +1176,94 @@ describe("API helpers", () => {
       },
     });
     expect(JSON.stringify(body)).not.toContain("PRIVATE-UPSTREAM");
+  });
+
+  test("a scheduled task whose schedule was not registered answers a clear error saying whether it was saved", async () => {
+    const app = createApp({
+      settings: testSettings(),
+      db: {} as never,
+      bus: {} as never,
+      workflowClient: {} as never,
+      managedAuth: null,
+    });
+    const cause = new Error("PRIVATE-TEMPORAL namespace schedule limit");
+    const failures = {
+      refused: new ScheduledTaskSyncError(cause, true, "scheduler_refused"),
+      unavailable: new ScheduledTaskSyncError(cause, true, "scheduler_unavailable"),
+      rejected: new ScheduledTaskSyncError(cause, true, "scheduler_error"),
+      unsettled: new ScheduledTaskSyncError(cause, false, "scheduler_error"),
+    };
+    for (const [name, failure] of Object.entries(failures))
+      app.post(`/v1/test/schedule-${name}`, () => {
+        throw failure;
+      });
+    const answer = async (name: string) => {
+      const response = await app.request(`http://localhost/v1/test/schedule-${name}`, {
+        method: "POST",
+      });
+      const body = (await response.json()) as { error: Record<string, unknown> };
+      expect(JSON.stringify(body)).not.toContain("PRIVATE-TEMPORAL");
+      return { status: response.status, ...body.error };
+    };
+
+    // A limit refusal: nothing saved, retry later.
+    expect(await answer("refused")).toMatchObject({
+      status: 503,
+      code: "upstream_unavailable",
+      message:
+        "The scheduler can't take this schedule right now, so the change was not saved. Try again later.",
+      retryable: true,
+      details: { code: "scheduled_task_scheduler_refused" },
+    });
+    expect(await answer("unavailable")).toMatchObject({
+      status: 503,
+      code: "upstream_unavailable",
+      details: { code: "scheduled_task_scheduler_unavailable" },
+    });
+    // Any other scheduler error keeps its 500, now saying the change was not saved.
+    expect(await answer("rejected")).toMatchObject({
+      status: 500,
+      code: "internal_error",
+      message: "The schedule could not be registered, so the change was not saved.",
+      details: { code: "scheduled_task_scheduler_error" },
+    });
+    // Not undone: the outcome is unknown and the caller checks before retrying.
+    expect(await answer("unsettled")).toMatchObject({
+      status: 500,
+      outcomeUnknown: true,
+      message:
+        "The schedule could not be registered, and the change may still be saved. Check the scheduled task before retrying.",
+    });
+  });
+
+  test("only a scheduler refusal or outage is retryable, not another scheduler error", async () => {
+    const app = createApp({
+      settings: testSettings(),
+      db: {} as never,
+      bus: {} as never,
+      workflowClient: {} as never,
+      managedAuth: null,
+    });
+    const cause = new Error("synthetic scheduler failure");
+    const reasons = ["scheduler_refused", "scheduler_unavailable", "scheduler_error"] as const;
+    for (const reason of reasons)
+      for (const restored of [true, false])
+        app.post(`/v1/test/schedule-${reason}-${restored}`, () => {
+          throw new ScheduledTaskSyncError(cause, restored, reason);
+        });
+    const retryable = async (reason: string, restored: boolean) => {
+      const response = await app.request(
+        `http://localhost/v1/test/schedule-${reason}-${restored}`,
+        { method: "POST" },
+      );
+      return ((await response.json()) as { error: { retryable: unknown } }).error.retryable;
+    };
+    for (const restored of [true, false]) {
+      expect(await retryable("scheduler_refused", restored)).toBe(true);
+      expect(await retryable("scheduler_unavailable", restored)).toBe(true);
+      // Repeating the same write fails the same way.
+      expect(await retryable("scheduler_error", restored)).toBe(false);
+    }
   });
 
   test("suppresses unhandled internal error messages and bounds invalid correlation ids", async () => {

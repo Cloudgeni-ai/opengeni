@@ -218,7 +218,12 @@ for (const provider of ["garage", "minio"] as const) {
       mkdirSync(bin);
       mkdirSync(join(root, "scripts"));
       mkdirSync(join(root, "deploy/garage"), { recursive: true });
-      for (const name of ["dev-native-infra.sh", "dev-native-storage.ts", "dev-stack-project.sh"])
+      for (const name of [
+        "dev-native-infra.sh",
+        "dev-native-storage.ts",
+        "dev-stack-project.sh",
+        "dev-stack-backend.sh",
+      ])
         copyFileSync(new URL(name, import.meta.url), join(root, "scripts", name));
       copyFileSync(
         new URL("../deploy/garage/cors.xml", import.meta.url),

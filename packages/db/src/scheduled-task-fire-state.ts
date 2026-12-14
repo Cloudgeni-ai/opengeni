@@ -23,6 +23,24 @@ export async function requireCurrentScheduledTaskClock(
 }
 
 /**
+ * The task's current clock revision (zero before its first clock change),
+ * read in `db`'s snapshot. The Postgres orchestrator stamps it on the fires
+ * it enqueues and on the Temporal schedule it hands a task back to.
+ */
+export async function readScheduledTaskClockRevision(
+  db: Database,
+  input: { workspaceId: string; taskId: string },
+): Promise<number> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    const [row] = await rawRows<{ clock_revision: number }>(
+      scoped,
+      sql`select clock_revision from scheduled_task_fire_state where task_id = ${input.taskId}::uuid`,
+    );
+    return row?.clock_revision ?? 0;
+  });
+}
+
+/**
  * How long a Temporal spec written by the API stays current. The API writes
  * each calendar schedule's spring-forward fires a few years ahead
  * (`SCHEDULED_TASK_SPEC_HORIZON_MS` in the API); a fire of a schedule whose
@@ -35,7 +53,7 @@ export type ScheduledTaskFireClaim = {
   /**
    * False when the fire is not run: a fire at the same or a later time
    * already ran, the fire was already due when a catch-up run started, or a
-   * calendar schedule fired again at the same local minute (clocks went back).
+   * calendar schedule fired again for the same occurrence (clocks went back).
    */
   runs: boolean;
   /** The task's Temporal spec should be written again by the API. */
@@ -54,9 +72,12 @@ export type ScheduledTaskFireClaim = {
  * Temporal starts it in. A fire that ran keeps its claim, so a retry of the
  * same fire runs again.
  *
- * `localTime` (calendar schedules) is the fire's local wall time to the
- * minute: Temporal matches a local time twice on the night clocks go back,
- * and the second match is the same fire.
+ * `localTime` (calendar schedules) is the local wall time, to the minute, of
+ * the schedule occurrence the fire belongs to: Temporal matches a local time
+ * twice on the night clocks go back, and fires some schedules again at
+ * another minute that night (Oslo 01:30 at 02:30 summer time); a later fire
+ * of the same occurrence is the same fire. Any other fire's is its own local
+ * minute (`scheduledTaskCalendarOccurrence`).
  */
 export async function claimScheduledTaskFire(
   db: Database,

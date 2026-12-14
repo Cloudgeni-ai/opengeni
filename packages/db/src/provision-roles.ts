@@ -1,5 +1,6 @@
 import postgres from "postgres";
 import { databaseBootConnectOptions } from "./boot-connect";
+import { orchestratorJobsSchema } from "./orchestrator-jobs";
 import type { RlsStrategy } from "./database";
 import {
   DEFERRED_RUNTIME_PRIVATE_ROUTINES,
@@ -7,6 +8,8 @@ import {
   RUNTIME_READ_INSERT_TABLES,
   RUNTIME_READ_INSERT_UPDATE_TABLES,
   RUNTIME_READ_ONLY_TABLES,
+  RUNTIME_READ_UPDATE_DELETE_TABLES,
+  RUNTIME_UPDATE_COLUMNS,
   RUNTIME_READ_UPDATE_TABLES,
   SUBSCRIPTION_CUTOVER_READ_ONLY_TABLES,
   VAULT_RUNTIME_ROUTINES,
@@ -559,6 +562,18 @@ async function grantAppRoleIfSchemaExists(
   const runtimeFullDmlTables = `ARRAY[${RUNTIME_FULL_DML_TABLES.map(literal).join(", ")}]`;
   const runtimeReadOnlyTables = `ARRAY[${RUNTIME_READ_ONLY_TABLES.map(literal).join(", ")}]`;
   const runtimeReadUpdateTables = `ARRAY[${RUNTIME_READ_UPDATE_TABLES.map(literal).join(", ")}]`;
+  const runtimeReadUpdateDeleteTables = `ARRAY[${RUNTIME_READ_UPDATE_DELETE_TABLES.map(literal).join(", ")}]`;
+  // table -> "(column, …)" for a column-limited UPDATE; absent means the whole table.
+  const runtimeUpdateColumns = `${literal(
+    JSON.stringify(
+      Object.fromEntries(
+        Object.entries(RUNTIME_UPDATE_COLUMNS).map(([table, columns]) => [
+          table,
+          `(${columns.map(identifier).join(", ")})`,
+        ]),
+      ),
+    ),
+  )}::jsonb`;
   const runtimeReadInsertTables = `ARRAY[${RUNTIME_READ_INSERT_TABLES.map(literal).join(", ")}]`;
   const runtimeReadInsertUpdateTables = `ARRAY[${RUNTIME_READ_INSERT_UPDATE_TABLES.map(literal).join(", ")}]`;
   // (provider, table) pairs: read-only once the provider's cutover receipt exists.
@@ -733,6 +748,23 @@ BEGIN
       IF to_regclass(format('%I.%I', ${literal(schema)}, runtime_table)) IS NOT NULL THEN
         EXECUTE format(
           'GRANT SELECT, UPDATE ON TABLE %I.%I TO %I',
+          ${literal(schema)},
+          runtime_table,
+          ${literal(role)}
+        );
+      END IF;
+    END LOOP;
+    FOREACH runtime_table IN ARRAY ${runtimeReadUpdateDeleteTables} LOOP
+      IF to_regclass(format('%I.%I', ${literal(schema)}, runtime_table)) IS NOT NULL THEN
+        EXECUTE format(
+          'GRANT SELECT, DELETE ON TABLE %I.%I TO %I',
+          ${literal(schema)},
+          runtime_table,
+          ${literal(role)}
+        );
+        EXECUTE format(
+          'GRANT UPDATE %s ON TABLE %I.%I TO %I',
+          coalesce(${runtimeUpdateColumns} ->> runtime_table, ''),
           ${literal(schema)},
           runtime_table,
           ${literal(role)}
@@ -2969,6 +3001,27 @@ BEGIN
         );
       END IF;
     END LOOP;
+    -- Migration 2014: the Postgres orchestrator's job queue (pg-boss) lives in
+    -- <schema>_jobs (opengeni_jobs for public). Its tables are not
+    -- tenant-scoped; the runtime role gets DML and EXECUTE and owns nothing.
+    IF EXISTS (
+      SELECT 1 FROM pg_namespace WHERE nspname = ${literal(orchestratorJobsSchema(schema))}
+    ) THEN
+      EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', ${literal(orchestratorJobsSchema(schema))}, ${literal(role)});
+      EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', ${literal(orchestratorJobsSchema(schema))}, ${literal(role)});
+      EXECUTE format(
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO %I',
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
+      );
+      EXECUTE format(
+        'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO %I',
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
+      );
+      EXECUTE format(
+        'GRANT USAGE ON TYPE %I.job_state TO %I',
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
+      );
+    END IF;
   END IF;
   -- A trigger fires its function whatever the writing role holds; EXECUTE
   -- would only let the runtime role attach it to a table of its own

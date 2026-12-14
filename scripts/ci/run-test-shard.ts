@@ -52,8 +52,28 @@ export function explicitBunTestPath(path: string): string {
   return path.startsWith("./") ? path : `./${path}`;
 }
 
-function environment(): Record<string, string> {
-  const env = { ...process.env } as Record<string, string>;
+export type ShardOrchestrator = "temporal" | "postgres";
+
+/**
+ * `--orchestrator temporal|postgres` runs the selected suites against that
+ * session engine (OPENGENI_ORCHESTRATOR). Omitted means the default engine.
+ */
+export function orchestratorOption(args: readonly string[]): ShardOrchestrator | undefined {
+  const index = args.indexOf("--orchestrator");
+  if (index < 0) return undefined;
+  const value = args[index + 1];
+  if (value === "temporal" || value === "postgres") return value;
+  throw new Error("--orchestrator must be temporal or postgres");
+}
+
+export function environment(
+  source: Record<string, string | undefined> = process.env,
+  options: { orchestrator?: ShardOrchestrator | undefined } = {},
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined) env[name] = value;
+  }
   for (const name of Object.keys(env)) {
     if (name.startsWith("OPENGENI_")) delete env[name];
   }
@@ -63,6 +83,7 @@ function environment(): Record<string, string> {
   // Real-service tiers must never silently skip their PostgreSQL/FORCE-RLS
   // assertions when a runner is missing its database boundary.
   env.OPENGENI_REQUIRE_REAL_DB = "1";
+  if (options.orchestrator) env.OPENGENI_ORCHESTRATOR = options.orchestrator;
   return env;
 }
 
@@ -80,6 +101,7 @@ async function main(): Promise<void> {
   };
   const plan = JSON.parse(readFileSync(value("--plan"), "utf8")) as ImpactPlan;
   const tier = value("--tier");
+  const orchestrator = orchestratorOption(args);
   const index = Number(value("--shard"));
   const count = Number(value("--shards"));
   if (plan.schemaVersion !== 1 || !["integration", "e2e"].includes(tier)) {
@@ -164,7 +186,7 @@ async function main(): Promise<void> {
         ];
     const child = Bun.spawn(command, {
       cwd: process.cwd(),
-      env: environment(),
+      env: environment(process.env, { orchestrator }),
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",
