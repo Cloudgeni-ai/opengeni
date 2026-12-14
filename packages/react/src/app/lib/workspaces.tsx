@@ -116,25 +116,24 @@ export function workspaceCreated(workspace: Workspace): WorkspaceListChange {
 }
 
 /**
- * A workspace as the server returned it after a change. Replayed only over an
- * older listed copy; never re-adds one the list no longer has.
+ * A workspace as the server returned it after a change. On replay its
+ * metadata wins only over an older listed copy, and its pause state only over
+ * a lower revision (pausing doesn't touch updatedAt); it never re-adds one the
+ * list no longer has.
  */
 export function workspaceUpdated(workspace: Workspace): WorkspaceListChange {
   return {
     apply: (all) => upsertWorkspace(all, workspace),
     replay: (listed) =>
-      listed.map((candidate) =>
-        candidate.id === workspace.id && newerOrSame(workspace, candidate)
-          ? {
-              ...workspace,
-              // Pausing doesn't touch updatedAt; its own revision decides.
-              inferenceControl:
-                candidate.inferenceControl.revision > workspace.inferenceControl.revision
-                  ? candidate.inferenceControl
-                  : workspace.inferenceControl,
-            }
-          : candidate,
-      ),
+      listed.map((candidate) => {
+        if (candidate.id !== workspace.id) return candidate;
+        const metadata = newerOrSame(workspace, candidate) ? workspace : candidate;
+        const inferenceControl =
+          candidate.inferenceControl.revision > workspace.inferenceControl.revision
+            ? candidate.inferenceControl
+            : workspace.inferenceControl;
+        return { ...metadata, inferenceControl };
+      }),
   };
 }
 

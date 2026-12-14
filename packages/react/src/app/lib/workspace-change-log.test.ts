@@ -69,6 +69,15 @@ describe("createWorkspaceChangeLog", () => {
     expect(replayed[0]!.inferenceControl.revision).toBe(6);
   });
 
+  test("newer listed metadata still takes a newer replayed pause state", () => {
+    const changes = createWorkspaceChangeLog();
+    const since = changes.mark();
+    changes.record(workspaceUpdated(ws("a", "Older name", "2026-12-14T15:00:00.000Z", 3)));
+    const replayed = changes.replay([ws("a", "Newer name", "2026-12-14T15:00:09.000Z", 2)], since);
+    expect(names(replayed)).toEqual(["Newer name"]);
+    expect(replayed[0]!.inferenceControl.revision).toBe(3);
+  });
+
   test("keeps only the newest changes", () => {
     const changes = createWorkspaceChangeLog(2);
     for (const name of ["1", "2", "3"]) {
