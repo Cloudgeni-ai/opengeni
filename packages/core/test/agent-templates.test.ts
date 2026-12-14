@@ -266,7 +266,11 @@ describe("ready-made agents", () => {
     expect(opens?.quietSeconds).toBe(30);
     // A run that starts late has nothing to review twice.
     expect(opens?.instructions).toContain(
-      "If it is closed, merged or a draft by now, or you already posted a review of its current head, stop without posting.",
+      "If it is closed, merged or a draft by now, or you already posted a finished review of its current head, stop without posting",
+    );
+    // A review that could not read the change is retried, not counted as done.
+    expect(opens?.instructions).toContain(
+      'a "Review incomplete" one is not finished, so review that commit again.',
     );
     // Only a recent start comment means a review is under way: one left behind
     // by a run that ended early must not keep the commit unreviewed.

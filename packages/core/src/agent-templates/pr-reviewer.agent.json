@@ -30,7 +30,7 @@
   "suggestedTriggers": [
     {
       "name": "When a pull request opens",
-      "instructions": "A pull request was opened, marked ready for review, reopened, or got new commits. Review it; if you reviewed it before, re-review it and build on your earlier review. If it is closed, merged or a draft by now, or you already posted a review of its current head, stop without posting. Stop too when another review of that commit is under way: a \"Reviewing\" comment of yours for it that is less than 30 minutes old. An older one was left behind by a run that ended early, so review the commit and edit that comment to say so.",
+      "instructions": "A pull request was opened, marked ready for review, reopened, or got new commits. Review it; if you reviewed it before, re-review it and build on your earlier review. If it is closed, merged or a draft by now, or you already posted a finished review of its current head, stop without posting; a \"Review incomplete\" one is not finished, so review that commit again. Stop too when another review of that commit is under way: a \"Reviewing\" comment of yours for it that is less than 30 minutes old. An older one was left behind by a run that ended early, so review the commit and edit that comment to say so.",
       "schedule": null,
       "runPerSubject": true,
       "quietSeconds": 30,
