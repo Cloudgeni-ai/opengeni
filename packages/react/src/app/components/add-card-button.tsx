@@ -3,7 +3,11 @@ import { useEffect, useState } from "react";
 
 import { Button } from "../../ui/button";
 import { isPermissionDenied, userErrorText } from "../../ui/api-error";
-import { startCardVerification, type CardVerificationClient } from "../lib/card-verification";
+import {
+  startCardVerification,
+  type CardContinueTarget,
+  type CardVerificationClient,
+} from "../lib/card-verification";
 import { toast } from "../lib/toast";
 
 /** The one action for a missing card: Stripe Checkout in setup mode, no
@@ -12,8 +16,8 @@ export function AddCardButton(props: {
   client: CardVerificationClient | null | undefined;
   accountId: string | null | undefined;
   variant?: "default" | "outline";
-  /** The chat that asked for the card: it continues once this checkout returns verified. */
-  continueSessionId?: string | undefined;
+  /** The chat that asked for the card, and how it continues once this checkout returns verified. */
+  continues?: CardContinueTarget | undefined;
 }) {
   const client = props.client;
   const [busy, setBusy] = useState(false);
@@ -51,7 +55,7 @@ export function AddCardButton(props: {
       onClick={() => {
         setBusy(true);
         startCardVerification(client, accountId, {
-          continueSessionId: props.continueSessionId,
+          continues: props.continues,
         }).catch((error: unknown) => {
           setBusy(false);
           toast.error("Couldn't add a card", { description: userErrorText(error) });

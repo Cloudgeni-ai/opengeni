@@ -6,15 +6,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../ui/dialog";
-import type { CardVerificationClient } from "../lib/card-verification";
+import type { CardContinueTarget, CardVerificationClient } from "../lib/card-verification";
 import { AddCardButton } from "./add-card-button";
 
 /** Asks for a card when a sandbox was refused for one (lazy: see add-card.tsx). */
 export function CardRequiredDialog(props: {
   client: CardVerificationClient | null | undefined;
   accountId: string | null;
-  /** The chat that was refused, which continues once the card is added. */
-  continueSessionId?: string | undefined;
+  /** The chat that was refused, and how it continues once the card is added. */
+  continues?: CardContinueTarget | undefined;
   onClose: () => void;
 }) {
   return (
@@ -30,7 +30,7 @@ export function CardRequiredDialog(props: {
           <AddCardButton
             client={props.client}
             accountId={props.accountId}
-            continueSessionId={props.continueSessionId}
+            continues={props.continues}
           />
         </DialogFooter>
       </DialogContent>

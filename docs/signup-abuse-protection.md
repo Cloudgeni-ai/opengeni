@@ -566,9 +566,10 @@ step, and the chat the person added it from continues by itself (it sends
 answer offers Continue instead). Each Add a card press names itself in its
 return address (`cardAttempt`), and only that press's verified return
 continues its chat: a cancelled or refused checkout, or a card verified from
-Billing or another chat, continues nothing. The same holds for a failed
-turn's banner, which retries the turn only after the checkout started from
-its own chat returns verified. Once the card is there and the turn is still
+Billing or another chat, continues nothing. Each press also records which step it
+answers: Add a card on the refused step sends the message, Add a card on a
+failed turn's banner (bound to that failure) retries that turn, and neither
+ever takes the other's checkout. Once the card is there and the turn is still
 failed (the chat was paused, or the card came from Billing), the banner
 offers Retry in place of Add a card. The message the chat sends is kept in
 the tab, apart from the checkout marker, until the server takes it: however

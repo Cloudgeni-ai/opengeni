@@ -58,7 +58,9 @@ export function CardRequiredGate() {
       <CardRequiredDialog
         client={client}
         accountId={accountId}
-        continueSessionId={required.sessionId ?? undefined}
+        // A refused viewer has no step in the chat to answer: a turn that
+        // failed for the card is what continues, through its banner.
+        continues={required.sessionId ? { sessionId: required.sessionId, by: "retry" } : undefined}
         onClose={() => setRequired(null)}
       />
     </Suspense>

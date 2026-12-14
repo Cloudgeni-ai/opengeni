@@ -63,21 +63,40 @@ export function cardVerificationReturnUrl(
 }
 
 /**
- * Opens Stripe Checkout for the card in this tab. `continueSessionId` names
- * the chat that asked for the card: that chat continues by itself once this
- * very checkout returns verified (see `takeCardContinue`). Any other start
- * forgets an earlier chat's wish, so only the latest press can continue one.
+ * What a card checkout continues once it returns verified, and how. The
+ * chat's refused step sends a message (`message`); a failed turn's banner
+ * retries that turn (`retry`, bound to the failure when it is known). Only
+ * the path that started the checkout continues it.
+ */
+export type CardContinueTarget =
+  | { sessionId: string; by: "message" }
+  | { sessionId: string; by: "retry"; failureEventId?: string | null | undefined };
+
+/**
+ * Opens Stripe Checkout for the card in this tab. `continues` names the chat
+ * that asked for the card and the way it continues by itself once this very
+ * checkout returns verified. Any other start forgets an earlier chat's wish,
+ * so only the latest press can continue one.
  */
 export async function startCardVerification(
   client: CardVerificationClient,
   accountId: string,
-  options: { continueSessionId?: string | undefined } = {},
+  options: { continues?: CardContinueTarget | undefined } = {},
 ): Promise<void> {
   const href = window.location.href;
   const attempt = crypto.randomUUID();
+  const continues = options.continues;
   writeCardContinue(
-    options.continueSessionId
-      ? { sessionId: options.continueSessionId, attempt, at: Date.now(), confirmed: false }
+    continues
+      ? {
+          sessionId: continues.sessionId,
+          attempt,
+          at: Date.now(),
+          confirmed: false,
+          taken: false,
+          by: continues.by,
+          failureEventId: continues.by === "retry" ? (continues.failureEventId ?? null) : null,
+        }
       : null,
   );
   try {
@@ -117,10 +136,20 @@ export function readCardVerificationReturn(query: URLSearchParams): CardVerifica
 
 // The chat that continues once its own card checkout returns verified. One
 // press at a time: `attempt` is that press, and only its confirmed return
-// lets the chat continue. Any later press replaces it.
+// lets the chat continue, by the path that started it (`by`). Any later
+// press replaces it. `taken` says that path has started continuing; the
+// record stays a while as the fact that this chat's card was verified.
 const CONTINUE_KEY = "opengeni:card-continue";
 const CONTINUE_FRESH_MS = 30 * 60_000;
-type CardContinue = { sessionId: string; attempt: string; at: number; confirmed: boolean };
+type CardContinue = {
+  sessionId: string;
+  attempt: string;
+  at: number;
+  confirmed: boolean;
+  taken: boolean;
+  by: "message" | "retry";
+  failureEventId: string | null;
+};
 
 function readCardContinue(): CardContinue | null {
   try {
@@ -131,7 +160,8 @@ function readCardContinue(): CardContinue | null {
       !stored ||
       typeof stored.sessionId !== "string" ||
       typeof stored.attempt !== "string" ||
-      typeof stored.at !== "number"
+      typeof stored.at !== "number" ||
+      (stored.by !== "message" && stored.by !== "retry")
     ) {
       return null;
     }
@@ -140,6 +170,9 @@ function readCardContinue(): CardContinue | null {
       attempt: stored.attempt,
       at: stored.at,
       confirmed: stored.confirmed === true,
+      taken: stored.taken === true,
+      by: stored.by,
+      failureEventId: typeof stored.failureEventId === "string" ? stored.failureEventId : null,
     };
   } catch {
     return null;
@@ -156,9 +189,9 @@ function writeCardContinue(value: CardContinue | null): void {
 }
 
 /**
- * This chat's own checkout, once it returned verified and while nobody acted
- * on it. It lapses half an hour after it was verified, so an old checkout
- * never surprises a chat much later.
+ * This chat's own checkout, once it returned verified. It lapses half an
+ * hour after it was verified, so an old checkout never surprises a chat much
+ * later.
  */
 function confirmedCardContinue(sessionId: string): CardContinue | null {
   const pending = readCardContinue();
@@ -203,24 +236,38 @@ export function settleCardContinue(attempt: string | null, verified: boolean): v
 }
 
 /**
- * The press whose verified return lets this chat continue, once (and forgets
- * it): for a continuation that needs nothing kept, the failed turn's Retry.
- * Null when this chat's own checkout has not returned verified, or its row
- * already started continuing.
+ * Whether a card checkout started from this chat returned verified a moment
+ * ago, whichever path started it and whether or not it has continued yet:
+ * the card is there, even when a status read fails.
  */
-export function takeCardContinue(sessionId: string): string | null {
-  if (heldCardContinue(sessionId)) return null;
+export function cardVerifiedFromChat(sessionId: string): boolean {
+  return heldCardContinue(sessionId) !== null || confirmedCardContinue(sessionId) !== null;
+}
+
+/**
+ * The press whose verified return retries this chat's failed turn, once: for
+ * a checkout the failed turn's banner (or the dialog a refused viewer opened)
+ * started. A checkout bound to a failure retries only that failure. Null when
+ * no such checkout returned verified, or it was already taken.
+ */
+export function takeCardContinue(
+  sessionId: string,
+  failureEventId?: string | null | undefined,
+): string | null {
   const pending = confirmedCardContinue(sessionId);
-  if (!pending) return null;
-  writeCardContinue(null);
+  if (!pending || pending.taken || pending.by !== "retry") return null;
+  if (pending.failureEventId !== null && pending.failureEventId !== (failureEventId ?? null)) {
+    return null;
+  }
+  writeCardContinue({ ...pending, taken: true });
   return pending.attempt;
 }
 
 /**
- * What the chat's row continues with: the press, whether a message was
- * already offered or tried, and that message when its outcome is unknown. A
- * tried one comes first and stays until `finishCardContinue`. Null when this
- * chat's own checkout has not returned verified.
+ * What the chat's row continues with, for a checkout a row started: the
+ * press, whether a message was already offered or tried, and that message
+ * when its outcome is unknown. A tried one comes first and stays until
+ * `finishCardContinue`. Null when no such checkout returned verified.
  */
 export function pendingCardContinue(
   sessionId: string,
@@ -228,7 +275,9 @@ export function pendingCardContinue(
   const held = heldCardContinue(sessionId);
   if (held) return { ...held, tried: true };
   const pending = confirmedCardContinue(sessionId);
-  return pending ? { attempt: pending.attempt, tried: false, request: null } : null;
+  return pending && !pending.taken && pending.by === "message"
+    ? { attempt: pending.attempt, tried: false, request: null }
+    : null;
 }
 
 /**
@@ -249,7 +298,8 @@ export function holdCardContinue(sessionId: string, attempt: string, request: un
     // Storage may be unavailable; the chat then continues by hand.
   }
   // The checkout has done its part.
-  if (readCardContinue()?.attempt === attempt) writeCardContinue(null);
+  const pending = readCardContinue();
+  if (pending?.attempt === attempt) writeCardContinue({ ...pending, taken: true });
 }
 
 /** The server took the row's message for this press: nothing is left to continue. */
@@ -259,8 +309,11 @@ export function finishCardContinue(sessionId: string, attempt: string): void {
   } catch {
     // Nothing was kept.
   }
-  // A second checkout from the same chat has nothing more to continue.
-  if (readCardContinue()?.sessionId === sessionId) writeCardContinue(null);
+  // A second checkout a row started in the same chat has nothing more to send.
+  const pending = readCardContinue();
+  if (pending?.sessionId === sessionId && pending.by === "message") {
+    writeCardContinue({ ...pending, taken: true });
+  }
 }
 
 // A checkout that returned as added and whose confirmation has no definite

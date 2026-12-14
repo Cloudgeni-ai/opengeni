@@ -1200,6 +1200,8 @@ const cardAppContext = {
 } as unknown as import("../../app-context").AppContextValue;
 
 test("a missing card offers Add a card and continues the chat once the card is added", async () => {
+  // No earlier test's checkout: a verified one says this chat's card is there.
+  window.sessionStorage.clear();
   const { AppContext } = await import("../../app-context");
   const { noteCardVerified, settleCardContinue, startCardVerification } =
     await import("../../lib/card-verification");
@@ -1262,7 +1264,7 @@ test("a missing card offers Add a card and continues the chat once the card is a
   // A card verified from Billing, or from another chat, retries nothing here.
   await act(async () => noteCardVerified());
   await startCardVerification(cardAppContext.client, "acct-1", {
-    continueSessionId: "session-b",
+    continues: { sessionId: "session-b", by: "retry" },
   });
   settleCardContinue(pressed(), true);
   await act(async () => noteCardVerified());
@@ -1305,6 +1307,8 @@ function cardContextWhoseLaterReadsFail(): import("../../app-context").AppContex
 }
 
 test("this chat's verified checkout offers Retry even when the card status cannot be read", async () => {
+  // No earlier test's checkout: a verified one says this chat's card is there.
+  window.sessionStorage.clear();
   const { AppContext } = await import("../../app-context");
   const { noteCardVerified, settleCardContinue } = await import("../../lib/card-verification");
   const cardFailure = { ...failure, failureCode: "sandbox_card_required", reason: "Add a card." };
@@ -1336,7 +1340,62 @@ test("this chat's verified checkout offers Retry even when the card status canno
   expect(owner.textContent).toContain("Card added. Retry to continue.");
 });
 
+test("a checkout for the chat's refused step, or for another failure, never retries this turn", async () => {
+  window.sessionStorage.clear();
+  const { AppContext } = await import("../../app-context");
+  const { noteCardVerified, settleCardContinue, startCardVerification } =
+    await import("../../lib/card-verification");
+  const cardFailure = {
+    ...failure,
+    failureCode: "sandbox_card_required",
+    failureEventId: "event-now",
+    reason: "Add a card.",
+  };
+  const onRetry = mock(async () => true);
+  await render(
+    <AppContext.Provider value={cardAppContext}>
+      <FailedSessionBanner
+        failure={cardFailure}
+        actions={{ onRetry, retryBlocker: null }}
+        workspaceId="ws-1"
+        sessionId="session-a"
+        canBuyCredits
+      />
+    </AppContext.Provider>,
+  );
+  await act(async () => {});
+  const pressed = () =>
+    new URL(createBillingCardVerificationSession.mock.calls.at(-1)![0].successUrl).searchParams.get(
+      "cardAttempt",
+    );
+  // Started by the refused step in the timeline: that step sends a message.
+  await startCardVerification(cardAppContext.client, "acct-1", {
+    continues: { sessionId: "session-a", by: "message" },
+  });
+  settleCardContinue(pressed(), true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).not.toHaveBeenCalled();
+  expect(window.sessionStorage.getItem("opengeni:card-continue")).toContain('"taken":false');
+  // Started from an earlier failure's banner: this failure is another turn.
+  await startCardVerification(cardAppContext.client, "acct-1", {
+    continues: { sessionId: "session-a", by: "retry", failureEventId: "event-before" },
+  });
+  settleCardContinue(pressed(), true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).not.toHaveBeenCalled();
+  // Started from this failure's banner.
+  await startCardVerification(cardAppContext.client, "acct-1", {
+    continues: { sessionId: "session-a", by: "retry", failureEventId: "event-now" },
+  });
+  settleCardContinue(pressed(), true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  window.sessionStorage.clear();
+});
+
 test("once the card is there, a turn that is still failed offers Retry instead of Add a card", async () => {
+  // No earlier test's checkout: a verified one says this chat's card is there.
+  window.sessionStorage.clear();
   const { AppContext } = await import("../../app-context");
   const { noteCardVerified } = await import("../../lib/card-verification");
   const cardFailure = {

@@ -93,7 +93,7 @@ async function pressInChat(outcome: "success" | "cancelled"): Promise<URLSearchP
       },
     } as never,
     "account-card",
-    { continueSessionId: chat },
+    { continues: { sessionId: chat, by: "retry" } },
   );
   const url = outcome === "success" ? returns.successUrl : returns.cancelUrl;
   return new URL(url.replace("{CHECKOUT_SESSION_ID}", "cs_test_chat")).searchParams;
@@ -349,7 +349,7 @@ test("a card added from the dialog a refused chat opened continues that chat", a
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
   const kept = JSON.parse(window.sessionStorage.getItem("opengeni:card-continue") ?? "null");
-  expect(kept).toMatchObject({ sessionId: chat, confirmed: false });
+  expect(kept).toMatchObject({ sessionId: chat, confirmed: false, by: "retry" });
   await act(async () => root.unmount());
 });
 

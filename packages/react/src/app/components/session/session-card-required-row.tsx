@@ -8,6 +8,7 @@ import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
 import {
   CARD_VERIFIED_EVENT,
+  cardVerifiedFromChat,
   finishCardContinue,
   holdCardContinue,
   pendingCardContinue,
@@ -51,7 +52,7 @@ export function SessionCardRequiredRow(props: {
   const [heard, setHeard] = useState(0);
   // This chat's own checkout returned verified: that is the card being there,
   // whatever the status read below answers, or even if it fails.
-  const [verifiedHere, setVerifiedHere] = useState(() => pendingCardContinue(sessionId) !== null);
+  const [verifiedHere, setVerifiedHere] = useState(() => cardVerifiedFromChat(sessionId));
   useEffect(() => {
     if (!client || !accountId) return;
     // Only the newest read counts: one started before the card was confirmed
@@ -71,7 +72,7 @@ export function SessionCardRequiredRow(props: {
     };
     const verified = () => {
       setHeard((count) => count + 1);
-      if (pendingCardContinue(sessionId)) setVerifiedHere(true);
+      if (cardVerifiedFromChat(sessionId)) setVerifiedHere(true);
       load();
     };
     load();
@@ -193,7 +194,11 @@ export function SessionCardRequiredRow(props: {
               Sandboxes and browsers on the Free plan need a verified card. You won't be charged.
             </p>
             <div className="mt-2">
-              <AddCardButton client={client} accountId={accountId} continueSessionId={sessionId} />
+              <AddCardButton
+                client={client}
+                accountId={accountId}
+                continues={{ sessionId, by: "message" }}
+              />
             </div>
           </>
         )}

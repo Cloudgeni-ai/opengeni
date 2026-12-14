@@ -80,7 +80,9 @@ function pressed(): string {
 
 /** Add a card pressed in a chat; `verified` says how that checkout returned. */
 async function chatCheckout(chatSessionId: string, verified: boolean | null): Promise<string> {
-  await startCardVerification(client!, accountId, { continueSessionId: chatSessionId });
+  await startCardVerification(client!, accountId, {
+    continues: { sessionId: chatSessionId, by: "message" },
+  });
   const attempt = pressed();
   if (verified !== null) settleCardContinue(attempt, verified);
   return attempt;
@@ -175,6 +177,29 @@ test("a failed status read with another chat's verified return leaves this chat 
   await act(async () => root.unmount());
 });
 
+test("a checkout the failed turn's banner started is never answered with a message", async () => {
+  await startCardVerification(client!, accountId, {
+    continues: { sessionId, by: "retry", failureEventId: "event-failed" },
+  });
+  settleCardContinue(pressed(), true);
+  // Even with the status read failing, the row knows the card is there.
+  getBillingCardVerification.mockImplementation(async () => {
+    throw new Error("offline");
+  });
+  try {
+    const { host, root } = await render();
+    await act(async () => window.dispatchEvent(new Event(CARD_VERIFIED_EVENT)));
+    expect(host.textContent).toContain("Card added");
+    expect(host.querySelector("button")).toBeNull();
+    expect(sendMessage).not.toHaveBeenCalled();
+    // The banner's retry is still its own to take.
+    expect(window.sessionStorage.getItem("opengeni:card-continue")).toContain('"taken":false');
+    await act(async () => root.unmount());
+  } finally {
+    getBillingCardVerification.mockImplementation(async () => status);
+  }
+});
+
 test("a cancelled checkout never continues the chat, even once the card is verified elsewhere", async () => {
   await chatCheckout(sessionId, false);
   // The owner then verifies the card from Billing, in the same tab.
@@ -205,9 +230,9 @@ test("a checkout that could not start leaves nothing to continue", async () => {
   createBillingCardVerificationSession.mockImplementationOnce(async () => {
     throw new Error("offline");
   });
-  await startCardVerification(client!, accountId, { continueSessionId: sessionId }).catch(
-    () => undefined,
-  );
+  await startCardVerification(client!, accountId, {
+    continues: { sessionId, by: "message" },
+  }).catch(() => undefined);
   expect(window.sessionStorage.length).toBe(0);
 });
 
@@ -307,7 +332,7 @@ test("another checkout, or any wait, never erases a continuation that was alread
     throw new Error("no checkout");
   });
   await startCardVerification(client!, accountId, {
-    continueSessionId: "44444444-4444-4444-8444-444444444444",
+    continues: { sessionId: "44444444-4444-4444-8444-444444444444", by: "message" },
   }).catch(() => undefined);
   await chatCheckout("44444444-4444-4444-8444-444444444444", true);
 
