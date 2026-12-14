@@ -1,5 +1,11 @@
 # @opengeni/xai-subscription
 
+## 6.56.1
+
+### Patch Changes
+
+- @opengeni/network@6.56.1
+
 ## 6.56.0
 
 ### Patch Changes
