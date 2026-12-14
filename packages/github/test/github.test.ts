@@ -541,12 +541,16 @@ describe("GitHub app manifest helpers", () => {
         : new Response(null, { status: 202 });
     }) as unknown as typeof fetch;
     const page = await listGitHubAppWebhookDeliveries(settings as any, {}, github);
-    expect(page.attempts.map((attempt) => [attempt.id, attempt.guid])).toEqual([
+    expect(page.attempts.map((attempt) => [attempt.attemptId, attempt.guid])).toEqual([
       ["3859604931728113737", "0b1c"],
       ["3859604931728113001", '"id": 1'],
     ]);
-    await redeliverGitHubAppWebhookDelivery(settings as any, page.attempts[0]!.id, github);
+    // The deprecated number field stays a number for existing callers.
+    expect(typeof page.attempts[0]!.id).toBe("number");
+    await redeliverGitHubAppWebhookDelivery(settings as any, page.attempts[0]!.attemptId, github);
     expect(requested.at(-1)).toBe("POST /app/hook/deliveries/3859604931728113737/attempts");
+    await redeliverGitHubAppWebhookDelivery(settings as any, 42, github);
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
     await expect(
       redeliverGitHubAppWebhookDelivery(settings as any, "1e21", github),
     ).rejects.toMatchObject({ name: "GitHubAppApiError" });

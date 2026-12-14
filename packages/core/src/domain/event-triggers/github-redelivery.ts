@@ -70,8 +70,11 @@ const SCAN_FAILURES_TO_RESTART = 3;
 const FORGET_MARGIN_MS = 60 * 60_000;
 
 export type GitHubWebhookAttempt = {
-  /** The attempt's id in decimal; GitHub's ids are past what a number holds exactly. */
-  id: string;
+  /**
+   * The attempt's id, in decimal: GitHub's ids are past 2^53, where a number
+   * is rounded to another attempt's id. A number is still accepted.
+   */
+  id: string | number;
   guid: string;
   deliveredAt: Date;
   /** The receiver's HTTP status; 0 when GitHub got no response. */
@@ -89,7 +92,8 @@ export type GitHubWebhookRedeliveryPort = {
     attempts: GitHubWebhookAttempt[];
     nextCursor: string | null;
   }>;
-  redeliver(attemptId: string): Promise<void>;
+  /** Called with the attempt's id in decimal. */
+  redeliver(attemptId: string | number): Promise<void>;
 };
 
 export type GitHubWebhookReconcilerDeps = {
@@ -271,7 +275,7 @@ export async function reconcileGitHubWebhookDeliveries(
         caughtUp = page.nextCursor === null || inRange.length < page.attempts.length;
         step = "database";
         const saved = await saveGitHubWebhookScanPage(db, appId, claim.generation, {
-          attempts: inRange,
+          attempts: inRange.map((attempt) => ({ ...attempt, id: String(attempt.id) })),
           position: caughtUp
             ? { kind: "finished", through: topAt }
             : { kind: "continue", cursor: page.nextCursor!, topAt },

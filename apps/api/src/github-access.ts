@@ -100,8 +100,8 @@ export function githubWebhookRedeliveryPort(
     listAttempts: async (cursor) => {
       const page = await listGitHubAppWebhookDeliveries(settings, { cursor });
       return {
-        attempts: page.attempts.map(({ id, guid, deliveredAt, statusCode, redelivery }) => ({
-          id,
+        attempts: page.attempts.map(({ attemptId, guid, deliveredAt, statusCode, redelivery }) => ({
+          id: attemptId,
           guid,
           deliveredAt,
           statusCode,

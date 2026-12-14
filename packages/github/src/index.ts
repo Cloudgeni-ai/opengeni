@@ -1403,10 +1403,12 @@ export async function getGitHubAppWebhookSetup(
 /** One attempt GitHub made to deliver one of the App's webhooks. */
 export type GitHubAppWebhookDeliveryAttempt = {
   /**
-   * The attempt's id, which a redelivery request names, in decimal. GitHub's
-   * ids are larger than a JavaScript number holds exactly, so it stays text.
+   * @deprecated GitHub's ids are past 2^53, so this number can be rounded to
+   * another attempt's id; use `attemptId`.
    */
-  id: string;
+  id: number;
+  /** The attempt's exact id in decimal, which a redelivery request names. */
+  attemptId: string;
   /** The delivery's id (`X-GitHub-Delivery`), the same for every attempt of it. */
   guid: string;
   deliveredAt: Date;
@@ -1455,7 +1457,8 @@ export async function listGitHubAppWebhookDeliveries(
       continue;
     }
     attempts.push({
-      id: item.id,
+      id: Number(item.id),
+      attemptId: item.id,
       guid: item.guid,
       deliveredAt,
       redelivery: item.redelivery === true,
@@ -1497,18 +1500,22 @@ function nextPageCursor(link: string | null): string | null {
   return null;
 }
 
-/** Ask GitHub to deliver one of the App's webhooks again, by the id of an attempt of it. */
+/**
+ * Ask GitHub to deliver one of the App's webhooks again, by the id of an
+ * attempt of it: in decimal (`attemptId`), since GitHub's ids are past 2^53.
+ */
 export async function redeliverGitHubAppWebhookDelivery(
   settings: GitHubAppSigningSettings,
-  attemptId: string,
+  attemptId: string | number,
   fetchImpl: GitHubAppFetch = fetch,
 ): Promise<void> {
-  if (!DECIMAL_ID.test(attemptId)) {
+  const id = typeof attemptId === "number" ? String(attemptId) : attemptId;
+  if (!/^\d{1,21}$/u.test(id)) {
     throw new GitHubAppApiError("Invalid GitHub webhook delivery attempt id");
   }
   const response = await githubAppRequest(
     settings,
-    `/app/hook/deliveries/${attemptId}/attempts`,
+    `/app/hook/deliveries/${id}/attempts`,
     { method: "POST" },
     fetchImpl,
   );
