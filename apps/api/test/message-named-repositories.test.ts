@@ -129,4 +129,32 @@ describe("repositories a message names", () => {
       }),
     ).toEqual([]);
   });
+
+  test("a word whose owner no bound installation has makes no GitHub call", async () => {
+    const catalogReads: string[] = [];
+    const resolve = createMessageNamedRepositoryResolver(() => deps(), {
+      listInstallationAccess: (async () => [
+        { accountLogin: "CodefreezeFi" },
+        { accountLogin: null },
+      ]) as never,
+      listCatalog: async (_deps, workspaceId) => {
+        catalogReads.push(workspaceId);
+        return catalog;
+      },
+    });
+    const grant = { permissions: ["github:use"] } as unknown as AccessGrant;
+    const ask = (text: string) =>
+      resolve({
+        grant,
+        workspaceId: "w",
+        references: githubRepositoryReferencesInText(text, 20),
+        attached: [],
+      });
+    expect(await ask("look at src/app and/or other/registration")).toEqual([]);
+    expect(catalogReads).toEqual([]);
+    const [named, ...rest] = await ask("and/or codefreezefi/registration");
+    expect(rest).toEqual([]);
+    expect(named?.uri).toBe("https://github.com/codefreezefi/registration.git");
+    expect(catalogReads).toEqual(["w"]);
+  });
 });

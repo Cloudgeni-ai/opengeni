@@ -82,7 +82,8 @@ async function fixture(resolverOverride?: MessageNamedRepositoryResolver) {
     workspaceName: "Named repositories",
     subjectId,
   });
-  const grant = access.workspaceGrants[0]!;
+  // A person signed in to the app, as the web, desktop, mobile and Slack paths send.
+  const grant = { ...access.workspaceGrants[0]!, principalKind: "human_session" } as AccessGrant;
   const workspaceId = grant.workspaceId!;
   const now = new Date();
   await bindAuthorizedGitHubInstallationRepositories(db, {
@@ -229,25 +230,32 @@ describe("repositories a message names", () => {
     expect(await repositoryUris(sessionId)).toHaveLength(2);
   });
 
-  test("a message an agent sends attaches nothing; a failing lookup still sends the message", async () => {
+  test("only a person's own message attaches; a failing lookup still sends the message", async () => {
     if (!available) return;
     const agent = await fixture();
     const sessionId = await agent.newChat();
-    const agentGrant = {
-      ...agent.grant,
-      principalKind: "agent_attempt",
-    } as AccessGrant;
-    await expect(
-      import("../src/domain/message-named-repositories").then(
-        ({ messageNamedRepositoryResources }) =>
-          messageNamedRepositoryResources(agent.deps, {
-            grant: agentGrant,
-            workspaceId: agent.workspaceId,
-            text: "push to codefreezefi/registration",
-            attached: [],
-          }),
-      ),
-    ).resolves.toEqual([]);
+    const { messageNamedRepositoryResources } =
+      await import("../src/domain/message-named-repositories");
+    // An agent, a schedule or trigger (service), an API key, a grant of unknown
+    // provenance, and a host acting for someone through a service initiator.
+    const programs = [
+      { ...agent.grant, principalKind: "agent_attempt" },
+      { ...agent.grant, principalKind: "service" },
+      { ...agent.grant, principalKind: "api_key" },
+      { ...agent.grant, principalKind: "configured_key" },
+      { ...agent.grant, principalKind: undefined },
+      { ...agent.grant, serviceInitiator: { kind: "service", serviceId: "host" } },
+    ] as unknown as AccessGrant[];
+    for (const grant of programs) {
+      await expect(
+        messageNamedRepositoryResources(agent.deps, {
+          grant,
+          workspaceId: agent.workspaceId,
+          text: "push to codefreezefi/registration",
+          attached: [],
+        }),
+      ).resolves.toEqual([]);
+    }
     expect(agent.requests).toHaveLength(0);
 
     const failing = await fixture(async () => {

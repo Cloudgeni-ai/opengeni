@@ -116,6 +116,25 @@ describe("a repository attached during the turn", () => {
     expect(cloneProgram(box.sent)).toBe(both);
   });
 
+  test("leaves the agent's instructions and tools byte-identical (cached prefix)", async () => {
+    const { settings, agent } = modalAgent();
+    const prefix = async () =>
+      JSON.stringify({
+        instructions: await agent.getSystemPrompt(new RunContext()),
+        tools: (await agent.getAllTools(new RunContext())).map((candidate) => ({
+          type: candidate.type,
+          name: candidate.name,
+          description: (candidate as { description?: unknown }).description ?? null,
+          parameters: (candidate as { parameters?: unknown }).parameters ?? null,
+        })),
+      });
+    const before = await prefix();
+    api.addTurnAttachedRepository(agent, attached);
+    api.replaceAgentGitCredentials(agent, { gitTokens: { github: "fixture-token" }, bindings: [] });
+    await api.runAgentRepositoryClone(agent, recordingBox(settings), { environment });
+    expect(await prefix()).toBe(before);
+  });
+
   test("is never cloned onto a Connected Machine", async () => {
     const settings = testSettings({ sandboxBackend: "selfhosted", webSearchEnabled: false });
     const agent = api.buildOpenGeniAgent(settings, [], {
@@ -129,6 +148,28 @@ describe("a repository attached during the turn", () => {
 });
 
 describe("tool result follow-up", () => {
+  test("installing it sends the same tool definitions", async () => {
+    const settings = testSettings({ sandboxBackend: "modal", webSearchEnabled: false });
+    const definitions = async (followUp?: (call: { output: unknown }) => Promise<unknown>) => {
+      const agent = api.buildOpenGeniAgent(settings, [], {
+        model: new ScriptedModel([]),
+        sandboxEnvironment: environment,
+        ...(followUp ? { toolResultFollowUp: followUp } : {}),
+      } as never);
+      const tools = await agent.getAllTools(new RunContext());
+      expect(tools.length).toBeGreaterThan(0);
+      return JSON.stringify(
+        tools.map((candidate) => [
+          candidate.type,
+          candidate.name,
+          (candidate as { description?: unknown }).description ?? null,
+          (candidate as { parameters?: unknown }).parameters ?? null,
+        ]),
+      );
+    };
+    expect(await definitions(async ({ output }) => output)).toBe(await definitions());
+  });
+
   test("replaces the result of listed tools, their clones and tools bound by name", async () => {
     const { installToolResultFollowUp } = await import("../src/tool-result-follow-up");
     const attach = tool({

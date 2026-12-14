@@ -12,6 +12,7 @@ import {
   type ApiRouteDeps,
   type MessageNamedRepositoryResolver,
 } from "@opengeni/core";
+import { listGitHubInstallationAccessForWorkspace } from "@opengeni/db";
 import {
   githubRepositoryResourceRef,
   listWorkspaceGitHubRepositories,
@@ -56,13 +57,30 @@ async function treeLinkRef(
  */
 export function createMessageNamedRepositoryResolver(
   routeDeps: () => ApiRouteDeps,
+  services: {
+    listInstallationAccess: typeof listGitHubInstallationAccessForWorkspace;
+    listCatalog: typeof listWorkspaceGitHubRepositories;
+  } = {
+    listInstallationAccess: listGitHubInstallationAccessForWorkspace,
+    listCatalog: listWorkspaceGitHubRepositories,
+  },
 ): MessageNamedRepositoryResolver {
   return async ({ grant, workspaceId, references, attached }) => {
     if (!hasPermission(grant.permissions, "github:use")) return [];
     const deps = routeDeps();
-    const catalog = await listWorkspaceGitHubRepositories(deps, workspaceId);
+    // An installation's repositories all belong to its account, so a name
+    // whose owner no bound installation has ("and/or", "src/app") needs no
+    // GitHub call: the message is sent without one.
+    const owners = new Set(
+      (await services.listInstallationAccess(deps.db, workspaceId)).flatMap((installation) =>
+        installation.accountLogin ? [installation.accountLogin.toLowerCase()] : [],
+      ),
+    );
+    const candidates = references.filter((reference) => owners.has(reference.owner.toLowerCase()));
+    if (candidates.length === 0) return [];
+    const catalog = await services.listCatalog(deps, workspaceId);
     if (catalog.length === 0) return [];
-    return await selectMessageNamedRepositories(deps, catalog, references, attached);
+    return await selectMessageNamedRepositories(deps, catalog, candidates, attached);
   };
 }
 

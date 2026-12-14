@@ -41,10 +41,20 @@ export type MessageNamedRepositoryResolver = (
 /**
  * The repositories a person's message names that it attaches to the chat for
  * its turn, as if picked in the composer: naming one is the person asking for
- * it, so there is no approval. A message an agent sends (to a child, say)
- * attaches nothing this way. Best effort: a failure or a slow GitHub sends the
- * message without them.
+ * it, so there is no approval. Only a person's own message does this: one
+ * an agent, schedule, event trigger, service or API key sends attaches
+ * nothing this way, whatever its text names. Best effort: a failure or a slow
+ * GitHub sends the message without them.
  */
+/** A person's own signed-in session, not a program acting for them. */
+function sentByPerson(grant: AccessGrant): boolean {
+  return (
+    grant.principalKind === "human_session" &&
+    !grant.serviceInitiator &&
+    !grant.serviceInitiatorContext
+  );
+}
+
 export async function messageNamedRepositoryResources(
   deps: {
     messageRepositories?: MessageNamedRepositoryResolver | null | undefined;
@@ -58,7 +68,7 @@ export async function messageNamedRepositoryResources(
   },
 ): Promise<RepositoryResourceRef[]> {
   const resolve = deps.messageRepositories;
-  if (!resolve || !input.text || input.grant.principalKind === "agent_attempt") return [];
+  if (!resolve || !input.text || !sentByPerson(input.grant)) return [];
   const references = githubRepositoryReferencesInText(
     input.text,
     MESSAGE_NAMED_REPOSITORY_CANDIDATE_LIMIT,
