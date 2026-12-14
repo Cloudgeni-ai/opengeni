@@ -59302,6 +59302,9 @@ const portableRequest = portableDecision.extend({
   acceptConcurrentGap: z.literal(true),
   verifiedReadback: z.literal(true),
   compatibleReaders: z.literal(true),
+  /** The exact pending automatic empty-workspace decision this selection
+   * replaces, from preview. Required while one is pending, absent otherwise. */
+  supersedesFreshWorkspaceOperationId: z.uuid().optional(),
   source: z.strictObject({
     leaseId: z.uuid(),
     leaseEpoch: z.int().nonnegative(),
@@ -59350,6 +59353,40 @@ function requirePortable(value: unknown): asserts value {
     throw new SandboxRecoveryConflictError(
       "Portable recovery evidence or target changed; preview again",
     );
+}
+
+/** A pending empty-workspace decision the system made on its own, which an
+ * operator selection of a verified independent copy may replace before any
+ * empty box was published. Never a person's explicit decision. */
+async function supersedableFreshWorkspaceRecoveryTx(
+  tx: Database,
+  row: LeaseRow,
+): Promise<FreshWorkspaceRecoveryMarker | null> {
+  const marker = pendingFreshWorkspaceRecovery(row.resume_state);
+  if (!marker || marker.source === "explicit" || marker.abandonedRevision) return null;
+  if ((await freshWorkspaceAuthorizationTx(tx, row))?.operationId !== marker.operationId)
+    return null;
+  const [audit] = await tx
+    .select({ subjectId: schema.auditEvents.subjectId, metadata: schema.auditEvents.metadata })
+    .from(schema.auditEvents)
+    .where(
+      and(
+        eq(schema.auditEvents.id, marker.operationId),
+        eq(schema.auditEvents.accountId, row.account_id),
+        eq(schema.auditEvents.workspaceId, row.workspace_id),
+        eq(schema.auditEvents.targetId, row.sandbox_group_id),
+        eq(schema.auditEvents.action, FRESH_WORKSPACE_RECOVERY_ACTION),
+      ),
+    );
+  return audit?.subjectId === AUTOMATIC_SANDBOX_RECOVERY_SUBJECT &&
+    audit.metadata.reason !== "restore_abandoned"
+    ? marker
+    : null;
+}
+
+function withoutFreshWorkspaceRecovery(row: LeaseRow): LeaseRow {
+  const { [FRESH_WORKSPACE_RECOVERY_KEY]: _, ...resumeState } = row.resume_state ?? {};
+  return { ...row, resume_state: resumeState };
 }
 
 function matchesPortableSource(row: LeaseRow, request: PortableRequest): boolean {
@@ -59508,6 +59545,14 @@ export async function previewPortableWorkspaceRecovery(db: Database, raw: unknow
       members: await sandboxGroupMembersTx(tx, session),
       loss: providerLossRecord(row.resume_state),
       selectedOperationId: portableSelectionId(row),
+      /** A pending empty-workspace decision; only an automatic one can be
+       * replaced, by naming it in supersedesFreshWorkspaceOperationId. */
+      pendingFreshWorkspace: (() => {
+        const marker = pendingFreshWorkspaceRecovery(row.resume_state);
+        return marker
+          ? { operationId: marker.operationId, source: marker.source ?? "automatic" }
+          : null;
+      })(),
       liveness: row.liveness,
     };
   });
@@ -59596,10 +59641,24 @@ export async function decidePortableWorkspaceRecovery(db: Database, raw: unknown
       );
       const recovery = recoveryStateFromLeaseRow(row);
       const late = recovery.lateArchiveCapture;
+      let superseded: FreshWorkspaceRecoveryMarker | null = null;
       if (request.action === "select") {
+        // Selecting the copy replaces a pending automatic empty-workspace
+        // decision in this transaction, before any empty box was published.
+        // It must be named exactly, so a selection prepared before a newer
+        // decision can never silently replace it.
+        if (
+          pendingFreshWorkspaceRecovery(row.resume_state) ||
+          request.supersedesFreshWorkspaceOperationId !== undefined
+        ) {
+          superseded = await supersedableFreshWorkspaceRecoveryTx(tx, row);
+          requirePortable(
+            superseded && superseded.operationId === request.supersedesFreshWorkspaceOperationId,
+          );
+        }
         requirePortable(
           !row.resume_state?.opengeniHistoricalArchiveRecoveryId &&
-            matchesPortableSource(row, request) &&
+            matchesPortableSource(superseded ? withoutFreshWorkspaceRecovery(row) : row, request) &&
             sessions.every(
               (s) =>
                 s.sandboxBackend === "modal" &&
@@ -59645,15 +59704,19 @@ export async function decidePortableWorkspaceRecovery(db: Database, raw: unknown
               loss: providerLossRecord(row.resume_state),
               prior: recovery.archive.current,
               ...(late && request.action === "select" ? { retiredLate: late } : {}),
+              ...(superseded ? { supersededFreshWorkspaceRecovery: superseded } : {}),
             },
           },
           "metadata",
           "metadataCodecVersion",
         ),
       );
+      const base = superseded
+        ? sql`(resume_state - ${FRESH_WORKSPACE_RECOVERY_KEY}::text)`
+        : sql`resume_state`;
       const next =
         request.action === "select"
-          ? sql`jsonb_set(resume_state #- '{opengeniRecovery,lateArchiveCapture}','{opengeniHistoricalArchiveRecoveryId}',to_jsonb(${PORTABLE_PREFIX + request.operationId}::text))`
+          ? sql`jsonb_set(${base} #- '{opengeniRecovery,lateArchiveCapture}','{opengeniHistoricalArchiveRecoveryId}',to_jsonb(${PORTABLE_PREFIX + request.operationId}::text))`
           : sql`resume_state - 'opengeniHistoricalArchiveRecoveryId'`;
       await tx.execute(
         sql`update sandbox_leases set resume_state=${next},updated_at=now() where id=${row.id}`,
