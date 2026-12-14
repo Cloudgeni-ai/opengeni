@@ -3404,12 +3404,14 @@ const STEP_RESULT_ITEM_TYPES = new Set([
  * as one tool-disclosure item placed after that step's results, where a
  * developer message would go. Each provider projection renders it in its own
  * standard form (see projectHistoryForProvider). Tools the history already
- * disclosed are not repeated. The item depends only on earlier items, so every
- * later request reproduces the identical prefix.
+ * disclosed are not repeated, except once when a tool_invoke-only load follows
+ * a declaration under the earlier text. The item depends only on earlier
+ * items, so every later request reproduces the identical prefix.
  */
 export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
   const pending = new Map<string, PendingDisclosure>();
   const disclosed = new Set<string>();
+  const disclosedInvokeOnly = new Set<string>();
   // Native search results cannot carry text, so a native search's notice (see
   // GenericSearchMarker.notice) follows that step's results as a developer message.
   const pendingNotices = new Map<string, string>();
@@ -3495,8 +3497,14 @@ export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
     pending.delete(id);
     for (const tool of disclosure.tools) {
       const name = String(tool.name);
-      if (disclosed.has(name)) continue;
+      // A tool first declared under the earlier text, which allowed a call by
+      // its own name, is declared once more by the first tool_invoke-only
+      // load. A chat whose prompt and tool descriptions predate that text
+      // then reads it when it loads the tool again. The earlier message stays
+      // as it was sent.
+      if (disclosure.invokeOnly ? disclosedInvokeOnly.has(name) : disclosed.has(name)) continue;
       disclosed.add(name);
+      if (disclosure.invokeOnly) disclosedInvokeOnly.add(name);
       ready.push(tool);
       readyViaToolInvoke ||= disclosure.viaToolInvoke;
       readyInvokeOnly ||= disclosure.invokeOnly;

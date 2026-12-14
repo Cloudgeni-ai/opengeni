@@ -493,6 +493,50 @@ describe("compact candidates and exact schema loading", () => {
       "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n",
     );
   });
+  test("a tool loaded under the earlier text is declared once more by the first tool_invoke-only load", () => {
+    const runtime = new LazyToolRuntime("generic_dispatch", new Set());
+    runtime.refresh([candidate("tasks__get", "Get task")]);
+    const args = { query: "", names: ["tasks__get"] };
+    const load = (id: string, earlier = false) => {
+      const marked = transformGenericDispatchResponse(
+        { usage: new Usage(), output: [call(id, "tool_search", args)] },
+        runtime,
+      ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+      const { invokeOnly: _invokeOnly, ...before } =
+        marked.providerData["opengeni.lazy_search.v1"]!;
+      return [
+        earlier ? { ...marked, providerData: { "opengeni.lazy_search.v1": before } } : marked,
+        {
+          type: "function_call_result",
+          callId: id,
+          name: "tool_search",
+          output: runtime.genericSearchOutput(args),
+        },
+      ] as Record<string, unknown>[];
+    };
+    const content = (item: unknown) => String((item as { content: unknown }).content);
+    // A chat that loaded the tool before the tool_invoke-only text existed.
+    const before = expandInteractionFamilyDisclosures(load("first", true));
+    expect(before).toHaveLength(3);
+    expect(content(before[2])).toStartWith("These tools are now available. Call one by its name");
+    // Loading it again now says to use tool_invoke; the earlier message is unchanged.
+    const reloaded = expandInteractionFamilyDisclosures([
+      ...load("first", true),
+      ...load("second"),
+    ]);
+    expect(reloaded).toHaveLength(6);
+    expect(JSON.stringify(reloaded.slice(0, 3))).toBe(JSON.stringify(before));
+    expect(content(reloaded[5])).toStartWith("These tools are now available through tool_invoke:");
+    expect(content(reloaded[5])).toContain('"name":"tasks__get"');
+    // Only once: a further load repeats nothing.
+    const again = expandInteractionFamilyDisclosures([
+      ...load("first", true),
+      ...load("second"),
+      ...load("third"),
+    ]);
+    expect(again).toHaveLength(8);
+    expect(JSON.stringify(again.slice(0, 6))).toBe(JSON.stringify(reloaded));
+  });
   test("compact hits do not suppress a subsequent full disclosure", () => {
     const selected = candidate("tasks__get", "Get task");
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());

@@ -335,6 +335,62 @@ describe("prompt-cache prefix stability across consecutive requests", () => {
     expectExtends(next.bodies[0]!, await checkpointBody(next, withheld!));
   });
 
+  test("reloading a tool declared under the earlier text extends the prefix with the tool_invoke-only text", async () => {
+    const definition = {
+      type: "function",
+      name: "calendar_list",
+      description: "List events",
+      parameters: { type: "object", properties: {} },
+    };
+    const load = (callId: string, marker: Record<string, unknown>) => [
+      {
+        type: "function_call",
+        callId,
+        name: "tool_search",
+        arguments: JSON.stringify({ query: "", names: ["calendar_list"] }),
+        status: "completed",
+        providerData: {
+          [SEARCH_MARKER]: {
+            version: 2,
+            output: "compact search receipt",
+            tools: [definition],
+            ...marker,
+          },
+        },
+      },
+      {
+        type: "function_call_result",
+        callId,
+        name: "tool_search",
+        status: "completed",
+        output: { type: "text", text: "compact search receipt" },
+      },
+    ];
+    // Recorded before the tool_invoke-only text existed: no invokeOnly.
+    const history = [
+      ...baseHistory,
+      ...load("toolu_load_1", {}),
+      assistant("Loaded."),
+      user("List events"),
+    ];
+    const harness = claudeAgent({ lazy: true });
+    await harness.run(history);
+    const earlier = JSON.stringify(harness.bodies[0]!.messages);
+    expect(earlier).toContain("Call one by its name, or through tool_invoke");
+    expect(earlier).not.toContain("available through tool_invoke:");
+    const next = claudeAgent({ lazy: true });
+    await next.run([
+      ...history,
+      ...load("toolu_load_2", { invokeOnly: true }),
+      assistant("Loaded again."),
+      user("And tomorrow?"),
+    ]);
+    expectExtends(harness.bodies[0]!, next.bodies[0]!);
+    const later = JSON.stringify(next.bodies[0]!.messages);
+    expect(later).toContain("Call one by its name, or through tool_invoke");
+    expect(later).toContain("available through tool_invoke:");
+  });
+
   test("a resized image keeps identical bytes in every later request", async () => {
     const large = (
       await sharp({

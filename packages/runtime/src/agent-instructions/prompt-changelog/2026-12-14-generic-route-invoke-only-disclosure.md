@@ -32,6 +32,10 @@ provider does pass through is still bound, so nothing that worked stops working.
   release on carry the new text (`invokeOnly` on their stored marker); earlier
   ones replay the bytes they were first sent with, so no running chat's history
   prefix changes.
+  A tool that was declared under the earlier text is declared once more, with
+  the new text, the first time it is loaded again. A chat whose system prompt
+  and tool descriptions are still the earlier ones would otherwise never read
+  the new instruction for that tool. The earlier message stays as sent.
 
 Why it is general: it removes an instruction that only works on providers that
 pass undeclared function names through, and keeps the one that works on all of
