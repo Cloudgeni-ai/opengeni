@@ -973,9 +973,16 @@ export async function createOpenGeniWorkerService(
     let workspaceJobStarts = postgresJobs?.workspaceStarts;
     const routedOrchestrator = jobStarts ? undefined : orchestrator;
     // Every workspace-scoped start, routed by its workspace (or Temporal's own).
+    // While the engine runs but its job starts are still opening in place, a
+    // listed workspace's start is refused (retryable), never sent to Temporal.
     const workspaceStarts =
       routedOrchestrator && signaler
-        ? workspaceRoutedWorkerStarts(signaler, () => workspaceJobStarts)
+        ? workspaceRoutedWorkerStarts(
+            signaler,
+            () => workspaceJobStarts,
+            (workspaceId) =>
+              routedOrchestrator.engines.postgres && routedOrchestrator.listed(workspaceId),
+          )
         : signaler;
     // ---- end Postgres orchestrator jobs ----
     const wakeSessionWorkflow =

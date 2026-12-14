@@ -832,10 +832,7 @@ async function createDormantOrchestratorWorkerRuntime(
         { ...input, temporalWorkerConnected, inPlace: true, workspacesOnly: by === "workspaces" },
         { ...engines, postgres: true },
       ),
-    started: (runtime) => {
-      resolveActivated(runtime);
-      runtime.published?.();
-    },
+    started: (runtime) => resolveActivated(runtime),
     whileActive: async () => {
       for (const entry of activationStarts) {
         if (entry.started || closed) continue;
@@ -848,6 +845,12 @@ async function createDormantOrchestratorWorkerRuntime(
             { surface: "postgres_orchestrator" },
           );
         }
+      }
+      // The worker's workspace starts go through the engine only once its
+      // in-place job starts (onActivated) are open: only then may its
+      // routing acknowledge a move. A failed one retries at the next check.
+      if (activationStarts.length > 0 && activationStarts.every((entry) => entry.started)) {
+        activation.active?.published?.();
       }
     },
     beforeStop: async () => {

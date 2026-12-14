@@ -348,6 +348,74 @@ suite("per-workspace engine selection", () => {
     }
   }, 120_000);
 
+  // Review (PR #8574 round 8): the dormant (DRAIN=auto) worker acknowledged a
+  // move when its engine started in place, before its job lanes opened, while
+  // its workspace starts still went to Temporal.
+  test("a dormant worker started in place acknowledges a move only once its job starts are open", async () => {
+    const db = client!.db;
+    await clearList();
+    await shared!.admin.unsafe(
+      `delete from ${SCHEMA}.orchestrator_cutover_marker; delete from ${SCHEMA}.orchestrator_processes`,
+    );
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "control",
+      settings: testSettings({
+        dbSchema: SCHEMA,
+        orchestrator: "temporal",
+        orchestratorDrain: "auto",
+        temporalHost: temporalAddress,
+      }),
+      db,
+      markerRecheckMs: 100,
+      process: {
+        processId: crypto.randomUUID(),
+        role: "control",
+        release: "test",
+        drain: "auto",
+      },
+    });
+    // The worker entry's in-place job starts (lanes, crons, schedule tick),
+    // held open.
+    let openLanes!: () => void;
+    const lanesHeld = new Promise<void>((resolve) => (openLanes = resolve));
+    let lanesOpen = false;
+    runtime!.onActivated!(async () => {
+      await lanesHeld;
+      lanesOpen = true;
+      return { close: async () => undefined };
+    });
+    const target = runtime!.worker.runTarget({ activities: {} });
+    const running = target.run();
+    const listed = crypto.randomUUID();
+    const effectiveAtMs = async () =>
+      (await listOrchestratorWorkspaceEngines(db)).rows.find((row) => row.workspaceId === listed)
+        ?.effectiveAtMs ?? Infinity;
+    try {
+      expect(runtime!.worker.dormant).toBe(true);
+      await requestOrchestratorWorkspaceEngine(operator!.db, {
+        workspaceId: listed,
+        engine: "postgres",
+      });
+      await waitFor(() => runtime!.engines.postgres, { timeoutMs: 15_000 });
+      // The engine runs and sees the move, but its job starts are not open:
+      // no acknowledgement, so the move does not switch.
+      await waitFor(() => runtime!.listed(listed), { timeoutMs: 15_000 });
+      await Bun.sleep(1_000);
+      expect(lanesOpen).toBe(false);
+      expect(await effectiveAtMs()).toBe(Infinity);
+      // Open: the worker acknowledges, and the move switches later.
+      openLanes();
+      await waitFor(async () => Number.isFinite(await effectiveAtMs()), { timeoutMs: 15_000 });
+      expect(lanesOpen).toBe(true);
+    } finally {
+      openLanes();
+      target.shutdown();
+      await running;
+      await runtime!.close();
+      await clearList();
+    }
+  }, 60_000);
+
   test("a default worker and API that start while the cutover marker exists run the Postgres engine without writing the marker, and stop it after marker clear", async () => {
     const db = client!.db;
     await clearList();

@@ -9,6 +9,7 @@ import {
   createWorkerWorkflowStarts,
   WORKSPACE_SCOPED_WORKER_STARTS,
   workspaceRoutedWorkerStarts,
+  WorkspaceStartsNotReadyError,
 } from "../src/workflow-starts";
 
 // With a Temporal primary, the worker's non-session starts go to the engine
@@ -105,5 +106,42 @@ describe("worker starts routed by workspace", () => {
     expect([...WORKSPACE_SCOPED_WORKER_STARTS].sort()).toEqual(
       all.filter((name) => name !== "startSandboxReaperWorkflow").sort(),
     );
+  });
+
+  // Review (PR #8574 round 8): a worker starting its engine in place routed a
+  // listed workspace's starts to Temporal until its job lanes opened.
+  test("while the job starts open in place, a listed workspace's start is refused, never sent to Temporal", async () => {
+    const temporal = engine();
+    const listed = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    const starts = workspaceRoutedWorkerStarts(
+      createWorkerWorkflowStarts({ temporalTaskQueue: "opengeni" }, temporal.starter as never),
+      () => undefined,
+      (workspaceId) => workspaceId === listed,
+    );
+    const refusals = [
+      starts.startBackgroundCommandCredentialRenewal!(renewal(listed)),
+      starts.startSessionTitleWorkflow!({
+        accountId: crypto.randomUUID(),
+        workspaceId: listed,
+        operationId: crypto.randomUUID(),
+      }),
+      starts.startRigProviderImageRefresh!({
+        workspaceId: listed,
+        versionId: crypto.randomUUID(),
+        contentHash: "hash",
+      }),
+    ];
+    for (const refusal of refusals) {
+      expect(await refusal.catch((error: unknown) => error)).toBeInstanceOf(
+        WorkspaceStartsNotReadyError,
+      );
+    }
+    expect(temporal.started).toEqual([]);
+    // Other workspaces start on Temporal as before.
+    expect(await starts.startBackgroundCommandCredentialRenewal!(renewal(other))).toBe("started");
+    expect(temporal.started.map((start) => start.type)).toEqual([
+      "backgroundCommandCredentialsWorkflow",
+    ]);
   });
 });
