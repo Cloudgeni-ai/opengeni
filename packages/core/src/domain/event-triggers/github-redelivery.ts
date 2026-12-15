@@ -70,13 +70,20 @@ const SCAN_FAILURES_TO_RESTART = 3;
 const FORGET_MARGIN_MS = 60 * 60_000;
 
 export type GitHubWebhookAttempt = {
+  /**
+   * The attempt's id. GitHub's ids are past 2^53, where a number is rounded
+   * to another attempt's id, so give `attemptId` too; an attempt with
+   * neither an exact id nor a safe-integer `id` is skipped.
+   */
   id: number;
+  /** The attempt's exact id in decimal; used instead of `id` when given. */
+  attemptId?: string;
   guid: string;
   deliveredAt: Date;
   /** The receiver's HTTP status; 0 when GitHub got no response. */
   statusCode: number;
-  /** A redelivery of an earlier attempt, rather than the delivery's first attempt. */
-  redelivery: boolean;
+  /** A redelivery of an earlier attempt, rather than the delivery's first attempt (false when left out). */
+  redelivery?: boolean;
 };
 
 /** The App's webhook settings and delivery record on GitHub. */
@@ -88,14 +95,35 @@ export type GitHubWebhookRedeliveryPort = {
     attempts: GitHubWebhookAttempt[];
     nextCursor: string | null;
   }>;
+  /** Redeliver by the attempt's id, when the port has no `redeliverExact`. */
   redeliver(attemptId: number): Promise<void>;
+  /** Redeliver by the attempt's exact id in decimal; used instead of `redeliver` when given. */
+  redeliverExact?(attemptId: string): Promise<void>;
 };
+
+/**
+ * The attempt's exact id in decimal, or null when the port gave none it can
+ * be sure of, or (redelivering by number only) can't name.
+ */
+function exactAttemptId(attempt: GitHubWebhookAttempt, exactCapable: boolean): string | null {
+  const id =
+    attempt.attemptId !== undefined
+      ? /^\d{1,19}$/u.test(attempt.attemptId)
+        ? attempt.attemptId
+        : null
+      : Number.isSafeInteger(attempt.id) && attempt.id >= 0
+        ? String(attempt.id)
+        : null;
+  return id !== null && (exactCapable || Number.isSafeInteger(Number(id))) ? id : null;
+}
 
 export type GitHubWebhookReconcilerDeps = {
   db: Database;
   settings: Pick<Settings, "publicBaseUrl" | "webhookBaseUrl">;
   github: GitHubWebhookRedeliveryPort;
-  observability?: Pick<Observability, "info" | "warn" | "error"> | undefined;
+  observability?:
+    | (Pick<Observability, "warn" | "error"> & Partial<Pick<Observability, "info">>)
+    | undefined;
   now?: () => Date;
 };
 
@@ -221,12 +249,15 @@ export async function reconcileGitHubWebhookDeliveries(
     }
 
     const keptSince = started - GITHUB_DELIVERY_RETENTION_MS;
-    // The newest attempt the last finished scan covered; before the first
-    // one, where the previous release's passes had settled everything.
-    const scannedThrough = claim.scannedThroughAt ?? claim.settledBefore;
+    const scannedThrough = claim.scannedThroughAt ?? claim.scanFrom;
+    // A listing delay before the newest attempt the last finished scan
+    // covered, but never before the App's cutoff: migration 2023's snapshot
+    // of where the release before would read from next (it allows for the
+    // delay), or the App's latest receiver change exactly.
     const floor = Math.max(
       keptSince,
-      scannedThrough ? scannedThrough.getTime() - LISTING_DELAY_MS : keptSince,
+      claim.scanFrom?.getTime() ?? keptSince,
+      claim.scannedThroughAt ? claim.scannedThroughAt.getTime() - LISTING_DELAY_MS : keptSince,
     );
     let scan = claim.scan;
     let restarted = false;
@@ -270,7 +301,22 @@ export async function reconcileGitHubWebhookDeliveries(
         caughtUp = page.nextCursor === null || inRange.length < page.attempts.length;
         step = "database";
         const saved = await saveGitHubWebhookScanPage(db, appId, claim.generation, {
-          attempts: inRange,
+          // Only attempts with an exact id are saved: a rounded one would
+          // name another attempt.
+          attempts: inRange.flatMap((attempt) => {
+            const id = exactAttemptId(attempt, github.redeliverExact !== undefined);
+            return id === null
+              ? []
+              : [
+                  {
+                    id,
+                    guid: attempt.guid,
+                    deliveredAt: attempt.deliveredAt,
+                    statusCode: attempt.statusCode,
+                    redelivery: attempt.redelivery === true,
+                  },
+                ];
+          }),
           position: caughtUp
             ? { kind: "finished", through: topAt }
             : { kind: "continue", cursor: page.nextCursor!, topAt },
@@ -399,7 +445,23 @@ async function redeliverDue(
       break;
     }
     try {
-      await github.redeliver(delivery.attemptId);
+      if (github.redeliverExact) {
+        await github.redeliverExact(delivery.attemptId);
+      } else if (Number.isSafeInteger(Number(delivery.attemptId))) {
+        await github.redeliver(Number(delivery.attemptId));
+      } else {
+        // Saved by a port that names exact ids; as a number it would name
+        // another attempt.
+        deps.observability?.warn(
+          "This GitHub port redelivers by number and can't name a webhook delivery attempt past 2^53; giving it up",
+          { op: "github_webhook_redelivery" },
+        );
+        await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+          guid: delivery.guid,
+          outcome: "gone",
+        });
+        continue;
+      }
     } catch (error) {
       const status = httpStatus(error);
       const attributes = {

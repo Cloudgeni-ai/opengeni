@@ -284,3 +284,228 @@ test("a completed call ID rides every history write until one makes its result d
     [3],
   ]);
 });
+
+/** The SDK's run state shape: history is computed from its generated items. */
+class FakeRunState {
+  _originalInput: Array<Record<string, unknown>> = [
+    { type: "message", role: "user", content: "start" },
+  ];
+  _generatedItems: Array<{ type: string; rawItem: Record<string, unknown> }> = [];
+  get history() {
+    return [...this._originalInput, ...this._generatedItems.map((item) => item.rawItem)];
+  }
+}
+
+function runStateFixture(media?: Partial<Deps["media"]>) {
+  const state = new FakeRunState();
+  const sink = createTurnHistorySink({
+    db: fakeDb,
+    accountId: "account",
+    workspaceId: "workspace",
+    sessionId: "session",
+    attemptId: "attempt",
+    getTurnId: () => "turn",
+    getExecutionGeneration: () => 1,
+    getStream: () => ({ state }),
+    getModelRunSettings: () => ({}),
+    media: {
+      retainNativeGeneratedImagesFromHistory: async () => {},
+      retainedScreenshotReceiptsByCallId: new Map(),
+      generatedImageReceiptsByProviderItemId: new Map(),
+      ...media,
+    },
+  } as unknown as Deps);
+  sink.seedHistory(state.history, 1);
+  sink.nextHistoryPosition = 1;
+  return { sink, state };
+}
+
+const committedWith =
+  (positions: number[][]) =>
+  async (history: import("@opengeni/db").SessionEventMutation<"event">) => {
+    const before = appendInTransaction.mock.calls.length;
+    await history(fakeTx as never, { allowed: true } as never);
+    positions.push(
+      ...appendInTransaction.mock.calls
+        .slice(before)
+        .map(([input]) => input.items.map((row) => row.position)),
+    );
+    return true;
+  };
+
+test("a reply's history commits with its response, before the SDK adds it", async () => {
+  append.mockClear();
+  append.mockImplementation(async () => true);
+  appendInTransaction.mockClear();
+  const { sink, state } = runStateFixture();
+  const reasoning = { type: "reasoning_item", rawItem: { type: "reasoning", content: [] } };
+  const reply = {
+    type: "message_output_item",
+    rawItem: { type: "message", role: "assistant", content: "answer" },
+  };
+  const withResponse: number[][] = [];
+  await sink.reconcileConversationTruth({
+    requireDurable: true,
+    persist: committedWith(withResponse),
+    responseItems: [reasoning, reply],
+  });
+  // The reply's rows ride the response's own write.
+  expect(withResponse).toEqual([[1, 2]]);
+  expect(sink.persistedHistoryCount).toBe(3);
+  // Checkpoints before the SDK adds them read history with them: no prefix
+  // failure and nothing written twice.
+  await sink.reconcileConversationTruth({ requireDurable: true });
+  expect(append).toHaveBeenCalledTimes(0);
+  // The SDK adds the same items, then the run goes on.
+  state._generatedItems = [reasoning, reply];
+  await sink.reconcileConversationTruth({ requireDurable: true });
+  expect(append).toHaveBeenCalledTimes(0);
+  state._generatedItems = [
+    ...state._generatedItems,
+    {
+      type: "message_output_item",
+      rawItem: { type: "message", role: "assistant", content: "more" },
+    },
+  ];
+  await sink.reconcileConversationTruth({ requireDurable: true });
+  expect(append.mock.calls.map(([, input]) => input.items.map((row) => row.position))).toEqual([
+    [3],
+  ]);
+});
+
+test("a response with a tool call leaves its history to the tool result", async () => {
+  appendInTransaction.mockClear();
+  const { sink } = runStateFixture();
+  const withResponse: number[][] = [];
+  await sink.reconcileConversationTruth({
+    requireDurable: true,
+    persist: committedWith(withResponse),
+    responseItems: [
+      {
+        type: "message_output_item",
+        rawItem: { type: "message", role: "assistant", content: "checking" },
+      },
+      {
+        type: "tool_call_item",
+        rawItem: { type: "function_call", callId: "call-1", name: "lookup", arguments: "{}" },
+      },
+    ],
+  });
+  expect(withResponse).toEqual([]);
+  expect(sink.persistedHistoryCount).toBe(1);
+});
+
+test("a reply beside a provider-settled hosted call commits with its response, its image retained first", async () => {
+  append.mockClear();
+  append.mockImplementation(async () => true);
+  appendInTransaction.mockClear();
+  const receipts = new Map<string, unknown>();
+  const retainedFrom: Array<Array<Record<string, unknown>>> = [];
+  const receipt = { type: "generated_image", artifact: { artifactId: "artifact-1" } };
+  const { sink, state } = runStateFixture({
+    generatedImageReceiptsByProviderItemId: receipts as never,
+    retainNativeGeneratedImagesFromHistory: async (history) => {
+      retainedFrom.push(history);
+      receipts.set("ig_1", receipt);
+    },
+  });
+  const search = {
+    type: "tool_call_item",
+    rawItem: {
+      type: "hosted_tool_call",
+      id: "ws_1",
+      name: "web_search_call",
+      status: "completed",
+      providerData: { type: "web_search_call", action: { type: "search", query: "q" } },
+    },
+  };
+  const image = {
+    type: "tool_call_item",
+    rawItem: {
+      type: "hosted_tool_call",
+      id: "ig_1",
+      name: "image_generation_call",
+      status: "completed",
+      output: "aW1hZ2U=",
+      providerData: { type: "image_generation_call", result: "aW1hZ2U=" },
+    },
+  };
+  const reply = {
+    type: "message_output_item",
+    rawItem: { type: "message", role: "assistant", content: "here it is" },
+  };
+  const withResponse: number[][] = [];
+  await sink.reconcileConversationTruth({
+    requireDurable: true,
+    persist: committedWith(withResponse),
+    responseItems: [search, image, reply],
+  });
+  // The provider ran both calls: the whole response rides its own write.
+  expect(withResponse).toEqual([[1, 2, 3]]);
+  expect(sink.persistedHistoryCount).toBe(4);
+  // The image was retained from that history before it was written, and the
+  // written row holds the receipt, never the provider's bytes.
+  expect(retainedFrom[0]?.map((item) => item.id ?? item.type)).toEqual([
+    "message",
+    "ws_1",
+    "ig_1",
+    "message",
+  ]);
+  const written = appendInTransaction.mock.calls.at(-1)?.[0].items as unknown as Array<{
+    item: Record<string, unknown>;
+  }>;
+  expect(written[1]?.item).toMatchObject({ id: "ig_1", output: receipt });
+  expect(JSON.stringify(written)).not.toContain("aW1hZ2U=");
+  // Once the SDK holds the same items, nothing is written twice.
+  state._generatedItems = [search, image, reply];
+  await sink.reconcileConversationTruth({ requireDurable: true });
+  expect(append).toHaveBeenCalledTimes(0);
+});
+
+test("a hosted call still awaiting a response leaves its history to a later write", async () => {
+  appendInTransaction.mockClear();
+  const { sink } = runStateFixture();
+  const withResponse: number[][] = [];
+  await sink.reconcileConversationTruth({
+    requireDurable: true,
+    persist: committedWith(withResponse),
+    responseItems: [
+      {
+        type: "tool_call_item",
+        rawItem: {
+          type: "hosted_tool_call",
+          id: "mcpr_1",
+          name: "mcp_approval_request",
+          status: "in_progress",
+          providerData: { type: "mcp_approval_request", server_label: "docs" },
+        },
+      },
+      {
+        type: "message_output_item",
+        rawItem: { type: "message", role: "assistant", content: "may I?" },
+      },
+    ],
+  });
+  expect(withResponse).toEqual([]);
+  expect(sink.persistedHistoryCount).toBe(1);
+});
+
+test("a reply whose response write is refused is not carried", async () => {
+  append.mockClear();
+  append.mockImplementation(async () => true);
+  const { sink } = runStateFixture();
+  await sink.reconcileConversationTruth({
+    requireDurable: true,
+    persist: async () => false,
+    responseItems: [
+      {
+        type: "message_output_item",
+        rawItem: { type: "message", role: "assistant", content: "answer" },
+      },
+    ],
+  });
+  expect(sink.persistedHistoryCount).toBe(1);
+  await sink.reconcileConversationTruth({ requireDurable: true });
+  expect(append).toHaveBeenCalledTimes(0);
+  expect(sink.persistedHistoryCount).toBe(1);
+});

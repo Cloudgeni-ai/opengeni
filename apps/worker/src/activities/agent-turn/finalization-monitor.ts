@@ -8,6 +8,7 @@ export const TURN_FINALIZATION_STAGES = [
   "tool_writers",
   "credential_renewals",
   "credential_cleanup",
+  "credential_handoff",
   "quiescence_receipt",
   "event_flush",
   "provider_leases",

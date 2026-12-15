@@ -48,25 +48,44 @@ class FakeGitHubError extends Error {
   }
 }
 
-/** A fake GitHub App delivery record with a controllable clock. */
-function fakeGitHub(startMs = Date.now()) {
-  let nowMs = startMs;
-  let nextId = 1;
-  const attempts: GitHubWebhookAttempt[] = [];
+/** An attempt as the fake records it: `id` is its exact id in decimal. */
+type FakeAttempt = {
+  id: string;
+  guid: string;
+  deliveredAt: Date;
+  statusCode: number;
+  redelivery: boolean;
+};
+
+/**
+ * A fake GitHub App delivery record with a controllable clock. A `legacy`
+ * port is shaped like one written before exact ids: it redelivers by number
+ * only and (unless `listsExact`) gives no `attemptId`.
+ */
+function fakeGitHub({
+  legacy = false,
+  listsExact = !legacy,
+  firstId,
+}: { legacy?: boolean; listsExact?: boolean; firstId?: bigint } = {}) {
+  let nowMs = Date.now();
+  // GitHub's attempt ids are past 2^53, where a JavaScript number rounds them.
+  let nextId = firstId ?? 3_859_604_931_728_113_737n;
+  const attempts: FakeAttempt[] = [];
   const listCalls: Array<string | null> = [];
-  const redeliverCalls: number[] = [];
+  const redeliverCalls: string[] = [];
+  const numberRedeliverCalls: number[] = [];
   const hooks = {
     /** Milliseconds the clock moves per page read. */
     pageMs: 1_000,
     /** Throw instead of answering this page. */
     failList: (_call: number, _cursor: string | null): unknown | Promise<unknown> => null,
     /** Throw instead of redelivering; otherwise the delivery's new attempt gets this status. */
-    redeliver: (_attempt: GitHubWebhookAttempt): unknown => null,
-    redeliveryStatus: (_attempt: GitHubWebhookAttempt): number => 200,
+    redeliver: (_attempt: FakeAttempt): unknown => null,
+    redeliveryStatus: (_attempt: FakeAttempt): number => 200,
   };
   const add = (guid: string, ageMs: number, statusCode: number, redelivery = false) => {
-    const attempt = {
-      id: nextId++,
+    const attempt: FakeAttempt = {
+      id: String(nextId++),
       guid,
       deliveredAt: new Date(nowMs - ageMs),
       statusCode,
@@ -74,6 +93,15 @@ function fakeGitHub(startMs = Date.now()) {
     };
     attempts.push(attempt);
     return attempt;
+  };
+  const redeliver = (attemptId: string) => {
+    redeliverCalls.push(attemptId);
+    // GitHub has no attempt by a rounded id.
+    const attempt = attempts.find((candidate) => candidate.id === attemptId);
+    if (!attempt) throw new FakeGitHubError(404);
+    const failure = hooks.redeliver(attempt);
+    if (failure) throw failure;
+    add(attempt.guid, 0, hooks.redeliveryStatus(attempt), true);
   };
   const port: GitHubWebhookRedeliveryPort = {
     appId: `app-${crypto.randomUUID().slice(0, 8)}`,
@@ -84,25 +112,34 @@ function fakeGitHub(startMs = Date.now()) {
       const failure = await hooks.failList(listCalls.length, cursor);
       if (failure) throw failure;
       // Newest first by id, like GitHub; a cursor names the first id of its page.
-      const ordered = [...attempts].sort((a, b) => b.id - a.id);
-      const from = cursor === null ? 0 : ordered.findIndex((a) => a.id <= Number(cursor));
+      const ordered = [...attempts].sort((a, b) => (BigInt(b.id) > BigInt(a.id) ? 1 : -1));
+      const from = cursor === null ? 0 : ordered.findIndex((a) => BigInt(a.id) <= BigInt(cursor));
       const page = from < 0 ? [] : ordered.slice(from, from + 100);
       const next = from < 0 ? undefined : ordered[from + 100];
-      return { attempts: page, nextCursor: next ? String(next.id) : null };
+      return {
+        attempts: page.map(
+          ({ id, ...attempt }): GitHubWebhookAttempt => ({
+            ...attempt,
+            // Parsed as `response.json()` does: rounded past 2^53.
+            id: Number(id),
+            ...(listsExact ? { attemptId: id } : {}),
+          }),
+        ),
+        nextCursor: next ? next.id : null,
+      };
     },
     redeliver: async (attemptId) => {
-      redeliverCalls.push(attemptId);
-      const attempt = attempts.find((candidate) => candidate.id === attemptId)!;
-      const failure = hooks.redeliver(attempt);
-      if (failure) throw failure;
-      add(attempt.guid, 0, hooks.redeliveryStatus(attempt), true);
+      numberRedeliverCalls.push(attemptId);
+      redeliver(BigInt(attemptId).toString());
     },
+    ...(legacy ? {} : { redeliverExact: async (attemptId: string) => redeliver(attemptId) }),
   };
   return {
     port,
     attempts,
     listCalls,
     redeliverCalls,
+    numberRedeliverCalls,
     hooks,
     add,
     now: () => new Date(nowMs),
@@ -142,7 +179,8 @@ async function reconciliation(github: Fake) {
       last_error: string | null;
       lease_until: Date | null;
     }[]
-  >`select next_run_at, scan_cursor, scanned_through_at, last_error, lease_until
+  >`select next_run_at, redelivery_scan_cursor as scan_cursor,
+      redelivery_scanned_through_at as scanned_through_at, last_error, lease_until
     from github_webhook_reconciliations where app_id = ${github.port.appId}`;
   return row!;
 }
@@ -337,11 +375,11 @@ describe("GitHub webhook reconciler", () => {
     const redelivery = github.add("failing", 30_000, 502, true);
     expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 1 });
     expect(github.listCalls.length).toBe(3);
-    const [state] = await shared!.admin<{ latest: number }[]>`
-      select latest_attempt_id::int as latest from github_webhook_delivery_states
+    const [state] = await shared!.admin<{ latest: string }[]>`
+      select latest_attempt_id::text as latest from github_webhook_redelivery_states
       where app_id = ${github.port.appId} and guid = 'failing'`;
     expect(state!.latest).toBe(redelivery.id);
-    expect(first.id).toBeLessThan(redelivery.id);
+    expect(BigInt(first.id)).toBeLessThan(BigInt(redelivery.id));
     // Its wait counts from the newest attempt.
     github.advance(2 * MINUTE);
     expect(await pass(github)).toMatchObject({ redelivered: 1 });
@@ -628,32 +666,232 @@ describe("GitHub webhook reconciler", () => {
     expect(github.redeliverCalls).toEqual([pending.id]);
   });
 
+  test("a port without exact ids is called with numbers, and attempts it can only give rounded are skipped", async () => {
+    const github = fakeGitHub({ legacy: true, firstId: 1_000n });
+    const failed = github.add("failing", 10 * MINUTE, 502);
+    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 1 });
+    expect(github.numberRedeliverCalls).toEqual([Number(failed.id)]);
+
+    // Ids past 2^53 given only as numbers: already rounded, so not saved.
+    const rounded = fakeGitHub({ legacy: true });
+    rounded.add("failing", 10 * MINUTE, 502);
+    expect(await pass(rounded)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 0 });
+    expect(rounded.redeliverCalls).toEqual([]);
+
+    // Exact ids listed, but redelivered by number only: one past 2^53 can't
+    // be named, so it isn't saved either.
+    const mixed = fakeGitHub({ legacy: true, listsExact: true });
+    mixed.add("failing", 10 * MINUTE, 502);
+    expect(await pass(mixed)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 0 });
+    expect(mixed.redeliverCalls).toEqual([]);
+
+    // State saved for the App through a port with exact ids, redelivered
+    // through one without: given up rather than sent rounded.
+    const exact = fakeGitHub();
+    exact.hooks.redeliver = () => new FakeGitHubError(429);
+    exact.add("failing", 10 * MINUTE, 502);
+    expect(await pass(exact)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    const { redeliverExact: _, ...numberOnly } = exact.port;
+    exact.port = numberOnly;
+    exact.hooks.redeliver = () => null;
+    exact.advance(5 * MINUTE);
+    expect(await pass(exact)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(exact.numberRedeliverCalls).toEqual([]);
+  });
+
+  test("migration 2023 starts from where the release before had settled everything or gave a delivery up, and that release's state and this one's stay apart", async () => {
+    // The release before (with 2011's state) saved ids rounded. On this
+    // App it gave a delivery up after a 404 and moved settled_before past
+    // it, and has a failure pending.
+    const github = fakeGitHub();
+    const appId = github.port.appId;
+    const now = github.now().getTime();
+    const settledBefore = new Date(now - 20 * MINUTE);
+    github.add("elsewhere", 90 * MINUTE, 502);
+    const abandoned = github.add("abandoned", 40 * MINUTE, 502);
+    const failed = github.add("failing", 10 * MINUTE, 502);
+    const rounded = (attempt: { id: string }) => BigInt(Number(attempt.id)).toString();
+    expect(rounded(failed)).not.toBe(failed.id);
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before, scanned_through_at, scan_cursor, scan_failures)
+      values (${appId}, now(), ${settledBefore}, ${new Date(now - MINUTE)}, 'old', 1)`;
+    await shared!.admin`insert into github_webhook_delivery_states
+        (app_id, guid, first_at, latest_attempt_id, latest_at, latest_status, settled, redeliveries)
+      values
+        (${appId}, 'abandoned', ${abandoned.deliveredAt}, ${rounded(abandoned)}::bigint,
+          ${abandoned.deliveredAt}, 502, true, 1),
+        (${appId}, 'failing', ${failed.deliveredAt}, ${rounded(failed)}::bigint,
+          ${failed.deliveredAt}, 502, false, 0)`;
+    // Another App's receiver changed: settled_before is that moment, and
+    // the failure just before it went to the former receiver.
+    const moved = fakeGitHub();
+    const changedAt = new Date(now - 30 * MINUTE);
+    moved.add("former", 32 * MINUTE, 502);
+    // Sent to the former receiver, and redelivered here by hand, failing.
+    moved.add("retried", 35 * MINUTE, 502);
+    moved.add("retried", 5 * MINUTE, 502, true);
+    const ours = moved.add("ours", 10 * MINUTE, 502);
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before)
+      values (${moved.port.appId}, now(), ${changedAt})`;
+    // A third App whose settled_before is its last scan's boundary exactly,
+    // with a failure just before it that GitHub listed late.
+    const late = fakeGitHub();
+    const boundary = new Date(now - 10 * MINUTE);
+    const listedLate = late.add("late", 12 * MINUTE, 502);
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before, scanned_through_at)
+      values (${late.port.appId}, now(), ${boundary}, ${boundary})`;
+    // A quiet App whose receiver changed: its only failure, just before the
+    // change, stays before the cutoff on every later scan too.
+    const quiet = fakeGitHub();
+    quiet.add("former", 32 * MINUTE, 502);
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before, last_success_at)
+      values (${quiet.port.appId}, now(), ${changedAt}, ${changedAt})`;
+    // An App whose receiver changed longer ago than GitHub keeps, followed
+    // by a quiet ordinary pass, and whose passes failed since: a delivery
+    // first sent to the former receiver, redelivered here by hand within
+    // what GitHub keeps, failing.
+    const stale = fakeGitHub();
+    stale.add("former", 85 * 60 * MINUTE, 502);
+    stale.add("former", 5 * MINUTE, 502, true);
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before, last_success_at)
+      values (${stale.port.appId}, now(), ${new Date(now - 82 * 60 * MINUTE - 5 * MINUTE)},
+        ${new Date(now - 82 * 60 * MINUTE)})`;
+
+    // Replay 2023 on this database as it was before it.
+    const drizzle = new URL("../../db/drizzle/", import.meta.url).pathname;
+    const [file] = [
+      ...new Bun.Glob("*_github_webhook_redelivery_states.sql").scanSync({ cwd: drizzle }),
+    ];
+    const migration = await Bun.file(`${drizzle}${file}`).text();
+    await shared!.admin.begin(async (tx) => {
+      await tx.unsafe(`drop table github_webhook_redelivery_states;
+        alter table github_webhook_reconciliations
+          drop constraint github_webhook_reconciliations_redelivery_scan_cursor_chk,
+          drop column redelivery_scan_from,
+          drop column redelivery_scanned_through_at,
+          drop column redelivery_scan_cursor,
+          drop column redelivery_scan_top_at,
+          drop column redelivery_scan_failures,
+          drop column redelivery_settled_before`);
+      await tx.unsafe(migration);
+    });
+    const scanFrom = async (app: string) =>
+      (
+        await shared!.admin<{ scan_from: Date | null }[]>`
+          select redelivery_scan_from as scan_from
+          from github_webhook_reconciliations where app_id = ${app}`
+      )[0]!.scan_from;
+    expect(await scanFrom(appId)).toEqual(abandoned.deliveredAt);
+    expect(await scanFrom(moved.port.appId)).toEqual(changedAt);
+    expect(await scanFrom(late.port.appId)).toEqual(new Date(boundary.getTime() - 5 * MINUTE));
+
+    // A replica of the release before, still running, finishes a pass.
+    await shared!.admin`update github_webhook_reconciliations
+      set scanned_through_at = now() + interval '1 hour', scan_cursor = 'stale', scan_failures = 2,
+        scan_top_at = now(), settled_before = now() - interval '6 minutes', last_success_at = now()
+      where app_id = ${appId}`;
+    await shared!.admin`update github_webhook_delivery_states set settled = true
+      where app_id = ${appId}`;
+    const old = async () =>
+      await shared!.admin`
+        select reconciliation.scanned_through_at, reconciliation.scan_cursor,
+          reconciliation.scan_top_at, reconciliation.scan_failures,
+          state.guid, state.latest_attempt_id::text as latest, state.settled,
+          state.redeliveries, state.last_requested_at
+        from github_webhook_reconciliations reconciliation
+        join github_webhook_delivery_states state using (app_id)
+        where reconciliation.app_id = ${appId} order by state.guid`;
+    const before = await old();
+
+    // This release reads from the snapshot: the delivery given up and the
+    // pending failure are redelivered by their exact ids; the one before
+    // isn't. The release before's state is left as it was.
+    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 2, unsettled: 2 });
+    expect(github.listCalls).toEqual([null]);
+    expect(github.redeliverCalls).toEqual([abandoned.id, failed.id]);
+    expect(await old()).toEqual(before);
+
+    // From the receiver change exactly: not a minute before it, and not a
+    // delivery first sent before it, though redelivered after.
+    expect(await pass(moved)).toMatchObject({ caughtUp: true, redelivered: 1, unsettled: 1 });
+    expect(moved.redeliverCalls).toEqual([ours.id]);
+    moved.advance(5 * MINUTE);
+    expect(await pass(moved)).toMatchObject({ redelivered: 0 });
+    expect(moved.redeliverCalls).toEqual([ours.id]);
+    expect(await pass(late)).toMatchObject({ caughtUp: true, redelivered: 1 });
+    expect(late.redeliverCalls).toEqual([listedLate.id]);
+    for (let round = 0; round < 2; round += 1) {
+      expect(await pass(quiet)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 0 });
+      quiet.advance(5 * MINUTE);
+    }
+    expect(quiet.redeliverCalls).toEqual([]);
+    for (let round = 0; round < 2; round += 1) {
+      expect(await pass(stale)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 0 });
+      stale.advance(5 * MINUTE);
+    }
+    expect(stale.redeliverCalls).toEqual([]);
+  });
+
+  test("a receiver change a replica of the release before records is this release's cutoff too", async () => {
+    const github = fakeGitHub();
+    const appId = github.port.appId;
+    const pending = github.add("pending", 20 * MINUTE, 502);
+    github.hooks.redeliver = () => new FakeGitHubError(429);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    github.hooks.redeliver = () => null;
+    // That release finishes an ordinary pass: nothing changes for this one.
+    await shared!.admin`update github_webhook_reconciliations
+      set settled_before = ${new Date(github.now().getTime() - 6 * MINUTE)}, last_success_at = now()
+      where app_id = ${appId}`;
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 1 });
+    // The App's webhooks went elsewhere, where one failed; a replica of the
+    // release before saw it and recorded the change, then they came back.
+    const elsewhere = github.add("elsewhere", MINUTE, 502);
+    await shared!.admin`update github_webhook_reconciliations
+      set settled_before = ${github.now()}, last_success_at = now(),
+        scanned_through_at = ${new Date(github.now().getTime() + 5 * MINUTE)}
+      where app_id = ${appId}`;
+    await shared!.admin`delete from github_webhook_delivery_states where app_id = ${appId}`;
+    github.add("pending", 0, 502, true);
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(github.redeliverCalls).toEqual([pending.id, pending.id]);
+    expect(github.redeliverCalls).not.toContain(elsewhere.id);
+  });
+
   test("folding pages is order-free and idempotent", async () => {
     const at = (minutes: number) => new Date(Date.now() - minutes * MINUTE);
     const attempts = [
       {
-        id: 3,
+        id: "10",
         guid: "a",
         deliveredAt: at(1),
         statusCode: 200,
         redelivery: true,
       },
       {
-        id: 2,
+        id: "2",
         guid: "b",
         deliveredAt: at(2),
         statusCode: 502,
         redelivery: true,
       },
       {
-        id: 1,
+        id: "1",
         guid: "a",
         deliveredAt: at(3),
         statusCode: 0,
         redelivery: false,
       },
       {
-        id: 0,
+        id: "0",
         guid: "b",
         deliveredAt: at(4),
         statusCode: 0,
@@ -661,9 +899,9 @@ describe("GitHub webhook reconciler", () => {
       },
     ];
     const states = async (appId: string) =>
-      await shared!.admin`select guid, first_at, latest_attempt_id::int as latest, latest_status,
+      await shared!.admin`select guid, first_at, latest_attempt_id::text as latest, latest_status,
         settled, awaiting_first_attempt as awaiting
-        from github_webhook_delivery_states where app_id = ${appId} order by guid`;
+        from github_webhook_redelivery_states where app_id = ${appId} order by guid`;
     const fold = async (pages: (typeof attempts)[]) => {
       const appId = `app-${crypto.randomUUID().slice(0, 8)}`;
       const claim = await claimGitHubWebhookReconciliation(client.db, appId, 60_000);
@@ -679,8 +917,8 @@ describe("GitHub webhook reconciler", () => {
     };
     const together = await fold([attempts]);
     expect(together.map((row) => [row.guid, row.latest, row.latest_status, row.settled])).toEqual([
-      ["a", 3, 200, true],
-      ["b", 2, 502, false],
+      ["a", "10", 200, true],
+      ["b", "2", 502, false],
     ]);
     expect(await fold([attempts.slice(2), attempts.slice(0, 2)])).toEqual(together);
     expect(await fold(attempts.map((attempt) => [attempt]).reverse())).toEqual(together);
@@ -690,8 +928,8 @@ describe("GitHub webhook reconciler", () => {
     // for: settled, or awaiting a first attempt it won't get, whichever scan
     // reads which.
     const redelivered = [
-      { id: 5, guid: "c", deliveredAt: at(6), statusCode: 200, redelivery: false },
-      { id: 6, guid: "c", deliveredAt: at(5), statusCode: 502, redelivery: true },
+      { id: "5", guid: "c", deliveredAt: at(6), statusCode: 200, redelivery: false },
+      { id: "6", guid: "c", deliveredAt: at(5), statusCode: 502, redelivery: true },
     ];
     const unsettled = (rows: { guid: string; settled: boolean; awaiting: boolean }[]) =>
       rows.filter((row) => !row.settled && !row.awaiting).map((row) => row.guid);
@@ -703,8 +941,8 @@ describe("GitHub webhook reconciler", () => {
     // refusal, which needs no row, the redelivery isn't repeated, like one
     // after a first attempt that succeeded.
     const refusedFirst = [
-      { id: 7, guid: "d", deliveredAt: at(8), statusCode: 401, redelivery: false },
-      { id: 8, guid: "d", deliveredAt: at(7), statusCode: 502, redelivery: true },
+      { id: "7", guid: "d", deliveredAt: at(8), statusCode: 401, redelivery: false },
+      { id: "8", guid: "d", deliveredAt: at(7), statusCode: 502, redelivery: true },
     ];
     expect(unsettled(await fold([[], [refusedFirst[1]!], [refusedFirst[0]!]]))).toEqual(["d"]);
     expect(unsettled(await fold([[], [refusedFirst[0]!], [refusedFirst[1]!]]))).toEqual([]);

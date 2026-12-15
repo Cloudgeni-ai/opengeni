@@ -376,18 +376,28 @@ export const githubWebhookReconciliations = pgTable("github_webhook_reconciliati
   scanCursor: text("scan_cursor"),
   scanTopAt: timestamp("scan_top_at", { withTimezone: true }),
   scanFailures: integer("scan_failures").notNull().default(0),
+  // Migration 2023: this release's scan position (2011's above is the release
+  // before's, with rounded attempt ids) and how far back its first scan reads.
+  redeliveryScanFrom: timestamp("redelivery_scan_from", { withTimezone: true }),
+  redeliveryScannedThroughAt: timestamp("redelivery_scanned_through_at", { withTimezone: true }),
+  redeliveryScanCursor: text("redelivery_scan_cursor"),
+  redeliveryScanTopAt: timestamp("redelivery_scan_top_at", { withTimezone: true }),
+  redeliveryScanFailures: integer("redelivery_scan_failures").notNull().default(0),
+  redeliverySettledBefore: timestamp("redelivery_settled_before", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Migration 2011: per delivery that failed or was redelivered, what the
-// GitHub webhook reconciler has read of its attempts, deployment-wide.
+// release before's GitHub webhook reconciler read of its attempts (attempt
+// ids rounded past 2^53), deployment-wide. This release uses
+// githubWebhookRedeliveryStates.
 export const githubWebhookDeliveryStates = pgTable(
   "github_webhook_delivery_states",
   {
     appId: text("app_id").notNull(),
     guid: text("guid").notNull(),
     firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
-    latestAttemptId: bigint("latest_attempt_id", { mode: "number" }).notNull(),
+    latestAttemptId: bigint("latest_attempt_id", { mode: "bigint" }).notNull(),
     latestAt: timestamp("latest_at", { withTimezone: true }).notNull(),
     latestStatus: integer("latest_status").notNull(),
     settled: boolean("settled").notNull().default(false),
@@ -403,5 +413,34 @@ export const githubWebhookDeliveryStates = pgTable(
       columns: [table.appId, table.guid],
     }),
     latest: index("github_webhook_delivery_states_latest_idx").on(table.appId, table.latestAt),
+  }),
+);
+
+// Migration 2023: per delivery that failed or was redelivered, what the
+// GitHub webhook reconciler has read of its attempts, with exact attempt
+// ids, deployment-wide.
+export const githubWebhookRedeliveryStates = pgTable(
+  "github_webhook_redelivery_states",
+  {
+    appId: text("app_id").notNull(),
+    guid: text("guid").notNull(),
+    firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
+    // GitHub's attempt ids are past 2^53, where a JavaScript number rounds them.
+    latestAttemptId: bigint("latest_attempt_id", { mode: "bigint" }).notNull(),
+    latestAt: timestamp("latest_at", { withTimezone: true }).notNull(),
+    latestStatus: integer("latest_status").notNull(),
+    settled: boolean("settled").notNull().default(false),
+    awaitingFirstAttempt: boolean("awaiting_first_attempt").notNull().default(false),
+    redeliveries: integer("redeliveries").notNull().default(0),
+    refusals: integer("refusals").notNull().default(0),
+    lastRequestedAt: timestamp("last_requested_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "github_webhook_redelivery_states_pkey",
+      columns: [table.appId, table.guid],
+    }),
+    latest: index("github_webhook_redelivery_states_latest_idx").on(table.appId, table.latestAt),
   }),
 );

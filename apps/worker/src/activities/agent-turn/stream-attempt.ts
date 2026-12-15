@@ -139,6 +139,7 @@ import {
   turnLifecycleMetricsFor,
   type ModelRequestPreDispatchStage,
 } from "../../observability-metrics";
+import { AgentStepTiming } from "./agent-step-timing";
 import {
   compactRetainedScreenshotHistory,
   inlineImagesFromToolResultItem,
@@ -1256,6 +1257,8 @@ export async function runTurnStreamAttempt(
     const streamTiming = new StreamTimingMetrics(observability, {
       provider: streamProvider,
     });
+    // Where each step goes between a response and the next dispatch.
+    const stepTiming = new AgentStepTiming(observability);
     // A title or other auxiliary request shares the transport but is never the
     // main request's preparation.
     const enterModelRequestStage = (stage: ModelRequestPreDispatchStage) => {
@@ -1455,6 +1458,7 @@ export async function runTurnStreamAttempt(
           },
           beforeModelRequest: (point) => {
             streamTiming.onModelRequestEntry(point);
+            stepTiming.onModelEntry(point);
             const admitted = modelCallAdmission.beforeModelRequest(point);
             // A transport recheck joins the call's admission; only the model
             // entry's own admission ends before the request is built.
@@ -1463,6 +1467,7 @@ export async function runTurnStreamAttempt(
               : admitted.then(() => enterModelRequestStage("request_build"));
           },
           onModelResponse: (event) => {
+            stepTiming.onModelResponse();
             responseCreditPolicyRevisions.add(creditPolicyRevision);
             return modelCallAdmission.onModelResponse(event);
           },
@@ -1471,6 +1476,7 @@ export async function runTurnStreamAttempt(
           // event. The consumer commits them with the response's usage
           // (see openResponseItems below).
           beforeToolExecution: async (items) => {
+            stepTiming.onToolGateEnter();
             // The producer may get here before the consumer has read the
             // response's end (the consumer lags while it awaits a write). The
             // claim then picks these items up. Keep them for it even when the
@@ -1486,7 +1492,9 @@ export async function runTurnStreamAttempt(
                 return call ? [call.callId] : [];
               }),
             );
+            stepTiming.onToolGateRelease();
           },
+          onToolCallTiming: (event) => stepTiming.onToolCall(event),
           onContentlessModelResponse: () => {
             contentlessResponseHandover = true;
           },
@@ -1627,6 +1635,7 @@ export async function runTurnStreamAttempt(
             startIndependentTitleAdmission();
             eventing.preparedTools?.startDeferredPreparation?.();
             streamTiming.onProviderDispatch();
+            stepTiming.onDispatch();
             eventing.initialModelWireDispatch.record(
               { provider: streamProvider, dispatchId },
               clock,
@@ -1897,11 +1906,19 @@ export async function runTurnStreamAttempt(
           onUsageCommitted: () => markUsageCommitted(),
           ...(responseLatencyFailure === undefined
             ? {
-                checkpoint: (persist) =>
-                  historySink.reconcileConversationTruth({
+                checkpoint: async (persist) => {
+                  // The response's items commit with its usage (below), so
+                  // its history items commit there too: a reply is never
+                  // shown without being in conversation history. The SDK
+                  // adds them to its history only after this commit.
+                  const items = claimedResponseItems;
+                  if (items) await items.closed;
+                  return await historySink.reconcileConversationTruth({
                     requireDurable: true,
                     persist,
-                  }),
+                    responseItems: items?.streamedItems() ?? null,
+                  });
+                },
               }
             : {}),
           contextContributions: eventing.companyBrainContextContributions,
@@ -2393,6 +2410,7 @@ export async function runTurnStreamAttempt(
         // A model-written copy of a search record is never shown as chat text.
         let toolCallCollected = false;
         for (const event of providerAnswerMarkup.filter(evidenceEchoGuard.filter(normalized))) {
+          let outputFamily: AgentToolMetricFamily = "other";
           if (event.type === "agent.toolCall.created") {
             const preparedServers = eventing.preparedTools?.mcpServers ?? [];
             // Display metadata and the content-free analytics family are
@@ -2409,23 +2427,24 @@ export async function runTurnStreamAttempt(
               toolFamily?: unknown;
             };
             if (typeof created.id === "string") {
-              toolCallMetricStarts.set(created.id, {
-                family: agentToolMetricFamily(
-                  typeof created.toolFamily === "string" ? created.toolFamily : null,
-                  typeof created.name === "string"
-                    ? created.name
-                    : typeof created.toolName === "string"
-                      ? created.toolName
-                      : null,
-                ),
-                startedAtMs: performance.now(),
-              });
+              const family = agentToolMetricFamily(
+                typeof created.toolFamily === "string" ? created.toolFamily : null,
+                typeof created.name === "string"
+                  ? created.name
+                  : typeof created.toolName === "string"
+                    ? created.toolName
+                    : null,
+              );
+              toolCallMetricStarts.set(created.id, { family, startedAtMs: performance.now() });
+              // The payload id is the SDK call id: one family per call.
+              stepTiming.noteToolCallFamily(created.id, family);
             }
           }
           if (event.type === "agent.toolCall.output") {
             const id = (event.payload as { id?: unknown }).id;
             const started = typeof id === "string" ? toolCallMetricStarts.get(id) : undefined;
             if (typeof id === "string") toolCallMetricStarts.delete(id);
+            if (started) outputFamily = started.family;
             recordAgentToolCall(observability, {
               family: started?.family ?? "other",
               outcome: agentToolCallOutcome(event.payload),
@@ -2461,6 +2480,7 @@ export async function runTurnStreamAttempt(
                 latestAssistantMessageText = message.text;
               }
             }
+            const outputPersistenceStartedAt = performance.now();
             await withMcpCallIdentity((event.payload as { id: string }).id, () =>
               measureMcpPhase("event_persistence", async () => {
                 if (checkpoint && stableToolCallIdsToClear) {
@@ -2480,6 +2500,10 @@ export async function runTurnStreamAttempt(
                   await batcher.push(event, checkpoint);
                 }
               }),
+            );
+            stepTiming.onOutputPersisted(
+              outputFamily,
+              performance.now() - outputPersistenceStartedAt,
             );
           } else if (responseItems) {
             // Committed with the response's usage (closed below).

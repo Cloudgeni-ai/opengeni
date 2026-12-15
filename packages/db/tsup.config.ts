@@ -31,6 +31,7 @@ export default defineConfig({
     "organization-integration-policy": "src/organization-integration-policy.ts",
     "workspace-tool-defaults": "src/workspace-tool-defaults.ts",
     "session-turn-fixtures": "src/session-turn-fixtures.ts",
+    "raw-rows": "src/raw-rows.ts",
     index: "src/index.ts",
     "managed-auth-session-sets": "src/managed-auth-session-sets.ts",
     schema: "src/schema.ts",

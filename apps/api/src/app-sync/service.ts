@@ -103,7 +103,10 @@ import {
   SiteSqlError,
   upsertSiteSqlRowsForSync,
 } from "../site-sql/service";
-import { processTemporalScheduleCleanupClaims } from "../temporal-schedule-cleanup";
+import {
+  processTemporalScheduleCleanupClaims,
+  scheduleCleanupDeleteInput,
+} from "../temporal-schedule-cleanup";
 import { queueWakeTriggersReady, startWakeablePump } from "../queue-wake-pump";
 import {
   callWorkspaceToolGateway,
@@ -1963,8 +1966,10 @@ export async function deleteAppSync(
       await processTemporalScheduleCleanupClaims(
         {
           db: deps.db,
-          deleteSchedule: async (temporalScheduleId) =>
-            await deps.workflowClient.deleteScheduledTaskSchedule({ temporalScheduleId }),
+          deleteSchedule: async (temporalScheduleId, claim) =>
+            await deps.workflowClient.deleteScheduledTaskSchedule(
+              scheduleCleanupDeleteInput(temporalScheduleId, claim),
+            ),
         },
         claims,
       );

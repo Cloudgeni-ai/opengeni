@@ -177,6 +177,19 @@ const ALWAYS_VISIBLE_BASE_TOOL_NAMES: ReadonlySet<string> = new Set([
 export function isAlwaysVisibleBaseToolName(name: string): boolean {
   return ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(name);
 }
+/**
+ * The attempt's own sandbox tools. They run in the attempt's sandbox and need
+ * nothing the deferred preparation (remote MCP connects and tool lists, and
+ * the attempt catalog) produces, so they dispatch without waiting for it. A
+ * command that calls Codemode before the attempt catalog is stored waits for
+ * it at the API (requireActiveCodemodeCatalog).
+ */
+export const PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES: readonly string[] = [
+  "exec_command",
+  "write_stdin",
+  "apply_patch",
+  "view_image",
+];
 const DISPATCH_MARKER_KEY = "opengeni.lazy_dispatch.v1";
 const SEARCH_MARKER_KEY = "opengeni.lazy_search.v1";
 /** Frozen companion schemas an entry-tool call disclosed, kept on the call itself. */
@@ -995,6 +1008,10 @@ export class LazyToolRuntime {
     (runContext: unknown) => Promise<Tool[]>
   >();
   private preparationSettled = false;
+  /** The deferred preparation's rejection, once it rejected. */
+  private preparationFailure: { error: unknown } | null = null;
+  /** A response's function calls were dispatched while preparation was still pending. */
+  private dispatchedBeforePreparation = false;
   private preparedToolsLoaded = false;
   private activeAgent: object | null = null;
   private activeRunContext: unknown;
@@ -1100,8 +1117,10 @@ export class LazyToolRuntime {
         () => {
           this.preparationSettled = true;
         },
-        () => {
-          // The exact failure is rethrown at the model-response/tool boundary.
+        (error: unknown) => {
+          // The exact failure is rethrown at the model-response/tool boundary,
+          // and at the next model request after calls dispatched without it.
+          this.preparationFailure = { error };
         },
       );
     } else {
@@ -1111,6 +1130,28 @@ export class LazyToolRuntime {
 
   hasPendingPreparation(): boolean {
     return !this.preparationSettled;
+  }
+
+  /** Record a response whose function calls dispatch without the preparation fence. */
+  noteResponseDispatch(response: { output: ModelResponse["output"] }): void {
+    if (
+      !this.preparationSettled &&
+      response.output.some((item) => isRecord(item) && item.type === "function_call")
+    ) {
+      this.dispatchedBeforePreparation = true;
+    }
+  }
+
+  /**
+   * A call that needs no prepared tool (a sandbox command, say) dispatches
+   * while the remote tool lists are still loading. If that preparation then
+   * failed, the turn fails with its exact error at the next model request,
+   * as it did when every call joined the preparation.
+   */
+  throwIfPreparationFailedAfterEarlyDispatch(): void {
+    if (this.dispatchedBeforePreparation && this.preparationFailure) {
+      throw this.preparationFailure.error;
+    }
   }
 
   private discoveryCardSink: DiscoveryCardSink | undefined;
@@ -1448,10 +1489,11 @@ export class LazyToolRuntime {
     // schema-discovery dependency. Keep the stable always-visible base tool
     // schemas on the first request, but make every ordinary function call join
     // the exact shared promise before Runner can dispatch it. The only
-    // exceptions are exact attempt-local names supplied by the host. This
-    // prevents an eager tool such as exec_command from launching an
-    // out-of-process Codemode client before the attempt catalog has been
-    // persisted and activated.
+    // exceptions are exact attempt-local names supplied by the host, such as
+    // the sandbox tools (PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES). A
+    // Codemode client such a command starts waits at the API for the attempt
+    // catalog, and a preparation that failed meanwhile fails the turn at its
+    // next model request (throwIfPreparationFailedAfterEarlyDispatch).
     return (
       !this.preparationIndependentToolNames.has(name) &&
       this.toolPreparationReady !== undefined &&
@@ -3801,6 +3843,7 @@ class LazyToolModel implements Model {
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
     this.runtime.beginModelResponse();
+    this.runtime.throwIfPreparationFailedAfterEarlyDispatch();
     const opening = await this.openingToolLoad(request);
     if (opening) return opening;
     await beforeModelRequest("model_entry");
@@ -3815,6 +3858,7 @@ class LazyToolModel implements Model {
     if (responseRequiresToolPreparation(response, this.runtime)) {
       await this.runtime.ensurePrepared();
     }
+    this.runtime.noteResponseDispatch(response);
     return {
       ...response,
       output: await transformResponseOutput(response.output, this.runtime, request.signal),
@@ -3823,6 +3867,7 @@ class LazyToolModel implements Model {
 
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
     this.runtime.beginModelResponse();
+    this.runtime.throwIfPreparationFailedAfterEarlyDispatch();
     const opening = await this.openingToolLoad(request);
     if (opening) {
       yield {
@@ -3859,6 +3904,7 @@ class LazyToolModel implements Model {
         if (responseRequiresToolPreparation(event.response, this.runtime)) {
           await this.runtime.ensurePrepared();
         }
+        this.runtime.noteResponseDispatch(event.response);
       }
       const delivered =
         event.type === "response_done"

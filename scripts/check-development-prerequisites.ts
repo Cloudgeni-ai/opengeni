@@ -263,7 +263,12 @@ export async function collectDevelopmentPrerequisites(
         `NATS server 2.10+ (2.x) is required for auth callout. ${nativeInstall.nats}`,
         /\bv2\.(?:1\d|[2-9]\d)\.\d+/u,
       );
-    if (requireCommand("temporal", nativeInstall.temporal))
+    // Postgres-only stacks (OPENGENI_ORCHESTRATOR=postgres) start no Temporal
+    // unless they explicitly drain it (scripts/dev-stack-backend.sh).
+    const localTemporal =
+      environment.OPENGENI_ORCHESTRATOR !== "postgres" ||
+      environment.OPENGENI_ORCHESTRATOR_DRAIN === "true";
+    if (localTemporal && requireCommand("temporal", nativeInstall.temporal))
       await requireProbe(
         "temporal",
         ["server", "start-dev", "--help"],

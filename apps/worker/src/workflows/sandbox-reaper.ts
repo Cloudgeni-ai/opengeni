@@ -12,17 +12,15 @@ import {
   uuid4,
   workflowInfo,
 } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 import {
-  SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
-  SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS,
-  SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
   SANDBOX_REAPER_MAINTENANCE_WORKFLOW_ID,
-  SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS,
   sandboxDrainWorkflowId,
   sandboxIdleCheckpointWorkflowId,
   sandboxLifecycleTaskQueue,
   type SandboxDrainActivityInput,
+  type SandboxDrainTimeoutClass,
   type SandboxDrainWorkflowInput,
   type SandboxIdleCheckpointWorkflowInput,
   type SandboxLeaseSweepMaintenanceInput,
@@ -36,77 +34,39 @@ function lifecycleTaskQueue(): string {
 function sweepActivities() {
   return proxyActivities<Pick<typeof activities, "prepareSandboxLeaseSweep">>({
     taskQueue: lifecycleTaskQueue(),
-    startToCloseTimeout: SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS,
-    heartbeatTimeout: SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
-    // Inventory is the admission edge for every per-box child. A worker crash
-    // must not silently consume the only scheduled sweep.
-    retry: {
-      initialInterval: "1 second",
-      backoffCoefficient: 2,
-      maximumInterval: "30 seconds",
-    },
+    ...WORKFLOW_ACTIVITY_OPTIONS.prepareSandboxLeaseSweep,
   });
 }
 
 function maintenanceActivity() {
   return proxyActivities<Pick<typeof activities, "maintainSandboxLeaseSweep">>({
     taskQueue: lifecycleTaskQueue(),
-    startToCloseTimeout: SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS,
-    heartbeatTimeout: SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
-    // Maintenance is ancillary and internally exact/idempotent. Never let one
-    // pathological pass keep the fixed-id V2 workflow open forever and thereby
-    // suppress all later drain inventories. The next Schedule tick retries it.
-    retry: { maximumAttempts: 1 },
+    ...WORKFLOW_ACTIVITY_OPTIONS.maintainSandboxLeaseSweep,
   });
 }
 
 function idleCheckpointInventoryActivity() {
   return proxyActivities<Pick<typeof activities, "listIdleSandboxCheckpoints">>({
     taskQueue: lifecycleTaskQueue(),
-    startToCloseTimeout: SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS,
-    heartbeatTimeout: SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
-    // Bounded so the fixed-id sweep closes and the next tick starts a fresh
-    // one, including during a rolling deploy whose old pollers lack it.
-    retry: {
-      initialInterval: "1 second",
-      backoffCoefficient: 2,
-      maximumInterval: "30 seconds",
-      maximumAttempts: 3,
-    },
+    ...WORKFLOW_ACTIVITY_OPTIONS.listIdleSandboxCheckpoints,
   });
 }
 
-function idleCheckpointActivity(startToCloseTimeout: number) {
+function idleCheckpointActivity(timeoutClass: SandboxDrainTimeoutClass) {
   return proxyActivities<Pick<typeof activities, "checkpointIdleSandboxLease">>({
     taskQueue: lifecycleTaskQueue(),
-    startToCloseTimeout,
-    heartbeatTimeout: SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
-    // A protective checkpoint, not a lifecycle transition: the exact capture
-    // claim fences a late or repeated attempt, and the next sweep lists the
-    // box again once its snapshot interval is due. A few retries cover a
-    // crashed worker or a rolling deploy whose old pollers lack the activity.
-    retry: {
-      initialInterval: "1 second",
-      backoffCoefficient: 2,
-      maximumInterval: "30 seconds",
-      maximumAttempts: 3,
-    },
+    ...(timeoutClass === "fast"
+      ? WORKFLOW_ACTIVITY_OPTIONS.checkpointIdleSandboxLeaseFast
+      : WORKFLOW_ACTIVITY_OPTIONS.checkpointIdleSandboxLeaseExtended),
   });
 }
 
-function drainActivity(startToCloseTimeout: number) {
+function drainActivity(timeoutClass: SandboxDrainTimeoutClass) {
   return proxyActivities<Pick<typeof activities, "drainSandboxLease">>({
     taskQueue: lifecycleTaskQueue(),
-    startToCloseTimeout,
-    heartbeatTimeout: SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
-    // Each retry is a new exact DB capture attempt under one logical operation.
-    // Heartbeat timeout moves a crashed worker to a healthy poller promptly;
-    // exact-attempt CAS fencing makes late callbacks harmless.
-    retry: {
-      initialInterval: "1 second",
-      backoffCoefficient: 2,
-      maximumInterval: "30 seconds",
-    },
+    ...(timeoutClass === "fast"
+      ? WORKFLOW_ACTIVITY_OPTIONS.drainSandboxLeaseFast
+      : WORKFLOW_ACTIVITY_OPTIONS.drainSandboxLeaseExtended),
   });
 }
 
@@ -115,23 +75,16 @@ function drainActivity(startToCloseTimeout: number) {
 // histories, but an old binary could not replay a history first executed by a
 // new worker during a rolling deployment. Routing happens inside the activity,
 // where changing implementation is safe and mixed old/new workers remain valid.
-const legacyReaperActivity = proxyActivities<Pick<typeof activities, "reapSandboxLeases">>({
-  startToCloseTimeout: SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
-  retry: { maximumAttempts: 1 },
-});
+const legacyReaperActivity = proxyActivities<Pick<typeof activities, "reapSandboxLeases">>(
+  WORKFLOW_ACTIVITY_OPTIONS.reapSandboxLeases,
+);
 
 export async function sandboxDrainWorkflow(input: SandboxDrainWorkflowInput): Promise<void> {
   const activityInput: SandboxDrainActivityInput = {
     ...input,
     operationId: uuid4(),
   };
-  if (input.timeoutClass === "fast") {
-    await drainActivity(SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS).drainSandboxLease(activityInput);
-  } else {
-    await drainActivity(SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS).drainSandboxLease(
-      activityInput,
-    );
-  }
+  await drainActivity(input.timeoutClass).drainSandboxLease(activityInput);
 }
 
 /** Checkpoint one warm box between turns (see checkpointIdleSandboxLease).
@@ -140,11 +93,7 @@ export async function sandboxIdleCheckpointWorkflow(
   input: SandboxIdleCheckpointWorkflowInput,
 ): Promise<void> {
   try {
-    await idleCheckpointActivity(
-      input.timeoutClass === "fast"
-        ? SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS
-        : SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
-    ).checkpointIdleSandboxLease(input);
+    await idleCheckpointActivity(input.timeoutClass).checkpointIdleSandboxLease(input);
   } catch (error) {
     log.warn("sandbox idle checkpoint deferred to a later sweep", {
       workspaceId: input.target.workspaceId,
