@@ -608,10 +608,12 @@ describe("targeted tool fence on PostgreSQL", () => {
         expect(resolved.afterFirstRequest / resolved.physicalRequests.length).toBeLessThan(150);
         profiles.push(warm);
       }
-      // Unrelated accounts, connectors and integrations cost nothing per boundary.
-      expect(profiles.map((profile) => profile.afterFirstRequest)).toEqual(
-        profiles.map(() => profiles[0]!.afterFirstRequest),
-      );
+      // Unrelated accounts, connectors and integrations cost nothing per
+      // boundary, however many there are. A workspace with no API integration
+      // at all skips the integration lookup after one probe, so it may cost less.
+      const [none, ...withUnrelated] = profiles.map((profile) => profile.afterFirstRequest);
+      expect(withUnrelated).toEqual(withUnrelated.map(() => withUnrelated[0]));
+      expect(none).toBeLessThanOrEqual(withUnrelated[0]!);
       expect(profiles.map((profile) => profile.transactions - profiles[0]!.transactions)).toEqual([
         0, 0, 0,
       ]);
