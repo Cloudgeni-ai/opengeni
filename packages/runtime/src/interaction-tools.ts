@@ -1226,6 +1226,12 @@ export type CreateInteractionAttemptToolsInput = {
    */
   postSetupCard?: UserSetupCardPoster | undefined;
   /**
+   * Record in this chat that a tool was refused for a missing verified card,
+   * so the chat shows Add a card at that step whenever it is read. Any tool
+   * here that is refused that way calls it.
+   */
+  postCardRequired?: CardRequiredPoster | undefined;
+  /**
    * The Chrome extension people add to connect their own Chrome, as agents
    * name and link it. Default: Opengeni Browser.
    */
@@ -2010,6 +2016,7 @@ export function createInteractionAttemptToolDefinitions(
                 input.postSetupCard,
                 selected.has("capability_authorization_request"),
                 extension.installUrl,
+                input.postCardRequired,
               );
             }
           },
@@ -4276,6 +4283,7 @@ export function createFirstPartyInteractionAttemptToolDefinitions(
     permissions: input.permissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
     ...(input.interventionResume ? { interventionResume: input.interventionResume } : {}),
     ...(input.postSetupCard ? { postSetupCard: input.postSetupCard } : {}),
+    ...(input.postCardRequired ? { postCardRequired: input.postCardRequired } : {}),
   });
 }
 
@@ -5293,6 +5301,12 @@ export type UserSetupCardPoster = (
 ) => Promise<{ reader: SetupCardReader; chatUrl: string | null } | "unavailable" | null>;
 
 /**
+ * Records, in the calling turn, that a tool was refused for a missing verified
+ * card (a `sandbox.card_required` event), at most once per turn attempt.
+ */
+export type CardRequiredPoster = (toolName: string) => Promise<void>;
+
+/**
  * A tool was refused for something the person can fix themselves (a missing
  * machine, extension or permission; see USER_SETUP_BLOCKERS). Put its setup
  * card in the chat right away, so the person sees the fix on the first attempt
@@ -5310,10 +5324,21 @@ async function withUserSetupCard(
   cardTool: boolean,
   /** Where this deployment's browser extension installs from. */
   installUrl: string,
+  postCardRequired?: CardRequiredPoster | undefined,
 ): Promise<unknown> {
   if (!(error instanceof OpenGeniApiError)) return error;
   const cardRequired = sandboxCardRequiredRefusal(error);
-  if (cardRequired) return cardRequired;
+  if (cardRequired) {
+    // The prompt is the chat's to show; the record only keeps it there for a
+    // chat read again later, so one that could not be written changes nothing
+    // the model is told.
+    try {
+      await postCardRequired?.(toolName);
+    } catch {
+      // Told above: the refusal reads the same without the record.
+    }
+    return cardRequired;
+  }
   const blocker = userSetupBlocker(error.code);
   if (!blocker) return error;
   let posted: Awaited<ReturnType<UserSetupCardPoster>> = null;

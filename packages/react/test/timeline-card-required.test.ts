@@ -78,10 +78,41 @@ describe("card required timeline notice", () => {
     ).toEqual(["user-message", "turn", "notice", "agent-message"]);
   });
 
-  test("a settled turn read as conversation history has no refused step to show", () => {
+  test("a settled chat opened again still shows Add a card, from the refusal's record", () => {
     // A chat opened again reads its settled turns without their steps, so the
-    // notice (and the Add a card row it draws) is not there: continuing the
-    // chat after the card is added belongs to the chat pane, not to that row.
+    // refused result is not there. The worker's record of the refusal is in
+    // the conversation, and the notice (and its Add a card row) comes from it.
+    const steps: readonly string[] = SESSION_EVENT_STEP_TYPES;
+    const turn = [
+      event("user.message", { text: "Open the pricing page and take a screenshot" }),
+      event("agent.toolCall.created", { id: "call-1", name: "interaction__browser_open" }),
+      event("sandbox.card_required", { toolName: "browser_open" }),
+      event("agent.toolCall.output", { id: "call-1", output: refusal }),
+      event("agent.message.completed", { text: "Please add a card with the prompt above." }),
+      event("turn.completed", {}),
+    ];
+    const reopened = turn.filter((entry) => !steps.includes(entry.type));
+    expect(reopened.map((entry) => entry.type)).not.toContain("agent.toolCall.output");
+    for (const history of [reopened, turn]) {
+      const items = buildTimeline(englishText, history);
+      // One notice, whether or not the refused result is read with it.
+      const notices = items.filter((item) => item.kind === "notice");
+      expect(notices).toHaveLength(1);
+      const notice = notices[0]!;
+      expect(notice.kind === "notice" && notice.cardRequired).toBe(true);
+      // The same row either way, so opening a turn's steps does not replace it.
+      expect(notice.id).toBe(`${turn[2]!.id}-card-required`);
+      const kinds = groupTimeline(englishText, items, { readableTurns: false }).map((group) =>
+        group.kind === "item" ? group.item.kind : group.kind,
+      );
+      expect(kinds.indexOf("notice")).toBeGreaterThan(kinds.indexOf("user-message"));
+      expect(kinds.indexOf("notice")).toBeLessThan(kinds.indexOf("agent-message"));
+    }
+  });
+
+  test("a refusal that was never recorded has no step to show once its turn settled", () => {
+    // Before the record existed (or when it could not be written), only the
+    // refused result says a card is needed.
     const steps: readonly string[] = SESSION_EVENT_STEP_TYPES;
     const history = [
       event("user.message", { text: "Open the pricing page and take a screenshot" }),

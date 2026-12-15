@@ -1,7 +1,9 @@
-// The session page after its person added a card from the chat: the chat
-// continues from the row above the composer, so it does even while the
-// conversation shows nothing (its history has not loaded, or its view was
-// cleared), where the conversation's own trailing rows are not mounted.
+// The session page around a card its person has to add: a settled chat opened
+// again still shows Add a card where the agent was refused, and once the card
+// is added the chat continues from the row above the composer, so it does
+// even while the conversation shows nothing (its history has not loaded, or
+// its view was cleared), where the conversation's own trailing rows are not
+// mounted.
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { AccessContext, ChatSession as Session } from "@opengeni/sdk";
 import { forwardRef } from "react";
@@ -118,11 +120,19 @@ async function verifiedFromChat(): Promise<string> {
   return attempt;
 }
 
-async function openChat() {
+async function openChat(history: unknown[] = []) {
   const own: Record<string, unknown> = {
     sendMessage,
+    getBillingCardVerification: async () => ({
+      accountId: ACCOUNT_ID,
+      required: true,
+      verified: false,
+      canVerify: true,
+      card: null,
+    }),
     getSession: async () => session,
-    listEvents: async () => [],
+    updateSessionAttention: async () => ({}),
+    listEvents: async () => history,
     listSessionLinks: async () => ({ links: [] }),
     connectTransport: () => ({}),
     catalogAssetUrl: () => null,
@@ -206,6 +216,40 @@ async function openChat() {
   await flush(100);
   return view;
 }
+
+describe("a settled chat opened again before its card was added", () => {
+  test("still shows Add a card where the agent was refused", async () => {
+    // What a conversation read returns for the settled turn: its messages and
+    // the refusal's record, without the turn's steps (the refused result).
+    const turnId = "44444444-4444-4444-8444-444444444444";
+    const history = [
+      ["user.message", { text: "Open the pricing page" }],
+      ["turn.started", {}],
+      ["sandbox.card_required", { toolName: "browser_open" }],
+      ["agent.message.completed", { text: "Please add a card with the prompt above." }],
+      ["turn.completed", {}],
+    ].map(([type, payload], index) => ({
+      id: `event-${index + 1}`,
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      turnId,
+      sequence: index + 1,
+      type,
+      payload,
+      occurredAt: "2026-12-11T10:00:00.000Z",
+    }));
+    const view = await openChat(history);
+    try {
+      await flush(50);
+      const row = view.container.querySelector<HTMLElement>("[data-og-card-required='needed']");
+      expect(row?.textContent).toContain("Add a card to continue");
+      expect(row?.querySelector("button")?.textContent).toContain("Add a card");
+      expect(sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+    }
+  });
+});
 
 describe("a chat whose conversation shows nothing", () => {
   test("continues by itself once its card is verified", async () => {

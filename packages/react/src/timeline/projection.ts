@@ -1503,6 +1503,27 @@ export function buildTimeline(
         break;
       }
 
+      case "sandbox.card_required": {
+        // The lasting record of a tool refused for a missing verified card:
+        // it is in the conversation whenever the chat is read, unlike the
+        // refused result, which is one of the turn's steps. Once per turn,
+        // shared with the result's own notice below.
+        const key = turnId ?? event.id;
+        if (!cardRequiredNotices.has(key)) {
+          cardRequiredNotices.add(key);
+          closeStreamingTail();
+          items.push({
+            kind: "notice",
+            id: `${event.id}-card-required`,
+            tone: "failed",
+            text: t("lib.format.sandboxUnavailableInApp"),
+            cardRequired: true,
+            occurredAt: event.occurredAt,
+          });
+        }
+        break;
+      }
+
       case "sandbox.recovery.selected": {
         if (payload.mode === "fresh_workspace" && typeof payload.text === "string")
           items.push({

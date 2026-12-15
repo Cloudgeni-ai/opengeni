@@ -4052,6 +4052,7 @@ describe("interaction attempt tools", () => {
 
   test("a tool refused for a missing card points to the chat's Add a card prompt", async () => {
     const posted: string[] = [];
+    const recorded: string[] = [];
     const result = await createInteractionAttemptToolDefinitions({
       transport: partialTransport({
         listComputerSessions: async () => ({ revision: 0, sessions: [] }),
@@ -4080,6 +4081,11 @@ describe("interaction attempt tools", () => {
         posted.push(blocker.code);
         return { reader: "here", chatUrl: null };
       },
+      postCardRequired: async (toolName) => {
+        recorded.push(toolName);
+        // A record that cannot be written changes nothing the model is told.
+        throw new Error("the event store is away");
+      },
     })[0]!.execute(
       { mode: "new" },
       { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:fixture" } },
@@ -4087,6 +4093,9 @@ describe("interaction attempt tools", () => {
 
     // The chat reads this code to show its prompt; no connection card is posted.
     expect(posted).toEqual([]);
+    // The refusal is recorded in the chat, so the prompt is there when the
+    // chat is read again without this result.
+    expect(recorded).toEqual(["computer_open"]);
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       error: { code: "sandbox_card_required", retryable: false, requestId: "req_card" },
