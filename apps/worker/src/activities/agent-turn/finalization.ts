@@ -669,14 +669,33 @@ async function finalizeTurnAttemptSteps(
               }),
           )
         : undefined;
-    const nextTurnProbe = (writers: TurnEndSettlingAttempt["writers"]) =>
-      createTurnEndNextTurnProbe(
+    const nextTurnProbe = (
+      writers: TurnEndSettlingAttempt["writers"],
+      options: { compaction?: boolean } = {},
+    ) => {
+      // The quiesced release below settles the turn's own outcome-unknown
+      // writes on its box once the writer drain covers every in-process
+      // mutation, so those writes do not hold the next turn.
+      const ownTurnWritesSettleIn =
+        sandboxState.attemptWritersDrained &&
+        sandboxState.resolvedSandbox &&
+        sandboxState.sandboxGroupId &&
+        sandboxState.writerDrainCoversInternalMutations?.() === true
+          ? sandboxState.sandboxGroupId
+          : undefined;
+      return createTurnEndNextTurnProbe(
         db,
         input.workspaceId,
         input.sessionId,
         { turnId: settledTurnForGate ?? "", attemptId: input.attemptId },
-        { writers, ...(turnEndGoal ? { goal: turnEndGoal } : {}) },
+        {
+          writers,
+          ...options,
+          ...(ownTurnWritesSettleIn ? { ownTurnWritesSettleIn } : {}),
+          ...(turnEndGoal ? { goal: turnEndGoal } : {}),
+        },
       );
+    };
     // A child with nothing left to do reports its result before its own
     // turn-end work, so a parent waiting on it is not held by that work.
     if (runTurnEndPersistence && control.activityStatus === "idle" && settledTurnForGate) {
@@ -859,11 +878,12 @@ async function finalizeTurnAttemptSteps(
       // ahead. When the next turn starts at once there is no such window: it
       // holds the same box and its periodic snapshot keeps the interval
       // bound, so the snapshot does not hold that turn back. An in-flight
-      // periodic snapshot was already drained above.
+      // periodic snapshot was already drained above. A turn that only
+      // compacts the context never takes the box, so it keeps the snapshot.
       const nextTurnStarts =
         runTurnEndPersistence &&
         settledTurnId !== undefined &&
-        (await nextTurnProbe("strict")().catch(() => false));
+        (await nextTurnProbe("strict", { compaction: false })().catch(() => false));
       if (nextTurnStarts) {
         observability.info("turn-end snapshot skipped: the next turn starts now", {
           "opengeni.session_id": input.sessionId,

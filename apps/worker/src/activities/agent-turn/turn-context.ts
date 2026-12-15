@@ -148,6 +148,10 @@ export type SandboxRuntimeState = {
    * every later command, so a workspace mutation that writes only through it
    * can no longer write once this is set. */
   drainedCommandFence: TurnToolCancellationFence | null;
+  /** Whether the writer drain covers every in-process workspace mutation still
+   * pending, so the turn's quiesced release will settle its own
+   * outcome-unknown admissions (`pendingMutationsCoveredByWriterDrain`). */
+  writerDrainCoversInternalMutations?: () => boolean;
   lateSandboxesAwaitingWriterDrain: Set<ResumedTurnSandbox>;
   machinePrimarySession: SelfhostedSession | null;
   lazyOwnedSandbox: EstablishedSandboxSession | null;

@@ -92637,10 +92637,21 @@ async function nextSessionAttemptAwaitingQuiescence(
   if (!(await sessionMayHaveClosedAttemptAwaitingQuiescence(db, { workspaceId, sessionId }))) {
     return null;
   }
+  // The attempt's own outcome-unknown writes its quiesced release settles
+  // (`releaseLeaseHolder` with `workspaceWritersQuiesced`).
+  const ownTurnWriteSettledAtRelease = settling?.ownTurnWritesSettleIn
+    ? (admission: SQL) => sql`(${admission}.actor_kind = 'turn'
+        and ${admission}.holder_kind = 'turn'
+        and ${admission}.holder_id = ${`turn-attempt:${settling.attemptId}`}
+        and ${admission}.sandbox_group_id = ${settling.ownTurnWritesSettleIn}
+        and ${admission}.provider_outcome is null)`
+    : undefined;
   // The settling attempt's open processes are closed with its tools after
   // the turn-end review; only what that close does not settle holds it: an
-  // admission of its own still unsettled (an unknown provider outcome) or a
-  // settled interruption still owing its receipt.
+  // admission of its own still unsettled (an unknown provider outcome its
+  // release does not settle) or a settled interruption still owing its
+  // receipt. After the close (`strict`) its writers all count, except what
+  // its release settles.
   const settlingExclusion =
     settling && settling.writers === "settling"
       ? sql`(${schema.sessionTurnAttempts.id} <> ${settling.attemptId} or exists (
@@ -92650,6 +92661,7 @@ async function nextSessionAttemptAwaitingQuiescence(
             and admission.settled_at is null
             and admission.attempt_id = ${settling.attemptId}
             and admission.actor_kind <> 'process'
+            ${ownTurnWriteSettledAtRelease ? sql`and not ${ownTurnWriteSettledAtRelease(sql`admission`)}` : sql``}
             and not exists (
               select 1 from sandbox_retained_processes process
               where process.workspace_id = ${workspaceId}
@@ -92668,7 +92680,20 @@ async function nextSessionAttemptAwaitingQuiescence(
             and interruption.attempt_id = ${settling.attemptId}
             and interruption.state in ('settled', 'rejected_stale')
         ))`
-      : undefined;
+      : settling && ownTurnWriteSettledAtRelease
+        ? sql`(${schema.sessionTurnAttempts.id} <> ${settling.attemptId}
+            or ${schema.sessionTurnAttempts.outcome} = 'interrupted_recoverable'
+            or ${sessionAttemptPendingWritersSql(sql`${schema.sessionTurnAttempts}`, writerMode, {
+              ignoreAdmission: ownTurnWriteSettledAtRelease,
+            })}
+            or exists (
+              select 1 from session_attempt_interruptions interruption
+              where interruption.workspace_id = ${workspaceId}
+                and interruption.session_id = ${sessionId}
+                and interruption.attempt_id = ${settling.attemptId}
+                and interruption.state in ('settled', 'rejected_stale')
+            ))`
+        : undefined;
   const [row] = await db
     .select({
       attemptId: schema.sessionTurnAttempts.id,
@@ -93036,8 +93061,15 @@ export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek, nowMs = Date.no
  * The attempt whose turn just settled while its finalization still runs, and
  * which of its writers a peek ignores (`peekSessionWork`): `settling` before
  * finalization closes the attempt's tools, `strict` after.
+ * `ownTurnWritesSettleIn`, a sandbox group, says the attempt's quiesced
+ * release will settle its own outcome-unknown writes on that group (its
+ * writer drain covers them), so they do not hold the next turn either.
  */
-export type TurnEndSettlingAttempt = { attemptId: string; writers: "settling" | "strict" };
+export type TurnEndSettlingAttempt = {
+  attemptId: string;
+  writers: "settling" | "strict";
+  ownTurnWritesSettleIn?: string;
+};
 
 type TurnEndWaiting = {
   /** Changes when what may start a turn changes. */
@@ -93047,6 +93079,8 @@ type TurnEndWaiting = {
   goalArmed: boolean;
   /** Nothing but an armed goal continuation may start a turn. */
   goalOnly: boolean;
+  /** Nothing but a compaction request may start a turn. */
+  compactionOnly: boolean;
 };
 
 /**
@@ -93146,6 +93180,13 @@ async function sessionInputWaitingBesideTurn(
       events: row.sequence === null ? null : String(row.sequence),
       goalArmed: row.goal_armed,
       goalOnly: !besideGoal,
+      compactionOnly:
+        row.compact &&
+        turns === 0 &&
+        updates === 0 &&
+        !row.open_turn &&
+        !row.wait_due &&
+        !row.goal_armed,
     };
   });
 }
@@ -93212,7 +93253,8 @@ export function createTurnEndGoalContinuation(
  * follows the clock: holds, retry backoff). New events matter only while a
  * turn is open (an answer to it) and re-peek at most every `eventCoalesceMs`.
  * A remembered approval wait is judged against the clock on every poll, so
- * its deadline is seen at once.
+ * its deadline is seen at once. With `compaction: false` a compaction request
+ * alone does not count: that turn compacts the context without the sandbox.
  */
 export function createTurnEndNextTurnProbe(
   db: Database,
@@ -93223,7 +93265,9 @@ export function createTurnEndNextTurnProbe(
     recheckMs?: number;
     eventCoalesceMs?: number;
     writers?: TurnEndSettlingAttempt["writers"];
+    ownTurnWritesSettleIn?: string;
     goal?: TurnEndGoalContinuation;
+    compaction?: boolean;
   } = {},
 ): () => Promise<boolean> {
   const recheckMs = options.recheckMs ?? 2_000;
@@ -93232,6 +93276,9 @@ export function createTurnEndNextTurnProbe(
   const target: TurnEndSettlingAttempt = {
     attemptId: settling.attemptId,
     writers: options.writers ?? "settling",
+    ...(options.ownTurnWritesSettleIn
+      ? { ownTurnWritesSettleIn: options.ownTurnWritesSettleIn }
+      : {}),
   };
   const peek = async () =>
     await peekSessionWork(db, workspaceId, sessionId, false, undefined, target);
@@ -93250,7 +93297,11 @@ export function createTurnEndNextTurnProbe(
       { goal: goal !== undefined },
     );
     const at = Date.now();
-    if (waiting === null || (waiting.goalOnly && !goal?.due(at))) {
+    if (
+      waiting === null ||
+      (waiting.goalOnly && !goal?.due(at)) ||
+      (waiting.compactionOnly && options.compaction === false)
+    ) {
       last = null;
       return false;
     }

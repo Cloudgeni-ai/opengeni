@@ -20,8 +20,10 @@ import {
   initializeSessionStartAtomically,
   listOutstandingSessionSystemUpdates,
   peekSessionWork,
+  releaseLeaseHolder,
   settleConnectedMachineSessionBackgroundCommand,
   settleSessionIdleWithParentOutbox,
+  sessionWorkPeekStartsTurn,
   settleSessionInputWait,
   submitHumanPromptInTransaction,
   type TurnEndGoalContinuation,
@@ -561,7 +563,7 @@ async function appendEventsDuring<T>(turn: Turn, run: Promise<T>): Promise<T> {
 
 /** A workspace write of the turn whose provider outcome is unknown: nothing
  * in finalization settles it, so the next turn waits for its recovery. */
-async function leaveUnknownWrite(turn: Turn): Promise<void> {
+async function leaveUnknownWrite(turn: Turn, holderId = `turn:${turn.attemptId}`): Promise<void> {
   const leaseId = crypto.randomUUID();
   await fixture.admin.begin(async (tx) => {
     await tx`set local session_replication_role = replica`;
@@ -591,7 +593,7 @@ async function leaveUnknownWrite(turn: Turn): Promise<void> {
       attempt_id: turn.attemptId,
       execution_generation: turn.executionGeneration,
       holder_kind: "turn",
-      holder_id: `turn:${turn.attemptId}`,
+      holder_id: holderId,
       workspace_generation: 1,
       operation: "execCommand",
       orphaned_at: new Date(),
@@ -650,6 +652,25 @@ describe("the turn-end capture yields when the next turn would start", () => {
     );
     expect(result.yielded).toBe(true);
     expect(result.afterArrivalMs).toBeLessThan(1_000);
+  });
+
+  test("a compaction request alone does not skip the turn-end snapshot", async () => {
+    const turn = await runningTurn();
+    await completeTurn(turn);
+    await updateSession(turn, { compact_requested: true });
+    const snapshotProbe = () =>
+      createTurnEndNextTurnProbe(
+        app.db,
+        turn.workspaceId,
+        turn.sessionId,
+        { turnId: turn.turnId, attemptId: turn.attemptId },
+        { writers: "strict", compaction: false },
+      )();
+    // The compaction turn never takes the box, so the snapshot still runs.
+    expect(await snapshotProbe()).toBe(false);
+    // A queued message behind it does start a turn that takes the box.
+    await queueMessage(turn);
+    expect(await snapshotProbe()).toBe(true);
   });
 
   test("a child result that arrived during the turn skips the capture", async () => {
@@ -913,6 +934,40 @@ describe("the turn-end work does not hold back the next turn", () => {
     const { yielded, elapsedMs } = await captureAtTurnEnd(turn, 1_500);
     expect(yielded).toBe(false);
     expect(elapsedMs).toBeGreaterThanOrEqual(1_400);
+  });
+
+  test("a write of the turn's own that its release settles does not hold the next turn", async () => {
+    const turn = await runningTurn();
+    await completeTurn(turn);
+    await leaveUnknownWrite(turn, `turn-attempt:${turn.attemptId}`);
+    await queueMessage(turn);
+    const probe = (writers: TurnEndSettlingAttempt["writers"], ownTurnWritesSettleIn?: string) =>
+      createTurnEndNextTurnProbe(
+        app.db,
+        turn.workspaceId,
+        turn.sessionId,
+        { turnId: turn.turnId, attemptId: turn.attemptId },
+        { writers, ...(ownTurnWritesSettleIn ? { ownTurnWritesSettleIn } : {}) },
+      )();
+    // Without the drain's proof the write holds, before and after the close.
+    expect(await probe("settling")).toBe(false);
+    expect(await probe("strict")).toBe(false);
+    expect(await probe("strict", crypto.randomUUID())).toBe(false);
+    // With it, the release settles that write, so the next turn starts.
+    expect(await probe("settling", turn.sandboxGroupId)).toBe(true);
+    expect(await probe("strict", turn.sandboxGroupId)).toBe(true);
+    await releaseLeaseHolder(app.db, {
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      sandboxGroupId: turn.sandboxGroupId,
+      kind: "turn",
+      holderId: `turn-attempt:${turn.attemptId}`,
+      idleGraceMs: 0,
+      workspaceWritersQuiesced: true,
+    });
+    expect(
+      sessionWorkPeekStartsTurn(await peekSessionWork(app.db, turn.workspaceId, turn.sessionId)),
+    ).toBe(true);
   });
 
   test("after the tools close, a process that outlived them holds the strict gate", async () => {
