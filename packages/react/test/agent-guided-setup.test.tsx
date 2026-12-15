@@ -2383,6 +2383,37 @@ test("a trigger another view saved, still being set up, shows on with a note aft
   expect(client.calls.some((call) => call[0] === "triggerScheduledTask")).toBe(false);
 });
 
+test("a schedule removed on its page after this view turned it on no longer shows as on, and isn't added again", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  const done = () => container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
+  expect(done().textContent).toContain("Optimizer is on.");
+  // The person removes its schedule on its page: added once, gone now.
+  server.state.triggerTaskId = null;
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flush();
+  expect(done().textContent).toContain("Optimizer is added.");
+  expect(done().textContent).not.toContain("is on.");
+  expect(done().textContent).not.toContain("Every Monday");
+  expect(done().textContent).not.toContain("Add its trigger");
+  expect(client.calls.filter((call) => call[0] === "activateAgentSetup")).toHaveLength(1);
+  expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
+});
+
 test("a trigger that stands wins over this view's failed one: once another view adds it, it shows as on", async () => {
   const client = fakeAgentsClient([], {
     templates: [optimizer],
@@ -2815,7 +2846,7 @@ test("a run now is offered only to someone who may add and run schedules", async
   expect(panel.querySelector("[data-turn-on]")?.textContent).toBe("Turn on");
 });
 
-test("a run now asked for whose schedule can't be found says it didn't start, and starts nothing", async () => {
+test("a run now asked for whose schedule can't be found starts nothing, and doesn't claim it is on", async () => {
   const { client, container, panel, runs } = await runNowReview(WEEKLY);
   const fake = client as typeof client & Record<string, unknown>;
   const activate = fake.activateAgentSetup as (...args: unknown[]) => Promise<{
@@ -2831,7 +2862,9 @@ test("a run now asked for whose schedule can't be found says it didn't start, an
   await flush();
   expect(runs()).toHaveLength(0);
   const done = container.querySelector("[data-agent-setup-done]")?.textContent ?? "";
-  expect(done).toContain("Its first run didn't start; run it from its page.");
+  // Added, but no schedule stands for this person: the server's record shows.
+  expect(done).toContain("Optimizer is added.");
+  expect(done).not.toContain("is on.");
   expect(done).not.toContain("has started");
 });
 

@@ -862,10 +862,10 @@ function AgentSetupReviewBody({
   const triggerOpen = !!pendingTrigger && !pendingTrigger.hidden;
   if (agentId && !triggerOpen) {
     const shown = addedName ?? name;
-    // This view's own result, else the server's record (a reload, another
-    // view); a trigger that stands always wins, so one another view added
-    // shows here too, even after this view's own Turn on failed.
-    const own = setup?.triggerTaskId ? null : outcome;
+    // This view's own result until a trigger was added; from then the
+    // server's record wins both ways: one another view added shows as on,
+    // and one removed on its page no longer does.
+    const own = setup?.triggerAdded ? null : outcome;
     const shownOutcome =
       own ??
       (choice.when.kind === "manual" || setup?.triggerTaskId
