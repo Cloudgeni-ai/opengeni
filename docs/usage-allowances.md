@@ -214,9 +214,10 @@ With `"list_price"`, Personal workspaces count that usage toward the per-person
 limit, and their usage reads (`/usage`, `/usage/me`, the console's Usage page
 and the composer's notice) include it. Usage reads report the rule in effect as
 `unbilledUsage`. The same people and keys as the limit change it, agents never
-do, and `OPENGENI_USAGE_ALLOWANCES_ENABLED=false` refuses turning it on. Like a
-budget's own switch, a change applies to usage counted after it; it does not
-recount earlier calls. In the console, both switches are labeled "Count usage
+do, and `OPENGENI_USAGE_ALLOWANCES_ENABLED=false` refuses turning it on. A
+change does not recount calls already counted. Unlike a budget's own switch, it
+also applies to calls still waiting to be counted when it is made, normally the
+last second or so of usage. In the console, both switches are labeled "Count usage
 not paid with credits": on a shared workspace's budget page, and for Personal
 workspaces under Organization settings → Billing.
 
