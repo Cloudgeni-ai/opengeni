@@ -92462,45 +92462,86 @@ async function pendingSystemUpdateWakeClassesTx(
 }
 
 /**
- * Whether work other than `turnId` waits on this session: another queued,
- * running or action-waiting turn, or a pending machine input that makes the
- * session runnable by itself. The machine-input rule is the peek's
- * (`peekSessionWork`): an immediate wake class, past any stop or
- * compaction-failure hold. Turn-end review work polls this to yield to the
- * next turn, so it reads only ids over the queue and pending-update indexes,
- * and the hold only when an immediate input is pending at all.
+ * Whether a session workflow acting on this peek starts a turn: runnable work,
+ * an answered approval, or an input wait whose deadline passed (its timeout is
+ * the next turn). A held wait, an approval or capacity wait, a pause or an
+ * admission block starts nothing.
  */
-export async function sessionHasPendingWorkBesideTurn(
+export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek): boolean {
+  return (
+    peek.kind === "runnable" ||
+    peek.kind === "approval-pending" ||
+    (peek.kind === "input-wait" && peek.disposition === "timeout")
+  );
+}
+
+/**
+ * What waits on this session besides `turnId`, as a fingerprint that changes
+ * when it does: other unfinished turns and pending machine input. Null when
+ * nothing waits. One statement over the queue and pending-update indexes.
+ */
+async function sessionInputWaitingBesideTurn(
   db: Database,
   workspaceId: string,
   sessionId: string,
   turnId: string,
-): Promise<boolean> {
+): Promise<string | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [turn] = await scopedDb
-      .select({ id: schema.sessionTurns.id })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          eq(schema.sessionTurns.sessionId, sessionId),
-          inArray(schema.sessionTurns.status, ["queued", "running", "requires_action"]),
-          ne(schema.sessionTurns.id, turnId),
-        ),
-      )
-      .limit(1);
-    if (turn) return true;
-    // A hold only narrows the immediate inputs, so without one there is none.
-    if (!(await pendingSystemUpdateWakeClassesTx(scopedDb, workspaceId, sessionId)).immediate) {
+    const [row] = await scopedDb.execute<{
+      turns: number | string;
+      updates: number | string;
+      newest: string | Date | null;
+    }>(sql`select
+      (select count(*) from ${schema.sessionTurns}
+        where ${schema.sessionTurns.workspaceId} = ${workspaceId}
+          and ${schema.sessionTurns.sessionId} = ${sessionId}
+          and ${schema.sessionTurns.status} in ('queued', 'running', 'requires_action')
+          and ${schema.sessionTurns.id} <> ${turnId}) as turns,
+      pending.updates,
+      pending.newest
+      from (select count(*) as updates, max(${schema.sessionSystemUpdates.createdAt}) as newest
+        from ${schema.sessionSystemUpdates}
+        where ${schema.sessionSystemUpdates.workspaceId} = ${workspaceId}
+          and ${schema.sessionSystemUpdates.sessionId} = ${sessionId}
+          and ${schema.sessionSystemUpdates.state} = 'pending') pending`);
+    const turns = Number(row?.turns ?? 0);
+    const updates = Number(row?.updates ?? 0);
+    if (turns === 0 && updates === 0) return null;
+    const newest = row?.newest instanceof Date ? row.newest.toISOString() : String(row?.newest);
+    return `${turns}:${updates}:${newest}`;
+  });
+}
+
+/**
+ * A probe for turn-end review work (the workspace capture): true exactly when
+ * the post-turn peek would start the next turn (`peekSessionWork`,
+ * `sessionWorkPeekStartsTurn`), so the review never delays ready work and
+ * never gives way to input that will only wait. It is polled while the review
+ * runs: one indexed statement reads what waits besides `turnId`, and only
+ * while something waits does the full peek run, again when that changes or
+ * after `recheckMs` (the peek also follows the clock: wait deadlines, holds).
+ */
+export function createTurnEndNextTurnProbe(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+  options: { recheckMs?: number } = {},
+): () => Promise<boolean> {
+  const recheckMs = options.recheckMs ?? 2_000;
+  let last: { waiting: string; at: number; startsTurn: boolean } | null = null;
+  return async () => {
+    const waiting = await sessionInputWaitingBesideTurn(db, workspaceId, sessionId, turnId);
+    if (waiting === null) {
+      last = null;
       return false;
     }
-    const hold = await sessionInputHoldTx(scopedDb, workspaceId, sessionId);
-    if (hold === null || (await pendingAgentSteerExistsTx(scopedDb, workspaceId, sessionId))) {
-      return true;
-    }
-    return (await pendingSystemUpdateWakeClassesTx(scopedDb, workspaceId, sessionId, { hold }))
-      .immediate;
-  });
+    const at = Date.now();
+    if (last && last.waiting === waiting && at - last.at < recheckMs) return last.startsTurn;
+    const startsTurn = sessionWorkPeekStartsTurn(await peekSessionWork(db, workspaceId, sessionId));
+    last = { waiting, at, startsTurn };
+    return startsTurn;
+  };
 }
 
 /**

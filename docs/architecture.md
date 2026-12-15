@@ -3415,7 +3415,7 @@ Canonical: `packages/runtime/src/sandbox/`,
 
 ---
 
-Turn-end review capture yields to queued turns, and to pending machine input that makes the session runnable at once (the peek's immediate wake class, `sessionHasPendingWorkBesideTurn`), and fences late commits. Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
+Turn-end review capture yields exactly when the post-turn peek would start the next turn (`createTurnEndNextTurnProbe`: `peekSessionWork` read through `sessionWorkPeekStartsTurn`, run only while a turn or machine input is waiting), and fences late commits. A queued message, a child result, an agent message, a command result for a held wait or a deferred notice with no wait stops it; input that will only wait (for a held wait, a person's answer, capacity, a pause or an admission block) does not. Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
 
 ## 9. Data and storage
 

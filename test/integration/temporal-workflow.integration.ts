@@ -14,12 +14,13 @@ import { preClaimAdmissionFailure } from "../../apps/worker/src/activities/agent
 import { captureWhileIdle } from "../../apps/worker/src/activities/workspace-capture";
 import {
   addSessionSystemUpdate,
+  applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createSession,
+  createTurnEndNextTurnProbe,
   initializeSessionStartAtomically,
   SessionEventPersistenceError,
-  sessionHasPendingWorkBesideTurn,
   type Database,
 } from "@opengeni/db";
 import {
@@ -279,18 +280,18 @@ describe("Temporal workflow integration", () => {
           startedAt.push(performance.now());
           if (startedAt.length > 1) return { status: "idle" };
           // The child's result commits while this turn runs; the next turn
-          // delivers it.
+          // delivers it. The turn settles, then its end captures.
           await addCaptureYieldChildResult(db, session);
           queuedTurns.push(queuedTurn("child-result"));
+          await completeCaptureYieldTurn(db, session);
           turnEndedAt = performance.now();
           await captureWhileIdle({
-            hasPendingWork: () =>
-              sessionHasPendingWorkBesideTurn(
-                db,
-                session.workspaceId,
-                session.sessionId,
-                session.turnId,
-              ),
+            hasPendingWork: createTurnEndNextTurnProbe(
+              db,
+              session.workspaceId,
+              session.sessionId,
+              session.turnId,
+            ),
             capture: (signal) =>
               new Promise<void>((resolve) => {
                 const timer = setTimeout(resolve, 10_000);
@@ -5468,16 +5469,42 @@ async function captureYieldSession(db: Database) {
     reasoningEffortFallback: "low",
     createdEventPayload: {},
   });
+  const attemptId = crypto.randomUUID();
   const claim = await claimSessionWorkForAttempt(db, workspaceId, {
     sessionId: session.id,
     workflowId: `session-${session.id}`,
     workflowRunId: crypto.randomUUID(),
-    attemptId: crypto.randomUUID(),
+    attemptId,
     dispatchId: `dispatch-${crypto.randomUUID()}`,
     trigger: { kind: "next" },
   });
   if (claim.action !== "claimed") throw new Error(`turn was not claimed: ${claim.action}`);
-  return { accountId: grant.accountId, workspaceId, sessionId: session.id, turnId: claim.turn.id };
+  return {
+    accountId: grant.accountId,
+    workspaceId,
+    sessionId: session.id,
+    turnId: claim.turn.id,
+    triggerEventId: claim.turn.triggerEventId,
+    attemptId,
+  };
+}
+
+/** The durable turn completes, as it has by the time its turn-end capture runs. */
+async function completeCaptureYieldTurn(
+  db: Database,
+  session: Awaited<ReturnType<typeof captureYieldSession>>,
+): Promise<void> {
+  const settled = await applySessionTurnSettlement(db, session.workspaceId, {
+    sessionId: session.sessionId,
+    turnId: session.turnId,
+    triggerEventId: session.triggerEventId,
+    attemptId: session.attemptId,
+    turnStatus: "completed",
+    sessionStatus: "idle",
+    activeTurnId: null,
+    events: [{ type: "turn.completed", payload: { reason: "test" } }],
+  });
+  if (settled.action !== "settled") throw new Error(`turn did not settle: ${settled.action}`);
 }
 
 async function addCaptureYieldChildResult(
