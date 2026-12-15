@@ -92,6 +92,10 @@ const COMPUTE_PRIVATE_ROOT = "/tmp/opengeni-private";
  * keeps finding no responder. */
 const WAKE_INTERVAL_MS = 5_000;
 
+/** Match compute-control's CREATE_WAIT for fetching a disk from the store.
+ * One ceiling from the original wake, even if the host stays in fetch. */
+const DISK_FETCH_WAIT_MS = 9 * 60_000;
+
 /** Who a compute sandbox belongs to. Required to create one: its agent's
  * enrollment is bound to this lease. */
 export interface ComputeCreateIdentity {
@@ -293,7 +297,7 @@ export type ComputeConnectionRetirement = {
 };
 
 export interface ComputeWakeGateDeps {
-  control: Pick<ComputeControlClient, "wake">;
+  control: Pick<ComputeControlClient, "wake"> & Partial<Pick<ComputeControlClient, "fetchingDisk">>;
   sandboxId: string;
   enrollmentId: string;
   /** The size the box was created at; a wake's `no_capacity` is marked with it. */
@@ -603,6 +607,25 @@ export class ComputeWakeGate {
    *  A connection a restart ended never counts; one whose restart was
    *  refused counts once it answers. */
   async waitForAgent(deadline: number): Promise<ComputeAgentConnection> {
+    return await this.waitForAnswer(deadline, deadline);
+  }
+
+  private async fetchingDisk(until: number): Promise<boolean> {
+    const remaining = until - this.now();
+    if (remaining <= 0 || !this.deps.control.fetchingDisk) return false;
+    return await this.deps.control
+      .fetchingDisk(
+        this.deps.sandboxId,
+        Math.min(this.deps.readyTimeoutMs, PROBE_BOUND_MS, remaining),
+      )
+      .catch(() => false);
+  }
+
+  private async waitForAnswer(
+    deadline: number,
+    fetchUntil: number,
+  ): Promise<ComputeAgentConnection> {
+    const started = deadline - this.deps.readyTimeoutMs;
     let delayMs = 100;
     for (;;) {
       const connection = await this.deps.resolveConnection();
@@ -616,7 +639,14 @@ export class ComputeWakeGate {
         return connection;
       }
       if (this.now() >= deadline) {
-        const seconds = Math.round(this.deps.readyTimeoutMs / 1000);
+        // A disk-only wake has no agent until the host finishes fetching
+        // the disk. The host continues the wake even when the control call
+        // times out. Observe that same wake; never send another operation.
+        if (!connection && (await this.fetchingDisk(fetchUntil))) {
+          deadline = Math.min(fetchUntil, this.now() + this.deps.readyTimeoutMs);
+          continue;
+        }
+        const seconds = Math.round((deadline - started) / 1000);
         throw agentOfflineError(
           `The agent of compute sandbox ${this.deps.sandboxId} did not answer within ${seconds}s.`,
           { [COMPUTE_WAKE_TIMEOUT_SECONDS_DETAIL_KEY]: String(seconds) },
@@ -628,14 +658,23 @@ export class ComputeWakeGate {
   }
 
   private async wakeAndWait(): Promise<ComputeAgentConnection> {
-    const deadline = this.now() + this.deps.readyTimeoutMs;
+    const started = this.now();
+    const deadline = started + this.deps.readyTimeoutMs;
+    const fetchUntil = started + DISK_FETCH_WAIT_MS;
     this.lastWakeAtMs = Number.NEGATIVE_INFINITY;
     // Join a wake already in flight, within this wait's deadline, so its
     // failure (a deleted sandbox) is this caller's too.
     const waking = this.wakeInFlight ?? this.wake();
     void waking.catch(() => {});
-    await withinMs(Math.max(1, deadline - this.now()), async () => await waking);
-    return await this.waitForAgent(deadline);
+    try {
+      await withinMs(Math.max(1, deadline - this.now()), async () => await waking);
+    } catch (error) {
+      // With a longer ready window the control service can run out of
+      // attempts first. Only a confirmed fetch explains that unavailability.
+      if (!(error instanceof ComputeControlError) || error.kind !== "unavailable") throw error;
+      if (!(await this.fetchingDisk(fetchUntil))) throw error;
+    }
+    return await this.waitForAnswer(deadline, fetchUntil);
   }
 }
 
