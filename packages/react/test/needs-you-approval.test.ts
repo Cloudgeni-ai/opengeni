@@ -3,6 +3,7 @@ import type { PendingApproval } from "../src/approvals";
 import {
   NO_APPROVAL_TITLES,
   approvalTitle,
+  isWaitingReview,
   needsYouApproval,
   withApprovalTitle,
 } from "../src/app/lib/needs-you-approval";
@@ -40,5 +41,13 @@ describe("the composer's needs-you row for approvals", () => {
     expect(Object.keys(titles.entries)).toEqual(["call-1"]);
     // Within one turn, a new round under the same id with other arguments waits for its own read.
     expect(approvalTitle(titles, "turn-2", approval("call-1", { project: "c" }))).toBeUndefined();
+  });
+
+  test("a review that no longer waits (an earlier turn's, under a reused id) names nothing", () => {
+    expect(isWaitingReview({ status: "pending" })).toBe(true);
+    for (const status of ["cancelled", "completed", "rejected", "stale", "approved"]) {
+      expect(isWaitingReview({ status })).toBe(false);
+    }
+    expect(isWaitingReview(null)).toBe(false);
   });
 });

@@ -4,7 +4,8 @@
 -- calls, or the pause re-frozen after one of several approvals was
 -- decided) no longer pushes them again; the person was alerted once and the
 -- inbox item stays open. An MCP server's question about a call still
--- alerts, as each round asks something new.
+-- alerts, as each round asks something new. A pause that adds an approval
+-- names that new one, not one the person was already alerted to.
 --
 -- The body is the latest definition (1987) plus the 2024 hunk; same
 -- signature, so owner and grants stay.
@@ -28,6 +29,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.enqueue_native_push_for_session_even
 DECLARE
   v_rule text;
   v_body text;
+  v_approval jsonb;
   v_title text;
   v_source text;
   v_question text;
@@ -37,12 +39,30 @@ DECLARE
 BEGIN
   BEGIN
     IF NEW.type = 'session.requiresAction' THEN
-      v_title := opengeni_private.inbox_approval_title_v1(
-        coalesce(NEW.payload #> '{approvals,0}', '{}'::jsonb));
-      v_source := nullif(opengeni_private.inbox_approval_source_v1(
-        coalesce(NEW.payload #> '{approvals,0}', '{}'::jsonb)), '');
-      v_question := opengeni_private.inbox_server_question_text_v1(
-        NEW.payload #> '{approvals,0}');
+      -- 2024: the first approval no earlier pause of this turn named (the
+      -- first one when there is none, or no turn).
+      v_approval := coalesce((
+        SELECT approval.value
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.payload -> 'approvals') = 'array'
+          THEN NEW.payload -> 'approvals' ELSE '[]'::jsonb END)
+          WITH ORDINALITY approval(value, position)
+        WHERE NEW.turn_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM session_events earlier
+          WHERE earlier.workspace_id = NEW.workspace_id
+            AND earlier.turn_id = NEW.turn_id
+            AND earlier.type = 'session.requiresAction'
+            AND earlier.session_id = NEW.session_id
+            AND earlier.sequence < NEW.sequence
+            AND jsonb_typeof(earlier.payload -> 'approvals') = 'array'
+            AND earlier.payload -> 'approvals' @> jsonb_build_array(
+              jsonb_build_object('id', approval.value ->> 'id'))
+        )
+        ORDER BY approval.position
+        LIMIT 1
+      ), NEW.payload #> '{approvals,0}', '{}'::jsonb);
+      v_title := opengeni_private.inbox_approval_title_v1(v_approval);
+      v_source := nullif(opengeni_private.inbox_approval_source_v1(v_approval), '');
+      v_question := opengeni_private.inbox_server_question_text_v1(v_approval);
       v_question_kind := (SELECT max(opengeni_private.inbox_server_question_v1(approval.value)
           ->> 'kind')
         FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.payload -> 'approvals') = 'array'
@@ -61,7 +81,7 @@ BEGIN
       -- An MCP server's question about the call reads as that question.
       WHEN 'session.requiresAction' THEN CASE
         WHEN v_question IS NOT NULL THEN coalesce(
-          opengeni_private.inbox_server_question_v1(NEW.payload #> '{approvals,0}') ->> 'server',
+          opengeni_private.inbox_server_question_v1(v_approval) ->> 'server',
           'The server') || ' asks: ' || v_question
         WHEN v_title LIKE '%?'
         THEN v_title || coalesce(' (' || v_source || ')', '')

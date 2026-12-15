@@ -40,6 +40,7 @@ import {
   settleToolStep,
   toolFailureLoopGuardFor,
   toolFailureStopMessage,
+  UNKNOWN_TOOL_NAME,
 } from "./tool-failure-loop-guard";
 export {
   CONSECUTIVE_TOOL_FAILURE_LIMIT,
@@ -14623,11 +14624,12 @@ function runScopedRunner(
     modelProvider: lazyRuntime
       ? new LazyToolModelProvider(baseProvider, lazyRuntime)
       : new ModelRequestCaptureProvider(baseProvider),
-    // A call to a tool that does not exist is a failed call too. The SDK's
-    // own message is kept.
-    toolErrorFormatter: ({ kind, toolName }) => {
+    // A call to a tool that does not exist is a failed call too, counted as
+    // an unknown tool: its name is the model's text. The SDK's own message
+    // is kept.
+    toolErrorFormatter: ({ kind }) => {
       const guard = toolFailureLoopGuardFor(agent);
-      if (kind === "tool_not_found" && guard) recordToolResult(guard, toolName, true);
+      if (kind === "tool_not_found" && guard) recordToolResult(guard, UNKNOWN_TOOL_NAME, true);
       return undefined;
     },
   });

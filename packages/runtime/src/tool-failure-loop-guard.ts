@@ -222,6 +222,22 @@ const COUNTED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 export const UNKNOWN_TOOL_NAME = "(unknown tool)";
 
 /**
+ * Whether a failed result says the called name is no tool at all: the SDK's
+ * tool-not-found error (live or as history stores it), or a `tool_invoke`
+ * whose named tool is unavailable. Such a name is the model's, not the
+ * catalog's, so it is counted as an unknown tool.
+ */
+function namesNoTool(toolName: string, output: unknown): boolean {
+  const text = textOf(output);
+  if (text === null) return false;
+  if (text.startsWith(`Tool ${toolName} not found in agent `)) return true;
+  if (text === `Tool '${toolName}' not found.`) return true;
+  if (toolName !== TOOL_INVOKE_NAME || !text.startsWith('{"ok":false')) return false;
+  const error = parsedObject(text)?.error;
+  return isRecord(error) && error.code === "tool_unavailable";
+}
+
+/**
  * The tool a failed call is counted for: `tool_invoke` counts the tool it
  * named, without any arguments the model wrote into the name. A name that is
  * not a tool name counts as `tool_invoke`, so raw model text never reaches the
@@ -313,10 +329,13 @@ export function failureGuardedTool<T extends Tool<any>>(tool: T, guard: ToolFail
       : {}),
     invoke: async (...args: Parameters<typeof invoke>) => {
       const output = await invoke(...args);
+      const failed = isFailedToolResult(tool.name, output);
       recordToolResult(
         guard,
-        countedToolName(tool.name, args[1]),
-        isFailedToolResult(tool.name, output),
+        failed && namesNoTool(tool.name, output)
+          ? UNKNOWN_TOOL_NAME
+          : countedToolName(tool.name, args[1]),
+        failed,
       );
       return output;
     },
@@ -426,11 +445,12 @@ export function toolFailureHistoryEntry(
     return { kind: "call", callId, invokedName };
   }
   if (item.type !== "function_call_result" || typeof item.name !== "string") return null;
+  const failed = isFailedToolResult(item.name, item.output);
   return {
     kind: "result",
     callId,
-    toolName: item.name,
-    failed: isFailedToolResult(item.name, item.output),
+    toolName: failed && namesNoTool(item.name, item.output) ? UNKNOWN_TOOL_NAME : item.name,
+    failed,
   };
 }
 
@@ -458,6 +478,9 @@ export async function readToolFailureHistory(
   // Newest first while reading.
   const entries: ToolFailureHistoryEntry[] = [];
   let responses = 0;
+  // Whether the response whose results are being read has a failure that
+  // counts: a response of only polling failures counts for nothing.
+  let counts = false;
   let previous: ToolFailureHistoryEntry["kind"] | null = null;
   let before: number | undefined;
   let read = 0;
@@ -476,12 +499,21 @@ export async function readToolFailureHistory(
       const entry = toolFailureHistoryEntry(page[index]!.item);
       if (!entry) continue;
       if (entry.kind === "call" && previous !== "call") {
-        responses += 1;
+        // All of this response's results are read.
+        if (counts) responses += 1;
+        counts = false;
         if (responses > CONSECUTIVE_TOOL_FAILURE_LIMIT) {
           // An older response's results without all its calls: leave it out.
           while (entries.at(-1)?.kind === "result") entries.pop();
           return entries.reverse();
         }
+      }
+      if (
+        entry.kind === "result" &&
+        entry.failed &&
+        !POLLING_TOOLS.has(toolLeafName(entry.toolName))
+      ) {
+        counts = true;
       }
       previous = entry.kind;
       entries.push(entry);

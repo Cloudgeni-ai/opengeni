@@ -25,6 +25,14 @@ export type ApprovalTitles = {
 
 export const NO_APPROVAL_TITLES: ApprovalTitles = { turnId: null, entries: {} };
 
+/**
+ * Whether a review read for a waiting approval is that approval's own: a
+ * reused call id can return an earlier turn's review, which no longer waits.
+ */
+export function isWaitingReview(review: { status: string } | null | undefined): boolean {
+  return review?.status === "pending";
+}
+
 export function approvalTitle(
   titles: ApprovalTitles,
   turnId: string | null,

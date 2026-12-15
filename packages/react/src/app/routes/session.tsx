@@ -43,6 +43,7 @@ import { useReadSessionInbox } from "../lib/inbox";
 import {
   NO_APPROVAL_TITLES,
   approvalTitle,
+  isWaitingReview,
   needsYouApproval,
   withApprovalTitle,
   type ApprovalTitles,
@@ -3176,7 +3177,9 @@ function SessionChatPane(props: {
         props.session.id,
         approval.id,
       );
-      const title = review ? approvalReviewTitle(t, review) : null;
+      // Only the waiting action's own review names it: a reused call id can
+      // return an earlier turn's, and the card's fallback stays meanwhile.
+      const title = isWaitingReview(review) ? approvalReviewTitle(t, review) : null;
       if (title) {
         setReviewTitles((current) =>
           withApprovalTitle(current, activeTurnIdRef.current, readTurnId, approval, title),

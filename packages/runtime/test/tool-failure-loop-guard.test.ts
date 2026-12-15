@@ -462,7 +462,36 @@ describe("tool failure loop guard: durable history", () => {
       ]).flat(),
     );
     expect(guard.consecutive).toBe(12);
-    expect(guard.byTool.get("ghost")).toBe(12);
+    // Counted as one unknown tool: the name is the model's, not the catalog's.
+    expect([...guard.byTool.entries()]).toEqual([[UNKNOWN_TOOL_NAME, 12]]);
+  });
+
+  test("a well-formed name that no tool has, called directly or through tool_invoke, counts as an unknown tool", () => {
+    const { guard, stops } = counting();
+    const seeded = { getAllTools: async () => [] } as {
+      getAllTools: (context: unknown) => Promise<never[]>;
+    };
+    installToolFailureLoopGuard(seeded, guard);
+    const unavailable = JSON.stringify({
+      ok: false,
+      error: { code: "tool_unavailable", message: 'Tool "secret_lookup" is not available.' },
+    });
+    seedToolFailureLoopGuard(
+      seeded,
+      Array.from({ length: SAME_TOOL_FAILURE_LIMIT / 2 }, (_, index) => [
+        historyCall("secret_lookup", `d${index}`),
+        historyResult(
+          "secret_lookup",
+          `d${index}`,
+          `Tool secret_lookup not found in agent Opengeni.`,
+        ),
+        historyCall("tool_invoke", `i${index}`, { name: "secret_lookup", arguments: {} }),
+        historyResult("tool_invoke", `i${index}`, unavailable),
+      ]).flat(),
+    );
+    expect([...guard.byTool.keys()]).toEqual([UNKNOWN_TOOL_NAME]);
+    expect(stops.map((stop) => stop.toolName)).toEqual([UNKNOWN_TOOL_NAME]);
+    expect(toolFailureStopMessage(stops[0]!)).not.toContain("secret");
   });
 
   test("calls of one response replay as one response", () => {
@@ -677,6 +706,31 @@ describe("tool failure loop guard: durable history", () => {
     const bounded = await readToolFailureHistory(readMany, { pageSize: 3 });
     expect(bounded).toHaveLength(4 * CONSECUTIVE_TOOL_FAILURE_LIMIT);
     expect(bounded[0]).toMatchObject({ kind: "call" });
+  });
+
+  test("responses of only polling failures don't use up what a retry reads back", async () => {
+    const failed = JSON.stringify({ isError: true, content: [] });
+    const items = [
+      ...failedPublishHistory(SAME_TOOL_FAILURE_LIMIT - 1),
+      ...Array.from({ length: CONSECUTIVE_TOOL_FAILURE_LIMIT }, (_, index) => [
+        historyCall("opengeni__command_read", `poll${index}`),
+        historyResult("opengeni__command_read", `poll${index}`, failed),
+      ]).flat(),
+    ];
+    const rows = items.map((item, position) => ({ position, item }));
+    const readPage = async (before: number | undefined, limit: number) => {
+      const older = rows.filter((row) => before === undefined || row.position < before);
+      return older.slice(Math.max(0, older.length - limit));
+    };
+    const { guard, stops } = counting();
+    const seeded = { getAllTools: async () => [] } as {
+      getAllTools: (context: unknown) => Promise<never[]>;
+    };
+    installToolFailureLoopGuard(seeded, guard);
+    seedToolFailureLoopGuard(seeded, await readToolFailureHistory(readPage));
+    expect(guard.byTool.get("opengeni__sandbox_file_publish")).toBe(SAME_TOOL_FAILURE_LIMIT - 1);
+    respond(guard, "opengeni__sandbox_file_publish", true);
+    expect(stops.map((stop) => stop.rule)).toEqual(["same_tool"]);
   });
 
   test("reading back to the row cap leaves out the partly read oldest response", async () => {

@@ -191,7 +191,17 @@ describe("2024 one phone push per approval", () => {
     const owner = await person("new");
     const current = await turn(owner);
     await pause(owner, [approval("call_c")], current);
-    await pause(owner, [approval("call_c"), approval("call_d")], current);
+    // The new pause names its new approval, not the one already pushed.
+    await pause(
+      owner,
+      [
+        approval("call_c"),
+        approval("call_d", {
+          display: { toolName: "send_message", title: "Send reminder", serverName: "Messages" },
+        }),
+      ],
+      current,
+    );
     await pause(
       owner,
       [
@@ -213,7 +223,7 @@ describe("2024 one phone push per approval", () => {
     );
     expect(await bodies(owner)).toEqual([
       "Needs your approval: Send message (Messages)",
-      "Needs your approval: Send message (Messages)",
+      "Needs your approval: Send reminder (Messages)",
       "Messages asks: Send it to Design team?",
     ]);
   });
