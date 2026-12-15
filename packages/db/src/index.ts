@@ -92462,6 +92462,48 @@ async function pendingSystemUpdateWakeClassesTx(
 }
 
 /**
+ * Whether work other than `turnId` waits on this session: another queued,
+ * running or action-waiting turn, or a pending machine input that makes the
+ * session runnable by itself. The machine-input rule is the peek's
+ * (`peekSessionWork`): an immediate wake class, past any stop or
+ * compaction-failure hold. Turn-end review work polls this to yield to the
+ * next turn, so it reads only ids over the queue and pending-update indexes,
+ * and the hold only when an immediate input is pending at all.
+ */
+export async function sessionHasPendingWorkBesideTurn(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<boolean> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [turn] = await scopedDb
+      .select({ id: schema.sessionTurns.id })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, workspaceId),
+          eq(schema.sessionTurns.sessionId, sessionId),
+          inArray(schema.sessionTurns.status, ["queued", "running", "requires_action"]),
+          ne(schema.sessionTurns.id, turnId),
+        ),
+      )
+      .limit(1);
+    if (turn) return true;
+    // A hold only narrows the immediate inputs, so without one there is none.
+    if (!(await pendingSystemUpdateWakeClassesTx(scopedDb, workspaceId, sessionId)).immediate) {
+      return false;
+    }
+    const hold = await sessionInputHoldTx(scopedDb, workspaceId, sessionId);
+    if (hold === null || (await pendingAgentSteerExistsTx(scopedDb, workspaceId, sessionId))) {
+      return true;
+    }
+    return (await pendingSystemUpdateWakeClassesTx(scopedDb, workspaceId, sessionId, { hold }))
+      .immediate;
+  });
+}
+
+/**
  * Evaluate the durable session-level wait against the newest finished turn
  * that can decide it (`sessionInputWaitDecidingTurnSql`) and the PostgreSQL
  * clock. A newer finished turn that a person did not start is input that

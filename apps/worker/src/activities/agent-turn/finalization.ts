@@ -1,6 +1,6 @@
 import {
   commitSessionAttemptQuiescence,
-  listPendingSessionTurns,
+  sessionHasPendingWorkBesideTurn,
   type SessionAttemptQuiescenceCommit,
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced, publishDurableSessionEvents } from "@opengeni/events";
@@ -654,8 +654,10 @@ async function finalizeTurnAttemptSteps(
       sandboxState.setupBoxSession &&
       sandboxState.sandboxGroupId
     ) {
-      // Review reads yield to queued work. Recovery snapshots have their own
-      // physical-settlement requirement and are drained later in finalization.
+      // Review reads yield to queued work, including machine input (a child
+      // result, an agent message) that makes the session runnable at once.
+      // Recovery snapshots have their own physical-settlement requirement and
+      // are drained later in finalization.
       monitor.enter("workspace_capture");
       sandboxState.turnEndCaptureInProgress = true;
       const captureSandbox = sandboxState.resolvedSandbox;
@@ -665,8 +667,11 @@ async function finalizeTurnAttemptSteps(
       await captureWhileIdle({
         ...(finalizerSignal ? { signal: finalizerSignal } : {}),
         hasPendingWork: async () =>
-          (await listPendingSessionTurns(db, input.workspaceId, input.sessionId)).some(
-            (turn) => turn.id !== captureTurnId,
+          await sessionHasPendingWorkBesideTurn(
+            db,
+            input.workspaceId,
+            input.sessionId,
+            captureTurnId,
           ),
         capture: async (signal) => {
           if (sandboxState.snapshotInFlight) {
