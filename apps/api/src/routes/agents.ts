@@ -58,6 +58,7 @@ import {
 } from "@opengeni/contracts";
 import {
   AgentEditRefusedError,
+  AgentClaimLostError,
   AgentLimitError,
   AgentPrivateOwnerError,
   createAgent,
@@ -76,10 +77,12 @@ import {
   listSlackInstallationBindings,
   putAgentSlackInstall,
   requestSetupConnection,
+  setSessionAgentSetupFields,
   updateAgent,
   updateSessionAgentSetupWithEvent,
   type AgentRecord,
   type AgentSlackInstallRecord,
+  type Database,
 } from "@opengeni/db";
 import {
   AgentSetupTooManyRulesError,
@@ -735,7 +738,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     context: RequestContext,
     request: z.output<typeof CreateAgentRequest>,
     templateKey: string | null,
-    options: { id?: string } = {},
+    options: { id?: string; claim?: (tx: Database) => Promise<boolean> } = {},
   ): Promise<{ agent: AgentRecord; created: boolean }> {
     const { grant, viewer, home } = context;
     const access = agentVisibilityRecord(request.visibility);
@@ -797,29 +800,34 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     let created: { agent: AgentRecord; created: boolean };
     try {
-      created = await createAgent(db, home, {
-        ...(options.id ? { id: options.id } : {}),
-        visibility: access.visibility,
-        ownerSubjectId: access.visibility === "private" ? viewer.subjectId : null,
-        organizationAccess: access.organizationAccess,
-        editAccess: request.editAccess,
-        ...(ownModel ?? {}),
-        name: request.name,
-        description: request.description,
-        avatar: request.avatar,
-        instructions: request.instructions,
-        firstMessage: request.firstMessage,
-        memoryEnabled: request.memoryEnabled,
-        toolPermissions: request.toolPermissions,
-        skills: request.skills,
-        repositories,
-        cloudIdentities: cloudIdentities.cloudIdentities,
-        templateKey,
-        origin: "app",
-        sourceSessionId: request.sourceSessionId,
-        createdBySubjectId: viewer.subjectId,
-        maxPerWorkspace: AGENTS_PER_WORKSPACE_MAX,
-      });
+      created = await createAgent(
+        db,
+        home,
+        {
+          ...(options.id ? { id: options.id } : {}),
+          visibility: access.visibility,
+          ownerSubjectId: access.visibility === "private" ? viewer.subjectId : null,
+          organizationAccess: access.organizationAccess,
+          editAccess: request.editAccess,
+          ...(ownModel ?? {}),
+          name: request.name,
+          description: request.description,
+          avatar: request.avatar,
+          instructions: request.instructions,
+          firstMessage: request.firstMessage,
+          memoryEnabled: request.memoryEnabled,
+          toolPermissions: request.toolPermissions,
+          skills: request.skills,
+          repositories,
+          cloudIdentities: cloudIdentities.cloudIdentities,
+          templateKey,
+          origin: "app",
+          sourceSessionId: request.sourceSessionId,
+          createdBySubjectId: viewer.subjectId,
+          maxPerWorkspace: AGENTS_PER_WORKSPACE_MAX,
+        },
+        options.claim ? { claim: options.claim } : {},
+      );
     } catch (error) {
       if (error instanceof AgentLimitError) {
         throw agentError(409, "agent_limit_reached", error.message);
@@ -1163,6 +1171,10 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       }
     }
     const { choice } = record;
+    // Everything below is for this revision's choice and plan, and lands
+    // only while the setup is still at it: an edit accepted meanwhile (after
+    // a failed view reopened the choice) wins, and this Turn on adds nothing.
+    const { revision } = record;
     const agentId = agentSetupAgentId(sessionId);
     let agent = await getAgent(db, context.home, agentId);
     let agentCreated = false;
@@ -1198,14 +1210,36 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
             sourceSessionId: sessionId,
           }),
           template.key,
-          { id: agentId },
+          {
+            id: agentId,
+            // Added with its agent, in one transaction, or neither is.
+            claim: (tx) =>
+              setSessionAgentSetupFields(tx, {
+                workspaceId: context.home.workspaceId,
+                sessionId,
+                set: { agentAdded: true, activatedRevision: revision },
+                expect: { revision, agentAdded: false },
+              }),
+          },
         );
       } catch (error) {
+        if (error instanceof AgentClaimLostError) {
+          // Changed since it was read, or (at the same revision) its agent
+          // was added and removed since.
+          const now = (await requireSetupChat(c, context, true)).record;
+          if (now.revision === revision && now.agentAdded) {
+            throw setupError(
+              409,
+              "agent_setup_agent_removed",
+              "This setup's agent was removed. Start a new setup to add it again.",
+            );
+          }
+          throw conflict();
+        }
         // The agent couldn't be added (for example a chosen repository the
         // person can't use): unfix the choice so it can be changed and turned
-        // on again, unless another view has added the agent meanwhile (which
-        // fixes it again when it notes the agent). If it was saved before a
-        // later step failed, note it instead, so the choice stays fixed.
+        // on again, unless another view has added the agent meanwhile. If it
+        // was saved before a later step failed, its claim noted it already.
         if (record.activatedRevision !== null) {
           const exists = await getAgent(db, context.home, agentId).catch(() => undefined);
           if (exists === null) {
@@ -1216,10 +1250,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
               { activatedRevision: record.activatedRevision, agentAdded: false },
             ).catch(() => false);
           } else if (exists) {
-            await saveSetup(context, sessionId, {
-              agentAdded: true,
-              activatedRevision: record.activatedRevision,
-            }).catch(() => false);
+            // Open views read it again (best effort: they also read it on focus).
+            await saveSetup(context, sessionId, {}).catch(() => false);
           }
         }
         throw error;
@@ -1227,13 +1259,22 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       agent = added.agent;
       agentCreated = added.created;
     }
-    // Noting the agent also fixes the choice, in case a failed view unfixed it meanwhile.
-    const marks: Record<string, unknown> = record.agentAdded
-      ? {}
-      : { agentAdded: true, activatedRevision: record.activatedRevision ?? record.revision };
-    if (Object.keys(marks).length > 0) {
-      await saveSetup(context, sessionId, marks);
-      record = { ...record, ...marks };
+    if (agentCreated) {
+      record = { ...record, agentAdded: true, activatedRevision: revision };
+      // Open views read the setup again (best effort: they also read it on focus).
+      await saveSetup(context, sessionId, {}).catch(() => false);
+    } else if (!record.agentAdded) {
+      // Added by another view: this one goes on only for the same revision
+      // (noting it, for an agent added without its note). Once noted, the
+      // setup can't change, so its trigger below comes from this choice.
+      const noted = await saveSetup(
+        context,
+        sessionId,
+        { agentAdded: true, activatedRevision: revision },
+        { revision },
+      );
+      if (!noted) throw conflict();
+      record = { ...record, agentAdded: true, activatedRevision: revision };
     }
     let triggerCreated = false;
     let triggerError: { message: string; code?: string } | null = null;

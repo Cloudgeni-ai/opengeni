@@ -579,6 +579,16 @@ export async function createAgent(
   db: Database,
   home: AgentHome,
   input: CreateAgentInput,
+  options: {
+    /**
+     * Runs only when the agent is about to be inserted, under the
+     * workspace's agent lock and in the insert's transaction: false adds
+     * nothing (AgentClaimLostError), so whatever it writes commits with the
+     * agent or not at all. Database writes only: the transaction may run it
+     * again.
+     */
+    claim?: (tx: Database) => Promise<boolean>;
+  } = {},
 ): Promise<{ agent: AgentRecord; created: boolean }> {
   return await withRlsContext(db, home, async (tx) => {
     await lockAgentsOfWorkspace(tx, home);
@@ -589,8 +599,17 @@ export async function createAgent(
     if ((await countAgents(tx, home)) >= input.maxPerWorkspace) {
       throw new AgentLimitError(input.maxPerWorkspace);
     }
+    if (options.claim && !(await options.claim(tx))) throw new AgentClaimLostError();
     return { agent: await insertAgentRows(tx, home, input), created: true };
   }).catch((error: unknown) => privateOwnerRefusal(error, input.visibility));
+}
+
+/** createAgent's `claim` no longer held: nothing was added. */
+export class AgentClaimLostError extends Error {
+  readonly name = "AgentClaimLostError";
+  constructor() {
+    super("What this agent was added for changed before it was added.");
+  }
 }
 
 export type AgentPatch = {

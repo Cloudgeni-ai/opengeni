@@ -89,6 +89,48 @@ function holdNextScheduleSync(): {
   return { started, settle };
 }
 
+/**
+ * Holds every agent insert of a workspace (createAgent's workspace lock)
+ * until released, so a Turn on can be stopped where it adds its agent.
+ */
+async function holdAgentInserts(workspaceId: string): Promise<() => Promise<void>> {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let locked!: () => void;
+  const held = new Promise<void>((resolve) => (locked = resolve));
+  const done = shared!.admin.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${`agents:${workspaceId}`}, 0))`;
+    locked();
+    await released;
+  });
+  await held;
+  return async () => {
+    release();
+    await done;
+  };
+}
+
+/** Waits until `count` agent inserts are waiting on a held workspace. */
+async function agentInsertsWaiting(count: number): Promise<void> {
+  for (let attempt = 0; attempt < 800; attempt += 1) {
+    const [waiting] = await shared!.admin<{ n: number }[]>`
+      select count(*)::int as n from pg_stat_activity
+      where wait_event_type = 'Lock' and wait_event = 'advisory'
+        and query like '%pg_advisory_xact_lock%'`;
+    if (waiting!.n >= count) return;
+    await Bun.sleep(25);
+  }
+  throw new Error(`fewer than ${count} Turn ons reached their agent insert`);
+}
+
+/** What a Turn on whose agent couldn't be added writes: the choice open again. */
+async function reopenAsFailedTurnOn(sessionId: string): Promise<void> {
+  await shared!.admin`
+    update sessions
+    set metadata = jsonb_set(metadata, '{agentSetup,activatedRevision}', 'null'::jsonb)
+    where id = ${sessionId}`;
+}
+
 async function freshWorkspace(name: string): Promise<Workspace> {
   const admin = shared!.admin;
   const [account] = await admin<{ id: string }[]>`
@@ -1528,6 +1570,277 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(reopened.status, JSON.stringify(reopened.json)).toBe(200);
   });
+
+  test("an edit accepted while a Turn on adds its agent wins, and that Turn on adds nothing", async () => {
+    if (!shared) return;
+    const choice = { when: schedule, tools: ["linear.app"], repositories: [] };
+    const linear = { connector: "linear.app", tool: "*", permission: "allow" };
+    const edits: {
+      what: string;
+      body: Record<string, unknown>;
+      plan: string | null;
+      check: (agent: any, setup: any) => void;
+    }[] = [
+      {
+        what: "access",
+        body: { choice: { ...choice, tools: [] } },
+        plan: null,
+        check: (agent, setup) => {
+          expect(setup.choice.tools).toEqual([]);
+          expect(agent.toolPermissions).not.toContainEqual(linear);
+        },
+      },
+      {
+        what: "plan",
+        body: { plan: "Close duplicates only." },
+        plan: "Close duplicates only.",
+        check: (agent, setup) => {
+          expect(setup.plan).toBe("Close duplicates only.");
+          expect(agent.instructions).toContain("Close duplicates only.");
+        },
+      },
+      {
+        what: "schedule",
+        body: {
+          choice: {
+            ...choice,
+            when: {
+              kind: "schedule",
+              cadence: { rule: { frequency: "daily" }, timeZone: "America/New_York" },
+            },
+          },
+        },
+        plan: null,
+        check: (_agent, setup) => {
+          expect(setup.choice.when.cadence.timeZone).toBe("America/New_York");
+        },
+      },
+    ];
+    for (const edit of edits) {
+      const workspace = await freshWorkspace(`agent setup edit during turn on ${edit.what}`);
+      await member(workspace, "user:alice");
+      const alice = await bearer(workspace, "user:alice");
+      const chat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+      const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+
+      // A Turn on reaches its agent insert with revision 0's choice; another
+      // one beside it fails and reopens the choice, and the person changes it.
+      const release = await holdAgentInserts(workspace.workspaceId);
+      let stale: Promise<Awaited<ReturnType<typeof call>>>;
+      try {
+        stale = call(alice, "POST", `${path}/activate`, { expectedRevision: 0, trigger });
+        await agentInsertsWaiting(1);
+        expect((await call(alice, "GET", path)).json.setup.active).toBe(true);
+        await reopenAsFailedTurnOn(chat);
+        const edited = await call(alice, "PUT", path, { expectedRevision: 0, ...edit.body });
+        expect(edited.status, `${edit.what}: ${JSON.stringify(edited.json)}`).toBe(200);
+        expect(edited.json.setup.revision).toBe(1);
+      } finally {
+        await release();
+      }
+      // The edit won: the Turn on for revision 0 adds no agent and no
+      // trigger, and says to read the setup again.
+      const refused = await stale;
+      expect(refused.status, `${edit.what}: ${JSON.stringify(refused.json)}`).toBe(409);
+      expect(refused.json.error).toMatchObject({
+        retryable: false,
+        details: { code: "agent_setup_revision_conflict" },
+      });
+      const reported = await call(alice, "GET", path);
+      expect(reported.json.setup).toMatchObject({
+        revision: 1,
+        active: false,
+        agentAdded: false,
+        triggerAdded: false,
+      });
+      expect(
+        await shared.admin`select id from agents where workspace_id = ${workspace.workspaceId}`,
+      ).toHaveLength(0);
+      // Tried again, it reads the setup again first.
+      const retried = await call(alice, "POST", `${path}/activate`, {
+        expectedRevision: 0,
+        trigger,
+      });
+      expect(retried.status).toBe(409);
+      expect(retried.json.error.retryable).toBe(false);
+
+      // Turned on at the new revision, the agent and the setup agree.
+      const on = await call(alice, "POST", `${path}/activate`, {
+        expectedRevision: 1,
+        trigger,
+        ...(edit.plan ? { plan: edit.plan } : {}),
+      });
+      expect(on.status, `${edit.what}: ${JSON.stringify(on.json)}`).toBe(200);
+      expect(on.json).toMatchObject({
+        agentCreated: true,
+        triggerCreated: true,
+        setup: { revision: 1, active: true, agentAdded: true, triggerAdded: true },
+      });
+      edit.check(on.json.agent, on.json.setup);
+    }
+  }, 120_000);
+
+  test("Turn ons at once, or one behind a newer revision, agree on one agent from the newest choice", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup turn ons at once");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const choice = { when: schedule, tools: ["linear.app"], repositories: [] };
+    const linear = { connector: "linear.app", tool: "*", permission: "allow" };
+
+    // Two at once, both held at the agent insert: one agent, one trigger.
+    const both = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    const bothPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${both}/agent-setup`;
+    let release = await holdAgentInserts(workspace.workspaceId);
+    let pressed: Promise<Awaited<ReturnType<typeof call>>>[];
+    try {
+      pressed = [0, 1].map(() =>
+        call(alice, "POST", `${bothPath}/activate`, { expectedRevision: 0, trigger }),
+      );
+      await agentInsertsWaiting(2);
+    } finally {
+      await release();
+    }
+    const results = await Promise.all(pressed);
+    for (const result of results) expect(result.status, JSON.stringify(result.json)).toBe(200);
+    expect(results.map((result) => result.json.agentCreated).sort()).toEqual([false, true]);
+    expect((await call(alice, "GET", bothPath)).json.setup).toMatchObject({
+      revision: 0,
+      active: true,
+      agentAdded: true,
+      triggerAdded: true,
+    });
+    expect(
+      await shared.admin`select id from scheduled_tasks where workspace_id = ${workspace.workspaceId}`,
+    ).toHaveLength(1);
+
+    // A Turn on for revision 0 and one for revision 1, after the choice was
+    // reopened and changed, wait at the insert: whichever goes first, only
+    // revision 1's agent and trigger are added.
+    const behind = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    const behindPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${behind}/agent-setup`;
+    release = await holdAgentInserts(workspace.workspaceId);
+    let stale: Promise<Awaited<ReturnType<typeof call>>>;
+    let current: Promise<Awaited<ReturnType<typeof call>>>;
+    try {
+      stale = call(alice, "POST", `${behindPath}/activate`, { expectedRevision: 0, trigger });
+      await agentInsertsWaiting(1);
+      await reopenAsFailedTurnOn(behind);
+      const edited = await call(alice, "PUT", behindPath, {
+        expectedRevision: 0,
+        choice: { ...choice, tools: [] },
+      });
+      expect(edited.status, JSON.stringify(edited.json)).toBe(200);
+      current = call(alice, "POST", `${behindPath}/activate`, { expectedRevision: 1, trigger });
+      await agentInsertsWaiting(2);
+    } finally {
+      await release();
+    }
+    const [staleResult, currentResult] = await Promise.all([stale, current]);
+    expect(staleResult.status, JSON.stringify(staleResult.json)).toBe(409);
+    expect(staleResult.json.error.details.code).toBe("agent_setup_revision_conflict");
+    expect(currentResult.status, JSON.stringify(currentResult.json)).toBe(200);
+    expect(currentResult.json.agent.toolPermissions).not.toContainEqual(linear);
+    const reported = (await call(alice, "GET", behindPath)).json.setup;
+    expect(reported).toMatchObject({
+      revision: 1,
+      active: true,
+      agentAdded: true,
+      triggerAdded: true,
+      choice: { tools: [] },
+    });
+    const behindTasks = await shared.admin<{ id: string }[]>`
+      select id::text from scheduled_tasks
+      where workspace_id = ${workspace.workspaceId} and id = ${reported.triggerTaskId}`;
+    expect(behindTasks).toHaveLength(1);
+    expect(
+      await shared.admin`select id from scheduled_tasks where workspace_id = ${workspace.workspaceId}`,
+    ).toHaveLength(2);
+    // Again, at the newest revision: the same agent and trigger.
+    const again = await call(alice, "POST", `${behindPath}/activate`, {
+      expectedRevision: 1,
+      trigger,
+    });
+    expect(again.status, JSON.stringify(again.json)).toBe(200);
+    expect(again.json).toMatchObject({ agentCreated: false, triggerCreated: false });
+
+    // Behind a revision that another Turn on has already noted as added: the
+    // stale one says the setup changed, not that its agent was removed.
+    const overtaken = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    const overtakenPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${overtaken}/agent-setup`;
+    release = await holdAgentInserts(workspace.workspaceId);
+    let overtakenStale: Promise<Awaited<ReturnType<typeof call>>>;
+    try {
+      overtakenStale = call(alice, "POST", `${overtakenPath}/activate`, {
+        expectedRevision: 0,
+        trigger,
+      });
+      await agentInsertsWaiting(1);
+      await reopenAsFailedTurnOn(overtaken);
+      const edited = await call(alice, "PUT", overtakenPath, {
+        expectedRevision: 0,
+        choice: { ...choice, tools: [] },
+      });
+      expect(edited.status, JSON.stringify(edited.json)).toBe(200);
+      // What a Turn on at revision 1 notes with its agent.
+      await shared.admin`
+        update sessions
+        set metadata = jsonb_set(metadata, '{agentSetup}',
+          (metadata -> 'agentSetup') || '{"agentAdded": true, "activatedRevision": 1}'::jsonb)
+        where id = ${overtaken}`;
+    } finally {
+      await release();
+    }
+    const overtakenResult = await overtakenStale;
+    expect(overtakenResult.status, JSON.stringify(overtakenResult.json)).toBe(409);
+    expect(overtakenResult.json.error.details.code).toBe("agent_setup_revision_conflict");
+
+    // Reopened by a view that failed, but not changed: the Turn on still
+    // adds its agent, and open views hear of it. Here in an Only me chat.
+    const reopened = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { ...choice, when: { kind: "manual" } },
+    });
+    const [membership] = await shared.admin<{ id: string }[]>`
+      select id::text from organization_memberships
+      where account_id = ${workspace.accountId} and subject_id = 'user:alice'`;
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private', owner_subject_id = 'user:alice',
+        owner_organization_membership_id = ${membership!.id} where id = ${reopened}`;
+    });
+    const reopenedPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${reopened}/agent-setup`;
+    const changes = async () =>
+      (
+        await shared!.admin<{ count: number }[]>`
+          select count(*)::int as count from session_events
+          where session_id = ${reopened} and type = 'session.agent_setup.changed'`
+      )[0]!.count;
+    release = await holdAgentInserts(workspace.workspaceId);
+    let resumed: Promise<Awaited<ReturnType<typeof call>>>;
+    let changesBefore: number;
+    try {
+      resumed = call(alice, "POST", `${reopenedPath}/activate`, { expectedRevision: 0 });
+      await agentInsertsWaiting(1);
+      await reopenAsFailedTurnOn(reopened);
+      changesBefore = await changes();
+    } finally {
+      await release();
+    }
+    const resumedResult = await resumed;
+    expect(resumedResult.status, JSON.stringify(resumedResult.json)).toBe(200);
+    expect(resumedResult.json).toMatchObject({
+      agentCreated: true,
+      setup: { revision: 0, active: true, agentAdded: true },
+    });
+    expect((await call(alice, "GET", reopenedPath)).json.setup).toMatchObject({
+      revision: 0,
+      active: true,
+      agentAdded: true,
+    });
+    expect(await changes()).toBeGreaterThan(changesBefore);
+  }, 120_000);
 
   test("a Turn on that fails after adding its agent keeps the choice fixed", async () => {
     if (!shared) return;
