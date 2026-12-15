@@ -123,6 +123,9 @@ const encoder = new TextEncoder();
 // Keep one RPC reply comfortably below the agent's negotiated 1 MiB payload
 // ceiling. `fsRead` is ranged, so larger logical reads are assembled here.
 const SELFHOSTED_FS_READ_CHUNK_BYTES = 512 * 1024;
+// Ranged reads of one file keep this many chunk requests in flight, so a large
+// file costs about one round trip per window instead of one per chunk.
+const SELFHOSTED_FS_READ_WINDOW = 4;
 const SELFHOSTED_PLACEMENT_PRIVATE_PREFIX = "/tmp/opengeni-private/";
 const SELFHOSTED_PLACEMENT_PRIVATE_MAX_BYTES = 128 * 1024;
 // Private files (secretfile values up to the vault's 256 KiB file limit) stay
@@ -2397,25 +2400,68 @@ export class SelfhostedSession {
     const chunks: Uint8Array[] = [];
     let offset = 0;
     let totalSize = Number.POSITIVE_INFINITY;
-
-    while (offset < requestedBytes && offset < totalSize) {
-      const remaining = Math.min(requestedBytes - offset, SELFHOSTED_FS_READ_CHUNK_BYTES);
-      const result = await this.call({
-        $case: "fsRead",
-        fsRead: {
-          path,
-          offset: String(offset),
-          length: String(remaining),
-          runAs: args.runAs ?? "",
+    // One logical read is one admitted operation: its chunks thread the same
+    // admission snapshot through `call`, which still re-admits before any retry.
+    const admitted = await this.admitOperation(false);
+    const readChunk = (chunkOffset: number, length: number) =>
+      this.call(
+        {
+          $case: "fsRead",
+          fsRead: {
+            path,
+            offset: String(chunkOffset),
+            length: String(length),
+            runAs: args.runAs ?? "",
+          },
         },
-      });
-      if (result.$case !== "fsRead") {
-        throw new Error(`selfhosted readFile: unexpected result ${result.$case}`);
+        this.timeoutMs,
+        admitted,
+      );
+    // Chunks after the first are prefetched at the offsets a full read would
+    // reach. The loop below still consumes them strictly in order with the
+    // same checks as a sequential read; a short or empty chunk discards the
+    // remaining prefetches and the read continues from the real offset.
+    // A prefetched reply that fails is observed at once (never an unhandled
+    // rejection) and still surfaces when the loop awaits it.
+    const prefetched = new Map<number, { length: number; reply: ReturnType<typeof readChunk> }>();
+    const prefetchFrom = (nextOffset: number) => {
+      const end = Math.min(requestedBytes, totalSize);
+      for (
+        let chunkOffset = nextOffset;
+        chunkOffset < end && prefetched.size < SELFHOSTED_FS_READ_WINDOW;
+        chunkOffset += SELFHOSTED_FS_READ_CHUNK_BYTES
+      ) {
+        if (prefetched.has(chunkOffset)) continue;
+        const length = Math.min(requestedBytes - chunkOffset, SELFHOSTED_FS_READ_CHUNK_BYTES);
+        const reply = readChunk(chunkOffset, length);
+        reply.catch(() => undefined);
+        prefetched.set(chunkOffset, { length, reply });
       }
-      totalSize = safeWireSize(result.fsRead.totalSize, "selfhosted file size");
-      if (result.fsRead.content.byteLength === 0) break;
-      chunks.push(result.fsRead.content);
-      offset += result.fsRead.content.byteLength;
+    };
+
+    try {
+      while (offset < requestedBytes && offset < totalSize) {
+        const remaining = Math.min(requestedBytes - offset, SELFHOSTED_FS_READ_CHUNK_BYTES);
+        const pending = prefetched.get(offset);
+        prefetched.delete(offset);
+        const reply =
+          pending && pending.length === remaining ? pending.reply : readChunk(offset, remaining);
+        const result = await reply;
+        if (result.$case !== "fsRead") {
+          throw new Error(`selfhosted readFile: unexpected result ${result.$case}`);
+        }
+        totalSize = safeWireSize(result.fsRead.totalSize, "selfhosted file size");
+        if (result.fsRead.content.byteLength === 0) break;
+        chunks.push(result.fsRead.content);
+        offset += result.fsRead.content.byteLength;
+        if (result.fsRead.content.byteLength === remaining) {
+          prefetchFrom(offset);
+        } else {
+          prefetched.clear();
+        }
+      }
+    } finally {
+      prefetched.clear();
     }
 
     const content = new Uint8Array(offset);

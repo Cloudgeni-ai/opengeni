@@ -3,4 +3,7 @@
 "@opengeni/worker-bundle": patch
 ---
 
-Large shell outputs reach the model faster. Cutting `exec_command` output down to its token budget used to encode every character separately, which cost about 0.15 seconds of worker CPU per MB of output (a 10 MB `cat` spent over a second there). It now takes one linear pass, about 7 ms per MB, and returns exactly the same text as before. Set `OPENGENI_SANDBOX_SDK_OUTPUT_TRUNCATION=1` to switch back to the previous implementation.
+Large shell outputs and large file reads reach the model faster.
+
+- Cutting `exec_command` output down to its token budget used to encode every character separately, which cost about 0.15 seconds of worker CPU per MB of output (a 10 MB `cat` spent over a second there). It now takes one linear pass, about 7 ms per MB, and returns exactly the same text as before. Set `OPENGENI_SANDBOX_SDK_OUTPUT_TRUNCATION=1` to switch back to the previous implementation.
+- Reading a file larger than 512 KB from a compute sandbox or Connected Machine (`view_image`, `apply_patch`, downloads) used one round trip per 512 KB chunk, one after another, each with its own admission check. A read is now admitted once and keeps up to four chunk requests in flight; the bytes, their order and the handling of a file that changes during the read are unchanged.
