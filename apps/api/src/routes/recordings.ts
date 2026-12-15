@@ -2160,7 +2160,8 @@ export function registerRecordingRoutes(
   /**
    * A grant to stream one track of a recording being captured to a live
    * model. The client connects to the provider itself; the grant carries a
-   * single-use credential, never the workspace's key.
+   * short-lived credential (single-use for ElevenLabs, a URL presigned for
+   * a minute for Amazon Transcribe), never the workspace's key.
    */
   app.post(`${base}/:recordingId/live-session`, async (c) => {
     await requireAiProcessingConsent(c, deps);

@@ -35,8 +35,13 @@ export const AWS_TRANSCRIBE_STREAMING_MODEL = "transcribe-streaming";
 
 /** One hour of audio is TranscribeAudio's limit; a request stuck for this long has failed. */
 const AWS_TRANSCRIBE_REQUEST_TIMEOUT_MILLISECONDS = 30 * 60 * 1_000;
-/** AWS accepts a presigned streaming URL for at most 300 seconds. */
-const AWS_TRANSCRIBE_STREAMING_URL_SECONDS = 300;
+/**
+ * How long a presigned streaming URL opens new streams (AWS allows up to
+ * 300 seconds). The recorder connects as soon as it has the grant and asks
+ * for a new one to reconnect, so a short window only narrows what a leaked
+ * URL can open; an open stream keeps running past it.
+ */
+const AWS_TRANSCRIBE_STREAMING_URL_SECONDS = 60;
 const LIVE_SAMPLE_RATE = 16_000;
 
 /** The base languages TranscribeAudio takes (its `SyncLanguage`). */

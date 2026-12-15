@@ -18,8 +18,10 @@ deployment that doesn't set its region is unchanged.
   (up to 30) when the recording asks for it.
 - **The live transcript** (`aws-transcribe/transcribe-streaming`) streams
   from the recording device straight to Transcribe's WebSocket streaming
-  API, as 16 kHz PCM. The server presigns a URL that is valid for 5 minutes
-  and hands it to the device, so the device never holds AWS credentials.
+  API, as 16 kHz PCM. The server presigns a URL that opens a stream for one
+  minute and hands it to the device, so the device never holds AWS
+  credentials. A stream it opened keeps running; reconnecting asks for a
+  new URL.
   Partial results show as the person speaks, and final results are saved
   with the recording's times.
 

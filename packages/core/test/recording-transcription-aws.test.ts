@@ -413,7 +413,7 @@ describe("Amazon Transcribe live sessions", () => {
     );
     expect(grant.protocol).toBe("aws.transcribe_streaming");
     expect(grant.audio).toEqual({ encoding: "pcm_s16le", sampleRate: 16_000 });
-    expect(grant.expiresAt.toISOString()).toBe("2026-12-15T08:05:00.000Z");
+    expect(grant.expiresAt.toISOString()).toBe("2026-12-15T08:01:00.000Z");
     const url = new URL(grant.url);
     expect(`${url.protocol}//${url.host}${url.pathname}`).toBe(
       "wss://transcribestreaming.eu-west-1.amazonaws.com:8443/stream-transcription-websocket",
@@ -425,7 +425,7 @@ describe("Amazon Transcribe live sessions", () => {
       "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
       "X-Amz-Credential": "AKIDEXAMPLE/20261215/eu-west-1/transcribe/aws4_request",
       "X-Amz-Date": "20261215T080000Z",
-      "X-Amz-Expires": "300",
+      "X-Amz-Expires": "60",
       "X-Amz-SignedHeaders": "host",
       "X-Amz-Security-Token": "session-token/with+chars=",
     });

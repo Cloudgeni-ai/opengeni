@@ -608,7 +608,7 @@ Opengeni, and the workspace's provider key never reaches the device:
      WebRTC offer to `webrtcUrl` and sends the track itself; a client whose
      WebSocket takes headers (React Native) opens `url` and sends PCM.
    - `aws.transcribe_streaming`: `url` is presigned with the deployment's AWS
-     identity for 5 minutes. The device sends PCM in binary AWS event-stream
+     identity for one minute. The device sends PCM in binary AWS event-stream
      `AudioEvent` frames and reads `TranscriptEvent` frames back
      ([Amazon Transcribe](./amazon-transcribe.md)).
 2. The device connects and sends audio in tenths of a second. A dropped

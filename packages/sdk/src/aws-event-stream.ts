@@ -102,17 +102,33 @@ export function decodeEventStreamMessages(frame: Uint8Array): EventStreamMessage
     let intact = true;
     while (offset < headersEnd) {
       const nameLength = frame[offset++]!;
+      // A header that runs past the headers is damaged, whatever its checksums say.
+      if (offset + nameLength + 1 > headersEnd) {
+        intact = false;
+        break;
+      }
       const name = decoder.decode(frame.subarray(offset, offset + nameLength));
       offset += nameLength;
       const type = frame[offset++]!;
       if (type === 6 || type === STRING_HEADER) {
+        if (offset + 2 > headersEnd) {
+          intact = false;
+          break;
+        }
         const length = view.getUint16(offset);
         offset += 2;
+        if (offset + length > headersEnd) {
+          intact = false;
+          break;
+        }
         if (type === STRING_HEADER) {
           headers[name] = decoder.decode(frame.subarray(offset, offset + length));
         }
         offset += length;
-      } else if (type in FIXED_HEADER_LENGTHS) {
+      } else if (
+        type in FIXED_HEADER_LENGTHS &&
+        offset + FIXED_HEADER_LENGTHS[type]! <= headersEnd
+      ) {
         if (type === 0 || type === 1) headers[name] = type === 0;
         offset += FIXED_HEADER_LENGTHS[type]!;
       } else {

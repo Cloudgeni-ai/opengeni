@@ -1355,7 +1355,7 @@ export type CreateRecordingLiveSessionRequest = z.infer<typeof CreateRecordingLi
  * A grant to stream one track to a live model. Connect before `expiresAt`,
  * and ask for a new session to reconnect. For `elevenlabs.scribe_realtime`,
  * `url` carries the single-use credential and the audio format, and for
- * `aws.transcribe_streaming` its presigned signature; for `openai.realtime`,
+ * `aws.transcribe_streaming` its short-lived presigned signature; for `openai.realtime`,
  * the credential is `token` (see {@link RecordingLiveProtocol}).
  */
 export const RecordingLiveSession = /* @__PURE__ */ defineSchema(() =>

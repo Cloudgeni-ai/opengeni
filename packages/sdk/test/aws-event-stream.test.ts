@@ -76,4 +76,25 @@ describe("AWS event stream", () => {
     expect(decodeEventStreamMessages(damaged)).toEqual([]);
     expect(decodeEventStreamMessages(bytes("00000010"))).toEqual([]);
   });
+
+  test("a frame whose checksums hold but whose headers overrun yields nothing", () => {
+    // One string header whose value length runs past the headers.
+    for (const headers of [
+      new Uint8Array([1, 0x61, 7, 0x00, 0x20]),
+      // A name longer than the headers.
+      new Uint8Array([9, 0x61]),
+      // A fixed-size value cut short.
+      new Uint8Array([1, 0x61, 4, 0x00]),
+    ]) {
+      const total = 12 + headers.length + 4;
+      const message = new Uint8Array(total);
+      const view = new DataView(message.buffer);
+      view.setUint32(0, total);
+      view.setUint32(4, headers.length);
+      view.setUint32(8, crc32(message.subarray(0, 8)));
+      message.set(headers, 12);
+      view.setUint32(total - 4, crc32(message.subarray(0, total - 4)));
+      expect(decodeEventStreamMessages(message)).toEqual([]);
+    }
+  });
 });
