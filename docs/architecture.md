@@ -1522,11 +1522,12 @@ semantics. Embedded API/core/worker hosts preserve these boundaries.
 
 Console appearance: `packages/react/src/app/lib/appearance.tsx`; pre-paint bootstrap: `apps/web/index.html`.
 Managed/broker sign-in: `apps/web/src/components/signed-out-page.tsx`; authentication unchanged.
-Its general pitch follows the form's tab (`signed-out-mode.ts`): Sign up (where `?mode=signup`
-lands) leads with the engineering jobs, Sign in only says "Pick up where you left off.". The
-broker panel reports Sign up only while its registration form is open. Below 721px Sign up shows
-only a smaller headline above the form, and a mouse or trackpad focuses the first field without
-scrolling the headline away.
+Its general pitch is the same on Sign in and Sign up (only the form changes): one headline and
+the three engineering jobs. Below 721px it shows only a smaller headline above the form, and a
+mouse or trackpad focuses the first field without scrolling the headline away. The page has no
+Appearance control: while it shows, `useSystemAppearance` follows the system's light or dark
+without changing the saved choice, which comes back after signing in. A host theme (Excel) still
+wins.
 Workspace management: `packages/react/src/app/lib/workspace-management-location.tsx`; lazy settings
 shell: `components/settings/workspace-settings-shell.tsx`, loaded only for management
 destinations.

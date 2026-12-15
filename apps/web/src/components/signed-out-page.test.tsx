@@ -5,7 +5,7 @@ import { SignedOutPage } from "./signed-out-page";
 
 test("Sign up (Start free lands on it) leads with the engineering jobs around the existing form", () => {
   const html = renderToStaticMarkup(
-    <SignedOutPage initialMode="signup">
+    <SignedOutPage>
       <ManagedAuthPanel
         initialMode="signup"
         presentation="embedded"
@@ -42,10 +42,12 @@ test("Sign up (Start free lands on it) leads with the engineering jobs around th
   expect(html).toContain("Continue with Google");
   expect(html).toContain("Continue with GitHub");
   expect(html).toContain("managed-auth-email");
-  expect(html).toContain("Appearance");
+  // The page follows the system's light or dark: no Appearance menu, and no footer slogan.
+  expect(html).not.toContain("Appearance");
+  expect(html).not.toContain("One workspace.");
 });
 
-test("Sign in, the default, is only a way back in", () => {
+test("Sign in, the default, shows the same pitch; only the form differs", () => {
   const html = renderToStaticMarkup(
     <SignedOutPage>
       <ManagedAuthPanel
@@ -56,20 +58,24 @@ test("Sign in, the default, is only a way back in", () => {
       />
     </SignedOutPage>,
   );
-  expect(html).toContain("Pick up");
-  expect(html).toContain("where you left off.");
-  expect(html).not.toContain("Always-on agents");
+  expect(html).toMatch(
+    /<h1 id="signed-out-heading" class="text-\[32px\] tracking-\[-1px\] [^"]*font-display[^"]*">Always-on agents for your engineering team\. You decide what they can do\.<\/h1>/,
+  );
+  expect(html).not.toContain("Pick up");
   expect(html).not.toContain("Hand off real work.");
-  // No pitch: no lead and no list of jobs.
-  expect(html).not.toContain("<ul");
-  expect(html).not.toContain("<li");
+  expect(html).toContain('<ul class="mt-8 space-y-4 hidden min-[721px]:block">');
+  expect(html).toContain("Investigates alerts and finds the cause");
+  expect(html).toContain("Finds wasted spend and slow builds");
+  expect(html).toContain("Reviews pull requests");
+  expect(html.match(/<li\b/g)).toHaveLength(3);
   expect(html.match(/<h1\b/g)).toHaveLength(1);
   expect(html).toContain('<h2 class="text-base font-semibold">Sign in</h2>');
   expect(html).toContain("Continue with Google");
   expect(html).toContain("Continue with GitHub");
   expect(html).toContain("managed-auth-email");
   expect(html).toContain("Forgot password?");
-  expect(html).toContain("Appearance");
+  expect(html).not.toContain("Appearance");
+  expect(html).not.toContain("One workspace.");
   expect(html).toContain("min-h-0 flex-1 overflow-y-auto");
   expect(html).not.toContain("max-w-sm");
 });
@@ -196,5 +202,27 @@ test("on Opengeni Console's host, sign-in is Console's own", () => {
   expect(html).toContain("Your users&#x27; questions and answers");
   expect(html).not.toContain("Hand off real work.");
   expect(html).not.toContain("One workspace.");
+  expect(html).toContain("For teams that build with Opengeni.");
   expect(html).toContain("Forgot password?");
+});
+
+test("the pitch and header are the same on Sign in and Sign up", () => {
+  const page = (mode: "signin" | "signup") =>
+    renderToStaticMarkup(
+      <SignedOutPage>
+        <ManagedAuthPanel
+          presentation="embedded"
+          initialMode={mode}
+          onSubmit={async () => undefined}
+        />
+      </SignedOutPage>,
+    );
+  const around = (html: string) =>
+    html.replace(/<div class="w-full min-w-0 justify-self-center[\s\S]*<\/footer>/, "");
+  const signIn = page("signin");
+  const signUp = page("signup");
+  expect(signIn).toContain('<h2 class="text-base font-semibold">Sign in</h2>');
+  expect(signUp).toContain('<h2 class="text-base font-semibold">Create account</h2>');
+  expect(around(signIn)).toBe(around(signUp));
+  expect(around(signIn)).toContain("Always-on agents for your engineering team.");
 });

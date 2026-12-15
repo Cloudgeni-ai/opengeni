@@ -651,10 +651,10 @@ function OnboardingPreviewView() {
           onSocialSubmit: () => new Promise<void>(() => undefined),
         }
       : {};
-  // `&page=1` shows the form on the signed-out page, whose words follow its tab.
+  // `&page=1` shows the form on the signed-out page.
   const onPage = (mode: "signin" | "signup", panel: ReactNode) =>
     params.get("page") === "1" ? (
-      <SignedOutPage initialMode={mode}>
+      <SignedOutPage>
         <ManagedAuthPanel
           {...passkeyProps}
           {...socialProps}

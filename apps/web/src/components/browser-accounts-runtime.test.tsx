@@ -181,7 +181,7 @@ describe("signed-out browser account recovery", () => {
     }
   });
 
-  test("the page beside the broker panel says Sign up's words only while registration is open", async () => {
+  test("the page beside the broker panel keeps its pitch while registration opens and closes", async () => {
     let current = emptyBrokerProjection();
     const client: BrowserAccountsClientLike = {
       getSessionSet: async () => current,
@@ -213,7 +213,7 @@ describe("signed-out browser account recovery", () => {
         broadcastChannelName={null}
         onActorTransition={async () => undefined}
       >
-        <SignedOutPage initialMode="signup">
+        <SignedOutPage>
           <BrowserAccountsSignedOutPanel
             presentation="embedded"
             search={search}
@@ -236,15 +236,16 @@ describe("signed-out browser account recovery", () => {
       expect(heading()).toContain("Always-on agents for your engineering team.");
       expect(container.querySelectorAll("li")).toHaveLength(3);
 
+      // Only the form changes: the pitch beside it is the same on Sign in.
       await act(async () => button("Back to sign in")!.click());
       expect(container.querySelector("#managed-auth-name")).toBeNull();
-      expect(heading()).toContain("Pick up");
-      expect(container.querySelectorAll("li")).toHaveLength(0);
+      expect(heading()).toContain("Always-on agents for your engineering team.");
+      expect(container.querySelectorAll("li")).toHaveLength(3);
 
       await act(async () => button("Create an account")!.click());
       expect(heading()).toContain("Always-on agents for your engineering team.");
 
-      // With an account already in the set there is no registration: Sign in's words.
+      // With an account already in the set there is no registration; the pitch is the same.
       await act(async () => root.unmount());
       current = projection(false);
       const again = createRoot(container);
@@ -252,7 +253,7 @@ describe("signed-out browser account recovery", () => {
         await act(async () => again.render(page("?mode=signup")));
         await flush();
         expect(button("Create an account")).toBeUndefined();
-        expect(heading()).toContain("Pick up");
+        expect(heading()).toContain("Always-on agents for your engineering team.");
       } finally {
         await act(async () => again.unmount());
       }

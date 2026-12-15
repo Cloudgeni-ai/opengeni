@@ -1103,7 +1103,7 @@ test("Microsoft-only sign-up offers just Microsoft; sign-in and the first accoun
   }
 });
 
-test("the page beside the form follows its tab: Sign up's pitch, Sign in's way back in", async () => {
+test("the page beside the form is the same on Sign in and Sign up", async () => {
   const { SignedOutPage } = await import("./signed-out-page");
   const host = document.createElement("div");
   document.body.append(host);
@@ -1115,7 +1115,7 @@ test("the page beside the form follows its tab: Sign up's pitch, Sign in's way b
     // Start free lands on Sign up (?mode=signup); the page reads the same query.
     await act(async () =>
       root.render(
-        <SignedOutPage initialMode="signup">
+        <SignedOutPage>
           <ManagedAuthPanel
             presentation="embedded"
             search="?mode=signup"
@@ -1129,25 +1129,26 @@ test("the page beside the form follows its tab: Sign up's pitch, Sign in's way b
     );
     expect(host.querySelectorAll("li")).toHaveLength(3);
     await act(async () => tab("Sign in").click());
-    expect(heading()).toBe("Pick up where you left off.");
-    expect(host.querySelectorAll("li")).toHaveLength(0);
+    expect(host.querySelector("#managed-auth-name")).toBeNull();
+    expect(heading()).toBe(
+      "Always-on agents for your engineering team. You decide what they can do.",
+    );
+    expect(host.querySelectorAll("li")).toHaveLength(3);
     await act(async () => tab("Sign up").click());
     expect(heading()).toContain("Always-on agents for your engineering team.");
-    // A page that guessed the wrong tab is corrected by the form before paint.
+    // Sign in, the default, opens with the same pitch.
     await act(async () => root.unmount());
     const again = createRoot(host);
     await act(async () =>
       again.render(
         <SignedOutPage>
-          <ManagedAuthPanel
-            presentation="embedded"
-            search="?mode=signup"
-            onSubmit={async () => undefined}
-          />
+          <ManagedAuthPanel presentation="embedded" onSubmit={async () => undefined} />
         </SignedOutPage>,
       ),
     );
+    expect(host.querySelector("#managed-auth-email")).not.toBeNull();
     expect(heading()).toContain("Always-on agents for your engineering team.");
+    expect(host.querySelectorAll("li")).toHaveLength(3);
     await act(async () => again.unmount());
   } finally {
     host.remove();

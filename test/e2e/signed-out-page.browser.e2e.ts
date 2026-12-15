@@ -112,20 +112,35 @@ describe("signed-out homepage on the real app route", () => {
     return page.getByRole("heading", { level: 1 }).and(page.locator("#signed-out-heading"));
   }
 
-  async function chooseTheme(page: Page, theme: "Light" | "Dark" | "System") {
-    await page.getByRole("button", { name: "Appearance", exact: true }).click();
-    await page.getByRole("menuitemradio", { name: theme, exact: true }).click();
-    await page.keyboard.press("Escape");
-    if (theme !== "System")
-      await page.waitForFunction(
-        (value) => document.documentElement.dataset.ogTheme === value,
-        theme.toLowerCase(),
-      );
+  // The page has no Appearance menu: it shows the system's light or dark.
+  async function systemTheme(page: Page, theme: "light" | "dark") {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.waitForFunction(
+      (value) => document.documentElement.dataset.ogTheme === value,
+      theme,
+    );
+  }
+
+  // Where the pitch sits; it must not move when the form changes.
+  async function pitchBox(page: Page) {
+    const heading = (await signedOutHeading(page).boundingBox())!;
+    return {
+      text: (await signedOutHeading(page).innerText()).trim(),
+      x: heading.x,
+      y: heading.y,
+      height: heading.height,
+      jobs: await page.locator("main ul li").count(),
+    };
   }
 
   test("approved layout, appearance, social actions and recovery survive desktop/mobile", async () => {
     const context = await browser.newContext();
     try {
+      // A saved Dark from an earlier visit; signed out, the page still follows the system.
+      await context.addInitScript(() => {
+        if (!localStorage.getItem("opengeni.appearance"))
+          localStorage.setItem("opengeni.appearance", "dark");
+      });
       const posts = await installApi(context, "legacy");
       const page = await context.newPage();
       const errors: string[] = [];
@@ -134,18 +149,36 @@ describe("signed-out homepage on the real app route", () => {
       await signedOutHeading(page).waitFor();
       expect((await signedOutHeading(page).innerText()).trim()).not.toBe("");
       expect(await page.locator("h1").count()).toBe(1);
-      // Signing back in is only a way back in: no pitch list beside the form.
-      expect(await page.locator("main ul li").count()).toBe(0);
+      // Sign in shows the same pitch as Sign up: the headline and the three jobs.
+      expect(await page.locator("main ul li").count()).toBe(3);
+      expect(await page.getByRole("button", { name: "Appearance" }).count()).toBe(0);
+      // A light system wins over the saved Dark while signed out.
+      expect(await page.evaluate(() => document.documentElement.dataset.ogTheme)).toBe("light");
+      expect(await page.locator("footer").innerText()).not.toContain("One workspace");
+      // Switching tabs, by mouse or keyboard, changes only the form.
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const signInPitch = await pitchBox(page);
+      const tabs = page.locator("main div.grid.grid-cols-2 > button");
+      await tabs.filter({ hasText: /^Sign up$/ }).click();
+      await page.getByLabel("Name", { exact: true }).waitFor();
+      expect(await pitchBox(page)).toEqual(signInPitch);
+      await tabs.filter({ hasText: /^Sign in$/ }).focus();
+      await page.keyboard.press("Enter");
+      await page.getByRole("button", { name: "Forgot password?" }).waitFor();
+      expect(await pitchBox(page)).toEqual(signInPitch);
       expect(await page.getByRole("button", { name: "Continue with Google" }).isVisible()).toBe(
         true,
       );
       expect(await page.getByRole("button", { name: "Continue with GitHub" }).isVisible()).toBe(
         true,
       );
-      // Start free's Sign up adds the three jobs beside the form on a desktop;
-      // a phone keeps only the headline above the form and its sign-in choices.
+      // Start free's Sign up opens with the same pitch in the same place. A
+      // desktop lists the three jobs; a phone keeps only the headline above
+      // the form and its sign-in choices.
       await page.goto(`${baseUrl}/?mode=signup`);
       await signedOutHeading(page).waitFor();
+      await page.getByLabel("Name", { exact: true }).waitFor();
+      expect(await pitchBox(page)).toEqual(signInPitch);
       for (const [width, listed] of [
         [1440, true],
         [390, false],
@@ -162,8 +195,8 @@ describe("signed-out homepage on the real app route", () => {
       await signedOutHeading(page).waitFor();
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 900 });
-        for (const theme of ["Light", "Dark"] as const) {
-          await chooseTheme(page, theme);
+        for (const theme of ["light", "dark"] as const) {
+          await systemTheme(page, theme);
           const submit = page.locator('button[type="submit"]');
           await submit.scrollIntoViewIfNeeded();
           const box = (await submit.boundingBox())!;
@@ -179,11 +212,10 @@ describe("signed-out homepage on the real app route", () => {
           await page.screenshot({ path: `/tmp/opengeni-signed-out-${width}-${theme}.png` });
         }
       }
-      await chooseTheme(page, "System");
-      await page.emulateMedia({ colorScheme: "light" });
-      await page.waitForFunction(() => document.documentElement.dataset.ogTheme === "light");
-      await page.emulateMedia({ colorScheme: "dark" });
-      await page.waitForFunction(() => document.documentElement.dataset.ogTheme === "dark");
+      // The page followed the system without touching the saved choice.
+      await systemTheme(page, "light");
+      expect(await page.evaluate(() => localStorage.getItem("opengeni.appearance"))).toBe("dark");
+      await systemTheme(page, "dark");
       for (const provider of ["Google", "GitHub"]) {
         await page.getByRole("button", { name: `Continue with ${provider}` }).click();
         await page
@@ -283,16 +315,18 @@ describe("signed-out homepage on the real app route", () => {
       await page.goto(baseUrl);
       await page.getByRole("button", { name: "Continue with email", exact: true }).waitFor();
       expect(await page.locator("h1").count()).toBe(1);
-      expect(await page.locator("main ul li").count()).toBe(0);
+      expect(await page.locator("main ul li").count()).toBe(3);
+      const signInPitch = await pitchBox(page);
       await page.getByRole("button", { name: "Create an account", exact: true }).click();
       await page.getByLabel("Name", { exact: true }).waitFor();
       expect(await signedOutHeading(page).count()).toBe(1);
       expect(await signedOutHeading(page).isVisible()).toBe(true);
       expect((await signedOutHeading(page).innerText()).trim()).not.toBe("");
-      // The words beside the form follow it: Sign up's jobs, then back to Sign in's.
-      expect(await page.locator("main ul li").count()).toBe(3);
+      // The pitch beside the form stays as it is; only the form changes.
+      expect(await pitchBox(page)).toEqual(signInPitch);
       await page.getByRole("button", { name: "Back to sign in", exact: true }).click();
-      expect(await page.locator("main ul li").count()).toBe(0);
+      await page.getByRole("button", { name: "Continue with email", exact: true }).waitFor();
+      expect(await pitchBox(page)).toEqual(signInPitch);
       const popupPromise = page.waitForEvent("popup");
       await page.getByRole("button", { name: "Continue with email", exact: true }).click();
       const popup = await popupPromise;
