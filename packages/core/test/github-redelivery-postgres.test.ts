@@ -749,16 +749,17 @@ describe("GitHub webhook reconciler", () => {
     await shared!.admin`insert into github_webhook_reconciliations
         (app_id, next_run_at, settled_before, last_success_at)
       values (${quiet.port.appId}, now(), ${changedAt}, ${changedAt})`;
-    // An App whose receiver changed longer ago than GitHub keeps, and whose
-    // passes failed since: a delivery first sent to the former receiver,
-    // redelivered here by hand within what GitHub keeps, failing.
+    // An App whose receiver changed longer ago than GitHub keeps, followed
+    // by a quiet ordinary pass, and whose passes failed since: a delivery
+    // first sent to the former receiver, redelivered here by hand within
+    // what GitHub keeps, failing.
     const stale = fakeGitHub();
-    const staleChange = new Date(now - 84 * 60 * MINUTE);
     stale.add("former", 85 * 60 * MINUTE, 502);
     stale.add("former", 5 * MINUTE, 502, true);
     await shared!.admin`insert into github_webhook_reconciliations
         (app_id, next_run_at, settled_before, last_success_at)
-      values (${stale.port.appId}, now(), ${staleChange}, ${staleChange})`;
+      values (${stale.port.appId}, now(), ${new Date(now - 82 * 60 * MINUTE - 5 * MINUTE)},
+        ${new Date(now - 82 * 60 * MINUTE)})`;
 
     // Replay 2019 on this database as it was before it.
     const drizzle = new URL("../../db/drizzle/", import.meta.url).pathname;
@@ -908,7 +909,7 @@ describe("GitHub webhook reconciler", () => {
         expect(
           await saveGitHubWebhookScanPage(client.db, appId, claim!.generation, {
             attempts: page,
-            position: { kind: "finished", through: new Date(), readAllKept: true },
+            position: { kind: "finished", through: new Date() },
           }),
         ).toBe(true);
       }

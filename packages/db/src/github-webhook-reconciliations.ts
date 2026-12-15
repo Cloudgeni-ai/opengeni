@@ -166,13 +166,13 @@ const RETRYABLE_STATUS_SQL = sql.raw("(latest_status in (0, 408, 429) or latest_
  * attempt and isn't asked for: pages are read newest first, so its first
  * attempt may still come, and it may have succeeded (someone asked GitHub to
  * deliver it again). Seeing the first attempt ends the wait. When the App's
- * first scan finishes having read all GitHub keeps, the deliveries still
- * waiting had their first attempt before that, and are asked for like the
- * others. When it read back only to the App's cutoff (`readAllKept` false),
- * one still waiting had its first attempt before the cutoff, so it was
- * settled then or sent to a former receiver, and it stays waiting. After the
- * first scan, one still waiting had a first attempt that settled it (a failed
- * one, within the range read, has a row), so it stays waiting.
+ * first scan finishes and the App has no cutoff (redelivery_scan_from), the
+ * deliveries still waiting had their first attempt before all GitHub keeps,
+ * and are asked for like the others. With a cutoff, one still waiting had
+ * its first attempt before it, so it was settled then or sent to a former
+ * receiver, and it stays waiting. After the first scan, one still waiting had
+ * a first attempt that settled it (a failed one, within the range read, has
+ * a row), so it stays waiting.
  */
 export async function saveGitHubWebhookScanPage(
   db: Database,
@@ -182,7 +182,7 @@ export async function saveGitHubWebhookScanPage(
     attempts: GitHubWebhookAttemptRecord[];
     position:
       | { kind: "continue"; cursor: string; topAt: Date }
-      | { kind: "finished"; through: Date; readAllKept: boolean };
+      | { kind: "finished"; through: Date };
   },
 ): Promise<boolean> {
   type Fold = {
@@ -240,12 +240,13 @@ export async function saveGitHubWebhookScanPage(
   const cursor = position.kind === "continue" ? position.cursor : null;
   const topAt = position.kind === "continue" ? position.topAt.toISOString() : null;
   const through = position.kind === "finished" ? position.through.toISOString() : null;
-  const readAllKept = position.kind === "finished" && position.readAllKept;
   return await db.transaction(async (tx) => {
-    // Whether a scan had finished before this page (this page may finish one).
-    const [before] = await rawRows<{ scanned: boolean }>(
+    // Whether a scan had finished before this page (this page may finish
+    // one), and whether the App has a cutoff.
+    const [before] = await rawRows<{ scanned: boolean; cutoff: boolean }>(
       tx,
-      sql`select redelivery_scanned_through_at is not null as scanned
+      sql`select redelivery_scanned_through_at is not null as scanned,
+          redelivery_scan_from is not null as cutoff
         from github_webhook_reconciliations where app_id = ${appId}`,
     );
     const owned = await rawRows<{ app_id: string }>(
@@ -297,9 +298,9 @@ export async function saveGitHubWebhookScanPage(
             and (state.awaiting_first_attempt or (page.settled and not state.settled))`,
       );
     }
-    if (through !== null && readAllKept && before?.scanned !== true) {
-      // The App's first scan finished reading all GitHub keeps: deliveries
-      // still awaiting their first attempt had it before that.
+    if (through !== null && before?.scanned === false && !before.cutoff) {
+      // The first scan of an App without a cutoff finished: deliveries still
+      // awaiting their first attempt had it before all GitHub keeps.
       await tx.execute(
         sql`update github_webhook_redelivery_states
           set awaiting_first_attempt = false, updated_at = now()
