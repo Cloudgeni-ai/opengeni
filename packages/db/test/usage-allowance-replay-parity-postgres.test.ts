@@ -71,8 +71,15 @@ type Run = {
   /** Checkpoints whose read of the earlier period replayed rows queued in it. */
   historical: number;
   checkpoints: number;
-  /** No checkpoint this close before a boundary: the two reads must see one window. */
+  /**
+   * No checkpoint starts (by the database clock) this close before a
+   * boundary: the two reads must see one window.
+   */
   quietUntil: number;
+  /** The boundary still ahead, if any; a checkpoint must end before it. */
+  boundary: number;
+  /** A checkpoint ran into `boundary`; its reads were not compared, and the scenario starts over. */
+  straddled: boolean;
 };
 
 function random(seed: number) {
@@ -174,6 +181,8 @@ async function workspace(seed: number): Promise<Run> {
     historical: 0,
     checkpoints: 0,
     quietUntil: 0,
+    boundary: Number.POSITIVE_INFINITY,
+    straddled: false,
   };
   await apply(run, { k: "grant", credits: 40 + Math.floor(next() * 80), expires: true });
   return run;
@@ -254,7 +263,7 @@ async function apply(run: Run, op: Op) {
       await foldUsageAllowances(admin, scope.workspaceId);
       return;
     case "parity":
-      if (Date.now() < run.quietUntil) await parity(run);
+      if (Date.now() < run.quietUntil) await parity(run, true);
       return;
   }
 }
@@ -408,8 +417,14 @@ async function usageRead(run: Run) {
   return shapeRead(row!.r as RawRead);
 }
 
-/** Every read before and after folding the queue in one transaction, which is rolled back. */
-async function parity(run: Run) {
+/**
+ * Reads, folds and reads again in one rolled-back transaction, and compares.
+ * `gated`: only if the database clock is still before `quietUntil` once the
+ * transaction holds the lock. A checkpoint that ends at or after `boundary`
+ * (a loaded machine) read both sides of it: it is not compared, and the run
+ * is marked `straddled`.
+ */
+async function parity(run: Run, gated = false) {
   const { accountId, workspaceId, subjectId } = run.scope;
   const inputs = [
     { action: "usage", subjectId },
@@ -423,9 +438,17 @@ async function parity(run: Run) {
   let queued = 0;
   let spans = false;
   let early = false;
+  let skipped = false;
   await shared.admin
     .begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${workspaceId}`}, 0))`;
+      if (gated && Number.isFinite(run.quietUntil)) {
+        const [start] = await tx`select clock_timestamp()<${new Date(run.quietUntil)} as quiet`;
+        if (!start!.quiet) {
+          skipped = true;
+          throw rollback;
+        }
+      }
       for (const input of inputs) {
         const [row] =
           await tx`select usage_allowance_read(${tx.json({ ...input, accountId, workspaceId })}::jsonb,
@@ -450,11 +473,19 @@ async function parity(run: Run) {
           ${accountId}::uuid,${workspaceId}::uuid) as r`;
         after.push(row!.r);
       }
+      if (Number.isFinite(run.boundary)) {
+        const [end] = await tx`select clock_timestamp()>=${new Date(run.boundary)} as late`;
+        if (end!.late) {
+          run.straddled = true;
+          skipped = true;
+        }
+      }
       throw rollback;
     })
     .catch((error: unknown) => {
       if (error !== rollback) throw error;
     });
+  if (skipped) return;
   run.checkpoints += 1;
   if (queued > 0 && spans) run.replayed += 1;
   if (queued > 0 && early) run.historical += 1;
@@ -478,7 +509,7 @@ async function ranPast(at: Date) {
 test("the check's in-memory replay reads exactly what the fold leaves, field for field (randomized)", async () => {
   // A loaded machine can run a phase's steps past the expiry or period end
   // they must precede; the scenario then starts over on new workspaces with
-  // both twice as far off.
+  // both twice as far off: at most 4 attempts, at 1, 2, 4 and 8 times each lead.
   for (let scale = 1; !(await replayScenario(scale)); scale *= 2) {
     if (scale >= 8) throw new Error("the steps before the expiry or period end kept running late");
   }
@@ -513,7 +544,10 @@ async function replayScenario(scale: number) {
   // Every grant granted to expire in 2090 expires now, after the first
   // phase's debits settled: unfolded debits must still spend them.
   const expiry = new Date(Date.now() + 1_500 * scale);
-  for (const run of runs) run.quietUntil = expiry.getTime() - 1_350 * scale;
+  for (const run of runs) {
+    run.quietUntil = expiry.getTime() - 1_350 * scale;
+    run.boundary = expiry.getTime();
+  }
   await shared.admin`update opengeni_private.workspace_allowance_grants set expires_at=${expiry}
     where workspace_id in ${shared.admin(runs.map((run) => run.scope.workspaceId))}
       and expires_at='2090-01-01T00:00:00Z'`;
@@ -540,13 +574,14 @@ async function replayScenario(scale: number) {
   const settlements = await Promise.all(
     open.map((run) => settlementOpenAcross(run, expiry, racer)),
   );
-  if (await ranPast(expiry)) {
+  if ((await ranPast(expiry)) || runs.some((run) => run.straddled)) {
     for (const { commit } of races) await commit();
     for (const { commit } of settlements) await commit();
     await racer.end();
     return await abandon();
   }
   await Bun.sleep(Math.max(0, expiry.getTime() - Date.now() + 100));
+  for (const run of runs) run.boundary = Number.POSITIVE_INFINITY;
   for (let pass = 0; pass < 2; pass += 1) {
     await shared.admin`select maintain_usage_allowances(100, 100)`;
     for (const { run } of settlements)
@@ -587,7 +622,10 @@ async function replayScenario(scale: number) {
   // The active window becomes an old month that ends during the next phase;
   // queued rows stay queued, so they span it.
   const end = new Date(Date.now() + 2_500 * scale);
-  for (const run of runs) run.quietUntil = end.getTime() - 300 * scale;
+  for (const run of runs) {
+    run.quietUntil = end.getTime() - 300 * scale;
+    run.boundary = end.getTime();
+  }
   await each(runs, async ({ scope }) => {
     const [saved] =
       await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
@@ -608,9 +646,12 @@ async function replayScenario(scale: number) {
     });
   });
   await play((plan) => plan.beforeEnd);
-  if (await ranPast(end)) return await abandon();
+  if ((await ranPast(end)) || runs.some((run) => run.straddled)) return await abandon();
   await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 100));
-  for (const run of runs) run.quietUntil = Number.POSITIVE_INFINITY;
+  for (const run of runs) {
+    run.quietUntil = Number.POSITIVE_INFINITY;
+    run.boundary = Number.POSITIVE_INFINITY;
+  }
   await play((plan) => plan.afterEnd);
   await each(runs, parity);
 

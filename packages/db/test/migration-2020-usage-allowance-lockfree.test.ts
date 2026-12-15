@@ -299,30 +299,42 @@ async function receipts(scope: Scope) {
   }
 }
 
-/** How far off the second phase's period end is set; it only grows (see runSequence). */
+/**
+ * How far off the second phase's period end is set; it only grows (see
+ * runSequence), from 1 s to at most 16 s, so all runs together start over
+ * at most 4 times.
+ */
 let periodLead = 1_000;
+const MAX_RESTARTS = 4;
 
 /**
- * Runs the three phases on a new workspace (or `first`). Every step of the
- * second phase must run before the period end it sets, or the run compares
- * a different sequence; a loaded machine can run them past it. Such a run
- * starts over on another new workspace, with the end twice as far off for
- * it and every later run.
+ * Runs the three phases on a new workspace, or on the next one of `pool`.
+ * Every step of the second phase must run before the period end it sets,
+ * or the run compares a different sequence; a loaded machine can run them
+ * past it. Such a run starts over on another workspace (the pool's next
+ * one, so a run after 2020 still uses a workspace made before it), with
+ * the end twice as far off for it and every later run.
  */
 async function runSequence(
   label: string,
   phases: Phase[],
   folds: boolean,
   dataSchema: string,
-  first?: Scope,
+  pool?: Scope[],
 ): Promise<Run> {
   for (let attempt = 0; ; attempt += 1) {
-    const scope = attempt === 0 && first ? first : await workspace(`${label}-${attempt}`);
-    if (scope !== first) await receipts(scope);
+    let scope: Scope;
+    if (pool) {
+      scope = pool.shift()!;
+      expect(scope).toBeDefined();
+    } else {
+      scope = await workspace(`${label}-${attempt}`);
+      await receipts(scope);
+    }
     const run: Run = { scope, version: 0, videos: [], reads: [], t2: null };
     if (await runPhases(run, phases, folds, dataSchema)) return run;
     if (periodLead >= 16_000) {
-      throw new Error(`the second phase of ${label} ran past its period end ${attempt + 1} times`);
+      throw new Error(`the second phase ran past its period end ${MAX_RESTARTS + 1} times`);
     }
     periodLead *= 2;
   }
@@ -419,10 +431,11 @@ test("2020 gives the previous triggers' results row for row and stays exact acro
   for (const [index] of SEEDS.entries()) {
     before.push(await runSequence(`old-${index}`, phases[index]!, false, dataSchema));
   }
-  // Workspaces made before 2020 for the runs after it.
+  // Workspaces made before 2020 for the runs after it, with one spare for
+  // each time a run can start over.
   const made: Scope[] = [];
-  for (const [index] of SEEDS.entries()) {
-    const scope = await workspace(`new-${index}`);
+  for (let index = 0; index < SEEDS.length + MAX_RESTARTS; index += 1) {
+    const scope = await workspace(`made-${index}`);
     await receipts(scope);
     made.push(scope);
   }
@@ -495,7 +508,7 @@ test("2020 gives the previous triggers' results row for row and stays exact acro
   // The same sequences through the queue, folded at random points.
   const after: Run[] = [];
   for (const [index] of SEEDS.entries()) {
-    after.push(await runSequence(`new-${index}`, phases[index]!, true, dataSchema, made[index]));
+    after.push(await runSequence(`new-${index}`, phases[index]!, true, dataSchema, made));
   }
   for (const [index, run] of after.entries()) {
     expect({ seed: SEEDS[index], reads: run.reads }).toEqual({

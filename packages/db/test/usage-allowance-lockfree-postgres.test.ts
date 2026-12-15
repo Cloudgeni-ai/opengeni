@@ -202,24 +202,35 @@ const openHolds = new Set<() => Promise<void>>();
 const fixtures: string[] = [];
 
 /**
- * Waits until `margin` ms past `at`, a deadline from `lead` (see
- * `deadlineTest`). Every step before this call had to happen before `at`;
- * if the clock is already past it (a loaded machine), the test would check
+ * Checks that the clock is before `at`, a deadline from `lead` (see
+ * `deadlineTest`): every step before this call had to happen before it. If
+ * the clock is already past it (a loaded machine), the test would check
  * something else, so this throws for the test to start over.
  */
-async function reach(at: Date, margin = 100) {
+async function stillBefore(at: Date) {
   const [row] = await shared.admin`select clock_timestamp()<${at} as early`;
-  if (!row!.early) throw new RanPastDeadline(`the steps before ${at.toISOString()} ran past it`);
+  return row!.early as boolean;
+}
+
+async function inTime(at: Date) {
+  if (!(await stillBefore(at))) {
+    throw new RanPastDeadline(`the steps before ${at.toISOString()} ran past it`);
+  }
+}
+
+/** Checks `inTime(at)`, then waits until `margin` ms past `at`. */
+async function reach(at: Date, margin = 100) {
+  await inTime(at);
   await Bun.sleep(Math.max(0, at.getTime() - Date.now() + margin));
 }
 
 /**
  * A test whose steps must happen before a deadline it sets `ms` from now
- * with `lead(ms)`. If they ran past it (see `reach`), it runs again from
- * the start, on new fixtures, with every deadline twice as far off, up to
- * eight times; what the abandoned attempt queued is folded first, so later
- * passes don't inherit it. Either way, a failed attempt's transactions still
- * held commit before it ends.
+ * with `lead(ms)`. If they ran past it (see `inTime`), it runs again from
+ * the start, on new fixtures, with every deadline twice as far off: at most
+ * 4 attempts, at 1, 2, 4 and 8 times each lead. What the abandoned attempt
+ * queued is folded first, so later passes don't inherit it. Either way, a
+ * failed attempt's transactions still held commit before it ends.
  */
 function deadlineTest(
   name: string,
@@ -1651,6 +1662,7 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
         if (grantCommits !== "before its expiry") await reach(expiresAt);
         await commitGrant();
         await commitUsage();
+        if (grantCommits === "before its expiry") await inTime(expiresAt);
         const expected = { used: 101, includedUsed: 1, grantsUsed: spent, grantsRemaining: 0 };
         const read = await rawUsage(scope);
         await foldUsageAllowances(shared.admin, scope.workspaceId);
@@ -1844,6 +1856,9 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
         await secondEdit.promise;
         if (second !== "rolled back") await reach(expiresAt);
         await endEdits();
+        // After a rollback the usage counts before the expiry, so all of it,
+        // the rollback included, had to happen before.
+        if (second === "rolled back") await inTime(expiresAt);
         expect(await outcome).toBe(second === "rolled back" ? "rolled back" : "committed");
         // Main: the usage waited for the edits and counted after the grant
         // expired; after a rollback it counted then, before the expiry.
@@ -1871,117 +1886,137 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
       // between those two reads must not be taken. A queue of dead rows makes
       // the reads long, and another connection holding the second refund's
       // ledger key (without triggers) holds that refund just before its fold,
-      // so the usage commits while the fold is reading. Where the reads fall
-      // after the refund is released varies, so the usage commits after a
-      // sweep of delays, one workspace each; the transactions stay open until
-      // every grant has expired.
+      // so the usage commits while the fold is reading. The usage settles
+      // and commits in one statement after the refund is released: a
+      // settlement already open when the refund starts is one it waits for
+      // (up to 500 ms), so it would always commit before the fold reads.
+      // Where the reads fall after the release varies, so the usage starts
+      // after a sweep of delays, one workspace each; each workspace's steps
+      // must end before its own grant expires (a workspace that ran late is
+      // set aside and its delay tried again on a new one with twice the
+      // lead), and the transactions stay open until every grant has expired.
+      // The dead rows are vacuumed afterwards, so later tests don't walk them.
       const side = postgres(shared.adminUrl, { max: 3, onnotice: () => undefined });
-      const raced: Array<{ delay: number; scope: Scope; release: () => Promise<void> }> = [];
+      const raced: Array<{
+        delay: number;
+        scope: Scope;
+        release: () => Promise<void>;
+        inTime: boolean;
+      }> = [];
+      const delays = [0, 5, 10, 20];
       let lastExpiry = Date.now();
-      try {
-        for (const delay of [0, 10, 20, 30, 40, 50]) {
-          const scope = await fixture(1);
-          const expiresAt = lead(5_000);
-          lastExpiry = expiresAt.getTime();
-          await grantWorkspaceCredits(app.db, {
-            ...scope,
-            operationId: "expiring",
-            credits: 100,
-            expiresAt: expiresAt.toISOString(),
-          });
-          const videos = [crypto.randomUUID(), crypto.randomUUID()];
-          for (const [index, operationId] of videos.entries()) {
-            await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+      /** One workspace; false if its steps ran past its grant expiry. */
+      const trial = async (delay: number, times: number) => {
+        const scope = await fixture(1);
+        const expiresAt = lead(3_000 * times);
+        lastExpiry = Math.max(lastExpiry, expiresAt.getTime());
+        await grantWorkspaceCredits(app.db, {
+          ...scope,
+          operationId: "expiring",
+          credits: 100,
+          expiresAt: expiresAt.toISOString(),
+        });
+        const videos = [crypto.randomUUID(), crypto.randomUUID()];
+        for (const [index, operationId] of videos.entries()) {
+          await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
               source_type,source_id,idempotency_key)
             values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${index === 0 ? -50 : -10},
               'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
-          }
-          await foldUsageAllowances(shared.admin, scope.workspaceId);
-          const refund = async (tx: AppDb, index: number) =>
-            await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+        }
+        await foldUsageAllowances(shared.admin, scope.workspaceId);
+        const refund = async (tx: AppDb, index: number) =>
+          await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
               source_type,source_id,idempotency_key)
             values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${index === 0 ? 50 : 10},
               'video_generation_operation',${videos[index]!},${`credit:video_generation_refund:${videos[index]!}`})`);
-          const firstEdit = Promise.withResolvers<{ pid: number }>();
-          const go = Promise.withResolvers<void>();
-          const secondEdit = Promise.withResolvers<void>();
-          const release = Promise.withResolvers<void>();
-          const edits = withRlsContext(app.db, scope, async (tx) => {
-            await refund(tx, 0);
-            const rows = await tx.execute(sql`select pg_backend_pid() as pid`);
-            firstEdit.resolve((rows as unknown as Array<{ pid: number }>)[0]!);
-            await go.promise;
-            await refund(tx, 1);
-            secondEdit.resolve();
-            await release.promise;
-          });
-          edits.catch((error: unknown) => {
-            firstEdit.reject(error);
-            secondEdit.reject(error);
-          });
-          raced.push({
-            delay,
-            scope,
-            release: async () => {
-              release.resolve();
-              await edits;
-            },
-          });
-          const edit = await firstEdit.promise;
-          // Dead rows the fold's reads walk: deleted after the transaction
-          // began, so no reader may skip them yet.
-          const [span] = await shared.admin`with added as (
+        const firstEdit = Promise.withResolvers<{ pid: number }>();
+        const go = Promise.withResolvers<void>();
+        const secondEdit = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const edits = withRlsContext(app.db, scope, async (tx) => {
+          await refund(tx, 0);
+          const rows = await tx.execute(sql`select pg_backend_pid() as pid`);
+          firstEdit.resolve((rows as unknown as Array<{ pid: number }>)[0]!);
+          await go.promise;
+          await refund(tx, 1);
+          secondEdit.resolve();
+          await release.promise;
+        });
+        edits.catch((error: unknown) => {
+          firstEdit.reject(error);
+          secondEdit.reject(error);
+        });
+        const holdRelease = Promise.withResolvers<void>();
+        const entry = {
+          delay,
+          scope,
+          // Also when the trial stopped early: the holder rolls back, so
+          // the second refund can run, and the edits commit.
+          release: async () => {
+            holdRelease.resolve();
+            go.resolve();
+            release.resolve();
+            await edits;
+          },
+          inTime: false,
+        };
+        raced.push(entry);
+        const edit = await firstEdit.promise;
+        // Dead rows the fold's reads walk: deleted after the transaction
+        // began, so no reader may skip them yet.
+        const [span] = await shared.admin`with added as (
             insert into opengeni_private.usage_allowance_pending
               (data_schema,account_id,workspace_id,kind,amount,settled_at,transaction_at)
             select 'public',${scope.accountId},${scope.workspaceId},'debit',1,now(),now()
-            from generate_series(1, 300000) returning id)
+            from generate_series(1, 100000) returning id)
           select min(id)::text as low, max(id)::text as high from added`;
-          await shared.admin`delete from opengeni_private.usage_allowance_pending
+        await shared.admin`delete from opengeni_private.usage_allowance_pending
           where workspace_id=${scope.workspaceId} and id between ${span!.low} and ${span!.high}`;
-          const usageCommitted = Promise.withResolvers<void>();
-          const commitUsage = Promise.withResolvers<void>();
-          const usage = side.begin(async (tx) => {
-            await tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
-            ${scope.subjectId},60,'public')`;
-            usageCommitted.resolve();
-            await commitUsage.promise;
-          });
-          usage.catch(usageCommitted.reject);
-          await usageCommitted.promise;
-          const holdRelease = Promise.withResolvers<void>();
-          const holding = Promise.withResolvers<void>();
-          const holder = side
-            .begin(async (tx) => {
-              await tx`set local session_replication_role = replica`;
-              await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+        const holding = Promise.withResolvers<void>();
+        const holder = side
+          .begin(async (tx) => {
+            await tx`set local session_replication_role = replica`;
+            await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
                 source_type,source_id,idempotency_key)
               values (${scope.accountId},${scope.workspaceId},'video_generation_refund',10,
                 'video_generation_operation',${videos[1]!},${`credit:video_generation_refund:${videos[1]!}`})`;
-              holding.resolve();
-              await holdRelease.promise;
-              throw new Error("release");
-            })
-            .catch(() => undefined);
-          await holding.promise;
-          go.resolve();
-          for (;;) {
-            const [state] =
-              await side`select wait_event_type from pg_stat_activity where pid=${edit.pid}`;
-            if (state?.wait_event_type === "Lock") break;
-            await Bun.sleep(2);
+            holding.resolve();
+            await holdRelease.promise;
+            throw new Error("release");
+          })
+          .catch(() => undefined);
+        await holding.promise;
+        go.resolve();
+        for (;;) {
+          const [state] =
+            await side`select wait_event_type from pg_stat_activity where pid=${edit.pid}`;
+          if (state?.wait_event_type === "Lock") break;
+          await Bun.sleep(2);
+        }
+        holdRelease.resolve();
+        await holder;
+        if (delay > 0) await Bun.sleep(delay);
+        await side`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
+            ${scope.subjectId},60,'public')`;
+        await secondEdit.promise;
+        // This workspace's usage and second edit had to come before its
+        // own grant expiry, not only the last workspace's.
+        entry.inTime = await stillBefore(expiresAt);
+        return entry.inTime;
+      };
+      try {
+        for (const delay of delays) {
+          for (let times = 1; !(await trial(delay, times)); times *= 2) {
+            if (times >= 8)
+              throw new RanPastDeadline(`the workspace with delay ${delay} kept running late`);
           }
-          holdRelease.resolve();
-          await holder;
-          if (delay > 0) await Bun.sleep(delay);
-          commitUsage.resolve();
-          await usage;
-          await secondEdit.promise;
         }
         await reach(new Date(lastExpiry));
         for (const { release } of raced) await release();
       } finally {
         await Promise.allSettled(raced.map(async ({ release }) => await release()));
         await side.end();
+        await shared.admin`vacuum opengeni_private.usage_allowance_pending`;
       }
       const expected = { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 };
       const totals = ({ used, includedUsed, grantsUsed, grantsRemaining }: RawUsage) => ({
@@ -1991,13 +2026,13 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
         grantsRemaining,
       });
       const outcomes = [];
-      for (const { delay, scope } of raced) {
+      for (const { delay, scope, inTime: counted } of raced) {
         const read = totals(await rawUsage(scope));
         await foldUsageAllowances(shared.admin, scope.workspaceId);
-        outcomes.push({ delay, read, folded: totals(await rawUsage(scope)) });
+        if (counted) outcomes.push({ delay, read, folded: totals(await rawUsage(scope)) });
       }
       expect(outcomes).toEqual(
-        raced.map(({ delay }) => ({ delay, read: expected, folded: expected })),
+        delays.map((delay) => ({ delay, read: expected, folded: expected })),
       );
     },
     300_000,

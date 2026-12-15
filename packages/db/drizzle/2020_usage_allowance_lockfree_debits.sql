@@ -2167,11 +2167,13 @@ BEGIN
       -- signalled accounts drive the lookups (the locking subquery is never
       -- flattened into a join) and ANY(ARRAY(...)) updates by primary key,
       -- so a pass reads the rosters of the accounts it checks, not the
-      -- table, with or without statistics.
+      -- table, with or without statistics. Accounts in account order, so a
+      -- pass stops at the first sweep_batch rosters behind instead of
+      -- reading every signal first.
       UPDATE opengeni_private.usage_allowance_rosters SET superseded_at=clock_timestamp()
         WHERE id=ANY(ARRAY(SELECT behind.id
           FROM (SELECT DISTINCT s.account_id FROM opengeni_private.usage_allowance_roster_signals s
-            WHERE s.data_schema=v_data_schema) signalled
+            WHERE s.data_schema=v_data_schema ORDER BY s.account_id) signalled
           JOIN opengeni_private.usage_allowance_membership_changes c
             ON c.data_schema=v_data_schema AND c.account_id=signalled.account_id
           CROSS JOIN LATERAL (SELECT r.id FROM opengeni_private.usage_allowance_rosters r
@@ -2184,7 +2186,10 @@ BEGIN
       -- Each signal looks up its own account's oldest current roster (a
       -- per-signal lookup on usage_allowance_rosters_current_idx, not an
       -- anti-join over every roster, even when one account's rosters skew
-      -- the statistics).
+      -- the statistics). In account order, as the marking above, so a pass
+      -- reaches the accounts it has just cleared first: in arrival order, a
+      -- backlog of signals from accounts in random order made each pass look
+      -- up most of the rest, and a drain quadratic.
       DELETE FROM opengeni_private.usage_allowance_roster_signals
         WHERE id=ANY(ARRAY(SELECT s.id FROM opengeni_private.usage_allowance_roster_signals s
           LEFT JOIN LATERAL (SELECT true AS found FROM opengeni_private.usage_allowance_membership_changes c
@@ -2194,7 +2199,7 @@ BEGIN
               WHERE c.data_schema=v_data_schema AND c.account_id=s.account_id
               ORDER BY r.revision LIMIT 1) left_behind ON true
           WHERE s.data_schema=v_data_schema AND left_behind.found IS NULL
-          LIMIT sweep_batch));
+          ORDER BY s.account_id LIMIT sweep_batch));
       GET DIAGNOSTICS sweep_cleared=ROW_COUNT;
       UPDATE opengeni_private.usage_allowance_roster_sweeps SET
         next_at=CASE WHEN sweep_marked<sweep_batch AND sweep_cleared<sweep_batch
