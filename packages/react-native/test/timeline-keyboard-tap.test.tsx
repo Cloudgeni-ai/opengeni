@@ -81,9 +81,9 @@ mock.module("react-native", () => {
       "div",
       {
         "data-testid": "conversation",
-        onClick: (event: { target: EventTarget | null }) => {
+        onClick: (tap: { target: EventTarget | null }) => {
           // React Native's "handled": only a tap no touchable took blurs the input.
-          const target = event.target as Element | null;
+          const target = tap.target as Element | null;
           const handled = target?.closest("button") != null;
           if (props.keyboardShouldPersistTaps === "handled" && keyboardUp && !handled) {
             dismissals += 1;
