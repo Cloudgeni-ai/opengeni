@@ -270,7 +270,29 @@ export type ChannelAHandle = {
    * once it is stopped, and counted as in flight so its holder stays while
    * the controller may still be acting; each dispatch it makes is rechecked. */
   trackControllerRequest: ControllerRequestTracker;
+  /** Same budget and checkpoints, with machine attribution for this controller's errors. */
+  trackMachineControllerRequest: ControllerRequestTracker;
 };
+
+/** Only the controller that actually refused a request can identify its backend.
+ * The active pointer may not own the controller, and a later handle refresh or
+ * home-provider retry can fail independently. Keep error identity request-local. */
+export function machineControllerTracker(
+  track: ControllerRequestTracker,
+  failures: WeakSet<Error>,
+): ControllerRequestTracker {
+  return async (request) =>
+    await track(async (checkpoint) => {
+      try {
+        return await request(checkpoint);
+      } catch (error) {
+        if (error instanceof Error && !(error instanceof SandboxDirectOperationAbandonedError)) {
+          failures.add(error);
+        }
+        throw error;
+      }
+    });
+}
 
 /**
  * Provider handles are lightweight references to a lease-owned sandbox, but
@@ -1050,6 +1072,7 @@ async function withChannelAOperation<T>(
     applyGitAuthPointerEnvironment(environment);
   }
 
+  const machineControllerFailures = new WeakSet<Error>();
   const runEstablished = async (
     budget: DirectSandboxOperationBudget,
     routed: EstablishedSandboxSession,
@@ -1106,6 +1129,10 @@ async function withChannelAOperation<T>(
       requestId,
       extendDeadline: budget.extendDeadline,
       trackControllerRequest: budget.trackControllerRequest,
+      trackMachineControllerRequest: machineControllerTracker(
+        budget.trackControllerRequest,
+        machineControllerFailures,
+      ),
     });
     // The direct request has accepted the result in memory. Finalize every
     // Connected Machine backend the routing proxy reached so a mid-request
@@ -1120,6 +1147,7 @@ async function withChannelAOperation<T>(
   if (effectiveBackend === "selfhosted") {
     let established: EstablishedSandboxSession | undefined;
     let budget: DirectSandboxOperationBudget | undefined;
+    let delegatedToGroup = false;
     try {
       ctx.waitSignal?.throwIfAborted();
       const pointer = await readActiveSandbox(db, workspaceId, session.id);
@@ -1137,6 +1165,7 @@ async function withChannelAOperation<T>(
           session.sandboxBackend,
         );
         if (groupBackend) {
+          delegatedToGroup = true;
           return await withChannelAOperation(
             services,
             {
@@ -1308,15 +1337,18 @@ async function withChannelAOperation<T>(
         );
       });
     } catch (error) {
-      observeChannelAOperationFailure(services, {
-        workspaceId,
-        sandboxGroupId,
-        backend: session.sandboxBackend,
-        operation,
-        durationMs: performance.now() - operationStartedAt,
-        error,
-        waitSignal: ctx.waitSignal,
-      });
+      // The managed group's own operation already recorded its failure.
+      if (!delegatedToGroup) {
+        observeChannelAOperationFailure(services, {
+          workspaceId,
+          sandboxGroupId,
+          backend: effectiveBackend,
+          operation,
+          durationMs: performance.now() - operationStartedAt,
+          error,
+          waitSignal: ctx.waitSignal,
+        });
+      }
       throw error instanceof SandboxDirectOperationAbandonedError
         ? directOperationAbandonedHttpError(error, startsNothing)
         : mapChannelAError(error, ctx.waitSignal);
@@ -1867,6 +1899,7 @@ async function withChannelAOperation<T>(
       workspaceId,
       sandboxGroupId,
       backend: session.sandboxBackend,
+      machineControllerFailures,
       operation,
       durationMs: performance.now() - operationStartedAt,
       error,
@@ -2188,6 +2221,7 @@ export function observeChannelAOperationFailure(
     workspaceId: string;
     sandboxGroupId: string;
     backend: string;
+    machineControllerFailures?: WeakSet<Error>;
     operation: string;
     durationMs: number;
     error: unknown;
@@ -2203,9 +2237,14 @@ export function observeChannelAOperationFailure(
     recordTenancyCompatibilityLaneUse(services.observability, "workspace_writer_unattributed");
   }
   const diagnostic = channelAOperationFailureDiagnostic(input.error, input.waitSignal);
+  // The opaque key still identifies the holder's home group, not a machine.
+  const backend =
+    input.error instanceof Error && input.machineControllerFailures?.has(input.error)
+      ? "selfhosted"
+      : input.backend;
   const attributes = {
     sandboxLeaseKey: sandboxLeaseTelemetryKey(input.workspaceId, input.sandboxGroupId),
-    backend: input.backend,
+    backend,
     op: input.operation,
     outcome: "failed",
     reason: diagnostic.reason,
@@ -2223,7 +2262,7 @@ export function observeChannelAOperationFailure(
       name: "opengeni_channel_a_operation_failures_total",
       help: "Channel-A failures by bounded operation and structural reason.",
       labels: {
-        backend: input.backend,
+        backend,
         op: input.operation,
         reason: diagnostic.reason,
         status: String(diagnostic.status),

@@ -1558,7 +1558,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId,
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
-              trackControllerRequest: handle.trackControllerRequest,
+              trackControllerRequest: handle.trackMachineControllerRequest,
               screenControlAllowed,
             });
           }
@@ -1592,7 +1592,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: resolved.providerInstanceId ?? resolved.sandboxId,
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
-              trackControllerRequest: handle.trackControllerRequest,
+              trackControllerRequest: handle.trackMachineControllerRequest,
               screenControlAllowed,
             });
           }

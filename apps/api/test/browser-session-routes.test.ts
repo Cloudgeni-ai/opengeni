@@ -373,6 +373,7 @@ test("metadata-only open uses control authority, refuses stale bindings and pres
 async function automaticBrowserRecoveryFixture() {
   const inventoryOnly = process.argv[3] === "inventory";
   let opens = 0;
+  let machineDispatches = 0;
   const routeHref = process.argv[2]!;
   const apiDirectory = new URL("..", routeHref).pathname;
   const resolveFromApi = (name: string) => Bun.resolveSync(name, apiDirectory);
@@ -649,6 +650,10 @@ async function automaticBrowserRecoveryFixture() {
       )
         throw new Error("synthetic mutation replay posture mismatch");
       return await callback({
+        trackMachineControllerRequest: async (run: (check: () => void) => Promise<unknown>) => {
+          machineDispatches++;
+          return await run(() => {});
+        },
         routingSession: {
           prime: async () => ({
             kind: "selfhosted",
@@ -766,6 +771,8 @@ async function automaticBrowserRecoveryFixture() {
         `https://api.example.test/v1/workspaces/${workspaceId}/browser-sessions/${browserSessionId}/targets`,
       );
       const intent = state.creates[0]?.recoverExistingWorkingDirectory ?? null;
+      if (state.reads && !machineDispatches) throw new Error("untracked machine read");
+      machineDispatches = 0;
       results.push({
         scenario,
         status: response.status,
