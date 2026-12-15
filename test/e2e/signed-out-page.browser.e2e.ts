@@ -44,7 +44,11 @@ describe("signed-out homepage on the real app route", () => {
     await Promise.allSettled([browser?.close(), web?.stop()]);
   }, 30_000);
 
-  async function installApi(context: BrowserContext, mode: "legacy" | "broker") {
+  async function installApi(
+    context: BrowserContext,
+    mode: "legacy" | "broker",
+    { legal = false }: { legal?: boolean } = {},
+  ) {
     const posts: string[] = [];
     await context.route("**/v1/**", async (route) => {
       const request = route.request();
@@ -75,6 +79,15 @@ describe("signed-out homepage on the real app route", () => {
             emailVerificationRequired: true,
           },
           structuredServices: { fileSystem: false, git: false, terminalEvents: false },
+          ...(legal
+            ? {
+                legal: {
+                  privacyPolicyUrl: "https://example.test/privacy",
+                  termsOfServiceUrl: "https://example.test/terms",
+                },
+                supportEmail: "support@example.test",
+              }
+            : {}),
         });
       if (pathname === "/v1/auth/get-session") return json(null);
       if (pathname === "/v1/auth/session-set")
@@ -275,6 +288,45 @@ describe("signed-out homepage on the real app route", () => {
     }
   }, 90_000);
 
+  test("with legal links configured, the pitch stays put on both tabs", async () => {
+    const context = await browser.newContext();
+    try {
+      await installApi(context, "legacy", { legal: true });
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      for (const [width, height] of [
+        [1280, 768],
+        [1366, 768],
+        [1280, 800],
+        [1440, 820],
+        [1440, 900],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        await page.goto(baseUrl);
+        await signedOutHeading(page).waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        const footer = page.locator("footer");
+        expect(await footer.getByRole("link", { name: "Privacy" }).count()).toBe(1);
+        expect(await footer.innerText()).not.toContain("Opengeni");
+        const signInPitch = await pitchBox(page);
+        await page
+          .locator("main div.grid.grid-cols-2 > button")
+          .filter({ hasText: /^Sign up$/ })
+          .click();
+        await page.getByLabel("Name", { exact: true }).waitFor();
+        expect(await pitchBox(page)).toEqual(signInPitch);
+        await page.goto(`${baseUrl}/?mode=signup`);
+        await page.getByLabel("Name", { exact: true }).waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        expect(await pitchBox(page)).toEqual(signInPitch);
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
   test("in a short window with a mouse, no field off screen takes focus", async () => {
     const context = await browser.newContext({ viewport: { width: 320, height: 568 } });
     try {
@@ -335,6 +387,15 @@ describe("signed-out homepage on the real app route", () => {
         page.on("pageerror", (error) => errors.push(error.message));
         await page.goto(baseUrl);
         await signedOutHeading(page).waitFor();
+        // Below the window bar too, switching to Sign up leaves the pitch where it was.
+        await page.setViewportSize({ width: 1280, height: 768 });
+        await page.evaluate(() => document.fonts.ready);
+        const signInPitch = await pitchBox(page);
+        const tabs = page.locator("main div.grid.grid-cols-2 > button");
+        await tabs.filter({ hasText: /^Sign up$/ }).click();
+        await page.getByLabel("Name", { exact: true }).waitFor();
+        expect(await pitchBox(page)).toEqual(signInPitch);
+        await tabs.filter({ hasText: /^Sign in$/ }).click();
         const header = page.locator("header[data-signed-out-column]");
         const brandRow = header.locator("> div").first();
         for (const width of [720, 900, 1100, 1128, 1280]) {

@@ -13,7 +13,7 @@ import {
   Table2Icon,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 import { Wordmark, WordmarkMark } from "@opengeni/react/app/components/brand-mark";
 import { useSystemAppearance } from "@opengeni/react/app/lib/appearance";
@@ -130,9 +130,14 @@ export function SignedOutPage({
   ].filter((link): link is { href: string; label: string; external?: boolean } =>
     Boolean(link.href),
   );
+  const hasFooter = legal.length > 0 || Boolean(tagline);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="og-page-glow flex min-h-full flex-col text-fg">
+      <div
+        className="og-page-glow flex min-h-full flex-col text-fg"
+        // The footer's fixed height on a wider screen, so the pitch can leave it out.
+        style={hasFooter ? ({ "--so-footer": "calc(3.5rem + 1px)" } as CSSProperties) : undefined}
+      >
         <header
           data-signed-out-column
           data-window-drag
@@ -152,10 +157,12 @@ export function SignedOutPage({
         >
           <div className="grid items-center gap-10 min-[721px]:flex-auto min-[721px]:grid-cols-[minmax(0,1fr)_minmax(0,390px)] min-[721px]:gap-16">
             {/* Keep the pitch in the first screen when a taller form needs to scroll.
-                Reserve the header and the two 2rem content insets. */}
+                Reserve the header, the two 2rem content insets, any footer and the
+                desktop app's window bar, so the pitch is centred in the same area
+                whatever the form's height. */}
             <section
               aria-labelledby="signed-out-heading"
-              className="min-w-0 min-[721px]:flex min-[721px]:h-full min-[721px]:max-h-[calc(100dvh-9rem)] min-[721px]:min-h-min min-[721px]:flex-col min-[721px]:justify-center min-[721px]:self-start"
+              className="min-w-0 min-[721px]:flex min-[721px]:h-full min-[721px]:max-h-[calc(100dvh-9rem-var(--so-footer,0px)-var(--og-window-bar-height,0px))] min-[721px]:min-h-min min-[721px]:flex-col min-[721px]:justify-center min-[721px]:self-start"
             >
               <h1
                 id="signed-out-heading"
@@ -191,8 +198,8 @@ export function SignedOutPage({
         {/* A footer only when it has something to offer: the operator's legal
             and support links, or Console's own line. The header already
             carries the wordmark. */}
-        {legal.length > 0 || tagline ? (
-          <footer className="border-t border-border">
+        {hasFooter ? (
+          <footer className="border-t border-border min-[721px]:h-(--so-footer)">
             <div
               data-signed-out-column
               className="mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-fg-subtle min-[721px]:px-10"
