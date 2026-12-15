@@ -86,6 +86,8 @@ describe("composer while Opengeni is updating", () => {
       expect(held.optimisticMessages![0]).toMatchObject({ text: "Ship it", state: "sending" });
       expect(held.optimisticMessages![0]!.error).toBeUndefined();
       expect(held.reconnecting).toBe(true);
+      // The API answered with the maintenance marker, so the line may say updating.
+      expect(held.serviceMaintenance).toBe(true);
       expect(held.error).toBeNull();
       expect(deliveryErrors).toEqual([]);
 
@@ -97,8 +99,42 @@ describe("composer while Opengeni is updating", () => {
       expect(new Set(sent).size).toBe(1);
       expect(hook.result.current.optimisticMessages).toEqual([]);
       expect(hook.result.current.reconnecting).toBe(false);
+      expect(hook.result.current.serviceMaintenance).toBe(false);
       expect(hook.result.current.error).toBeNull();
       expect(deliveryErrors).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a send held through a plain outage reconnects without claiming an update", async () => {
+    let down = true;
+    const sent: Array<string | undefined> = [];
+    const client = fakeClient({
+      sendMessage: async (_workspaceId, _sessionId, request) => {
+        const input = typeof request === "string" ? { text: request } : request;
+        sent.push(input.clientEventId);
+        if (down) throw new OpenGeniApiError(502, "", { mutation: true });
+        return accepted(input.clientEventId, input.text) as never;
+      },
+    });
+    const hook = await renderHook(
+      () => useComposer(currentSessionId, { client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    try {
+      await flush();
+      await actRun(() => hook.result.current.setValue("Ship it"));
+      await actRun(() => hook.result.current.send());
+      await flush(10_000);
+      expect(hook.result.current.optimisticMessages![0]).toMatchObject({ state: "sending" });
+      expect(hook.result.current.reconnecting).toBe(true);
+      expect(hook.result.current.serviceMaintenance).toBe(false);
+      down = false;
+      await flush(10_000);
+      expect(new Set(sent).size).toBe(1);
+      expect(hook.result.current.optimisticMessages).toEqual([]);
+      expect(hook.result.current.reconnecting).toBe(false);
     } finally {
       await hook.unmount();
     }

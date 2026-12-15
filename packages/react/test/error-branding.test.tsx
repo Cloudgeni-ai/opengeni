@@ -747,7 +747,7 @@ describe("native branded-host error paths", () => {
         // The calm updating line is gone (its exit animation does not run on
         // the virtual clock, so leave the exiting node out of the copy check).
         const visible = view.container.cloneNode(true) as HTMLElement;
-        for (const node of visible.querySelectorAll('[data-og-composer-status="updating"]')) {
+        for (const node of visible.querySelectorAll("[data-og-composer-status]")) {
           node.remove();
         }
         expect(composer.reconnecting).toBe(false);

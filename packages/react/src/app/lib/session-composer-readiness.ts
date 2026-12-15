@@ -11,7 +11,7 @@ export type SessionSendState = {
   /** Something Send needs is still loading (the chat's tools, attachments, accounts). */
   loading: boolean;
   /** One of them failed to load: a failure Retry may fix, a permission denial, or a brief outage. */
-  loadFailed: false | "failed" | "denied" | "updating";
+  loadFailed: false | "failed" | "denied" | "reconnecting";
 };
 
 export type SessionSendGate = {

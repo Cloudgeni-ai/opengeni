@@ -475,7 +475,7 @@ test("all draft, delivery, work, permission and deliberate pause guards hide Ret
     // The open chat's connected accounts failed to load, were denied, or are reconnecting.
     "accounts",
     "accounts_denied",
-    "updating",
+    "reconnecting",
   ] as const) {
     await act(async () =>
       root!.render(<FailedSessionActions {...actions} composerBlocker={composerBlocker} />),

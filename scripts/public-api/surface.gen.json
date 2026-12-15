@@ -46763,6 +46763,11 @@
     },
     "@opengeni/react/new-session-draft": {
       "AcknowledgeConsumedNewSessionDraftResult": "type",
+      "connectionActionNotice": "value",
+      "connectionNotice": "value",
+      "connectionNoticeCause": "value",
+      "ConnectionNoticeCause": "type",
+      "deviceOnline": "value",
       "FlushedNewSessionDraft": "type",
       "isNewSessionDraftConflict": "value",
       "isTransientServiceFailure": "value",
@@ -46772,6 +46777,7 @@
       "RetryTransientOptions": "type",
       "TRANSIENT_RECONNECT_INTERVAL_MS": "value",
       "TRANSIENT_RETRY_DELAYS_MS": "value",
+      "useDeviceOnline": "value",
       "useNewSessionDraft": "value",
       "UseNewSessionDraftOptions": "type",
       "UseNewSessionDraftResult": "type"

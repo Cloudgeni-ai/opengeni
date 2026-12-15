@@ -46,10 +46,16 @@ describe("session control surface architecture", () => {
     expect(route).not.toContain("newSessionDraft.conflict !== null ||");
   });
 
-  test("new-chat outage shows one calm notice instead of raw errors", async () => {
+  test("new-chat outage shows the composer's one connection line instead of raw errors", async () => {
     const route = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
-    expect(route).toContain("{OPENGENI_UPDATING_NOTICE(t)}");
-    expect(route).toContain("newSessionDraft.unavailable || connectionAccounts.unavailable");
+    // One notice, in the composer: no second "updating" box below it.
+    expect(route).not.toContain("OPENGENI_UPDATING_NOTICE");
+    // The draft and accounts reads both feed that line (connectionWaitState).
+    expect(route).toContain("...connectionWaitState([");
+    expect(route).toContain("unavailable: newSessionDraft.unavailable,");
+    expect(route).toContain(
+      "{ unavailable: connectionAccounts.unavailable, maintenance: connectionAccounts.maintenance }",
+    );
     expect(route).toContain(
       "error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error",
     );

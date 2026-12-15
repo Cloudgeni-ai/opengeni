@@ -87,6 +87,7 @@ export const englishMessages = {
   "artifacts.artifactChrome.itMayHaveBeenRemoved":
     "It may have been removed, or you may not have access.",
   "artifacts.artifactChrome.live": "Live",
+  "artifacts.artifactChrome.liveOffline": "Offline",
   "artifacts.artifactChrome.liveReconnecting": "Reconnecting",
   "artifacts.artifactChrome.liveUpdating": "Updating",
   "artifacts.artifactChrome.loadingSite": "Loading app…",
@@ -2441,8 +2442,14 @@ export const englishMessages = {
     "This session is tied to a provider that has no capacity right now. It continues automatically when an account is available.",
   "lib.transientRetry.actionMayNotHaveGoneThrough":
     "{product} is updating, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.actionOffline":
+    "You're offline, so that may not have gone through. Try again once you're back online.",
+  "lib.transientRetry.actionUnreachable":
+    "Couldn't reach {product}, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.offline": "You're offline. We'll reconnect when you're back online.",
   "lib.transientRetry.opengeniIsUpdatingWeLl":
     "{product} is updating. We'll reconnect automatically.",
+  "lib.transientRetry.reconnecting": "Reconnecting…",
   "list.loading": "Loading {label}",
   "loadFailure.didNotLoad": "This didn't load. Check your connection, then reload.",
   "loadFailure.partDidNotLoad": "This part didn't load.",
