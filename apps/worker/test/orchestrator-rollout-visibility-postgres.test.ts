@@ -688,7 +688,7 @@ describe("Postgres orchestrator rollout visibility", () => {
     expect(started).toEqual([
       rigProviderImageRefreshWorkflowId({ versionId: otherVersion, contentHash }),
     ]);
-    // An id with no run on record starts (a session title).
+    // Other reuse policies start without the lookup (a session title).
     expect(
       await starts.startSessionTitleWorkflow!({
         accountId: crypto.randomUUID(),

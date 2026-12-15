@@ -987,12 +987,24 @@ export async function createOpenGeniWorkerService(
     // is still opening in place), the start of a workspace held on Postgres
     // (or moving back) is refused (retryable), never sent to Temporal; one
     // whose move still waits for acknowledgement starts on Temporal, tracked.
+    // A credential renewal, never held, goes to Temporal after looking its
+    // id up on the Postgres engine (ATTEMPT_SCOPED_WORKER_STARTS).
     const workspaceStarts =
       routedOrchestrator && signaler
         ? workspaceRoutedWorkerStarts(
             signaler,
             () => workspaceJobStarts,
             (workspaceId) => routedOrchestrator.startsHeld?.(workspaceId) ?? false,
+            temporalWorkflow
+              ? createWorkerWorkflowStarts(
+                  settings,
+                  orchestratorTemporalFallbackStarter(temporalWorkflow, {
+                    db: options.activityDependencies.db,
+                    dbSchema: settings.dbSchema,
+                    everyPolicy: true,
+                  }),
+                )
+              : undefined,
           )
         : signaler;
     // ---- end Postgres orchestrator jobs ----

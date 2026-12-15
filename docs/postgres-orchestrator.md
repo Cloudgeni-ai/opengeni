@@ -718,12 +718,10 @@ so a run that outlives a move (a recording deletion the recovery sweep
 starts again, for one) never gets a second run beside it. A worker whose
 engine does not run (a move back settled, so the workspace is not listed
 any more) looks a `REJECT_DUPLICATE` id up in the job schema's retained
-or `ALLOW_DUPLICATE_FAILED_ONLY` id up in the job schema's retained
-history before starting it on Temporal and is refused as that policy would
-refuse the run there, so the day's failed rig image rebuild does not run
-again on the next turn; so does an API, for its own starts with or without
-a workspace (a retried agent publish move after a rollback from a Postgres
-primary). Only two starts
+history before starting it on Temporal, so the day's failed rig image
+rebuild does not run again on the next turn; so does an API, for its own
+`REJECT_DUPLICATE` starts with or without a workspace (a retried agent
+publish move after a rollback from a Postgres primary). Only two starts
 of one id on both sides of the switch would race (the one routed by the old
 view still waiting on its lookup while the other looks up, finds nothing and
 starts), so while a workspace is listed (any engine or state) its routed
@@ -765,10 +763,11 @@ and the video, title and recording sweeps and the next turn's rig refresh
 start it again. The exception is a background-command credential renewal:
 its workflow id belongs to one turn attempt, and only that attempt's
 finalization starts it, so it starts at once, on Temporal while the starts
-are not routed here, after the retained-history lookup above: a retried
-finalization does not start it on Temporal beside its run on Postgres, nor
-again once that run completed, during a move either way (a routed start
-looks it up on Temporal). A move still waiting for
+are not routed here. For a held workspace it first looks its id up in the
+retained history and is refused as its policy would refuse that run on one
+engine (open or completed), so a retried finalization does not start it on
+Temporal beside its run on Postgres during a move either way (a routed
+start looks it up on Temporal). A move still waiting for
 acknowledgement is not held: it cannot switch before this process
 acknowledges it, after its tracked Temporal starts, so those go to
 Temporal. The switch comes 10 s after every process acknowledged. A start

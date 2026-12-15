@@ -303,22 +303,23 @@ export class OrchestratorWorkspaceStartsNotReadyError extends Error {
  * A start whose workspace (orchestratorStartWorkspaceId of its first
  * argument) `held` names is refused with OrchestratorWorkspaceStartsNotReadyError.
  *
- * With `retained`, a start whose id reuse policy refuses a run on record
- * (REJECT_DUPLICATE, ALLOW_DUPLICATE_FAILED_ONLY) first looks its id up in
+ * With `retained`, a start under REJECT_DUPLICATE first looks its id up in
  * the Postgres engine's retained history, as a routed start does, and is
- * refused as a duplicate (WorkflowExecutionAlreadyStartedError) when that
- * policy would refuse the run there: a workspace that moved back to Temporal
- * and settled is not listed any more, and a deployment rolled back from a
- * Postgres primary has cleared its marker, so Temporal alone would start that
- * id again (a once-a-day rig image refresh a second time that day, a retried
- * agent publish move, which names no workspace, or a background-command
- * credential renewal, which is never held, while it still runs there).
+ * refused as a duplicate (WorkflowExecutionAlreadyStartedError) when a run is
+ * on record there: a workspace that moved back to Temporal and settled is not
+ * listed any more, and a deployment rolled back from a Postgres primary has
+ * cleared its marker, so Temporal alone would start that id again (a
+ * once-a-day rig image refresh a second time that day, or a retried agent
+ * publish move, which names no workspace). With `everyPolicy`, every start
+ * looks its id up and is refused as its policy would refuse that run on one
+ * engine (the starts of a held workspace that are never held).
  */
 export function trackedOrchestratorStarter<W extends { start(...args: never[]): Promise<unknown> }>(
   workflow: W,
   inFlight: OrchestratorStartsInFlight = orchestratorStartsInFlight,
   held?: (workspaceId: string) => boolean,
   retained?: OrchestratorRetainedRuns,
+  everyPolicy = false,
 ): W {
   return new Proxy(workflow, {
     get(target, property) {
@@ -336,7 +337,9 @@ export function trackedOrchestratorStarter<W extends { start(...args: never[]): 
           }
           const workflowId = options?.workflowId;
           const checked =
-            retained && workflowId && refusesRunOnRecord(options?.workflowIdReusePolicy);
+            retained &&
+            workflowId &&
+            (everyPolicy || reusePolicyName(options?.workflowIdReusePolicy) === "REJECT_DUPLICATE");
           return inFlight.track(async (deadlineAtMs) => {
             if (checked) {
               const status = await retained(workflowId);
@@ -368,10 +371,10 @@ export type OrchestratorRetainedRuns = (workflowId: string) => Promise<string | 
 /**
  * The plain Temporal starter of a worker or API whose Postgres engine is not
  * running (yet, or any more): trackedOrchestratorStarter with the engine's
- * retained runs (orchestratorRetainedRuns) looked up for REJECT_DUPLICATE and
- * ALLOW_DUPLICATE_FAILED_ONLY ids, so an id that ran on Postgres before a
- * move back settled is refused here as the routed starts refuse it. `held` as
- * for trackedOrchestratorStarter.
+ * retained runs (orchestratorRetainedRuns) looked up for REJECT_DUPLICATE
+ * ids, so an id that ran on Postgres before a move back settled is refused
+ * here as the routed starts refuse it. `held` and `everyPolicy` as for
+ * trackedOrchestratorStarter.
  */
 export function orchestratorTemporalFallbackStarter<
   W extends { start(...args: never[]): Promise<unknown> },
@@ -382,6 +385,7 @@ export function orchestratorTemporalFallbackStarter<
     dbSchema: string;
     held?: (workspaceId: string) => boolean;
     inFlight?: OrchestratorStartsInFlight;
+    everyPolicy?: boolean;
   },
 ): W {
   return trackedOrchestratorStarter(
@@ -389,11 +393,12 @@ export function orchestratorTemporalFallbackStarter<
     input.inFlight,
     input.held,
     orchestratorRetainedRuns(input.db, input.dbSchema),
+    input.everyPolicy,
   );
 }
 
 /**
- * The Postgres engine's retained runs, read without its engine (one indexed
+ * The Postgres engine's retained runs, read without its engine (one
  * statement). A database without the job schema (42P01) or a role not
  * granted it yet (42501) has no runs there.
  */
@@ -412,17 +417,6 @@ export function orchestratorRetainedRuns(db: Database, dbSchema: string): Orches
 
 function reusePolicyName(policy: string | undefined): string | undefined {
   return policy?.replace(/^WORKFLOW_ID_REUSE_POLICY_/, "");
-}
-
-/**
- * Whether this policy refuses a start next to a finished run, so a start
- * that is not routed looks the id up on the Postgres engine. Under
- * ALLOW_DUPLICATE only an open run there would refuse it, and a workspace
- * whose Postgres work may still run is held.
- */
-function refusesRunOnRecord(policy: string | undefined): boolean {
-  const name = reusePolicyName(policy);
-  return name === "REJECT_DUPLICATE" || name === "ALLOW_DUPLICATE_FAILED_ONLY";
 }
 
 /**

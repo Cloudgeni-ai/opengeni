@@ -164,6 +164,17 @@ describe("worker starts routed by workspace", () => {
       createWorkerWorkflowStarts({ temporalTaskQueue: "opengeni" }, temporal.starter as never),
       () => routed,
       (workspaceId) => workspaceId === held,
+      // The worker entry's checked Temporal starts; no run on Postgres here.
+      createWorkerWorkflowStarts(
+        { temporalTaskQueue: "opengeni" },
+        trackedOrchestratorStarter(
+          temporal.starter as never,
+          createOrchestratorStartsInFlight(),
+          undefined,
+          async () => null,
+          true,
+        ),
+      ),
     );
     const state = renewal(held);
     expect(await starts.startBackgroundCommandCredentialRenewal!(state)).toBe("started");
@@ -214,15 +225,18 @@ describe("worker starts routed by workspace", () => {
     };
     const temporal = engineWithRuns(runs.temporal);
     const postgres = engineWithRuns(runs.postgres);
-    // The worker entry's wiring: its plain Temporal client looks ids up in
-    // the Postgres engine's retained history (orchestratorTemporalFallbackStarter).
-    const plain = createWorkerWorkflowStarts(
+    // The worker entry's wiring: a held workspace's renewal goes to Temporal
+    // through the starts that look every id up in the Postgres engine's
+    // retained history first (orchestratorTemporalFallbackStarter, everyPolicy).
+    const plain = createWorkerWorkflowStarts(settings, temporal.starter as never);
+    const checked = createWorkerWorkflowStarts(
       settings,
       trackedOrchestratorStarter(
         temporal.starter as never,
         createOrchestratorStartsInFlight(),
         undefined,
         async (workflowId) => runs.postgres.get(workflowId) ?? null,
+        true,
       ),
     );
     const routedTo = (primary: "temporal" | "postgres") =>
@@ -238,6 +252,7 @@ describe("worker starts routed by workspace", () => {
       plain,
       () => routed,
       () => true,
+      checked,
     );
 
     // To Postgres: a process not routing yet starts it on Temporal; the

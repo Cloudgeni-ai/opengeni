@@ -4,7 +4,7 @@
 "@opengeni/api-router": patch
 ---
 
-Postgres orchestrator (`OPENGENI_ORCHESTRATOR`) fixes for workspaces listed to run on it. With the default Temporal engine and no workspace listed, two things change: a start of a background workflow (a session title, a recording, a video, a credential renewal) whose Temporal request hangs fails after 30 seconds and is retried by its caller, and a start that must not run twice first checks the Postgres engine's run history (one indexed query).
+Postgres orchestrator (`OPENGENI_ORCHESTRATOR`) fixes for workspaces listed to run on it. With the default Temporal engine and no workspace listed, one thing changes: a start of a background workflow (a session title, a recording, a video, a credential renewal) whose Temporal request hangs now fails after 30 seconds and is retried by its caller.
 
 - Background commands keep their cloud credentials after their turn while a worker's Postgres engine is still starting. The renewal now starts at once instead of being retried for up to 4 minutes and then removed.
 - A workflow start whose Temporal request hangs no longer holds up a workspace move indefinitely. Each start now has 30 seconds to reach its engine and is retried after that.
