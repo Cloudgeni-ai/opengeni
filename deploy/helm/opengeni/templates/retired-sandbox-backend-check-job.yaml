@@ -1,12 +1,22 @@
 {{- /*
-The in-cluster check for the removed OpenSandbox backend when the pre-upgrade
-migration Job, which otherwise runs it, does not render (migrations or the API
-disabled). Offline renders cannot read live Secrets, so this hook refuses the
-install or upgrade before anything changes while an enabled workload would
-still start with OpenSandbox. See _retired-sandbox-backend.tpl.
+The in-cluster check for the removed OpenSandbox backend when the migration
+Job, which otherwise runs it, doesn't run it before the rollout: it doesn't
+render (migrations or the API disabled), or its hook annotation was changed so
+it no longer runs before an upgrade. Offline renders cannot read live Secrets,
+so this hook refuses the install or upgrade before anything changes while an
+enabled workload would still start with OpenSandbox.
+See _retired-sandbox-backend.tpl.
 */}}
-{{- $migrationHook := and .Values.migrations.enabled .Values.api.enabled }}
-{{- if and (or .Values.api.enabled .Values.worker.enabled) (not $migrationHook) }}
+{{- $migrationChecks := false }}
+{{- if and .Values.migrations.enabled .Values.api.enabled }}
+{{- $hooks := index (.Values.migrations.annotations | default dict) "helm.sh/hook" | default "" | toString }}
+{{- range $hook := splitList "," $hooks }}
+{{- if eq (trim $hook) "pre-upgrade" }}
+{{- $migrationChecks = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (or .Values.api.enabled .Values.worker.enabled) (not $migrationChecks) }}
 {{- $values := .Values.api }}
 {{- if .Values.worker.enabled }}
 {{- $values = .Values.worker }}

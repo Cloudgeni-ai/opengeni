@@ -516,8 +516,7 @@ describe("retired OpenSandbox backend", () => {
     }
 
     async function standaloneCheck(values: string[], live: Record<string, Record<string, string>>) {
-      const { env, jobs, command } = await hookJob(values, live, "-sandbox-backend-check");
-      expect(jobs.some((item) => item.metadata.name.endsWith("-migrate"))).toBe(false);
+      const { env, command } = await hookJob(values, live, "-sandbox-backend-check");
       expect(command.slice(0, 2)).toEqual(["bun", "-e"]);
       return scriptCheck(command[2]!, env);
     }
@@ -868,6 +867,28 @@ describe("retired OpenSandbox backend", () => {
       }
     });
 
+    test.skipIf(!helm)(
+      "a post-upgrade migration hook: the standalone hook checks first",
+      async () => {
+        const values = [
+          ...offline,
+          "--set",
+          "secret.existingSecret=my-runtime",
+          ...migrationHook("post-install,post-upgrade"),
+        ];
+        const refused = await standaloneCheck(values, {
+          "Secret/my-runtime": { OPENGENI_SANDBOX_BACKEND: "opensandbox" },
+        });
+        expect(refused.code).not.toBe(0);
+        expect(refused.err).toContain("would start with OPENGENI_SANDBOX_BACKEND=opensandbox");
+        expect(
+          await standaloneCheck(values, {
+            "Secret/my-runtime": { OPENGENI_SANDBOX_BACKEND: "compute" },
+          }),
+        ).toEqual({ code: 0, err: "" });
+      },
+    );
+
     test.skipIf(!helm)("migrations off: the standalone hook checks the API", async () => {
       const values = [
         ...offline,
@@ -889,27 +910,42 @@ describe("retired OpenSandbox backend", () => {
       ).toEqual({ code: 0, err: "" });
     });
 
-    test.skipIf(!helm)("the standalone hook renders only without the migration Job", async () => {
-      for (const [values, expected] of [
-        [[], false],
-        [["--set", "api.enabled=false"], true],
-        [["--set", "migrations.enabled=false"], true],
-        [["--set", "api.enabled=false", "--set", "worker.enabled=false"], false],
-      ] as const) {
-        const rendered = await helmTemplate(["--is-upgrade", ...offline, ...values]);
-        expect(rendered.exitCode).toBe(0);
-        const names = parseManifests<Manifest>(rendered.stdout)
-          .filter((item) => item.kind === "Job")
-          .map((item) => item.metadata.name);
-        expect({
-          values,
-          standalone: names.some((name) => name.endsWith("-sandbox-backend-check")),
-        }).toEqual({
-          values,
-          standalone: expected,
-        });
-      }
-    });
+    const migrationHook = (hook: string) => [
+      "--set-json",
+      `migrations.annotations=${JSON.stringify({
+        "helm.sh/hook": hook,
+        "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded",
+        "helm.sh/hook-weight": "-5",
+      })}`,
+    ];
+
+    test.skipIf(!helm)(
+      "the standalone hook renders unless the migration Job checks first",
+      async () => {
+        for (const [values, expected] of [
+          [[], false],
+          [["--set", "api.enabled=false"], true],
+          [["--set", "migrations.enabled=false"], true],
+          [["--set", "api.enabled=false", "--set", "worker.enabled=false"], false],
+          // A migration hook moved after the rollout no longer checks first.
+          [migrationHook("post-install,post-upgrade"), true],
+          [migrationHook("pre-install, pre-upgrade"), false],
+        ] as const) {
+          const rendered = await helmTemplate(["--is-upgrade", ...offline, ...values]);
+          expect(rendered.exitCode).toBe(0);
+          const names = parseManifests<Manifest>(rendered.stdout)
+            .filter((item) => item.kind === "Job")
+            .map((item) => item.metadata.name);
+          expect({
+            values,
+            standalone: names.some((name) => name.endsWith("-sandbox-backend-check")),
+          }).toEqual({
+            values,
+            standalone: expected,
+          });
+        }
+      },
+    );
 
     test.skipIf(!helm)("a backend set through $(NAME) expansion is refused", async () => {
       // The API pod would expand it with its own earlier variables, which no
