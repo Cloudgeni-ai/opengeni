@@ -203,7 +203,50 @@ export type AgentSetupRecord = {
   agentAdded: boolean;
   triggerAdded: boolean;
   triggerAttempt: number;
+  /**
+   * When a change last took away access (a tool, the updates channel or a
+   * repository), by the database's clock in epoch milliseconds; null if
+   * none did. A plan the chat wrote before then may count on it.
+   */
+  accessRemovedAt: number | null;
 };
+
+/**
+ * Whether a change takes away something a plan written before it may count
+ * on: a tool, the Slack updates channel, a repository (while GitHub is
+ * chosen; by its GitHub id, so a rename keeps it) or a tool's use: set to
+ * Block, or an approval that loosened it removed (the template's own
+ * setting, maybe Block, applies again; templates aren't known here, so any
+ * counts). Adding never does. The setup clears such a plan (the review) and
+ * refuses one written before it (the setup chat's plan save) by this rule.
+ */
+export function agentSetupRemovesAccess(before: AgentSetupChoice, after: AgentSetupChoice) {
+  if (before.tools.some((key) => !after.tools.includes(key))) return true;
+  if (before.updates && before.updates.channel !== after.updates?.channel) return true;
+  const repositories = (choice: AgentSetupChoice) =>
+    choice.tools.includes("github.com") ? choice.repositories : [];
+  const kept = new Set(repositories(after).map((repository) => repository.githubRepositoryId));
+  if (repositories(before).some((repository) => !kept.has(repository.githubRepositoryId))) {
+    return true;
+  }
+  // Keyed as the agent's Can use rules are: the connector in any case.
+  const approvals = (choice: AgentSetupChoice) =>
+    new Map(
+      choice.approvals.map((rule) => [
+        JSON.stringify([rule.connector.trim().toLowerCase(), rule.tool.trim()]),
+        rule.permission,
+      ]),
+    );
+  const was = approvals(before);
+  const now = approvals(after);
+  for (const [key, permission] of now) {
+    if (permission === "block" && was.get(key) !== "block") return true;
+  }
+  for (const [key, permission] of was) {
+    if (permission !== "block" && !now.has(key)) return true;
+  }
+  return false;
+}
 
 function validItems<T>(schema: z.ZodType<T>, value: unknown, max: number): T[] {
   if (!Array.isArray(value)) return [];
@@ -298,6 +341,8 @@ export function agentSetupRecordOf(
     agentAdded: record.agentAdded === true,
     triggerAdded: record.triggerAdded === true,
     triggerAttempt: counter(record.triggerAttempt),
+    accessRemovedAt:
+      typeof record.accessRemovedAt === "number" ? counter(record.accessRemovedAt) : null,
   };
 }
 

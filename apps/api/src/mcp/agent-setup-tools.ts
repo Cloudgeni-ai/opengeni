@@ -11,7 +11,12 @@ import {
   type AccessGrant,
 } from "@opengeni/contracts";
 import { agentSetupAgentId, agentTemplateByKey, type ApiRouteDeps } from "@opengeni/core";
-import { getAgent, sessionToolFacts, updateSessionAgentSetupWithEvent } from "@opengeni/db";
+import {
+  getAgent,
+  getSessionTurn,
+  sessionToolFacts,
+  updateSessionAgentSetupWithEvent,
+} from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import * as z from "zod/v4";
 import { ToolRefusal } from "./tool-refusal";
@@ -64,15 +69,31 @@ export function registerAgentSetupTools(input: {
           })
           .nullable()
           .describe("The plan, in plain text; null removes it."),
+        revision: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Only when a refusal names one: the setup revision the plan was written for."),
       },
     },
-    async ({ plan }) => {
+    async ({ plan, revision: basis }) => {
       await authorize();
       // Checked as plain text within the limit above; stored trimmed, empty as none.
       const text = plan?.trim() || null;
+      // The plan was written from what the chat had heard when its turn
+      // began (or for the revision it names): a change since that took away
+      // access may leave it counting on what's gone, so it isn't saved.
+      const turnId =
+        typeof grant.metadata?.["turnId"] === "string" ? grant.metadata["turnId"] : null;
+      const turn =
+        basis === undefined && turnId
+          ? await getSessionTurn(deps.db, grant.workspaceId, turnId)
+          : null;
+      const turnStart = turn?.sessionId === sessionId ? Date.parse(turn.createdAt) : Number.NaN;
       // A save by the person in another view meanwhile: read it again and
-      // retry, unless they changed the plan itself.
-      let seenPlan: string | null | undefined;
+      // retry, unless they changed the plan or took away access.
+      let seen: { plan: string | null; accessRemovedAt: number | null } | undefined;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const facts = await sessionToolFacts(deps.db, scope);
         const record = agentSetupRecordOf(facts.agentSetup);
@@ -93,12 +114,24 @@ export function registerAgentSetupTools(input: {
             "The agent is on, so its setup can't change here. Its own page changes its Instructions.",
           );
         }
-        if (seenPlan !== undefined && record.plan !== seenPlan) {
+        if (seen && record.plan !== seen.plan) {
           throw new ToolRefusal(
             "The person changed the plan meanwhile. Ask them what it should be before saving again.",
           );
         }
-        seenPlan = record.plan;
+        const stale = seen
+          ? record.accessRemovedAt !== seen.accessRemovedAt
+          : basis !== undefined
+            ? record.revision !== basis
+            : // A turn it can't place (none, or another chat's) counts as before.
+              record.accessRemovedAt !== null && !(record.accessRemovedAt < turnStart);
+        if (stale) {
+          // With their choices, so the chat can write one that fits now.
+          throw new ToolRefusal(
+            `The person changed the setup since this plan was written, so it wasn't saved. Their choices now: ${JSON.stringify(record.choice)}. Save a plan that fits them, with revision ${record.revision}.`,
+          );
+        }
+        seen = { plan: record.plan, accessRemovedAt: record.accessRemovedAt };
         const revision = record.revision + 1;
         const events = await updateSessionAgentSetupWithEvent(deps.db, {
           ...where,

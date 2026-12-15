@@ -17,6 +17,7 @@ import {
   ActivateAgentSetupRequest,
   ActivateAgentSetupResponse,
   agentSetupRecordOf,
+  agentSetupRemovesAccess,
   AgentSetupResponse,
   UpdateAgentSetupRequest,
   type AgentSetup,
@@ -895,12 +896,14 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     sessionId: string,
     set: Record<string, unknown>,
     expect?: Record<string, number | boolean | null>,
+    stamp?: string,
   ): Promise<boolean> {
     const events = await updateSessionAgentSetupWithEvent(db, {
       workspaceId: context.home.workspaceId,
       sessionId,
       set,
       expect,
+      stamp,
     });
     if (!events) return false;
     await publishDurableSessionEvents(deps.bus, context.home.workspaceId, sessionId, events);
@@ -1094,6 +1097,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         sessionId,
         { choice: next.choice, plan: next.plan, revision: next.revision },
         { revision: request.expectedRevision, activatedRevision: null },
+        // A plan the chat wrote before this may count on what it takes away.
+        agentSetupRemovesAccess(record.choice, choice) ? "accessRemovedAt" : undefined,
       ));
     if (!saved) {
       if ((await requireSetupChat(c, context, true)).record.activatedRevision !== null) {

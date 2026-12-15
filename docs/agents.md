@@ -1240,8 +1240,21 @@ routes in `apps/api/src/routes/agents.ts`.
   `allowedFirstPartyMcpTools` leaves it out doesn't list it. It saves the
   plan alone at the next revision, as a person's `PUT` with only `plan`
   would; it refuses once the agent is on, or when the person changed the
-  plan meanwhile. It never turns the agent on: the person does, with the
-  plan shown (see `activate`).
+  plan meanwhile. A `PUT` that takes away a tool, the updates channel, a
+  repository or a tool's use (set to Block, or an approval that loosened it
+  removed; `agentSetupRemovesAccess` in contracts, the rule the review
+  clears a plan by) stamps the record's
+  `accessRemovedAt` with the database's time; the tool refuses a plan when
+  that is at or after the start of the turn calling it (what the plan was
+  written from; a call it can't place in a turn counts as before) or
+  changes while it saves, since the plan may count on what went. The
+  refusal names the choices and revision now; a call naming that
+  `revision` saves a plan written for it, and the turn the review's
+  "Changed: …" message starts saves as usual. A turn that starts after the
+  change without hearing of it (that message failed to send, or another
+  turn came first) can still save a plan for what went; the person sees
+  the plan above Turn on. It never turns the agent on: the person does,
+  with the plan shown (see `activate`).
   A ready-made setup chat's Can use floor doesn't apply to it, since it
   is Opengeni's own tool and changes nothing outside the chat's setup.
 - `POST .../agent-setup/activate` (SDK `activateAgentSetup`) with

@@ -1638,6 +1638,8 @@ export async function getSessionCanUseChain(
  * False, and nothing written, otherwise. Only that
  * record changes. Runs in the caller's workspace-scoped transaction (see
  * `updateSessionAgentSetupWithEvent`); the caller decides who may change it.
+ * `stamp` names a key set to the database's clock now, in epoch
+ * milliseconds, so it compares with times the database wrote (a turn's).
  */
 export async function setSessionAgentSetupFields(
   tx: Database,
@@ -1646,6 +1648,7 @@ export async function setSessionAgentSetupFields(
     sessionId: string;
     set: Record<string, unknown>;
     expect?: Record<string, number | boolean | null> | undefined;
+    stamp?: string | undefined;
   },
 ): Promise<boolean> {
   const conditions = Object.entries(input.expect ?? {}).map(([key, value]) =>
@@ -1660,11 +1663,15 @@ export async function setSessionAgentSetupFields(
             then greatest((metadata -> 'agentSetup' -> ${key}::text)::numeric, 0) else 0 end)
           else 0 end) = ${value}::numeric`,
   );
+  const stamp = input.stamp
+    ? sql` || jsonb_build_object(${input.stamp}::text,
+        floor(extract(epoch from clock_timestamp()) * 1000)::bigint)`
+    : sql``;
   const rows = await rawRows<{ id: string }>(
     tx,
     sql`update sessions
       set metadata = jsonb_set(metadata, '{agentSetup}',
-        (metadata -> 'agentSetup') || ${JSON.stringify(input.set)}::jsonb)
+        (metadata -> 'agentSetup') || ${JSON.stringify(input.set)}::jsonb${stamp})
       where workspace_id = ${input.workspaceId}::uuid and id = ${input.sessionId}::uuid
         and jsonb_typeof(metadata -> 'agentSetup') = 'object'${sql.join(conditions, sql``)}
       returning id::text as id`,

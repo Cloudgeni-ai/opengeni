@@ -9,6 +9,7 @@ import {
   ReadyMadeSetup,
   UpdateAgentSetupRequest,
   agentSetupRecordOf,
+  agentSetupRemovesAccess,
   isSetupChatFirstPartyMcpTool,
 } from "../src/index";
 
@@ -37,6 +38,7 @@ describe("agent setup records", () => {
       agentAdded: false,
       triggerAdded: false,
       triggerAttempt: 0,
+      accessRemovedAt: null,
       choice: {
         when: { kind: "schedule", cadence: { rule: { frequency: "daily" }, timeZone: "UTC" } },
         tools: ["linear.app", "github.com"],
@@ -65,6 +67,13 @@ describe("agent setup records", () => {
       agentSetupRecordOf({ agentSetup: { v: 1, describe: "Watch", choice, revision: 3 } })
         ?.revision,
     ).toBe(3);
+    // When access was taken away: a whole count of milliseconds, else none.
+    const removedAt = (accessRemovedAt: unknown) =>
+      agentSetupRecordOf({ agentSetup: { v: 1, templateKey: "triage", choice, accessRemovedAt } })
+        ?.accessRemovedAt;
+    expect(removedAt(1_765_000_000_000)).toBe(1_765_000_000_000);
+    expect(removedAt("1765000000000")).toBeNull();
+    expect(removedAt(1.5)).toBe(0);
   });
 
   test("a choice past a limit reads leniently: what can't be read is left out", () => {
@@ -288,5 +297,74 @@ describe("agent setup records", () => {
     expect(
       ActivateAgentSetupRequest.parse({ expectedRevision: 1, trigger: null }).trigger,
     ).toBeNull();
+  });
+});
+
+describe("taking away access", () => {
+  test("a change takes away a tool, the updates channel, a repository or a tool's use", () => {
+    const repo = (id: number, fullName = `acme/${id}`) => ({
+      githubRepositoryId: id,
+      githubInstallationId: 1,
+      fullName,
+    });
+    const before = AgentSetupChoice.parse({
+      when: { kind: "manual" },
+      tools: ["linear.app", "github.com"],
+      updates: { channel: "#triage" },
+      repositories: [repo(1), repo(2)],
+      approvals: [{ connector: "linear.app", tool: "delete_issue", permission: "block" }],
+    });
+    const removes = (after: Partial<AgentSetupChoice>) =>
+      agentSetupRemovesAccess(before, { ...before, ...after });
+    expect(removes({})).toBe(false);
+    // Adding, reordering or renaming takes nothing away.
+    expect(removes({ tools: ["github.com", "linear.app", "notion.so"] })).toBe(false);
+    expect(removes({ repositories: [repo(2), repo(1, "acme/renamed"), repo(3)] })).toBe(false);
+    expect(
+      removes({
+        approvals: [
+          { connector: "linear.app", tool: "delete_issue", permission: "block" },
+          { connector: "linear.app", tool: "close_issue", permission: "ask" },
+        ],
+      }),
+    ).toBe(false);
+    expect(removes({ approvals: [] })).toBe(false);
+    expect(
+      removes({
+        approvals: [{ connector: "Linear.app", tool: "delete_issue", permission: "block" }],
+      }),
+    ).toBe(false);
+    // Dropping, or blocking a tool's use, does.
+    expect(removes({ tools: ["github.com"] })).toBe(true);
+    expect(removes({ updates: { channel: "#other" } })).toBe(true);
+    expect(removes({ updates: null })).toBe(true);
+    expect(removes({ repositories: [repo(1)] })).toBe(true);
+    expect(removes({ repositories: [repo(1), repo(4, "acme/2")] })).toBe(true);
+    expect(
+      removes({
+        approvals: [
+          ...before.approvals,
+          { connector: "linear.app", tool: "close_issue", permission: "block" },
+        ],
+      }),
+    ).toBe(true);
+    // A guardrail loosened, then set back to its own setting (the review
+    // drops its approval): it may be Block again.
+    const loosened = {
+      ...before,
+      approvals: [{ connector: "github.com", tool: "merge_pull_request", permission: "ask" }],
+    } as AgentSetupChoice;
+    expect(agentSetupRemovesAccess(loosened, { ...loosened, approvals: [] })).toBe(true);
+    expect(
+      agentSetupRemovesAccess(loosened, {
+        ...loosened,
+        approvals: [{ connector: "github.com", tool: "merge_pull_request", permission: "allow" }],
+      }),
+    ).toBe(false);
+    // Repositories count only while GitHub is chosen.
+    const withoutGitHub = { ...before, tools: ["linear.app"], updates: null };
+    expect(agentSetupRemovesAccess(withoutGitHub, { ...withoutGitHub, repositories: [] })).toBe(
+      false,
+    );
   });
 });
