@@ -1665,49 +1665,55 @@ describe("Connected Machine signed self-update orchestration", () => {
     90_000,
   );
 
-  test("rejects a legacy Mac updater before reservation or RPC dispatch", async () => {
-    if (!available) return;
-    const { accountId, workspaceId, enrollment } = await seed({ os: "macos" });
-    await handleHelloPayload(
-      db,
-      undefined,
-      Hello.encode(
-        Hello.fromPartial({
-          agentId: enrollment.id,
+  test.each(["macos", "windows"] as const)(
+    "rejects a legacy Mac updater or packaged Windows agent before reservation or RPC dispatch (%s)",
+    async (os) => {
+      if (!available) return;
+      const { accountId, workspaceId, enrollment } = await seed({ os });
+      await handleHelloPayload(
+        db,
+        undefined,
+        Hello.encode(
+          Hello.fromPartial({
+            agentId: enrollment.id,
+            workspaceId,
+            agentVersion: "0.1.28",
+            ...(os === "windows" ? { capabilities: { appManagedUpdate: true } } : {}),
+            binarySha256: "ab".repeat(32),
+            updateChannel: "stable",
+          }),
+        ).finish(),
+        `agent.${workspaceId}.${enrollment.id}.connection.${CONNECTION_INSTANCE_ID}.hello`,
+      );
+      const requests: ControlRequest[] = [];
+      const app = appFor(
+        busWithAgent({
           workspaceId,
-          agentVersion: "0.1.28",
-          binarySha256: "ab".repeat(32),
-          updateChannel: "stable",
+          agentId: enrollment.id,
+          online: true,
+          onRequest: (request) => requests.push(request),
         }),
-      ).finish(),
-      `agent.${workspaceId}.${enrollment.id}.connection.${CONNECTION_INSTANCE_ID}.hello`,
-    );
-    const requests: ControlRequest[] = [];
-    const app = appFor(
-      busWithAgent({
-        workspaceId,
-        agentId: enrollment.id,
-        online: true,
-        onRequest: (request) => requests.push(request),
-      }),
-      {
-        settings: { ...settings, agentStableVersion: "0.1.29" },
-      },
-    );
-    const response = await app.request(
-      `/v1/workspaces/${workspaceId}/machines/${enrollment.id}/update`,
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${await bearer(accountId, workspaceId, ["enrollments:manage"])}`,
+        {
+          settings: { ...settings, agentStableVersion: "0.1.29" },
         },
-      },
-    );
-    expect(response.status).toBe(422);
-    expect(await response.text()).toContain("official Mac installer");
-    expect(requests).toHaveLength(0);
-    expect((await getEnrollment(db, workspaceId, enrollment.id))?.agentUpdate).toBeNull();
-  });
+      );
+      const response = await app.request(
+        `/v1/workspaces/${workspaceId}/machines/${enrollment.id}/update`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${await bearer(accountId, workspaceId, ["enrollments:manage"])}`,
+          },
+        },
+      );
+      expect(response.status).toBe(422);
+      expect(await response.text()).toContain(
+        os === "windows" ? "Windows app" : "official Mac installer",
+      );
+      expect(requests).toHaveLength(0);
+      expect((await getEnrollment(db, workspaceId, enrollment.id))?.agentUpdate).toBeNull();
+    },
+  );
 
   test("dispatches to the exact process and completes only after the matching successor Hello", async () => {
     if (!available) return;

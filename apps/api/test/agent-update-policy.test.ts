@@ -9,7 +9,6 @@ import {
   automaticAgentUpdateDue,
   browserClosingUpdateAt,
   browserUpdateDecision,
-  requestAgentUpdate,
   retryableAgentUpdateBackoffMs,
   withBrowserClosingNotice,
 } from "../src/sandbox/agent-update";
@@ -63,10 +62,6 @@ describe("automatic agent updates", () => {
     expect(reason).toContain("Windows app");
     expect(agentVersionState(bundled.agentVersion, "0.1.60", null)).toBe("outdated");
     expect(automaticAgentUpdateDue(bundled, "0.1.60", NOW)).toBe(false);
-    // No release lookup, database reservation or RPC is needed to refuse.
-    expect(
-      await requestAgentUpdate({} as never, bundled, { releaseBaseUrl: "https://example.com" }),
-    ).toEqual({ kind: "refused", status: 422, message: reason });
     const standalone = windows(false);
     expect(machineUpdateBlockedReason(standalone)).toBeNull();
     expect(automaticAgentUpdateDue(standalone, "0.1.60", NOW)).toBe(true);
