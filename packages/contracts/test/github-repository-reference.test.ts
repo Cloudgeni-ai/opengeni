@@ -196,6 +196,14 @@ describe("githubRepositoryReferencesInText", () => {
         10,
       ).map((r) => r.key),
     ).toEqual(["acme/app"]);
+    // A Markdown link ends at its closing parenthesis; GitHub-looking text
+    // inside one foreign destination still names nothing.
+    expect(
+      githubRepositoryReferencesInText(
+        "[docs](https://example.com/guide),[repo](https://github.com/acme/widget) and [x](https://example.com/a(github.com/acme/hidden))",
+        10,
+      ).map((r) => r.key),
+    ).toEqual(["acme/widget"]);
     // A branch link keeps its ref.
     expect(
       githubRepositoryReferencesInText("https://github.com/acme/app/tree/release/2026", 10).map(

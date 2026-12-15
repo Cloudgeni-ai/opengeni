@@ -196,6 +196,47 @@ describe("Git without access to a github.com repository", () => {
     expect(other.status).toBe(128);
   });
 
+  test("a helper scoped to another host or path doesn't count; one scoped to this request does", () => {
+    // Regression (workspace review): a helper scoped to another host is never
+    // asked for github.com, so it must not keep Git's raw error.
+    const scoped = box();
+    const helper = join(scoped.root, "scoped-helper");
+    writeFileSync(
+      helper,
+      "#!/bin/sh\n[ \"$1\" = get ] && printf 'username=me\\npassword=theirs\\n'\n",
+      { mode: 0o755 },
+    );
+    const gitlabOnly = join(scoped.root, "gitlab.gitconfig");
+    writeFileSync(
+      gitlabOnly,
+      `[credential "https://github.com"]\n\thelper = ${IMAGE_HELPER}\n[credential "https://gitlab.com"]\n\thelper = ${helper}\n[credential "https://github.com/other-org"]\n\thelper = ${helper}\n`,
+    );
+    const elsewhere = fill(scoped, "acme/private.git", { GIT_CONFIG_SYSTEM: gitlabOnly });
+    expect(elsewhere.status).toBe(128);
+    expect(elsewhere.stderr).toContain("so Git has no access to it here");
+    expect(elsewhere.stderr).not.toContain("could not read Username");
+    // One scoped to github.com, or to this request's path, still answers.
+    for (const context of ["https://github.com", "https://*.com", "https://github.com/acme"]) {
+      const matching = join(scoped.root, "matching.gitconfig");
+      writeFileSync(
+        matching,
+        `[credential "https://github.com"]\n\thelper = ${IMAGE_HELPER}\n[credential "${context}"]\n\thelper = ${helper}\n`,
+      );
+      const answered = fill(scoped, "acme/private.git", {
+        GIT_CONFIG_SYSTEM: matching,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "credential.useHttpPath",
+        GIT_CONFIG_VALUE_0: "true",
+      });
+      expect({ context, status: answered.status, stdout: answered.stdout }).toEqual({
+        context,
+        status: 0,
+        stdout: expect.stringContaining("password=theirs\n"),
+      });
+      expect(answered.stderr).not.toContain("opengeni:");
+    }
+  });
+
   test("a credential helper the image or the person set up answers, with nothing said", () => {
     // The image's system helper first, then the person's own `store` helper.
     const target = box();

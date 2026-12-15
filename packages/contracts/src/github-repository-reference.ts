@@ -97,6 +97,16 @@ const URL_IN_TEXT =
   /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:(?![,;][A-Za-z][A-Za-z0-9+.-]*:\/\/)\S)+/gu;
 // Where a link in prose ends: brackets, quotes and the like.
 const LINK_END = /[<>()[\]{}"'`|]/u;
+// A link opened by one of these ends where it closes: a Markdown destination
+// `[text](link)`, `<link>`, or a quoted link.
+const LINK_CLOSERS: Readonly<Record<string, string>> = {
+  "(": ")",
+  "<": ">",
+  "[": "]",
+  '"': '"',
+  "'": "'",
+  "`": "`",
+};
 // A fully qualified host may end in a dot (`github.com.`).
 const GITHUB_HOST = /^(?:www\.)?github\.com\.?$/iu;
 
@@ -148,12 +158,16 @@ export function githubRepositoryReferencesInText(
     spans.some(([start, end]) => at >= start && at < end);
   for (const match of text.matchAll(URL_IN_TEXT)) {
     const at = match.index ?? 0;
-    const end = match[0].search(LINK_END);
+    const closer = LINK_CLOSERS[text[at - 1] ?? ""];
+    const closed = closer === undefined ? -1 : match[0].indexOf(closer);
+    // The whole link: up to where its opener closes, or the next whitespace.
+    const whole = closed < 0 ? match[0] : match[0].slice(0, closed);
+    const end = whole.search(LINK_END);
     // Trailing sentence punctuation is not part of the link.
-    const link = (end < 0 ? match[0] : match[0].slice(0, end)).replace(/[.,;:!?]+$/u, "");
+    const link = (end < 0 ? whole : whole.slice(0, end)).replace(/[.,;:!?]+$/u, "");
     const path = githubLinkPath(link);
     if (path === null) {
-      elsewhere.push([at, at + match[0].length]);
+      elsewhere.push([at, at + whole.length]);
       continue;
     }
     links.push([at, at + link.length]);
