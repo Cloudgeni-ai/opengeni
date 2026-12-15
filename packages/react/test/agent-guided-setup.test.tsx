@@ -3775,6 +3775,58 @@ test("two restrictions queued one behind the other ask once for a plan, with bot
   );
 });
 
+test("Turn on waiting on a queued save another view overtook still asks once for a plan", async () => {
+  const MERGE = "[data-review-rule='github.com:merge_pull_request,pull_request_merge']";
+  const OPEN = "[data-review-rule='github.com:create_pull_request,pull_request_create']";
+  const ASK = {
+    ...WEEKLY,
+    approvals: [
+      { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+      { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
+      { connector: "github.com", tool: "pull_request_create", permission: "ask" },
+      { connector: "github.com", tool: "create_pull_request", permission: "ask" },
+    ],
+  };
+  const { client, container, server, sent, updates, activations } = await reviewWithPlan(
+    ASK,
+    "Merge when green",
+    "triage",
+  );
+  const hold = holdNextSave(client);
+  // Another view changes the setup just before the second save lands.
+  const fake = client as typeof client & Record<string, unknown>;
+  const held = fake.updateAgentSetup as (...args: unknown[]) => Promise<unknown>;
+  let saveCount = 0;
+  fake.updateAgentSetup = async (...args: unknown[]) => {
+    saveCount += 1;
+    if (saveCount === 2) {
+      server.state.choice = { ...(server.state.choice as object), scope: "Payments API" };
+      server.state.revision += 1;
+    }
+    return held(...args);
+  };
+  await choose(container.querySelector<HTMLElement>(MERGE)!, "Ask first", "Block");
+  await choose(container.querySelector<HTMLElement>(OPEN)!, "Ask first", "Block");
+  await act(async () => button(container, "Turn on").click());
+  await act(async () => hold.release());
+  await flush();
+  await flush();
+  await flush();
+  // The first save cleared the plan; the second lost to the other view.
+  expect(updates()).toHaveLength(2);
+  expect(server.state.plan).toBeNull();
+  // Nothing turned on, and the chat is still asked once, from the choice
+  // this view saved last (the other view tells the chat of its own change).
+  expect(activations()).toEqual([]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain(
+    " Approvals: Merge a pull request: Block; Open a pull request: Ask first. Update its plan to fit.",
+  );
+  // The view shows the other view's choice, not the edit still pending.
+  const open = container.querySelector<HTMLElement>(OPEN)!;
+  expect(open.textContent).toContain("Ask first");
+});
+
 test("a save queued behind a Block that fails still asks for a plan, from what was saved", async () => {
   const MERGE = "[data-review-rule='github.com:merge_pull_request,pull_request_merge']";
   const ASK = {

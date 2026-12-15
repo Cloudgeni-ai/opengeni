@@ -21,6 +21,7 @@ import {
   rememberConsoleSignInStarted,
 } from "@/lib/console-sign-in";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
+import { managedAuthModeFromSearch } from "@/lib/managed-auth-url";
 import {
   leaveOnboardingPathWithoutPage,
   useLeaveSignInPathWithoutPage,
@@ -391,6 +392,7 @@ export function RootRouteComponent() {
     <DesktopSignedOutRecovery>
       <Suspense fallback={<LoadingPanel />}>
         <SignedOutPage
+          initialMode={managedAuthModeFromSearch(analyticsSearch) ?? "signin"}
           legalLinks={clientConfig?.legal}
           pitch={signedOutPitch}
           supportEmail={clientConfig?.supportEmail}

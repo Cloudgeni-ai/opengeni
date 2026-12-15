@@ -9,8 +9,9 @@ import optimizer from "../../../../../packages/core/src/agent-templates/optimize
 import incidentResponder from "../../../../../packages/core/src/agent-templates/incident-responder.agent.json";
 
 /* ----------------------------------------------------------------------------
-   Onboarding's last step: "What should your first agent do?" The featured
-   ready-made agents as whole-card choices, each with an example, and Skip.
+   Engineering onboarding's first step, before the model: "What should your
+   first agent do?" Three jobs, each a ready-made agent's whole-card choice
+   with an example, plus Back and Skip.
    -------------------------------------------------------------------------- */
 
 GlobalRegistrator.register();
@@ -33,12 +34,17 @@ beforeEach(() => {
   document.body.innerHTML = "";
 });
 
-test("offers the featured ready-made agents, named and drawn as their templates", () => {
-  // The same three, in the same order, as FEATURED_READY_MADE_AGENTS (Agents and New session).
+test("leads with the jobs, each the ready-made agent named and drawn as its template", () => {
+  // Alerts, then spend and builds, then pull requests: the order sign-up names them in.
   expect(FIRST_AGENT_CHOICES.map((choice) => choice.templateKey)).toEqual([
-    "pr-reviewer",
-    "optimizer",
     "incident-responder",
+    "optimizer",
+    "pr-reviewer",
+  ]);
+  expect(FIRST_AGENT_CHOICES.map((choice) => choice.title)).toEqual([
+    "Investigate alerts",
+    "Find wasted spend and slow builds",
+    "Review pull requests",
   ]);
   for (const template of [prReviewer, optimizer, incidentResponder]) {
     const choice = FIRST_AGENT_CHOICES.find((entry) => entry.templateKey === template.key)!;
@@ -48,9 +54,10 @@ test("offers the featured ready-made agents, named and drawn as their templates"
   }
 });
 
-test("each whole card opens its agent's setup, with an example and no button on it; Skip skips", async () => {
+test("each whole card picks its agent, with an example and no button on it; Back and Skip", async () => {
   const chosen: string[] = [];
   let skipped = 0;
+  let backs = 0;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -60,15 +67,16 @@ test("each whole card opens its agent's setup, with an example and no button on 
         workspaceId="workspace-a"
         onChoose={(key) => chosen.push(key)}
         onSkip={() => (skipped += 1)}
+        onBack={() => (backs += 1)}
       />,
     );
   });
   expect(container.querySelector("h1")?.textContent).toBe("What should your first agent do?");
   const cards = [...container.querySelectorAll<HTMLButtonElement>("[data-first-agent]")];
   expect(cards.map((card) => card.dataset.firstAgent)).toEqual([
-    "pr-reviewer",
-    "optimizer",
     "incident-responder",
+    "optimizer",
+    "pr-reviewer",
   ]);
   for (const card of cards) {
     // The card itself is the one control: keyboard-focusable, named for what it opens.
@@ -78,13 +86,31 @@ test("each whole card opens its agent's setup, with an example and no button on 
     expect(card.textContent).not.toContain("Set up");
     expect(card.querySelector("[data-first-agent-example]")?.textContent).toContain("Example");
   }
-  expect(cards[0]!.textContent).toContain("Retries never stop when the endpoint returns 410.");
+  // The job leads; the agent that does it is named under it.
+  expect(cards[0]!.textContent).toStartWith("Investigate alertsIncident responder");
+  expect(cards[0]!.getAttribute("aria-label")).toBe("Set up Incident responder");
+  expect(cards[2]!.textContent).toContain("Retries never stop when the endpoint returns 410.");
   await act(async () => cards[1]!.click());
   expect(chosen).toEqual(["optimizer"]);
-  const skip = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-    (button) => button.textContent === "Skip",
-  )!;
-  await act(async () => skip.click());
+  const named = (text: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === text,
+    );
+  await act(async () => named("Skip")!.click());
   expect(skipped).toBe(1);
+  await act(async () => named("Back")!.click());
+  expect(backs).toBe(1);
+  // Without a way back (the use case is settled), there's no Back.
+  await act(async () => {
+    root.render(
+      <FirstAgentStep
+        workspaceId="workspace-a"
+        onChoose={() => undefined}
+        onSkip={() => undefined}
+      />,
+    );
+  });
+  expect(named("Back")).toBeUndefined();
+  expect(named("Skip")).toBeTruthy();
   await act(async () => root.unmount());
 });

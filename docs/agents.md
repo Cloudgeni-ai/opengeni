@@ -1187,15 +1187,20 @@ should do" box, then the Ready-made cards). Code:
 
 ### Guided setups
 
-Onboarding's **For engineering** answer ends, after the model step, on one
-optional question: **What should your first agent do?** It shows the three
-featured ready-made agents (PR reviewer, Optimizer, Incident responder) as
-whole-card choices, each with an example of what it produces (labelled
-**Example**). A card finishes onboarding in that agent's
-[guided setup](#guided-setup-from-the-agents-page) in the new Personal
-workspace; **Skip** finishes it on New session. Nothing is added until the
-person turns it on there. Code:
-`apps/web/src/components/onboarding/first-agent-step.tsx`.
+Onboarding's **For engineering** answer first asks one optional question,
+before the model step: **What should your first agent do?** It leads with
+three jobs, each a whole-card choice naming the ready-made agent that does it
+and an example of what it produces (labelled **Example**): **Investigate
+alerts** (Incident responder), **Find wasted spend and slow builds**
+(Optimizer) and **Review pull requests** (PR reviewer), the jobs sign-up names.
+The model step follows either way, and Back there asks the job again. With a
+job picked, the model step's Continue (or Skip for now) finishes onboarding in
+that agent's [guided setup](#guided-setup-from-the-agents-page) in the new
+Personal workspace, where its chat takes the read-only first look and
+proposes a plan; **Skip** goes on to the model step and finishes on New
+session. Nothing is added until the person turns it on there. Code:
+`apps/web/src/components/onboarding/first-agent-step.tsx` and
+`apps/web/src/components/organization-onboarding-panel.tsx`.
 
 The workspace **Get started** page this replaced is retired, and the rail's
 More group no longer lists it. Its links still work

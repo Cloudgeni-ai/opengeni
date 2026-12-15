@@ -7,11 +7,12 @@ import type { WorkspaceModelCatalogModel, ReasoningEffort, LatencyMode } from "@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { directModelConnectionSpec, type CreateConnectionRequest } from "@opengeni/contracts";
 import { ChevronsUpDownIcon } from "lucide-react";
-import { lazy, Suspense, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useState, type ReactNode } from "react";
 
 import { Button } from "@opengeni/react/ui/button";
 import { CreditRequiredPromptView } from "@opengeni/react/app/components/credit-required-prompt";
 import { ManagedAuthPanel } from "@/components/managed-auth-panel";
+import { SignedOutPage } from "@/components/signed-out-page";
 import { ModelAccessOnboardingPanel } from "@/components/model-access-onboarding";
 import { OrganizationOnboardingPanel } from "@/components/organization-onboarding-panel";
 import { FIRST_AGENT_CHOICES } from "@/components/onboarding/first-agent-step";
@@ -650,16 +651,35 @@ function OnboardingPreviewView() {
           onSocialSubmit: () => new Promise<void>(() => undefined),
         }
       : {};
+  // `&page=1` shows the form on the signed-out page, whose words follow its tab.
+  const onPage = (mode: "signin" | "signup", panel: ReactNode) =>
+    params.get("page") === "1" ? (
+      <SignedOutPage initialMode={mode}>
+        <ManagedAuthPanel
+          {...passkeyProps}
+          {...socialProps}
+          presentation="embedded"
+          initialMode={mode}
+          onSubmit={async () => undefined}
+        />
+      </SignedOutPage>
+    ) : (
+      panel
+    );
   if (view === "signin")
-    return <ManagedAuthPanel {...passkeyProps} {...socialProps} onSubmit={async () => undefined} />;
+    return onPage(
+      "signin",
+      <ManagedAuthPanel {...passkeyProps} {...socialProps} onSubmit={async () => undefined} />,
+    );
   if (view === "verification-expired")
     return <ManagedAuthPanel verificationLinkError="expired" onSubmit={async () => undefined} />;
-  return (
+  return onPage(
+    "signup",
     <ManagedAuthPanel
       {...passkeyProps}
       {...socialProps}
       initialMode="signup"
       onSubmit={async () => undefined}
-    />
+    />,
   );
 }

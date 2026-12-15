@@ -1,23 +1,25 @@
 import {
+  BellRingIcon,
   CloudIcon,
   CreditCardIcon,
   EraserIcon,
+  GaugeIcon,
   GitPullRequestIcon,
   KeyRoundIcon,
-  MailIcon,
   MessageSquareTextIcon,
   MessagesSquareIcon,
-  MonitorIcon,
   PaletteIcon,
   PlugIcon,
   ShieldCheckIcon,
   Table2Icon,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { AppearanceMenu } from "@/components/appearance-menu";
+import { SignedOutModeContext } from "@/components/signed-out-mode";
 import { Wordmark, WordmarkMark } from "@opengeni/react/app/components/brand-mark";
+import type { ManagedAuthMode } from "@opengeni/react/app/lib/managed-auth-transition";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { Button } from "@opengeni/react/ui/button";
 import {
@@ -29,7 +31,7 @@ import {
 type Pitch = {
   headline: string;
   emphasis: string;
-  lead: string;
+  lead?: string;
   highlights: { icon: LucideIcon; text: string }[];
   /** The product name beside the wordmark, when it isn't the app. */
   product?: string;
@@ -40,17 +42,16 @@ type Pitch = {
 export type SignedOutPitch = "general" | "excel" | "console";
 
 const pitches: Record<SignedOutPitch, Pitch> = {
-  // Everyone who signs in on the web sees this: agents that do real work in
-  // the person's own apps, matching the public landing page, with concrete
-  // jobs instead of generic examples.
+  // Everyone signing up on the web (Start free on opengeni.ai lands on the
+  // Sign up tab) sees this: the landing page's promise, and the three jobs
+  // the engineering onboarding leads with.
   general: {
-    headline: "Hand off real work.",
-    emphasis: "Get it back done.",
-    lead: "Agents that work in the background in GitHub, Gmail, Calendar, Slack and more, and check with you before anything goes out.",
+    headline: "Always-on agents for your engineering team.",
+    emphasis: "You decide what they can do.",
     highlights: [
-      { icon: GitPullRequestIcon, text: "Reviews pull requests and fixes failing builds" },
-      { icon: MailIcon, text: "Answers your inbox and preps tomorrow's meetings" },
-      { icon: MonitorIcon, text: "Uses its own computer and browser, day and night" },
+      { icon: BellRingIcon, text: "Investigates alerts and finds the cause" },
+      { icon: GaugeIcon, text: "Finds wasted spend and slow builds" },
+      { icon: GitPullRequestIcon, text: "Reviews pull requests" },
     ],
     tagline: "Your conversations. Your projects. One workspace.",
   },
@@ -83,6 +84,14 @@ const pitches: Record<SignedOutPitch, Pitch> = {
   },
 };
 
+// Someone signing back in on the web: no pitch, just a way back in.
+const generalSignInPitch: Pitch = {
+  headline: "Pick up",
+  emphasis: "where you left off.",
+  highlights: [],
+  tagline: "Your conversations. Your projects. One workspace.",
+};
+
 // What someone arriving from gogeni.ai reads in place of the general pitch:
 // the promise that site makes, with nothing about building on the platform.
 const simplifiedPitch: Pitch = {
@@ -109,11 +118,14 @@ export type SignedOutLegalLinks = {
 /** Presentation only: the existing managed or broker panel owns authentication. */
 export function SignedOutPage({
   children,
+  initialMode = "signin",
   legalLinks,
   pitch = "general",
   supportEmail,
 }: {
   children: ReactNode;
+  /** The form's tab on arrival (Sign up from `?mode=signup`); the form reports changes. */
+  initialMode?: ManagedAuthMode | undefined;
   legalLinks?: SignedOutLegalLinks | undefined;
   /**
    * Defaults to the general pitch; "excel" when the Excel add-in opened
@@ -124,8 +136,13 @@ export function SignedOutPage({
   supportEmail?: string | undefined;
 }) {
   const { simplified } = useSimplifiedInterface();
+  const [mode, setMode] = useState<ManagedAuthMode>(initialMode);
   const { headline, emphasis, lead, highlights, product, tagline } =
-    simplified && pitch === "general" ? simplifiedPitch : pitches[pitch];
+    simplified && pitch === "general"
+      ? simplifiedPitch
+      : pitch === "general" && mode === "signin"
+        ? generalSignInPitch
+        : pitches[pitch];
   const legal = [
     { href: legalLinks?.privacyPolicyUrl, label: "Privacy", external: true },
     { href: legalLinks?.termsOfServiceUrl, label: "Terms", external: true },
@@ -134,88 +151,98 @@ export function SignedOutPage({
     Boolean(link.href),
   );
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="og-page-glow flex min-h-full flex-col text-fg">
-        <header
-          data-signed-out-column
-          data-window-drag
-          className="mx-auto flex w-full max-w-[1040px] items-center justify-between gap-4 px-4 py-6 min-[721px]:px-10"
-        >
-          <div className="flex items-center gap-2.5 text-fg">
-            <WordmarkMark className="w-[31px]" tileClassName="size-8" />
-            <Wordmark className="text-[23px]" />
-            {product ? (
-              <span className="text-[23px] leading-none font-medium text-fg-muted">{product}</span>
-            ) : null}
-          </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm">
-                <PaletteIcon className="size-4" aria-hidden="true" />
-                Appearance
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <AppearanceMenu />
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </header>
-        <div
-          data-signed-out-column
-          className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col justify-center px-4 py-8 min-[721px]:px-10 min-[721px]:py-14"
-        >
-          <div className="grid items-center gap-10 min-[721px]:grid-cols-[minmax(0,1fr)_minmax(0,390px)] min-[721px]:gap-16">
-            <section aria-labelledby="signed-out-heading" className="min-w-0">
-              <h1
-                id="signed-out-heading"
-                className="font-display text-[40px] leading-[1.08] font-medium tracking-[-1.5px] text-balance min-[721px]:text-[48px] min-[721px]:tracking-[-2px]"
-              >
-                {headline}{" "}
-                <em className="font-serif text-[1.18em] leading-none font-normal">{emphasis}</em>
-              </h1>
-              <p className="mt-5 max-w-[400px] text-[15px] leading-[1.6] text-fg-muted">{lead}</p>
-              <ul className="mt-8 space-y-4">
-                {highlights.map(({ icon: Icon, text }) => (
-                  <li key={text} className="flex items-start gap-3 text-sm text-fg">
-                    <span className="mt-px flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-fg-muted">
-                      <Icon className="size-3.5" aria-hidden="true" />
-                    </span>
-                    <span className="pt-0.5">{text}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-            <div className="w-full min-w-0 justify-self-center rounded-xl border border-border bg-surface p-[30px] min-[721px]:max-w-[390px] min-[721px]:justify-self-end forced-colors:border-[CanvasText] [&_button[type=submit]]:min-h-[42px]">
-              {children}
-            </div>
-          </div>
-        </div>
-        <footer className="border-t border-border">
-          <div
+    <SignedOutModeContext.Provider value={setMode}>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="og-page-glow flex min-h-full flex-col text-fg">
+          <header
             data-signed-out-column
-            className="mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-fg-subtle min-[721px]:px-10"
+            data-window-drag
+            className="mx-auto flex w-full max-w-[1040px] items-center justify-between gap-4 px-4 py-6 min-[721px]:px-10"
           >
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <Wordmark className="text-[15px] text-fg-muted" />
-              {legal.length > 0 ? (
-                <nav aria-label="Legal and support" className="flex items-center gap-4">
-                  {legal.map((link) => (
-                    <a
-                      key={link.label}
-                      href={link.href}
-                      {...(link.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-                      className="underline-offset-4 hover:text-fg hover:underline"
-                    >
-                      {link.label}
-                    </a>
-                  ))}
-                </nav>
+            <div className="flex items-center gap-2.5 text-fg">
+              <WordmarkMark className="w-[31px]" tileClassName="size-8" />
+              <Wordmark className="text-[23px]" />
+              {product ? (
+                <span className="text-[23px] leading-none font-medium text-fg-muted">
+                  {product}
+                </span>
               ) : null}
             </div>
-            <span>{tagline}</span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm">
+                  <PaletteIcon className="size-4" aria-hidden="true" />
+                  Appearance
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <AppearanceMenu />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </header>
+          <div
+            data-signed-out-column
+            className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col justify-center px-4 py-8 min-[721px]:px-10 min-[721px]:py-14"
+          >
+            <div className="grid items-center gap-10 min-[721px]:grid-cols-[minmax(0,1fr)_minmax(0,390px)] min-[721px]:gap-16">
+              <section aria-labelledby="signed-out-heading" className="min-w-0">
+                <h1
+                  id="signed-out-heading"
+                  className="font-display text-[40px] leading-[1.08] font-medium tracking-[-1.5px] text-balance min-[721px]:text-[48px] min-[721px]:tracking-[-2px]"
+                >
+                  {headline}{" "}
+                  <em className="font-serif text-[1.18em] leading-none font-normal">{emphasis}</em>
+                </h1>
+                {lead ? (
+                  <p className="mt-5 max-w-[400px] text-[15px] leading-[1.6] text-fg-muted">
+                    {lead}
+                  </p>
+                ) : null}
+                {highlights.length > 0 ? (
+                  <ul className="mt-8 space-y-4">
+                    {highlights.map(({ icon: Icon, text }) => (
+                      <li key={text} className="flex items-start gap-3 text-sm text-fg">
+                        <span className="mt-px flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-fg-muted">
+                          <Icon className="size-3.5" aria-hidden="true" />
+                        </span>
+                        <span className="pt-0.5">{text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </section>
+              <div className="w-full min-w-0 justify-self-center rounded-xl border border-border bg-surface p-[30px] min-[721px]:max-w-[390px] min-[721px]:justify-self-end forced-colors:border-[CanvasText] [&_button[type=submit]]:min-h-[42px]">
+                {children}
+              </div>
+            </div>
           </div>
-        </footer>
+          <footer className="border-t border-border">
+            <div
+              data-signed-out-column
+              className="mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-fg-subtle min-[721px]:px-10"
+            >
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <Wordmark className="text-[15px] text-fg-muted" />
+                {legal.length > 0 ? (
+                  <nav aria-label="Legal and support" className="flex items-center gap-4">
+                    {legal.map((link) => (
+                      <a
+                        key={link.label}
+                        href={link.href}
+                        {...(link.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                        className="underline-offset-4 hover:text-fg hover:underline"
+                      >
+                        {link.label}
+                      </a>
+                    ))}
+                  </nav>
+                ) : null}
+              </div>
+              <span>{tagline}</span>
+            </div>
+          </footer>
+        </div>
       </div>
-    </div>
+    </SignedOutModeContext.Provider>
   );
 }

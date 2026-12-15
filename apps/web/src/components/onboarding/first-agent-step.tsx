@@ -1,9 +1,10 @@
 /**
- * The last, optional step of "For engineering" onboarding: "What should your
- * first agent do?" The ready-made agents Agents and New session feature, each
- * with an example of what it produces (labelled Example). A card opens that
- * agent's guided setup in the new workspace, the same setup the Agents page
- * opens; Skip goes straight to New session. Nothing is added here.
+ * The first, optional step of "For engineering" onboarding, before the model
+ * step: "What should your first agent do?" Three jobs, each the ready-made
+ * agent that does it, with an example of what it produces (labelled
+ * Example). A card picks that agent; once a model is set up, its guided setup
+ * opens in the new workspace (the same setup the Agents page opens). Skip goes
+ * on to the model step and then New session. Nothing is added here.
  */
 import type { SessionAvatar as SessionAvatarValue } from "@opengeni/contracts";
 
@@ -21,11 +22,11 @@ type ExampleLine = { tone: "danger" | "attention" | "success" | "neutral"; text:
 export type FirstAgentChoice = {
   /** The ready-made agent (packages/core/src/agent-templates) its card opens. */
   templateKey: "pr-reviewer" | "optimizer" | "incident-responder";
+  /** The job the card leads with. */
+  title: string;
   /** As the template names and draws it. */
   name: string;
   avatar: Extract<SessionAvatarValue, { kind: "icon" }>;
-  /** Its job, in one line. */
-  job: string;
   example: {
     subject: string;
     verdict: string;
@@ -34,29 +35,29 @@ export type FirstAgentChoice = {
   };
 };
 
-/** In the featured order (FEATURED_READY_MADE_AGENTS). */
+/** Alerts, then spend and builds, then pull requests: the jobs sign-up leads with. */
 export const FIRST_AGENT_CHOICES: readonly FirstAgentChoice[] = [
   {
-    templateKey: "pr-reviewer",
-    name: "PR reviewer",
-    avatar: { kind: "icon", icon: "code", hue: 265 },
-    job: "Reviews every pull request and says clearly what must change.",
+    templateKey: "incident-responder",
+    title: "Investigate alerts",
+    name: "Incident responder",
+    avatar: { kind: "icon", icon: "megaphone", hue: 25 },
     example: {
-      subject: "Retry webhook delivery with backoff",
-      verdict: "Changes requested",
-      verdictTone: "attention",
+      subject: "Checkout errors at 8%",
+      verdict: "Fix opened",
+      verdictTone: "progress",
       lines: [
-        { tone: "danger", text: "Retries never stop when the endpoint returns 410." },
-        { tone: "attention", text: "Backoff has no jitter, so retries arrive together." },
-        { tone: "success", text: "Tests cover the timeout path." },
+        { tone: "danger", text: "Errors began at 14:02, two minutes after a deploy." },
+        { tone: "attention", text: "That deploy cut the payments timeout to 3 seconds." },
+        { tone: "success", text: "Opened a pull request restoring the 10-second timeout." },
       ],
     },
   },
   {
     templateKey: "optimizer",
+    title: "Find wasted spend and slow builds",
     name: "Optimizer",
     avatar: { kind: "icon", icon: "rocket", hue: 265 },
-    job: "Finds cost, performance and CI improvements, and proposes the changes.",
     example: {
       subject: "Weekly improvements",
       verdict: "2 pull requests",
@@ -69,18 +70,18 @@ export const FIRST_AGENT_CHOICES: readonly FirstAgentChoice[] = [
     },
   },
   {
-    templateKey: "incident-responder",
-    name: "Incident responder",
-    avatar: { kind: "icon", icon: "megaphone", hue: 25 },
-    job: "Investigates alerts and reported outages, finds the cause and opens a pull request with the fix.",
+    templateKey: "pr-reviewer",
+    title: "Review pull requests",
+    name: "PR reviewer",
+    avatar: { kind: "icon", icon: "code", hue: 265 },
     example: {
-      subject: "Checkout errors at 8%",
-      verdict: "Fix opened",
-      verdictTone: "progress",
+      subject: "Retry webhook delivery with backoff",
+      verdict: "Changes requested",
+      verdictTone: "attention",
       lines: [
-        { tone: "danger", text: "Errors began at 14:02, two minutes after a deploy." },
-        { tone: "attention", text: "That deploy cut the payments timeout to 3 seconds." },
-        { tone: "success", text: "Opened a pull request restoring the 10-second timeout." },
+        { tone: "danger", text: "Retries never stop when the endpoint returns 410." },
+        { tone: "attention", text: "Backoff has no jitter, so retries arrive together." },
+        { tone: "success", text: "Tests cover the timeout path." },
       ],
     },
   },
@@ -90,11 +91,14 @@ export function FirstAgentStep({
   workspaceId,
   onChoose,
   onSkip,
+  onBack,
 }: {
   /** The workspace the setup opens in (the new Personal workspace). */
   workspaceId: string;
   onChoose: (templateKey: FirstAgentChoice["templateKey"]) => void;
   onSkip: () => void;
+  /** Back to "How do you want to use Opengeni?", when it can still change. */
+  onBack?: (() => void) | undefined;
 }) {
   return (
     <section
@@ -127,17 +131,26 @@ export function FirstAgentStep({
                     seed={choice.templateKey}
                     size="md"
                   />
-                  <span className="min-w-0 text-sm font-medium text-fg">{choice.name}</span>
+                  <span className="flex min-w-0 flex-col">
+                    <span className="text-sm font-medium text-fg">{choice.title}</span>
+                    <span className="text-xs leading-[18px] text-fg-muted">{choice.name}</span>
+                  </span>
                 </span>
-                <span className="text-xs leading-[18px] text-fg-muted">{choice.job}</span>
                 <ExampleResult choice={choice} />
               </button>
             </li>
           ))}
         </ul>
-        <Button type="button" variant="ghost" className="mt-4 text-fg-muted" onClick={onSkip}>
-          Skip
-        </Button>
+        <div className="mt-4 flex items-center gap-2">
+          {onBack ? (
+            <Button type="button" variant="ghost" className="text-fg-muted" onClick={onBack}>
+              Back
+            </Button>
+          ) : null}
+          <Button type="button" variant="ghost" className="text-fg-muted" onClick={onSkip}>
+            Skip
+          </Button>
+        </div>
       </div>
     </section>
   );

@@ -392,6 +392,9 @@ function AgentSetupChatParts({
   // field is left never races the next one or Turn on, while a change from
   // another view still reads as a conflict.
   const saves = useRef<Promise<void>>(Promise.resolve());
+  // The newest save this view queued. Turn on may reset the chain above
+  // after a failure; the save it stopped on still settles as the newest.
+  const newestSave = useRef<Promise<void> | null>(null);
   const savedFrom = useRef(new Map<number, number>());
   const ownRevision = useCallback((base: number) => {
     let revision = base;
@@ -459,6 +462,7 @@ function AgentSetupChatParts({
           keep(saved);
         });
       saves.current = run;
+      newestSave.current = run;
       let error: unknown = null;
       try {
         await run;
@@ -476,11 +480,11 @@ function AgentSetupChatParts({
         }
       } finally {
         // A later save still on its way keeps showing its own change.
-        if (saves.current === run) setPending(null);
+        if (newestSave.current === run) setPending(null);
       }
       // The last save to settle, even one that failed, asks for the plan,
       // from the newest choice the server took (never one still on its way).
-      if (saves.current !== run || !rewriteOwed.current) return { error, rewrite: null };
+      if (newestSave.current !== run || !rewriteOwed.current) return { error, rewrite: null };
       rewriteOwed.current = false;
       let newest: AgentSetup | null = null;
       for (const seen of setupAt.current.values()) {

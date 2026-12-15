@@ -24,7 +24,8 @@ const allowedHosts = process.env.OPENGENI_WEB_ALLOWED_HOSTS?.split(",")
 const lucideIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/;
 // Icons the sign-in page draws that a chat group also names: in that group
 // they would make sign-in load the chat's code, so they stay in the icon leaf.
-const signInIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]message-square-text\.mjs$/;
+const signInIconFile =
+  /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:message-square-text|gauge)\.mjs$/;
 // The patterns of the other code-splitting groups, filled in below the config.
 const explicitGroupTests: RegExp[] = [];
 /** An icon no other group names (those stay where their group pins them), or a sign-in icon. */

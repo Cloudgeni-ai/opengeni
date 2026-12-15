@@ -1,5 +1,6 @@
 import { preloadHeedeo, type HeedeoClientConfig } from "@/lib/heedeo";
 import { SignupChallenge, useSocialSignupChallenge } from "./signup-challenge";
+import { useReportSignedOutMode } from "./signed-out-mode";
 import { CheckIcon, KeyRoundIcon, Loader2Icon, RefreshCwIcon, UserIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -155,6 +156,8 @@ export function ManagedAuthPanel(props: {
       ? requestedInitialMode
       : (allowedModes[0] ?? "signin"),
   );
+  // The page around the form speaks to the tab it shows.
+  useReportSignedOutMode(mode);
   const emailVerificationRequired = props.emailVerificationRequired ?? true;
   // An operator can pause sign-ups after this page loaded; the server's typed
   // refusal then switches this tab to the same paused view.

@@ -3,7 +3,38 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ManagedAuthPanel } from "./managed-auth-panel";
 import { SignedOutPage } from "./signed-out-page";
 
-test("signed-out page sells real work in connected apps around the existing form", () => {
+test("Sign up (Start free lands on it) leads with the engineering jobs around the existing form", () => {
+  const html = renderToStaticMarkup(
+    <SignedOutPage initialMode="signup">
+      <ManagedAuthPanel
+        initialMode="signup"
+        presentation="embedded"
+        socialProviders={["google", "github"]}
+        onSocialSubmit={async () => undefined}
+        onSubmit={async () => undefined}
+      />
+    </SignedOutPage>,
+  );
+  expect(html).toContain("Always-on agents for your engineering team.");
+  expect(html).toContain("You decide what they can do.");
+  expect(html).toContain("Investigates alerts and finds the cause");
+  expect(html).toContain("Finds wasted spend and slow builds");
+  expect(html).toContain("Reviews pull requests");
+  expect(html).not.toContain("Hand off real work.");
+  expect(html).not.toContain("inbox");
+  expect(html).not.toContain("Pick up");
+  // Model subscriptions are optional, so the general pitch does not promise them.
+  expect(html).not.toContain("subscription");
+  expect(html.match(/<li\b/g)).toHaveLength(3);
+  expect(html.match(/<h1\b/g)).toHaveLength(1);
+  expect(html).toContain('<h2 class="text-base font-semibold">Create account</h2>');
+  expect(html).toContain("Continue with Google");
+  expect(html).toContain("Continue with GitHub");
+  expect(html).toContain("managed-auth-email");
+  expect(html).toContain("Appearance");
+});
+
+test("Sign in, the default, is only a way back in", () => {
   const html = renderToStaticMarkup(
     <SignedOutPage>
       <ManagedAuthPanel
@@ -14,18 +45,13 @@ test("signed-out page sells real work in connected apps around the existing form
       />
     </SignedOutPage>,
   );
-  expect(html).toContain("Hand off real work.");
-  expect(html).toContain("Get it back done.");
-  expect(html).toContain(
-    "Agents that work in the background in GitHub, Gmail, Calendar, Slack and more, and check with you before anything goes out.",
-  );
-  expect(html).toContain("Reviews pull requests and fixes failing builds");
-  expect(html).toContain("Answers your inbox and preps tomorrow&#x27;s meetings");
-  expect(html).toContain("Uses its own computer and browser, day and night");
-  expect(html).not.toContain("Get things done,");
-  // Model subscriptions are optional, so the general pitch does not promise them.
-  expect(html).not.toContain("subscription");
-  expect(html.match(/<li\b/g)).toHaveLength(3);
+  expect(html).toContain("Pick up");
+  expect(html).toContain("where you left off.");
+  expect(html).not.toContain("Always-on agents");
+  expect(html).not.toContain("Hand off real work.");
+  // No pitch: no lead and no list of jobs.
+  expect(html).not.toContain("<ul");
+  expect(html).not.toContain("<li");
   expect(html.match(/<h1\b/g)).toHaveLength(1);
   expect(html).toContain('<h2 class="text-base font-semibold">Sign in</h2>');
   expect(html).toContain("Continue with Google");

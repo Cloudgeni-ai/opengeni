@@ -1102,3 +1102,54 @@ test("Microsoft-only sign-up offers just Microsoft; sign-in and the first accoun
     host.remove();
   }
 });
+
+test("the page beside the form follows its tab: Sign up's pitch, Sign in's way back in", async () => {
+  const { SignedOutPage } = await import("./signed-out-page");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const tab = (name: string) =>
+    Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === name)!;
+  const heading = () => host.querySelector("#signed-out-heading")?.textContent ?? "";
+  try {
+    // Start free lands on Sign up (?mode=signup); the page reads the same query.
+    await act(async () =>
+      root.render(
+        <SignedOutPage initialMode="signup">
+          <ManagedAuthPanel
+            presentation="embedded"
+            search="?mode=signup"
+            onSubmit={async () => undefined}
+          />
+        </SignedOutPage>,
+      ),
+    );
+    expect(heading()).toBe(
+      "Always-on agents for your engineering team. You decide what they can do.",
+    );
+    expect(host.querySelectorAll("li")).toHaveLength(3);
+    await act(async () => tab("Sign in").click());
+    expect(heading()).toBe("Pick up where you left off.");
+    expect(host.querySelectorAll("li")).toHaveLength(0);
+    await act(async () => tab("Sign up").click());
+    expect(heading()).toContain("Always-on agents for your engineering team.");
+    // A page that guessed the wrong tab is corrected by the form before paint.
+    await act(async () => root.unmount());
+    const again = createRoot(host);
+    await act(async () =>
+      again.render(
+        <SignedOutPage>
+          <ManagedAuthPanel
+            presentation="embedded"
+            search="?mode=signup"
+            onSubmit={async () => undefined}
+          />
+        </SignedOutPage>,
+      ),
+    );
+    expect(heading()).toContain("Always-on agents for your engineering team.");
+    await act(async () => again.unmount());
+  } finally {
+    host.remove();
+  }
+});

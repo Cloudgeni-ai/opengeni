@@ -29,7 +29,7 @@ import {
   DeveloperSetupStep,
   type OnboardingDestination,
 } from "@/components/onboarding/developer-setup-step";
-import { FirstAgentStep } from "@/components/onboarding/first-agent-step";
+import { FirstAgentStep, type FirstAgentChoice } from "@/components/onboarding/first-agent-step";
 import { OnboardingUseCaseStep } from "@/components/onboarding/use-case-step";
 import { applyPersonaSidebar } from "@/components/onboarding/persona-sidebar";
 import { Button } from "@opengeni/react/ui/button";
@@ -190,8 +190,14 @@ export function OrganizationOnboardingPanel({
     void pending.finally(() => onComplete(destination));
   };
   // "Add AI agents to my product" continues past the model step to developer
-  // setup, "For engineering" to the first agent question.
+  // setup.
   const [modelStepDone, setModelStepDone] = useState(false);
+  // "For engineering" is asked first, optionally, what its first agent should
+  // do (null until answered; a null key is Skip). The model step then opens
+  // that agent's guided setup.
+  const [firstAgent, setFirstAgent] = useState<{
+    templateKey: FirstAgentChoice["templateKey"] | null;
+  } | null>(null);
   const operationId = useRef(crypto.randomUUID());
   const invitationOperationIds = useRef(new Map<string, string>());
   // An explicit `includedModel` or `startingCredits` (previews, embedders) is
@@ -597,9 +603,26 @@ export function OrganizationOnboardingPanel({
     );
   }
 
-  // Back from the model step shows the first question again; the
-  // organization stays, and the answer only shapes the steps after it.
+  // Back shows the step before again (for engineering, the model step's goes
+  // to its first-agent question, and that one's to the first question); the
+  // organization stays, and the answers only shape the steps after them.
   if (createdSetup && useCase !== null) {
+    const firstAgentStep = useCase === "cloud";
+    const backToUseCase = personalOrganization
+      ? () => {
+          setFirstAgent(null);
+          setUseCase(null);
+        }
+      : undefined;
+    if (firstAgentStep && firstAgent === null)
+      return frame(
+        <FirstAgentStep
+          workspaceId={createdSetup.personalWorkspaceId}
+          onChoose={(templateKey) => setFirstAgent({ templateKey })}
+          onSkip={() => setFirstAgent({ templateKey: null })}
+          onBack={backToUseCase}
+        />,
+      );
     const live =
       liveModelAccess?.key === liveCheckKey &&
       liveModelAccess.workspaceId === createdSetup.personalWorkspaceId
@@ -617,22 +640,15 @@ export function OrganizationOnboardingPanel({
     const effectiveStartingCredits =
       startingCredits !== undefined ? startingCredits : (live?.startingCredits ?? null);
     const developerSetup = useCase === "embed";
-    // A software engineer is asked, last and optionally, what their first agent should do.
-    const firstAgentStep = useCase === "cloud";
-    const afterModelStep = firstAgentStep ? () => setModelStepDone(true) : () => finishOnboarding();
-    if (firstAgentStep && modelStepDone)
-      return frame(
-        <FirstAgentStep
-          workspaceId={createdSetup.personalWorkspaceId}
-          onChoose={(templateKey) =>
-            finishOnboarding({
-              workspaceId: createdSetup.personalWorkspaceId,
-              agentSetup: templateKey,
-            })
-          }
-          onSkip={() => finishOnboarding({ workspaceId: createdSetup.personalWorkspaceId })}
-        />,
-      );
+    const chosenAgent = firstAgentStep ? (firstAgent?.templateKey ?? null) : null;
+    // A software engineer's chosen agent opens its guided setup once a model is set up.
+    const afterModelStep = firstAgentStep
+      ? () =>
+          finishOnboarding({
+            workspaceId: createdSetup.personalWorkspaceId,
+            ...(chosenAgent ? { agentSetup: chosenAgent } : {}),
+          })
+      : () => finishOnboarding();
     if (developerSetup && modelStepDone)
       return frame(
         <DeveloperSetupStep
@@ -653,7 +669,7 @@ export function OrganizationOnboardingPanel({
         supergrokEnabled={supergrokEnabled}
         includedModel={effectiveIncludedModel}
         startingCredits={effectiveStartingCredits}
-        continueToNextStep={developerSetup || firstAgentStep}
+        continueToNextStep={developerSetup || chosenAgent !== null}
         footer={
           personalOrganization ? (
             <div className="mt-5 grid justify-items-start gap-1 border-t border-border pt-4">
@@ -667,7 +683,7 @@ export function OrganizationOnboardingPanel({
                 variant="ghost"
                 size="sm"
                 className="-ml-3 text-fg-muted"
-                onClick={() => setUseCase(null)}
+                onClick={firstAgentStep ? () => setFirstAgent(null) : backToUseCase}
               >
                 Back
               </Button>
