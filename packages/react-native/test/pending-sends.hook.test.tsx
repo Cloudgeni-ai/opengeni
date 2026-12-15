@@ -639,8 +639,9 @@ test("identical sends before a render bind the selection to the right local oper
     expect(submitted[0]!.clientEventId).toBeTruthy();
     expect(submitted[1]!.clientEventId).toBeTruthy();
     expect(submitted[1]!.clientEventId).not.toBe(submitted[0]!.clientEventId);
+    const firstClientEventId = submitted[0]!.clientEventId as string;
     for (const request of view.requests) {
-      expect(request.clientEventId).toBe(submitted[0]!.clientEventId);
+      expect(request.clientEventId).toBe(firstClientEventId);
       expect(request.modelContext).toBeUndefined();
     }
     const attempts = view.requests.length;
