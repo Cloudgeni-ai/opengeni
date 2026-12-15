@@ -506,7 +506,7 @@ spec:
             summary: 'Workspaces are listed for the Postgres engine (or the cutover marker exists) but the engine has not started in pod {{ "{{ $labels.pod }}" }}.'
             headline: 'Postgres orchestrator engine not running'
             user_impact: 'Workspace moves to Postgres wait; sessions of listed workspaces keep running on Temporal or on other pods.'
-            next_step: 'Read the pod''s "Postgres orchestrator could not start" warnings; usually a database grant or Temporal connection.'
+            next_step: 'Read the pod''s "Postgres orchestrator could not start" warnings; usually a database grant or Temporal connection. A pod that logs "OPENGENI_ORCHESTRATOR_DRAIN=false but" never runs the engine: set it to auto.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#31-per-workspace-selection
         - alert: OpenGeniOrchestratorListenDisconnected
           expr: |

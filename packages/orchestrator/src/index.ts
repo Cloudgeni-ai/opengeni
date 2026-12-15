@@ -82,6 +82,7 @@ export {
 } from "./sessions/workspaces";
 export {
   createOrchestratorStartsInFlight,
+  OrchestratorStartDeadlineError,
   OrchestratorStartFenceBusyError,
   OrchestratorWorkspaceStartsNotReadyError,
   orchestratorStartFence,

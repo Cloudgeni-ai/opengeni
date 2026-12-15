@@ -208,6 +208,52 @@ describe("API workflow client composition", () => {
     expect(started).toEqual([fresh]);
   });
 
+  test("an agent publish move retried after a rollback from a Postgres primary is not started again on Temporal", async () => {
+    if (!shared) return;
+    // Work tied to no workspace (the publish move names only its account)
+    // ran on Postgres while it was the deployment's primary.
+    const move = {
+      accountId: crypto.randomUUID(),
+      agentId: crypto.randomUUID(),
+      operationId: crypto.randomUUID(),
+    };
+    const routed = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({ dbSchema: shared.schema, orchestrator: "postgres" }),
+      db: client!.db,
+      temporal: async () => fakeTemporal([]),
+      engines: engines.postgresOnly,
+      handoverSweepIntervalMs: 0,
+    });
+    try {
+      await routed.startOrgAgentPublishMove(move);
+    } finally {
+      await routed.close();
+      await shared.admin.unsafe(`delete from ${shared.schema}.orchestrator_cutover_marker`);
+    }
+    // Rolled back and the marker cleared: the Temporal client's starts, as
+    // createTemporalWorkflowClient builds them, with no engine running here.
+    const started: string[] = [];
+    const starts = createApiNonSessionWorkflowStarts({
+      settings: testSettings(),
+      db: client!.db,
+      workflow: orchestratorTemporalFallbackStarter(
+        {
+          start: async (_type: string, options: { workflowId: string }) => {
+            started.push(options.workflowId);
+          },
+        } as never,
+        { db: client!.db, dbSchema: shared.schema, held: () => false },
+      ),
+    });
+    // The retried operation is the same run: refused as a duplicate.
+    await starts.startOrgAgentPublishMove(move);
+    expect(started).toEqual([]);
+    // Another operation has no run on record: it starts on Temporal.
+    const other = { ...move, operationId: crypto.randomUUID() };
+    await starts.startOrgAgentPublishMove(other);
+    expect(started).toEqual([`org-agent-publish-move-${other.operationId}`]);
+  });
+
   test("a Temporal-only API keeps serving through its own Temporal client when starting the Postgres engine in place fails", async () => {
     if (!shared) return;
     const calls: string[] = [];
@@ -344,5 +390,115 @@ describe("API workflow client composition", () => {
       await operator.close();
       await shared.admin.unsafe(`delete from ${shared.schema}.orchestrator_workspace_engines`);
     }
+  });
+
+  // P3 follow-up of PR #8574: an API with OPENGENI_ORCHESTRATOR_DRAIN=false
+  // sent a workspace on Postgres's new work to Temporal unrouted.
+  test("a DRAIN=false API refuses the starts of a workspace on Postgres and names it", async () => {
+    if (!shared) return;
+    const operator = createDb(shared!.adminUrl, { max: 1, searchPath: shared!.schema });
+    await shared!.admin.unsafe(
+      `delete from ${shared!.schema}.orchestrator_cutover_marker; delete from ${shared!.schema}.orchestrator_workspace_engines`,
+    );
+    const onPostgres = crypto.randomUUID();
+    await requestOrchestratorWorkspaceEngine(operator.db, {
+      workspaceId: onPostgres,
+      engine: "postgres",
+    });
+    await shared!.admin.unsafe(
+      `update ${shared!.schema}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = $1`,
+      [onPostgres],
+    );
+    const started: string[] = [];
+    const errors: string[] = [];
+    let held: ((workspaceId: string) => boolean) | undefined;
+    const starts = createApiNonSessionWorkflowStarts({
+      settings: testSettings(),
+      db: client!.db,
+      workflow: trackedOrchestratorStarter(
+        {
+          start: async (_type: string, options: { workflowId: string }) =>
+            void started.push(options.workflowId),
+        } as never,
+        createOrchestratorStartsInFlight(),
+        (workspaceId) => held?.(workspaceId) ?? false,
+      ),
+    });
+    const fake = fakeTemporal([]);
+    const composed = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({ dbSchema: shared!.schema, orchestratorDrain: "false" }),
+      db: client!.db,
+      temporal: async () => ({
+        ...fake,
+        client: { ...fake.client, ...starts.client },
+        holdWorkspaceStarts: (hold) => {
+          held = hold;
+        },
+      }),
+      engines: engines.temporalOnly,
+      handoverSweepIntervalMs: 0,
+      recheckMs: 25,
+      logger: { warn: () => undefined, error: (message) => void errors.push(message) } as never,
+    });
+    const deletion = (workspaceId: string) =>
+      composed.client.scheduleTransientObjectDeletion!({
+        workspaceId,
+        objectKeys: ["k"],
+        deleteAfter: new Date(Date.now() + 60_000),
+      });
+    try {
+      expect(await deletion(onPostgres).catch((error: unknown) => error)).toBeInstanceOf(
+        OrchestratorWorkspaceStartsNotReadyError,
+      );
+      expect(started).toEqual([]);
+      await deletion(crypto.randomUUID());
+      expect(started).toHaveLength(1);
+      expect(
+        errors.some(
+          (message) =>
+            message.includes("OPENGENI_ORCHESTRATOR_DRAIN=false") && message.includes(onPostgres),
+        ),
+      ).toBe(true);
+    } finally {
+      await composed.close();
+      await operator.close();
+      await shared!.admin.unsafe(`delete from ${shared!.schema}.orchestrator_workspace_engines`);
+    }
+  });
+
+  // Review of PR #8997: a DRAIN=false API must not serve before its first
+  // check read which workspaces to hold, and the startup retry must not leave
+  // the Temporal client of each failed attempt open.
+  test("a DRAIN=false API whose first check cannot read fails its startup and closes its Temporal client", async () => {
+    if (!shared) return;
+    const closed = createDb(shared.appUrl, { max: 1, searchPath: shared.schema });
+    await closed.close();
+    const fake = fakeTemporal([]);
+    let opened = 0;
+    let closes = 0;
+    const outcome = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({ dbSchema: shared.schema, orchestratorDrain: "false" }),
+      db: closed.db,
+      temporal: async () => {
+        opened += 1;
+        return {
+          ...fake,
+          close: async () => {
+            closes += 1;
+          },
+        };
+      },
+      engines: engines.temporalOnly,
+      handoverSweepIntervalMs: 0,
+      recheckMs: 25,
+    }).then(
+      async (served) => {
+        await served.close().catch(() => undefined);
+        return "served";
+      },
+      () => "failed",
+    );
+    expect(outcome).toBe("failed");
+    expect({ opened, closes }).toEqual({ opened: 1, closes: 1 });
   });
 });
