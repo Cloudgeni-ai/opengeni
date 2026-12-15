@@ -85,3 +85,27 @@ describe("listRecordings answers", () => {
     expect((refused as OpenGeniApiError).status).toBe(404);
   });
 });
+
+describe("createRecordingLiveSession", () => {
+  test("names the live protocols the caller speaks in the query, and nothing without them", async () => {
+    const urls: string[] = [];
+    const fetch: FetchLike = async (url) => {
+      urls.push(String(url));
+      return new Response("{}", { status: 201, headers: json });
+    };
+    const recordings = new OpenGeniRecordingsClient(
+      new OpenGeniClient({ baseUrl: "https://host.example.test/api/opengeni", fetch }),
+    );
+    await recordings.createRecordingLiveSession(WORKSPACE, "r", { trackNumber: 0 });
+    await recordings.createRecordingLiveSession(
+      WORKSPACE,
+      "r",
+      { trackNumber: 0 },
+      { protocols: ["openai.realtime", "aws.transcribe_streaming"] },
+    );
+    expect(new URL(urls[0]!).searchParams.has("protocols")).toBe(false);
+    expect(new URL(urls[1]!).searchParams.get("protocols")).toBe(
+      "openai.realtime,aws.transcribe_streaming",
+    );
+  });
+});
