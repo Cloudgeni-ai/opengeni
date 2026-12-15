@@ -175,4 +175,25 @@ describe("githubRepositoryReferencesInText", () => {
       "acme/also",
     ]);
   });
+
+  test("reads every link with a scheme whole: github.com with a user or port names it, a bracket or quote never ends another host's link", () => {
+    expect(
+      githubRepositoryReferencesInText(
+        "see https://user@github.com/acme/app and (https://github.com:443/acme/web).",
+        10,
+      ).map((r) => r.key),
+    ).toEqual(["acme/app", "acme/web"]);
+    const foreign = [
+      "https://evil.example/a(github.com/acme/x1)",
+      "https://evil.example/a[x]github.com/acme/x2",
+      "https://evil.example/a'github.com/acme/x3",
+    ].join("\n");
+    expect(githubRepositoryReferencesInText(foreign, 10)).toEqual([]);
+    // A branch link keeps its ref.
+    expect(
+      githubRepositoryReferencesInText("https://github.com/acme/app/tree/release/2026", 10).map(
+        (r) => r.tree,
+      ),
+    ).toEqual(["release/2026"]);
+  });
 });

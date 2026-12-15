@@ -218,6 +218,9 @@ export function isFailedToolResult(toolName: string, output: unknown): boolean {
 /** A tool name, as opposed to model text in a name field (markup, argument JSON). */
 const COUNTED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 
+/** What a failed call to a name that is not a tool name counts as; never a tool name itself. */
+export const UNKNOWN_TOOL_NAME = "(unknown tool)";
+
 /**
  * The tool a failed call is counted for: `tool_invoke` counts the tool it
  * named, without any arguments the model wrote into the name. A name that is
@@ -250,9 +253,12 @@ export function recordToolResult(
 ): void {
   guard.seeded = true;
   if (failed && POLLING_TOOLS.has(toolLeafName(toolName))) return;
+  // A name that is not a tool name (model text, markup) is counted as one
+  // unknown tool, so it never reaches the notice or diagnostics.
+  const counted = COUNTED_TOOL_NAME.test(toolName) ? toolName : UNKNOWN_TOOL_NAME;
   if (failed) {
-    guard.stepFailed.delete(toolName);
-    guard.stepFailed.add(toolName);
+    guard.stepFailed.delete(counted);
+    guard.stepFailed.add(counted);
   } else {
     guard.stepSucceeded = true;
   }
@@ -455,8 +461,16 @@ export async function readToolFailureHistory(
   let previous: ToolFailureHistoryEntry["kind"] | null = null;
   let before: number | undefined;
   let read = 0;
-  while (read < maxRows) {
-    const page = await readPage(before, Math.min(pageSize, maxRows - read));
+  for (;;) {
+    if (read >= maxRows) {
+      // Stopped partway through history: the oldest response read may be
+      // missing calls or results, so leave it out.
+      while (entries.at(-1)?.kind === "call") entries.pop();
+      while (entries.at(-1)?.kind === "result") entries.pop();
+      return entries.reverse();
+    }
+    const limit = Math.min(pageSize, maxRows - read);
+    const page = await readPage(before, limit);
     read += page.length;
     for (let index = page.length - 1; index >= 0; index -= 1) {
       const entry = toolFailureHistoryEntry(page[index]!.item);
@@ -474,14 +488,15 @@ export async function readToolFailureHistory(
       // A successful call reset every count: nothing older can count.
       if (entry.kind === "result" && !entry.failed) return entries.reverse();
     }
-    if (page.length < pageSize || page.length === 0) break;
+    // Fewer rows than asked for: the turn's history is all read.
+    if (page.length < limit) return entries.reverse();
     before = page[0]!.position;
   }
-  return entries.reverse();
 }
 
 /** A tool name in plain words: `opengeni__sandbox_file_publish` is "sandbox file publish". */
 export function plainToolName(toolName: string): string {
+  if (!COUNTED_TOOL_NAME.test(toolName)) return "unknown";
   const words = toolLeafName(toolName).replace(/[_-]+/gu, " ").trim();
   return words || toolName;
 }
@@ -495,10 +510,12 @@ export function toolFailureStopMessage(
   stop: ToolFailureStop,
   options: { suggestAnotherModel?: boolean } = {},
 ): string {
-  const tool = plainToolName(stop.toolName);
+  const tool = COUNTED_TOOL_NAME.test(stop.toolName)
+    ? `the ${plainToolName(stop.toolName)} tool`
+    : "an unknown tool";
   const what =
     stop.rule === "same_tool"
-      ? `Opengeni stopped this turn because the model kept calling the ${tool} tool and it failed ${stop.failures} times in a row.`
-      : `Opengeni stopped this turn because the model's tool calls failed ${stop.failures} times in a row. The last one called the ${tool} tool.`;
+      ? `Opengeni stopped this turn because the model kept calling ${tool} and it failed ${stop.failures} times in a row.`
+      : `Opengeni stopped this turn because the model's tool calls failed ${stop.failures} times in a row. The last one called ${tool}.`;
   return options.suggestAnotherModel ? `${what} Try another model for this chat.` : what;
 }

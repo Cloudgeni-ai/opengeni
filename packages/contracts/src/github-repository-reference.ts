@@ -86,16 +86,22 @@ export function parseGitHubRepositoryReference(value: string): GitHubRepositoryR
   return bare ? reference(bare[1]!, bare[2]!, null) : null;
 }
 
-// Not part of another host (`notgithub.com`, `gist.github.com`), path or word.
+// A github.com link without a scheme, not part of another host
+// (`notgithub.com`, `gist.github.com`), path or word.
 const LINK_IN_TEXT = /(?<![\w.@/-])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s<>()[\]{}"'`|]+/giu;
-// Any link with a scheme: one to another host names no repository, even when
-// its path or query holds `github.com/owner/name` or `owner/name`.
-const URL_IN_TEXT = /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s<>()[\]{}"'`|]+/gu;
+// Any link with a scheme, up to the next whitespace. A link to github.com
+// (with any port or user) names its repository; one to another host names
+// nothing, even where its path or query holds `github.com/owner/name`.
+const URL_IN_TEXT = /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+/gu;
+// Where a link in prose ends: brackets, quotes and the like.
+const LINK_END = /[<>()[\]{}"'`|]/u;
 const GITHUB_HOST = /^(?:www\.)?github\.com$/iu;
 
-function linkHost(link: string): string | null {
+/** The github.com link `link` is, as `github.com/<path>`, or null for any other host. */
+function githubLinkPath(link: string): string | null {
   try {
-    return new URL(link).hostname;
+    const url = new URL(link);
+    return GITHUB_HOST.test(url.hostname) ? `github.com${url.pathname}${url.search}` : null;
   } catch {
     return null;
   }
@@ -135,24 +141,31 @@ export function githubRepositoryReferencesInText(
   const links: Array<[number, number]> = [];
   // Other hosts' links: nothing inside one names a repository.
   const elsewhere: Array<[number, number]> = [];
-  for (const match of text.matchAll(URL_IN_TEXT)) {
-    const host = linkHost(match[0]);
-    if (host !== null && GITHUB_HOST.test(host)) continue;
-    const at = match.index ?? 0;
-    elsewhere.push([at, at + match[0].length]);
-  }
   const inside = (spans: Array<[number, number]>, at: number) =>
     spans.some(([start, end]) => at >= start && at < end);
+  for (const match of text.matchAll(URL_IN_TEXT)) {
+    const at = match.index ?? 0;
+    const end = match[0].search(LINK_END);
+    // Trailing sentence punctuation is not part of the link.
+    const link = (end < 0 ? match[0] : match[0].slice(0, end)).replace(/[.,;:!?]+$/u, "");
+    const path = githubLinkPath(link);
+    if (path === null) {
+      elsewhere.push([at, at + match[0].length]);
+      continue;
+    }
+    links.push([at, at + link.length]);
+    add(at, parseGitHubRepositoryReference(path));
+  }
   for (const match of text.matchAll(LINK_IN_TEXT)) {
     const at = match.index ?? 0;
-    if (inside(elsewhere, at)) continue;
+    if (inside(links, at) || inside(elsewhere, at)) continue;
     links.push([at, at + match[0].length]);
     // Trailing sentence punctuation is not part of the link.
     add(at, parseGitHubRepositoryReference(match[0].replace(/[.,;:!?]+$/u, "")));
   }
   for (const match of text.matchAll(SSH_IN_TEXT)) {
     const at = match.index ?? 0;
-    if (inside(elsewhere, at)) continue;
+    if (inside(links, at) || inside(elsewhere, at)) continue;
     links.push([at, at + match[0].length]);
     add(at, parseGitHubRepositoryReference(match[1]!.replace(/[.,;:!?]+$/u, "")));
   }
