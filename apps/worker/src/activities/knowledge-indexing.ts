@@ -1,4 +1,12 @@
-import { configuredStaticUsageLimits, sideFeatureProcessingResidency } from "@opengeni/config";
+import {
+  DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
+  DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  configuredStaticUsageLimits,
+  sideFeatureProcessingResidency,
+  type Settings,
+} from "@opengeni/config";
 import {
   documentEmbeddingCostMicros,
   paidDocumentEmbedding,
@@ -25,9 +33,16 @@ import {
   sumUsageQuantity,
   withWorkspaceUsageLock,
   waitKnowledgeIndexForFunding,
+  type Database,
 } from "@opengeni/db";
-import type { DocumentServices } from "@opengeni/documents";
-import { withActivityLivenessHeartbeat } from "./activity-liveness";
+import type {
+  DocumentServices,
+  knowledgeIndexChunks as KnowledgeIndexChunks,
+} from "@opengeni/documents";
+import type { Observability } from "@opengeni/observability";
+import { knowledgeIndexMetricsFor, type KnowledgeIndexPassEnd } from "../observability-metrics";
+import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
+import { currentActivityContext } from "./streaming";
 import type { ControlActivityServices } from "./types";
 
 /** The configured monthly indexed-chunk limit, not a provider failure. */
@@ -126,10 +141,78 @@ export type KnowledgeIndexResult = {
   unavailable: number;
 };
 
+export type KnowledgeIndexingActivityOptions = {
+  now?: () => number;
+  /** The wait between rounds that keeps a pass under its chunk rate. */
+  sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+  /** Worker shutdown; omitted uses the current activity's cancellation. */
+  cancellationSignal?: AbortSignal;
+  /** Liveness heartbeat (tests inject the activity context). */
+  liveness?: ActivityLivenessOptions;
+};
+
+/** What every round of one pass shares. */
+type KnowledgeIndexRoundContext = {
+  db: Database;
+  settings: Settings;
+  observability: Pick<Observability, "warn">;
+  policyActivatedAt: Date;
+  embedder: DocumentServices["embedder"];
+  knowledgeIndexChunks: typeof KnowledgeIndexChunks;
+  jobsPerRound: number;
+  chunksPerRequest: number;
+  oldestDueWait: (seconds: number) => void;
+};
+
+type KnowledgeIndexRound = {
+  claimed: number;
+  /** Chunks embedded and committed by this round. */
+  embedded: number;
+  /** An embedding request failed in this round. */
+  providerFailed: boolean;
+};
+
+/** Resolves after `ms`, or as soon as the activity is cancelled. */
+async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * The deployment-wide Knowledge vector indexing pass.
+ *
+ * One pass works in rounds. A round claims up to
+ * `knowledgeIndexJobsPerRound` jobs (the claim takes turns between
+ * organizations, migration 2026) and gives each one batch: one embedding
+ * request of up to `knowledgeIndexChunksPerRequest` chunks, stored with its
+ * usage and any debit in one transaction, exactly as a single pass always did.
+ * A job with more chunks goes back to the queue due now, so the next round's
+ * claim decides again whose turn it is.
+ *
+ * The pass keeps starting rounds until a claim finds nothing due or
+ * `knowledgeIndexPassBudgetMs` is spent. It stops earlier when a round embedded
+ * nothing (every claimed job was waiting for funding, review, a limit or an EU
+ * route, so claiming more would only churn the queue), when an embedding
+ * request failed (the provider is unavailable or limiting; the job's own
+ * backoff and the next cadence tick retry), and when the worker is shutting
+ * down. Between rounds it waits as needed to stay under
+ * `knowledgeIndexMaxChunksPerMinute`. No lease is held across rounds or waits.
+ */
 export function createKnowledgeIndexingActivities(
   services: () => Promise<ControlActivityServices>,
   resolveDocumentServices?: () => Promise<DocumentServices>,
+  options: KnowledgeIndexingActivityOptions = {},
 ) {
+  const clock = options.now ?? Date.now;
+  const sleep = options.sleep ?? sleepUnlessCancelled;
   // Unpaid modes retain a conservative first-poll cutoff; paid mode uses the
   // operator's explicit timestamp so process restarts cannot change eligibility.
   let activationTime: Promise<Date> | undefined;
@@ -154,13 +237,84 @@ export function createKnowledgeIndexingActivities(
       // embedder that cannot make any request leaves the queue untouched.
       if (embedder.available === false) return result;
       const { knowledgeIndexChunks } = await import("@opengeni/documents");
+      const metrics = knowledgeIndexMetricsFor(observability);
+      const context: KnowledgeIndexRoundContext = {
+        db,
+        settings,
+        observability,
+        policyActivatedAt,
+        embedder,
+        knowledgeIndexChunks,
+        jobsPerRound: settings.knowledgeIndexJobsPerRound ?? DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+        chunksPerRequest:
+          settings.knowledgeIndexChunksPerRequest ?? DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+        oldestDueWait: metrics.oldestDueWait,
+      };
+      const maxChunksPerMinute =
+        settings.knowledgeIndexMaxChunksPerMinute ?? DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE;
+      const cancellation =
+        options.cancellationSignal ?? currentActivityContext()?.cancellationSignal;
+      const startedAt = clock();
+      const deadline =
+        startedAt + (settings.knowledgeIndexPassBudgetMs ?? DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS);
+      let embedded = 0;
+      let ended: KnowledgeIndexPassEnd | undefined;
+      while (!ended) {
+        const before = { ...result };
+        const round = await pass.indexRound(result, context);
+        embedded += round.embedded;
+        metrics.chunksEmbedded(round.embedded);
+        metrics.jobs("completed", result.completed - before.completed);
+        metrics.jobs("advanced", result.advanced - before.advanced);
+        metrics.jobs("deferred", result.deferred - before.deferred);
+        metrics.jobs("unavailable", result.unavailable - before.unavailable);
+        if (round.claimed === 0) ended = "drained";
+        else if (round.providerFailed) ended = "provider_failure";
+        else if (round.embedded === 0) ended = "no_progress";
+        else if (cancellation?.aborted) ended = "cancelled";
+        else if (clock() >= deadline) ended = "budget";
+        else if (maxChunksPerMinute > 0) {
+          // The earliest moment the chunks embedded so far fit under the rate.
+          const resumeAt = startedAt + (embedded / maxChunksPerMinute) * 60_000;
+          if (resumeAt >= deadline) ended = "budget";
+          else {
+            await sleep(resumeAt - clock(), cancellation);
+            if (cancellation?.aborted) ended = "cancelled";
+          }
+        }
+      }
+      metrics.passEnded(ended);
+      return result;
+    },
+    /** Claim one round of jobs and give each of them one batch. */
+    indexRound: async (
+      result: KnowledgeIndexResult,
+      {
+        db,
+        settings,
+        observability,
+        policyActivatedAt,
+        embedder,
+        knowledgeIndexChunks,
+        jobsPerRound,
+        chunksPerRequest,
+        oldestDueWait,
+      }: KnowledgeIndexRoundContext,
+    ): Promise<KnowledgeIndexRound> => {
+      const round: KnowledgeIndexRound = { claimed: 0, embedded: 0, providerFailed: false };
       const claims = await claimKnowledgeIndexJobs(db, {
         model: embedder.model,
         dimensions: embedder.dimensions,
-        limit: 2,
+        limit: jobsPerRound,
       });
+      round.claimed = claims.length;
+      // Every claim includes the oldest due job, so the longest wait among
+      // these claims is the age of the due backlog.
+      oldestDueWait(Math.max(0, ...claims.map((claim) => claim.waitedMs ?? 0)) / 1_000);
       for (const claim of claims) {
         let stage: KnowledgeIndexFailureStage = "processing";
+        // Chunks this claim stored; counted only once its transaction commits.
+        let stored = 0;
         try {
           const source = await readKnowledgeIndexSource(db, claim);
           if (!source) {
@@ -180,7 +334,7 @@ export function createKnowledgeIndexingActivities(
             let more = false;
             for (const chunk of knowledgeIndexChunks(current.entry)) {
               if (chunk.index < current.nextIndex) continue;
-              if (chunks.length === 32) {
+              if (chunks.length === chunksPerRequest) {
                 more = true;
                 break;
               }
@@ -331,6 +485,7 @@ export function createKnowledgeIndexingActivities(
                 result.unavailable++;
                 return;
               }
+              stored = chunks.length;
               await recordUsageEvent(lockedDb, {
                 accountId: claim.accountId,
                 workspaceId: current.billingWorkspaceId,
@@ -422,15 +577,16 @@ export function createKnowledgeIndexingActivities(
               else result.unavailable++;
             }
           });
+          round.embedded += stored;
         } catch (error) {
           // Provider failures retain the last completed projection. The durable
           // queue owns retry/backoff; do not retry an entire activity implicitly.
           // The stored reason stays the SQL lifecycle's fixed code; the log
           // carries the content-free class/code of the actual cause.
-          observability.warn(
-            "Knowledge indexing batch deferred",
-            knowledgeIndexFailureDiagnostic(stage, error),
-          );
+          const diagnostic = knowledgeIndexFailureDiagnostic(stage, error);
+          if (diagnostic.errorCode === "knowledge_index_embedding_failed")
+            round.providerFailed = true;
+          observability.warn("Knowledge indexing batch deferred", diagnostic);
           await deferKnowledgeIndexJob(db, claim).catch((deferError: unknown) => {
             const deferDiagnostic = knowledgeIndexFailureDiagnostic("processing", deferError);
             observability.warn("Knowledge indexing batch deferral failed", {
@@ -441,7 +597,7 @@ export function createKnowledgeIndexingActivities(
           result.deferred++;
         }
       }
-      return result;
+      return round;
     },
   };
   return {
@@ -457,6 +613,7 @@ export function createKnowledgeIndexingActivities(
       return await withActivityLivenessHeartbeat(
         () => ({ ...result }),
         async () => await pass.indexKnowledge(result),
+        options.liveness,
       );
     },
   };

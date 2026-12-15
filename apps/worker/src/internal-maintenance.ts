@@ -51,6 +51,7 @@ import {
   SANDBOX_REAPER_V2_WORKFLOW_ID,
   sandboxLifecycleTaskQueue,
 } from "./sandbox-reaper-contract";
+import { recordKnowledgeIndexDueGauge } from "./observability-metrics";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
 import type { TelemetryScheduler } from "./telemetry-scheduler";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -357,7 +358,9 @@ export async function internalMaintenanceCadences(input: {
             endpoint: current.destination,
           });
         }
-        return await knowledgeIndexDue(db, current);
+        const due = await knowledgeIndexDue(db, current);
+        recordKnowledgeIndexDueGauge(observability, due);
+        return due;
       },
       start: async () =>
         await startMaintenanceWorkflowOnce(workflow, {

@@ -100,6 +100,7 @@ import {
 import { controlSignedEventBusOptions } from "./control-signing";
 import {
   initializeContextCompactionMetrics,
+  initializeKnowledgeIndexMetrics,
   initializeWorkerOutcomeMetrics,
   observabilityEventBusOptions,
   startContextCompactionPendingMonitor,
@@ -345,6 +346,9 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
   initializeWorkerOutcomeMetrics(observability);
   if (options.role === "turn") {
     initializeContextCompactionMetrics(observability);
+  }
+  if (options.role === "control") {
+    initializeKnowledgeIndexMetrics(observability);
   }
   if (options.role === "turn" && options.workflowBundle) {
     throw new Error("workflowBundle is valid only for the control worker role");

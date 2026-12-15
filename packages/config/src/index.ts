@@ -8,6 +8,14 @@ import {
   DEFAULT_TURN_WORKER_SHUTDOWN_FORCE_MS,
   DEFAULT_BILLING_LEGACY_ACCOUNT_IDS,
   DEFAULT_REASONING_SUMMARIES,
+  DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  MAX_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
+  MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
 } from "./defaults";
 export {
   DEFAULT_OPENROUTER_MODEL_ID,
@@ -20,6 +28,14 @@ export {
   DEFAULT_TURN_WORKER_SHUTDOWN_FORCE_MS,
   DEFAULT_BILLING_LEGACY_ACCOUNT_IDS,
   DEFAULT_REASONING_SUMMARIES,
+  DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  MAX_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
+  MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
 } from "./defaults";
 export {
   managedUserEmailDomainAllowed,
@@ -694,6 +710,12 @@ export function paidHostedToolsChargeCredits(
   ];
   if (isLegacyBillingAccount({ billingLegacyAccountIds }, input.accountId)) return false;
   return input.chargesOpenGeniCredits && webSearchCreditBillingActive(settings);
+}
+
+/** A whole number inside the bounds the Knowledge indexing pass can honor. */
+function knowledgeIndexSetting(env: string, min: number, max: number) {
+  const message = `${env} must be a whole number from ${min} to ${max}`;
+  return z.coerce.number({ message }).int(message).min(min, message).max(max, message);
 }
 
 /** Every object storage backend a deployment can configure. */
@@ -2750,6 +2772,38 @@ const SettingsSchema = z.object({
   // OPENGENI_DOCUMENT_EMBEDDING_AUTH
   documentEmbeddingAuth: z.enum(["api_key", "deployment_identity"]).default("api_key"),
   documentEmbeddingBillingMode: z.enum(["usage_only", "shadow", "credits"]).default("usage_only"),
+  // Knowledge vector indexing throughput (the control worker's indexKnowledge
+  // pass, docs/knowledge.md). A pass claims a round of jobs, embeds one
+  // request per job and repeats until nothing is due or its budget is spent.
+  // Jobs claimed per round. Env: OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND.
+  knowledgeIndexJobsPerRound: knowledgeIndexSetting(
+    "OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND",
+    1,
+    MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  ).default(DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND),
+  // Chunks sent in one embedding request and stored in one transaction.
+  // Env: OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST.
+  knowledgeIndexChunksPerRequest: knowledgeIndexSetting(
+    "OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST",
+    1,
+    MAX_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  ).default(DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST),
+  // How long one pass keeps claiming new rounds. 0 runs one round per pass,
+  // which is the cadence before this setting existed.
+  // Env: OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS.
+  knowledgeIndexPassBudgetMs: knowledgeIndexSetting(
+    "OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS",
+    0,
+    MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  ).default(DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS),
+  // The most chunks a pass embeds per minute; it waits between rounds to stay
+  // under it. 0 removes the limit, leaving one request at a time as the only
+  // bound. Env: OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE.
+  knowledgeIndexMaxChunksPerMinute: knowledgeIndexSetting(
+    "OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE",
+    0,
+    MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
+  ).default(DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE),
   // Site SQL: optional per-Site Cloudflare storage (one SQLite Durable Object
   // per Site, docs/site-data.md). Off unless enabled here, the gateway's
   // internal origin is set and the published Sites gateway secret is
@@ -8027,6 +8081,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     documentEmbeddingBaseUrl: optional("OPENGENI_DOCUMENT_EMBEDDING_BASE_URL"),
     documentEmbeddingAuth: optional("OPENGENI_DOCUMENT_EMBEDDING_AUTH"),
     documentEmbeddingBillingMode: optional("OPENGENI_DOCUMENT_EMBEDDING_BILLING_MODE"),
+    knowledgeIndexJobsPerRound: optional("OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND"),
+    knowledgeIndexChunksPerRequest: optional("OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST"),
+    knowledgeIndexPassBudgetMs: optional("OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS"),
+    knowledgeIndexMaxChunksPerMinute: optional("OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE"),
     sitesCloudflareStorageEnabled: optional("OPENGENI_SITES_CLOUDFLARE_STORAGE_ENABLED"),
     sitesLiveEnabled: optional("OPENGENI_SITES_LIVE_ENABLED"),
     sitesServerCodeEnabled: optional("OPENGENI_SITES_SERVER_CODE_ENABLED"),

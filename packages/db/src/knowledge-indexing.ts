@@ -32,6 +32,9 @@ const Claim = z.object({
   generation: z.number().int().positive(),
   nextIndex: z.number().int().nonnegative(),
   billingAttribution: CreditDebitAttribution,
+  /** How long the job had been due when it was claimed, on the database clock.
+   * Absent for a rebuild after a model change and before migration 2026. */
+  waitedMs: z.number().int().nonnegative().optional(),
 });
 export type KnowledgeIndexClaim = z.infer<typeof Claim>;
 
@@ -86,7 +89,9 @@ export async function withKnowledgeQueryAccountLock<T>(
   });
 }
 
-/** Internal projection dispatcher. No HTTP, MCP or agent tool exposes this capability. */
+/** Internal projection dispatcher. No HTTP, MCP or agent tool exposes this capability.
+ * Claims come back in the order they were chosen: the oldest due job of all,
+ * then one job per organization in turn, then the rest oldest first. */
 export async function claimKnowledgeIndexJobs(
   db: Database,
   input: { model: string; dimensions: number; limit?: number },

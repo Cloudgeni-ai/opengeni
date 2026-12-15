@@ -5119,6 +5119,59 @@ embeddings is healthy and Knowledge keeps working by keyword.
 vectors in process and sends nothing. It is for tests and offline development
 and does not rank by meaning.
 
+### Knowledge indexing throughput
+
+The control worker builds the Knowledge vector index in passes. A pass works in
+rounds: each round claims a few jobs, taking turns between organizations, and
+sends one embedding request per job. The pass keeps starting rounds until
+nothing is due or its time budget is spent, so a large import is worked on
+continuously instead of once per 15-second maintenance tick. Only one pass runs
+at a time in a deployment, whatever the number of control workers.
+
+| Setting | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` | 4 | 1 to 20 | Jobs claimed per round. One of them is always the job that has been due longest; the other places take turns between the organizations that have due work. |
+| `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` | 32 | 1 to 64 | Chunks of one entry sent in one embedding request and stored in one transaction. |
+| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass. The upper bound leaves the last round a minute inside the activity's five-minute timeout. |
+| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 1000 | 0 to 1000000 | Chunks a pass embeds per minute, on average. The pass waits between rounds to stay under it. `0` removes the cap. |
+
+A chunk is at most `OPENGENI_DOCUMENT_CHUNK_SIZE` characters (1,200 by default,
+about 300 tokens of English text), so the default cap asks the embedding
+endpoint for roughly 300,000 tokens per minute at most, in requests sent one at
+a time. Set the cap from your endpoint's token rate limit, leaving room for
+semantic search and tool search, which use the same endpoint. The arithmetic:
+
+- Before this setting existed, a pass embedded at most 2 jobs of 32 chunks every
+  15 seconds: 256 chunks per minute, or 15,360 per hour.
+- With the defaults the cap is the bound: 1,000 chunks per minute, or 60,000
+  per hour. A pass under its cap is bounded instead by the endpoint's latency,
+  because requests are sequential: at one second per request of 32 chunks that
+  is about 1,900 chunks per minute.
+- A rate-limited or failing endpoint ends the pass at once. The failed job
+  retries on its own backoff (5 seconds doubling to one hour) and the next pass
+  starts at the next maintenance tick.
+
+Every gate of a batch is unchanged and still runs per batch: paid-embedding
+funding and credit checks, usage allowances, the monthly indexed-chunk limit and
+EU residency. A pass also ends when a whole round embedded nothing (every
+claimed job was waiting for funding, review, a limit or an EU route), so waiting
+jobs are not cycled.
+
+Metrics (control worker, content-free, no organization or workspace labels):
+`opengeni_knowledge_index_chunks_embedded_total`,
+`opengeni_knowledge_index_jobs_total{outcome}` (`completed`, `advanced`,
+`deferred`, `unavailable`), `opengeni_knowledge_index_passes_total{ended}`
+(`drained`, `budget`, `no_progress`, `provider_failure`, `cancelled`), the gauge
+`opengeni_knowledge_index_oldest_due_wait_seconds` (how long the oldest due job
+had been due at the latest claim; 0 when that claim found nothing) and the gauge
+`opengeni_knowledge_index_due` (1 while the 15-second maintenance check sees any
+due job). A backlog shows as `ended="budget"` passes with a growing oldest wait;
+`rate(opengeni_knowledge_index_chunks_embedded_total[5m])` is the throughput.
+The number of due jobs is not exported: counting them needs a new database
+routine for the runtime role, which a rolling release cannot add in one step
+(see [expand and contract](migrations-expand-contract.md)). The counters are
+process-local: aggregate with `sum` across control workers.
+
 ### Azure OpenAI embeddings
 
 Create an embedding deployment (for example `text-embedding-3-large`) on the

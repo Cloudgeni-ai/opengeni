@@ -38,6 +38,33 @@ export const DEFAULT_TURN_WORKER_SHUTDOWN_GRACE_MS = 90_000;
 export const DEFAULT_TURN_WORKER_SHUTDOWN_FORCE_MS = 105_000;
 
 /**
+ * Knowledge vector indexing (the deployment-wide `indexKnowledge` pass). One
+ * pass claims a round of jobs, embeds one request per job, and repeats until
+ * nothing is due, its time budget is spent, or it has to stop early.
+ *
+ * The bounds follow what the pass depends on: the claim function accepts at
+ * most 20 jobs, the index accepts at most 64 chunks per append (and the
+ * OpenAI-compatible embedder sends at most 64 inputs per request), and the
+ * budget stays a minute inside the activity's five-minute timeout so the
+ * round in flight can finish.
+ */
+export const DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND = 4;
+export const MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND = 20;
+export const DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST = 32;
+export const MAX_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST = 64;
+export const DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS = 180_000;
+export const MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS = 240_000;
+/**
+ * A 1,200-character chunk of prose is roughly 300 tokens, so 1,000 chunks a
+ * minute is on the order of 300,000 tokens a minute against the embedding
+ * provider: about four times the old fixed rate (256 chunks a minute) while
+ * leaving room on a modest quota for search queries, which use the same
+ * credential.
+ */
+export const DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE = 1_000;
+export const MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE = 1_000_000;
+
+/**
  * Internal accounts kept on the billing terms from before the app/API split:
  * CloudGeni's host account and our own team's organizations, whose work
  * (heavy use of the team's own Claude and Codex subscriptions included) pays

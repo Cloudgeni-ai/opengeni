@@ -73,6 +73,31 @@ status, `knowledge_index_persistence_failed` with the SQLSTATE when a
 PostgreSQL error caused it, `knowledge_index_usage_limit_reached`, or
 `knowledge_index_failed` for any other worker-side failure.
 
+The vector index is built by one deployment-wide pass at a time
+(`apps/worker/src/activities/knowledge-indexing.ts`). A pass works in rounds.
+Each round claims a few jobs and gives each one batch: one embedding request,
+stored with its usage and any debit in one transaction, behind the same gates as
+before (funding and credits, usage allowance, the monthly indexed-chunk limit,
+EU residency, the publication guard). A job with more chunks goes back to the
+queue due now, so the next round's claim decides again whose turn it is. The
+pass keeps starting rounds until a claim finds nothing due or its time budget is
+spent, and waits between rounds to stay under a configured chunk rate. It ends
+early when a round embedded nothing, when an embedding request failed, or when
+the worker shuts down; no lease is held between rounds.
+
+The claim (`knowledge_index_claim`, migration 2026) is fair between
+organizations. Its first place is always the job that has been due longest in
+the whole deployment, which bounds every job's wait. The other places go to the
+oldest unfinished job of each organization with due work, organizations taken in
+identifier order from a random starting point, then to their second-oldest, and
+any place still free is filled oldest-first. A large import therefore gets one
+place plus an equal turn, and a note saved in another organization is indexed in
+the next round or two instead of behind the whole import. Leases, generations,
+attempts, backoff and the billing columns are unchanged. Batch shape and the
+rate are deployment settings (`OPENGENI_KNOWLEDGE_INDEX_*`); see
+[deployment](deployment.md#knowledge-indexing-throughput) for them and for the
+metrics.
+
 Review-first source content and findings belong to the same run's review batch.
 The source tool may read that run's pending content so the agent can finish its
 work; ordinary retrieval still excludes pending revisions. Source-job settlement

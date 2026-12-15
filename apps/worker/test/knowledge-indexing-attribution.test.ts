@@ -120,8 +120,14 @@ function worker() {
           documentEmbeddingBillingMode: "credits",
           documentEmbeddingCreditsActivatedAt: "2026-01-01T00:00:00Z",
           usageLimitsMode: "none",
+          // The mocked claim never runs dry; one round per pass.
+          knowledgeIndexPassBudgetMs: 0,
         },
-        observability: { warn: () => undefined },
+        observability: {
+          warn: () => undefined,
+          incrementCounter: () => undefined,
+          setGauge: () => undefined,
+        },
       }) as unknown as ControlActivityServices,
     async () => ({ embedder: { model: "embedding", dimensions: 3, embedMany: embed } }) as never,
   );

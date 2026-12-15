@@ -1,0 +1,384 @@
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import type { Settings } from "@opengeni/config";
+import { createDb, saveKnowledgeEntry, type KnowledgeContext } from "@opengeni/db";
+import { knowledgeIndexChunks, type DocumentServices } from "@opengeni/documents";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  createKnowledgeIndexingActivities,
+  type KnowledgeIndexingActivityOptions,
+} from "../src/activities/knowledge-indexing";
+import type { ControlActivityServices } from "../src/activities/types";
+
+// A pass that keeps working: rounds, the time budget, the chunk rate and the
+// reasons a pass stops early. knowledge-indexing-postgres.test.ts steps through
+// the per-batch gates one round at a time.
+
+let shared: SharedTestDatabase;
+let client: ReturnType<typeof createDb>;
+const fixtureAccounts: string[] = [];
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("knowledge-index-pass");
+  if (!acquired) throw new Error("Knowledge indexing verification requires PostgreSQL");
+  shared = acquired;
+  client = createDb(shared.appUrl, { max: 6 });
+}, 900_000);
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 180_000);
+afterEach(async () => {
+  for (const accountId of fixtureAccounts.splice(0)) {
+    await shared.admin`DELETE FROM managed_accounts WHERE id=${accountId}`;
+  }
+});
+
+type Metric = { name: string; labels?: Record<string, string>; amount?: number; value?: number };
+
+async function organization(name: string): Promise<KnowledgeContext> {
+  const accountId = crypto.randomUUID();
+  const workspaceId = crypto.randomUUID();
+  fixtureAccounts.push(accountId);
+  await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},${name})`;
+  await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},${name})`;
+  return {
+    accountId,
+    workspaceId,
+    actor: {
+      kind: "human",
+      principalKind: "human_session",
+      subjectId: `user:${accountId}`,
+      writeScopes: ["workspace"],
+      settingsScopes: ["workspace"],
+      review: true,
+    },
+  };
+}
+
+async function entry(context: KnowledgeContext, title: string, content: string) {
+  const saved = await saveKnowledgeEntry(client.db, context, {
+    operationId: crypto.randomUUID(),
+    entryId: crypto.randomUUID(),
+    expectedVersion: 0,
+    scope: "workspace",
+    entry: { kind: "fact", title, content },
+  });
+  return { ...saved, chunks: [...knowledgeIndexChunks({ title, content })].length };
+}
+
+/** A document of several embedding requests at the sizes these tests use. */
+const LONG = "Delivery terms for the northern depot are reviewed each quarter. ".repeat(600);
+
+function harness(
+  settings: Partial<Settings>,
+  options: {
+    embedMany?: (texts: string[]) => Promise<number[][]>;
+    activity?: KnowledgeIndexingActivityOptions;
+  } = {},
+) {
+  const requests: number[] = [];
+  const metrics: Metric[] = [];
+  const warnings: Array<Record<string, unknown>> = [];
+  const embedder: DocumentServices["embedder"] = {
+    model: "knowledge-index-pass-test",
+    dimensions: 3,
+    embedQuery: async () => [1, 0, 0],
+    embedMany: async (texts) => {
+      requests.push(texts.length);
+      return options.embedMany ? await options.embedMany(texts) : texts.map(() => [1, 0, 0]);
+    },
+  };
+  const worker = createKnowledgeIndexingActivities(
+    async () =>
+      ({
+        db: client.db,
+        settings: { billingMode: "none", usageLimitsMode: "none", ...settings } as Settings,
+        observability: {
+          warn: (_message: string, fields: Record<string, unknown>) => warnings.push(fields),
+          incrementCounter: (metric: Metric) => metrics.push(metric),
+          setGauge: (metric: Metric) => metrics.push(metric),
+        },
+      }) as unknown as ControlActivityServices,
+    async () => ({ embedder }) as DocumentServices,
+    options.activity,
+  );
+  const counter = (name: string, labels?: Record<string, string>) =>
+    metrics
+      .filter(
+        (metric) =>
+          metric.name === name &&
+          Object.entries(labels ?? {}).every(([key, value]) => metric.labels?.[key] === value),
+      )
+      .reduce((sum, metric) => sum + (metric.amount ?? 1), 0);
+  const ended = () =>
+    metrics
+      .filter((metric) => metric.name === "opengeni_knowledge_index_passes_total")
+      .map((metric) => metric.labels?.ended);
+  return { worker, requests, metrics, warnings, counter, ended };
+}
+
+async function job(revisionId: string) {
+  const [row] = await shared.admin<
+    Array<{ state: string; next_index: number; attempts: number; due: boolean; vectors: number }>
+  >`
+    SELECT j.state,j.next_index,j.attempts,j.next_attempt_at<=clock_timestamp() AS due,
+      (SELECT count(*)::int FROM knowledge_entry_vectors v WHERE v.revision_id=j.revision_id) AS vectors
+    FROM knowledge_index_jobs j WHERE j.revision_id=${revisionId}`;
+  return row!;
+}
+
+test("one pass finishes a document of several embedding requests and stops when nothing is due", async () => {
+  const context = await organization("Pass drains");
+  const saved = await entry(context, "Depot terms", LONG);
+  expect(saved.chunks).toBeGreaterThan(24);
+  const { worker, requests, counter, ended, metrics } = harness({
+    knowledgeIndexChunksPerRequest: 8,
+    knowledgeIndexMaxChunksPerMinute: 0,
+  });
+  const result = await worker.indexKnowledge();
+  const batches = Math.ceil(saved.chunks / 8);
+  expect(result).toEqual({ completed: 1, advanced: batches - 1, deferred: 0, unavailable: 0 });
+  // Every request is at most the configured size, and none repeats a chunk.
+  expect(requests).toHaveLength(batches);
+  expect(Math.max(...requests)).toBe(8);
+  expect(requests.reduce((sum, size) => sum + size, 0)).toBe(saved.chunks);
+  expect(await job(saved.revisionId)).toMatchObject({
+    state: "ready",
+    next_index: saved.chunks,
+    vectors: saved.chunks,
+  });
+  // Usage is metered once per stored batch.
+  const [usage] = await shared.admin<Array<{ events: number; chunks: number }>>`
+    SELECT count(*)::int AS events, coalesce(sum(quantity),0)::int AS chunks FROM usage_events
+    WHERE workspace_id=${context.workspaceId} AND event_type='document.indexed'`;
+  expect(usage).toEqual({ events: batches, chunks: saved.chunks });
+  expect(counter("opengeni_knowledge_index_chunks_embedded_total")).toBe(saved.chunks);
+  expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "completed" })).toBe(1);
+  expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "advanced" })).toBe(batches - 1);
+  expect(ended()).toEqual(["drained"]);
+  // The last claim found nothing due, so the backlog age ends at zero.
+  const waits = metrics.filter(
+    (metric) => metric.name === "opengeni_knowledge_index_oldest_due_wait_seconds",
+  );
+  expect(waits).toHaveLength(batches + 1);
+  expect(waits.at(-1)?.value).toBe(0);
+  // No tenant, entry or model reaches a label.
+  for (const metric of metrics) {
+    for (const key of Object.keys(metric.labels ?? {})) expect(["outcome", "ended"]).toContain(key);
+  }
+}, 180_000);
+
+test("a round serves every organization before one organization's backlog continues", async () => {
+  const large = await organization("Large import");
+  const small = await organization("One note");
+  const imported = [];
+  for (let index = 0; index < 5; index += 1)
+    imported.push(await entry(large, `Imported ${index}`, `Imported note ${index}`));
+  const note = await entry(small, "Single note", "The only note of this organization.");
+  // The import has been due for a while; the single note arrived just now.
+  await shared.admin`UPDATE knowledge_index_jobs SET next_attempt_at=now()-interval '10 minutes'
+    WHERE account_id=${large.accountId}`;
+  const { worker } = harness({
+    knowledgeIndexJobsPerRound: 2,
+    knowledgeIndexPassBudgetMs: 0,
+  });
+  expect(await worker.indexKnowledge()).toMatchObject({ completed: 2 });
+  expect((await job(note.revisionId)).state).toBe("ready");
+  const ready = await Promise.all(imported.map(async (saved) => await job(saved.revisionId)));
+  expect(ready.filter((row) => row.state === "ready")).toHaveLength(1);
+}, 180_000);
+
+test("the chunk rate spaces rounds and the time budget ends a pass with work still due", async () => {
+  const context = await organization("Paced pass");
+  const saved = await entry(context, "Depot terms", LONG);
+  let clock = 1_000_000;
+  const sleeps: number[] = [];
+  const { worker, requests, ended } = harness(
+    {
+      knowledgeIndexChunksPerRequest: 8,
+      // 8 chunks per second: every round of 8 chunks earns one second.
+      knowledgeIndexMaxChunksPerMinute: 480,
+      knowledgeIndexPassBudgetMs: 2_500,
+    },
+    {
+      activity: {
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+        },
+      },
+    },
+  );
+  const result = await worker.indexKnowledge();
+  // Rounds start at 0 s, 1 s and 2 s; a fourth could not start before 3 s,
+  // which is past the 2.5 s budget, so the pass ends without waiting for it.
+  expect(requests).toEqual([8, 8, 8]);
+  expect(sleeps).toEqual([1_000, 1_000]);
+  expect(result).toEqual({ completed: 0, advanced: 3, deferred: 0, unavailable: 0 });
+  expect(ended()).toEqual(["budget"]);
+  // The job waits in the queue, due now, with no lease and no failure counted.
+  expect(await job(saved.revisionId)).toMatchObject({
+    state: "pending",
+    next_index: 24,
+    attempts: 0,
+    due: true,
+    vectors: 24,
+  });
+  // The next pass continues from the checkpoint.
+  const next = harness({ knowledgeIndexChunksPerRequest: 64, knowledgeIndexMaxChunksPerMinute: 0 });
+  expect((await next.worker.indexKnowledge()).completed).toBe(1);
+  expect(next.requests.reduce((sum, size) => sum + size, 0)).toBe(saved.chunks - 24);
+}, 180_000);
+
+test("a zero time budget keeps one round per pass", async () => {
+  const context = await organization("One round");
+  const saved = await entry(context, "Depot terms", LONG);
+  const { worker, requests, ended } = harness({
+    knowledgeIndexChunksPerRequest: 8,
+    knowledgeIndexPassBudgetMs: 0,
+  });
+  expect(await worker.indexKnowledge()).toMatchObject({ advanced: 1, completed: 0 });
+  expect(requests).toEqual([8]);
+  expect(ended()).toEqual(["budget"]);
+  expect(await job(saved.revisionId)).toMatchObject({ state: "pending", next_index: 8 });
+}, 180_000);
+
+test("a failed embedding request ends the pass and leaves retry to the job's backoff", async () => {
+  const first = await organization("Provider down A");
+  const second = await organization("Provider down B");
+  const saved = [
+    await entry(first, "First", "First organization's note."),
+    await entry(second, "Second", "Second organization's note."),
+    await entry(second, "Third", "Second organization's other note."),
+  ];
+  const secret = "provider body that must not be logged";
+  const { worker, requests, warnings, ended, counter } = harness(
+    { knowledgeIndexJobsPerRound: 2, knowledgeIndexMaxChunksPerMinute: 0 },
+    {
+      embedMany: async () => {
+        throw Object.assign(new Error(secret), { status: 429 });
+      },
+    },
+  );
+  const result = await worker.indexKnowledge();
+  // One round of two jobs, each of which tried once. The third job was never
+  // claimed: the pass did not go on to spend its retry on a failing provider.
+  expect(result).toEqual({ completed: 0, advanced: 0, deferred: 2, unavailable: 0 });
+  expect(requests).toHaveLength(2);
+  expect(ended()).toEqual(["provider_failure"]);
+  expect(counter("opengeni_knowledge_index_chunks_embedded_total")).toBe(0);
+  const rows = await Promise.all(saved.map(async (item) => await job(item.revisionId)));
+  expect(rows.filter((row) => row.attempts === 1 && !row.due)).toHaveLength(2);
+  expect(rows.filter((row) => row.attempts === 0 && row.due)).toHaveLength(1);
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toMatchObject({ errorCode: "knowledge_index_embedding_failed", status: 429 });
+  expect(JSON.stringify(warnings)).not.toContain(secret);
+}, 180_000);
+
+test("a round that embeds nothing ends the pass instead of claiming the next waiting jobs", async () => {
+  const context = await organization("Unfunded");
+  const settings: Partial<Settings> = {
+    billingMode: "stripe",
+    usageLimitsMode: "managed",
+    staticUsageLimitsJson: "{}",
+    documentEmbeddingProvider: "openai",
+    documentEmbeddingBillingMode: "credits",
+    documentEmbeddingCreditsActivatedAt: "2026-01-01T00:00:00Z",
+    documentEmbeddingRateMicrosPerMillionBytes: 1_000_000,
+    knowledgeIndexJobsPerRound: 2,
+    knowledgeIndexMaxChunksPerMinute: 0,
+  };
+  const saved = [];
+  for (let index = 0; index < 5; index += 1)
+    saved.push(await entry(context, `Unfunded ${index}`, `Unfunded note ${index}`));
+  const { worker, requests, ended } = harness(settings);
+  const result = await worker.indexKnowledge();
+  // No balance: the two claimed jobs wait for funding without a provider call,
+  // and the other three keep their place instead of being pushed out as well.
+  expect(result).toEqual({ completed: 0, advanced: 0, deferred: 2, unavailable: 0 });
+  expect(requests).toHaveLength(0);
+  expect(ended()).toEqual(["no_progress"]);
+  const rows = await Promise.all(saved.map(async (item) => await job(item.revisionId)));
+  expect(rows.filter((row) => !row.due)).toHaveLength(2);
+  expect(rows.filter((row) => row.due && row.attempts === 0)).toHaveLength(3);
+}, 180_000);
+
+test("a waiting organization does not stop the pass from serving a funded one", async () => {
+  const unfunded = await organization("Unfunded organization");
+  const funded = await organization("Funded organization");
+  const settings: Partial<Settings> = {
+    billingMode: "stripe",
+    usageLimitsMode: "managed",
+    staticUsageLimitsJson: "{}",
+    documentEmbeddingProvider: "openai",
+    documentEmbeddingBillingMode: "credits",
+    documentEmbeddingCreditsActivatedAt: "2026-01-01T00:00:00Z",
+    documentEmbeddingRateMicrosPerMillionBytes: 1_000_000,
+    knowledgeIndexJobsPerRound: 2,
+    knowledgeIndexMaxChunksPerMinute: 0,
+  };
+  const waiting = await entry(unfunded, "Unfunded", "A note without credits.");
+  await shared.admin`INSERT INTO credit_ledger_entries(account_id,type,amount_micros,idempotency_key)
+    VALUES(${funded.accountId},'grant',1000000,${`pass-funded:${funded.accountId}`})`;
+  const paid = [];
+  for (let index = 0; index < 3; index += 1)
+    paid.push(await entry(funded, `Funded ${index}`, `Funded note ${index}`));
+  // The unfunded note is the oldest due job, so it is claimed first.
+  await shared.admin`UPDATE knowledge_index_jobs SET next_attempt_at=now()-interval '10 minutes'
+    WHERE revision_id=${waiting.revisionId}`;
+  const { worker, ended } = harness(settings);
+  const result = await worker.indexKnowledge();
+  expect(result).toEqual({ completed: 3, advanced: 0, deferred: 1, unavailable: 0 });
+  expect(ended()).toEqual(["drained"]);
+  expect(await job(waiting.revisionId)).toMatchObject({ state: "pending", vectors: 0, due: false });
+  for (const item of paid) expect((await job(item.revisionId)).state).toBe("ready");
+}, 180_000);
+
+test("worker shutdown ends the pass between rounds without holding a lease", async () => {
+  const context = await organization("Shutdown");
+  const saved = await entry(context, "Depot terms", LONG);
+  const shutdown = new AbortController();
+  const { worker, requests, ended } = harness(
+    { knowledgeIndexChunksPerRequest: 8, knowledgeIndexMaxChunksPerMinute: 0 },
+    {
+      embedMany: async (texts) => {
+        if (requests.length === 2) shutdown.abort();
+        return texts.map(() => [1, 0, 0]);
+      },
+      activity: { cancellationSignal: shutdown.signal },
+    },
+  );
+  const result = await worker.indexKnowledge();
+  // The round in flight stored its batch; no further round started.
+  expect(result).toEqual({ completed: 0, advanced: 2, deferred: 0, unavailable: 0 });
+  expect(requests).toEqual([8, 8]);
+  expect(ended()).toEqual(["cancelled"]);
+  expect(await job(saved.revisionId)).toMatchObject({
+    state: "pending",
+    next_index: 16,
+    attempts: 0,
+    due: true,
+  });
+}, 180_000);
+
+test("shutdown during a rate wait ends the pass at once", async () => {
+  const context = await organization("Shutdown while waiting");
+  await entry(context, "Depot terms", LONG);
+  const shutdown = new AbortController();
+  const { worker, requests, ended } = harness(
+    {
+      knowledgeIndexChunksPerRequest: 8,
+      // Four chunks per minute: the first round of 8 earns a two-minute wait,
+      // inside the budget, so the pass sleeps instead of ending.
+      knowledgeIndexMaxChunksPerMinute: 4,
+      knowledgeIndexPassBudgetMs: 240_000,
+    },
+    { activity: { cancellationSignal: shutdown.signal } },
+  );
+  setTimeout(() => shutdown.abort(), 200);
+  const startedAt = Date.now();
+  await worker.indexKnowledge();
+  expect(Date.now() - startedAt).toBeLessThan(30_000);
+  expect(requests).toEqual([8]);
+  expect(ended()).toEqual(["cancelled"]);
+}, 180_000);
