@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 /**
  * The Site view's chat panel width and which side it sits on, remembered per
@@ -12,6 +12,30 @@ export const SITE_CHAT_MAX_WIDTH = 720;
 export const SITE_CHAT_DEFAULT_WIDTH = 400;
 /** The Site keeps at least this much room beside the chat. */
 export const SITE_MIN_WIDTH = 360;
+
+/**
+ * Whether the chat stacks below the app in `frame` (the row holding both):
+ * when the frame, not only the window, is narrower than the two need side
+ * by side, as in a narrow pane of a split. Unmeasured, nothing changes and
+ * the window's width decides.
+ */
+export function useSiteChatStacked(frame: RefObject<HTMLElement | null>): boolean {
+  const [stacked, setStacked] = useState(false);
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const measure = () => {
+      const { width } = element.getBoundingClientRect();
+      setStacked(width > 0 && width < SITE_MIN_WIDTH + SITE_CHAT_MIN_WIDTH);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [frame]);
+  return stacked;
+}
 
 const VERSION = 1;
 

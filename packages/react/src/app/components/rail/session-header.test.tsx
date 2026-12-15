@@ -7,7 +7,14 @@ import { AppContext, type AppContextValue } from "../../app-context";
 import { AppHostProvider, type AppHost } from "../../lib/app-host";
 import { useMemoryNavigation } from "../../embed/memory-navigation";
 import { SessionUiFeaturesProvider } from "../../lib/session-ui-features";
+import { PaneChromeContext, type PaneChrome } from "../../lib/workbench-pane";
 import type { Session } from "../../types";
+
+function WithPaneChrome(props: { value: PaneChrome; children: ReactNode }) {
+  return (
+    <PaneChromeContext.Provider value={props.value}>{props.children}</PaneChromeContext.Provider>
+  );
+}
 
 import { SessionHeader } from "./session-header";
 
@@ -1051,6 +1058,46 @@ describe("the calm workbench header", () => {
       const row = container.querySelector("[data-session-title-row]");
       expect(row?.querySelector("[data-session-agent-loading]")).not.toBeNull();
       expect(container.querySelector("[data-session-header-model]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("side by side, every chat's header ends with close, moves its pane when dragged and keeps Share and the panel in …", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    let closed = 0;
+    const chrome = { paneId: "p1", close: () => closed++ };
+    try {
+      await act(async () =>
+        root.render(<WithPaneChrome value={chrome}>{render(session, "idle")}</WithPaneChrome>),
+      );
+      const header = container.querySelector("header")!;
+      // Not a window-drag region: the header is the pane's handle instead.
+      expect(header.hasAttribute("data-window-drag")).toBe(false);
+      expect(header.getAttribute("draggable")).toBe("true");
+      expect(header.getAttribute("data-pane-drag")).toBe("p1");
+      expect(container.querySelector("[data-session-share-trigger]")).toBeNull();
+      expect(container.querySelector('[aria-label="Open workspace"]')).toBeNull();
+      const close = container.querySelector<HTMLButtonElement>("[data-pane-close]")!;
+      // Close is the last control, after "…".
+      expect(
+        container
+          .querySelector('[aria-label="More session actions"]')!
+          .compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await act(async () => close.click());
+      expect(closed).toBe(1);
+
+      // Alone, the header is as it always was.
+      await act(async () => root.render(render(session, "idle")));
+      const alone = container.querySelector("header")!;
+      expect(alone.hasAttribute("data-window-drag")).toBe(true);
+      expect(alone.hasAttribute("draggable")).toBe(false);
+      expect(container.querySelector("[data-pane-close]")).toBeNull();
+      expect(container.querySelector("[data-session-share-trigger]")).not.toBeNull();
     } finally {
       await act(async () => root.unmount());
       container.remove();
