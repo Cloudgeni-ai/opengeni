@@ -13501,6 +13501,7 @@
         "$.sessionId": "string!",
         "$.templateKey": "string! null",
         "$.triggerAdded": "boolean!",
+        "$.triggerPending": "boolean!",
         "$.triggerTaskId": "string! null"
       }
     },

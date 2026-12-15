@@ -891,6 +891,91 @@ test.each(["create", "update"] as const)(
   },
 );
 
+test("a create kept on failure stays saved, queued for the pump, which registers it", async () => {
+  if (!available) return;
+  const created = await createdThroughTheApi();
+  const refusing = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("create", 8);
+    },
+    remove: async () => {},
+  });
+  expect(
+    await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(refusing),
+      task: created,
+      keepOnFailure: true,
+    }),
+  ).toEqual({ schedule: "pending" });
+  // Never undone: the task stands, and its registration is still queued.
+  expect(await getScheduledTask(client.db, workspace.workspaceId, created.id)).toEqual(created);
+  expect(await outboxEntries(created.id)).toBe(1);
+
+  const installed: string[] = [];
+  const up = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (current) => {
+      installed.push(current.id);
+    },
+    remove: async () => {},
+  });
+  await shared.admin`
+    update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${created.id}`;
+  await reconcileExhaustedScheduledTasks({ db: client.db, sync: (pending) => up.sync(pending) });
+  expect(installed).toContain(created.id);
+  expect(await outboxEntries(created.id)).toBe(0);
+});
+
+test("a create kept on failure whose retry can't be queued keeps the entry saved with it", async () => {
+  if (!available) return;
+  const created = await createdThroughTheApi();
+  expect(await outboxEntries(created.id)).toBe(1);
+  const refusing = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("create", 8);
+    },
+    remove: async () => {},
+  });
+  let savepoints = 0;
+  const error = await syncCreatedScheduledTask({
+    db: client.db,
+    task: created,
+    keepOnFailure: true,
+    workflowClient: {
+      syncScheduledTask: async ({ task: saved, onFailure }) =>
+        refusing.sync(saved, async (tx, cause) =>
+          onFailure!(
+            {
+              // Every savepoint fails: the retry can't be queued.
+              transaction: async (work: (savepoint: Database) => Promise<unknown>) =>
+                tx.transaction(async (savepoint) => {
+                  await work(savepoint);
+                  savepoints += 1;
+                  throw new Error("Synthetic outbox failure");
+                }),
+            } as Database,
+            cause,
+          ),
+        ),
+    } as SessionWorkflowClient,
+  }).then(
+    () => null,
+    (rejected: unknown) => rejected,
+  );
+  expect(savepoints).toBeGreaterThan(0);
+  expect(error).toBeInstanceOf(ScheduledTaskSyncError);
+  expect(error).toMatchObject({ persistenceRestored: false, reason: "scheduler_refused" });
+  // Neither undone nor acknowledged: the entry saved with it has the pump register it.
+  expect(await getScheduledTask(client.db, workspace.workspaceId, created.id)).toEqual(created);
+  expect(await outboxEntries(created.id)).toBe(1);
+});
+
 test("when the retry cannot be queued, an unreachable Temporal still undoes the create", async () => {
   if (!available) return;
   const original = await task();

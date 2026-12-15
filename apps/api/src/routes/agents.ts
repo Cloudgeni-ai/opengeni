@@ -65,6 +65,7 @@ import {
   getAgent,
   getAgentLearningSettings,
   getScheduledTaskIncludingDeleted,
+  pendingScheduledTaskScheduleReconciliationId,
   getSessionForSubject,
   getSlackAgent,
   getWorkspace,
@@ -887,9 +888,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       });
       return { trigger: { ...trigger, deletedAt: null }, triggerCreated: true, triggerError: null };
     } catch (error) {
-      const now = await getScheduledTaskIncludingDeleted(db, workspaceId, input.taskId).catch(
-        () => null,
-      );
+      // A failed read is thrown: saying nothing was saved could be false.
+      const now = await getScheduledTaskIncludingDeleted(db, workspaceId, input.taskId);
       if (now) {
         // Saved: by another view first (this one's save then conflicted), or
         // by this one, whose sync then failed outside its transaction (the
@@ -961,6 +961,14 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       agentAdded: agent !== null,
       triggerAdded: trigger !== null,
       triggerTaskId: trigger && !trigger.deletedAt ? triggerTaskId : null,
+      triggerPending:
+        !!trigger &&
+        !trigger.deletedAt &&
+        (await pendingScheduledTaskScheduleReconciliationId(
+          db,
+          context.home.workspaceId,
+          triggerTaskId,
+        )) !== null,
     };
   }
 
@@ -1188,12 +1196,21 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       // they also read it on focus).
       if (triggerCreated) await saveSetup(context, sessionId, {}).catch(() => false);
     }
+    const view = await setupView(context, sessionId, record, {
+      agent,
+      ...(trigger !== undefined ? { trigger } : {}),
+    });
+    if (!triggerError && view.triggerPending) {
+      // Saved, and kept, but not registered yet: not on until it is.
+      triggerError = {
+        message:
+          "Its trigger is saved, and its schedule is still being set up. That's retried automatically.",
+        code: "schedule_pending",
+      };
+    }
     return c.json(
       ActivateAgentSetupResponse.parse({
-        setup: await setupView(context, sessionId, record, {
-          agent,
-          ...(trigger !== undefined ? { trigger } : {}),
-        }),
+        setup: view,
         agent: agentVisibleTo(context.viewer, agent)
           ? agentView(agent, await viewContext(context, [agent]))
           : null,
