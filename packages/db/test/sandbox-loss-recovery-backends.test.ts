@@ -15,6 +15,8 @@ import {
   deliverPendingSandboxRestoreNotice,
   failWarmingToCold,
   getSandboxRecoveryDiscontinuity,
+  getSession,
+  listSessions,
   markWarmLeaseInstanceLost,
   markSandboxRestoreVerifying,
   readLease,
@@ -642,6 +644,119 @@ describe("system continuity after a lost sandbox on every backend", () => {
     expect(await authorizeAutomaticSandboxCheckpointRecovery(client.db, attempt)).toMatchObject({
       status: "authorized",
       lane: "fresh_workspace",
+    });
+  });
+});
+
+// OpenSandbox was removed. Its stored chats still load, and continue on the
+// deployment's current backend from their saved /workspace through the
+// ordinary loss and restore path.
+describe("chats stored on the removed OpenSandbox backend", () => {
+  test("still load, and a cold one continues on the current backend from its saved workspace", async () => {
+    const archive = tarArchive();
+    const f = await fixture("opensandbox", {
+      archiveGeneration: 44,
+      resumeState: { sessionState: archive },
+    });
+    expect((await getSession(client.db, f.workspaceId, f.sessionId))?.sandboxBackend).toBe(
+      "opensandbox",
+    );
+    expect(
+      (await listSessions(client.db, f.workspaceId)).map((session) => session.sandboxBackend),
+    ).toEqual(["opensandbox"]);
+    // The stored turn parses too.
+    await claimedAttempt(f);
+
+    const elected = await acquireLease(client.db, {
+      computePolicy: "unbounded_test_fixture",
+      ...f.group,
+      kind: "turn",
+      holderId: "continue-on-compute",
+      backend: "compute",
+      leaseTtlMs: 60_000,
+    });
+    expect(elected.role).toBe("spawner");
+    expect(elected.lease.backend).toBe("compute");
+    expect(elected.lease.archiveComplete).toBe(true);
+    expect(elected.lease.recovery.archive.status).toBe("available");
+    // The new box restores exactly the saved revision.
+    expect(
+      await beginSandboxRematerialization(client.db, {
+        ...f.group,
+        expectedEpoch: elected.lease.leaseEpoch,
+        rematerializationId: crypto.randomUUID(),
+      }),
+    ).toMatchObject({
+      status: "started",
+      lease: {
+        backend: "compute",
+        recovery: { restore: { selectedRevision: archive.workspaceArchiveMeta.revision } },
+      },
+    });
+  });
+
+  test("a live one is handed over: the arrival is fenced, the lost box settles, the next arrival restores", async () => {
+    const archive = tarArchive();
+    const f = await fixture("opensandbox", {
+      liveness: "warm",
+      instanceId: "os-box",
+      archiveGeneration: 44,
+      resumeState: { sessionState: { ...archive, providerState: { sandboxId: "os-box" } } },
+    });
+    const fenced = await acquireLease(client.db, {
+      computePolicy: "unbounded_test_fixture",
+      ...f.group,
+      kind: "turn",
+      holderId: "arrival-after-upgrade",
+      backend: "compute",
+      leaseTtlMs: 60_000,
+    });
+    // Before, this threw SandboxBackendConflictError and the turn failed.
+    expect(fenced).toMatchObject({ role: "fenced", reason: "rotation_in_progress" });
+    const rotating = await readLease(client.db, f.workspaceId, f.session.sandboxGroupId);
+    expect(rotating?.liveness).toBe("warm");
+    expect(rotating?.backend).toBe("opensandbox");
+    expect(rotating?.rotationRequestedAt).not.toBeNull();
+    expect(rotating!.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+
+    // Once the box can no longer be running open work, the reaper commits the
+    // ordinary loss (apps/worker/test/retired-backend-drain.test.ts).
+    expect(
+      await markWarmLeaseInstanceLost(client.db, {
+        ...f.group,
+        expectedEpoch: 3,
+        expectedInstanceId: "os-box",
+        expectedBackend: "opensandbox",
+        providerMaxRemainingLifetimeMs: 86_400_000,
+      }),
+    ).toMatchObject({ status: "marked" });
+    const lost = await readLease(client.db, f.workspaceId, f.session.sandboxGroupId);
+    expect(lost?.liveness).toBe("cold");
+    expect(lost?.instanceId).toBeNull();
+    expect(lost?.rotationRequestedAt).toBeNull();
+
+    const elected = await acquireLease(client.db, {
+      computePolicy: "unbounded_test_fixture",
+      ...f.group,
+      kind: "turn",
+      holderId: "arrival-after-upgrade",
+      backend: "compute",
+      leaseTtlMs: 60_000,
+    });
+    expect(elected.role).toBe("spawner");
+    expect(elected.lease.backend).toBe("compute");
+    expect(
+      await beginSandboxRematerialization(client.db, {
+        ...f.group,
+        expectedEpoch: elected.lease.leaseEpoch,
+        rematerializationId: crypto.randomUUID(),
+      }),
+    ).toMatchObject({
+      status: "started",
+      lease: {
+        backend: "compute",
+        recovery: { restore: { selectedRevision: archive.workspaceArchiveMeta.revision } },
+      },
     });
   });
 });

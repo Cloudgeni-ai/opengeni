@@ -1719,10 +1719,7 @@ describe("BrowserSession route discipline", () => {
       attachment.indexOf("parseJsonBody(context, BrowserSessionAttachmentRequest)"),
     );
     expect(attachment).toContain("client.addAllowedOrigins([origin])");
-    expect(attachment).toContain("placementUsesInteractionFrameProxy(placement.lease?.backend, {");
-    expect(attachment).toContain(
-      "openSandboxSignedEndpoints: deps.settings.openSandboxSignedEndpoints",
-    );
+    expect(attachment).toContain("placementUsesInteractionFrameProxy(placement.lease?.backend)");
     expect(attachment).toContain("createInteractionFrameProxyAttachment");
     expect(attachment).toContain("publicBaseUrl: deps.settings.publicBaseUrl");
     expect(attachment).toContain('context.req.header("x-forwarded-proto")');

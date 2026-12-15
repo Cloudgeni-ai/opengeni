@@ -19,18 +19,9 @@ afterEach(() => {
 });
 
 describe("interaction frame proxy", () => {
-  test("proxies Docker and unsigned OpenSandbox, not native or signed tunnels", () => {
+  test("proxies Docker, not native tunnels", () => {
     expect(placementUsesInteractionFrameProxy("docker")).toBe(true);
-    expect(placementUsesInteractionFrameProxy("opensandbox")).toBe(true);
-    expect(
-      placementUsesInteractionFrameProxy("opensandbox", { openSandboxSignedEndpoints: true }),
-    ).toBe(false);
-    expect(
-      placementUsesInteractionFrameProxy("opensandbox", {
-        openSandboxSignedEndpoints: true,
-        openSandboxInteractionFrameProxy: true,
-      }),
-    ).toBe(true);
+    expect(placementUsesInteractionFrameProxy("opensandbox")).toBe(false);
     expect(placementUsesInteractionFrameProxy("modal")).toBe(false);
     expect(placementUsesInteractionFrameProxy("blaxel")).toBe(false);
     expect(placementUsesInteractionFrameProxy(null)).toBe(false);

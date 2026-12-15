@@ -3382,14 +3382,13 @@ export class RoutingSandboxSession implements RoutableBackendSession {
    * handles any later session object for the same container or workspace can
    * reach, so they become session background commands like Modal's. The SDK's
    * own in-memory handles (a `runAs` command, a sandbox without the
-   * supervisor's tools) and OpenSandbox process ids address one worker session
-   * object and stay turn-owned until terminal or turn finalization. */
+   * supervisor's tools) address one worker session object and stay turn-owned
+   * until terminal or turn finalization. */
   canAdoptRetainedProcessAsBackgroundCommand(providerSessionId: number): boolean {
     const record = this.retainedProcesses.get(providerSessionId);
     if (
       record === undefined ||
-      isNativeSynchronousCommandHandle(record.backend.session, providerSessionId) ||
-      record.backend.kind === "opensandbox"
+      isNativeSynchronousCommandHandle(record.backend.session, providerSessionId)
     )
       return false;
     // The routing kind is the SDK client id, which is `unix_local` for the
@@ -3519,10 +3518,8 @@ export class RoutingSandboxSession implements RoutableBackendSession {
 
   supportsCommandInput(providerSessionId: number): boolean {
     const record = this.retainedProcess(providerSessionId);
-    // OpenSandbox v1 supports observation/interrupt, not arbitrary stdin.
     return (
       record.backend.kind !== "selfhosted" &&
-      record.backend.kind !== "opensandbox" &&
       !isNativeSynchronousCommandHandle(record.backend.session, providerSessionId) &&
       typeof record.backend.session.writeStdin === "function"
     );
@@ -4156,7 +4153,7 @@ async function writeSecretFileOnBackend(
     await session.writePlacementPrivate(input);
     return;
   }
-  if (session.execCommand && session.writeStdin && backendKind !== "opensandbox") {
+  if (session.execCommand && session.writeStdin) {
     await streamSecretFile(session, file);
     return;
   }

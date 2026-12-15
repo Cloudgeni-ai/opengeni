@@ -141,7 +141,7 @@ describe("rendered Prometheus rule release isolation", () => {
         }
       expect(references).toBeGreaterThan(10);
     }, 30_000);
-    for (const backend of ["none", "modal", "opensandbox"]) {
+    for (const backend of ["none", "modal"]) {
       test(`all canonical selectors isolate ${scope.namespace}/${scope.release}/${backend}`, async () => {
         const manifest = await render(scope, backend);
         const missing: string[] = [];
@@ -328,9 +328,7 @@ test("real Prometheus never borrows another release's failure or fresh inventory
   const [, ...engines] = await tools;
   const manifests = await Promise.all(deployments.map((scope) => render(scope)));
   const catalogs = await Promise.all(
-    deployments.flatMap((scope) =>
-      ["none", "modal", "opensandbox"].map((backend) => render(scope, backend)),
-    ),
+    deployments.flatMap((scope) => ["none", "modal"].map((backend) => render(scope, backend))),
   );
   const directory = await mkdtemp(join(tmpdir(), "opengeni-release-rule-isolation-"));
   try {

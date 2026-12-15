@@ -19,7 +19,7 @@ import {
   MissingPermissionRefusal,
   OrgAgentSessionCreateError,
 } from "@opengeni/core";
-import { UnsupportedLatencyModeError } from "@opengeni/config";
+import { UnsupportedLatencyModeError, withCurrentSandboxBackend } from "@opengeni/config";
 import {
   searchSessionMessagesForSubject,
   SessionMessageSearchCursorError,
@@ -5655,10 +5655,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
     assertOwnershipEnabled();
     const sessionId = c.req.param("sessionId");
-    const session = await getSession(db, workspaceId, sessionId);
-    if (!session) {
+    const storedSession = await getSession(db, workspaceId, sessionId);
+    if (!storedSession) {
       throw new HTTPException(404, { message: "session not found" });
     }
+    // A session stored on a removed backend (OpenSandbox) reports the backend
+    // it runs on now.
+    const session = withCurrentSandboxBackend(settings, storedSession);
     // Capability truth follows the ACTIVE placement, not the session's managed
     // home lease. A connected machine has no Modal group lease; treating that
     // absence as `cold` makes the client suppress the very viewer attach that
@@ -6267,7 +6270,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       grant,
       accountId: grant.accountId,
       workspaceId,
-      session,
+      // A session stored on a removed backend (OpenSandbox) is served on the
+      // backend it runs on now.
+      session: withCurrentSandboxBackend(settings, session),
       subjectId: grant.subjectId,
       waitSignal: c.req.raw.signal,
       operation,

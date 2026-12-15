@@ -450,7 +450,6 @@ describe("managed shell tools setup hook", () => {
       "blaxel",
       "cloudflare",
       "vercel",
-      "opensandbox",
     ] as const) {
       expect(managedShellToolsBackend(backend)).toBe(true);
     }

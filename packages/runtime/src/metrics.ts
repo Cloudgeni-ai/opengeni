@@ -179,10 +179,6 @@ export type RuntimeMetricsHooks = {
     operation: "create" | "renew";
   }) => void;
   onSandboxTtlRenewal?: (input: { backend: string; outcome: "completed" | "failed" }) => void;
-  onOpenSandboxSignedEndpoint?: (input: {
-    outcome: "minted" | "mint_failed" | "host_fetch_unauthorized";
-    port: number;
-  }) => void;
   onWorkspaceArchiveObject?: (input: {
     outcome: "put" | "put_failed" | "deleted_unpublished";
     backend: string;

@@ -100,81 +100,43 @@ describe("additive workload volume hooks", () => {
     expect((await render()).has("otel-collector")).toBe(false);
   });
 
-  for (const inventory of [false, true]) {
-    test.skipIf(!helm)(
-      `renders scoped TLS mounts additively (inventory=${inventory})`,
-      async () => {
-        const api = hooks("api-tls");
-        const worker = hooks("worker-tls");
-        const collector = hooks("collector-tls");
-        const pods = await render({
-          api,
-          worker,
-          config: { OPENGENI_SANDBOX_BACKEND: inventory ? "opensandbox" : "none" },
-          opensandbox: { kubernetesInventory: { enabled: inventory } },
-          observability: { collector: { enabled: true, ...collector } },
-        });
-        for (const [component, expected] of [
-          ["api", api],
-          ["worker-control", worker],
-          ["worker-turns", worker],
-          ["otel-collector", collector],
-        ] as const) {
-          const pod = pods.get(component)!;
-          expect(pod).toBeDefined();
-          // Built-in volumes come first: the collector's config, and the control
-          // worker's speaker models cache plus the inventory token when enabled.
-          const builtin =
-            component === "otel-collector"
-              ? 1
-              : component === "worker-control"
-                ? inventory
-                  ? 2
-                  : 1
-                : 0;
-          expect(pod.volumes!.slice(builtin)).toEqual(expected.extraVolumes);
-          expect(pod.containers[0]!.volumeMounts!.slice(builtin)).toEqual(
-            expected.extraVolumeMounts,
-          );
-        }
-        expect(pods.get("otel-collector")!.volumes![0]).toMatchObject({
-          name: "config",
-          configMap: { name: "mount-test-opengeni-otel-collector" },
-        });
-        expect(pods.get("otel-collector")!.containers[0]!.volumeMounts![0]).toEqual({
-          name: "config",
-          mountPath: "/conf",
-          readOnly: true,
-        });
-        if (inventory) {
-          expect(pods.get("worker-control")!.volumes![0]).toMatchObject({
-            name: "opensandbox-kubernetes-inventory",
-            projected: {
-              defaultMode: 288,
-              sources: [
-                { serviceAccountToken: { path: "token", expirationSeconds: 3600 } },
-                {
-                  configMap: {
-                    name: "kube-root-ca.crt",
-                    items: [{ key: "ca.crt", path: "ca.crt" }],
-                  },
-                },
-              ],
-            },
-          });
-          expect(pods.get("worker-control")!.containers[0]!.volumeMounts![0]).toEqual({
-            name: "opensandbox-kubernetes-inventory",
-            mountPath: "/var/run/secrets/opengeni.io/opensandbox-kubernetes-inventory",
-            readOnly: true,
-          });
-        }
-        // Hooks are workload-local; unrelated deployments never inherit TLS Secrets.
-        for (const [component, pod] of pods) {
-          if (["api", "worker-control", "worker-turns", "otel-collector"].includes(component))
-            continue;
-          expect(JSON.stringify(pod)).not.toContain("-tls");
-        }
-      },
-    );
-  }
+  test.skipIf(!helm)("renders scoped TLS mounts additively", async () => {
+    const api = hooks("api-tls");
+    const worker = hooks("worker-tls");
+    const collector = hooks("collector-tls");
+    const pods = await render({
+      api,
+      worker,
+      config: { OPENGENI_SANDBOX_BACKEND: "none" },
+      observability: { collector: { enabled: true, ...collector } },
+    });
+    for (const [component, expected] of [
+      ["api", api],
+      ["worker-control", worker],
+      ["worker-turns", worker],
+      ["otel-collector", collector],
+    ] as const) {
+      const pod = pods.get(component)!;
+      expect(pod).toBeDefined();
+      // Built-in volumes come first: the collector's config, and the control
+      // worker's speaker models cache.
+      const builtin = component === "otel-collector" ? 1 : component === "worker-control" ? 1 : 0;
+      expect(pod.volumes!.slice(builtin)).toEqual(expected.extraVolumes);
+      expect(pod.containers[0]!.volumeMounts!.slice(builtin)).toEqual(expected.extraVolumeMounts);
+    }
+    expect(pods.get("otel-collector")!.volumes![0]).toMatchObject({
+      name: "config",
+      configMap: { name: "mount-test-opengeni-otel-collector" },
+    });
+    expect(pods.get("otel-collector")!.containers[0]!.volumeMounts![0]).toEqual({
+      name: "config",
+      mountPath: "/conf",
+      readOnly: true,
+    });
+    // Hooks are workload-local; unrelated deployments never inherit TLS Secrets.
+    for (const [component, pod] of pods) {
+      if (["api", "worker-control", "worker-turns", "otel-collector"].includes(component)) continue;
+      expect(JSON.stringify(pod)).not.toContain("-tls");
+    }
+  });
 });

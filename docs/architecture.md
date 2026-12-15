@@ -599,16 +599,6 @@ plus both stream EOFs; lossy native log projections are not completion proof.
 Routing awaits retryable namespace cleanup only after durable output settlement.
 Session deletion or absence cannot prove cancellation or output completeness.
 
-OpenSandbox's `sandbox/providers/opensandbox-command-stream.ts` validates the
-original SSE/NDJSON frames before SDK projection and records invocation-local
-dispatch evidence at the bound transport. The adapter pins the first execution
-identity and launch client. Its control-only observer can reconcile physical
-exit after output loss without reading or acknowledging retained output.
-Attempted dispatch without an authenticated execution identity remains unknown
-and joined; absent headers, ambiguous HTTP errors or a missing ID cannot create
-terminal proof. Only a genuinely bound, unchanged default SDK command path that
-failed before command transport grants local non-dispatch proof.
-
 `wait_for_input` retains its turn/deadline until input/timeout; acknowledgment
 cannot strand eligible input/due waits. `Session.inputWait` drives working/recheck
 UI, not unread. `session_wait`/`command_wait` read in-turn; child results carry
@@ -1659,8 +1649,8 @@ stops nothing that outlives a turn: processes adopted as session background
 commands (servers, builds and long commands on Modal, Connected Machines and
 other remote backends) keep running after the handover. A turn-scoped process
 stops at the handover exactly as it stops at the end of any turn, which its
-tool result already says: a worker-local handle on local, Docker or
-OpenSandbox (an in-memory table on one worker, while the next turn may run on
+tool result already says: a worker-local handle on local or Docker (an
+in-memory table on one worker, while the next turn may run on
 another) or a bare interactive shell on a managed backend (it never exits on
 its own, so adopting it would keep the box warm). Making those outlive a turn
 is a process-lifetime change for every turn end, not a Steer rule; see

@@ -38,6 +38,7 @@ import {
   environmentsEncryptionKeyBytes,
   settingsForAcceptedSubscriptionTurn,
   resolveTurnExecutionPolicyV1,
+  withCurrentSandboxBackend,
   type Settings,
 } from "@opengeni/config";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
@@ -330,7 +331,10 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     control.activityStatus = "unclaimed";
     return { exit: { status: "unclaimed", reason: claim.reason } };
   }
-  const turn = claim.turn;
+  // A turn or session stored on a removed backend (OpenSandbox) continues on
+  // this deployment's backend. Its old box is gone; the lease path restores the
+  // saved /workspace into the new box.
+  const turn = withCurrentSandboxBackend(settings, claim.turn);
   attempt.turnId = turn.id;
   // A compaction runs without connection accounts when they could not be
   // resolved; its request then carries fewer tools and misses the cache.
@@ -593,7 +597,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         early,
       ] as const;
     });
-  let session = loadedSession;
+  let session = withCurrentSandboxBackend(settings, loadedSession);
   if (providerSettingsRead.status === "rejected") throw providerSettingsRead.reason;
   // Started once the capability settings resolved and the session read had
   // not failed; both succeeded to reach here.

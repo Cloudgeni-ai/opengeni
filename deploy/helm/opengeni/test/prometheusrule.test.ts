@@ -851,80 +851,12 @@ describe("turn-capacity Prometheus alerts", () => {
     }
   });
 
-  test("fences the complete OpenSandbox failure catalog to the selected backend", async () => {
+  test("carries no rules for the removed OpenSandbox backend", async () => {
     const template = await readFile(
       new URL("../templates/prometheusrule.yaml", import.meta.url),
       "utf8",
     );
-    expect(template).toContain("{{- if $opensandboxEnabled }}");
-
-    const expected = new Map([
-      [
-        "OpenGeniOpenSandboxApiThrottled",
-        [
-          "opengeni_sandbox_provider_api_throttles_total",
-          'rest_client_requests_total{namespace="opensandbox-system",code="429"}',
-        ],
-      ],
-      [
-        "OpenGeniOpenSandboxTtlRenewalFailed",
-        ["opengeni_sandbox_ttl_renewals_total", 'outcome="failed"'],
-      ],
-      [
-        "OpenGeniOpenSandboxPoolDepleted",
-        [
-          "opensandbox_pool_status_available",
-          "opensandbox_pool_spec_buffer_min",
-          "opensandbox_pool_spec_pool_max",
-        ],
-      ],
-      [
-        "OpenGeniOpenSandboxInventoryStale",
-        [
-          `opengeni_sandbox_inventory_refresh_timestamp_seconds{${DEPLOYMENT_SCOPE},domain="opensandbox_kubernetes"}`,
-        ],
-      ],
-      [
-        "OpenGeniOpenSandboxPodPending",
-        [`opengeni:opensandbox_workload_pods:fresh_max{${DEPLOYMENT_SCOPE},condition="pending"}`],
-      ],
-      [
-        "OpenGeniOpenSandboxImagePullFailed",
-        [
-          `opengeni:opensandbox_workload_pods:fresh_max{${DEPLOYMENT_SCOPE},condition="image_pull"}`,
-        ],
-      ],
-      [
-        "OpenGeniOpenSandboxControllerError",
-        [
-          "controller_runtime_reconcile_errors_total",
-          "opensandbox-controller-manager",
-          "kube_pod_container_status_restarts_total",
-        ],
-      ],
-      [
-        "OpenGeniOpenSandboxCapacityExhausted",
-        [
-          `opengeni:opensandbox_workload_pods:fresh_max{${DEPLOYMENT_SCOPE},condition="unschedulable"}`,
-        ],
-      ],
-      ["OpenGeniOpenSandboxCleanupStuck", ["opengeni:opensandbox_cleanup_stuck:fresh_max"]],
-      [
-        "OpenGeniOpenSandboxExpirationOverdue",
-        ["opengeni:opensandbox_expiration_overdue:fresh_max"],
-      ],
-    ]);
-
-    for (const [alert, signals] of expected) {
-      const expression = alertExpression(template, alert);
-      for (const signal of signals)
-        expect(expression, `${alert} missing ${signal}`).toContain(signal);
-      expect(expression).not.toMatch(/workspace_id|session_id|sandbox_id|attempt_id/);
-    }
-    expect(template).toContain(
-      "The pinned controller metrics endpoint reports reconcile errors; Kubernetes readiness and restart truth remain independent backstops.",
-    );
-    expect(template).not.toMatch(/opensandbox_batchsandbox_(?:status|deletion|finalizer|spec)/);
+    expect(template).not.toMatch(/opensandbox/iu);
   });
 });
 

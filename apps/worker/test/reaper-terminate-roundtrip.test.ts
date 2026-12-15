@@ -223,6 +223,35 @@ describe("reaper terminate envelope→resume round-trip preserves sandboxId", ()
     expect(persistCalls).toHaveLength(0);
   });
 
+  // OpenSandbox was removed. A box an older version left on it is unreachable,
+  // so the real (retired) client reports it as missing before capture and the
+  // reaper commits the ordinary loss; the chat's next turn restores its saved
+  // /workspace on the current backend.
+  test("a box left on the removed OpenSandbox backend settles as missing before capture", async () => {
+    const persistCalls: unknown[] = [];
+    const outcome = await terminateProviderBox(
+      testSettings({ sandboxBackend: "compute", sandboxOwnershipEnabled: true }),
+      {
+        sandboxGroupId: "group-retired-opensandbox",
+        leaseEpoch: 4,
+        backend: "opensandbox",
+        instanceId: "os-box",
+        resumeBackendId: "opensandbox",
+        resumeState: {
+          backendId: "opensandbox",
+          sessionState: { providerState: { sandboxId: "os-box" }, workspaceReady: true },
+        },
+      } as never,
+      observability,
+      async (...args) => {
+        persistCalls.push(args);
+        return { wrote: true };
+      },
+    );
+    expect(outcome).toEqual({ terminated: true, providerMissingBeforeCapture: true });
+    expect(persistCalls).toHaveLength(0);
+  });
+
   test("a claimed Docker drain attaches without replacement, captures it, then removes only its wrapper", async () => {
     const calls: string[] = [];
     const workspaceRootPath = mkdtempSync(join(tmpdir(), "opengeni-docker-reaper-continuity-"));

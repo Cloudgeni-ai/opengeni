@@ -53,7 +53,7 @@ import {
   WORKSPACE_RESTORE_STAGING_PREFIX,
   workspaceTarExcludeArgs,
 } from "../workspace-tar-excludes";
-import { archiveRestoreScript } from "../providers/opensandbox-adapter";
+import { archiveRestoreScript } from "../workspace-restore-script";
 import {
   COMPUTE_WAKE_TIMEOUT_SECONDS_DETAIL_KEY,
   CONNECTION_REPLACED_DETAIL_KEY,

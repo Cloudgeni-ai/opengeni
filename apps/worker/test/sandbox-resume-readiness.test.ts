@@ -53,18 +53,6 @@ describe("sandbox exec readiness", () => {
     expect(commands).toEqual(["true"]);
   });
 
-  test("probes OpenSandbox before the lease is published warm", async () => {
-    const commands: string[] = [];
-    await waitForSandboxExecReadiness(
-      established("opensandbox", async ({ cmd }) => {
-        commands.push(cmd);
-        return { output: "", exitCode: 0 };
-      }),
-      100,
-    );
-    expect(commands).toEqual(["true"]);
-  });
-
   test("rejects a resolved Modal exec with a nonzero exit code", async () => {
     await expect(
       waitForSandboxExecReadiness(
@@ -117,7 +105,7 @@ describe("sandbox exec readiness", () => {
     expect(writes[0]!.yieldTimeMs).toBeLessThanOrEqual(500);
   });
 
-  test("polls an exact yielded OpenSandbox readiness process instead of rejecting it", async () => {
+  test("polls an exact yielded structured readiness process instead of rejecting it", async () => {
     const writes: Array<{
       sessionId: number;
       chars?: string;
@@ -126,7 +114,7 @@ describe("sandbox exec readiness", () => {
     }> = [];
     await waitForSandboxExecReadiness(
       established(
-        "opensandbox",
+        "modal",
         async () => ({ output: "", sessionId: 11 }),
         async (args) => {
           writes.push(args);
@@ -174,21 +162,6 @@ describe("sandbox exec readiness", () => {
     });
     expect((error as Error).message).toContain("command-ready within 1s");
     expect((error as Error).message).not.toContain("capacity");
-  });
-
-  test("bounds an OpenSandbox exec RPC that never returns", async () => {
-    const pending = new Promise<never>(() => undefined);
-    const error = await waitForSandboxExecReadiness(
-      established("opensandbox", () => pending),
-      10,
-    ).catch((caught: unknown) => caught);
-
-    expect(error).toBeInstanceOf(SandboxWarmingTimeoutError);
-    expect(error).toMatchObject({
-      backend: "opensandbox",
-      timeoutMs: 10,
-      stage: "exec_readiness",
-    });
   });
 
   test("does not probe synchronous backends", async () => {

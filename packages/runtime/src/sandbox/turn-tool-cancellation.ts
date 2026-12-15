@@ -2118,7 +2118,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     // 60-second finish floor for a non-TTY foreground call, otherwise the
     // requested wait; requests are capped at 4 minutes.
     // Connected Machines cap it at the floor and end it early for a Steer
-    // (yieldExecCommand); OpenSandbox has no early yield yet.
+    // (yieldExecCommand).
     const remoteYieldMs = parsed.yield_time_ms === execWait.waitMs ? null : execWait.waitMs;
     const cancellableInput = useRemoteOpCancellation
       ? commandText === parsed.cmd && !backgroundArgumentPresent && remoteYieldMs === null

@@ -238,7 +238,7 @@ variable "aks_rollout" {
 }
 
 variable "sandbox_node_pool" {
-  description = "Optional dedicated autoscaling AKS user pool for OpenSandbox workload Pods. Disabled by default; fixed scheduling labels and taint match deploy/stacks/opensandbox-batchsandbox-template.yaml."
+  description = "Retired. This dedicated AKS user pool ran OpenSandbox workload Pods, and OpenSandbox was removed from Opengeni. Kept so existing tfvars still load; it must stay disabled. The module no longer manages the pool and never deletes it."
   type = object({
     enabled                         = optional(bool, false)
     name                            = optional(string, "sandbox")
@@ -257,62 +257,8 @@ variable "sandbox_node_pool" {
   default = {}
 
   validation {
-    condition = (
-      can(regex("^[a-z][a-z0-9]{0,11}$", var.sandbox_node_pool.name)) &&
-      var.sandbox_node_pool.name != "system"
-    )
-    error_message = "sandbox_node_pool.name must be a non-system 1-12 character lowercase alphanumeric AKS pool name."
-  }
-
-  validation {
-    condition = (
-      var.sandbox_node_pool.min_count >= 0 &&
-      var.sandbox_node_pool.max_count >= 1 &&
-      var.sandbox_node_pool.min_count <= var.sandbox_node_pool.max_count &&
-      var.sandbox_node_pool.max_count <= 1000 &&
-      floor(var.sandbox_node_pool.min_count) == var.sandbox_node_pool.min_count &&
-      floor(var.sandbox_node_pool.max_count) == var.sandbox_node_pool.max_count
-    )
-    error_message = "sandbox_node_pool autoscaling bounds must be whole numbers with 0 <= min_count <= max_count <= 1000."
-  }
-
-  validation {
-    condition = (
-      var.sandbox_node_pool.max_pods >= 10 &&
-      var.sandbox_node_pool.max_pods <= 250 &&
-      floor(var.sandbox_node_pool.max_pods) == var.sandbox_node_pool.max_pods
-    )
-    error_message = "sandbox_node_pool.max_pods must be a whole number between 10 and 250."
-  }
-
-  validation {
-    condition = (
-      var.sandbox_node_pool.os_disk_size_gb >= 30 &&
-      var.sandbox_node_pool.os_disk_size_gb <= 2048 &&
-      floor(var.sandbox_node_pool.os_disk_size_gb) == var.sandbox_node_pool.os_disk_size_gb
-    )
-    error_message = "sandbox_node_pool.os_disk_size_gb must be a whole number between 30 and 2048."
-  }
-
-  validation {
-    condition     = contains(["Ephemeral", "Managed"], var.sandbox_node_pool.os_disk_type)
-    error_message = "sandbox_node_pool.os_disk_type must be Ephemeral or Managed."
-  }
-
-  validation {
-    condition = alltrue([
-      for zone in var.sandbox_node_pool.zones : contains(["1", "2", "3"], zone)
-    ])
-    error_message = "sandbox_node_pool.zones may contain only Azure availability zones 1, 2, and 3."
-  }
-
-  validation {
-    condition = var.sandbox_node_pool.temporary_name_for_rotation == null ? true : (
-      can(regex("^[a-z][a-z0-9]{0,11}$", var.sandbox_node_pool.temporary_name_for_rotation)) &&
-      var.sandbox_node_pool.temporary_name_for_rotation != "system" &&
-      var.sandbox_node_pool.temporary_name_for_rotation != var.sandbox_node_pool.name
-    )
-    error_message = "sandbox_node_pool.temporary_name_for_rotation must be a different non-system 1-12 character lowercase alphanumeric pool name."
+    condition     = !var.sandbox_node_pool.enabled
+    error_message = "sandbox_node_pool.enabled = true: OpenSandbox was removed from Opengeni, so this module no longer manages its node pool, and nothing was changed. Switch Opengeni to compute or selfhosted (Connected Machines) and remove the OpenSandbox components as the release notes describe, then set sandbox_node_pool.enabled = false (or remove sandbox_node_pool) and apply again. That apply stops managing the pool and leaves it running; delete it in Azure once nothing on the cluster uses it."
   }
 }
 

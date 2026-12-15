@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ComputeSandboxSession } from "../src/sandbox/compute/session";
-import { OpenSandboxSession } from "../src/sandbox/providers/opensandbox-adapter";
 import {
   fingerprintSandboxWorkspace,
   probeRemoteWorkspaceSize,
@@ -15,7 +14,7 @@ import {
   workspaceTopLevelExcludeGlobs,
 } from "../src/sandbox/workspace-tar-excludes";
 
-// Compute and OpenSandbox build their own workspace tar. It must leave out
+// Compute builds its own workspace tar. It must leave out
 // exactly what the workspace fingerprint (and the Agents SDK's tar) leaves
 // out: each ephemeral path anchored at `./` with its glob characters escaped.
 // The old unanchored, unescaped `--exclude=<path>` also dropped a nested
@@ -108,24 +107,6 @@ async function computeArchive(
   return { members: archiveMembers(bytes), script: runner.scripts[0]!, bytes };
 }
 
-async function openSandboxArchive(
-  workspace: string,
-): Promise<{ members: string[]; script: string; bytes: Uint8Array }> {
-  const privateRoot = mkdtempSync(join(tmpdir(), "og-tar-private-"));
-  created.push(privateRoot);
-  const runner = localRunner(workspace, privateRoot);
-  const session = Object.create(OpenSandboxSession.prototype) as Record<string, unknown>;
-  Object.assign(session, {
-    state: manifestState(),
-    archiveLimits: undefined,
-    execToCompletion: async (args: { cmd: string }) => runner.run(args.cmd),
-    readFile: async (args: { path: string }) => runner.read(args.path),
-    deletePath: async () => undefined,
-  });
-  const bytes = await (session as unknown as OpenSandboxSession).persistWorkspaceTar();
-  return { members: archiveMembers(bytes), script: runner.scripts[0]!, bytes };
-}
-
 const EXPECTED_MEMBERS = [
   "README.md",
   "docs/.opengeni-old-notes/kept.txt",
@@ -163,10 +144,7 @@ function extract(bytes: Uint8Array): string {
 }
 
 describe("backend workspace tar exclusions", () => {
-  for (const [name, capture] of [
-    ["compute", computeArchive],
-    ["OpenSandbox", openSandboxArchive],
-  ] as const) {
+  for (const [name, capture] of [["compute", computeArchive]] as const) {
     test(`${name} leaves out exactly the anchored, escaped ephemeral paths`, async () => {
       const { members, script } = await capture(workspaceTree());
       expect(members).toEqual(EXPECTED_MEMBERS);
@@ -185,7 +163,6 @@ describe("backend workspace tar exclusions", () => {
   // never held).
   for (const [name, prototype, capture] of [
     ["compute", ComputeSandboxSession.prototype, computeArchive],
-    ["OpenSandbox", OpenSandboxSession.prototype, openSandboxArchive],
   ] as const) {
     test(`${name}: a restore of a save taken beside leftover restore folders verifies`, async () => {
       const source = workspaceTree();

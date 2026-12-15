@@ -262,9 +262,6 @@ export async function putVersion1TarArchiveOrInline(input: {
     if ("spool" in input.archive) throw new Error("Native snapshots cannot use a portable spool");
     return { workspaceArchive: input.archive.base64 };
   }
-  if (input.backend === "opensandbox" && !input.objectStorage) {
-    throw new WorkspaceArchiveObjectStorageRequiredError("opensandbox");
-  }
   if (!input.objectStorage) {
     if ("spool" in input.archive)
       throw new WorkspaceArchiveObjectStorageRequiredError(input.backend);
