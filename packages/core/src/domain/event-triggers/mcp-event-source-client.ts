@@ -1,17 +1,28 @@
 import { createHash } from "node:crypto";
 import { ProtocolError, SdkHttpError } from "@modelcontextprotocol/client";
 import { createPinnedIntegrationTransport } from "@opengeni/capabilities";
+import { CODEX_APPS_MCP_SERVER_ID } from "@opengeni/codex";
 import type { McpServerConfig, Settings } from "@opengeni/config";
-import { stableJson, type McpConnectionAccountBinding } from "@opengeni/contracts";
+import {
+  isNangoProviderDomain,
+  stableJson,
+  type McpConnectionAccountBinding,
+} from "@opengeni/contracts";
+import type { NangoProxyTransport } from "@opengeni/contracts/nango";
 import {
   buildConnectionTokenResolver,
   listEnabledMcpCapabilityServers,
+  type ApiIntegrationRuntime,
   type Database,
   type EventSourceRecord,
   type ResolveConnectionCredentialResult,
 } from "@opengeni/db";
 import { boundMcpResponseBody, MCP_MAX_RESPONSE_BYTES } from "@opengeni/runtime/mcp-network";
-import { settingsWithMcpCapabilityServers } from "../capabilities";
+import {
+  settingsWithEnabledCapabilityMcpServers,
+  settingsWithEnabledCapabilityMcpServersForTargets,
+  settingsWithMcpCapabilityServers,
+} from "../capabilities";
 import { mcpAccountBindingsFromVisibleConnections } from "../mcp-account-bindings";
 import { serviceConnectionCredentialReferences } from "../vaults/service-connection-credentials";
 import {
@@ -28,6 +39,7 @@ import {
   withMcpEventNameHeader,
 } from "./mcp-events-protocol";
 import type { McpEventTypesMemo } from "./mcp-event-types";
+import { McpServerWithoutEventsError } from "./mcp-event-types";
 import { EventSourceBlockedError, eventStatusReason } from "./status-reason";
 import {
   eventSubscriptionCredentialHeaders,
@@ -37,6 +49,9 @@ import {
 /**
  * Connects to the MCP server behind an event source as the source's owner:
  * the same server configuration and the same sign-in the owner's chats use.
+ * Servers are resolved exactly as the owner's chats resolve them
+ * (`ownerMcpServers`), so a connector's backend (for example Nango) applies
+ * to its events as it does to its tools.
  * A connector source belongs to one person, so nothing here widens access. A
  * workspace source that listens by URL is signed in by the workspace
  * credential provider instead.
@@ -92,7 +107,13 @@ export type EventSourceOwner = {
   ownerSubjectId: string;
 };
 
-/** The workspace's MCP servers: the deployment's and the connectors added to it. */
+/**
+ * The workspace's MCP servers: the deployment's and the connectors added to it.
+ *
+ * @deprecated Event sources resolve servers with `ownerMcpServers`, as the
+ * owner's chats do. This leaves out the integration backend switch, so a
+ * Nango-backed connector keeps its native identity here.
+ */
 export async function workspaceMcpServers(
   deps: Pick<McpEventSourceClientDeps, "db" | "settings">,
   workspaceId: string,
@@ -105,6 +126,62 @@ export async function workspaceMcpServers(
   );
   const servers = settingsWithMcpCapabilityServers(deps.settings, enabled).mcpServers;
   return only ? servers.filter((server) => only.serverIds.includes(server.id)) : servers;
+}
+
+/** The MCP servers an event source's owner can use, as their chats resolve them. */
+export type OwnerMcpServers = {
+  /** Every server the owner's chats in the workspace resolve, as they resolve it. */
+  servers: McpServerConfig[];
+  /**
+   * Whether an events client can reach `server` over MCP. Not a server whose
+   * tools run inside Opengeni (an API integration, Codex Apps), and not a
+   * connector served through Nango, which reaches only its provider's API.
+   */
+  listensOverMcp: (server: McpServerConfig) => boolean;
+};
+
+/**
+ * The MCP servers `owner` can use in their workspace, resolved by the same
+ * function their chats use (`settingsWithEnabledCapabilityMcpServers`, or its
+ * live-target form for `only`): the deployment's servers, the connectors
+ * added to the workspace, the integration backend switch (a Nango-backed
+ * connector names its Nango connections) and a Personal workspace's carried
+ * connectors. Which account a server may use is still decided by the owner's
+ * own sign-ins (`ownerConnectionBindings`).
+ */
+export async function ownerMcpServers(
+  deps: Pick<McpEventSourceClientDeps, "db" | "settings">,
+  owner: EventSourceOwner,
+  only?: { serverIds: readonly string[] },
+): Promise<OwnerMcpServers> {
+  // An API integration's server carries its provider's base URL, not an MCP endpoint.
+  const apiIntegrationUrls = new Map<string, string>();
+  const onResolvedApiIntegrations = (integrations: readonly ApiIntegrationRuntime[]) => {
+    for (const integration of integrations) {
+      apiIntegrationUrls.set(integration.serverId, integration.baseUrl);
+    }
+  };
+  const person = { subjectId: owner.ownerSubjectId, accountId: owner.accountId };
+  const resolved = only
+    ? await settingsWithEnabledCapabilityMcpServersForTargets(
+        deps.db,
+        owner.workspaceId,
+        deps.settings,
+        { ...person, serverIds: only.serverIds, capabilityIds: [], onResolvedApiIntegrations },
+      )
+    : await settingsWithEnabledCapabilityMcpServers(deps.db, owner.workspaceId, deps.settings, {
+        ...person,
+        onResolvedApiIntegrations,
+      });
+  return {
+    servers: only
+      ? resolved.mcpServers.filter((server) => only.serverIds.includes(server.id))
+      : resolved.mcpServers,
+    listensOverMcp: (server) =>
+      server.id !== CODEX_APPS_MCP_SERVER_ID &&
+      apiIntegrationUrls.get(server.id) !== server.url &&
+      !isNangoProviderDomain(server.connectionRef?.providerDomain),
+  };
 }
 
 /** The owner's sign-ins to `servers`, exactly as the owner's own chats would attach them. */
@@ -146,20 +223,34 @@ export function connectionCredentialFailure(
   return new McpEventSourceUnavailableError("reconnect", reconnect);
 }
 
+/** A resolved sign-in: headers for the request, and the Nango proxy to send it through, if any. */
+export type OwnerConnectionCredential = {
+  headers: Record<string, string>;
+  connectionId: string;
+  proxy?: NangoProxyTransport;
+};
+
 /**
- * Request headers for `destinationUrl`, signed in with one of the owner's
- * connections. A credential that cannot be resolved means the owner has to
- * reconnect: `reconnect` says so. A sign-in service that is only down is
- * retried instead (see connectionCredentialFailure).
+ * The credential of one of the owner's connections for a request to
+ * `destinationUrl`. A caller that declares `nango_proxy` in
+ * `acceptedTransports` can use a Nango connection, and must then send the
+ * request through the returned `proxy` (see `credentialRequestTarget`); any
+ * other caller gets no credential for one. A credential that cannot be
+ * resolved means the owner has to reconnect: `reconnect` says so. A sign-in
+ * service that is only down is retried instead (see connectionCredentialFailure).
  */
-export function ownerConnectionHeaders(
+export function ownerConnectionCredential(
   deps: Pick<McpEventSourceClientDeps, "db" | "settings">,
   owner: EventSourceOwner,
   server: McpServerConfig,
   binding: McpConnectionAccountBinding,
-  request: { toolName: string; destinationUrl: string; reconnect: string },
-): (forceRefresh: boolean) => Promise<Record<string, string>> {
-  return async (forceRefresh) => {
+  request: {
+    toolName: string;
+    reconnect: string;
+    acceptedTransports?: readonly "nango_proxy"[];
+  },
+): (destinationUrl: string, forceRefresh: boolean) => Promise<OwnerConnectionCredential> {
+  return async (destinationUrl, forceRefresh) => {
     let transientRefreshFailure = false;
     const resolve = buildConnectionTokenResolver(deps.db, deps.settings, undefined, {
       onTransientRefreshFailure: () => {
@@ -173,14 +264,41 @@ export function ownerConnectionHeaders(
       serverId: server.id,
       toolName: request.toolName,
       connectionRef: binding.connectionRef,
-      destinationUrl: request.destinationUrl,
+      destinationUrl,
       ...(forceRefresh ? { forceRefresh: true } : {}),
+      ...(request.acceptedTransports?.length
+        ? { acceptedTransports: request.acceptedTransports }
+        : {}),
     });
     if (result.status !== "ok") {
       throw connectionCredentialFailure(result, request.reconnect, transientRefreshFailure);
     }
-    return { ...server.headers, ...result.headers };
+    return {
+      headers: result.headers,
+      connectionId: result.connectionId,
+      ...(result.proxy ? { proxy: result.proxy } : {}),
+    };
   };
+}
+
+/**
+ * Request headers for `destinationUrl`, signed in with one of the owner's
+ * connections. A credential that cannot be resolved means the owner has to
+ * reconnect: `reconnect` says so. A sign-in service that is only down is
+ * retried instead (see connectionCredentialFailure).
+ */
+export function ownerConnectionHeaders(
+  deps: Pick<McpEventSourceClientDeps, "db" | "settings">,
+  owner: EventSourceOwner,
+  server: McpServerConfig,
+  binding: McpConnectionAccountBinding,
+  request: { toolName: string; destinationUrl: string; reconnect: string },
+): (forceRefresh: boolean) => Promise<Record<string, string>> {
+  const credential = ownerConnectionCredential(deps, owner, server, binding, request);
+  return async (forceRefresh) => ({
+    ...server.headers,
+    ...(await credential(request.destinationUrl, forceRefresh)).headers,
+  });
 }
 
 async function resolveServer(
@@ -214,13 +332,22 @@ async function resolveServer(
   if (source.kind !== "mcp" || !serverId || !owner) {
     throw new McpEventSourceUnavailableError("unavailable", "This source is not an MCP connector");
   }
-  const [server] = await workspaceMcpServers(deps, source.workspaceId, { serverIds: [serverId] });
+  const listener = {
+    accountId: source.accountId,
+    workspaceId: source.workspaceId,
+    ownerSubjectId: owner,
+  };
+  const { servers, listensOverMcp } = await ownerMcpServers(deps, listener, {
+    serverIds: [serverId],
+  });
+  const [server] = servers;
   if (!server) {
     throw new McpEventSourceUnavailableError(
       "connector_removed",
       "The connector this source listens to is no longer added to the workspace",
     );
   }
+  if (!listensOverMcp(server)) throw new McpServerWithoutEventsError(mcpServerDisplayName(server));
   const ref = server.connectionRef;
   if (!ref) {
     return {
@@ -237,11 +364,6 @@ async function resolveServer(
       `${mcpServerDisplayName(server)} signs in through the app Opengeni runs in, which automations can't use for events`,
     );
   }
-  const listener = {
-    accountId: source.accountId,
-    workspaceId: source.workspaceId,
-    ownerSubjectId: owner,
-  };
   const bindings = await ownerConnectionBindings(deps, listener, [server]);
   const binding = source.connectionId
     ? bindings.find((candidate) => candidate.connectionId === source.connectionId)
