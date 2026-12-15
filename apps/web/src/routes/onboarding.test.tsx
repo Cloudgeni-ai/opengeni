@@ -3375,32 +3375,134 @@ describe("onboarding leads with Pro where plans are sold", () => {
     plan: null,
   };
 
-  async function renderChoice(client: Record<string, unknown>) {
+  async function renderChoice(client: Record<string, unknown>, checkoutReturnPath?: string) {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
-    await act(async () =>
-      root.render(
-        <ModelAccessOnboardingPanel
-          client={client as never}
-          organizationId="organization-a"
-          workspaceId="personal-workspace"
-          billingMode="stripe"
-          codexEnabled
-          supergrokEnabled
-          onComplete={() => undefined}
-        />,
-      ),
-    );
+    const render = (path: string | undefined) =>
+      act(async () =>
+        root.render(
+          <ModelAccessOnboardingPanel
+            client={client as never}
+            organizationId="organization-a"
+            workspaceId="personal-workspace"
+            billingMode="stripe"
+            codexEnabled
+            supergrokEnabled
+            checkoutReturnPath={path}
+            onComplete={() => undefined}
+          />,
+        ),
+      );
+    await render(checkoutReturnPath);
     await flush();
     return {
       container,
+      rerender: render,
       unmount: async () => {
         await act(async () => root.unmount());
         container.remove();
       },
     };
   }
+
+  test("with a first agent picked, checkout returns to its guided setup, with the same return keys", async () => {
+    const setupPath = (key: string) =>
+      `/workspaces/personal-workspace/agents/setup?template=${key}`;
+    const getWorkspaceModelCatalog = mock(async () => ({ models: [] }));
+    const createSubscriptionCheckout = mock(async (_request: Record<string, unknown>) => {
+      throw new Error("Stripe is unavailable in this test");
+    });
+    const { container, rerender, unmount } = await renderChoice(
+      {
+        getBillingSubscriptionPlans: mock(async () => catalog),
+        createSubscriptionCheckout,
+        getWorkspaceModelCatalog,
+      },
+      setupPath("optimizer"),
+    );
+    try {
+      const page = window as unknown as { happyDOM: { setURL(url: string): void } };
+      page.happyDOM.setURL("https://app.example.test/onboarding");
+      await clickButton(container, "Get Pro");
+      await flush();
+      const first = createSubscriptionCheckout.mock.calls[0]![0];
+      const success = new URL(String(first.successUrl));
+      expect(success.pathname).toBe("/workspaces/personal-workspace/agents/setup");
+      expect(success.searchParams.get("template")).toBe("optimizer");
+      // The app confirms the plan from these keys on whatever page it returns to.
+      expect(success.searchParams.get("checkoutReturn")).toBe("success");
+      expect(success.searchParams.get("checkoutAccount")).toBe("organization-a");
+      expect(success.searchParams.get("checkoutPlan")).toBe("pro");
+      expect(String(first.cancelUrl)).toBe("https://app.example.test/onboarding");
+      // Its setup chat picks its own model; the new-chat model isn't carried.
+      expect(success.searchParams.has("model")).toBe(false);
+      // Another job picked after Back is another checkout: never the old return.
+      await rerender(setupPath("pr-reviewer"));
+      await clickButton(container, "Get Pro");
+      await flush();
+      const second = createSubscriptionCheckout.mock.calls[1]![0];
+      expect(new URL(String(second.successUrl)).searchParams.get("template")).toBe("pr-reviewer");
+      expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
+      // Skipped: New session, as before.
+      await rerender(undefined);
+      await clickButton(container, "Get Pro");
+      await flush();
+      const skipped = createSubscriptionCheckout.mock.calls[2]![0];
+      expect(new URL(String(skipped.successUrl)).pathname).toBe(
+        "/workspaces/personal-workspace/sessions",
+      );
+      expect(skipped.idempotencyKey).not.toBe(first.idempotencyKey);
+    } finally {
+      await unmount();
+    }
+  });
+
+  test("with a first agent picked, a credit purchase returns to its guided setup", async () => {
+    const createBillingCheckout = mock(async (_request: Record<string, unknown>) => {
+      throw new Error("Stripe is unavailable in this test");
+    });
+    const { container, rerender, unmount } = await renderChoice(
+      {
+        getBillingSubscriptionPlans: mock(async () => {
+          throw Object.assign(new Error("subscription plans are not enabled"), { status: 404 });
+        }),
+        createBillingCheckout,
+        getWorkspaceModelCatalog: mock(async () => ({ models: [] })),
+      },
+      "/workspaces/personal-workspace/agents/setup?template=incident-responder",
+    );
+    try {
+      const page = window as unknown as { happyDOM: { setURL(url: string): void } };
+      page.happyDOM.setURL("https://app.example.test/onboarding");
+      const buy = () =>
+        act(async () =>
+          Array.from(container.querySelectorAll("button"))
+            .find((button) => button.textContent?.includes("in credits"))!
+            .click(),
+        );
+      await buy();
+      await flush();
+      const request = createBillingCheckout.mock.calls[0]![0];
+      expect(request).toMatchObject({ accountId: "organization-a", amountUsd: 25 });
+      const success = String(request.successUrl);
+      expect(success).toStartWith(
+        "https://app.example.test/workspaces/personal-workspace/agents/setup?template=incident-responder&checkoutReturn=success&checkoutAccount=organization-a",
+      );
+      // Stripe fills in the session; the app confirms the credits from it.
+      expect(success).toEndWith("&checkoutSession={CHECKOUT_SESSION_ID}");
+      expect(String(request.cancelUrl)).toBe("https://app.example.test/onboarding");
+      // Skipped: New session with the credits model, as before.
+      await rerender(undefined);
+      await buy();
+      await flush();
+      expect(String(createBillingCheckout.mock.calls[1]![0].successUrl)).toStartWith(
+        "https://app.example.test/workspaces/personal-workspace/sessions",
+      );
+    } finally {
+      await unmount();
+    }
+  });
 
   test("Pro is the primary action with its price and what it includes; top-up is not prompted", async () => {
     const getBillingSubscriptionPlans = mock(async () => catalog);

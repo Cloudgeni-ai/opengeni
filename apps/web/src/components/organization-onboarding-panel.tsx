@@ -670,6 +670,12 @@ export function OrganizationOnboardingPanel({
         includedModel={effectiveIncludedModel}
         startingCredits={effectiveStartingCredits}
         continueToNextStep={developerSetup || chosenAgent !== null}
+        checkoutReturnPath={
+          // The same guided setup finishing onboarding opens (app-state's completion).
+          chosenAgent
+            ? `/workspaces/${encodeURIComponent(createdSetup.personalWorkspaceId)}/agents/setup?template=${encodeURIComponent(chosenAgent)}`
+            : undefined
+        }
         footer={
           personalOrganization ? (
             <div className="mt-5 grid justify-items-start gap-1 border-t border-border pt-4">

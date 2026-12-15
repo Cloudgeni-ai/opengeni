@@ -1197,8 +1197,11 @@ The model step follows either way, and Back there asks the job again. With a
 job picked, the model step's Continue (or Skip for now) finishes onboarding in
 that agent's [guided setup](#guided-setup-from-the-agents-page) in the new
 Personal workspace, where its chat takes the read-only first look and
-proposes a plan; **Skip** goes on to the model step and finishes on New
-session. Nothing is added until the person turns it on there. Code:
+proposes a plan; a credit or plan checkout started on the model step returns
+there too (the app confirms the purchase from the same return keys on any
+page; a cancelled checkout returns to onboarding, which asks the job again).
+**Skip** goes on to the model step and finishes on New session. Nothing is
+added until the person turns it on there. Code:
 `apps/web/src/components/onboarding/first-agent-step.tsx` and
 `apps/web/src/components/organization-onboarding-panel.tsx`.
 
