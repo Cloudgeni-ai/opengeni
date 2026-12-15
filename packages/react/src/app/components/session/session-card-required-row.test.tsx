@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, beforeEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,6 +13,7 @@ import {
   startCardVerification,
 } from "../../lib/card-verification";
 import { browserPage, pageBesideAt, ScopedPage } from "../../lib/navigation";
+import { BESIDE_CHECKOUT_WAIT_MS } from "../add-card-button";
 import type { ChatSendContext } from "../capabilities/session-github-repositories";
 
 GlobalRegistrator.register({ url: "https://app.opengeni.test/workspaces/w/sessions/s" });
@@ -593,17 +594,14 @@ test("Add a card in a chat open beside another returns to that chat, and tells i
   }
 });
 
-test("an embed opens the card page beside it and continues nothing by itself", async () => {
-  const now = spyOn(Date, "now");
-  const start = 1_800_000_000_000;
-  now.mockImplementation(() => start);
+test("an embed opens the card page beside it, watches for the card, and continues nothing by itself", async () => {
+  jest.useFakeTimers();
   try {
     // An embed (the Excel pane): the card page opens in the system browser,
     // whose return this page never sees.
     const assigned: string[] = [];
     const embed = {
       ...browserPage,
-      origin: () => "https://console.opengeni.test",
       assign: (url: string) => void assigned.push(url),
       opensBeside: true,
     };
@@ -630,34 +628,91 @@ test("an embed opens the card page beside it and continues nothing by itself", a
     });
     // It says up front that the person continues by hand.
     expect(host.textContent).toContain("come back here and send a message to continue");
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(1);
     await act(async () => host.querySelector("button")?.click());
+    // No return page is named: checkout ends on the console's Billing page,
+    // which confirms the card and says how it went.
     const [request] = createBillingCardVerificationSession.mock.calls[0]!;
-    expect(request.successUrl).toBe(
-      "https://console.opengeni.test/checkout-complete.html?checkout=card",
-    );
-    expect(request.cancelUrl).toBe(
-      "https://console.opengeni.test/checkout-complete.html?checkout=cancelled",
-    );
+    expect(request.successUrl).toBeUndefined();
+    expect(request.cancelUrl).toBeUndefined();
     expect(assigned).toEqual(["https://checkout.stripe.test/c/pay"]);
     // Nothing is kept as a checkout that continues this chat, and the button
     // is ready again: the page stayed.
     expect(window.sessionStorage.getItem("opengeni:card-continue")).toBeNull();
     expect(host.querySelector("button")?.disabled).toBe(false);
-    // The card is added in the browser; back in the embed the row reads it.
-    now.mockImplementation(() => start + CARD_STATUS_FRESH_MS);
-    status = { ...status, verified: true };
+    // Back in the embed before the card is recorded: the status is read
+    // again at once, however fresh the last answer, and still asks for one.
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("[data-og-card-required='needed']")).not.toBeNull();
+    // The card is recorded a moment later, with no other focus: the embed's
+    // own recheck finds it.
+    status = { ...status, verified: true };
+    await act(async () => {
+      jest.advanceTimersByTime(3_000);
+    });
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(3);
     expect(host.querySelector("[data-og-card-required='done']")?.textContent).toContain(
       "Card added",
     );
+    // The card is there: the watch is over, and nothing was sent.
+    await act(async () => {
+      jest.advanceTimersByTime(10 * 60_000);
+    });
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(3);
     expect(pendingCardContinue(sessionId)).toBeNull();
     expect(host.querySelector("[data-og-card-continue]")).toBeNull();
     expect(sendMessage).not.toHaveBeenCalled();
     await act(async () => root.unmount());
   } finally {
-    now.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test("an embed stops watching for a card that never comes", async () => {
+  jest.useFakeTimers();
+  try {
+    const embed = { ...browserPage, assign: () => {}, opensBeside: true };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ScopedPage page={embed}>
+          <SessionCardRequiredRow
+            client={client}
+            accountId={accountId}
+            sessionId={sessionId}
+            opensBeside
+          />
+        </ScopedPage>,
+      );
+    });
+    await act(async () => host.querySelector("button")?.click());
+    // Rechecks slow from every 3 seconds to every 15, for half an hour.
+    const pass = async (ms: number) => {
+      for (let passed = 0; passed < ms; passed += 1_000) {
+        await act(async () => {
+          jest.advanceTimersByTime(1_000);
+        });
+      }
+    };
+    await pass(60_000);
+    const early = getBillingCardVerification.mock.calls.length;
+    expect(early).toBeGreaterThanOrEqual(6);
+    expect(early).toBeLessThanOrEqual(10);
+    await pass(BESIDE_CHECKOUT_WAIT_MS);
+    const read = getBillingCardVerification.mock.calls.length;
+    expect(read).toBeGreaterThan(100);
+    expect(read).toBeLessThan(130);
+    // The checkout was abandoned or the card refused: the watch is over.
+    await pass(10 * 60_000);
+    expect(getBillingCardVerification.mock.calls.length).toBe(read);
+    expect(host.querySelector("[data-og-card-required='needed']")).not.toBeNull();
+    await act(async () => root.unmount());
+  } finally {
+    jest.useRealTimers();
   }
 });
 

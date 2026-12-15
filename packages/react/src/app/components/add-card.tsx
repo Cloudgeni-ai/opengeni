@@ -103,7 +103,15 @@ function useCardVerificationReturn(): void {
             toast.dismiss(id);
             return;
           }
-          toast.success("Card added", { id, ...NO_TOAST_EXTRAS });
+          toast.success("Card added", {
+            id,
+            ...NO_TOAST_EXTRAS,
+            // No press on this page started it (an agent handed over the card
+            // page, or a chat embedded elsewhere opened it in this browser):
+            // the chat that asked is somewhere else and does not continue by
+            // itself.
+            ...(returned.attempt ? {} : { description: CARD_ADDED_ELSEWHERE }),
+          });
           noteCardVerified();
         })
         .catch((error: unknown) => {
@@ -160,6 +168,8 @@ function useCardVerificationReturn(): void {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 }
+
+const CARD_ADDED_ELSEWHERE = "Go back to the chat you came from and send a message to continue.";
 
 // A toast replaced under the same id keeps what the new one leaves out, so
 // each replacement says that it has no description and no Try again, and

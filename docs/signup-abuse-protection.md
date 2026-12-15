@@ -575,10 +575,14 @@ its checkout. Checkout returns to the chat the button is in: a chat open
 beside another names its own address, not the main chat's, and leaves
 through its pane. An embed (a chat inside another product, such as the
 Excel pane) opens the card page in the person's browser and never sees it
-return: that checkout ends on `/checkout-complete.html?checkout=card`,
-which asks the person to go back and send a message, the webhook confirms
-the card, the embed reads the card status again when the person comes back
-to it, and nothing continues by itself (the prompt says so up front). Back from Stripe the card is confirmed without another
+return. That checkout names no return page, so it ends on the console's
+Billing page, which confirms the card and says whether it was added or
+refused; a card added there tells the person to go back to their chat and
+send a message. Nothing continues by itself in the embed (the prompt says so
+up front). It rechecks the card status instead, whatever the age of its last
+answer: at once when the person comes back to it, and meanwhile every 3
+seconds slowing to every 15, until no Add a card button on the page asks for a
+card any more, or half an hour has passed. Back from Stripe the card is confirmed without another
 step, and the chat the person added it from continues by itself (it sends
 "I added a card. Please continue." once; a chat waiting on the person's own
 answer offers Continue instead). Each Add a card press names itself in its

@@ -13,9 +13,14 @@ const toasts: string[] = [];
 /** The action the newest error toast offered, if any, and that toast's id. */
 let offered: { label: string; onClick: (event: Event) => void } | undefined;
 let offeredId: string | undefined;
+/** What the newest success toast says under its title. */
+let said: string | undefined;
 mock.module("../lib/toast", () => ({
   toast: {
-    success: (title: string) => void toasts.push(`success: ${title}`),
+    success: (title: string, options?: { description?: string }) => {
+      toasts.push(`success: ${title}`);
+      said = options?.description;
+    },
     error: (
       title: string,
       options?: { id?: string; action?: { label: string; onClick: (event: Event) => void } },
@@ -156,6 +161,9 @@ test("a return to /billing, whose redirect dropped the keys before the app was r
   expect(replaced).toEqual([]);
   expect(rememberedCardVerificationReturn()).toBeNull();
   expect(toasts).toEqual(["success: Card added"]);
+  // No press on this page started it (an agent's card page, or a chat
+  // embedded elsewhere): the person is told where to continue.
+  expect(said).toBe("Go back to the chat you came from and send a message to continue.");
   expect(verified).toHaveBeenCalledTimes(1);
 });
 
@@ -322,6 +330,8 @@ test("a return from another checkout does not continue the chat", async () => {
   );
   await mountGate();
   expect(toasts).toEqual(["success: Card added"]);
+  // A press on a page named this return: nothing more to say.
+  expect(said).toBeUndefined();
   expect(takeCardContinue(chat)).toBeNull();
 });
 
