@@ -337,9 +337,9 @@ export const AgentSetup = /* @__PURE__ */ defineSchema(() =>
      */
     triggerPending: z.boolean().default(false),
     /**
-     * Its trigger is saved but the scheduler can never accept its schedule as
-     * written, so it won't run and isn't retried. Changing its schedule (on
-     * its page) tries it again.
+     * Its trigger is saved but the scheduler rejected its schedule as
+     * written, so it won't run; it's retried only rarely. Changing its
+     * schedule (on its page) tries it again at once.
      */
     triggerFailed: z.boolean().default(false),
   }),

@@ -79,8 +79,9 @@ export async function reconcileExhaustedScheduledTasks(deps: Dependencies): Prom
       );
     } catch (error) {
       if (error instanceof ScheduledTaskScheduleRejectedError) {
-        // Retrying the same schedule fails the same way: park it, said once,
-        // until a change to the task's schedule or status queues it again.
+        // Retrying the same schedule every minute fails the same way: park
+        // it (retried rarely), said once per try, until a change to the
+        // task's schedule or status queues it again.
         await parkScheduledTaskScheduleReconciliation(
           deps.db,
           pending.workspace_id,
@@ -88,10 +89,13 @@ export async function reconcileExhaustedScheduledTasks(deps: Dependencies): Prom
         ).catch(() =>
           deferScheduledTaskScheduleReconciliation(deps.db, pending.workspace_id, pending.id),
         );
-        deps.observability?.warn?.("Scheduled task schedule rejected; parked until it changes", {
-          taskId: pending.task_id,
-          error: errorMessage(error),
-        });
+        deps.observability?.warn?.(
+          "Scheduled task schedule rejected; retried rarely until it changes",
+          {
+            taskId: pending.task_id,
+            error: errorMessage(error),
+          },
+        );
         continue;
       }
       await deferScheduledTaskScheduleReconciliation(deps.db, pending.workspace_id, pending.id);

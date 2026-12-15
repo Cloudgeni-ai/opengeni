@@ -654,10 +654,10 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     return row!.count;
   }
 
-  /** Its registration entry is parked: never due, so never retried. */
+  /** Its registration entry is parked: retried only rarely (after a day at first). */
   async function parkedRegistration(taskId: string): Promise<boolean> {
     const [row] = await shared!.admin<{ parked: boolean }[]>`
-      select next_attempt_at > now() + interval '1000 years' as parked
+      select next_attempt_at > now() + interval '23 hours' as parked
       from scheduled_task_schedule_outbox where task_id = ${taskId}`;
     return row?.parked ?? false;
   }

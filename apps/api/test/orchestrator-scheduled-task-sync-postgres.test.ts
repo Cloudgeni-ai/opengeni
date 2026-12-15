@@ -1,6 +1,7 @@
 import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import {
   createValidatedScheduledTask,
+  ScheduledTaskScheduleRejectedError,
   ScheduledTaskSyncError,
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
@@ -38,6 +39,7 @@ import {
 import {
   createScheduledTaskSynchronizer,
   ScheduledTaskHandoverPendingError,
+  ScheduledTaskScheduleSpecInvalidError,
   type ScheduledTaskSynchronizer,
 } from "@opengeni/orchestrator/schedules";
 import { runScheduledTaskHandoverSweep } from "@opengeni/orchestrator/testing";
@@ -601,6 +603,56 @@ describe("Postgres schedule synchronizer", () => {
     });
     expect(await claimsRows([created.id])).toBe(1);
     expect((await row(created))?.backend).toBe("postgres");
+  });
+
+  test("a schedule the Postgres engine can't compute is rejected: kept, parked, registered once fixed", async () => {
+    if (!client) return;
+    const mapped = createScheduledTaskSynchronizer({
+      engines: { primary: "postgres", temporal: false, postgres: true },
+      temporalSynchronizer: unusedTemporal,
+      db: client.db,
+      jobs: jobs!,
+      schedulerError: (error) =>
+        orchestratedScheduleWriteFailure(
+          error,
+          ScheduledTaskHandoverPendingError,
+          ScheduledTaskScheduleSpecInvalidError,
+        ),
+    });
+    // Saved before the time zone check existed.
+    const saved = await task({ type: "calendar", timeZone: "Europe/Osol", hour: 9, minute: 0 });
+    const failures: unknown[] = [];
+    const synced = await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: {
+        syncScheduledTask: async ({ task: current, onFailure }) =>
+          mapped.sync(current, async (tx, error) => {
+            failures.push(error);
+            return await onFailure!(tx, error);
+          }),
+      } as SessionWorkflowClient,
+      task: saved,
+      keepOnFailure: true,
+    });
+    expect(synced).toEqual({ schedule: "failed" });
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toBeInstanceOf(ScheduledTaskScheduleRejectedError);
+    expect(await getScheduledTask(client.db, scope.workspaceId, saved.id)).toEqual(saved);
+    expect(await row(saved)).toBeNull();
+    expect(await outboxEntries(saved.id)).toBe(1);
+
+    // Fixed: queued again at once, and the pump registers it.
+    await updateScheduledTask(client.db, scope.workspaceId, saved.id, {
+      schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 0 },
+    });
+    for (let pass = 0; pass < 3 && (await outboxEntries(saved.id)) > 0; pass += 1) {
+      await reconcileExhaustedScheduledTasks({
+        db: client.db,
+        sync: (pending) => mapped.sync(pending),
+      });
+    }
+    expect(await outboxEntries(saved.id)).toBe(0);
+    expect(await row(saved)).toMatchObject({ backend: "postgres", handover: null });
   });
 
   test("a transitional create that Temporal refuses for a limit fails clearly and leaves nothing", async () => {

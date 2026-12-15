@@ -74,7 +74,7 @@ import {
 } from "./event-triggers";
 import {
   enqueueScheduledTaskScheduleReconciliation,
-  PARKED_SCHEDULE_RECONCILIATION_AT,
+  scheduleReconciliationParkedAfter,
 } from "./scheduled-task-lifecycle";
 import {
   ObsoleteScheduledTaskFire,
@@ -23518,7 +23518,7 @@ export async function deleteScheduledTask(
         await tx.execute(
           sql`update scheduled_task_schedule_outbox set next_attempt_at = now()
             where workspace_id = ${workspaceId} and task_id = ${taskId}
-              and next_attempt_at >= ${PARKED_SCHEDULE_RECONCILIATION_AT}::timestamptz`,
+              and next_attempt_at > ${scheduleReconciliationParkedAfter}`,
         );
       }
       const claimId = randomUUID();

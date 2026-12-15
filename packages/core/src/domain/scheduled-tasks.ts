@@ -3037,10 +3037,11 @@ export class ScheduledTaskScheduleRefusedError extends Error {
 }
 
 /**
- * The scheduler can never accept this schedule as written: Temporal answered
- * INVALID_ARGUMENT, or the schedule itself can't be built (for example a time
- * zone this runtime's zone data doesn't know). Retrying the same write fails
- * the same way; only a change to the task's schedule can fix it.
+ * The scheduler rejected this schedule as written: Temporal answered
+ * INVALID_ARGUMENT, or the writer couldn't build the schedule (for example a
+ * time zone this runtime's zone data doesn't know). Retrying the same write
+ * is expected to fail the same way until the schedule changes, so it is
+ * retried only rarely (a release may fix a fault on our side).
  */
 export class ScheduledTaskScheduleRejectedError extends Error {
   constructor(cause: unknown) {
@@ -3090,8 +3091,8 @@ export class ScheduledTaskSyncError extends Error {
  * `synced`: Temporal holds the saved schedule. `pending`: Temporal was
  * unreachable, the saved write stands, and the lifecycle pump installs it from
  * the outbox once Temporal answers again. `failed`: a kept write the
- * scheduler can never accept as written; it stands, unregistered, and isn't
- * retried until its schedule or status changes.
+ * scheduler rejected as written; it stands, unregistered, retried at once
+ * when its schedule or status changes and otherwise only rarely.
  */
 export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" | "failed" };
 
@@ -3206,8 +3207,9 @@ export async function syncCreatedScheduledTask(input: {
         }
         if (input.keepOnFailure) {
           if (error instanceof ScheduledTaskScheduleRejectedError) {
-            // Retrying can't help: park the entry saved with the row (never
-            // due) so the task reads as failed until its schedule changes.
+            // Retrying every minute can't help: park the entry saved with the
+            // row (retried rarely) so the task reads as failed until it is
+            // registered, which a change to its schedule tries at once.
             // Should that fail, the entry stays due and the pump parks it.
             const parked =
               registration !== null &&
