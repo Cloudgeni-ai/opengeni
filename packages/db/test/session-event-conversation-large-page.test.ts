@@ -115,11 +115,50 @@ type Plan = {
   "Node Type": string;
   "Relation Name"?: string;
   "Index Name"?: string;
+  "Subplan Name"?: string;
+  "Actual Loops": number;
+  "Actual Rows": number;
   "Shared Hit Blocks": number;
   "Shared Read Blocks": number;
   Plans?: Plan[];
 };
 const nodes = (plan: Plan): Plan[] => [plan, ...(plan.Plans ?? []).flatMap(nodes)];
+const planBlocks = (plan: Plan): number => plan["Shared Hit Blocks"] + plan["Shared Read Blocks"];
+
+/** Every node that touched a block, indented by depth, with its own and total blocks. */
+function planBreakdown(plan: Plan, depth = 0): string[] {
+  const own = planBlocks(plan) - (plan.Plans ?? []).reduce((sum, child) => sum + planBlocks(child), 0);
+  const name = [
+    plan["Node Type"],
+    plan["Relation Name"] && `on ${plan["Relation Name"]}`,
+    plan["Index Name"] && `using ${plan["Index Name"]}`,
+    plan["Subplan Name"] && `(${plan["Subplan Name"]})`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const line = `${"  ".repeat(depth)}${name}: ${planBlocks(plan)} blocks (own ${own}), loops ${plan["Actual Loops"]}, rows ${plan["Actual Rows"]}`;
+  const children = (plan.Plans ?? []).flatMap((child) => planBreakdown(child, depth + 1));
+  return planBlocks(plan) === 0 ? [] : [line, ...children];
+}
+
+/** What a page over budget needs to be explained: its plan and the tables it read. */
+async function overBudgetReport(label: string, root: Plan, budget: number): Promise<string> {
+  const tables = await shared.admin<Record<string, unknown>[]>`
+    select c.relname, c.relpages, c.reltuples, s.n_live_tup, s.n_dead_tup, s.n_tup_upd,
+      s.last_vacuum, s.last_autovacuum, s.last_analyze, s.last_autoanalyze
+    from pg_class c join pg_stat_user_tables s on s.relid = c.oid
+    where c.relname in ('session_events', 'sessions') order by c.relname`;
+  const backends = await shared.admin<Record<string, unknown>[]>`
+    select backend_type, state, backend_xmin::text as xmin, left(query, 80) as query
+    from pg_stat_activity
+    where datname = current_database() and pid <> pg_backend_pid()`;
+  return [
+    `${label}: ${planBlocks(root)} blocks, budget ${budget}`,
+    ...planBreakdown(root),
+    ...tables.map((table) => `table ${JSON.stringify(table)}`),
+    ...backends.map((backend) => `backend ${JSON.stringify(backend)}`),
+  ].join("\n");
+}
 
 const pageOptions = (before: number) => ({
   before,
@@ -215,16 +254,17 @@ test("a backward conversation page costs the rows it returns, not the steps it s
           );
           const plan = (result as Record<string, any>)["QUERY PLAN"][0];
           const root = plan.Plan as Plan;
-          const blocks = root["Shared Hit Blocks"] + root["Shared Read Blocks"];
+          const blocks = planBlocks(root);
           // Choosing the rows costs about 2.5 blocks per returned row and
           // assembling the page about 10 more (measured ~3,200 in total).
           // Walking the sequence index past the skipped steps cost over 70
           // blocks per returned row.
-          expect({ mode, before, blocks: blocks <= 24 * PAGE }).toEqual({
-            mode,
-            before,
-            blocks: true,
-          });
+          const budget = 24 * PAGE;
+          const report =
+            blocks <= budget
+              ? ""
+              : await overBudgetReport(`${mode}, before ${before}`, root, budget);
+          expect(blocks, report).toBeLessThanOrEqual(budget);
           const indexes = new Set(
             nodes(root)
               .filter((node) => node["Relation Name"] === "session_events")
