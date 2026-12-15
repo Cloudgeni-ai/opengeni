@@ -183,15 +183,20 @@ export function SignedOutPage({
             </div>
           </div>
         </div>
-        <footer className="border-t border-border">
-          <div
-            data-signed-out-column
-            className="mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-fg-subtle min-[721px]:px-10"
-          >
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <Wordmark className="text-[15px] text-fg-muted" />
+        {/* A footer only when it has something to offer: the operator's legal
+            and support links, or Console's own line. The header already
+            carries the wordmark. */}
+        {legal.length > 0 || tagline ? (
+          <footer className="border-t border-border">
+            <div
+              data-signed-out-column
+              className="mx-auto flex w-full max-w-[1040px] flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-fg-subtle min-[721px]:px-10"
+            >
               {legal.length > 0 ? (
-                <nav aria-label="Legal and support" className="flex items-center gap-4">
+                <nav
+                  aria-label="Legal and support"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-2"
+                >
                   {legal.map((link) => (
                     <a
                       key={link.label}
@@ -204,10 +209,10 @@ export function SignedOutPage({
                   ))}
                 </nav>
               ) : null}
+              {tagline ? <span>{tagline}</span> : null}
             </div>
-            {tagline ? <span>{tagline}</span> : null}
-          </div>
-        </footer>
+          </footer>
+        ) : null}
       </div>
     </div>
   );

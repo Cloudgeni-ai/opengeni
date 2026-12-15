@@ -1527,7 +1527,8 @@ the three engineering jobs. Below 721px it shows only a smaller headline above t
 mouse or trackpad focuses the first field without scrolling the headline away. The page has no
 Appearance control: while it shows, `useSystemAppearance` follows the system's light or dark
 without changing the saved choice, which comes back after signing in. A host theme (Excel) still
-wins.
+wins. A footer shows only the operator's legal and support links, or Console's own line; with
+neither there is none.
 Workspace management: `packages/react/src/app/lib/workspace-management-location.tsx`; lazy settings
 shell: `components/settings/workspace-settings-shell.tsx`, loaded only for management
 destinations.

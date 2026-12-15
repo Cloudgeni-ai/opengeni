@@ -42,9 +42,11 @@ test("Sign up (Start free lands on it) leads with the engineering jobs around th
   expect(html).toContain("Continue with Google");
   expect(html).toContain("Continue with GitHub");
   expect(html).toContain("managed-auth-email");
-  // The page follows the system's light or dark: no Appearance menu, and no footer slogan.
+  // The page follows the system's light or dark: no Appearance menu. With no
+  // legal links there is no footer at all, so no slogan or second wordmark.
   expect(html).not.toContain("Appearance");
   expect(html).not.toContain("One workspace.");
+  expect(html).not.toContain("<footer");
 });
 
 test("Sign in, the default, shows the same pitch; only the form differs", () => {
@@ -133,6 +135,8 @@ test("legal links render only when the deployment configures them", () => {
     </SignedOutPage>,
   );
   expect(configured).toContain('aria-label="Legal and support"');
+  // The footer holds only the links: the header already carries the wordmark.
+  expect(configured.match(/<footer[\s\S]*<\/footer>/)?.[0]).not.toContain(">Opengeni<");
   expect(configured).toMatch(/<a href="https:\/\/opengeni\.ai\/privacy"[^>]*>Privacy<\/a>/);
   expect(configured).toMatch(/<a href="https:\/\/opengeni\.ai\/terms"[^>]*>Terms<\/a>/);
   expect(configured).toContain('rel="noopener noreferrer"');
@@ -202,7 +206,7 @@ test("on Opengeni Console's host, sign-in is Console's own", () => {
   expect(html).toContain("Your users&#x27; questions and answers");
   expect(html).not.toContain("Hand off real work.");
   expect(html).not.toContain("One workspace.");
-  expect(html).toContain("For teams that build with Opengeni.");
+  expect(html).toMatch(/<footer[\s\S]*For teams that build with Opengeni\.[\s\S]*<\/footer>/);
   expect(html).toContain("Forgot password?");
 });
 
@@ -218,7 +222,7 @@ test("the pitch and header are the same on Sign in and Sign up", () => {
       </SignedOutPage>,
     );
   const around = (html: string) =>
-    html.replace(/<div class="w-full min-w-0 justify-self-center[\s\S]*<\/footer>/, "");
+    html.replace(/<div class="w-full min-w-0 justify-self-center[\s\S]*$/, "");
   const signIn = page("signin");
   const signUp = page("signup");
   expect(signIn).toContain('<h2 class="text-base font-semibold">Sign in</h2>');

@@ -154,7 +154,9 @@ describe("signed-out homepage on the real app route", () => {
       expect(await page.getByRole("button", { name: "Appearance" }).count()).toBe(0);
       // A light system wins over the saved Dark while signed out.
       expect(await page.evaluate(() => document.documentElement.dataset.ogTheme)).toBe("light");
-      expect(await page.locator("footer").innerText()).not.toContain("One workspace");
+      // With no legal links configured there is no footer row at all.
+      expect(await page.locator("footer").count()).toBe(0);
+      expect(await page.getByText("One workspace").count()).toBe(0);
       // Switching tabs, by mouse or keyboard, changes only the form.
       await page.setViewportSize({ width: 1440, height: 900 });
       const signInPitch = await pitchBox(page);
@@ -276,7 +278,7 @@ describe("signed-out homepage on the real app route", () => {
           await page.setViewportSize({ width, height: 800 });
           const box = (await brandRow.boundingBox())!;
           brand.set(`${platform}-${width}`, { x: box.x, y: box.y - top });
-          // The header, page and footer keep one edge.
+          // The header and page keep one edge.
           expect((await signedOutHeading(page).boundingBox())!.x).toBe(box.x);
           await expectWindowTop(page, platform);
         }
