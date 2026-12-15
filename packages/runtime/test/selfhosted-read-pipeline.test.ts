@@ -89,22 +89,30 @@ function session(rpc: ControlRpc, onAdmit?: () => void) {
   });
 }
 
-test("a large read keeps several chunks in flight and is admitted once", async () => {
+test("a large read keeps several chunks in flight and admits every chunk", async () => {
+  const latencyMs = 40;
   const bytes = fileOf(10 * CHUNK + 1234);
-  const { rpc, stats } = rangedRpc(() => bytes, { latencyMs: 20 });
-  let admissions = 0;
-  const startedAt = performance.now();
-  const read = await session(rpc, () => (admissions += 1)).readFile({ path: "/workspace/big.bin" });
-  const elapsedMs = performance.now() - startedAt;
-  expect(read).toEqual(bytes);
-  expect(admissions).toBe(1);
-  expect(stats.maxInFlight).toBeGreaterThan(1);
-  expect(stats.maxInFlight).toBeLessThanOrEqual(4);
-  expect([...stats.offsets].sort((a, b) => a - b)).toEqual(
-    Array.from({ length: 11 }, (_, index) => index * CHUNK),
-  );
-  // 11 sequential round trips take at least 220 ms; the window needs about 4.
-  expect(elapsedMs).toBeLessThan(200);
+  let fastestMs = Number.POSITIVE_INFINITY;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const { rpc, stats } = rangedRpc(() => bytes, { latencyMs });
+    let admissions = 0;
+    const startedAt = performance.now();
+    const read = await session(rpc, () => (admissions += 1)).readFile({
+      path: "/workspace/big.bin",
+    });
+    fastestMs = Math.min(fastestMs, performance.now() - startedAt);
+    expect(read).toEqual(bytes);
+    // Authorization is unchanged: each physical chunk request is admitted.
+    expect(admissions).toBe(11);
+    expect(stats.maxInFlight).toBeGreaterThan(1);
+    expect(stats.maxInFlight).toBeLessThanOrEqual(4);
+    expect([...stats.offsets].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 11 }, (_, index) => index * CHUNK),
+    );
+  }
+  // 11 sequential round trips can never take less than 11 x latency (440 ms);
+  // the window needs about 3-4 round trips.
+  expect(fastestMs).toBeLessThan(11 * latencyMs * 0.75);
 });
 
 test("maxBytes bounds the prefetch and the result", async () => {

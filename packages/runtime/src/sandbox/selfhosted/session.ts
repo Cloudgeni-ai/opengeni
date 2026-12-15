@@ -2400,23 +2400,18 @@ export class SelfhostedSession {
     const chunks: Uint8Array[] = [];
     let offset = 0;
     let totalSize = Number.POSITIVE_INFINITY;
-    // One logical read is one admitted operation: its chunks thread the same
-    // admission snapshot through `call`, which still re-admits before any retry.
-    const admitted = await this.admitOperation(false);
+    // Every chunk request is still admitted by `call` right before it is sent,
+    // exactly as in a sequential read; only the waiting overlaps.
     const readChunk = (chunkOffset: number, length: number) =>
-      this.call(
-        {
-          $case: "fsRead",
-          fsRead: {
-            path,
-            offset: String(chunkOffset),
-            length: String(length),
-            runAs: args.runAs ?? "",
-          },
+      this.call({
+        $case: "fsRead",
+        fsRead: {
+          path,
+          offset: String(chunkOffset),
+          length: String(length),
+          runAs: args.runAs ?? "",
         },
-        this.timeoutMs,
-        admitted,
-      );
+      });
     // Chunks after the first are prefetched at the offsets a full read would
     // reach. The loop below still consumes them strictly in order with the
     // same checks as a sequential read; a short or empty chunk discards the
