@@ -2,6 +2,19 @@ import { sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 
 /**
+ * Generations. A task has at most one reconciliation entry, and every write
+ * that changes what the scheduler should hold (create, edit, its undo,
+ * pause, retirement, delete) gives it a new id in the same transaction. The
+ * id is therefore the generation of the newest such write.
+ *
+ * Every completion of a sync (settle, defer, retry, park) changes only the
+ * entry whose id it holds, compared in the same statement. That id was read
+ * no later than the task state the sync wrote. So a result for an older
+ * write never touches a newer write's entry, whatever the timing, and a
+ * rejection is only ever recorded for the write the scheduler judged. A
+ * rejection is cleared only when its own entry is settled (deleted by id) or
+ * by a newer write's new id.
+ *
  * An entry the scheduler rejected is parked: tried again after a day, then
  * after about as long again as it has waited (up to a week), so a schedule
  * that only failed through a fault on our side (fixed by a release) recovers
@@ -116,22 +129,6 @@ export async function enqueueScheduledTaskScheduleReconciliation(
   if (rows.length !== 1) throw new Error("Scheduled task not found for schedule reconciliation");
 }
 
-/** The task's pending reconciliation entry id, or null when none is queued. */
-export async function pendingScheduledTaskScheduleReconciliationId(
-  db: Database,
-  workspaceId: string,
-  taskId: string,
-): Promise<string | null> {
-  const [row] = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
-    rawRows<{ id: string }>(
-      scopedDb,
-      sql`select id::text from scheduled_task_schedule_outbox
-        where workspace_id = ${workspaceId} and task_id = ${taskId}`,
-    ),
-  );
-  return row?.id ?? null;
-}
-
 /**
  * Where a task's schedule stands with the scheduler, read from its
  * reconciliation entry: none left (`registered`), one still to write
@@ -180,30 +177,30 @@ export async function parkScheduledTaskScheduleReconciliation(
 }
 
 /**
- * Park a task's entry, adding one if none is left: for a change the
- * scheduler rejected only because of a schedule saved before it (a pause or a
- * rename of a task whose schedule it already rejected). The save itself
- * queued the entry again, so its back-off starts again at a day.
+ * Make this entry due now, for a write kept while the scheduler couldn't be
+ * reached or refused it for a limit. Matches only this entry: if a newer
+ * write gave it a new id, that write's own entry is already due, and if it
+ * was settled the scheduler already holds this write or a newer one.
  */
-export async function parkScheduledTaskScheduleReconciliationOfTask(
+export async function requeueScheduledTaskScheduleReconciliation(
   db: Database,
   workspaceId: string,
-  taskId: string,
+  id: string,
 ): Promise<void> {
-  await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    await scopedDb.execute(sql`
-      insert into scheduled_task_schedule_outbox(account_id, workspace_id, temporal_schedule_id, task_id)
-      select account_id, workspace_id, temporal_schedule_id, id from scheduled_tasks
-      where workspace_id = ${workspaceId} and id = ${taskId}
-      on conflict (task_id) do nothing`);
-    await scopedDb.execute(sql`
-      update scheduled_task_schedule_outbox
-      set next_attempt_at = ${scheduleReconciliationParkedUntil}, rejected_entry_id = id
-      where workspace_id = ${workspaceId} and task_id = ${taskId}`);
-  });
+  await withWorkspaceRls(db, workspaceId, (scopedDb) =>
+    scopedDb.execute(
+      sql`update scheduled_task_schedule_outbox set next_attempt_at = now()
+        where workspace_id = ${workspaceId} and id = ${id}`,
+    ),
+  );
 }
 
-/** Drop every reconciliation entry of a task whose creation was undone. */
+/**
+ * Drop every reconciliation entry of a task whose creation was undone. The
+ * one completion that matches by task rather than by id: it runs in the
+ * transaction that deletes the task, under the task's row lock after
+ * checking the row is unchanged, so no newer write of a live task exists.
+ */
 export async function discardScheduledTaskScheduleReconciliation(
   db: Database,
   workspaceId: string,

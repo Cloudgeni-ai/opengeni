@@ -160,6 +160,9 @@ export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDep
           rejected = await onFailure(tx, failure);
           // A compensated create has a deletion receipt instead. Restoring
           // an edit writes its own receipt, which this delete cannot match.
+          // Invariant: a failure the caller kept (null, or an unrestored
+          // error) is never acknowledged here. Callers retry or park only
+          // their own entry by id and rely on it staying for the pump.
           if (!(rejected instanceof ScheduledTaskSyncError && rejected.persistenceRestored))
             return { error: rejected };
         }
