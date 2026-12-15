@@ -2,7 +2,7 @@ import {
   getSessionGoal,
   moveChildIdleResultToCurrentEpisode,
   peekSessionWork,
-  sessionParentSessionId,
+  sessionParentAndInputWait,
   settleSessionIdleWithParentOutbox,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
@@ -16,15 +16,19 @@ import { notifyParentOfChildIdle, type NotifyServices } from "../parent-wake";
  * a large workspace, and the parent may be waiting on this result. This is
  * the session workflow's own idle settlement (`markSessionIdle`), taken when
  * the workflow's peek after the turn would find the session idle: no work, no
- * held or due wait, and no active goal. Returns the reported episode key, or
- * null when nothing was reported (the workflow then reports as before).
+ * held or due wait, and no active goal. A wait a later turn superseded is
+ * still cleared by the workflow after the turn, and that clearing moves the
+ * episode key, so a child still holding any wait does not report early.
+ * Returns the reported episode key, or null when nothing was reported (the
+ * workflow then reports as before).
  */
 export async function reportChildResultAtTurnEnd(
   svc: NotifyServices,
   input: { workspaceId: string; sessionId: string; attemptId: string },
 ): Promise<string | null> {
   const { db } = svc;
-  if (!(await sessionParentSessionId(db, input.workspaceId, input.sessionId))) return null;
+  const session = await sessionParentAndInputWait(db, input.workspaceId, input.sessionId);
+  if (!session.parentSessionId || session.inputWaitTurnId !== null) return null;
   const peek = await peekSessionWork(db, input.workspaceId, input.sessionId, false, undefined, {
     attemptId: input.attemptId,
     writers: "settling",

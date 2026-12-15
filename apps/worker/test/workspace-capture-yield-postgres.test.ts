@@ -22,6 +22,7 @@ import {
   peekSessionWork,
   settleConnectedMachineSessionBackgroundCommand,
   settleSessionIdleWithParentOutbox,
+  settleSessionInputWait,
   submitHumanPromptInTransaction,
   type TurnEndGoalContinuation,
   type TurnEndSettlingAttempt,
@@ -160,8 +161,8 @@ async function claimNextTurn(previous: Turn): Promise<Turn> {
 
 /** A turn waited, a child result woke it, and the turn that result started
  * has just ended: its wait is superseded but not yet cleared. */
-async function turnAfterSupersededWait(): Promise<Turn> {
-  const first = await runningTurn();
+async function turnAfterSupersededWait(options: { parent?: ParentTurn } = {}): Promise<Turn> {
+  const first = await runningTurn(options);
   await waitForInput(first);
   await completeTurn(first);
   await addChildUpdate(first, "child_terminal_result");
@@ -979,5 +980,38 @@ describe("the turn-end work does not hold back the next turn", () => {
       ).toBeNull();
       expect(await childResultsFor(parent, child)).toBe(0);
     }
+  });
+
+  test("a child woken from its wait reports once, through the workflow", async () => {
+    const parent = await runningTurn();
+    const child = await turnAfterSupersededWait({ parent });
+    const episodeKey = await reportChildResultAtTurnEnd(notifyServices(), {
+      workspaceId: child.workspaceId,
+      sessionId: child.sessionId,
+      attemptId: child.attemptId,
+    });
+    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+      { type: "sandbox.box.snapshot", payload: { trigger: "turn-end" } },
+    ]);
+    if (episodeKey !== null) {
+      await keepChildResultReportedOnce(
+        { db: app.db },
+        { workspaceId: child.workspaceId, sessionId: child.sessionId, episodeKey },
+      );
+    }
+    // The workflow then clears the superseded wait and settles the child idle.
+    const peek = await peekSessionWork(app.db, child.workspaceId, child.sessionId);
+    if (peek.kind !== "input-wait") throw new Error(`expected the superseded wait: ${peek.kind}`);
+    expect(peek.disposition).toBe("superseded");
+    await settleSessionInputWait(app.db, {
+      accountId: child.accountId,
+      workspaceId: child.workspaceId,
+      sessionId: child.sessionId,
+      waitTurnId: peek.waitTurnId,
+      disposition: peek.disposition,
+    });
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(1);
+    expect(episodeKey).toBeNull();
   });
 });

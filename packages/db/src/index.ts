@@ -96684,19 +96684,26 @@ export async function moveChildIdleResultToCurrentEpisode(
   });
 }
 
-/** The session's parent, or null for a top-level (or absent) session. */
-export async function sessionParentSessionId(
+/** The session's parent (null for a top-level or absent session) and the
+ * turn whose input wait it still holds, if any. */
+export async function sessionParentAndInputWait(
   db: Database,
   workspaceId: string,
   sessionId: string,
-): Promise<string | null> {
+): Promise<{ parentSessionId: string | null; inputWaitTurnId: string | null }> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
-      .select({ parentSessionId: schema.sessions.parentSessionId })
+      .select({
+        parentSessionId: schema.sessions.parentSessionId,
+        inputWaitTurnId: schema.sessions.inputWaitTurnId,
+      })
       .from(schema.sessions)
       .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
       .limit(1);
-    return row?.parentSessionId ?? null;
+    return {
+      parentSessionId: row?.parentSessionId ?? null,
+      inputWaitTurnId: row?.inputWaitTurnId ?? null,
+    };
   });
 }
 
