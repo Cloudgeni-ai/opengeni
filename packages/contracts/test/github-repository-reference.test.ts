@@ -232,6 +232,20 @@ describe("githubRepositoryReferencesInText", () => {
         10,
       ).map((r) => [r.key, r.tree]),
     ).toEqual([["acme/widget", "feature(foo)"]]);
+    // A closed link keeps trailing punctuation in its branch; prose drops it.
+    expect(
+      githubRepositoryReferencesInText(
+        "[branch](https://github.com/acme/widget/tree/release!) and https://github.com/acme/other/tree/dev!",
+        10,
+      ).map((r) => r.tree),
+    ).toEqual(["release!", "dev"]);
+    // A branch link whose branch can't be decoded names nothing.
+    expect(
+      githubRepositoryReferencesInText(
+        "https://github.com/acme/widget/tree/%FF and [b](https://github.com/acme/other/tree/%E0%A4)",
+        10,
+      ),
+    ).toEqual([]);
     // A branch link keeps its ref.
     expect(
       githubRepositoryReferencesInText("https://github.com/acme/app/tree/release/2026", 10).map(

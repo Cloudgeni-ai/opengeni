@@ -80,6 +80,8 @@ export function parseGitHubRepositoryReference(value: string): GitHubRepositoryR
     if (!owner || !name) return null;
     const treePath = kind === "tree" ? after.filter(Boolean) : [];
     const tree = treePath.length ? decoded(treePath.join("/")) : null;
+    // A branch link whose branch can't be read names nothing, not the repository.
+    if (treePath.length && tree === null) return null;
     return reference(owner, name, tree);
   }
   const bare = /^([^/\s]+)\/([^/\s]+?)\/?$/u.exec(trimmed);
@@ -224,7 +226,10 @@ export function githubRepositoryReferencesInText(
     }
     // In prose, a bracket or quote ends the link; a closed link keeps them.
     const end = closed < 0 ? whole.search(LINK_END) : -1;
-    const link = withoutTrailingPunctuation(end < 0 ? whole : whole.slice(0, end));
+    // Trailing sentence punctuation ends a link in prose; a closed link keeps it
+    // (a branch may end in `!`).
+    const link =
+      closed >= 0 ? whole : withoutTrailingPunctuation(end < 0 ? whole : whole.slice(0, end));
     // Scanning goes on after the link: right at the closer, so a link just
     // after it is found.
     urls.lastIndex = at + Math.max(whole.length, 1);

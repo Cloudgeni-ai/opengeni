@@ -143,6 +143,19 @@ describe("repositories a message names", () => {
     expect(
       await select("https://github.com/codefreezefi/registration/tree/nope/src", [], deps([])),
     ).toEqual([]);
+    // Regression (workspace review): a branch that can't be decoded attaches
+    // nothing, not the default branch.
+    expect(await select("https://github.com/codefreezefi/registration/tree/%FF")).toEqual([]);
+    // Regression (workspace review): a closed link keeps a branch's trailing `!`.
+    expect(
+      (
+        await select(
+          "[b](https://github.com/codefreezefi/registration/tree/release!)",
+          [],
+          deps(["release", "release!"]),
+        )
+      ).map((r) => r.ref),
+    ).toEqual(["release!"]);
   });
 
   test("without github:use nothing is looked up", async () => {
