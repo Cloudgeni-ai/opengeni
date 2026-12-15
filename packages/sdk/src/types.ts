@@ -6163,6 +6163,13 @@ export type OrganizationPrivacySettings = {
    * no limit. Work paid by their own model plans or keys doesn't count.
    */
   personalWorkspaceMonthlyCredits: number | null;
+  /**
+   * How usage that spends no Opengeni credits (own model plans or keys, or
+   * models the deployment pays for where credits aren't billed) counts in a
+   * Personal workspace without a budget of its own: "list_price" at list
+   * price, "ignore" credits only. Older servers omit it: credits only.
+   */
+  personalWorkspaceUnbilledUsage?: "ignore" | "list_price";
   /** Whether admins see that other people's Only me schedules exist, and can pause them. */
   adminsSeePrivateSchedules: boolean;
   limits: {
@@ -6185,6 +6192,8 @@ export type UpdateOrganizationPrivacySettingsRequest = {
   personalWorkspaces?: boolean;
   /** USD micros a month per person; null removes the limit. */
   personalWorkspaceMonthlyCredits?: number | null;
+  /** "list_price" also counts usage that spends no credits; "ignore" counts only credits. */
+  personalWorkspaceUnbilledUsage?: "ignore" | "list_price";
 };
 
 /**

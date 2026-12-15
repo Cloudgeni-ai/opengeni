@@ -27942,6 +27942,7 @@
         "$.membersConnectOwnMachines": "boolean!",
         "$.organizationId": "string!",
         "$.personalWorkspaceMonthlyCredits": "integer! null",
+        "$.personalWorkspaceUnbilledUsage": "ref(UnbilledUsageMetering)?",
         "$.personalWorkspaces": "boolean!",
         "$.updatedAt": "string! null"
       }
@@ -37534,6 +37535,7 @@
         "$.defaultVisibility": "ref(SessionVisibility)?",
         "$.membersConnectOwnMachines": "boolean?",
         "$.personalWorkspaceMonthlyCredits": "integer? null",
+        "$.personalWorkspaceUnbilledUsage": "ref(UnbilledUsageMetering)?",
         "$.personalWorkspaces": "boolean?"
       }
     },
@@ -40786,6 +40788,7 @@
         "$.members[]": "ref(MemberAllowanceUsage)",
         "$.nextCursor": "string! null",
         "$.period": "ref(UsageAllowanceWindow)!",
+        "$.unbilledUsage": "ref(UnbilledUsageMetering)?",
         "$.unit": "const?=[\"\\\"usd_micros\\\"\"]",
         "$.workspace": "ref(WorkspaceAllowanceUsage)!"
       }
