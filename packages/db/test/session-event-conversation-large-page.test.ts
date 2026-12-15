@@ -181,10 +181,12 @@ async function overBudgetReport(label: string, root: Plan, budget: number): Prom
       s.last_vacuum, s.last_autovacuum, s.last_analyze, s.last_autoanalyze
     from pg_class c join pg_stat_user_tables s on s.relid = c.oid
     where c.relname in ('session_events', 'sessions') order by c.relname`;
+  // Backends holding a snapshot, which keeps dead versions in the tables.
   const backends = await shared.admin<Record<string, unknown>[]>`
     select backend_type, state, backend_xmin::text as xmin, left(query, 80) as query
     from pg_stat_activity
-    where datname = current_database() and pid <> pg_backend_pid()`;
+    where datname = current_database() and pid <> pg_backend_pid()
+      and backend_xmin is not null`;
   return [
     `${label}: ${planBlocks(root)} blocks, budget ${budget}`,
     ...planBreakdown(root),
