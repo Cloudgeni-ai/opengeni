@@ -89,12 +89,14 @@ export function parseGitHubRepositoryReference(value: string): GitHubRepositoryR
 // A github.com link without a scheme, not part of another host
 // (`notgithub.com`, `gist.github.com`), path or word.
 const LINK_IN_TEXT = /(?<![\w.@/-])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s<>()[\]{}"'`|]+/giu;
-// Any link with a scheme, up to the next whitespace. A link to github.com
-// (with any port or user) names its repository; one to another host names
-// nothing, even where its path or query holds `github.com/owner/name`.
-// Two links joined by a comma or semicolon are two links.
-const URL_IN_TEXT =
-  /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:(?![,;][A-Za-z][A-Za-z0-9+.-]*:\/\/)\S)+/gu;
+// Where a link with a scheme starts. In prose it runs to the next whitespace
+// (URL_IN_PROSE). A link to github.com (with any port or user) names its
+// repository; one to another host names nothing, even where its path or
+// query holds `github.com/owner/name`.
+const URL_IN_TEXT = /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\//gu;
+// A link in prose, from its start: two links joined by a comma or semicolon
+// are two links.
+const URL_IN_PROSE = /(?:(?![,;][A-Za-z][A-Za-z0-9+.-]*:\/\/)\S)+/uy;
 // Where a link in prose ends: brackets, quotes and the like.
 const LINK_END = /[<>()[\]{}"'`|]/u;
 // A link opened by one of these ends where it closes: a Markdown destination
@@ -109,6 +111,13 @@ const LINK_CLOSERS: Readonly<Record<string, string>> = {
 };
 // A fully qualified host may end in a dot (`github.com.`).
 const GITHUB_HOST = /^(?:www\.)?github\.com\.?$/iu;
+
+/** `value` without trailing sentence punctuation, which is not part of a link or name. */
+function withoutTrailingPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && ".,;:!?".includes(value[end - 1]!)) end -= 1;
+  return end === value.length ? value : value.slice(0, end);
+}
 
 /** The github.com link `link` is, as `github.com/<path>`, or null for any other host. */
 function githubLinkPath(link: string): string | null {
@@ -130,14 +139,25 @@ const BARE_IN_TEXT =
 // and `>` quoted lines. A bare name there is something pasted or quoted, not
 // a request; a full link there still counts.
 const CODE_OR_QUOTE = /```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]+`|^[ \t]*>[^\n]*/gmu;
+// Only the start of a long text is read: a person names repositories early,
+// and at most a few are used.
+const MAX_SCANNED_TEXT = 65_536;
+// Where a link's opener closes is looked for this far at most; a longer
+// link reads as one in prose.
+const MAX_CLOSED_LINK = 2_048;
 
-/** Where the link `text` ends when its opener closes with `closer`: nested pairs of `(` count. */
-function closingIndex(text: string, closer: string): number {
-  if (closer !== ")") return text.indexOf(closer);
+/**
+ * Where the link at `from` ends when its opener closes with `closer`, looking
+ * before `to`; -1 when it doesn't close there. Nested pairs of `(` count.
+ */
+function closingIndex(text: string, from: number, to: number, closer: string): number {
   let depth = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === "(") depth += 1;
-    else if (text[index] === ")") {
+  for (let index = from; index < to; index += 1) {
+    const char = text[index];
+    if (closer !== ")") {
+      if (char === closer) return index;
+    } else if (char === "(") depth += 1;
+    else if (char === ")") {
       if (depth === 0) return index;
       depth -= 1;
     }
@@ -154,9 +174,10 @@ function closingIndex(text: string, closer: string): number {
  * covers it, so `and/or` or `src/app` attach nothing.
  */
 export function githubRepositoryReferencesInText(
-  text: string,
+  fullText: string,
   limit = 5,
 ): GitHubRepositoryReference[] {
+  const text = fullText.length > MAX_SCANNED_TEXT ? fullText.slice(0, MAX_SCANNED_TEXT) : fullText;
   const found = new Map<string, { at: number; reference: GitHubRepositoryReference }>();
   const add = (at: number, candidate: GitHubRepositoryReference | null) => {
     if (!candidate) return;
@@ -165,57 +186,76 @@ export function githubRepositoryReferencesInText(
     if (!existing) found.set(candidate.key, { at, reference: candidate });
     else if (!existing.reference.tree && candidate.tree) existing.reference = candidate;
   };
-  const links: Array<[number, number]> = [];
-  // Other hosts' links: nothing inside one names a repository.
-  const elsewhere: Array<[number, number]> = [];
-  const inside = (spans: Array<[number, number]>, at: number) =>
-    spans.some(([start, end]) => at >= start && at < end);
+  // Positions inside a link already read (github.com or, where nothing names a
+  // repository, another host's), and inside code or a quote.
+  const taken = new Uint8Array(text.length);
+  const quoted = new Uint8Array(text.length);
+  const mark = (spans: Uint8Array, start: number, end: number) =>
+    spans.fill(1, start, Math.min(end, text.length));
   const urls = new RegExp(URL_IN_TEXT.source, URL_IN_TEXT.flags);
+  const prose = new RegExp(URL_IN_PROSE.source, URL_IN_PROSE.flags);
+  const runEnd = /\S*/uy;
+  let runStart = -1;
+  let runStop = -1;
   for (let match = urls.exec(text); match; match = urls.exec(text)) {
     const at = match.index;
     const closer = LINK_CLOSERS[text[at - 1] ?? ""];
-    // A link its opener closes (a Markdown destination, `<link>`, a quoted
-    // link) is everything up to that closer, commas and brackets included.
-    const run = /^\S*/u.exec(text.slice(at))![0];
-    const closed = closer === undefined ? -1 : closingIndex(run, closer);
-    // The whole link: up to where its opener closes, or the next whitespace.
-    const whole = closed < 0 ? match[0] : run.slice(0, closed);
+    let closed = -1;
+    if (closer !== undefined) {
+      // A link its opener closes (a Markdown destination, `<link>`, a quoted
+      // link) is everything up to that closer, commas and brackets included.
+      // Each whitespace-free run is measured once.
+      if (at < runStart || at >= runStop) {
+        runEnd.lastIndex = at;
+        runEnd.exec(text);
+        runStart = at;
+        runStop = runEnd.lastIndex;
+      }
+      const stop = Math.min(runStop, at + MAX_CLOSED_LINK);
+      const index = closingIndex(text, at, stop, closer);
+      closed = index < 0 ? -1 : index - at;
+    }
+    // The whole link: up to where its opener closes, or as read in prose.
+    let whole: string;
+    if (closed >= 0) whole = text.slice(at, at + closed);
+    else {
+      prose.lastIndex = at;
+      whole = prose.exec(text)?.[0] ?? match[0];
+    }
     // In prose, a bracket or quote ends the link; a closed link keeps them.
     const end = closed < 0 ? whole.search(LINK_END) : -1;
-    // Trailing sentence punctuation is not part of the link.
-    const link = (end < 0 ? whole : whole.slice(0, end)).replace(/[.,;:!?]+$/u, "");
-    // Scanning goes on after the closer, so a link right after it is found.
-    if (closed >= 0) urls.lastIndex = at + Math.max(whole.length, 1);
+    const link = withoutTrailingPunctuation(end < 0 ? whole : whole.slice(0, end));
+    // Scanning goes on after the link: right at the closer, so a link just
+    // after it is found.
+    urls.lastIndex = at + Math.max(whole.length, 1);
     const path = githubLinkPath(link);
     if (path === null) {
-      elsewhere.push([at, at + whole.length]);
+      mark(taken, at, at + whole.length);
       continue;
     }
-    links.push([at, at + link.length]);
+    mark(taken, at, at + link.length);
     add(at, parseGitHubRepositoryReference(path));
   }
   for (const match of text.matchAll(LINK_IN_TEXT)) {
     const at = match.index ?? 0;
-    if (inside(links, at) || inside(elsewhere, at)) continue;
-    links.push([at, at + match[0].length]);
-    // Trailing sentence punctuation is not part of the link.
-    add(at, parseGitHubRepositoryReference(match[0].replace(/[.,;:!?]+$/u, "")));
+    if (taken[at]) continue;
+    mark(taken, at, at + match[0].length);
+    add(at, parseGitHubRepositoryReference(withoutTrailingPunctuation(match[0])));
   }
   for (const match of text.matchAll(SSH_IN_TEXT)) {
     const at = match.index ?? 0;
-    if (inside(links, at) || inside(elsewhere, at)) continue;
-    links.push([at, at + match[0].length]);
-    add(at, parseGitHubRepositoryReference(match[1]!.replace(/[.,;:!?]+$/u, "")));
+    if (taken[at]) continue;
+    mark(taken, at, at + match[0].length);
+    add(at, parseGitHubRepositoryReference(withoutTrailingPunctuation(match[1]!)));
   }
-  const quoted: Array<[number, number]> = [];
   for (const match of text.matchAll(CODE_OR_QUOTE)) {
     const at = match.index ?? 0;
-    quoted.push([at, at + match[0].length]);
+    mark(quoted, at, at + match[0].length);
   }
   for (const match of text.matchAll(BARE_IN_TEXT)) {
     const at = match.index ?? 0;
-    if (inside(links, at) || inside(quoted, at) || inside(elsewhere, at)) continue;
-    add(at, parseGitHubRepositoryReference(match[1]!.replace(/[.,;:!?]+$/u, "")));
+    if (taken[at] || quoted[at]) continue;
+    add(at, parseGitHubRepositoryReference(withoutTrailingPunctuation(match[1]!)));
   }
   return [...found.values()]
     .sort((left, right) => left.at - right.at)

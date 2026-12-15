@@ -239,4 +239,26 @@ describe("githubRepositoryReferencesInText", () => {
       ),
     ).toEqual(["release/2026"]);
   });
+
+  test("reads a long text of links glued together in linear time", () => {
+    const glued = [
+      "(https://e.example/a)".repeat(50_000),
+      "https://e.example/a,".repeat(50_000),
+      "(https://e.example/a,".repeat(50_000),
+      `https://e.example/${".".repeat(1_000_000)}x`,
+      `[x](https://e.example/${"(".repeat(1_000_000)}`,
+    ];
+    for (const text of glued) {
+      const started = performance.now();
+      expect(githubRepositoryReferencesInText(`${text} acme/app`, 10)).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }
+    // A repository named early in a long message is still found.
+    expect(
+      githubRepositoryReferencesInText(
+        `see https://github.com/acme/app ${"(https://e.example/a)".repeat(50_000)}`,
+        10,
+      ).map((r) => r.key),
+    ).toEqual(["acme/app"]);
+  });
 });
