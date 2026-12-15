@@ -30,6 +30,7 @@ import {
 import { eventMatchesTrigger } from "./matching";
 import {
   McpEventSourceUnavailableError,
+  ownerConnectionAccounts,
   ownerConnectionBindings,
   ownerConnectionCredential,
   ownerMcpServers,
@@ -159,6 +160,12 @@ function isGmailServer(server: McpServerConfig): boolean {
   return isOfficialGmailMcpConfig(server.url, server.connectionRef);
 }
 
+/** The mailbox a Gmail sign-in recorded for its connection (lowercase), if any. */
+function recordedMailbox(metadata: Record<string, unknown>): string | null {
+  const email = metadata.gmailEmail ?? metadata.accountEmail;
+  return typeof email === "string" && email.includes("@") ? email.trim().toLowerCase() : null;
+}
+
 /**
  * A source's own connection, bound as it was before the operator moved
  * Gmail to another backend: to the deployment's and workspace's own Gmail
@@ -196,17 +203,25 @@ async function gmailApi(
       "Gmail is no longer added to this workspace",
     );
   }
-  const bindings = await ownerConnectionBindings(deps, owner, servers);
+  const { bindings, connections } = await ownerConnectionAccounts(deps, owner, servers);
   const { connectionId } = account;
   const mailbox = account.mailbox?.toLowerCase() ?? null;
   let binding = connectionId
     ? bindings.find((candidate) => candidate.connectionId === connectionId)
     : undefined;
   if (!binding && mailbox) {
-    [binding] = gmailAccountBindings(
-      bindings.filter((candidate) => accountIdentity(candidate).toLowerCase() === mailbox),
-      owner.workspaceId,
+    // The owner's sign-ins whose recorded mailbox is the source's, this
+    // workspace's own first. The mailbox is checked again before any mail is
+    // read (see `readGmailFeed`).
+    const ofMailbox = new Set(
+      connections
+        .filter((connection) => recordedMailbox(connection.metadata) === mailbox)
+        .map((connection) => connection.id),
     );
+    const candidates = bindings.filter((candidate) => ofMailbox.has(candidate.connectionId));
+    binding =
+      candidates.find((candidate) => candidate.originWorkspaceId === owner.workspaceId) ??
+      candidates[0];
   }
   if (!connectionId && !mailbox) {
     const accounts = gmailAccountBindings(bindings, owner.workspaceId);

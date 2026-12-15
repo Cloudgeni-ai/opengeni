@@ -6,6 +6,7 @@ import type { McpServerConfig, Settings } from "@opengeni/config";
 import {
   isNangoProviderDomain,
   stableJson,
+  type ConnectionMetadata,
   type McpConnectionAccountBinding,
 } from "@opengeni/contracts";
 import type { NangoProxyTransport } from "@opengeni/contracts/nango";
@@ -194,18 +195,32 @@ export async function ownerConnectionBindings(
   owner: EventSourceOwner,
   servers: McpServerConfig[],
 ): Promise<McpConnectionAccountBinding[]> {
+  return (await ownerConnectionAccounts(deps, owner, servers)).bindings;
+}
+
+/**
+ * `ownerConnectionBindings`, with the connections they were bound from (each
+ * binding's `connectionId` names one), for callers that need a connection's
+ * recorded account.
+ */
+export async function ownerConnectionAccounts(
+  deps: Pick<McpEventSourceClientDeps, "db">,
+  owner: EventSourceOwner,
+  servers: McpServerConfig[],
+): Promise<{ bindings: McpConnectionAccountBinding[]; connections: ConnectionMetadata[] }> {
   const visible = await visibleMcpAccountConnections(deps.db, {
     accountId: owner.accountId,
     workspaceId: owner.workspaceId,
     source: { kind: "subject", subjectId: owner.ownerSubjectId, accountId: owner.accountId },
   });
-  return mcpAccountBindingsFromVisibleConnections({
+  const bindings = mcpAccountBindingsFromVisibleConnections({
     accountId: owner.accountId,
     workspaceId: owner.workspaceId,
     subjectId: owner.ownerSubjectId,
     servers,
     connections: visible,
   });
+  return { bindings, connections: visible };
 }
 
 /**

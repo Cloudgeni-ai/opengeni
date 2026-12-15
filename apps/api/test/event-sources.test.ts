@@ -3723,6 +3723,7 @@ describe("Gmail event sources", () => {
   const CALENDAR_MCP = "https://calendarmcp.googleapis.com/mcp/v1";
   const NANGO_SECRET = "nango-secret-test";
   const NANGO_CONNECTION = "nango-connection-owner";
+  const NANGO_CONNECTION_AGAIN = "nango-connection-owner-again";
 
   type FakeMessage = {
     id: string;
@@ -3739,6 +3740,8 @@ describe("Gmail event sources", () => {
     let history = 100;
     let expiredBefore = 0;
     let revoked = false;
+    /** The mailbox Gmail reports through the Nango proxy, when not the fixture's. */
+    let nangoProfile: string | null = null;
     const messages: FakeMessage[] = [];
     const requests: string[] = [];
     /** Requests that came through the Nango proxy, and anything else seen. */
@@ -3766,14 +3769,17 @@ describe("Gmail event sources", () => {
       if (viaNango) proxied.push(path);
       const signedIn = viaNango
         ? headers.get("authorization") === `Bearer ${NANGO_SECRET}` &&
-          headers.get("connection-id") === NANGO_CONNECTION &&
+          [NANGO_CONNECTION, NANGO_CONNECTION_AGAIN].includes(headers.get("connection-id") ?? "") &&
           headers.get("provider-config-key") === "google-mail"
         : headers.get("authorization") === `Bearer ${TOKEN}`;
       if (revoked || !signedIn) {
         return reply(401, { error: { message: "Invalid Credentials", status: "UNAUTHENTICATED" } });
       }
       if (path === "/profile") {
-        return reply(200, { emailAddress: MAILBOX, historyId: String(history) });
+        return reply(200, {
+          emailAddress: (viaNango ? nangoProfile : null) ?? MAILBOX,
+          historyId: String(history),
+        });
       }
       if (path === "/history") {
         const start = Number(url.searchParams.get("startHistoryId"));
@@ -3840,6 +3846,9 @@ describe("Gmail event sources", () => {
       },
       revoke(value: boolean) {
         revoked = value;
+      },
+      nangoSignsInAs(mailbox: string | null) {
+        nangoProfile = mailbox;
       },
     };
   }
@@ -4423,13 +4432,24 @@ describe("Gmail event sources", () => {
       expect(await trigger()).toMatchObject({ status: "active" });
 
       // The owner connecting the same mailbox through Nango, as their chats
-      // now use it, moves the source to it. Its account is checked once.
+      // now use it (here twice, so the two read alike but for when they were
+      // connected), moves the source to it. Its account is checked first: a
+      // sign-in that turns out to be another mailbox reads no mail.
       await f.connectNango(f.owner.subjectId);
+      await f.connectNango(f.owner.subjectId, MAILBOX, NANGO_CONNECTION_AGAIN);
+      f.gmail.nangoSignsInAs("someone-else@example.com");
       const before = f.gmail.requests.length;
+      await f.pump();
+      expect(f.gmail.requests.slice(before)).toEqual(["/profile"]);
+      expect(await trigger()).toMatchObject({
+        status: "blocked",
+        statusReasonCode: "account_changed",
+      });
+      // Once it is the mailbox, it reads; the check isn't repeated every read.
+      f.gmail.nangoSignsInAs(null);
       const profiles = () => f.gmail.requests.filter((path) => path === "/profile").length;
       await f.pump();
       const checked = profiles();
-      expect(f.gmail.requests.slice(before)).toContain("/profile");
       await f.pump();
       expect(profiles()).toBe(checked);
       expect(await trigger()).toMatchObject({ status: "active", statusReason: null });
