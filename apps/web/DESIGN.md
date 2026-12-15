@@ -780,7 +780,7 @@ way.
   placeholder give business examples too. A `?template=` link to either set opens in both.
 - **One model, on credits.** The simplified interface has no model choice.
   `simplifiedInterfaceModelPolicy` (`@opengeni/react/app/lib/simplified-interface-model`) names
-  GPT-6.1 Sol at medium reasoning among the credit-billed models, or the deployment default where
+  GPT-6.2 Sol at medium reasoning among the credit-billed models, or the deployment default where
   that model is not offered. App state pins the new-chat policy to it, so a default, a restored
   draft or a fallback cannot change it, and the request names the model explicitly. The composer,
   session and schedule pickers are not rendered, new schedules name the same policy instead of
