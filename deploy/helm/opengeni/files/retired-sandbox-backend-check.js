@@ -17,9 +17,15 @@ const workloads = (env.OPENGENI_UPGRADE_CHECK_WORKLOADS ?? "")
   .map((workload) => workload.trim())
   .filter(Boolean);
 for (const workload of workloads) {
-  // The catalog import Job has no override of its own; it gets `base`.
+  // The catalog import Job has no override of its own, and the migration Job
+  // only its separate migration Secret; otherwise they get `base`.
   const value = env[`OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_${workload.toUpperCase()}`] ?? base;
-  const label = workload === "catalog-import" ? "catalog import Job" : workload;
+  const label =
+    workload === "catalog-import"
+      ? "catalog import Job"
+      : workload === "migrations"
+        ? "migration Job"
+        : workload;
   if (value?.includes(expansion)) {
     console.error(
       `The ${label} sets OPENGENI_SANDBOX_BACKEND through Kubernetes variable expansion, which this check cannot resolve, so this release was not changed. Set it to a literal value, or read it with valueFrom from a ConfigMap or Secret key, then upgrade again.`,

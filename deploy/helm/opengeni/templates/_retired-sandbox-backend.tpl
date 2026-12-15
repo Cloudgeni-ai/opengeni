@@ -247,6 +247,17 @@ with no workload override. */ -}}
 {{- if and ($root.Values.catalogImport | default dict).enabled ($root.Values.api | default dict).enabled -}}
 {{- $workloads = append $workloads "catalog-import" -}}
 {{- end -}}
+{{- /* The standalone Job also checks a migration Job that runs after the
+rollout: it reads the same settings, then its own migration Secret when that is
+a separate (external) Secret, which wins. A migration Job that runs before the
+rollout checks its own environment instead. */ -}}
+{{- if and $inline ($root.Values.migrations | default dict).enabled ($root.Values.api | default dict).enabled -}}
+{{- $workloads = append $workloads "migrations" -}}
+{{- $migrationSecret := include "opengeni.migrationSecretName" $root -}}
+{{- if ne $migrationSecret (include "opengeni.secretName" $root) -}}
+{{- $env = append $env (dict "name" "OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_MIGRATIONS" "valueFrom" (dict "secretKeyRef" (dict "name" $migrationSecret "key" $key "optional" true))) -}}
+{{- end -}}
+{{- end -}}
 {{- if $workloads -}}
 {{- if $inline -}}
 {{- if $chartSecret -}}

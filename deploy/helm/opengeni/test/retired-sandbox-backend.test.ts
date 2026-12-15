@@ -889,6 +889,39 @@ describe("retired OpenSandbox backend", () => {
       },
     );
 
+    test.skipIf(!helm)(
+      "a post-upgrade migration hook: its own Secret is checked first",
+      async () => {
+        // The migration Job reads a separate migration Secret last, so that
+        // Secret decides for it; it would only fail after the rollout.
+        const values = [
+          ...offline,
+          "--set",
+          "secret.existingSecret=my-runtime",
+          "--set",
+          "migrations.secret.existingSecret=my-migrations",
+          ...migrationHook("post-install,post-upgrade"),
+        ];
+        const runtime = { OPENGENI_SANDBOX_BACKEND: "compute" };
+        const refused = await standaloneCheck(values, {
+          "Secret/my-runtime": runtime,
+          "Secret/my-migrations": { OPENGENI_SANDBOX_BACKEND: "opensandbox" },
+        });
+        expect(refused.code).not.toBe(0);
+        expect(refused.err).toContain(
+          "The migration Job would start with OPENGENI_SANDBOX_BACKEND=opensandbox",
+        );
+        for (const migrations of [{ OPENGENI_SANDBOX_BACKEND: "compute" }, { other: "x" }]) {
+          expect(
+            await standaloneCheck(values, {
+              "Secret/my-runtime": runtime,
+              "Secret/my-migrations": migrations,
+            }),
+          ).toEqual({ code: 0, err: "" });
+        }
+      },
+    );
+
     test.skipIf(!helm)("migrations off: the standalone hook checks the API", async () => {
       const values = [
         ...offline,

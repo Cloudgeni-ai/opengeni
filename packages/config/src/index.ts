@@ -7243,9 +7243,15 @@ export function assertUpgradeWorkloadsSandboxBackendNotRetired(
     env.OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_SECRET ??
     env.OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_CONFIG;
   for (const workload of workloads) {
-    // The catalog import Job has no override of its own; it gets `base`.
+    // The catalog import Job has no override of its own, and the migration Job
+    // only its separate migration Secret; otherwise they get `base`.
     const value = env[`OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_${workload.toUpperCase()}`] ?? base;
-    const label = workload === "catalog-import" ? "catalog import Job" : workload;
+    const label =
+      workload === "catalog-import"
+        ? "catalog import Job"
+        : workload === "migrations"
+          ? "migration Job"
+          : workload;
     if (value?.includes("$(")) {
       throw new Error(
         `The ${label} sets OPENGENI_SANDBOX_BACKEND through Kubernetes variable expansion, ` +
