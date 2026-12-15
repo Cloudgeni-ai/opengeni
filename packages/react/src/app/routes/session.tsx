@@ -3937,9 +3937,10 @@ function SessionChatPane(props: {
       ) : null,
     [showPurchasePrompts, context.client, workspaceAccountId, props.session.id],
   );
-  // The card added from this chat is verified: the chat continues from here,
-  // whether or not the refused step is on the page (a chat opened again on the
-  // way back from adding the card may not show it).
+  // The card added from this chat is verified: the chat continues from the
+  // row above the composer, whatever the conversation shows (a chat opened
+  // again on the way back from adding the card may not show the refused step,
+  // or anything at all).
   const cardContinue = showPurchasePrompts ? (
     <SessionCardContinue
       key={props.session.id}
@@ -5090,7 +5091,6 @@ function SessionChatPane(props: {
                                   {/* Recovery follows the failed request, only in the latest history window.
                         Credit exhaustion also surfaces on idle sessions. */}
                                   {failureRecovery}
-                                  {cardContinue}
                                   {/* The pause's other approvals stay up while a decision
                         resumes the turn: deciding them never waits for it. */}
                                   {pinnedConnectionCard ? (
@@ -5306,6 +5306,9 @@ function SessionChatPane(props: {
             <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
               {/* On a phone the retry notice joins the row, so the chips float above it. */}
               {phoneTouch ? modelRecoveryNotice : null}
+              {/* Here, not in the conversation: it continues (and offers
+              Continue) even while the conversation shows nothing. */}
+              {cardContinue}
               <SessionAdmissionNotice
                 key={`${props.session.workspaceId}:${props.session.id}`}
                 session={props.session}

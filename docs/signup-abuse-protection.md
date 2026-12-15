@@ -581,7 +581,8 @@ return is enough for it to continue: a card status read that fails
 afterwards changes nothing. The chat itself continues, not the refused
 step's row: a chat opened again after its turn settled reads that turn
 without its steps and may not show the row, and it still sends the message
-(or offers the saved Continue) at the end of the conversation. A host that shows no purchase prompts only says the sandbox is
+(or offers the saved Continue) in the row above the composer, even while
+the conversation shows nothing. A host that shows no purchase prompts only says the sandbox is
 unavailable.
 
 An agent acting as the owner (an app action the owner approves in a chat, or
