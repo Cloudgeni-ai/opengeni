@@ -412,6 +412,20 @@ BEGIN
 END $body$
 $create$, data_schema);
 
+  -- Whether a workspace's allowance counts its unbilled usage (queued kind
+  -- 'unbilled') under p_config, the policy the fold or read applies. The
+  -- one place that decides it, so usage of another kind can extend it.
+  -- Callers evaluate it once per workspace and policy, never per row.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_counts_unbilled(p_account uuid, p_workspace uuid, p_config jsonb)
+  RETURNS boolean
+  LANGUAGE sql STABLE
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+SELECT coalesce(p_config->>'unbilledUsage' = 'list_price', false)
+$body$
+$create$, data_schema);
+
   -- capture_usage_allowance_period with the writer's transaction time, which
   -- a fold applies on its behalf, and with the members that writer saw.
   -- p_revision is NULL for the live members, or the queued row's membership
@@ -840,7 +854,7 @@ BEGIN
   END IF;
   SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=p_workspace;
   cfg := saved.config;
-  list_price := coalesce(cfg->>'unbilledUsage'='list_price',false);
+  list_price := usage_allowance_counts_unbilled(p_account,p_workspace,cfg);
   cur_key := saved.active_period_key; cur_start := saved.active_start_at; cur_end := saved.active_end_at;
   SELECT watermark,edit_xid,edit_committed_at INTO wm,f_edit,f_seen
     FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
@@ -1208,7 +1222,7 @@ DECLARE
   result jsonb;
 BEGIN
   SELECT * INTO prior FROM opengeni_private.workspace_usage_allowances WHERE workspace_id = w AND account_id = a;
-  list_price := coalesce(prior.config->>'unbilledUsage'='list_price',false);
+  list_price := usage_allowance_counts_unbilled(a,w,prior.config);
   SELECT min(q.settled_at),coalesce(sum(q.amount),0) INTO tail_first,tail_total
     FROM opengeni_private.usage_allowance_pending q
     WHERE q.workspace_id=w AND q.data_schema=v_data_schema AND (q.kind='debit' OR list_price);
@@ -1508,6 +1522,7 @@ CREATE CONSTRAINT TRIGGER usage_allowance_edit_committed
   WHEN (NEW.edit_xid IS NOT NULL AND NEW.edit_committed_at IS NULL)
   EXECUTE FUNCTION count_workspace_allowance_debit();
 REVOKE ALL ON FUNCTION usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION usage_allowance_counts_unbilled(uuid, uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_effective_period(uuid, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capture_usage_allowance_period(uuid, uuid, jsonb, timestamp with time zone) FROM PUBLIC;

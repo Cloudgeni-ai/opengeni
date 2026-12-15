@@ -2162,6 +2162,7 @@ export const RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES = [
   // 2020: the allowance queue's fold and its owner-only helpers.
   "capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, bigint)",
   "usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone)",
+  "usage_allowance_counts_unbilled(uuid, uuid, jsonb)",
   "usage_allowance_fold_mark(uuid, uuid, timestamp with time zone)",
   "usage_allowance_prune_rosters(uuid, uuid)",
   "usage_allowance_settlement_horizon(uuid, interval)",
@@ -2204,6 +2205,8 @@ export const RUNTIME_TARGET_SCHEMA_INVOKER_ROUTINES = [
   "nango_affected_connections(text)",
   CLAUDE_SNAPSHOT_VALIDATOR_ROUTINE,
   "usage_allowance_period(jsonb, timestamp with time zone)",
+  // 2020: whether a policy counts unbilled usage, for the fold and the read.
+  "usage_allowance_counts_unbilled(uuid, uuid, jsonb)",
   "validate_usage_allowance_config(jsonb)",
   "validate_usage_allowance_rule(jsonb)",
   "guard_slack_file_upload_operation()",

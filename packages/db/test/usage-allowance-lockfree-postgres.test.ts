@@ -2240,6 +2240,28 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     });
   });
 
+  test("whether a policy counts unbilled usage is one owner-only helper's decision", async () => {
+    const [shape] = await shared.admin`select p.prosecdef as definer,p.provolatile as volatility,
+        has_function_privilege('opengeni_app',p.oid,'EXECUTE') as runtime_execute
+      from pg_proc p where p.oid='usage_allowance_counts_unbilled(uuid,uuid,jsonb)'::regprocedure`;
+    expect(shape).toEqual({ definer: false, volatility: "s", runtime_execute: false });
+    const cases: Array<[string | null, boolean]> = [
+      [null, false],
+      ["{}", false],
+      ['{"unbilledUsage":null}', false],
+      ['{"unbilledUsage":"ignore"}', false],
+      ['{"unbilledUsage":"list_price"}', true],
+      ['{"unbilledUsage":"LIST_PRICE"}', false],
+      ['{"unbilledUsage":["list_price"]}', false],
+      ['{"period":"monthly","includedCredits":100,"unbilledUsage":"list_price"}', true],
+    ];
+    for (const [config, counts] of cases) {
+      const [row] = await shared.admin`select usage_allowance_counts_unbilled(
+        ${crypto.randomUUID()}::uuid,${crypto.randomUUID()}::uuid,${config}::text::jsonb) as counts`;
+      expect([config, row!.counts]).toEqual([config, counts]);
+    }
+  });
+
   test("a queue of only unbilled usage the policy ignores folds away without a failure", async () => {
     const scope = await fixture(1_000);
     await setWorkspaceAllowance(app.db, {
