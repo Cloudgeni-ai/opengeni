@@ -289,9 +289,26 @@ export function requireMatchingCodemodeCatalog(
   return catalog;
 }
 
+/**
+ * How long a Codemode request waits for its attempt's catalog. A sandbox
+ * command may start before the attempt's remote tool lists are in (it no
+ * longer waits for them), so its first `ogtool` call can arrive before the
+ * worker has stored the catalog. It waits here, while its attempt is still the
+ * active one, instead of failing.
+ * The wait stays under the 30 s request timeout of both Codemode clients
+ * (TypeScript and the Connected Machine agent), so a slow catalog still gets
+ * the retryable not-ready answer rather than a client timeout.
+ */
+export const CODEMODE_CATALOG_WAIT = {
+  timeoutMs: 25_000,
+  firstPollMs: 150,
+  maxPollMs: 500,
+};
+
 export async function requireActiveCodemodeCatalog(
   deps: ApiRouteDeps,
   grant: AccessGrant,
+  wait: { timeoutMs: number; firstPollMs: number; maxPollMs: number } = CODEMODE_CATALOG_WAIT,
 ): Promise<{
   authority: CodemodeGrantAuthority;
   catalog: AttemptToolCatalog;
@@ -304,29 +321,39 @@ export async function requireActiveCodemodeCatalog(
     operation: "session.codemode.call",
     surface: "codemode",
   });
-  const active = await getActiveSessionTurnForExecution(
-    deps.db,
-    authority.workspaceId,
-    authority.sessionId,
-  );
-  if (
-    !active ||
-    active.status !== "running" ||
-    active.id !== authority.turnId ||
-    active.activeAttemptId !== authority.attemptId ||
-    active.executionGeneration !== authority.executionGeneration
-  ) {
-    throw new CodemodeAuthorityError("inactive_attempt");
-  }
-  const catalog = requireMatchingCodemodeCatalog(
-    authority,
-    await getAttemptToolCatalog(deps.db, {
+  const deadline = Date.now() + wait.timeoutMs;
+  let pollMs = wait.firstPollMs;
+  while (true) {
+    const active = await getActiveSessionTurnForExecution(
+      deps.db,
+      authority.workspaceId,
+      authority.sessionId,
+    );
+    if (
+      !active ||
+      active.status !== "running" ||
+      active.id !== authority.turnId ||
+      active.activeAttemptId !== authority.attemptId ||
+      active.executionGeneration !== authority.executionGeneration
+    ) {
+      throw new CodemodeAuthorityError("inactive_attempt");
+    }
+    const stored = await getAttemptToolCatalog(deps.db, {
       accountId: authority.accountId,
       workspaceId: authority.workspaceId,
       attemptId: authority.attemptId,
-    }),
-  );
-  return { authority, catalog, turn: active };
+    });
+    // Still not stored at the deadline: the same retryable not-ready answer as before.
+    if (stored || Date.now() + pollMs > deadline) {
+      return {
+        authority,
+        catalog: requireMatchingCodemodeCatalog(authority, stored),
+        turn: active,
+      };
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    pollMs = Math.min(wait.maxPollMs, pollMs * 2);
+  }
 }
 
 export async function submitAndDispatchCodemodeCall(

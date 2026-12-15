@@ -63,6 +63,8 @@ import {
   createFirstPartyInteractionAttemptToolDefinitions,
   createFirstPartyInteractionRequestTargetReader,
   mcpToolDisplayMetadata,
+  PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES,
+  processMcpToolListCache,
   sideFeatureRouteRunnable,
   skillInstructionsBody,
   toolFamilyForCatalogIdentity,
@@ -124,6 +126,7 @@ import {
 import { withFirstPartyTools } from "../goals";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
 import {
+  recordMcpToolListCacheLookup,
   recordSkillCheckout,
   recordSkillRead,
   recordToolPreparationPhase,
@@ -1774,6 +1777,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
             backend: activeSandboxBackend ?? groupBoxBackend,
           });
         },
+        // Remote servers' tool lists are kept across this worker's turns.
+        mcpToolListCache: processMcpToolListCache,
+        onMcpToolListCacheLookup: (outcome) => recordMcpToolListCacheLookup(observability, outcome),
         onAttemptToolCatalog: async (catalog) => {
           await persistAttemptToolCatalog(db, catalog);
         },
@@ -1887,6 +1893,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     preparationIndependentToolNames: [
       ...titleToolPlan.preparationIndependentToolNames,
       "skill_read",
+      ...PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES,
     ],
     codeSearchAvailable: codeSearchTools.length > 0,
     promptToolAvailability:
