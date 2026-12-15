@@ -36,6 +36,8 @@ import {
   isSessionCompactionRequested,
   sessionCompactionRequestTrigger,
   hasPendingSteerForTurn,
+  hasPendingTurnAdditionForTurn,
+  absorbPendingTurnAdditions,
   nextSessionHistoryPosition,
   persistModelContextSnapshot,
   ModelContextSnapshotContentCache,
@@ -1054,6 +1056,14 @@ export async function runTurnStreamAttempt(
   // Set when the stream ended for a Steer, at a step boundary or by cutting
   // the model request short; the stream is then settled as a handover.
   let steerHandover = false;
+  // Set when the stream ended at a model-step boundary because a message
+  // sent with `add_or_send` waits for this turn: it is taken into the history
+  // below and the same turn continues. Nothing is cut short for it.
+  let additionHandover = false;
+  // Set when taking additions in found none (they were withdrawn or moved in
+  // between): the next model request goes out before additions are read
+  // again, so a stale read can never keep the turn from sampling.
+  let skipNextAdditionRead = false;
   // Set when the stream ended because a model response had no text and no
   // tool call; the turn then gets one reply reminder, never a re-sample loop.
   let contentlessResponseHandover = false;
@@ -1066,12 +1076,14 @@ export async function runTurnStreamAttempt(
     // lost, or between claim and the first request, is read before any
     // further inference.
     const checkSteer = options.yieldToSteer === true && yieldsToSteer;
+    const checkAdditions = checkSteer && !skipNextAdditionRead;
+    if (checkSteer) skipNextAdditionRead = false;
     // The checks are independent, so they run together; this sits on the
     // critical path of every model call. All of them settle before any outcome
     // is reported, and failures surface in the original order (durable
     // history, subscription source, usage, then a pending Steer), so a refusal
     // is the same one the sequential checks would have produced.
-    const [history, source, usage, pendingSteer] = await Promise.allSettled([
+    const [history, source, usage, pendingSteer, pendingAddition] = await Promise.allSettled([
       historySink.reconcileConversationTruth({ requireDurable: true }),
       revalidatePlacedSubscriptionCore(db, providerTurn),
       ensureRunAllowedBetweenModelCalls({
@@ -1092,6 +1104,14 @@ export async function runTurnStreamAttempt(
       }),
       checkSteer
         ? hasPendingSteerForTurn(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: activeTurnId,
+          })
+        : Promise.resolve(false),
+      checkAdditions
+        ? hasPendingTurnAdditionForTurn(db, {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
             sessionId: input.sessionId,
@@ -1124,6 +1144,13 @@ export async function runTurnStreamAttempt(
       steerHandover = true;
       throw new ModelStepHandover("steer");
     }
+    if (pendingAddition.status === "rejected") throw pendingAddition.reason;
+    if (pendingAddition.value) {
+      // Same boundary as a Steer, but the turn keeps going: the waiting
+      // messages are appended to its history and the next request reads them.
+      additionHandover = true;
+      throw new ModelStepHandover("addition");
+    }
     // The watch noticed a Steer that, read again just now, no longer waits
     // (withdrawn, or the automation run that steered was paused). Listen
     // again, or every later request would be cut short at once.
@@ -1134,11 +1161,17 @@ export async function runTurnStreamAttempt(
   );
   const runStreamAttempt = async (options: {
     requireTerminalModelResponse: boolean;
-  }): Promise<RunAgentTurnResult | "reply_nudge" | "resume_after_withdrawn_handover"> => {
+  }): Promise<
+    | RunAgentTurnResult
+    | "reply_nudge"
+    | "resume_after_withdrawn_handover"
+    | "resume_after_turn_addition"
+  > => {
     if (!runInput) {
       throw new Error("Run input was not prepared");
     }
     steerHandover = false;
+    additionHandover = false;
     contentlessResponseHandover = false;
     let compactionHandover: Error | undefined;
     // Keep the fence in step with a Steer the watch already noticed.
@@ -2705,8 +2738,10 @@ export async function runTurnStreamAttempt(
       options.requireTerminalModelResponse &&
       !eventing.preparedTools?.inputWaitYield?.yielded &&
       // A handover to a Steer deliberately ends this stream before its
-      // first request; it is settled below, not recovered.
+      // first request; it is settled below, not recovered. So does taking in
+      // an added message.
       !steerHandover &&
+      !additionHandover &&
       eventing.stream.interruptions.length === 0 &&
       modelResponseState.responseCount === responseCountBeforeStream
     ) {
@@ -3152,6 +3187,30 @@ export async function runTurnStreamAttempt(
       control.turnMetricOutcome = "cancelled";
       control.activityStatus = "idle";
       return claimedResult({ status: "idle" });
+    }
+    if (additionHandover) {
+      // Model-call admission found messages sent with `add_or_send` waiting
+      // for this turn and ended the stream before the next request left the
+      // worker; every event of the completed step was consumed above. Make
+      // the step durable as the Steer handover does, then append the messages
+      // after it (the cached prefix is unchanged) and continue the same turn.
+      // Its approvals, questions and status are untouched.
+      await historySink.reconcileConversationTruth({ requireDurable: true });
+      await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
+      await finalizeTurnOpStreamOps();
+      await flushHeldSessionUsageReceipts(db, input.sessionId);
+      const taken = await absorbPendingTurnAdditions(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        executionGeneration: attempt.executionGeneration,
+        attemptId: input.attemptId,
+      });
+      if (taken.fenced) throw new TurnAttemptFencedError("turn ended before adding a message");
+      if (taken.absorbed === 0) skipNextAdditionRead = true;
+      await prepareRunAttemptInput();
+      return "resume_after_turn_addition";
     }
     // A goal completion that carried a reply ends the turn at the tool
     // boundary like a wait, but that reply is the turn's final answer: it
@@ -3640,7 +3699,13 @@ export async function runTurnStreamAttempt(
         const result = await runStreamAttempt({
           requireTerminalModelResponse: retriedAfterCompaction,
         });
-        if (result === "reply_nudge" || result === "resume_after_withdrawn_handover") continue;
+        if (
+          result === "reply_nudge" ||
+          result === "resume_after_withdrawn_handover" ||
+          result === "resume_after_turn_addition"
+        ) {
+          continue;
+        }
         if (retriedAfterCompaction) {
           observability.info("context compaction recovery succeeded after in-activity retry", {
             sessionId: input.sessionId,

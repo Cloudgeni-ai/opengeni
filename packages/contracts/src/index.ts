@@ -4650,7 +4650,8 @@ export const TurnInitiatorContext = /* @__PURE__ */ defineSchema(() =>
 );
 export type TurnInitiatorContext = z.infer<typeof TurnInitiatorContext>;
 
-const reservedServiceTurnInitiatorContextKeys = new Set([
+/** Initiator context keys only Opengeni writes; they carry provenance and authority. */
+export const reservedServiceTurnInitiatorContextKeys: ReadonlySet<string> = new Set([
   "backfill",
   "credentialRestriction",
   "label",
@@ -12012,6 +12013,26 @@ export const SessionPromptDelivery = /* @__PURE__ */ defineSchema(() =>
   z.enum(["send", "steer", "steer_or_send"]),
 );
 export type SessionPromptDelivery = z.infer<typeof SessionPromptDelivery>;
+
+/**
+ * Deliveries the Steer route accepts. Besides Steer's own two, `add_or_send`
+ * adds the message to the running turn without replacing it: the message is
+ * accepted as an ordinary queued Send (same permission, same receipt action)
+ * that the running turn reads at its next model step, after the step in
+ * flight finishes. The running turn keeps going, with its pending approvals
+ * and questions untouched. The response's `turn` is the message's own turn:
+ * when the running turn reads it, that turn ends `superseded` with
+ * `targetTurnId` naming the running turn (and `metadata.delivery: "add"`,
+ * `metadata.addToTurnId`); when the running turn ends first, the message runs
+ * as its own next turn, exactly like a Send. With no running turn, or when
+ * the running turn was started by someone else or with other settings,
+ * resources or authority, it is an ordinary Send. It never steers, resumes a
+ * paused chat or takes over a wait.
+ */
+export const SteerSessionMessageDelivery = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["steer", "steer_or_send", "add_or_send"]),
+);
+export type SteerSessionMessageDelivery = z.infer<typeof SteerSessionMessageDelivery>;
 
 /**
  * Submit one exact established-session draft. Content is repeated only as an
@@ -23331,9 +23352,11 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
       /**
        * `steer` (absent) always steers. `steer_or_send` steers only while a
        * turn runs or is about to start, and otherwise sends; see
-       * `SessionPromptDelivery`.
+       * `SessionPromptDelivery`. `add_or_send` adds the message to the
+       * running turn without replacing it, and otherwise sends; see
+       * `SteerSessionMessageDelivery`.
        */
-      delivery: z.enum(["steer", "steer_or_send"]).optional(),
+      delivery: SteerSessionMessageDelivery.optional(),
     })
     .strict()
     .superRefine(requireMessageTextOrAnnotations)

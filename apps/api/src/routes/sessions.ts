@@ -7019,7 +7019,10 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/control" && verb === "POST") return "session.control";
   if (suffix === "/retry" && verb === "POST") return "session.control";
   if (suffix === "/sandbox-recovery" && ["GET", "POST"].includes(verb)) return "session.control";
-  if (suffix === "/steer" && verb === "POST") return "session.steer";
+  // Same gate as POST /events: `add_or_send` needs only what a Send needs.
+  // `steer` and `steer_or_send` are re-authorized as `session.steer` inside
+  // acceptSessionUserMessageWithOutcome after the body is parsed.
+  if (suffix === "/steer" && verb === "POST") return "session.append";
   if (suffix === "/human-input-requests" && verb === "GET") {
     return "session.human_input.read";
   }

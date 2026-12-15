@@ -68,6 +68,32 @@ await og.client.asService("acme:reports", { jobId: job.id }).createSession(works
 
 `asService` records who started the work; it grants no extra permissions.
 
+## Updates for work already running
+
+When the product posts follow-up input into a chat that may be busy (a new
+PR comment or work-item update while the agent is still reviewing), add it to
+the running turn instead of queuing it behind:
+
+```ts
+const sent = await og.client
+  .asService("acme:reviews", { pullRequest: pr.id })
+  .steerMessage(
+    workspaceId,
+    sessionId,
+    { text: `New comment from ${author}: ${body}`, clientEventId: comment.id },
+    { delivery: "add_or_send" },
+  );
+```
+
+The running turn reads it at its next model step and keeps going; its pending
+approvals and questions stay open, and nothing is cut short. It needs only
+Send's permission. When nothing is running, or the running turn was started by
+someone else, it is an ordinary Send. Follow `sent.turn`: if it ends
+`superseded` with a `targetTurnId`, the message joined that turn and that
+turn's answer covers it; do not report it as cancelled. Use `steerMessage`
+without `delivery` only when the new input should replace the current work.
+Older servers answer 422 naming `delivery`; fall back to `sendMessage`.
+
 ## Knowing when work finishes
 
 Subscribe a signed webhook to `turn.completed`, `turn.failed`,

@@ -418,7 +418,7 @@ secret and a subset of:
 
 | Event type | Sent when |
 | --- | --- |
-| `turn.completed` / `turn.failed` / `turn.cancelled` / `turn.superseded` | A turn settles. `turn.superseded` means a new message (a Steer) took over the turn before it finished; subscribe to all four to hear about every turn once |
+| `turn.completed` / `turn.failed` / `turn.cancelled` / `turn.superseded` | A turn settles. `turn.superseded` means a new message (a Steer) took over the turn before it finished, or that the turn's message was read inside another turn before it started (for example a message sent with `delivery: "add_or_send"` that joined the running turn); read the turn's `turn.superseded` event through the API for its `targetTurnId`. Subscribe to all four to hear about every turn once |
 | `session.status.changed` | The session status changes |
 | `session.requiresAction` | The agent waits for a tool approval |
 | `session.humanInput.requested` | The agent asks the user a structured question |

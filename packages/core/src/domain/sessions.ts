@@ -6,7 +6,18 @@ import type {
   SessionSkillsRead,
   TeamsConversationProof,
 } from "@opengeni/db";
-import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
+import type {
+  BillingOrigin,
+  SessionPromptDelivery,
+  SteerSessionMessageDelivery,
+} from "@opengeni/contracts";
+
+/** Every delivery a message admission accepts (Send, Steer and the Steer route's). */
+type MessageDelivery = SessionPromptDelivery | SteerSessionMessageDelivery;
+
+/** `add_or_send` is a Send with a mark: it shares Send's permission, receipt and limits. */
+const deliveryIsSend = (delivery: MessageDelivery): boolean =>
+  delivery === "send" || delivery === "add_or_send";
 import {
   sessionAgentFieldNamesOrgAgent,
   WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
@@ -2295,7 +2306,7 @@ type PostUserMessageTurnInput = {
    */
   organizationMembershipFence?: "shared" | "exclusive";
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
-  delivery?: SessionPromptDelivery;
+  delivery?: MessageDelivery;
   origin?: "human" | "operator";
   /** Content-free product surface the request entered through. */
   surface?: SessionTurnSurface | null;
@@ -5033,7 +5044,7 @@ export async function createSessionForRequest(
 }
 
 function sessionPromptBoundaryRequestHash(input: {
-  delivery: SessionPromptDelivery;
+  delivery: MessageDelivery;
   controlEtag: string | null;
   expectedDraftRevision: number | null;
   text: string;
@@ -5104,7 +5115,7 @@ async function acceptSessionUserMessageInFileScope(
     clientEventId?: string;
     mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[];
     connectionAccounts?: McpConnectionAccountSelection[];
-    delivery?: SessionPromptDelivery;
+    delivery?: MessageDelivery;
     /** The sender's IANA zone as the client reported it; unresolvable names are ignored. */
     timeZone?: string | null;
     origin?: "human" | "operator";
@@ -5167,10 +5178,11 @@ async function acceptSessionUserMessageInFileScope(
         context: delegatedServiceInitiator.context,
       }
     : (promptInitiator.actor ?? { type: "human", subjectId: grant.subjectId });
-  // `steer_or_send` may steer, so it needs Steer authority.
+  // `steer_or_send` may steer, so it needs Steer authority. `add_or_send`
+  // never steers: it needs exactly what a Send needs.
   await requireSessionAuthorization(deps, grant, {
     sessionId,
-    operation: delivery === "send" ? "session.append" : "session.steer",
+    operation: deliveryIsSend(delivery) ? "session.append" : "session.steer",
     surface: "core",
   });
   const requestedResources = normalizeResources(input.resources ?? []);
@@ -5255,7 +5267,7 @@ async function acceptSessionUserMessageInFileScope(
     await requireSessionUsageLimitAllows(
       db,
       { accountId: grant.accountId, workspaceId, sessionId, runtime: true },
-      { sink: deps.observability, boundary: delivery === "send" ? "send" : "steer" },
+      { sink: deps.observability, boundary: deliveryIsSend(delivery) ? "send" : "steer" },
     );
     const settings = await resolveWorkspaceModelBoundarySettings(
       deps,
