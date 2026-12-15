@@ -114,11 +114,27 @@ const LINK_CLOSERS: Readonly<Record<string, string>> = {
 // A fully qualified host may end in a dot (`github.com.`).
 const GITHUB_HOST = /^(?:www\.)?github\.com\.?$/iu;
 
-/** `value` without trailing sentence punctuation, which is not part of a link or name. */
-function withoutTrailingPunctuation(value: string): string {
+/**
+ * `value` without trailing sentence punctuation, which is not part of a link
+ * or name in prose. A closed link (`closed`) loses only `.` and `:`, which no
+ * branch ends with, and keeps the rest (a branch may end in `!`).
+ */
+function withoutTrailingPunctuation(value: string, closed = false): string {
+  const trailing = closed ? ".:" : ".,;:!?";
   let end = value.length;
-  while (end > 0 && ".,;:!?".includes(value[end - 1]!)) end -= 1;
+  while (end > 0 && trailing.includes(value[end - 1]!)) end -= 1;
   return end === value.length ? value : value.slice(0, end);
+}
+
+/**
+ * `text` cut to at most MAX_SCANNED_TEXT characters, at whitespace, so no link
+ * or name is read half.
+ */
+function scannedText(text: string): string {
+  if (text.length <= MAX_SCANNED_TEXT) return text;
+  let end = MAX_SCANNED_TEXT;
+  while (end > 0 && !/\s/u.test(text[end]!)) end -= 1;
+  return text.slice(0, end);
 }
 
 /** The github.com link `link` is, as `github.com/<path>`, or null for any other host. */
@@ -179,7 +195,7 @@ export function githubRepositoryReferencesInText(
   fullText: string,
   limit = 5,
 ): GitHubRepositoryReference[] {
-  const text = fullText.length > MAX_SCANNED_TEXT ? fullText.slice(0, MAX_SCANNED_TEXT) : fullText;
+  const text = scannedText(fullText);
   const found = new Map<string, { at: number; reference: GitHubRepositoryReference }>();
   const add = (at: number, candidate: GitHubRepositoryReference | null) => {
     if (!candidate) return;
@@ -215,6 +231,12 @@ export function githubRepositoryReferencesInText(
       }
       const stop = Math.min(runStop, at + MAX_CLOSED_LINK);
       const index = closingIndex(text, at, stop, closer);
+      if (index < 0 && runStop > stop) {
+        // Too long to find where it closes: nothing in it names a repository.
+        mark(taken, at, runStop);
+        urls.lastIndex = runStop;
+        continue;
+      }
       closed = index < 0 ? -1 : index - at;
     }
     // The whole link: up to where its opener closes, or as read in prose.
@@ -226,10 +248,10 @@ export function githubRepositoryReferencesInText(
     }
     // In prose, a bracket or quote ends the link; a closed link keeps them.
     const end = closed < 0 ? whole.search(LINK_END) : -1;
-    // Trailing sentence punctuation ends a link in prose; a closed link keeps it
-    // (a branch may end in `!`).
     const link =
-      closed >= 0 ? whole : withoutTrailingPunctuation(end < 0 ? whole : whole.slice(0, end));
+      closed >= 0
+        ? withoutTrailingPunctuation(whole, true)
+        : withoutTrailingPunctuation(end < 0 ? whole : whole.slice(0, end));
     // Scanning goes on after the link: right at the closer, so a link just
     // after it is found.
     urls.lastIndex = at + Math.max(whole.length, 1);
@@ -245,7 +267,11 @@ export function githubRepositoryReferencesInText(
     const at = match.index ?? 0;
     if (taken[at]) continue;
     mark(taken, at, at + match[0].length);
-    add(at, parseGitHubRepositoryReference(withoutTrailingPunctuation(match[0])));
+    // A link its opener closes right after it (`"github.com/o/r/tree/x!"`) is
+    // read as closed.
+    const closer = LINK_CLOSERS[text[at - 1] ?? ""];
+    const closed = closer !== undefined && text[at + match[0].length] === closer;
+    add(at, parseGitHubRepositoryReference(withoutTrailingPunctuation(match[0], closed)));
   }
   for (const match of text.matchAll(SSH_IN_TEXT)) {
     const at = match.index ?? 0;

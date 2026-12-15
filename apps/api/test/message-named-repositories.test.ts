@@ -156,6 +156,33 @@ describe("repositories a message names", () => {
         )
       ).map((r) => r.ref),
     ).toEqual(["release!"]);
+    // Regression (workspace review): a link the length limit would cut
+    // attaches nothing, not the shorter branch.
+    const cut = "https://github.com/codefreezefi/registration/tree/release";
+    expect(
+      await select(
+        `${" ".repeat(65_536 - cut.length)}${cut}-2026`,
+        [],
+        deps(["release", "release-2026"]),
+      ),
+    ).toEqual([]);
+    // Regression (workspace review): a quoted link without a scheme keeps `!`.
+    expect(
+      (
+        await select(
+          'Inspect "github.com/codefreezefi/registration/tree/release!"',
+          [],
+          deps(["release", "release!"]),
+        )
+      ).map((r) => r.ref),
+    ).toEqual(["release!"]);
+    // Regression (workspace review): a foreign destination too long to find
+    // its closer attaches nothing.
+    expect(
+      await select(
+        `[compare](https://example.test/compare?state=${"x".repeat(2_050)}&urls=https://example.test/a,https://github.com/codefreezefi/registration)`,
+      ),
+    ).toEqual([]);
   });
 
   test("without github:use nothing is looked up", async () => {

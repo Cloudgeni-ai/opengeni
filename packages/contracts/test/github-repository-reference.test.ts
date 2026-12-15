@@ -239,6 +239,35 @@ describe("githubRepositoryReferencesInText", () => {
         10,
       ).map((r) => r.tree),
     ).toEqual(["release!", "dev"]);
+    // A closed link still drops `.` and `:`, which no branch ends with.
+    expect(
+      githubRepositoryReferencesInText(
+        "[a](https://github.com/acme/app.) and [b](https://github.com/acme/web/tree/main.)",
+        10,
+      ).map((r) => [r.key, r.tree]),
+    ).toEqual([
+      ["acme/app", null],
+      ["acme/web", "main"],
+    ]);
+    // A quoted link without a scheme is closed too; unquoted it is prose.
+    expect(
+      githubRepositoryReferencesInText(
+        'Inspect "github.com/acme/widget/tree/release!" and github.com/acme/other/tree/dev!',
+        10,
+      ).map((r) => r.tree),
+    ).toEqual(["release!", "dev"]);
+    // A destination too long to find its closer names nothing, even after a comma.
+    expect(
+      githubRepositoryReferencesInText(
+        `[compare](https://example.test/compare?state=${"x".repeat(2_050)}&urls=https://example.test/a,https://github.com/acme/widget)`,
+        10,
+      ),
+    ).toEqual([]);
+    // A link cut by the length limit is not read half.
+    const link = "https://github.com/acme/widget/tree/release";
+    expect(
+      githubRepositoryReferencesInText(`${" ".repeat(65_536 - link.length)}${link}-2026`, 10),
+    ).toEqual([]);
     // A branch link whose branch can't be decoded names nothing.
     expect(
       githubRepositoryReferencesInText(
