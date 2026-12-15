@@ -3953,12 +3953,13 @@ function SessionChatPane(props: {
               client={context.client}
               accountId={workspaceAccountId}
               sessionId={props.session.id}
+              opensBeside={page.opensBeside}
             />
           </Suspense>
         </FailureRecoveryBoundary>
       );
     },
-    [showPurchasePrompts, context.client, workspaceAccountId, props.session.id],
+    [showPurchasePrompts, context.client, workspaceAccountId, props.session.id, page.opensBeside],
   );
   // The card added from this chat is verified: the chat continues from the
   // row above the composer, whatever the conversation shows (a chat opened

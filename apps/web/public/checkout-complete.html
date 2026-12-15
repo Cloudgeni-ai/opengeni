@@ -65,10 +65,16 @@
       </p>
     </main>
     <script>
-      if (new URLSearchParams(location.search).get("checkout") === "cancelled") {
+      var checkout = new URLSearchParams(location.search).get("checkout");
+      if (checkout === "cancelled") {
         document.getElementById("title").textContent = "Checkout cancelled";
         document.getElementById("body").textContent =
           "Nothing was charged. Go back to the chat or page you came from to continue. You can close this tab.";
+      } else if (checkout === "card") {
+        // A card added for verification: nothing was bought.
+        document.getElementById("title").textContent = "Card added";
+        document.getElementById("body").textContent =
+          "Go back to the chat you came from and send a message to continue. The card can take a few seconds to show there. You can close this tab.";
       }
       // When Opengeni opened this tab for checkout, the browser lets it close
       // itself; a tab opened from a link stays, with this message.

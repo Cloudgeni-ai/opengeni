@@ -12,6 +12,14 @@ import {
 import { usePage } from "../lib/navigation";
 import { toast } from "../lib/toast";
 
+/**
+ * Where a card checkout opened beside an embed ends: the small static page,
+ * which asks the person to go back and continue there.
+ */
+export function cardCheckoutTabReturnUrl(origin: string, outcome: "success" | "cancelled"): string {
+  return `${origin}/checkout-complete.html?checkout=${outcome === "success" ? "card" : outcome}`;
+}
+
 /** The one action for a missing card: Stripe Checkout in setup mode, no
  * charge. Only the organization's owner adds its card. */
 export function AddCardButton(props: {
@@ -51,6 +59,14 @@ export function AddCardButton(props: {
         startCardVerification(client, accountId, {
           continues: props.continues,
           page,
+          // An embed opens checkout in the person's browser and never sees
+          // it return: it ends on a page that asks them to come back.
+          returnTo: page.opensBeside
+            ? {
+                success: cardCheckoutTabReturnUrl(page.origin(), "success"),
+                cancelled: cardCheckoutTabReturnUrl(page.origin(), "cancelled"),
+              }
+            : undefined,
         }).then(
           (opening) => {
             // A later press took over, or checkout opened beside the page:

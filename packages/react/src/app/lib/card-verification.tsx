@@ -87,6 +87,11 @@ let latestCardSetup: string | null = null;
  * so only the latest press can continue one, and only the latest press opens
  * its checkout: resolves false, opening nothing, for a press a later one took
  * over while it waited. Resolves true when this tab is leaving for checkout.
+ *
+ * An embed opens checkout beside the page (`opensBeside`) and never sees it
+ * return: that checkout ends on a page asking the person to go back, and
+ * continues no chat. The embed reads the card status again when the person
+ * comes back to it, and they continue by hand.
  */
 export async function startCardVerification(
   client: CardVerificationClient,
@@ -99,13 +104,18 @@ export async function startCardVerification(
      * before the tab leaves. The browser window when left out.
      */
     page?: Pick<PageHost, "href" | "assign" | "opensBeside"> | undefined;
+    /** Where a checkout opened beside the page ends, in place of the page. */
+    returnTo?: { success: string; cancelled: string } | undefined;
   } = {},
 ): Promise<boolean> {
   const page = options.page;
+  const beside = page?.opensBeside === true;
   const href = page ? page.href() : window.location.href;
   const attempt = crypto.randomUUID();
   latestCardSetup = attempt;
-  const continues = options.continues;
+  // A checkout opened beside the page returns somewhere this page cannot
+  // see, so it is never kept as one that continues a chat.
+  const continues = beside ? undefined : options.continues;
   writeCardContinue(
     continues
       ? {
@@ -123,8 +133,11 @@ export async function startCardVerification(
     const { url } = await client.createBillingCardVerificationSession({
       accountId,
       idempotencyKey: attempt,
-      successUrl: cardVerificationReturnUrl(href, accountId, "success", attempt),
-      cancelUrl: cardVerificationReturnUrl(href, accountId, "cancelled", attempt),
+      successUrl:
+        options.returnTo?.success ?? cardVerificationReturnUrl(href, accountId, "success", attempt),
+      cancelUrl:
+        options.returnTo?.cancelled ??
+        cardVerificationReturnUrl(href, accountId, "cancelled", attempt),
     });
     // A later press took over while this one waited: its checkout is the one
     // the tab opens, and the one whose return continues anything.
@@ -135,7 +148,7 @@ export async function startCardVerification(
     }
     page.assign(url);
     // An embed opens checkout beside the page, which stays.
-    return !page.opensBeside;
+    return !beside;
   } catch (error) {
     if (latestCardSetup !== attempt) return false;
     // Nothing was started, so nothing continues.

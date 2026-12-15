@@ -593,6 +593,74 @@ test("Add a card in a chat open beside another returns to that chat, and tells i
   }
 });
 
+test("an embed opens the card page beside it and continues nothing by itself", async () => {
+  const now = spyOn(Date, "now");
+  const start = 1_800_000_000_000;
+  now.mockImplementation(() => start);
+  try {
+    // An embed (the Excel pane): the card page opens in the system browser,
+    // whose return this page never sees.
+    const assigned: string[] = [];
+    const embed = {
+      ...browserPage,
+      origin: () => "https://console.opengeni.test",
+      assign: (url: string) => void assigned.push(url),
+      opensBeside: true,
+    };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ScopedPage page={embed}>
+          <SessionCardRequiredRow
+            client={client}
+            accountId={accountId}
+            sessionId={sessionId}
+            opensBeside
+          />
+          <SessionCardContinue
+            client={client}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            canMessage
+            sendContext={() => chat}
+          />
+        </ScopedPage>,
+      );
+    });
+    // It says up front that the person continues by hand.
+    expect(host.textContent).toContain("come back here and send a message to continue");
+    await act(async () => host.querySelector("button")?.click());
+    const [request] = createBillingCardVerificationSession.mock.calls[0]!;
+    expect(request.successUrl).toBe(
+      "https://console.opengeni.test/checkout-complete.html?checkout=card",
+    );
+    expect(request.cancelUrl).toBe(
+      "https://console.opengeni.test/checkout-complete.html?checkout=cancelled",
+    );
+    expect(assigned).toEqual(["https://checkout.stripe.test/c/pay"]);
+    // Nothing is kept as a checkout that continues this chat, and the button
+    // is ready again: the page stayed.
+    expect(window.sessionStorage.getItem("opengeni:card-continue")).toBeNull();
+    expect(host.querySelector("button")?.disabled).toBe(false);
+    // The card is added in the browser; back in the embed the row reads it.
+    now.mockImplementation(() => start + CARD_STATUS_FRESH_MS);
+    status = { ...status, verified: true };
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(host.querySelector("[data-og-card-required='done']")?.textContent).toContain(
+      "Card added",
+    );
+    expect(pendingCardContinue(sessionId)).toBeNull();
+    expect(host.querySelector("[data-og-card-continue]")).toBeNull();
+    expect(sendMessage).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+  } finally {
+    now.mockRestore();
+  }
+});
+
 test("the same chat shown twice on a page continues once, from one of them", async () => {
   await chatCheckout(sessionId, true);
   sendMessage.mockImplementationOnce(async () => {

@@ -161,8 +161,14 @@ export function SessionCardRequiredRow(props: {
   client: CardVerificationClient | null | undefined;
   accountId: string | null | undefined;
   sessionId: string;
+  /**
+   * The page opens checkout beside itself (an embed) and never sees it
+   * return, so the chat does not continue by itself there: the row says so
+   * up front.
+   */
+  opensBeside?: boolean | undefined;
 }) {
-  const { client, accountId, sessionId } = props;
+  const { client, accountId, sessionId, opensBeside } = props;
   // One read for every refused step on the page, and for each one's button.
   const { status } = useCardVerificationStatus(client, accountId);
   // This chat's own checkout returned verified: that is the card being there,
@@ -198,6 +204,9 @@ export function SessionCardRequiredRow(props: {
             <p className="font-medium">Add a card to continue</p>
             <p className="mt-0.5 text-og-fg-muted">
               Sandboxes and browsers on the Free plan need a verified card. You won't be charged.
+              {opensBeside
+                ? " The card page opens in your browser. Once the card is added, come back here and send a message to continue."
+                : null}
             </p>
             <div className="mt-2">
               <AddCardButton

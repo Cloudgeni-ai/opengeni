@@ -35,6 +35,7 @@ const replaced: string[] = [];
 mock.module("../lib/navigation", () => ({
   usePage: () => ({
     href: () => window.location.href,
+    origin: () => window.location.origin,
     assign: (url: string) => window.location.assign(url),
     opensBeside: false,
     readQuery: () => new URLSearchParams(address),

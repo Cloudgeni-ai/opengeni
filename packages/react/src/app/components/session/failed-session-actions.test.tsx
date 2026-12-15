@@ -14,6 +14,7 @@ mock.module("../../lib/navigation", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="#fixture">{children}</a>,
   usePage: () => ({
     href: () => window.location.href,
+    origin: () => window.location.origin,
     assign: (url: string) => window.location.assign(url),
     opensBeside: false,
     readQuery: () => new URLSearchParams(),
