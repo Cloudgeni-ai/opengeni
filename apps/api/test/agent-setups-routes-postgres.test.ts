@@ -15,6 +15,7 @@ import {
 } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import {
+  claimSessionWorkForAttempt,
   createAgent,
   createDb,
   createSession,
@@ -2222,10 +2223,14 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
           { handler: (args: unknown, extra: unknown) => Promise<{ content: { text: string }[] }> }
         >;
       };
-      return async (plan: string | null) =>
+      return async (plan: string | null, revision?: number) =>
         JSON.parse(
-          (await server._registeredTools.agent_setup_plan_save!.handler({ plan }, {})).content[0]!
-            .text,
+          (
+            await server._registeredTools.agent_setup_plan_save!.handler(
+              revision === undefined ? { plan } : { plan, revision },
+              {},
+            )
+          ).content[0]!.text,
         ) as { plan: string | null; revision: number };
     };
     const save = tool(chat);
@@ -2287,13 +2292,16 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       plan: "Close duplicates only.",
       revision: 4,
     });
-    // A save by the person meanwhile keeps the plan; the tool saves on top of it.
+    // A save by the person meanwhile keeps the plan. It took Linear away, and
+    // a call it can't place in a turn counts as from before: the plan is
+    // refused until it names the revision it was written for.
     const chosen = await call(alice, "PUT", path, {
       expectedRevision: 4,
       choice: { ...choice, tools: ["github.com"] },
     });
     expect(chosen.json.setup).toMatchObject({ revision: 5, plan: "Close duplicates only." });
-    expect(await save("Close duplicates, then label.")).toEqual({
+    await expect(save("Close duplicates, then label.")).rejects.toThrow("with revision 5");
+    expect(await save("Close duplicates, then label.", 5)).toEqual({
       plan: "Close duplicates, then label.",
       revision: 6,
     });
@@ -2405,12 +2413,124 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
         .then((result) => JSON.parse(result.content[0]!.text) as unknown);
       return { saved, racedPath, ran: () => interleave === null };
     };
-    // The person changed only the choice: the tool reads again and saves on
-    // top; it never overwrites the newer setup.
-    const choiceRace = await racedSave({ choice: { ...choice, tools: ["github.com"] } });
-    expect(await choiceRace.saved).toEqual({ plan: "Raced.", revision: 2 });
-    expect(choiceRace.ran()).toBe(true);
-    const racedPath = choiceRace.racedPath;
+    // The person saved the same choices again: the tool reads again and
+    // saves on top; it never overwrites the newer setup.
+    const sameRace = await racedSave({ choice });
+    expect(await sameRace.saved).toEqual({ plan: "Raced.", revision: 2 });
+    expect(sameRace.ran()).toBe(true);
+    const racedPath = sameRace.racedPath;
+    // The person took away Linear (removed, or swapped for GitHub) while the
+    // plan stayed none: a plan written for the old choices may count on it,
+    // so the tool saves nothing and names their choices now. Adding a tool
+    // takes nothing away, so the plan still saves on top.
+    for (const tools of [[], ["github.com"]]) {
+      const choiceRace = await racedSave({ choice: { ...choice, tools }, plan: null });
+      await expect(choiceRace.saved).rejects.toThrow(
+        "changed the setup since this plan was written",
+      );
+      await expect(choiceRace.saved).rejects.toThrow(`"tools":${JSON.stringify(tools)}`);
+      expect(choiceRace.ran()).toBe(true);
+      expect((await call(alice, "GET", choiceRace.racedPath)).json.setup).toMatchObject({
+        revision: 1,
+        plan: null,
+        choice: { tools },
+      });
+    }
+    const addRace = await racedSave({ choice: { ...choice, tools: ["linear.app", "github.com"] } });
+    expect(await addRace.saved).toEqual({ plan: "Raced.", revision: 2 });
+
+    // The person takes away Linear before the chat's call but after its turn
+    // began (what it wrote the plan from): the plan isn't saved, on a second
+    // try either, until it names the revision a rewritten plan fits.
+    const turnChat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+    const turnPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${turnChat}/agent-setup`;
+    // The chat's first turn, as a worker runs it.
+    const attemptId = crypto.randomUUID();
+    const claimed = await claimSessionWorkForAttempt(client.db, workspace.workspaceId, {
+      sessionId: turnChat,
+      workflowId: `session-${turnChat}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    if (claimed.action !== "claimed") throw new Error("the chat's turn was not claimed");
+    const inTurn = (args: Record<string, unknown>) => {
+      const server = buildOpenGeniMcpServer(
+        deps,
+        {
+          ...workspace,
+          subjectId: "worker:first-party-mcp",
+          permissions: ["workspace:read", "sessions:create", "sessions:read"],
+          principalKind: "agent_attempt",
+          metadata: {
+            delegated: true,
+            sessionId: turnChat,
+            firstPartyMcpTools: [],
+            turnId: claimed.turn.id,
+            attemptId,
+            executionGeneration: claimed.turn.executionGeneration,
+          },
+        },
+        { setupChat: true },
+      ) as unknown as {
+        _registeredTools: Record<
+          string,
+          { handler: (args: unknown, extra: unknown) => Promise<{ content: { text: string }[] }> }
+        >;
+      };
+      return server._registeredTools
+        .agent_setup_plan_save!.handler(args, {})
+        .then((result) => JSON.parse(result.content[0]!.text) as unknown);
+    };
+    const accessRemovedAt = async () =>
+      (
+        await shared!.admin<{ at: unknown }[]>`
+          select metadata -> 'agentSetup' -> 'accessRemovedAt' as at from sessions
+          where id = ${turnChat}::uuid`
+      )[0]!.at;
+    // Adding takes nothing away: no mark, and the plan saves.
+    const added = await call(alice, "PUT", turnPath, {
+      expectedRevision: 0,
+      choice: { ...choice, tools: ["linear.app", "github.com"] },
+    });
+    expect(added.status, JSON.stringify(added.json)).toBe(200);
+    expect(await accessRemovedAt()).toBeNull();
+    expect(await inTurn({ plan: "Triage in Linear." })).toEqual({
+      plan: "Triage in Linear.",
+      revision: 2,
+    });
+    const removed = await call(alice, "PUT", turnPath, {
+      expectedRevision: 2,
+      choice: { ...choice, tools: ["github.com"] },
+      plan: null,
+    });
+    expect(removed.status, JSON.stringify(removed.json)).toBe(200);
+    expect(typeof (await accessRemovedAt())).toBe("number");
+    for (let tries = 0; tries < 2; tries += 1) {
+      await expect(inTurn({ plan: "Triage in Linear." })).rejects.toThrow(
+        /changed the setup since this plan was written, so it wasn't saved\. Their choices now: \{.*"tools":\["github\.com"\]/,
+      );
+    }
+    await expect(inTurn({ plan: "Triage in Linear.", revision: 2 })).rejects.toThrow(
+      "with revision 3",
+    );
+    expect((await call(alice, "GET", turnPath)).json.setup).toMatchObject({
+      revision: 3,
+      plan: null,
+    });
+    expect(await inTurn({ plan: "Triage in GitHub.", revision: 3 })).toEqual({
+      plan: "Triage in GitHub.",
+      revision: 4,
+    });
+    // A turn that began after the change (its "Changed:" message) saves as usual.
+    await shared.admin`
+      update session_turns set created_at = clock_timestamp() + interval '1 second'
+      where id = ${claimed.turn.id}::uuid`;
+    expect(await inTurn({ plan: "Triage issues in GitHub." })).toEqual({
+      plan: "Triage issues in GitHub.",
+      revision: 5,
+    });
     // The person changed the plan itself: the tool refuses rather than replace it.
     const planRace = await racedSave({ plan: "The person's plan." });
     await expect(planRace.saved).rejects.toThrow("The person changed the plan meanwhile");
@@ -2422,7 +2542,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect((await call(alice, "GET", racedPath)).json.setup).toMatchObject({
       revision: 2,
       plan: "Raced.",
-      choice: { tools: ["github.com"] },
+      choice: { tools: ["linear.app"] },
     });
 
     // Outside a ready-made agent's setup, it refuses.

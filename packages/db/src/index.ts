@@ -83541,6 +83541,7 @@ export async function updateSessionAgentSetupWithEvent(
     sessionId: string;
     set: Record<string, unknown>;
     expect?: Record<string, number | boolean | null> | undefined;
+    stamp?: string | undefined;
   },
 ): Promise<SessionEvent[] | null> {
   let saved = false;
