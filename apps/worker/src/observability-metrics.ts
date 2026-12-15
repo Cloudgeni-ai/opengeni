@@ -3180,6 +3180,18 @@ export async function measureTurnStartupPhase<T>(
   }
 }
 
+/** One remote MCP server's cross-turn tool list lookup. */
+export function recordMcpToolListCacheLookup(
+  observability: Observability,
+  outcome: "hit" | "miss",
+): void {
+  observability.incrementCounter({
+    name: "opengeni_mcp_tool_list_cache_lookups_total",
+    help: "Remote MCP tool lists served from the cross-turn cache (hit) or listed live (miss).",
+    labels: { outcome },
+  });
+}
+
 /** Background MCP preparation must not inflate startup phase distributions. */
 export function recordToolPreparationPhase(
   observability: Observability,

@@ -12,7 +12,8 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import type { AppPackageInstallAutomation } from "@opengeni/db";
-import { reason } from "./service";
+import { issueSummary, withSharedUnionIssues } from "../http/union-issues";
+import { AppPackageError, reason } from "./service";
 
 /**
  * The automations an app package carries (docs/app-packages.md#automations):
@@ -25,6 +26,19 @@ import { reason } from "./service";
 /** The automation as created for one app. */
 export function automationPrompt(automation: AppPackageAutomation, appId: string): string {
   return automation.prompt.replaceAll("{{appId}}", appId);
+}
+
+/** The automation as a create request; a wrong schedule says what is wrong with it. */
+function automationRequest(automation: AppPackageAutomation, appId: string) {
+  const parsed = CreateScheduledTaskRequest.safeParse({
+    name: automation.name,
+    schedule: automation.schedule,
+    status: "paused",
+    agentConfig: { prompt: automationPrompt(automation, appId) },
+    metadata: { appPackage: { appId } },
+  });
+  if (parsed.success) return parsed.data;
+  throw new AppPackageError("validation", issueSummary(withSharedUnionIssues(parsed.error.issues)));
 }
 
 export async function addPackageAutomations(
@@ -56,13 +70,7 @@ export async function addPackageAutomations(
   }
   for (const automation of missing) {
     try {
-      const payload = CreateScheduledTaskRequest.parse({
-        name: automation.name,
-        schedule: automation.schedule,
-        status: "paused",
-        agentConfig: { prompt: automationPrompt(automation, input.appId) },
-        metadata: { appPackage: { appId: input.appId } },
-      });
+      const payload = automationRequest(automation, input.appId);
       await requireLimit(deps, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,

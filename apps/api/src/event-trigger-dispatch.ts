@@ -267,7 +267,7 @@ export function startGitHubWebhookReconcilerPump(
         });
       }
       if (!result.caughtUp) {
-        deps.observability?.info(
+        deps.observability?.info?.(
           "GitHub webhook reconciler is catching up; the next pass continues",
           {
             op: "github_webhook_reconcile",

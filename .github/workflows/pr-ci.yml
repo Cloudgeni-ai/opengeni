@@ -95,8 +95,10 @@ jobs:
           # most six), run on the Postgres orchestrator. A skipped reusable
           # call still needs a syntactically valid matrix.
           echo "integration_count=$(jq '.integrationTests | length' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
-          # A head whose impact.ts predates faultInjectionRequired keeps the old rule.
-          echo "fault_injection=$(jq 'if has("faultInjectionRequired") then .faultInjectionRequired else (.integrationTests | length) > 0 end' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
+          # A head whose impact.ts predates faultInjectionRequired also predates
+          # the harness (test/fault-injection), so it selects none; Batch runs
+          # the profile on the merged tree either way.
+          echo "fault_injection=$(jq 'if has("faultInjectionRequired") then .faultInjectionRequired else false end' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
           echo "integration_matrix=$(jq -c '[.integrationTests | length | if . > 6 then 6 elif . == 0 then 1 else . end | range(0; .) as $index | {index: $index, number: ($index + 1), total: .}]' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/pr-lane-plan"
           cp "$RUNNER_TEMP/pr-plan.json" "$RUNNER_TEMP/pr-lane-plan/impact-plan.json"

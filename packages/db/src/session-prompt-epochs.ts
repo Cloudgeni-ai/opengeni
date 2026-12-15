@@ -93,6 +93,36 @@ export async function readSessionPromptEpoch(
 }
 
 /**
+ * The newest epoch of the session on this model: the current live history's,
+ * or, until the first request of a new live history (after a compaction or
+ * a clear) starts its own, the previous one's, so that request can render
+ * the same tool list. Null when the session has none on this model (a new
+ * session or a model switch). Read-only.
+ */
+export async function readLatestSessionPromptEpoch(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; modelKey: string },
+): Promise<SessionPromptEpoch | null> {
+  const [row] = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    (scopedDb) =>
+      rawRows<SessionPromptEpochRow>(
+        scopedDb,
+        sql`select e.generation, e.model_key, e.instructions, e.anthropic_system_split, e.tools,
+            e.session_instructions, e.history_projection_revision, e.skill_versions
+          from session_prompt_epochs e
+          where e.workspace_id = ${input.workspaceId}::uuid
+            and e.session_id = ${input.sessionId}::uuid
+            and e.model_key = ${input.modelKey}
+          order by e.generation desc
+          limit 1`,
+      ),
+  );
+  return row ? mapEpoch(row) : null;
+}
+
+/**
  * The epoch a request of this attempt sends: the stored epoch of the current
  * live history and model, or, when none exists, `fresh` stored as a new epoch
  * under the attempt's write fence. A fenced-out attempt writes nothing and

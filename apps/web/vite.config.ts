@@ -1046,6 +1046,10 @@ const config = defineConfig({
     // row's lock covering Reset and Custom permissions). The API keys and
     // Members and Usage pages load those primitives but don't render them:
     // 137 and 662 bytes over, so both allowances grew by 8 KB.
+    // The workbench's split panes (#8962) then reshuffled the settings
+    // group's entry-aware merge so a 1.3 KB settings hook
+    // (use-focus-on-navigation) shares the chunk with line-tabs, which
+    // People loads; that stays within the same 200 KB.
     eagerGraphPlugin({
       directRoutes: [
         {

@@ -1964,7 +1964,9 @@ exact name whenever the turn has the search router for other tools, and keep
 them in the request when it does not, so they never bring the router on their
 own. From revision 2, `tool_result_read` (the reader of tool results too large
 to show whole) is in every request instead of behind search; earlier sessions
-keep it deferred. Authorized first-party harness control
+keep it deferred. `repository_skill_read` comes with the chat's repositories;
+when the first one arrives mid-chat, the reader stays behind tool search so the
+tool list does not change ([prompt epochs](prompt-epochs.md)). Authorized first-party harness control
 tools (`opengeni__goal_*` lifecycle, `opengeni__command_read`/`command_wait`,
 `opengeni__wait_for_input`) are also always visible; the `opengeni` server then
 joins the first-request barrier. Other non-MCP functions/non-eager MCP schemas require search.

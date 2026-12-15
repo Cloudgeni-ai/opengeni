@@ -194,6 +194,29 @@ duration as the unlabeled
 physical histogram name, because one metric name has exactly one label set in a
 process registry.
 
+Agent steps are split by phase. `opengeni_agent_step_phase_seconds{tools,phase}`
+covers one step, from a model response's end to the next request's provider
+dispatch, in exclusive phases that add up to `total`: `response_processing`,
+`catalog_wait` (resolving called tools the request did not list, which can wait
+for the remote tool catalog),
+`call_durability` (the gate that makes the response's tool calls durable),
+`tool_wait`, `tool_execution`, `after_tools` and `pre_dispatch`. `tools` is
+`none`, `shell`, `apply_patch`, `other` or `mixed`.
+`opengeni_agent_tool_call_phase_seconds{family,phase}` splits each tool call into
+`wait`, `run`, the routed sandbox phases inside the run (`sandbox_route`,
+`sandbox_snapshot_wait`, `sandbox_admission`, `sandbox_provider`,
+`sandbox_settlement`, `sandbox_other`, each summed per operation, so
+overlapping operations can add up to more than the run; an operation run by
+another routed operation counts as part of it), `wrapper` (the run minus the
+time in which any of its routed operations was running), `sibling_wait` (its end
+to the step's last tool end) and `output_persistence`. One call carries one
+`family`, the same as `opengeni_agent_tool_calls_total`.
+`opengeni_sandbox_routed_operation_phase_seconds{backend,op,outcome,phase}`
+splits every routed sandbox operation the same way, including stdin and reads
+of a running process (`writeStdin`); `backend` and `op` use the closed sets of
+`opengeni_sandbox_operation_duration_seconds`, so the two join. None of these
+carries an identifier.
+
 `opengeni_workspace_capture_skipped_total{backend,reason}` counts warm
 checkpoint attempts that could not start, by a closed reason (the capture-claim
 refusal such as `holder_in_progress` or `mutation_in_progress`, `lease_not_warm`,

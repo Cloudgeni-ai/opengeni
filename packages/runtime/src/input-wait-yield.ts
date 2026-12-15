@@ -4,6 +4,7 @@ import {
   type CallModelInputFilter,
   type RunErrorHandlers,
 } from "@openai/agents";
+import type { ToolFailureStop } from "./tool-failure-loop-guard";
 
 type StreamScope = {
   generation: number;
@@ -64,9 +65,11 @@ export class InputWaitYield {
   private accepted = false;
   private acceptedReply: string | null = null;
   private acceptedFinalReply = false;
+  private stoppedFor: ToolFailureStop | null = null;
   private didYield = false;
   private terminal = false;
   private readonly pending = new Set<Promise<void>>();
+  private readonly toolsSettled = new Set<() => void>();
   private scope: StreamScope = {
     generation: 0,
     phase: "open",
@@ -133,6 +136,37 @@ export class InputWaitYield {
    */
   get finalReply(): string | null {
     return this.acceptedFinalReply ? this.acceptedReply : null;
+  }
+  /**
+   * Why the harness ended the turn (see `stopTurn`), or null. Its final reply
+   * is the harness's notice.
+   */
+  get toolFailureStop(): ToolFailureStop | null {
+    return this.stoppedFor;
+  }
+
+  /**
+   * Run `callback` each time a model response's tool calls have all settled,
+   * before the gate decides whether the turn ends there, so it can still
+   * `stopTurn` at that boundary.
+   */
+  onToolsSettled(callback: () => void): void {
+    this.toolsSettled.add(callback);
+  }
+
+  /**
+   * End the turn at the next tool boundary with `reply`, written by the
+   * harness, as its final answer: the model gets no further request. Used
+   * when the model's tool calls keep failing. Does nothing once a wait or
+   * reply was accepted or the attempt is closed. Returns whether it took.
+   */
+  stopTurn(stop: ToolFailureStop, reply: string): boolean {
+    if (this.terminal || this.accepted) return false;
+    this.accepted = true;
+    this.acceptedReply = reply;
+    this.acceptedFinalReply = true;
+    this.stoppedFor = stop;
+    return true;
   }
 
   private finalOutput(): string {
@@ -344,6 +378,7 @@ export class InputWaitYield {
       return { isFinalOutput: false as const, isInterrupted: undefined };
     }
     this.assertCurrent(scope);
+    for (const settled of this.toolsSettled) settled();
     if (!this.accepted) {
       this.openTools(scope);
       return { isFinalOutput: false as const, isInterrupted: undefined };

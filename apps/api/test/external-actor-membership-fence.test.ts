@@ -1,20 +1,29 @@
-// Messages and session creates of external and linked actors read membership
+// Messages, voice sync and session creates of external and linked actors read membership
 // state under the organization's membership fence. They hold it shared, so
 // they stay ordered against every membership change (lifecycle writers hold
 // it exclusively) without making the organization's other requests queue
 // behind them, and never upgrade a shared hold (no deadlock under load).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import type { SessionWorkflowClient } from "@opengeni/core";
 import {
+  activateSessionRealtimeConnectionInTransaction,
   beginExternalIdentityLink,
+  beginSessionRealtimeInTransaction,
   bootstrapWorkspace,
+  claimSessionRealtimeConnectionInTransaction,
+  claimSessionWorkForAttempt,
+  completeSessionRealtimeConnectionInTransaction,
   confirmExternalIdentityLink,
   createDb,
   createOrganizationApiKey,
   createWorkspace,
   ensureExternalIdentity,
   revokeExternalIdentityLink,
+  setActiveSandbox,
+  withWorkspaceSessionActivityRls,
+  withWorkspaceSubjectRls,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -153,9 +162,131 @@ async function externalFixture() {
   return {
     accountId,
     workspaceId: workspace.id,
+    subjectId: identity.subjectId,
     actor: client.asUser(identity.externalId, { source }),
   };
 }
+
+async function activateVoice(
+  accountId: string,
+  workspaceId: string,
+  sessionId: string,
+  subjectId: string,
+) {
+  const proof = { browserInstanceId: randomUUID(), ownerKey: `${randomUUID()}-${randomUUID()}` };
+  return withWorkspaceSessionActivityRls(db.db, workspaceId, async (tx) => {
+    const owner = { workspaceId, sessionId, ownerSubjectId: subjectId, ...proof };
+    const { mode } = await beginSessionRealtimeInTransaction(tx, {
+      ...owner,
+      accountId,
+      operationId: randomUUID(),
+      model: "gpt-live-1-boulder-alpha",
+    });
+    const input = {
+      ...owner,
+      realtimeId: mode.id,
+      expectedVersion: mode.version,
+      operationId: randomUUID(),
+      expectedConnectionEpoch: mode.connectionEpoch,
+    };
+    const { connection } = await claimSessionRealtimeConnectionInTransaction(tx, {
+      ...input,
+      rotate: false,
+    });
+    const active = { connectionId: connection.id, connectionEpoch: connection.connectionEpoch };
+    await completeSessionRealtimeConnectionInTransaction(tx, {
+      ...input,
+      ...active,
+      sdpAnswer: "v=0\r\na=answer:test\r\n",
+    });
+    await activateSessionRealtimeConnectionInTransaction(tx, { ...input, ...active });
+    return { realtimeId: mode.id, request: { ...proof, expectedVersion: mode.version, ...active } };
+  });
+}
+
+test("external voice sync can wait for a personal machine claim without blocking its owner check", async () => {
+  const { accountId, workspaceId, subjectId, actor } = await externalFixture();
+  const { id: sessionId, activeEpoch } = await actor.createSession(workspaceId, {
+    initialMessage: "First turn",
+    model: "scripted-model",
+  });
+  const [machine] = await withWorkspaceSubjectRls(db.db, workspaceId, subjectId, (tx) =>
+    tx.execute<{ id: string }>(sql`
+      select sandbox_id as id from finalize_scoped_enrollment(
+        ${accountId}::uuid, ${workspaceId}::uuid, 'user', ${`fixture-${randomUUID()}`},
+        true, false, 'linux', 'x86_64', 'Personal computer', false)`),
+  );
+  const attached = await setActiveSandbox(db.db, {
+    accountId,
+    workspaceId,
+    subjectId,
+    sessionId,
+    targetSandboxId: machine!.id,
+    expectedEpoch: activeEpoch,
+  });
+  expect(attached.swapped).toBe(true);
+  const { realtimeId, request: connection } = await activateVoice(
+    accountId,
+    workspaceId,
+    sessionId,
+    subjectId,
+  );
+  const request = {
+    ...connection,
+    entries: [
+      {
+        operationId: randomUUID(),
+        kind: "user_transcript" as const,
+        text: "A voice message",
+        payload: { turnId: randomUUID() },
+      },
+    ],
+  };
+  const sync = () => actor.syncSessionRealtimeLedger(workspaceId, sessionId, realtimeId, request);
+  // Pause a claim at the session lock. Start sync on another connection and
+  // wait for that specific lock edge before the claim admits the machine.
+  const attemptId = randomUUID();
+  const locked = Promise.withResolvers<void>();
+  const claim = withWorkspaceSessionActivityRls(db.db, workspaceId, async (tx) => {
+    const [holder] = await tx.execute<{ pid: number }>(sql`
+      select pg_backend_pid() as pid from sessions where id = ${sessionId} for no key update`);
+    locked.resolve();
+    const deadline = Date.now() + UNBLOCKED_MS;
+    for (;;) {
+      const [waiter] =
+        await shared.admin`select 1 from pg_stat_activity where datname = current_database()
+        and ${holder!.pid} = any(pg_blocking_pids(pid))`;
+      if (waiter) break;
+      if (Date.now() > deadline) throw new Error("sync never reached the session lock");
+      await Bun.sleep(20);
+    }
+    // Sync must still exclude a membership change while it waits for the session.
+    const [writer] = await shared.admin`select pg_try_advisory_xact_lock(
+      hashtextextended(${`organization-membership:${accountId}`}, 0)) as acquired`;
+    expect(writer!.acquired).toBe(false);
+    return claimSessionWorkForAttempt(tx, workspaceId, {
+      sessionId,
+      workflowId: `session-${sessionId}`,
+      workflowRunId: randomUUID(),
+      attemptId,
+      dispatchId: randomUUID(),
+      trigger: { kind: "next" },
+    });
+  });
+  void claim.catch(locked.reject);
+  const [claimed, synced] = await Promise.allSettled([claim, locked.promise.then(sync)]);
+  if (claimed.status === "rejected") throw claimed.reason;
+  if (synced.status === "rejected") throw synced.reason;
+  expect(claimed.value.action).toBe("claimed");
+  const result = synced.value;
+  expect(result.accepted).toMatchObject([{ replay: false }]);
+  expect((await sync()).accepted).toMatchObject([
+    { replay: true, entry: { id: result.accepted[0]!.entry.id } },
+  ]);
+  expect(
+    await shared.admin`select 1 from session_attempt_connected_machine_authorizations where attempt_id = ${attemptId}`,
+  ).toHaveLength(1);
+}, 60_000);
 
 test("an external user's messages and creates proceed while other requests hold the membership fence", async () => {
   const f = await externalFixture();
@@ -267,6 +398,25 @@ test("a linked user's requests proceed under a shared fence and a revoked link i
     model: "scripted-model",
   });
 
+  const voice = await activateVoice(
+    grant.accountId,
+    grant.workspaceId,
+    session.id,
+    nativeSubjectId,
+  );
+  const delegate = () =>
+    actor.syncSessionRealtimeLedger(grant.workspaceId, session.id, voice.realtimeId, {
+      ...voice.request,
+      providerStarted: { providerSessionId: voice.realtimeId },
+      entries: [
+        {
+          operationId: randomUUID(),
+          kind: "delegation_call",
+          delegationItemId: randomUUID(),
+          text: "A linked request",
+        },
+      ],
+    });
   const release = await holdMembershipFence(grant.accountId, "shared");
   try {
     const sent = await settlesWithin(
@@ -284,6 +434,15 @@ test("a linked user's requests proceed under a shared fence and a revoked link i
     );
     expect(created).toMatchObject({ settled: true });
     expect("error" in created ? created.error : undefined).toBeUndefined();
+    const delegated = await settlesWithin(delegate(), UNBLOCKED_MS);
+    if (!delegated.settled)
+      throw new Error("Voice delegation blocked behind a shared membership fence");
+    if ("error" in delegated) throw delegated.error;
+    const turnId = delegated.value.accepted[0]!.entry.turnId;
+    expect(turnId).not.toBeNull();
+    expect(
+      await shared.admin`select link_id from external_link_turn_authorities where turn_id = ${turnId}`,
+    ).toEqual([{ link_id: link.id }]);
   } finally {
     await release();
   }
@@ -297,4 +456,5 @@ test("a linked user's requests proceed under a shared fence and a revoked link i
   await expect(
     actor.sendMessage(grant.workspaceId, session.id, "After the link was revoked"),
   ).rejects.toMatchObject({ status: 403 });
+  await expect(delegate()).rejects.toMatchObject({ status: 403 });
 }, 60_000);

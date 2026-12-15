@@ -18,14 +18,18 @@ import {
   GITHUB_APP_BOT_IDENTITY_UNAVAILABLE_WARNING,
   githubOAuthAuthorizeUrl,
   listGitHubAppRepositories,
+  findGitHubAppRepositoryBranch,
+  isGitBranchName,
   listGitHubAppRepositoryBranches,
   normalizeGitHubAppPrivateKey,
   openPersonalGitHubGitBrokerClaims,
   personalGitHubGitBrokerRouteId,
+  listGitHubAppWebhookDeliveries,
   redeliverGitHubAppWebhookDelivery,
   sealPersonalGitHubGitBrokerClaims,
   verifyPublicGitHubRepositoryRef,
   verifySignedState,
+  type GitHubAppWebhookDeliveryAttempt,
 } from "../src";
 
 const pkcs8PrivateKeyHeader = `-----BEGIN ${"PRIVATE KEY"}-----`;
@@ -514,8 +518,60 @@ describe("GitHub app manifest helpers", () => {
         headers: { "Content-Type": "application/json" },
       })) as unknown as typeof fetch;
     await expect(
-      redeliverGitHubAppWebhookDelivery(settings as any, 42, refusing),
+      redeliverGitHubAppWebhookDelivery(settings as any, "42", refusing),
     ).rejects.toMatchObject({ name: "GitHubAppApiError", status: 422 });
+  });
+
+  test("webhook delivery attempt ids past 2^53 stay exact from listing to redelivery", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const settings = {
+      githubAppId: "98765",
+      githubAppPrivateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    };
+    // GitHub's body as sent: bare integers a JavaScript number rounds.
+    const body = `[{"id":3859604931728113737,"guid":"0b1c","delivered_at":"2026-12-14T17:15:00Z",
+      "redelivery":false,"duration":0.31,"status":"Bad Gateway","status_code":502,
+      "event":"push","action":null,"installation_id":12345,"repository_id":67890,
+      "throttled_at":null},
+      {"id" : 3859604931728113001 ,"guid":"\\"id\\": 1","delivered_at":"2026-12-14T17:14:00Z",
+      "redelivery":true,"status_code":200,"event":"push"}]`;
+    const requested: string[] = [];
+    const github = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      requested.push(`${init?.method ?? "GET"} ${url.pathname}`);
+      return url.pathname === "/app/hook/deliveries"
+        ? new Response(body, { status: 200, headers: { "Content-Type": "application/json" } })
+        : new Response(null, { status: 202 });
+    }) as unknown as typeof fetch;
+    const page = await listGitHubAppWebhookDeliveries(settings as any, {}, github);
+    expect(page.attempts.map((attempt) => [attempt.attemptId, attempt.guid])).toEqual([
+      ["3859604931728113737", "0b1c"],
+      ["3859604931728113001", '"id": 1'],
+    ]);
+    // The deprecated number field stays a number for existing callers.
+    expect(typeof page.attempts[0]!.id).toBe("number");
+    await redeliverGitHubAppWebhookDelivery(settings as any, page.attempts[0]!.attemptId, github);
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/3859604931728113737/attempts");
+    await redeliverGitHubAppWebhookDelivery(settings as any, 42, github);
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
+    await expect(
+      redeliverGitHubAppWebhookDelivery(settings as any, "1e21", github),
+    ).rejects.toMatchObject({ name: "GitHubAppApiError" });
+    await expect(
+      redeliverGitHubAppWebhookDelivery(settings as any, Number("3859604931728113737"), github),
+    ).rejects.toMatchObject({ name: "GitHubAppApiError" });
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
+    // An attempt built without `attemptId`, as before it existed, still type-checks.
+    const built: GitHubAppWebhookDeliveryAttempt = {
+      id: 42,
+      guid: "0b1d",
+      deliveredAt: new Date(),
+      redelivery: false,
+      statusCode: 502,
+      event: "push",
+    };
+    await redeliverGitHubAppWebhookDelivery(settings as any, built.attemptId ?? built.id, github);
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
   });
 
   test("keeps platform-App configuration strict while allowing a separate signing-only App", async () => {
@@ -954,6 +1010,226 @@ describe("GitHub App installation repository lookup", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  test("finds the longest candidate that is a branch, by name, with one scoped token", async () => {
+    const requests: Array<{ url: string; authorization: string | null; body: string | null }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const headers = new Headers(init?.headers ?? {});
+      requests.push({
+        url,
+        authorization: headers.get("authorization"),
+        body: typeof init?.body === "string" ? init.body : null,
+      });
+      if (url.endsWith("/app/installations/123/access_tokens")) {
+        return Response.json(
+          { token: "ghs_branch", expires_at: "2026-09-01T13:00:00Z" },
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/repositories/456")) {
+        return Response.json({ id: 456, full_name: "acme/app", default_branch: "main" });
+      }
+      const branch = url.startsWith("https://api.github.com/repos/acme/app/branches/")
+        ? decodeURIComponent(url.slice("https://api.github.com/repos/acme/app/branches/".length))
+        : null;
+      if (branch === "release" || branch === "release/2026") return Response.json({ name: branch });
+      if (branch !== null) return Response.json({ message: "Branch not found" }, { status: 404 });
+      return Response.json({ message: "unexpected request" }, { status: 500 });
+    }) as typeof fetch;
+    try {
+      const find = (candidates: string[]) =>
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates,
+        });
+      await expect(find(["release", "release/2026", "release/2026/docs"])).resolves.toBe(
+        "release/2026",
+      );
+      await expect(find(["nope", "nope/src"])).resolves.toBeNull();
+      expect(JSON.parse(requests[0]!.body ?? "{}")).toEqual({
+        repository_ids: [456],
+        permissions: { contents: "read", metadata: "read" },
+      });
+      expect(
+        requests
+          .filter((request) => !request.url.includes("/access_tokens"))
+          .every((request) => request.authorization === "Bearer ghs_branch"),
+      ).toBe(true);
+      // Each part of a branch name is encoded on its own; the slash stays.
+      expect(requests.some((request) => request.url.endsWith("/branches/release/2026"))).toBe(true);
+      await expect(find([])).rejects.toThrow("bounded exact repository input");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Regression (round-2 review): a send that stopped waiting left up to 20
+  // branch lookups running against GitHub.
+  test("the caller's signal stops the branch lookups' GitHub requests", async () => {
+    const originalFetch = globalThis.fetch;
+    const branchSignals: AbortSignal[] = [];
+    const abort = new AbortController();
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith("/app/installations/123/access_tokens")) {
+        return Response.json(
+          { token: "ghs_branch", expires_at: "2026-09-01T13:00:00Z" },
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/repositories/456")) {
+        return Response.json({ id: 456, full_name: "acme/app", default_branch: "main" });
+      }
+      // A branch request that only ends when its signal does.
+      const signal = init?.signal;
+      if (!signal) throw new Error("branch request without a signal");
+      branchSignals.push(signal);
+      if (branchSignals.length === 2) abort.abort();
+      return await new Promise<Response>((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }) as typeof fetch;
+    try {
+      await expect(
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates: ["release", "release/2026"],
+          signal: abort.signal,
+        }),
+      ).rejects.toThrow("GitHub repository branch request failed");
+      expect(branchSignals).toHaveLength(2);
+      expect(branchSignals.every((signal) => signal.aborted)).toBe(true);
+      // Already stopped: no GitHub request at all.
+      const before = branchSignals.length;
+      await expect(
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates: ["release"],
+          signal: abort.signal,
+        }),
+      ).rejects.toThrow("stopped");
+      expect(branchSignals).toHaveLength(before);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Regression (workspace review): a send that stopped waiting left the
+  // lookup's token mint running against GitHub.
+  test("the caller's signal stops the lookup's token mint too", async () => {
+    const originalFetch = globalThis.fetch;
+    const abort = new AbortController();
+    let mintSignal: AbortSignal | undefined;
+    let other = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.endsWith("/app/installations/123/access_tokens")) {
+        other += 1;
+        return Response.json({ message: "unexpected request" }, { status: 500 });
+      }
+      // A mint that only ends when its signal does, stopped while in flight.
+      const signal = init?.signal ?? undefined;
+      if (!signal) throw new Error("mint request without a signal");
+      mintSignal = signal;
+      queueMicrotask(() => abort.abort());
+      return await new Promise<Response>((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }) as typeof fetch;
+    try {
+      await expect(
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates: ["release"],
+          signal: abort.signal,
+        }),
+      ).rejects.toBeDefined();
+      expect(mintSignal?.aborted).toBe(true);
+      expect(other).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // Regression (round-3 review): a `/tree/a/../../../../user` link resolved
+  // to another GitHub API path, which received the installation token.
+  test("a candidate git does not accept as a branch never reaches a request", async () => {
+    const originalFetch = globalThis.fetch;
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      urls.push(url);
+      if (url.endsWith("/app/installations/123/access_tokens")) {
+        return Response.json(
+          { token: "ghs_branch", expires_at: "2026-09-01T13:00:00Z" },
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/repositories/456")) {
+        return Response.json({ id: 456, full_name: "acme/app", default_branch: "main" });
+      }
+      if (url === "https://api.github.com/repos/acme/app/branches/a")
+        return Response.json({ name: "a" });
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    }) as typeof fetch;
+    try {
+      const find = (candidates: string[]) =>
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates,
+        });
+      await expect(find(["a", "a/../../../../user", "a/./b", "a/.hidden"])).resolves.toBe("a");
+      // A control character in one candidate skips only that one.
+      await expect(find(["a", "a/docs\n", "", "a\u0000"])).resolves.toBe("a");
+      // Only invalid names: no token is minted and nothing is requested.
+      const before = urls.length;
+      await expect(find(["..", "a/..", "x.lock", "a/b.lock/c"])).resolves.toBeNull();
+      expect(urls).toHaveLength(before);
+      for (const url of urls) expect(new URL(url).pathname).not.toMatch(/^\/users?(\/|$)/);
+      expect(urls.filter((url) => url.includes("/branches/"))).toEqual([
+        "https://api.github.com/repos/acme/app/branches/a",
+        "https://api.github.com/repos/acme/app/branches/a",
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("git branch names", () => {
+    for (const name of ["main", "release/2026", "feature/a.b", "v1.2", "jdoe_acme/fix"])
+      expect(isGitBranchName(name)).toBe(true);
+    for (const name of [
+      ".",
+      "..",
+      "a/../b",
+      "a/./b",
+      ".hidden",
+      "a/.hidden",
+      "a..b",
+      "x.lock",
+      "a/b.lock/c",
+      "a//b",
+      "/a",
+      "a/",
+      "a.",
+      "@",
+      "a@{1}",
+      "a b",
+      "a:b",
+      "a\\b",
+      "-a",
+    ])
+      expect(isGitBranchName(name)).toBe(false);
   });
 
   test("bounds branch-provider error bodies before surfacing a stable failure", async () => {

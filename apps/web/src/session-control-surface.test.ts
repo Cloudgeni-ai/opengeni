@@ -118,10 +118,10 @@ describe("session control surface architecture", () => {
     // narrower than the composer at desktop widths.
     expect(route).not.toContain('className="mx-auto mb-2 w-full max-w-3xl shrink-0 px-4 sm:px-6"');
     // The status row and the composer region share one gutter (narrower when
-    // the chat sits in a panel beside a Site).
-    expect(route).toContain(
-      'const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";',
-    );
+    // the chat sits in a panel beside a Site; a workbench pane is a peer of
+    // the page, so it keeps the page's gutter).
+    expect(route).toContain('const narrowPanel = props.placement === "panel" && !workbenchPane;');
+    expect(route).toContain('const gutter = narrowPanel ? "px-3" : "px-4 sm:px-6";');
     expect(route).toContain(
       'className={cn("mb-1 w-full shrink-0 has-[>div:empty]:hidden", gutter)}',
     );

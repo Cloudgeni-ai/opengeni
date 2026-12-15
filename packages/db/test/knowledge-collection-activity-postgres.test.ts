@@ -865,6 +865,35 @@ async function explained(work: (tx: postgres.TransactionSql) => Promise<unknown>
 }
 const buffers = (plan: { Plan: Record<string, unknown> }) =>
   Number(plan.Plan["Shared Hit Blocks"]) + Number(plan.Plan["Shared Read Blocks"]);
+type PlanNode = Record<string, unknown>;
+/**
+ * Every scan of `relation` in a plan, subplans and CTEs included: how it reads
+ * (a bitmap scan by the index its bitmap came from) and every condition it
+ * applies.
+ */
+function scans(node: PlanNode, relation: string): { how: string; conditions: string }[] {
+  const children = (node.Plans as PlanNode[] | undefined) ?? [];
+  const own = (n: PlanNode) =>
+    [n["Index Cond"], n["Recheck Cond"], n.Filter].filter((c) => c !== undefined).join(" ");
+  const bitmaps = (n: PlanNode): PlanNode[] =>
+    n["Node Type"] === "Bitmap Index Scan"
+      ? [n]
+      : ((n.Plans as PlanNode[] | undefined) ?? []).flatMap(bitmaps);
+  const scan =
+    node["Relation Name"] !== relation
+      ? []
+      : node["Node Type"] === "Bitmap Heap Scan"
+        ? [
+            {
+              how: `Bitmap Heap Scan:${bitmaps(node)
+                .map((b) => b["Index Name"])
+                .join(",")}`,
+              conditions: [own(node), ...bitmaps(node).map(own)].join(" "),
+            },
+          ]
+        : [{ how: `${node["Node Type"]}:${node["Index Name"] ?? ""}`, conditions: own(node) }];
+  return [...scan, ...children.flatMap((child) => scans(child, relation))];
+}
 /** Buffers of the activity maintenance a write's triggers ran, after `SELECT 'measure'`. */
 function maintenance(
   plans: { "Query Text": string; Plan: Record<string, unknown> }[],
@@ -914,7 +943,12 @@ async function bulkLibrary(
 test("maintenance and reads stay keyed for an organization new to the table statistics", async () => {
   const f = await fixture();
   const reader = actor(f.subjectId, true);
-  // Statistics that do not know this organization: it looks like one row.
+  // Statistics that know the table but not this organization: it looks like
+  // one row. Another organization's committed library makes the table known,
+  // whatever ran before; statistics of an empty table make every index look
+  // as cheap as the key.
+  const known = await fixture();
+  await shared.admin.begin((tx) => bulkLibrary(tx, known, [null, 0], [200, 200]));
   for (const table of [
     "knowledge_entries",
     "knowledge_entry_revisions",
@@ -960,6 +994,19 @@ test("maintenance and reads stay keyed for an organization new to the table stat
   expect(config!.proconfig).toContain("enable_nestloop=off");
   // One archived entry touches its collection's members, not the organization.
   expect(write).toBeLessThan(2_000);
+  // Every entry looked up by id, in maintenance and in reads, is found by its
+  // primary key. With the organization in the index condition, this
+  // organization looks like one row, and an organization-led index such as
+  // knowledge_entries_scope_idx looks as cheap while it reads every entry of
+  // the organization to find one (migration 2019). PostgreSQL plans its own
+  // foreign-key checks.
+  const byId = plans
+    .filter((p) => !p["Query Text"].trimStart().startsWith("SELECT 1 FROM ONLY"))
+    .flatMap((p) => scans(p.Plan, "knowledge_entries"))
+    // An id compared on one side of an OR is a list's optional filter, not a lookup.
+    .filter((scan) => /(?<!OR )\(id = /.test(scan.conditions));
+  expect(byId.length).toBeGreaterThan(0);
+  expect([...new Set(byId.map((scan) => scan.how))]).toEqual(["Index Scan:knowledge_entries_pkey"]);
   // Ordering costs about what the unordered list costs.
   expect(ordered).toBeLessThan(unordered * 1.2);
 }, 300_000);

@@ -8,6 +8,12 @@ export {
   withAgentRepositoryResources,
 } from "./agent-session-repositories";
 export * from "./account-denial";
+export {
+  approvalReviewTitles,
+  readableApprovalToolName,
+  sessionInputWaitReason,
+} from "./session-input-wait-reason";
+import { sessionInputWaitFacts } from "./session-input-wait-reason";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
@@ -38154,10 +38160,11 @@ async function withCurrentSessionInputWait<Row extends SessionRow>(
 
 /**
  * Who each chat waits on now. An open question or approval waits on the
- * person its turn works for; otherwise the agent's own `set_waiting_on` holds
- * while the chat is idle and the turn that said it is still its latest, so a
- * reply, an approval or the agent continuing clears it without a write. Two
- * bounded queries, only for rows that could be waiting.
+ * person its turn works for, with what its card asks of them as the reason;
+ * otherwise the agent's own `set_waiting_on` holds while the chat is idle and
+ * the turn that said it is still its latest, so a reply, an approval or the
+ * agent continuing clears it without a write. Two bounded queries, only for
+ * rows that could be waiting.
  */
 async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   db: Database,
@@ -38173,22 +38180,7 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   if (inputTurnIds.length === 0 && agentCandidates.length === 0) {
     return rows.map((row) => ({ ...row, currentWaitingOn: null }));
   }
-  const initiators = new Map<string, string | null>();
-  if (inputTurnIds.length > 0) {
-    const turns = await db
-      .select({
-        id: schema.sessionTurns.id,
-        subjectId: schema.sessionTurns.initiatingHumanSubjectId,
-      })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          anyOf(schema.sessionTurns.id, [...new Set(inputTurnIds)]),
-        ),
-      );
-    for (const turn of turns) initiators.set(turn.id, turn.subjectId ?? null);
-  }
+  const inputWaits = await sessionInputWaitFacts(db, workspaceId, inputTurnIds);
   const latestTurnBySession = new Map<string, string>();
   if (agentCandidates.length > 0) {
     const latest = db
@@ -38221,26 +38213,35 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   return rows.map((row) => ({
     ...row,
     currentWaitingOn: currentSessionWaitingOn(row, {
-      initiatorSubjectId: row.activeTurnId ? (initiators.get(row.activeTurnId) ?? null) : null,
+      initiatorSubjectId: row.activeTurnId
+        ? (inputWaits.get(row.activeTurnId)?.subjectId ?? null)
+        : null,
       latestTurnId: latestTurnBySession.get(row.id) ?? null,
+      inputReason: row.activeTurnId ? (inputWaits.get(row.activeTurnId)?.reason ?? null) : null,
     }),
   }));
 }
 
 /**
- * Who one chat waits on, from its row and two facts read for it: the subject
- * its active turn works for and its latest turn. Exported for tests.
+ * Who one chat waits on, from its row and the facts read for it: the subject
+ * its active turn works for, what that turn's open card asks of them, and its
+ * latest turn. Exported for tests.
  */
 export function currentSessionWaitingOn(
   row: Pick<SessionRow, "status" | "activeTurnId" | "waitingOn" | "updatedAt">,
-  facts: { initiatorSubjectId: string | null; latestTurnId: string | null },
+  facts: {
+    initiatorSubjectId: string | null;
+    latestTurnId: string | null;
+    /** What the open approval or question asks, from its card; null when unknown. */
+    inputReason?: string | null | undefined;
+  },
 ): SessionWaitingOn | null {
   if (row.status === "requires_action" && row.activeTurnId) {
     return {
       source: "input",
       person: null,
       subjectId: facts.initiatorSubjectId,
-      reason: null,
+      reason: facts.inputReason ?? null,
       since: row.updatedAt.toISOString(),
     };
   }
@@ -51477,6 +51478,161 @@ export async function nextSessionHistoryPosition(
       );
     const max = row?.maxPosition;
     return max === null || max === undefined ? 0 : Math.floor(Number(max)) + 1;
+  });
+}
+
+/**
+ * The newest history items one turn recorded, oldest first: at most `limit`,
+ * of the given item `types` when set. Reads the turn's tail by position, so it
+ * stays cheap however long the session is.
+ */
+export async function getSessionTurnHistoryTail(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    limit: number;
+    types?: readonly string[];
+  },
+): Promise<Array<Record<string, unknown>>> {
+  return (await getSessionTurnHistoryPage(db, input)).map((row) => row.item);
+}
+
+/**
+ * Like `getSessionTurnHistoryTail`, with each item's position, and only items
+ * before `beforePosition` when set: page backwards through a turn's items by
+ * passing the oldest position of the previous page.
+ */
+export async function getSessionTurnHistoryPage(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    limit: number;
+    types?: readonly string[];
+    beforePosition?: number;
+  },
+): Promise<Array<{ position: number; item: Record<string, unknown> }>> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const rows = await scopedDb
+      .select({
+        position: schema.sessionHistoryItems.position,
+        item: schema.sessionHistoryItems.item,
+        itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+      })
+      .from(schema.sessionHistoryItems)
+      .where(
+        and(
+          eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+          eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          eq(schema.sessionHistoryItems.turnId, input.turnId),
+          ...(input.beforePosition === undefined
+            ? []
+            : [lt(schema.sessionHistoryItems.position, input.beforePosition)]),
+          ...(input.types
+            ? [
+                or(
+                  ...input.types.map(
+                    (type) => sql`${schema.sessionHistoryItems.item}->>'type' = ${type}`,
+                  ),
+                ),
+              ]
+            : []),
+        ),
+      )
+      .orderBy(desc(schema.sessionHistoryItems.position))
+      .limit(Math.max(0, Math.floor(input.limit)));
+    return rows.reverse().map((row) => ({
+      position: Number(row.position),
+      item: fromPostgresLosslessJson(row.item, row.itemCodecVersion) as Record<string, unknown>,
+    }));
+  });
+}
+
+/**
+ * How many of the session's newest finished turns other than `excludeTurnId`,
+ * in a row, sent an agent message whose `messageId` starts with
+ * `messageIdPrefix` and a colon. Reads at most `limit` turns, through the
+ * session_events (workspace, turn, type) index.
+ */
+export async function countLatestTurnsWithMessagePrefix(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    excludeTurnId: string;
+    messageIdPrefix: string;
+    limit: number;
+    /**
+     * Count only turns that finished after the session's goal was last set or
+     * resumed, so turns from before the current goal (or before a person
+     * resumed it) never count toward pausing it.
+     */
+    sinceGoalActivated?: boolean;
+  },
+): Promise<number> {
+  const limit = Math.max(0, Math.floor(input.limit));
+  if (limit === 0) return 0;
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    let finishedAfter: Date | null = null;
+    if (input.sinceGoalActivated) {
+      const [activation] = await scopedDb
+        .select({ createdAt: schema.sessionEvents.createdAt })
+        .from(schema.sessionEvents)
+        .where(
+          and(
+            eq(schema.sessionEvents.workspaceId, input.workspaceId),
+            eq(schema.sessionEvents.sessionId, input.sessionId),
+            inArray(schema.sessionEvents.type, ["goal.set", "goal.resumed"]),
+          ),
+        )
+        .orderBy(desc(schema.sessionEvents.sequence))
+        .limit(1);
+      // A goal with no activation on record (older rows): count every turn.
+      finishedAfter = activation?.createdAt ?? null;
+    }
+    const turns = await scopedDb
+      .select({ id: schema.sessionTurns.id })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, input.workspaceId),
+          eq(schema.sessionTurns.sessionId, input.sessionId),
+          ne(schema.sessionTurns.id, input.excludeTurnId),
+          sql`${schema.sessionTurns.finishedAt} is not null`,
+          ...(finishedAfter === null ? [] : [gt(schema.sessionTurns.finishedAt, finishedAfter)]),
+        ),
+      )
+      .orderBy(
+        desc(schema.sessionTurns.finishedAt),
+        desc(schema.sessionTurns.position),
+        desc(schema.sessionTurns.createdAt),
+      )
+      .limit(limit);
+    if (turns.length === 0) return 0;
+    const matched = await scopedDb
+      .selectDistinct({ turnId: schema.sessionEvents.turnId })
+      .from(schema.sessionEvents)
+      .where(
+        and(
+          eq(schema.sessionEvents.workspaceId, input.workspaceId),
+          inArray(
+            schema.sessionEvents.turnId,
+            turns.map((turn) => turn.id),
+          ),
+          eq(schema.sessionEvents.type, "agent.message.completed"),
+          sql`starts_with(${schema.sessionEvents.payload} ->> 'messageId', ${`${input.messageIdPrefix}:`})`,
+        ),
+      );
+    const ids = new Set(matched.map((row) => row.turnId));
+    let count = 0;
+    for (const turn of turns) {
+      if (!ids.has(turn.id)) break;
+      count += 1;
+    }
+    return count;
   });
 }
 
@@ -96597,9 +96753,14 @@ export type ApplySessionTurnSettlementInput = {
   /**
    * Pause an active goal atomically with a recoverable non-failure stop: an
    * allowance stop (default reason `allowance`) or a reached per-task usage
-   * limit (`session_usage_limit`).
+   * limit (`session_usage_limit`), or a turn the harness stopped because its
+   * tool calls kept failing (`continuation_failed`). That pause, like a failed
+   * continuation's, is skipped while directed input is already waiting.
    */
-  allowanceGoalPause?: { rationale: string; reason?: "allowance" | "session_usage_limit" };
+  allowanceGoalPause?: {
+    rationale: string;
+    reason?: "allowance" | "session_usage_limit" | typeof CONTINUATION_FAILED_GOAL_PAUSED_REASON;
+  };
   events: AppendEventInput[];
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
@@ -97936,10 +98097,18 @@ export async function applySessionTurnSettlement(
           }
         }
       }
+      const completedPause =
+        input.allowanceGoalPause && input.turnStatus === "completed"
+          ? {
+              reason: input.allowanceGoalPause.reason ?? "allowance",
+              rationale: input.allowanceGoalPause.rationale,
+            }
+          : null;
       // Directed input already waiting (a person's prompt, an Agent message
       // or Steer) continues the goal: it would have resumed this pause had it
       // arrived after it, so the failure does not pause the goal under it.
-      if (failurePause) {
+      let skipCompletedPause = false;
+      if (failurePause || completedPause?.reason === CONTINUATION_FAILED_GOAL_PAUSED_REASON) {
         const promptWaiting = await runnableQueuedTurnExists(tx as unknown as Database, {
           accountId: session.accountId,
           workspaceId,
@@ -97963,15 +98132,16 @@ export async function applySessionTurnSettlement(
                 ),
               )
               .limit(1);
-        if (agentInputWaiting) failurePause = null;
+        if (agentInputWaiting) {
+          failurePause = null;
+          skipCompletedPause = true;
+        }
       }
-      const goalPause =
-        input.allowanceGoalPause && input.turnStatus === "completed"
-          ? {
-              reason: input.allowanceGoalPause.reason ?? "allowance",
-              rationale: input.allowanceGoalPause.rationale,
-            }
-          : failurePause;
+      const goalPause = completedPause
+        ? skipCompletedPause
+          ? null
+          : completedPause
+        : failurePause;
       let goalPauseEvent: AppendEventInput | null = null;
       if (goalPause) {
         const [pausedGoal] = await tx
