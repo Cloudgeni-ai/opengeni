@@ -4326,7 +4326,7 @@ export function registerBrowserSessionRoutes(
               lease: null,
               transport: { kind: "managed" },
               extendDeadline: handle.extendDeadline,
-              trackControllerRequest: handle.trackControllerRequest,
+              trackControllerRequest: handle.trackMachineControllerRequest,
             });
           }
           if (resolved.sandboxId === null) {
@@ -4366,7 +4366,7 @@ export function registerBrowserSessionRoutes(
               lease: null,
               transport: { kind: "managed" },
               extendDeadline: handle.extendDeadline,
-              trackControllerRequest: handle.trackControllerRequest,
+              trackControllerRequest: handle.trackMachineControllerRequest,
             });
           }
           throw new BrowserControlUnsupportedError(
