@@ -61,7 +61,7 @@ import { createTurnMediaArtifacts } from "./media-artifacts";
 import { type SessionEvent } from "@opengeni/contracts";
 import { sessionStartedUnattended } from "./unattended";
 
-import { acceptsPromptCacheKeyForTurn } from "./codex";
+import { promptCacheKeyForTurn } from "./prompt-cache-key";
 import {
   safeErrorDiagnostic,
   compactionFailureProviderMessage,
@@ -325,7 +325,13 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     return preparedCompactionRequest(remotePrefix.agent);
   };
 
-  const promptCacheKey = acceptsPromptCacheKeyForTurn(resolvedModel) ? input.sessionId : undefined;
+  const promptCacheKey = promptCacheKeyForTurn({
+    settings,
+    resolvedModel,
+    upstreamModelId: turnExecutionPolicy.upstreamModelId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+  });
   const compactionUsageState = createCompactionModelUsageEventState(claimedModelUsageSourceKeys);
   // The summarizer runs on the turn's route (or the built-in fallback for it).
   const compactionProcessingResidency = servedRouteProcessingResidency(
