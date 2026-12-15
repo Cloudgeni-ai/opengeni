@@ -2091,8 +2091,15 @@ BEGIN
   -- there are.
   -- A pass that finds the position held by another pass skips this, and a
   -- roster another transaction holds is marked by a later round or fold.
+  -- A plain read first: a pass with no round due takes no row lock and no
+  -- transaction ID, so maintenance with nothing due stays write-free (and
+  -- runs in a read-only transaction).
   PERFORM 1 FROM opengeni_private.usage_allowance_roster_sweeps
-    WHERE data_schema=v_data_schema AND next_at<=clock_timestamp() FOR UPDATE SKIP LOCKED;
+    WHERE data_schema=v_data_schema AND next_at<=clock_timestamp();
+  IF FOUND THEN
+    PERFORM 1 FROM opengeni_private.usage_allowance_roster_sweeps
+      WHERE data_schema=v_data_schema AND next_at<=clock_timestamp() FOR UPDATE SKIP LOCKED;
+  END IF;
   IF FOUND THEN
     SELECT array_agg(batch.account_id ORDER BY batch.account_id),
         array_agg(batch.revision ORDER BY batch.account_id)
