@@ -126,15 +126,16 @@ function routerPath(path: string): string {
 }
 
 /**
- * A path as the router shows it, to compare: tidied, and each segment
- * decoded (an escaped slash stays escaped, so it can't become two segments).
+ * A path as the router shows it, to compare: tidied, and each segment in one
+ * canonical encoding (decoded, then encoded whole), so an escaped slash and
+ * a literal `%2F` stay distinct and no segment splits in two.
  */
 function comparablePath(path: string): string {
   return routerPath(path)
     .split("/")
     .map((segment) => {
       try {
-        return decodeURIComponent(segment).replace(/\//gu, "%2F");
+        return encodeURIComponent(decodeURIComponent(segment));
       } catch {
         return segment;
       }

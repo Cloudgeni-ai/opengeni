@@ -88,6 +88,18 @@ test("an app's address comes back as it was after a trip through the router", as
   expect(matchAppPage(`/workspaces/${WORKSPACE}/apps/${APP}/a%2Fb`, "/a/b/?tab=2")?.siteHref).toBe(
     "/a%2Fb",
   );
+  // An escaped slash and a literal `%2F` in a name are different files.
+  expect(
+    matchAppPage(
+      `/workspaces/${WORKSPACE}/apps/${APP}/files/team%252Freports`,
+      "/files/team%2Freports/?tab=2",
+    )?.siteHref,
+  ).toBe("/files/team%252Freports");
+  for (const href of ["/files/team%252Freports/?tab=2", "/files/team%2Freports/?tab=2"]) {
+    await router.navigate(appPageLocation(WORKSPACE, APP, href) as never);
+    const { pathname, search } = router.state.location;
+    expect(matchAppPage(pathname, (search as { at?: unknown }).at)?.siteHref).toBe(href);
+  }
   // `..`, encoded or not, never leaves the app.
   for (const href of ["/a/../../settings", "/%2E%2E/%2e%2e/settings"]) {
     const location = appPageLocation(WORKSPACE, APP, href);
