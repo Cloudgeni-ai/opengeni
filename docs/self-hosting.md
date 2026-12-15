@@ -565,8 +565,9 @@ Before an upgrade, read the release notes for the new version on the
 Database changes run before the new version starts, and almost all of them
 are compatible with the previous version. Some also add pre-summed tables
 that the background maintenance fills after the update, such as Spend's
-monthly sums on the Usage page: reads give the same results meanwhile, and
-the release notes say how much disk the tables take. To roll back:
+monthly sums on the Usage page (about 10% on top of Spend's other tables):
+reads give the same results meanwhile, and the release notes say how much
+disk the tables take. To roll back:
 
 ```bash
 helm history opengeni --namespace opengeni
