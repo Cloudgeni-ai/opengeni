@@ -29,7 +29,9 @@ export function scheduledTaskOverlapPolicyToolInput() {
  * asked for the schedule instead, so the tool schema describes that default.
  */
 export function scheduledTaskScheduleToolInput() {
-  const [manual, once, interval, calendar] = ScheduledTaskScheduleSpec.options;
+  // The published shapes. The request contracts validate the call itself, so
+  // a day of the month is still refused there.
+  const [manual, once, interval, calendar] = ScheduledTaskScheduleSpec.out.options;
   const timeZone = z.string().min(1).optional().describe(SCHEDULE_TIME_ZONE_DESCRIPTION);
   return z.discriminatedUnion("type", [
     manual,

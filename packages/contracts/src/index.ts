@@ -14080,7 +14080,35 @@ export const ScheduledTaskAction = /* @__PURE__ */ /* @__PURE__ */ defineSchema(
 );
 export type ScheduledTaskAction = z.infer<typeof ScheduledTaskAction>;
 
-export const ScheduledTaskScheduleSpec = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
+/**
+ * Day-of-month fields callers send for a monthly schedule. No schedule runs on
+ * a day of the month yet: neither the Temporal spec nor the Postgres
+ * orchestrator reads one, so an unknown key would be dropped and the schedule
+ * would run every day. A value is refused; null or an empty list (no day
+ * restriction, what the schedule does anyway) is still accepted.
+ */
+const SCHEDULE_DAY_OF_MONTH_FIELDS = ["daysOfMonth", "dayOfMonth"] as const;
+
+function refuseScheduleDayOfMonth(value: unknown, context: z.RefinementCtx): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  for (const field of SCHEDULE_DAY_OF_MONTH_FIELDS) {
+    const days: unknown = (value as Record<string, unknown>)[field];
+    if (days === undefined || days === null || (Array.isArray(days) && days.length === 0)) {
+      continue;
+    }
+    context.addIssue({
+      code: "custom",
+      path: [field],
+      message: `Schedules can't run on days of the month yet, so ${field} can't be saved. Use daysOfWeek for a weekly schedule, or an interval.`,
+      // Not fatal: inside a union (the create request) the branch the caller
+      // meant is still the one reported, with this message.
+      continue: true,
+    });
+  }
+  return value;
+}
+
+const ScheduledTaskScheduleSpecShapes = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("type", [
     z.object({ type: z.literal("manual") }).strict(),
     z.object({
@@ -14108,7 +14136,20 @@ export const ScheduledTaskScheduleSpec = /* @__PURE__ */ /* @__PURE__ */ defineS
     }),
   ]),
 );
+
+/**
+ * When an automation runs. Read as the shapes above; a day of the month is
+ * refused with a clear issue instead of being dropped (see
+ * SCHEDULE_DAY_OF_MONTH_FIELDS). The published JSON Schema is the shapes'.
+ */
+export const ScheduledTaskScheduleSpec = /* @__PURE__ */ defineSchema(() =>
+  z.preprocess<unknown, typeof ScheduledTaskScheduleSpecShapes, ScheduledTaskScheduleSpecInput>(
+    refuseScheduleDayOfMonth,
+    ScheduledTaskScheduleSpecShapes,
+  ),
+);
 export type ScheduledTaskScheduleSpec = z.infer<typeof ScheduledTaskScheduleSpec>;
+type ScheduledTaskScheduleSpecInput = z.input<typeof ScheduledTaskScheduleSpecShapes>;
 
 export const IncidentTelemetryExecutionClass = /* @__PURE__ */ defineSchema(() =>
   z.literal("incident_telemetry"),
