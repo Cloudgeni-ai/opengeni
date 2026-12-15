@@ -1,5 +1,5 @@
 import { createPinnedIntegrationTransport } from "@opengeni/capabilities";
-import type { Settings } from "@opengeni/config";
+import type { McpServerConfig, Settings } from "@opengeni/config";
 import type { McpConnectionAccountBinding } from "@opengeni/contracts";
 import {
   createEventSource,
@@ -33,6 +33,7 @@ import {
   ownerConnectionBindings,
   ownerConnectionCredential,
   ownerMcpServers,
+  workspaceMcpServers,
   type OwnerConnectionCredential,
   type EventSourceOwner,
   type McpEventsFetch,
@@ -60,6 +61,28 @@ const MESSAGES_PER_READ = 100;
 const MESSAGE_READ_CONCURRENCY = 5;
 const RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 20_000;
+/**
+ * How long a source's mailbox stays checked on a connection other than its
+ * own (see `readGmailFeed`), and how many such checks one process remembers.
+ */
+const OTHER_CONNECTION_CHECK_MS = 60 * 60_000;
+const OTHER_CONNECTION_CHECK_LIMIT = 10_000;
+const otherConnectionChecks = new Map<string, number>();
+
+function otherConnectionChecked(key: string, now: number): boolean {
+  const until = otherConnectionChecks.get(key);
+  if (until !== undefined && until > now) return true;
+  otherConnectionChecks.delete(key);
+  return false;
+}
+
+function rememberOtherConnectionChecked(key: string, now: number): void {
+  if (otherConnectionChecks.size >= OTHER_CONNECTION_CHECK_LIMIT) {
+    const oldest = otherConnectionChecks.keys().next().value;
+    if (oldest !== undefined) otherConnectionChecks.delete(oldest);
+  }
+  otherConnectionChecks.set(key, now + OTHER_CONNECTION_CHECK_MS);
+}
 const DELIVERY_BODY_MAX_BYTES = 1024 * 1024;
 const RECONNECT = "Reconnect Gmail to keep its mail coming";
 
@@ -124,12 +147,37 @@ type GmailAccount = {
   /** The connection a source was set up with, or one the caller picked. */
   connectionId: string | null;
   /**
-   * A source's mailbox. While its own connection can't be used (for example
-   * the operator moved Gmail to another backend and the person connected the
-   * same mailbox again), the owner's connection of the same mailbox reads it.
+   * An existing source's mailbox. While its own connection isn't one the
+   * owner's chats use (the operator moved Gmail to another backend), the
+   * owner's connection of the same mailbox that they do use reads it, and
+   * until they have one, its own connection keeps reading it as before.
    */
   mailbox?: string | null;
 };
+
+function isGmailServer(server: McpServerConfig): boolean {
+  return isOfficialGmailMcpConfig(server.url, server.connectionRef);
+}
+
+/**
+ * A source's own connection, bound as it was before the operator moved
+ * Gmail to another backend: to the deployment's and workspace's own Gmail
+ * servers, before the backend switch. Only that one connection of the
+ * owner's, and only to a server it belongs to.
+ */
+async function ownConnectionBeforeBackendSwitch(
+  deps: GmailSourceDeps,
+  owner: EventSourceOwner,
+  connectionId: string,
+): Promise<{ binding?: McpConnectionAccountBinding; server?: McpServerConfig }> {
+  const servers = (await workspaceMcpServers(deps, owner.workspaceId)).filter(isGmailServer);
+  if (servers.length === 0) return {};
+  const binding = (await ownerConnectionBindings(deps, owner, servers)).find(
+    (candidate) => candidate.connectionId === connectionId,
+  );
+  const server = servers.find((candidate) => candidate.id === binding?.canonicalServerId);
+  return binding && server ? { binding, server } : {};
+}
 
 /**
  * Gmail's REST API as the owner, with the Gmail connection their chats use:
@@ -141,9 +189,7 @@ async function gmailApi(
   owner: EventSourceOwner,
   account: GmailAccount,
 ): Promise<GmailApi> {
-  const servers = (await ownerMcpServers(deps, owner)).servers.filter((server) =>
-    isOfficialGmailMcpConfig(server.url, server.connectionRef),
-  );
+  const servers = (await ownerMcpServers(deps, owner)).servers.filter(isGmailServer);
   if (servers.length === 0) {
     throw new McpEventSourceUnavailableError(
       "connector_removed",
@@ -171,7 +217,13 @@ async function gmailApi(
     }
     binding = accounts[0];
   }
-  const server = servers.find((candidate) => candidate.id === binding?.canonicalServerId);
+  let server = servers.find((candidate) => candidate.id === binding?.canonicalServerId);
+  if (!binding && connectionId && mailbox) {
+    // A source set up before the operator moved Gmail to another backend
+    // keeps reading with its own connection, exactly as before the move,
+    // until the owner connects its mailbox the way their chats now do.
+    ({ binding, server } = await ownConnectionBeforeBackendSwitch(deps, owner, connectionId));
+  }
   if (!binding || !server) throw new McpEventSourceUnavailableError("reconnect", RECONNECT);
   const resolveCredential = ownerConnectionCredential(deps, owner, server, binding, {
     toolName: "events",
@@ -433,8 +485,15 @@ async function readGmailFeed(
   );
   const later = new Date(now.getTime() + POLL_MS);
   // Read with another connection of the mailbox than the source's own, its
-  // account is checked before any mail is read.
-  if (feed.cursor === null || api.connectionId !== source.connectionId) {
+  // account is checked before any mail is read, and again every hour.
+  const otherConnection =
+    api.connectionId !== source.connectionId
+      ? `${source.id}\n${api.connectionId}\n${mailbox}`
+      : null;
+  if (
+    feed.cursor === null ||
+    (otherConnection !== null && !otherConnectionChecked(otherConnection, now.getTime()))
+  ) {
     const profile = await readProfile(api);
     if (profile.mailbox !== mailbox) {
       throw new McpEventSourceUnavailableError(
@@ -443,6 +502,7 @@ async function readGmailFeed(
         profile.mailbox,
       );
     }
+    if (otherConnection !== null) rememberOtherConnectionChecked(otherConnection, now.getTime());
     // The first read only learns where "now" is; earlier mail is not replayed.
     if (feed.cursor === null) return { cursor: profile.historyId, nextActionAt: later };
   }

@@ -4405,33 +4405,33 @@ describe("Gmail event sources", () => {
       const trigger = async () => (await f.task(automation.id)).events.triggers[0];
       expect(await trigger()).toMatchObject({ status: "active" });
 
-      // Served through Nango, the native sign-in no longer reads the mailbox,
-      // as in chats, and nothing is sent to Gmail with it.
+      // Served through Nango, the source keeps reading with its own sign-in,
+      // exactly as before the move, so nothing that worked stops.
       await switchBackend("gmail", "nango");
-      const before = f.gmail.requests.length;
+      f.gmail.receive("Ada Lovelace <ada@customer.example>", "Still native");
       await f.pump();
-      expect(f.gmail.requests.length).toBe(before);
-      expect(await trigger()).toMatchObject({
-        status: "blocked",
-        statusReason: "Reconnect Gmail to keep its mail coming",
-        statusReasonCode: "reconnect",
-      });
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Still native" });
+      expect(await trigger()).toMatchObject({ status: "active" });
+      expect(f.gmail.proxied).toEqual([]);
 
-      // Another person's connection of the same mailbox is never used.
+      // Another person's connection of the same mailbox is never used, nor
+      // the owner's connection of another mailbox.
       await f.connectNango(f.other.subjectId, MAILBOX, NANGO_CONNECTION);
-      await f.pump();
-      expect(f.gmail.requests.length).toBe(before);
-      expect(await trigger()).toMatchObject({ status: "blocked" });
-
-      // Nor the owner's connection of another mailbox.
       await f.connectNango(f.owner.subjectId, "elsewhere@example.com", "nango-elsewhere");
       await f.pump();
-      expect(f.gmail.requests.length).toBe(before);
-      expect(await trigger()).toMatchObject({ status: "blocked" });
+      expect(f.gmail.proxied).toEqual([]);
+      expect(await trigger()).toMatchObject({ status: "active" });
 
-      // The owner connecting the same mailbox through Nango resumes it.
+      // The owner connecting the same mailbox through Nango, as their chats
+      // now use it, moves the source to it. Its account is checked once.
       await f.connectNango(f.owner.subjectId);
+      const before = f.gmail.requests.length;
+      const profiles = () => f.gmail.requests.filter((path) => path === "/profile").length;
       await f.pump();
+      const checked = profiles();
+      expect(f.gmail.requests.slice(before)).toContain("/profile");
+      await f.pump();
+      expect(profiles()).toBe(checked);
       expect(await trigger()).toMatchObject({ status: "active", statusReason: null });
       f.gmail.receive("Ada Lovelace <ada@customer.example>", "Through Nango");
       await f.pump();
@@ -4446,6 +4446,23 @@ describe("Gmail event sources", () => {
       await f.pump();
       expect((await f.events(source.id))[0]).toMatchObject({ subject: "Native again" });
       expect(f.gmail.proxied.length).toBe(proxiedBefore);
+
+      // Once the source's own sign-in is gone and the owner has no
+      // connection of the mailbox their chats use, it asks to reconnect and
+      // still never borrows another person's account.
+      await switchBackend("gmail", "nango");
+      await shared.admin`update connections set status = 'revoked'
+        where workspace_id = ${f.workspace.id}
+          and created_by_subject_id = ${f.owner.subjectId}
+          and (provider_domain = 'gmailmcp.googleapis.com' or metadata->>'gmailEmail' = ${MAILBOX})`;
+      const stopped = f.gmail.requests.length;
+      await f.pump();
+      expect(f.gmail.requests.length).toBe(stopped);
+      expect(await trigger()).toMatchObject({
+        status: "blocked",
+        statusReason: "Reconnect Gmail to keep its mail coming",
+        statusReasonCode: "reconnect",
+      });
     } finally {
       await switchBackend("gmail", "native");
     }

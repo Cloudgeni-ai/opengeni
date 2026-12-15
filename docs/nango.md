@@ -321,11 +321,14 @@ backend switch included), and bind only the owner's own sign-ins to it. So a
 Gmail account connected through Nango is offered and used as a Gmail source,
 and its mailbox is read through the Nango proxy, like the Gmail tools.
 
-A Gmail source follows its mailbox across backends: after a flip, a source
-set up with a native connection reads with the owner's Nango connection of
-the same mailbox (checked against the profile before any mail is read), and
-says "Reconnect Gmail" until the owner has one. Flipping back reads with its
-own connection again. Another person's connection is never used.
+A Gmail source follows its mailbox across backends. After a flip, a source
+set up with a native connection keeps reading with it, exactly as before the
+flip, until the owner connects the same mailbox through Nango; from then on
+it reads with that connection (its profile is checked before any mail is
+read, and again hourly). Flipping back reads with its own connection again.
+A source whose own connection is gone, with no connection of its mailbox
+that chats use, says "Reconnect Gmail". Another person's connection is never
+used. New sources are offered only the connections chats use.
 
 A Nango-backed connector has no MCP events endpoint, so it is not offered as
 an MCP event source, and an existing MCP source on it says it doesn't offer

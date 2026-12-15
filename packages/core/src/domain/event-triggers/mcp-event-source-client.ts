@@ -110,9 +110,11 @@ export type EventSourceOwner = {
 /**
  * The workspace's MCP servers: the deployment's and the connectors added to it.
  *
- * @deprecated Event sources resolve servers with `ownerMcpServers`, as the
- * owner's chats do. This leaves out the integration backend switch, so a
- * Nango-backed connector keeps its native identity here.
+ * Not what the owner's chats resolve: this leaves out the integration backend
+ * switch, so a Nango-backed connector keeps its native identity here. Event
+ * sources resolve servers with `ownerMcpServers`; this only binds a Gmail
+ * source's own connection made before the operator moved Gmail to another
+ * backend, so such a source keeps working (see gmail-source.ts).
  */
 export async function workspaceMcpServers(
   deps: Pick<McpEventSourceClientDeps, "db" | "settings">,
@@ -171,6 +173,8 @@ export async function ownerMcpServers(
       )
     : await settingsWithEnabledCapabilityMcpServers(deps.db, owner.workspaceId, deps.settings, {
         ...person,
+        // Codex Apps never offers events (see `listensOverMcp`): skip its lookup.
+        codexApps: Promise.resolve(null),
         onResolvedApiIntegrations,
       });
   return {
