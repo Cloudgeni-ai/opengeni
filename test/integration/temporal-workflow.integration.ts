@@ -18,8 +18,10 @@ import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createSession,
+  createTurnEndGoalContinuation,
   createTurnEndNextTurnProbe,
   initializeSessionStartAtomically,
+  materializeGoalContinuation,
   SessionEventPersistenceError,
   type Database,
 } from "@opengeni/db";
@@ -319,6 +321,105 @@ describe("Temporal workflow integration", () => {
             args: [{ ...workflowScope(), sessionId: crypto.randomUUID() }],
           });
           await waitFor(() => startedAt.length === 2, { timeoutMs: 20_000 });
+          expect(startedAt[1]! - turnEndedAt).toBeLessThan(2_000);
+        } finally {
+          worker.shutdown();
+          await run;
+        }
+      } finally {
+        await owned?.close();
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
+    "starts a goal's next turn promptly instead of after the turn-end capture",
+    async () => {
+      // A turn that ends with only its goal's next continuation armed runs the
+      // workflow's goal step from the capture's gate, so the continuation does
+      // not wait for the capture (here 10s) to end first.
+      const owned =
+        backend === "postgres" ? null : await acquireOrchestratorTestDatabase("goal-yield");
+      const db = (owned ?? orchestratorDatabase)?.db;
+      if (!db) throw new Error("the goal-yield test database is not ready");
+      try {
+        const session = await captureYieldSession(db, { goal: "Ship the release" });
+        const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+        const queuedTurns = [queuedTurn("event-1")];
+        const startedAt: number[] = [];
+        let turnEndedAt = 0;
+        let continued = false;
+        // The goal step (maybeContinueGoal): the durable continuation, which
+        // the stub admission then runs as the next turn.
+        const continueGoal = async () => {
+          if (continued) return { action: "none" };
+          const decision = await materializeGoalContinuation(db, {
+            accountId: session.accountId,
+            workspaceId: session.workspaceId,
+            sessionId: session.sessionId,
+            workflowId: `session-${session.sessionId}`,
+            defaultMaxAutoContinuations: null,
+            budgetBlocked: null,
+            policy: {
+              model: "test-model",
+              reasoningEffort: "low",
+              latencyMode: "standard",
+              tools: [],
+              sandboxBackend: "none",
+            },
+            prompt: (goal, count) => `continue ${goal.text} (${count})`,
+          });
+          if (decision.action === "continue") {
+            continued = true;
+            queuedTurns.push(queuedTurn("goal-continuation"));
+          }
+          return { action: decision.action };
+        };
+        const admission = createTurnAdmission(queuedTurns, async () => {
+          startedAt.push(performance.now());
+          if (startedAt.length > 1) return { status: "idle" };
+          await completeCaptureYieldTurn(db, session);
+          turnEndedAt = performance.now();
+          await captureWhileIdle({
+            hasPendingWork: createTurnEndNextTurnProbe(
+              db,
+              session.workspaceId,
+              session.sessionId,
+              { turnId: session.turnId, attemptId: session.attemptId },
+              { goal: createTurnEndGoalContinuation(continueGoal) },
+            ),
+            capture: (signal) =>
+              new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 10_000);
+                signal.addEventListener(
+                  "abort",
+                  () => {
+                    clearTimeout(timer);
+                    resolve();
+                  },
+                  { once: true },
+                );
+              }),
+          });
+          return { status: "idle" };
+        });
+        const worker = await testWorker(nativeConnection, taskQueue, {
+          ...admission.activities,
+          maybeContinueGoal: continueGoal,
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          settleSessionInterruptions: async () => ({ action: "continue" as const }),
+        });
+        const run = worker.run();
+        try {
+          await sessionClient(connection).workflow.start("sessionWorkflow", {
+            taskQueue,
+            workflowId: `wf-${crypto.randomUUID()}`,
+            args: [{ ...workflowScope(), sessionId: crypto.randomUUID() }],
+          });
+          await waitFor(() => startedAt.length === 2, { timeoutMs: 20_000 });
+          expect(continued).toBe(true);
           expect(startedAt[1]! - turnEndedAt).toBeLessThan(2_000);
         } finally {
           worker.shutdown();
@@ -5436,7 +5537,7 @@ function queuedTurn(triggerEventId: string): WorkflowTestTurn {
 }
 
 /** A durable session whose only turn is running: the turn whose end captures. */
-async function captureYieldSession(db: Database) {
+async function captureYieldSession(db: Database, options: { goal?: string } = {}) {
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(db, {
     accountExternalSource: "test",
@@ -5466,6 +5567,7 @@ async function captureYieldSession(db: Database) {
     sessionId: session.id,
     reasoningEffortFallback: "low",
     createdEventPayload: {},
+    ...(options.goal ? { goal: { text: options.goal, mutationPolicy: "preserve_intent" } } : {}),
   });
   const attemptId = crypto.randomUUID();
   const claim = await claimSessionWorkForAttempt(db, workspaceId, {

@@ -261,12 +261,20 @@ export function createSandboxTurnRuntime(deps: SandboxTurnRuntimeDeps) {
       release: ResumedTurnSandbox["release"];
     }
   >();
+  const pendingByGuard = new Set<Map<string, PendingWorkspaceMutation>>();
+  sandboxState.writerDrainCoversInternalMutations = () =>
+    [...pendingByGuard].every(
+      (pending) =>
+        pending.size === 0 ||
+        pendingMutationsCoveredByWriterDrain(pending.values(), sandboxState.drainedCommandFence),
+    );
   const guardSandboxRelease = (sandbox: ResumedTurnSandbox) => {
     if (typeof sandbox.release !== "function") return null;
     const original = sandbox.release;
     let guard = releaseGuards.get(original);
     if (!guard) {
       const pending = new Map<string, PendingWorkspaceMutation>();
+      pendingByGuard.add(pending);
       const release: ResumedTurnSandbox["release"] = async (options) => {
         if (
           options?.workspaceWritersQuiesced &&

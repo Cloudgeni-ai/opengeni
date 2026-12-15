@@ -718,8 +718,10 @@ so a run that outlives a move (a recording deletion the recovery sweep
 starts again, for one) never gets a second run beside it. A worker whose
 engine does not run (a move back settled, so the workspace is not listed
 any more) looks a `REJECT_DUPLICATE` id up in the job schema's retained
-history before starting it on Temporal, so the day's failed rig image
-rebuild does not run again on the next turn; so does an API, for its own
+history (one index probe per queue on `opengeni_job_singleton_latest`, not
+a read of every retained run of the id) before starting it on Temporal, so
+the day's failed rig image rebuild does not run again on the next turn; so
+does an API, for its own
 `REJECT_DUPLICATE` starts with or without a workspace (a retried agent
 publish move after a rollback from a Postgres primary). Only two starts
 of one id on both sides of the switch would race (the one routed by the old
