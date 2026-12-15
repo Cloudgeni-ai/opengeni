@@ -1,5 +1,6 @@
 import { agentCanUseFor, withAgentCanUse } from "./agent-can-use";
 import { publishStartupProgress } from "./model-usage";
+import { cardRequiredEventPoster } from "./card-required-event";
 import { userSetupCardPoster } from "./user-setup-card";
 import { withAppActionConfirmation } from "./app-action-confirmation";
 import {
@@ -1472,6 +1473,15 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         bus,
         connectedMachinesEnabled: runSettings.sandboxSelfhostedEnabled,
         webBaseUrl: runSettings.webBaseUrl ?? runSettings.publicBaseUrl,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: turn.id,
+        executionGeneration: attempt.executionGeneration,
+        attemptId: input.attemptId,
+      }),
+      postCardRequired: cardRequiredEventPoster({
+        db,
+        bus,
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
         turnId: turn.id,

@@ -19133,6 +19133,10 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "sandbox.operation.completed",
     "sandbox.operation.failed",
     "sandbox.recovery.selected",
+    // A tool was refused because the organization has no verified card: the
+    // chat shows Add a card at that step, also when it is opened again later
+    // ({toolName}).
+    "sandbox.card_required",
     "session.command.backgrounded",
     "session.command.finished",
     "session.wait.started",
