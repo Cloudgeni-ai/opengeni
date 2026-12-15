@@ -2098,7 +2098,8 @@ function messageTapProps(onTap: (() => void) | undefined) {
       if (Keyboard.isVisible()) Keyboard.dismiss();
       else onTap?.();
     },
-    // Never a tap: selecting text neither toggles the row nor puts the keyboard away.
+    // A long press is never a tap: it neither toggles the row nor dismisses the
+    // keyboard here, and text selection stays the native one.
     onLongPress: () => {},
   } as const;
 }
