@@ -32,7 +32,15 @@ deployment that doesn't set its region is unchanged.
 | `OPENGENI_AWS_TRANSCRIBE_REGION` | Turns Amazon Transcribe on, for example `eu-west-1`. Batch requests go to `transcribe.<region>.amazonaws.com` and live transcripts to `transcribestreaming.<region>.amazonaws.com:8443`. China regions are not supported. |
 | `OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS` | Optional. The languages Transcribe chooses between when a recording names none, as comma-separated locales, two or more and one per language, such as `en-GB,de-DE,no-NO`. Unset means `en-US,es-US,fr-FR,de-DE,it-IT`. |
 
-With the region set:
+`TranscribeAudio` launched in us-east-1, us-east-2, us-west-2, ca-central-1,
+eu-west-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1,
+ap-southeast-2, ap-northeast-1, ap-northeast-2 and sa-east-1, which all
+stream too. Pick one of them. In another region the models are still
+offered and can be pinned (for a region AWS has added since), but they
+don't become the default; where `TranscribeAudio` isn't offered, recordings
+fail with `not_supported` naming the region.
+
+With one of those regions set:
 
 - Recordings default to Amazon Transcribe, unless an Azure Speech account is
   configured or `OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT` names another
@@ -97,7 +105,8 @@ opt-out policy.
 Portuguese, Japanese, Korean and Chinese (Simplified, Traditional and
 Cantonese). A recording in another language fails with `not_supported`;
 pick another model for it. Without a language, Transcribe identifies it
-among the configured options that it supports.
+among the configured options it takes, or among all of its languages when
+fewer than two of the options are among them.
 
 Streaming covers about a hundred locales. A language hint streams in the
 hint's own locale where Transcribe has it, else the configured option in

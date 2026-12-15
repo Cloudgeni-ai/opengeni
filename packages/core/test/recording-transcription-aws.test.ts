@@ -222,6 +222,34 @@ describe("Amazon Transcribe transcripts", () => {
     ).toEqual(["de"]);
     expect(() => parseAwsTranscribeTranscript({})).toThrow(RecordingTranscriptionError);
   });
+
+  test("keeps Chinese and Japanese words together and full-width punctuation on its words", () => {
+    const item = (Content: string, StartTime?: number) =>
+      StartTime === undefined
+        ? { Type: "punctuation", Content }
+        : { Type: "pronunciation", Content, StartTime, EndTime: StartTime + 0.2 };
+    const words = (Items: unknown[]) =>
+      parseAwsTranscribeTranscript({ TranscriptResponse: { Results: { Items } } }, "ja").words;
+    expect(
+      words([
+        item("今日", 0),
+        item("は", 0.2),
+        item("「", undefined),
+        item("晴れ", 0.4),
+        item("」"),
+      ]),
+    ).toMatchObject([
+      { text: "今日", spaceBefore: false },
+      { text: "は", spaceBefore: false },
+      { text: "「晴れ」", spaceBefore: false },
+    ]);
+    // Latin words in the same transcript keep their spaces.
+    expect(words([item("AWS", 0), item("の", 0.2), item("Transcribe", 0.4)])).toMatchObject([
+      { text: "AWS", spaceBefore: false },
+      { text: "の", spaceBefore: true },
+      { text: "Transcribe", spaceBefore: true },
+    ]);
+  });
 });
 
 describe("Amazon Transcribe provider", () => {
@@ -319,6 +347,32 @@ describe("Amazon Transcribe provider", () => {
       providerMessage: "Bad request.",
       requestId: "req-1",
     });
+    // A region without TranscribeAudio says so.
+    const unknown = await failure(
+      provider(
+        fakeAws([() => json(400, { __type: "UnknownOperationException" })]).fetch,
+      ).transcribe({ audio, model: "transcribe", diarize: false }, null),
+    );
+    expect([unknown.code, unknown.retryable]).toEqual(["not_supported", false]);
+    expect(unknown.message).toContain("doesn't offer TranscribeAudio in eu-west-1");
+  });
+
+  test("audio under half a second gives an empty transcript", async () => {
+    const { fetch } = fakeAws([
+      () => json(400, { __type: "BadRequestException", Reason: "audioTooShort" }),
+    ]);
+    expect(
+      await provider(fetch).transcribe(
+        { audio, model: "transcribe", language: "de", diarize: false },
+        null,
+      ),
+    ).toEqual({
+      languages: ["de"],
+      audioMilliseconds: null,
+      diarized: false,
+      words: [],
+      usage: null,
+    });
   });
 
   test("sends a request refused over its keyterms once more without them", async () => {
@@ -333,7 +387,7 @@ describe("Amazon Transcribe provider", () => {
     expect(sent.map((request) => "VocabularySettings" in request.body)).toEqual([true, false]);
     // An audio refusal is not about the keyterms.
     const audioRefusal = fakeAws([
-      () => json(400, { __type: "BadRequestException", Reason: "audioTooShort" }),
+      () => json(400, { __type: "BadRequestException", Reason: "unsupportedAudioFormat" }),
     ]);
     const error = await failure(
       provider(audioRefusal.fetch).transcribe(

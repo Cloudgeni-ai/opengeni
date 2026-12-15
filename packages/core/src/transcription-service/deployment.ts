@@ -33,6 +33,7 @@ import {
   AWS_TRANSCRIBE_MODEL,
   AWS_TRANSCRIBE_PROVIDER_ID,
   AWS_TRANSCRIBE_STREAMING_MODEL,
+  awsTranscribeRegionKnown,
   createAwsTranscribeRecordingTranscriptionProvider,
 } from "../recording-transcription-aws";
 import {
@@ -339,12 +340,20 @@ export function createSpeechToTextDeployment(
   const registry = createRecordingTranscriptionProviderRegistry(providers);
   const pinned = modelRef(settings.speechToTextPinned);
   const configuredDefault = modelRef(settings.recordingTranscriptionDefault);
+  // Amazon Transcribe becomes the default only where its APIs are known to be
+  // offered; elsewhere it stays selectable and pinnable.
+  const awsDefault = Boolean(
+    aws &&
+    awsRegion &&
+    awsTranscribeRegionKnown(awsRegion) &&
+    registry.has(AWS_TRANSCRIBE_PROVIDER_ID),
+  );
   const meetingDefault =
     pinned ??
     configuredDefault ??
     (registry.has(AZURE_SPEECH_PROVIDER_ID)
       ? { providerId: AZURE_SPEECH_PROVIDER_ID, model: "MAI-Transcribe-2" }
-      : aws && registry.has(AWS_TRANSCRIBE_PROVIDER_ID)
+      : awsDefault
         ? { providerId: AWS_TRANSCRIBE_PROVIDER_ID, model: AWS_TRANSCRIBE_MODEL }
         : DEFAULT_RECORDING_TRANSCRIPTION);
   if (pinned && !findRecordingTranscriptionModel(registry, pinned.providerId, pinned.model)) {
@@ -375,7 +384,7 @@ export function createSpeechToTextDeployment(
       ? pinnedLive
         ? { providerId: pinned.providerId, model: pinnedLive.model }
         : null
-      : aws && registry.has(AWS_TRANSCRIBE_PROVIDER_ID)
+      : awsDefault
         ? { providerId: AWS_TRANSCRIBE_PROVIDER_ID, model: AWS_TRANSCRIBE_STREAMING_MODEL }
         : DEFAULT_RECORDING_LIVE_TRANSCRIPTION);
   const loadWorkspaceKey =

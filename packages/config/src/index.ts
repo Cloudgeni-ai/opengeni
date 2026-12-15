@@ -1622,7 +1622,7 @@ const SettingsSchema = z.object({
   /**
    * The transcription model recordings use unless a workspace or request
    * picks one, as `provider/model`. Defaults to Azure Speech when its
-   * account is configured, else Amazon Transcribe when its region is, else
+   * account is configured, else Amazon Transcribe when its region offers it, else
    * ElevenLabs Scribe v2.
    */
   recordingTranscriptionDefault: z
@@ -1633,7 +1633,7 @@ const SettingsSchema = z.object({
   /**
    * The model a recorder streams to for the live transcript, as
    * `provider/model`. Defaults to Amazon Transcribe streaming when its
-   * region is configured, else ElevenLabs Scribe v2 Realtime. With
+   * region offers it, else ElevenLabs Scribe v2 Realtime. With
    * OPENGENI_SPEECH_TO_TEXT_PINNED, the live transcript goes only to the
    * pinned provider or this model.
    */

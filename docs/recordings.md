@@ -588,7 +588,7 @@ itself).
 A recorder that names no model streams to the deployment's live model:
 `OPENGENI_RECORDING_LIVE_TRANSCRIPTION` (`provider/model`, such as
 `azure-openai/gpt-4o-transcribe`), else Amazon Transcribe streaming where its
-region is configured, else ElevenLabs Scribe v2 Realtime. Boot fails if the
+region offers it, else ElevenLabs Scribe v2 Realtime. Boot fails if the
 named model is not configured or can't stream. OpenAI Realtime
 sends text a stretch at a time, when the speaker pauses, rather than word by
 word.
@@ -1228,7 +1228,7 @@ return only text, so they serve meetings only where the deployment aligns
 words (`OPENGENI_RECORDING_WORD_ALIGNMENT=true`, set in the stock images).
 
 The deployment's meeting default is Azure Speech when its account is
-configured, else Amazon Transcribe when its region is, else ElevenLabs;
+configured, else Amazon Transcribe when its region offers it, else ElevenLabs;
 `OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT`
 (`provider/model`, such as `elevenlabs/scribe_v2`) picks another. A meeting
 runs the deployment's pin, else the model the request or the workspace names

@@ -1024,6 +1024,43 @@ describe("live transcriber with Amazon Transcribe", () => {
       live.abort();
     }
   });
+
+  test("streams refused before any result, three times in a row, stop the preview", async () => {
+    FakeAwsSocket.opened = [];
+    const live = createLiveTranscriber({
+      client: client({ grant: awsGrant }),
+      workspaceId: "w",
+      recordingId: "r",
+      trackNumber: 0,
+      WebSocket: FakeAwsSocket,
+    });
+    const refuse = (socket: FakeAwsSocket) => {
+      socket.open();
+      socket.receive(awsException("BadRequestException", "Language options are not valid."));
+      socket.close();
+    };
+    let at = 0;
+    const tick = async (milliseconds: number) => {
+      await new Promise((done) => setTimeout(done, milliseconds));
+      at += 100;
+      live.push(tenth(), 16_000, at);
+      await settle();
+    };
+    live.push(tenth(), 16_000, 0);
+    await settle();
+    refuse(FakeAwsSocket.opened[0]!);
+    expect(live.snapshot.state).toBe("reconnecting");
+    await tick(1_050);
+    refuse(FakeAwsSocket.opened[1]!);
+    await tick(2_050);
+    refuse(FakeAwsSocket.opened[2]!);
+    expect(live.snapshot).toMatchObject({
+      state: "unavailable",
+      error: { code: "BadRequestException" },
+    });
+    await tick(4_050);
+    expect(FakeAwsSocket.opened).toHaveLength(3);
+  }, 15_000);
 });
 
 describe("resamplePcm16", () => {

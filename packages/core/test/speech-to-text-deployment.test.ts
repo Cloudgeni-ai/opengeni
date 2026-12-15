@@ -257,6 +257,13 @@ describe("speech-to-text deployment", () => {
     const without = createSpeechToTextDeployment({ settings: testSettings({}) });
     expect(without.registry.has("aws-transcribe")).toBe(false);
     expect(without.liveRoute("aws-transcribe")).toBeNull();
+    // A region not known to offer TranscribeAudio adds it without making it the default.
+    const elsewhere = createSpeechToTextDeployment({
+      settings: testSettings({ awsTranscribeRegion: "eu-north-1" }),
+    });
+    expect(elsewhere.registry.has("aws-transcribe")).toBe(true);
+    expect(elsewhere.meetingDefault).toEqual(without.meetingDefault);
+    expect(elsewhere.liveDefault).toEqual(without.liveDefault);
   });
 
   test("Amazon Transcribe signs with the deployment's AWS identity", async () => {

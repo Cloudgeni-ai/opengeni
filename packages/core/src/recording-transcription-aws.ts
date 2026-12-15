@@ -47,6 +47,32 @@ const LIVE_SAMPLE_RATE = 16_000;
 /** The base languages TranscribeAudio takes (its `SyncLanguage`). */
 const SYNC_LANGUAGES = ["de", "en", "es", "fr", "it", "ja", "ko", "pt", "zh"] as const;
 
+/**
+ * Regions that offered TranscribeAudio at its launch (AWS What's New,
+ * 2026-11-20), all of which also stream. Elsewhere the provider still works
+ * where AWS has since added it, but isn't made the deployment's default.
+ */
+const TRANSCRIBE_AUDIO_REGIONS = new Set([
+  "us-east-1",
+  "us-east-2",
+  "us-west-2",
+  "ca-central-1",
+  "eu-west-1",
+  "eu-west-2",
+  "eu-central-1",
+  "ap-south-1",
+  "ap-southeast-1",
+  "ap-southeast-2",
+  "ap-northeast-1",
+  "ap-northeast-2",
+  "sa-east-1",
+]);
+
+/** Whether a region is known to offer TranscribeAudio and streaming. */
+export function awsTranscribeRegionKnown(region: string): boolean {
+  return TRANSCRIBE_AUDIO_REGIONS.has(region);
+}
+
 /** Locales Amazon Transcribe streams (docs: supported languages, "streaming"). */
 const STREAMING_LOCALES = new Set(
   (
@@ -177,9 +203,13 @@ export function awsTranscribeStreamingLocale(
 }
 
 /** Characters that attach to the word before them rather than starting a new one. */
-const ATTACHED_PUNCTUATION = /^[.,!?;:…%)\]}»"'’”。、，！？]+$/u;
+const ATTACHED_PUNCTUATION = /^[.,!?;:…%)\]}»"'’”。、，！？：；）」』】〕〉》]+$/u;
 /** Characters that open the word after them. */
-const OPENING_PUNCTUATION = /^[¿¡«“‘([{]+$/u;
+const OPENING_PUNCTUATION = /^[¿¡«“‘([{（「『【〔〈《]+$/u;
+/** Scripts written without spaces between words. */
+const UNSPACED_START = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}（「『【〔〈《]/u;
+const UNSPACED_END =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}。、，！？：；）」』】〕〉》ー]$/u;
 
 function milliseconds(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -255,7 +285,10 @@ export function parseAwsTranscribeTranscript(
       endMilliseconds: Math.max(at, end ?? at),
       speaker:
         typeof item.SpeakerLabel === "string" && item.SpeakerLabel ? item.SpeakerLabel : null,
-      spaceBefore: words.length > 0,
+      // Chinese and Japanese words follow one another without a space.
+      spaceBefore:
+        previous !== undefined &&
+        !(UNSPACED_END.test(previous.text) && UNSPACED_START.test(`${opening}${text}`)),
     });
     opening = "";
   }
@@ -366,10 +399,17 @@ const AUDIO_REASONS = new Set([
 ]);
 const TOO_LARGE_REASONS = new Set(["audioTooLong", "audioFileTooLarge"]);
 
-function awsTranscribeError(failure: AwsTranscribeFailure): RecordingTranscriptionError {
+function awsTranscribeError(
+  failure: AwsTranscribeFailure,
+  region: string,
+): RecordingTranscriptionError {
   const { status, code, reason } = failure;
   const label = [code, reason].filter(Boolean).join(": ");
-  const message = `Amazon Transcribe could not transcribe this audio (HTTP ${status}${label ? `: ${label}` : ""})`;
+  // A region without TranscribeAudio doesn't know the operation.
+  const unknownOperation = code === "UnknownOperationException";
+  const message = unknownOperation
+    ? `Amazon Transcribe doesn't offer TranscribeAudio in ${region}; use a region that does, or another model for recordings`
+    : `Amazon Transcribe could not transcribe this audio (HTTP ${status}${label ? `: ${label}` : ""})`;
   const detail = {
     status,
     ...(code ? { providerCode: reason ? `${code}:${reason}` : code } : {}),
@@ -378,6 +418,7 @@ function awsTranscribeError(failure: AwsTranscribeFailure): RecordingTranscripti
   };
   const error = (errorCode: RecordingTranscriptionErrorCode, retryable: boolean) =>
     new RecordingTranscriptionError(message, errorCode, retryable, detail);
+  if (unknownOperation) return error("not_supported", false);
   if ((code && UNAUTHORIZED_CODES.has(code)) || status === 401 || status === 403) {
     return error("unauthorized", false);
   }
@@ -579,7 +620,17 @@ export function createAwsTranscribeRecordingTranscriptionProvider(options: {
         );
         failure = response.ok ? null : await awsTranscribeFailure(response);
       }
-      if (failure) throw awsTranscribeError(failure);
+      // Under half a second of audio holds no speech: an empty transcript, as other providers give.
+      if (failure?.code === "BadRequestException" && failure.reason === "audioTooShort") {
+        return {
+          languages: input.language?.trim() ? [canonicalLanguageTag(input.language)] : [],
+          audioMilliseconds: null,
+          diarized: false,
+          words: [],
+          usage: null,
+        };
+      }
+      if (failure) throw awsTranscribeError(failure, region);
       let text: string;
       try {
         text = await response.text();

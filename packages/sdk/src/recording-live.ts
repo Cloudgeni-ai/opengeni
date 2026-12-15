@@ -183,6 +183,8 @@ const MIN_BACKOFF_MILLISECONDS = 1_000;
 const MAX_BACKOFF_MILLISECONDS = 30_000;
 /** A session that stays up this long without text (silence) still counts as working. */
 const PROVEN_SESSION_MILLISECONDS = 30_000;
+/** Sessions refused in a row, before any result, after which the preview stops. */
+const REFUSED_SESSIONS_LIMIT = 3;
 /** How long to wait for the last words after asking the provider to finish. */
 const CLOSE_WAIT_MILLISECONDS = 3_000;
 /** Waits before retrying the save made when the recorder stops. */
@@ -363,9 +365,12 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
   let retryAt = 0;
   /** When the current session started, until it has proven itself. */
   let provingSince: number | null = null;
+  /** Sessions in a row the provider refused before they heard anything. */
+  let refusedSessions = 0;
   const proven = () => {
     backoff = MIN_BACKOFF_MILLISECONDS;
     provingSince = null;
+    refusedSessions = 0;
   };
   let closed = false;
   /** Audio not yet sent, in send order. */
@@ -677,6 +682,17 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
             code,
             "The live transcript stopped: Amazon Transcribe refused this deployment's AWS credentials.",
           );
+          return;
+        }
+        // A stream refused before any result, again and again, has settings
+        // the provider won't take (such as its languages); retrying won't help.
+        if (
+          code === "BadRequestException" &&
+          !paused &&
+          provingSince !== null &&
+          ++refusedSessions >= REFUSED_SESSIONS_LIMIT
+        ) {
+          unavailable(code, `The live transcript stopped: Amazon Transcribe refused it. ${detail}`);
           return;
         }
         // A paused recording sends no audio, so the provider ends the stream
