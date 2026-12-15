@@ -264,6 +264,44 @@ describe("speech-to-text deployment", () => {
     expect(elsewhere.registry.has("aws-transcribe")).toBe(true);
     expect(elsewhere.meetingDefault).toEqual(without.meetingDefault);
     expect(elsewhere.liveDefault).toEqual(without.liveDefault);
+    // Billing credits, its live model has no credit price and isn't served,
+    // so the live default stays where it was.
+    const billed = createSpeechToTextDeployment({
+      settings: testSettings({ ...aws, usageLimitsMode: "managed" }),
+    });
+    expect(billed.liveDefault).toEqual(without.liveDefault);
+    expect(billed.liveRoute("aws-transcribe")).toEqual({
+      route: "transcription.aws-transcribe-streaming",
+      endpoint: "https://transcribestreaming.eu-west-1.amazonaws.com",
+    });
+  });
+
+  test("each live provider declares its protocol and where clients connect", () => {
+    const deployment = createSpeechToTextDeployment({
+      settings: testSettings({
+        awsTranscribeRegion: "eu-west-1",
+        voiceInputProviderOrder: "azure-openai",
+        voiceInputAzureEndpoint: "https://ai.example.openai.azure.com/",
+        voiceInputAzureDeployment: "gpt-4o-transcribe",
+        voiceInputAzureApiKey: "az-key",
+      }),
+    });
+    const declared = (id: string) => {
+      const provider = deployment.registry.get(id);
+      return { protocol: provider?.liveProtocol, origins: provider?.liveOrigins };
+    };
+    expect(declared("elevenlabs")).toEqual({
+      protocol: "elevenlabs.scribe_realtime",
+      origins: ["wss://api.elevenlabs.io"],
+    });
+    expect(declared("azure-openai")).toEqual({
+      protocol: "openai.realtime",
+      origins: ["https://ai.example.openai.azure.com", "wss://ai.example.openai.azure.com"],
+    });
+    expect(declared("aws-transcribe")).toEqual({
+      protocol: "aws.transcribe_streaming",
+      origins: ["wss://transcribestreaming.eu-west-1.amazonaws.com:8443"],
+    });
   });
 
   test("Amazon Transcribe signs with the deployment's AWS identity", async () => {

@@ -116,12 +116,20 @@ describe("console Content-Security-Policy sources", () => {
       objectStorage: null,
       liveTranscriptionOrigins: [
         "wss://transcribestreaming.eu-west-1.amazonaws.com:8443",
+        "wss://api.elevenlabs.io",
+        "https://ai.example.openai.azure.com",
+        "wss://ai.example.openai.azure.com",
         "javascript:alert(1)",
       ],
     });
-    expect(result.directives["connect-src"]).toContain(
+    for (const origin of [
       "wss://transcribestreaming.eu-west-1.amazonaws.com:8443",
-    );
+      "wss://api.elevenlabs.io",
+      "https://ai.example.openai.azure.com",
+      "wss://ai.example.openai.azure.com",
+    ]) {
+      expect(result.directives["connect-src"]).toContain(origin);
+    }
     expect(allSources(result).some((source) => source.startsWith("javascript:"))).toBe(false);
   });
 

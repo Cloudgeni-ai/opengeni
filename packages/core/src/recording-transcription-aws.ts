@@ -524,6 +524,17 @@ export function createAwsTranscribeRecordingTranscriptionProvider(options: {
   const languageOptions = options.languageOptions?.length
     ? options.languageOptions
     : AWS_TRANSCRIBE_DEFAULT_LANGUAGE_OPTIONS;
+  // Streaming identifies among locales it streams, one per language and at
+  // least two (nb-NO is streamed as no-NO); otherwise the default options.
+  const streamingLanguageOptions = (() => {
+    const locales = new Map<string, string>();
+    for (const option of languageOptions) {
+      const locale = awsTranscribeStreamingLocale(option, []);
+      const base = locale?.split("-")[0];
+      if (locale && base && !locales.has(base)) locales.set(base, locale);
+    }
+    return locales.size >= 2 ? [...locales.values()] : [...AWS_TRANSCRIBE_DEFAULT_LANGUAGE_OPTIONS];
+  })();
   const endpoint = new URL(`https://transcribe.${region}.amazonaws.com/`);
   const streamingOrigin = `wss://transcribestreaming.${region}.amazonaws.com:8443`;
   const identity = async (): Promise<AwsCredentials> => {
@@ -578,6 +589,7 @@ export function createAwsTranscribeRecordingTranscriptionProvider(options: {
     name: "Amazon Transcribe",
     funding: "deployment",
     liveOrigins: [streamingOrigin],
+    liveProtocol: "aws.transcribe_streaming",
     models: [
       {
         model: AWS_TRANSCRIBE_MODEL,
@@ -670,7 +682,7 @@ export function createAwsTranscribeRecordingTranscriptionProvider(options: {
     },
     async createLiveSession(input) {
       const locale = input.language?.trim()
-        ? awsTranscribeStreamingLocale(input.language, languageOptions)
+        ? awsTranscribeStreamingLocale(input.language, streamingLanguageOptions)
         : null;
       if (input.language?.trim() && !locale) {
         throw new RecordingTranscriptionError(
@@ -684,7 +696,7 @@ export function createAwsTranscribeRecordingTranscriptionProvider(options: {
         url.searchParams.set("language-code", locale);
       } else {
         url.searchParams.set("identify-language", "true");
-        url.searchParams.set("language-options", languageOptions.join(","));
+        url.searchParams.set("language-options", streamingLanguageOptions.join(","));
       }
       url.searchParams.set("media-encoding", "pcm");
       url.searchParams.set("sample-rate", String(LIVE_SAMPLE_RATE));

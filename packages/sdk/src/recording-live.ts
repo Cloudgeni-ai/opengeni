@@ -30,6 +30,13 @@ export type LiveTranscriptTransport = Pick<
   "createRecordingLiveSession" | "appendRecordingLiveSegments"
 >;
 
+/** The live protocols this client speaks, sent with each session request. */
+const SPOKEN_LIVE_PROTOCOLS: readonly RecordingLiveProtocol[] = [
+  "elevenlabs.scribe_realtime",
+  "openai.realtime",
+  "aws.transcribe_streaming",
+];
+
 /** A finished stretch of live text, in milliseconds from the recording's start. */
 export type LiveTranscriptSegment = {
   trackNumber: number;
@@ -858,6 +865,7 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
         options.workspaceId,
         options.recordingId,
         { trackNumber: options.trackNumber },
+        { protocols: SPOKEN_LIVE_PROTOCOLS },
       );
       granted = true;
     } catch (error) {

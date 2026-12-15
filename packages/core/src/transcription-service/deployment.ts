@@ -195,11 +195,16 @@ export function createSpeechToTextDeployment(
   // Where a provider's live-transcript clients connect, for providers that
   // offer one; a provider without an entry never runs a live transcript under EU.
   const liveRoutes = new Map<string, SideFeatureTarget>();
-  const add = (provider: RecordingTranscriptionProvider, route: SideFeatureTarget) => {
+  const add = (
+    provider: RecordingTranscriptionProvider,
+    route: SideFeatureTarget,
+    liveRoute?: SideFeatureTarget,
+  ) => {
     if (providers.some((existing) => existing.id === provider.id)) return;
     providers.push(provider);
     order.push(provider.id);
     routes.set(provider.id, route);
+    if (liveRoute) liveRoutes.set(provider.id, liveRoute);
   };
   const azure = azureSpeechAccount(settings, options);
   const entraToken = deploymentEntraAccessToken(settings, options);
@@ -227,6 +232,11 @@ export function createSpeechToTextDeployment(
     route: "transcription.aws-transcribe",
     endpoint: awsRegion ? `https://transcribe.${awsRegion}.amazonaws.com` : null,
   };
+  // Its clients stream to the region's own streaming endpoint.
+  const awsLiveTarget: SideFeatureTarget = {
+    route: "transcription.aws-transcribe-streaming",
+    endpoint: awsRegion ? `https://transcribestreaming.${awsRegion}.amazonaws.com` : null,
+  };
   const voiceConfigs = resolveVoiceInputProviderRegistry(settings);
   // The order may name the recording providers too; they keep that place.
   const named = settings.voiceInputProviderOrder.split(",").map((part) => part.trim());
@@ -239,7 +249,7 @@ export function createSpeechToTextDeployment(
   const elevenLabsPosition = position("elevenlabs");
   const placeNamedRecordingProviders = (before: number) => {
     if (azure && azurePosition < before) add(azure, azureSpeechTarget);
-    if (aws && awsPosition < before) add(aws, awsTarget);
+    if (aws && awsPosition < before) add(aws, awsTarget, awsLiveTarget);
     if (elevenLabsPosition < before) add(elevenLabs, "transcription.elevenlabs");
   };
   for (const config of voiceConfigs) {
@@ -309,22 +319,20 @@ export function createSpeechToTextDeployment(
         break;
     }
   }
-  const recordingProviders: [number, RecordingTranscriptionProvider | null, SideFeatureTarget][] = [
+  const recordingProviders: [
+    number,
+    RecordingTranscriptionProvider | null,
+    SideFeatureTarget,
+    SideFeatureTarget?,
+  ][] = [
     [azurePosition, azure, azureSpeechTarget],
-    [awsPosition, aws, awsTarget],
+    [awsPosition, aws, awsTarget, awsLiveTarget],
     [elevenLabsPosition, elevenLabs, "transcription.elevenlabs"],
   ];
-  for (const [, provider, route] of recordingProviders.sort((a, b) =>
+  for (const [, provider, route, liveRoute] of recordingProviders.sort((a, b) =>
     a[0] === b[0] ? 0 : a[0] - b[0],
   )) {
-    if (provider) add(provider, route);
-  }
-  if (aws) {
-    // Its clients stream to the region's own streaming endpoint.
-    liveRoutes.set(AWS_TRANSCRIBE_PROVIDER_ID, {
-      route: "transcription.aws-transcribe-streaming",
-      endpoint: `https://transcribestreaming.${awsRegion}.amazonaws.com`,
-    });
+    if (provider) add(provider, route, liveRoute);
   }
   for (const provider of options.providers ?? []) {
     const index = providers.findIndex((existing) => existing.id === provider.id);
@@ -340,22 +348,44 @@ export function createSpeechToTextDeployment(
   const registry = createRecordingTranscriptionProviderRegistry(providers);
   const pinned = modelRef(settings.speechToTextPinned);
   const configuredDefault = modelRef(settings.recordingTranscriptionDefault);
-  // Amazon Transcribe becomes the default only where its APIs are known to be
-  // offered; elsewhere it stays selectable and pinnable.
-  const awsDefault = Boolean(
-    aws &&
-    awsRegion &&
-    awsTranscribeRegionKnown(awsRegion) &&
-    registry.has(AWS_TRANSCRIBE_PROVIDER_ID),
-  );
+  // The deployment's own speech accounts, in a fixed order, supply the
+  // defaults: the first offering a recording model, and the first offering
+  // a live one. Amazon Transcribe counts only where its APIs are known to
+  // be offered; elsewhere it stays selectable and pinnable. While credits
+  // are billed, a live model with no credit price isn't served, so it isn't
+  // the default either.
+  const deploymentDefaults: {
+    offered: boolean;
+    meeting: SpeechToTextModelRef | null;
+    live: SpeechToTextModelRef | null;
+  }[] = [
+    {
+      offered: registry.has(AZURE_SPEECH_PROVIDER_ID),
+      meeting: { providerId: AZURE_SPEECH_PROVIDER_ID, model: "MAI-Transcribe-2" },
+      live: null,
+    },
+    {
+      offered: Boolean(
+        aws &&
+        awsRegion &&
+        awsTranscribeRegionKnown(awsRegion) &&
+        registry.has(AWS_TRANSCRIBE_PROVIDER_ID),
+      ),
+      meeting: { providerId: AWS_TRANSCRIBE_PROVIDER_ID, model: AWS_TRANSCRIBE_MODEL },
+      live: { providerId: AWS_TRANSCRIBE_PROVIDER_ID, model: AWS_TRANSCRIBE_STREAMING_MODEL },
+    },
+  ];
+  const servedLive = (ref: SpeechToTextModelRef) =>
+    !voiceInputCreditBillingActive(settings) ||
+    Boolean(
+      findRecordingTranscriptionModel(registry, ref.providerId, ref.model, "live")?.spec
+        .creditPricing,
+    );
   const meetingDefault =
     pinned ??
     configuredDefault ??
-    (registry.has(AZURE_SPEECH_PROVIDER_ID)
-      ? { providerId: AZURE_SPEECH_PROVIDER_ID, model: "MAI-Transcribe-2" }
-      : awsDefault
-        ? { providerId: AWS_TRANSCRIBE_PROVIDER_ID, model: AWS_TRANSCRIBE_MODEL }
-        : DEFAULT_RECORDING_TRANSCRIPTION);
+    deploymentDefaults.find((entry) => entry.offered && entry.meeting)?.meeting ??
+    DEFAULT_RECORDING_TRANSCRIPTION;
   if (pinned && !findRecordingTranscriptionModel(registry, pinned.providerId, pinned.model)) {
     throw new Error(
       `OPENGENI_SPEECH_TO_TEXT_PINNED names ${pinned.providerId}/${pinned.model}, which this deployment does not offer`,
@@ -384,9 +414,8 @@ export function createSpeechToTextDeployment(
       ? pinnedLive
         ? { providerId: pinned.providerId, model: pinnedLive.model }
         : null
-      : awsDefault
-        ? { providerId: AWS_TRANSCRIBE_PROVIDER_ID, model: AWS_TRANSCRIBE_STREAMING_MODEL }
-        : DEFAULT_RECORDING_LIVE_TRANSCRIPTION);
+      : (deploymentDefaults.find((entry) => entry.offered && entry.live && servedLive(entry.live))
+          ?.live ?? DEFAULT_RECORDING_LIVE_TRANSCRIPTION));
   const loadWorkspaceKey =
     options.loadWorkspaceKey ??
     (async (providerId: string, scope: { accountId: string; workspaceId: string }) => {

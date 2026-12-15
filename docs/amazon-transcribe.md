@@ -30,7 +30,7 @@ deployment that doesn't set its region is unchanged.
 | Variable | Meaning |
 | --- | --- |
 | `OPENGENI_AWS_TRANSCRIBE_REGION` | Turns Amazon Transcribe on, for example `eu-west-1`. Batch requests go to `transcribe.<region>.amazonaws.com` and live transcripts to `transcribestreaming.<region>.amazonaws.com:8443`. China regions are not supported. |
-| `OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS` | Optional. The languages Transcribe chooses between when a recording names none, as comma-separated locales, two or more and one per language, such as `en-GB,de-DE,no-NO`. Unset means `en-US,es-US,fr-FR,de-DE,it-IT`. |
+| `OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS` | Optional. The languages Transcribe chooses between when a recording names none, as comma-separated locales, two or more and one per language, such as `en-GB,de-DE,no-NO`. Unset means `en-US,es-US,fr-FR,de-DE,it-IT`. The live transcript streams each as a locale Transcribe streams (`nb-NO` as `no-NO`), keeps the first per language and uses the default when fewer than two remain. |
 
 `TranscribeAudio` launched in us-east-1, us-east-2, us-west-2, ca-central-1,
 eu-west-1, eu-west-2, eu-central-1, ap-south-1, ap-southeast-1,
@@ -46,9 +46,14 @@ With one of those regions set:
   configured or `OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT` names another
   model.
 - The live transcript defaults to Amazon Transcribe streaming, unless
-  `OPENGENI_RECORDING_LIVE_TRANSCRIPTION` names another model.
+  `OPENGENI_RECORDING_LIVE_TRANSCRIPTION` names another model or the
+  deployment bills Opengeni credits (see [Cost](#cost)).
 - Dictation can use it. `OPENGENI_VOICE_INPUT_PROVIDER_ORDER` may name
   `aws-transcribe` to place it among the dictation providers.
+
+Recorders speak Amazon Transcribe's streaming protocol from this release
+on. An app from before it gets no live transcript from Amazon Transcribe
+(it says to update the app); its recordings are still transcribed.
 
 To keep all audio in your AWS account, pin it. Workspaces then can't pick
 another provider, and dictation and the live transcript don't fall back to

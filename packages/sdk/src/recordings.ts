@@ -41,6 +41,7 @@ import type {
   ListRecordingTranscriptVersionsResponse,
   Recording,
   RecordingLiveSession,
+  RecordingLiveProtocol,
   RecordingNote,
   RecordingNoteKind,
   RecordingPerson,
@@ -529,16 +530,20 @@ export class OpenGeniRecordingsClient {
   /**
    * A grant to stream one track of a recording being captured to a live
    * model, for the live transcript preview. Only the person recording may.
+   * `protocols` names the live protocols the caller speaks; without it the
+   * server assumes `elevenlabs.scribe_realtime` and `openai.realtime`.
    */
   async createRecordingLiveSession(
     workspaceId: string,
     recordingId: string,
     request: CreateRecordingLiveSessionRequest,
+    options: { protocols?: readonly RecordingLiveProtocol[] } = {},
   ): Promise<RecordingLiveSession> {
     return await this.client.requestJson<RecordingLiveSession>(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/live-session`,
       request,
+      options.protocols ? { protocols: options.protocols.join(",") } : {},
     );
   }
 

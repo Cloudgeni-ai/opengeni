@@ -177,12 +177,20 @@ function offers(status = 201) {
 
 function client(options: { failFirstGrant?: Error; grant?: RecordingLiveSession } = {}) {
   const saved: AppendRecordingLiveSegmentsRequest[] = [];
+  const asked: unknown[] = [];
   let grants = 0;
   return {
     saved,
+    asked,
     grants: () => grants,
-    createRecordingLiveSession: async () => {
+    createRecordingLiveSession: async (
+      _workspace: string,
+      _recording: string,
+      _request: unknown,
+      requestOptions?: unknown,
+    ) => {
       grants += 1;
+      asked.push(requestOptions);
       if (grants === 1 && options.failFirstGrant) throw options.failFirstGrant;
       return options.grant ?? grant;
     },
@@ -213,6 +221,10 @@ describe("live transcriber", () => {
     });
     live.push(tenth(), 16_000, 2_000);
     await settle();
+    // It names every live protocol it speaks.
+    expect(api.asked[0]).toEqual({
+      protocols: ["elevenlabs.scribe_realtime", "openai.realtime", "aws.transcribe_streaming"],
+    });
     const socket = FakeSocket.opened[0]!;
     expect(socket.url).toBe(grant.url);
     socket.open();
@@ -391,7 +403,7 @@ describe("live transcriber", () => {
       client: {
         createRecordingLiveSession: async () => {
           calls.push("grant");
-          return await api.createRecordingLiveSession();
+          return await api.createRecordingLiveSession("w", "r", { trackNumber: 1 });
         },
         appendRecordingLiveSegments: async (workspace, recording, request) => {
           calls.push(`report ${request.streamedMilliseconds}`);

@@ -1322,7 +1322,7 @@ export type ListRecordingModelsResponse = z.infer<typeof ListRecordingModelsResp
  * `conversation.item.input_audio_transcription.delta`/`completed` events.
  *
  * `aws.transcribe_streaming`: Amazon Transcribe's streaming WebSocket API.
- * `url` is presigned (AWS Signature Version 4, valid for five minutes to
+ * `url` is presigned (AWS Signature Version 4, valid for a minute to
  * connect). Messages are binary AWS event-stream frames: the client sends
  * `AudioEvent`s whose payload is PCM at `audio.sampleRate`, and an empty one
  * to finish; the provider answers with `TranscriptEvent`s whose JSON results

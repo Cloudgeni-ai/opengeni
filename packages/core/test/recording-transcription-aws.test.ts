@@ -500,6 +500,22 @@ describe("Amazon Transcribe live sessions", () => {
     expect(verifyPresignedUrl(url, SECRET)).toBe(true);
   });
 
+  test("streams the configured options as locales it streams, one per language", async () => {
+    const options = async (languageOptions: string[]) =>
+      new URL(
+        (
+          await provider(fakeAws([]).fetch, languageOptions).createLiveSession!(
+            { model: "transcribe-streaming" },
+            null,
+          )
+        ).url,
+      ).searchParams.get("language-options");
+    // Bokmål streams as Norwegian; a second English dialect is dropped.
+    expect(await options(["nb-NO", "en-GB", "en-US"])).toBe("no-NO,en-GB");
+    // Fewer than two it can stream: the default options.
+    expect(await options(["en-GB", "xx-YY"])).toBe("en-US,es-US,fr-FR,de-DE,it-IT");
+  });
+
   test("refuses a language Transcribe can't stream", async () => {
     const error = await failure(
       provider(fakeAws([]).fetch).createLiveSession!(
