@@ -1202,6 +1202,9 @@ test("the time zone check refuses every name the schedule can't be built with", 
   }
   for (const known of ["Europe/Oslo", "UTC", "Etc/UTC", "America/New_York", "Etc/GMT+5"])
     expect(scheduledTaskTimeZoneProblem(known), known).toBeNull();
+  // Fixed offsets: this runtime reads them, but Temporal loads zones by name.
+  for (const offset of ["+01:00", "-05:30", "+0100", "+00:00"])
+    expect(scheduledTaskTimeZoneProblem(offset), offset).toContain(offset);
   // Aliases and refused names are kept as given.
   expect(scheduledTaskTimeZoneName("Asia/Calcutta")).toBe("Asia/Calcutta");
   expect(scheduledTaskTimeZoneName("Europe/Osol")).toBe("Europe/Osol");
@@ -1209,32 +1212,34 @@ test("the time zone check refuses every name the schedule can't be built with", 
 
 test("a calendar schedule in a time zone the scheduler doesn't know isn't saved", async () => {
   if (!available) return;
-  const error = await createValidatedScheduledTask({
-    settings: testSettings({ sandboxBackend: "none" }),
-    db: client.db,
-    objectStorage: null,
-    grant: {
-      accountId: workspace.accountId,
-      workspaceId: workspace.workspaceId,
-      subjectId: workspace.subjectId,
-      subjectLabel: "Schedule owner",
-      principalKind: "human_session",
-      permissions: ["workspace:read", "scheduled_tasks:manage", "scheduled_tasks:run"],
-      metadata: {},
-    },
-    toolsProvided: false,
-    payload: CreateScheduledTaskRequest.parse({
-      name: "Misspelt zone",
-      schedule: { type: "calendar", timeZone: "Europe/Osol", hour: 9, minute: 0 },
-      runMode: "new_session_per_run",
-      agentConfig: { prompt: "Review activity" },
-    }),
-  }).then(
-    () => null,
-    (rejected: unknown) => rejected,
-  );
-  expect(error).toMatchObject({ status: 422 });
-  expect(String((error as Error).message)).toContain("Europe/Osol");
+  for (const timeZone of ["Europe/Osol", "+01:00"]) {
+    const error = await createValidatedScheduledTask({
+      settings: testSettings({ sandboxBackend: "none" }),
+      db: client.db,
+      objectStorage: null,
+      grant: {
+        accountId: workspace.accountId,
+        workspaceId: workspace.workspaceId,
+        subjectId: workspace.subjectId,
+        subjectLabel: "Schedule owner",
+        principalKind: "human_session",
+        permissions: ["workspace:read", "scheduled_tasks:manage", "scheduled_tasks:run"],
+        metadata: {},
+      },
+      toolsProvided: false,
+      payload: CreateScheduledTaskRequest.parse({
+        name: "Misspelt zone",
+        schedule: { type: "calendar", timeZone, hour: 9, minute: 0 },
+        runMode: "new_session_per_run",
+        agentConfig: { prompt: "Review activity" },
+      }),
+    }).then(
+      () => null,
+      (rejected: unknown) => rejected,
+    );
+    expect(error).toMatchObject({ status: 422 });
+    expect(String((error as Error).message)).toContain(timeZone);
+  }
 });
 
 test("a kept create the scheduler can never accept is parked as failed until its schedule changes", async () => {

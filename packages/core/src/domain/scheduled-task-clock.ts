@@ -61,12 +61,18 @@ function wallClockFormat(timeZone: string): Intl.DateTimeFormat {
  * when it can. Read with the same formatter the schedule is built with, which
  * throws for a name this runtime's zone data doesn't know. A known name in
  * other letter case can run: it is saved as scheduledTaskTimeZoneName writes it.
+ * A fixed offset ("+01:00") is refused too: this runtime accepts it, but
+ * Temporal loads zones by name (Go's time.LoadLocation), and an offset isn't one.
  */
 export function scheduledTaskTimeZoneProblem(timeZone: string): string | null {
+  let known: string;
   try {
-    wallClockFormat(timeZone);
+    known = wallClockFormat(timeZone).resolvedOptions().timeZone;
   } catch {
     return `"${timeZone}" isn't a time zone the scheduler knows. Use a name such as Europe/Oslo.`;
+  }
+  if (/^[+-]/.test(known) || /^[+-]/.test(timeZone.trim())) {
+    return `"${timeZone}" is a fixed offset, not a time zone the scheduler knows. Use a name such as Europe/Oslo.`;
   }
   return null;
 }

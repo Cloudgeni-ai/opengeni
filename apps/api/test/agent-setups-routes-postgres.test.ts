@@ -996,6 +996,13 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(JSON.stringify(refusedChoice.json)).toContain("Europe/Osol");
     expect(JSON.stringify(refusedChoice.json)).toContain("Europe/Oslo");
+    // A fixed offset: this runtime reads it, the scheduler loads zones by name.
+    const offset = await call(alice, "PUT", path, {
+      expectedRevision: 0,
+      choice: misspelt("+01:00"),
+    });
+    expect(offset.status, JSON.stringify(offset.json)).toBe(422);
+    expect(offset.json.error).toMatchObject({ code: "validation_failed", retryable: false });
     expect((await call(alice, "GET", path)).json.setup.revision).toBe(0);
     // Only where the scheduler reads the zone: an hourly rule runs on an
     // interval, so its zone isn't checked.
@@ -1117,6 +1124,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
         "monthly",
       ],
       [{ rule: { frequency: "daily" }, timeZone: "Europe/Osol" }, "Europe/Osol"],
+      [{ rule: { frequency: "daily" }, timeZone: "+01:00" }, "+01:00"],
     ] as const) {
       const seeded = await setupChat(workspace, alice, {
         v: 1,
@@ -1339,6 +1347,18 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       triggerFailed: false,
     });
     expect(runStarts).toEqual([]);
+    // Out for days (queued long ago, deferred a minute at a time): still
+    // pending, never read as a rejection.
+    await shared.admin`
+      update scheduled_task_schedule_outbox
+      set created_at = now() - interval '3 days', next_attempt_at = now()
+      where task_id = ${id}`;
+    expect((await pumpScheduler(id, "rejected")).errors).toHaveLength(1);
+    expect(await parkedRegistration(id)).toBe(false);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerPending: true,
+      triggerFailed: false,
+    });
     // It passes: registered, on, and its first run starts.
     await shared.admin`
       update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${id}`;
