@@ -144,7 +144,10 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
    * during render. Native uploads still block sending and contribute files.
    */
   composerOptions?:
-    | Pick<UseComposerOptions, "sendExtras" | "onSubmitted" | "restoreHostAttachment">
+    | Pick<
+        UseComposerOptions,
+        "sendExtras" | "onSubmitted" | "restoreHostAttachment" | "prepareModelContext"
+      >
     | undefined;
   /**
    * What an ordinary Send does while the agent is working: `queue` (default)
@@ -231,6 +234,7 @@ export function useOpenGeniNativeSession(
     busySend: input.busySend,
     offerQueue: input.offerQueue,
     restoreHostAttachment: host?.restoreHostAttachment,
+    prepareModelContext: host?.prepareModelContext,
     sendExtras: () => {
       const extras = typeof host?.sendExtras === "function" ? host.sendExtras() : host?.sendExtras;
       return {

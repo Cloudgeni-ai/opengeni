@@ -140,6 +140,37 @@ host resources; unresolved uploads still block submission.
 `modelContext` goes to the model as part of this user message and is retained
 with it, including in the offline queue. It is not a secret or an instruction.
 
+### Optional context collected on Send
+
+For an established chat, use `composerOptions.prepareModelContext` when a
+message can include a short reading available only at submission:
+
+```ts
+prepareModelContext: async ({ signal }) => {
+  const reading = await readOnce({ signal });
+  return signal.aborted || !reading ? null : `Reading: ${reading}`;
+},
+```
+
+The callback starts at a fresh foreground Send, Queue or Steer. Take any
+synchronous snapshot before the first await; `onSubmitted` immediately releases
+the selection and sees only the base input. Stop the underlying operation on
+abort. Return a paragraph or `null`, not the selection again. The composer
+appends the trimmed paragraph after a blank line. Cancellation, error, an
+empty result or exceeding the combined 32768-character limit leaves only
+the original context. Don't collect it again in a transport or store it
+separately. The host should bound the wait for an optional reading.
+
+Use `createHydratedPersistenceAdapter` per signed-in account. Custom adapters
+must implement `confirmItem(key, value)` with ordered, persistent readback or
+equivalent positive acknowledgement of that exact value. Returning the
+in-memory mirror or waiting for a best-effort flush isn't enough. A missing
+or failed confirmation stops delivery and leaves Retry available. Restart
+uses the saved input (base alone if interrupted before the result was saved).
+Retry never runs the callback. Edit restores the base selection; sending the
+edited draft is a new submission. Without this option, storage and delivery
+behave as before.
+
 ### Sending without a connection
 
 Pass `offlineSendQueue: true` to `useOpenGeniNativeSession` to keep messages

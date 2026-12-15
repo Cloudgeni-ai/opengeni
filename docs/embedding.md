@@ -831,6 +831,10 @@ local ID. Clear the submitted selection here, not when a network reply arrives.
 Omit the ID for ambient context that should not follow a refused message back
 to the composer. This keeps the ordinary draft and refusal behavior.
 
+For [optional native context collected on Send](../packages/react-native/README.md#optional-context-collected-on-send),
+use `prepareModelContext` with acknowledged persistence. Enrich the original
+operation before delivery, never the transport on each retry.
+
 ## Ports
 
 ### Identity Resolver Chain

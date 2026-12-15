@@ -11,7 +11,10 @@ import {
 import { useComposer, type ComposerControllerState } from "@opengeni/react/session";
 import { actRun, flush, registerDom, renderComponent } from "../../react/test/render-hook";
 import { fakeClient, fakeTurn, WORKSPACE_ID } from "../../react/test/fake-client";
-import type { OpenGeniReactNativeAdapters } from "../src/adapters";
+import {
+  createHydratedPersistenceAdapter,
+  type OpenGeniReactNativeAdapters,
+} from "../src/adapters";
 import { OpenGeniReactNativeProvider } from "../src/environment";
 import { OpenGeniNativePendingSends, useNativeOpenChat } from "../src/pending-sends";
 import {
@@ -107,6 +110,7 @@ async function openNative(
   storage = new Map<string, string>(),
   sessionId = crypto.randomUUID(),
   running = false,
+  device = adapters(storage),
 ) {
   const { state, client } = server();
   const requests: SubmitComposerDraftRequest[] = [];
@@ -149,13 +153,364 @@ async function openNative(
     return null;
   }
   const view = await renderComponent(
-    <OpenGeniReactNativeProvider adapters={adapters(storage)}>
+    <OpenGeniReactNativeProvider adapters={device}>
       <Probe />
     </OpenGeniReactNativeProvider>,
   );
   await flush(10);
   return { ...view, chat: () => current, requests, client, state, storage, sessionId };
 }
+
+function phone(storage: Map<string, string>, principal = "first") {
+  const device = adapters(storage);
+  const writes = {
+    blocked: false,
+    delay: Promise.resolve(),
+  };
+  device.persistence = createHydratedPersistenceAdapter(
+    {
+      getAllKeys: async () => [...storage.keys()],
+      multiGet: async (keys) => keys.map((key) => [key, storage.get(key) ?? null] as const),
+      setItem: async (key, value) => {
+        await writes.delay;
+        if (writes.blocked) throw new Error("write failed");
+        storage.set(key, value);
+      },
+      removeItem: async (key) => void storage.delete(key),
+    },
+    principal,
+  );
+  const listeners = new Set<(state: "active" | "background") => void>();
+  let state: "active" | "background" = "active";
+  device.lifecycle = {
+    currentState: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  return {
+    device,
+    writes,
+    background: () => {
+      state = "background";
+      for (const listener of listeners) listener(state);
+    },
+  };
+}
+
+for (const running of [false, true]) {
+  test(`optional context is collected on tap and confirmed before ${running ? "Steer" : "Send"}`, async () => {
+    const storage = new Map<string, string>();
+    const { device, writes } = phone(storage);
+    const submitted: SendMessageInput[] = [];
+    const lookedUp: string[] = [];
+    let finish!: (value: string) => void;
+    let persist!: () => void;
+    const view = await openNative(
+      {
+        sendExtras: { modelContext: "selection", hostAttachmentId: "one" },
+        prepareModelContext: ({ clientEventId }) => {
+          lookedUp.push(clientEventId);
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        },
+        onSubmitted: (_text, input) => void submitted.push(input),
+      },
+      storage,
+      undefined,
+      running,
+      device,
+    );
+    try {
+      await actRun(() => view.chat().composer.setValue("question"));
+      expect(lookedUp).toEqual([]);
+      let sent!: Promise<boolean>;
+      await actRun(() => {
+        sent = view.chat().composer.send();
+        expect(submitted).toHaveLength(1);
+        expect(lookedUp).toEqual([submitted[0]!.clientEventId!]);
+      });
+      await flush(100);
+      expect(view.chat().composer.value).toBe("");
+      expect(view.chat().composer.optimisticMessages![0]?.text).toBe("question");
+      expect(view.requests).toHaveLength(0);
+      writes.delay = new Promise<void>((resolve) => {
+        persist = resolve;
+      });
+      await actRun(() => finish("extra"));
+      await flush(100);
+      expect(view.requests).toHaveLength(0);
+      expect(JSON.stringify(view.chat().composer.optimisticMessages)).not.toContain("selection");
+      await actRun(() => persist());
+      await flush(100);
+      expect(await sent).toBe(true);
+      expect(view.requests).toHaveLength(1);
+      expect(view.requests[0]).toMatchObject({
+        clientEventId: lookedUp[0],
+        modelContext: "selection\n\nextra",
+        delivery: running ? "steer_or_send" : "send",
+      });
+      expect(view.requests[0]).not.toHaveProperty("contextSnapshot");
+      expect(submitted[0]!.modelContext).toBe("selection");
+    } finally {
+      await view.unmount();
+    }
+  });
+}
+
+test("identical messages capture at tap even out of order; neither an error nor a late answer transfers context", async () => {
+  const storage = new Map<string, string>();
+  const { device } = phone(storage);
+  const finish: ((value: string) => void)[] = [];
+  const ids: string[] = [];
+  const view = await openNative(
+    {
+      prepareModelContext: async ({ clientEventId }) => {
+        ids.push(clientEventId);
+        if (ids.length === 3) throw new Error("declined");
+        return new Promise<string>((resolve) => finish.push(resolve));
+      },
+    },
+    storage,
+    undefined,
+    false,
+    device,
+  );
+  try {
+    await actRun(async () => {
+      const composer = view.chat().composer;
+      await Promise.all([composer.send("same"), composer.send("same"), composer.send("same")]);
+      expect(new Set(ids).size).toBe(3);
+    });
+    await actRun(() => finish[1]!("second"));
+    await flush(200);
+    expect(view.requests).toHaveLength(0);
+    await actRun(() => finish[0]!("first"));
+    await flush(500);
+    expect(view.requests.map((r) => [r.clientEventId, r.modelContext])).toEqual([
+      [ids[0], "first"],
+      [ids[1], "second"],
+      [ids[2], undefined],
+    ]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a legacy adapter cannot confirm a prepared message with flush alone", async () => {
+  const view = await openNative({ prepareModelContext: async () => "optional" });
+  try {
+    await actRun(() => view.chat().composer.send("question"));
+    await flush(100);
+    expect(view.requests).toHaveLength(0);
+    expect(view.chat().composer.optimisticMessages![0]).toMatchObject({
+      state: "failed",
+      retryable: true,
+    });
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an unconfirmed write stops delivery; Retry uses the original paragraph", async () => {
+  const storage = new Map<string, string>();
+  const { device, writes } = phone(storage);
+  let reads = 0;
+  const view = await openNative(
+    { prepareModelContext: async () => `read ${++reads}` },
+    storage,
+    undefined,
+    false,
+    device,
+  );
+  try {
+    writes.blocked = true;
+    await actRun(() => view.chat().composer.send("question"));
+    await flush(200);
+    expect(view.requests).toHaveLength(0);
+    const row = view.chat().composer.optimisticMessages![0]!;
+    expect(row.state).toBe("failed");
+    expect(JSON.stringify(row)).not.toContain("read 1");
+    writes.blocked = false;
+    await actRun(() => view.chat().composer.retryOptimisticMessage!(row.clientEventId));
+    await flush(200);
+    expect(view.requests.map((request) => request.modelContext)).toEqual(["read 1"]);
+    expect(reads).toBe(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("closed-chat replay after restart keeps the exact enriched input, isolated by principal", async () => {
+  const storage = new Map<string, string>();
+  const { device } = phone(storage);
+  let reads = 0;
+  const view = await openNative(
+    { prepareModelContext: async () => `extra ${++reads}` },
+    storage,
+    undefined,
+    false,
+    device,
+  );
+  view.state.online = false;
+  await actRun(() => view.chat().composer.send("question"));
+  await flush(200);
+  await device.persistence.flush();
+  const first = view.requests[0]!;
+  expect(first.modelContext).toBe("extra 1");
+  expect(
+    [...storage.entries()].filter(([, v]) => v.includes("extra 1")).map(([k]) => k.split(":")[1]),
+  ).toEqual(["opengeni.optimistic-sends.v1"]);
+  await view.unmount();
+  await flush(10);
+  view.state.online = true;
+  for (const principal of ["other", "first"]) {
+    const resumed = await renderComponent(
+      <OpenGeniReactNativeProvider adapters={phone(storage, principal).device}>
+        <OpenGeniNativePendingSends client={view.client as unknown as ChatClient} />
+      </OpenGeniReactNativeProvider>,
+    );
+    try {
+      await flush(2_000);
+      expect(view.state.accepted).toHaveLength(principal === "first" ? 1 : 0);
+      expect(view.requests.at(-1)).toEqual(first);
+      expect(reads).toBe(1);
+    } finally {
+      await resumed.unmount();
+      await flush(10);
+    }
+  }
+});
+
+test("unmount while preparing persists absence, never a new callback or late result", async () => {
+  const storage = new Map<string, string>();
+  const { device } = phone(storage);
+  let finish!: (value: string) => void;
+  let signal!: AbortSignal;
+  const view = await openNative(
+    {
+      sendExtras: { modelContext: "selection" },
+      prepareModelContext: (request) => {
+        signal = request.signal;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    },
+    storage,
+    undefined,
+    false,
+    device,
+  );
+  await actRun(() => view.chat().composer.send("question"));
+  await device.persistence.flush();
+  const id = view.chat().composer.optimisticMessages![0]!.clientEventId;
+  await view.unmount();
+  await flush(10);
+  expect(signal.aborted).toBe(true);
+  let reads = 0;
+  const restarted = await openNative(
+    { prepareModelContext: async () => `new ${++reads}` },
+    storage,
+    view.sessionId,
+    false,
+    phone(storage).device,
+  );
+  try {
+    finish("late");
+    await flush(500);
+    expect(view.requests).toHaveLength(0);
+    expect(reads).toBe(0);
+    expect(restarted.requests).toHaveLength(1);
+    expect(restarted.requests[0]).toMatchObject({ clientEventId: id, modelContext: "selection" });
+  } finally {
+    await restarted.unmount();
+  }
+});
+
+test("backgrounding cancels the read and ignores a later answer", async () => {
+  const storage = new Map<string, string>();
+  const { device, background } = phone(storage);
+  let finish!: (value: string) => void;
+  let signal!: AbortSignal;
+  const view = await openNative(
+    {
+      prepareModelContext: (request) => {
+        signal = request.signal;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    },
+    storage,
+    undefined,
+    false,
+    device,
+  );
+  try {
+    await actRun(() => view.chat().composer.send("question"));
+    await actRun(() => background());
+    expect(signal.aborted).toBe(true);
+    finish("late");
+    await flush(500);
+    expect(view.requests).toHaveLength(1);
+    expect(view.requests[0]!.modelContext).toBeUndefined();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("refusal preserves the paragraph on Retry; Edit restores only the selection and takes a new reading", async () => {
+  const storage = new Map<string, string>();
+  const { device } = phone(storage);
+  let reads = 0;
+  const selection = { hostAttachmentId: "one", modelContext: "selection" };
+  let current: typeof selection | undefined = selection;
+  const view = await openNative(
+    {
+      sendExtras: () => current ?? {},
+      prepareModelContext: async () => `extra ${++reads}`,
+      restoreHostAttachment: () => {
+        current = selection;
+        return true;
+      },
+      onSubmitted: () => {
+        current = undefined;
+      },
+    },
+    storage,
+    undefined,
+    true,
+    device,
+  );
+  try {
+    view.state.refuse = true;
+    await actRun(() => view.chat().composer.send("question"));
+    await flush(100);
+    const id = view.chat().composer.optimisticMessages![0]!.clientEventId;
+    await actRun(() => view.chat().composer.retryOptimisticMessage!(id));
+    await flush(100);
+    const retried = view.chat().composer.optimisticMessages![0]!.clientEventId;
+    expect(retried).not.toBe(id);
+    expect(reads).toBe(1);
+    await actRun(() => view.chat().composer.restoreOptimisticMessage!(retried));
+    expect(view.chat().composer.value).toBe("question");
+    view.state.refuse = false;
+    await actRun(() => view.chat().composer.setValue("edited"));
+    await actRun(() => view.chat().composer.send());
+    await flush(100);
+    expect(view.requests.map((r) => r.modelContext)).toEqual([
+      "selection\n\nextra 1",
+      "selection\n\nextra 1",
+      "selection\n\nextra 2",
+    ]);
+    expect(new Set(view.requests.map((r) => r.clientEventId)).size).toBe(3);
+  } finally {
+    await view.unmount();
+  }
+});
 
 test("a refused native message can be identified and safely edited after restarting the app", async () => {
   const attachment = { hostAttachmentId: "choice-1", modelContext: "original record" };
