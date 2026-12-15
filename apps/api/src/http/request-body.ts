@@ -4,6 +4,7 @@ import type { z } from "zod";
 import { ZodError } from "zod";
 
 import { ApiHttpError } from "./api-error";
+import { withSharedUnionIssues } from "./union-issues";
 
 /**
  * Validation failures produced by parsing a client-supplied request body.
@@ -192,13 +193,14 @@ export function requestValidationError(
   location: "body" | "query",
   options: RequestValidationOptions,
 ): ApiHttpError {
-  const issues = zodError.issues.slice(0, MAX_REPORTED_ISSUES).map((issue) => ({
+  const reported = withSharedUnionIssues(zodError.issues);
+  const issues = reported.slice(0, MAX_REPORTED_ISSUES).map((issue) => ({
     path: issue.path.map(String).join("."),
     message: issue.message,
   }));
   const whole = location === "query" ? "query" : "request";
   const summary = issues.map((issue) => `${issue.path || whole}: ${issue.message}`).join("; ");
-  const omittedIssueCount = Math.max(0, zodError.issues.length - issues.length);
+  const omittedIssueCount = Math.max(0, reported.length - issues.length);
   const lead =
     options.message?.replace(/[\s.:]+$/u, "") ||
     (location === "query" ? "Invalid query parameters" : "Invalid request body");
