@@ -92465,11 +92465,21 @@ async function pendingSystemUpdateWakeClassesTx(
 
 /**
  * Whether a session workflow acting on this peek starts a turn: runnable work,
- * an answered approval, or an input wait whose deadline passed (its timeout is
- * the next turn). A held wait, an approval or capacity wait, a pause or an
- * admission block starts nothing.
+ * an answered approval, an input wait whose deadline passed (its timeout is
+ * the next turn), or a deadline-bound approval wait whose deadline passed (the
+ * workflow expires it, and the expiry answer resumes the turn). A held wait,
+ * an approval or capacity wait before its deadline, a pause or an admission
+ * block starts nothing.
  */
-export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek): boolean {
+export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek, nowMs = Date.now()): boolean {
+  if (peek.kind === "approval-wait") {
+    // The workflows' own condition for timing this wait out.
+    return Boolean(
+      (peek.humanInputRequestId || peek.interactionInterventionId || peek.scheduledRunTimeout) &&
+      peek.expiresAt &&
+      Date.parse(peek.expiresAt) <= nowMs,
+    );
+  }
   return (
     peek.kind === "runnable" ||
     peek.kind === "approval-pending" ||
@@ -92549,7 +92559,8 @@ async function sessionInputWaitingBesideTurn(
  * yield to it yet. The probe is polled while the review runs: one
  * indexed statement reads what may start a turn, and only then does the full
  * peek run, again when that changes or after `recheckMs` (the peek also
- * follows the clock: holds, retry backoff).
+ * follows the clock: holds, retry backoff). A remembered approval wait is
+ * judged against the clock on every poll, so its deadline is seen at once.
  */
 export function createTurnEndNextTurnProbe(
   db: Database,
@@ -92559,7 +92570,7 @@ export function createTurnEndNextTurnProbe(
   options: { recheckMs?: number } = {},
 ): () => Promise<boolean> {
   const recheckMs = options.recheckMs ?? 2_000;
-  let last: { waiting: string; at: number; startsTurn: boolean } | null = null;
+  let last: { waiting: string; at: number; peek: SessionWorkPeek } | null = null;
   return async () => {
     const waiting = await sessionInputWaitingBesideTurn(
       db,
@@ -92572,12 +92583,19 @@ export function createTurnEndNextTurnProbe(
       return false;
     }
     const at = Date.now();
-    if (last && last.waiting === waiting && at - last.at < recheckMs) return last.startsTurn;
-    const startsTurn = sessionWorkPeekStartsTurn(
-      await peekSessionWork(db, workspaceId, sessionId, false, undefined, settling.attemptId),
+    if (last && last.waiting === waiting && at - last.at < recheckMs) {
+      return sessionWorkPeekStartsTurn(last.peek, at);
+    }
+    const peek = await peekSessionWork(
+      db,
+      workspaceId,
+      sessionId,
+      false,
+      undefined,
+      settling.attemptId,
     );
-    last = { waiting, at, startsTurn };
-    return startsTurn;
+    last = { waiting, at, peek };
+    return sessionWorkPeekStartsTurn(peek, Date.now());
   };
 }
 

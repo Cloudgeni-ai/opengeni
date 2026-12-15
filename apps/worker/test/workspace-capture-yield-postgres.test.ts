@@ -178,8 +178,12 @@ async function completeTurn(turn: Turn): Promise<void> {
 
 /** The turn ends asking a person a question (request_human_input). Returns
  * a function that answers it, as the person does. */
-async function askPerson(turn: Turn): Promise<() => Promise<void>> {
+async function askPerson(
+  turn: Turn,
+  options: { expiresAt?: Date } = {},
+): Promise<() => Promise<void>> {
   const requestId = crypto.randomUUID();
+  const expiresAt = options.expiresAt ?? null;
   const questions = [
     {
       id: "environment",
@@ -205,13 +209,20 @@ async function askPerson(turn: Turn): Promise<() => Promise<void>> {
       serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
       pendingApprovals: [],
       humanInputRequests: [
-        { id: requestId, toolCallId: "human-call-1", questions, allowSkip: false, expiresAt: null },
+        { id: requestId, toolCallId: "human-call-1", questions, allowSkip: false, expiresAt },
       ],
     },
     events: [
       {
         type: "session.humanInput.requested",
-        payload: { request: { id: requestId, questions, allowSkip: false, expiresAt: null } },
+        payload: {
+          request: {
+            id: requestId,
+            questions,
+            allowSkip: false,
+            expiresAt: expiresAt?.toISOString() ?? null,
+          },
+        },
       },
       { type: "session.status.changed", payload: { status: "requires_action" } },
     ],
@@ -508,6 +519,23 @@ describe("the turn-end capture yields when the next turn would start", () => {
     const result = await arriveDuringCapture(turn, answer);
     expect(result.yielded).toBe(true);
     expect(result.afterArrivalMs).toBeLessThan(1_000);
+  });
+
+  test("a question whose deadline passes during the capture stops it", async () => {
+    const turn = await runningTurn();
+    await askPerson(turn, { expiresAt: new Date(Date.now() + 1_500) });
+    const { elapsedMs, yielded } = await captureAtTurnEnd(turn, 20_000);
+    expect(yielded).toBe(true);
+    expect(elapsedMs).toBeGreaterThanOrEqual(1_000);
+    expect(elapsedMs).toBeLessThan(2_500);
+  });
+
+  test("a question whose deadline is still ahead does not stop the capture", async () => {
+    const turn = await runningTurn();
+    await askPerson(turn, { expiresAt: new Date(Date.now() + 60_000) });
+    const { elapsedMs, yielded } = await captureAtTurnEnd(turn, 1_500);
+    expect(yielded).toBe(false);
+    expect(elapsedMs).toBeGreaterThanOrEqual(1_400);
   });
 
   test("a wait whose deadline passes during the capture stops it", async () => {
