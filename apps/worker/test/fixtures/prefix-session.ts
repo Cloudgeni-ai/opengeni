@@ -1084,8 +1084,32 @@ export function prefixChat(
     }
   }
 
+  // A response records all calls before recovery appends their results.
+  function addToolBatch(calls: readonly { callId: string; name: string; output: string }[]) {
+    const turnId = turnIdOf(turns);
+    for (const { callId, name } of calls) {
+      store(turnId, {
+        type: "function_call",
+        callId,
+        name,
+        arguments: "{}",
+        status: "completed",
+      } as AgentInputItem);
+    }
+    for (const { callId, name, output } of calls) {
+      store(turnId, {
+        type: "function_call_result",
+        callId,
+        name,
+        status: "completed",
+        output: { type: "text", text: output },
+      } as AgentInputItem);
+    }
+  }
+
   return {
     requests,
+    addToolBatch,
     turn,
     /** Name the transition applied before the next turn. */
     transition(name: string) {
@@ -1096,23 +1120,7 @@ export function prefixChat(
      * them, for example a result too large to show whole, as its view.
      */
     addToolResult(callId: string, name: string, output: string) {
-      store(
-        turnIdOf(turns),
-        {
-          type: "function_call",
-          callId,
-          name,
-          arguments: "{}",
-          status: "completed",
-        } as AgentInputItem,
-        {
-          type: "function_call_result",
-          callId,
-          name,
-          status: "completed",
-          output: { type: "text", text: output },
-        } as AgentInputItem,
-      );
+      addToolBatch([{ callId, name, output }]);
     },
     /** The latest turn took a screenshot: a tool result that is one inline image. */
     addToolImage(callId: string) {
