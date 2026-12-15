@@ -2684,8 +2684,10 @@ receipt and exact structural output event together as the worker consumes it.
 If a function fails before the SDK can return its batch, the SDK passes the
 already finalized function outputs with the error in call order. The worker
 drains those outputs for the current batch through the same receipt path before
-handling the failure. An interruption, cancellation or missing result is not
-evidence of completion. The batcher carries the database-only mutation with that
+handling the original failure. A fence or write failure during the drain takes
+precedence; without durable evidence a result can still be unknown. An
+interruption or cancellation is not evidence of completion. The batcher carries
+the database-only mutation with that
 structural event through its ordered drain. Internal SDK registration items
 without a timeline projection retain their standalone receipt path.
 Once the SDK's entire parallel batch is stable, its canonical history append

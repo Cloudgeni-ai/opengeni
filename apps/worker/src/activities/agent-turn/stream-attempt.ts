@@ -503,7 +503,8 @@ const ledgerRecoveredAttempts = new WeakSet<object>();
 
 // The SDK errors its stream instead of returning the batch if one function
 // throws. Drain only this response's finalized peers through the same event,
-// redaction and fenced receipt path, then propagate the original failure.
+// redaction and fenced receipt path. Only a successful drain rethrows the
+// original failure: a lost fence or a failed write must still stop the attempt.
 async function* completedPeersBeforeFailure(
   error: ToolCallError,
   pending: ReadonlySet<string>,
