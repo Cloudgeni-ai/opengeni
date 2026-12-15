@@ -319,4 +319,23 @@ describe("githubRepositoryReferencesInText", () => {
       ).map((r) => r.key),
     ).toEqual(["acme/app"]);
   });
+
+  test("reads dense links without a scheme, with non-ASCII text, in linear time", () => {
+    // One whitespace-free run of about 60 KB, then the rest of the message.
+    const run = (unit: string, extra: string) =>
+      `${unit.repeat(Math.floor(60_000 / unit.length))}${extra} done`;
+    const dense = [
+      run("(github.com/a", ""),
+      run("(github.com/a", "中"),
+      run("(github.com/a", "é".repeat(5)),
+      run("(github.com/a", "中".repeat(5)),
+      run("[github.com/a", "é"),
+      run("中(github.com/a", ""),
+    ];
+    for (const text of dense) {
+      const started = performance.now();
+      githubRepositoryReferencesInText(text, 10);
+      expect(performance.now() - started).toBeLessThan(50);
+    }
+  });
 });

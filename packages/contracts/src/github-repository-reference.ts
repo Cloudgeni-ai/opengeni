@@ -165,17 +165,34 @@ const MAX_SCANNED_TEXT = 65_536;
 // a scheme is looked for its closer this far at most.
 const MAX_CLOSED_LINK = 2_048;
 
+/** Whether the UTF-16 unit `code` is whitespace as `\s` reads it. */
+function isWhitespace(code: number): boolean {
+  if (code > 32 && code < 160) return false;
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 160 ||
+    code === 5760 ||
+    (code >= 8192 && code <= 8202) ||
+    code === 8232 ||
+    code === 8233 ||
+    code === 8239 ||
+    code === 8287 ||
+    code === 12288 ||
+    code === 65279
+  );
+}
+
 /**
  * Where the link at `from` ends when its opener closes with `closer`, looking
- * before `to` and before whitespace; -1 when it doesn't close there. Nested
- * pairs of `(` count.
+ * before `to` and before whitespace. When it doesn't close there, `-1 - end`,
+ * where `end` is where the search stopped. Nested pairs of `(` count.
  */
 function closingIndex(text: string, from: number, to: number, closer: string): number {
   let depth = 0;
   for (let index = from; index < to; index += 1) {
+    if (isWhitespace(text.charCodeAt(index))) return -1 - index;
     const char = text[index];
-    const code = text.charCodeAt(index);
-    if ((code <= 32 || code >= 127) && /\s/u.test(char!)) return -1;
     if (closer !== ")") {
       if (char === closer) return index;
     } else if (char === "(") depth += 1;
@@ -184,7 +201,7 @@ function closingIndex(text: string, from: number, to: number, closer: string): n
       depth -= 1;
     }
   }
-  return -1;
+  return -1 - to;
 }
 
 /**
@@ -267,18 +284,28 @@ export function githubRepositoryReferencesInText(
     mark(taken, at, at + link.length);
     add(at, parseGitHubRepositoryReference(path));
   }
-  for (const match of text.matchAll(LINK_IN_TEXT)) {
-    const at = match.index ?? 0;
+  const schemeLess = new RegExp(LINK_IN_TEXT.source, LINK_IN_TEXT.flags);
+  // Per opener, where its last failed closer search stopped: a later link
+  // before there reads as unclosed, so no span is searched twice.
+  const unclosedUntil = new Map<string, number>();
+  for (let match = schemeLess.exec(text); match; match = schemeLess.exec(text)) {
+    const at = match.index;
     if (taken[at]) continue;
     // A link its opener closes (`"github.com/o/r/tree/feature(x)!"`) is read
     // whole up to the closer, as a link with a scheme is.
     const closer = LINK_CLOSERS[text[at - 1] ?? ""];
     let index = -1;
-    if (closer !== undefined) {
+    if (closer !== undefined && at >= (unclosedUntil.get(closer) ?? -1)) {
       index = closingIndex(text, at, Math.min(text.length, at + MAX_CLOSED_LINK), closer);
+      if (index < 0) {
+        unclosedUntil.set(closer, -1 - index);
+        index = -1;
+      }
     }
     const link = index < 0 ? match[0] : text.slice(at, index);
     mark(taken, at, at + link.length);
+    // Scanning goes on after the closer.
+    if (index >= 0) schemeLess.lastIndex = index;
     add(at, parseGitHubRepositoryReference(withoutTrailingPunctuation(link, index >= 0)));
   }
   for (const match of text.matchAll(SSH_IN_TEXT)) {
