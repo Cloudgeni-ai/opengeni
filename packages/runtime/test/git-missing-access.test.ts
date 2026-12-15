@@ -273,15 +273,29 @@ describe("Git without access to a github.com repository", () => {
         stdout: expect.stringContaining("password=theirs\n"),
       });
     }
-    // A helper for one user isn't asked for a remote without that user.
+    // A helper scoped to a user counts as applying (the user is ignored), so
+    // a remote with that user reaches it.
     const userOnly = join(scoped.root, "user.gitconfig");
     writeFileSync(
       userOnly,
       `[credential "https://github.com"]\n\thelper = ${IMAGE_HELPER}\n[credential "https://bob@github.com"]\n\thelper = ${helper}\n`,
     );
-    const noUser = fill(scoped, "acme/private.git", { GIT_CONFIG_SYSTEM: userOnly });
-    expect(noUser.status).toBe(128);
-    expect(noUser.stderr).toContain("so Git has no access to it here");
+    const environment = isolatedGitEnvironment({ HOME: scoped.home });
+    environment.PATH = (environment.PATH ?? "")
+      .split(":")
+      .filter((entry) => !entry.endsWith("/.opengeni/bin"))
+      .join(":");
+    delete environment.GIT_CONFIG_NOSYSTEM;
+    environment.GIT_CONFIG_SYSTEM = userOnly;
+    const asBob = spawnSync("setsid", ["-w", "git", "credential", "fill"], {
+      cwd: scoped.home,
+      env: environment,
+      input: "url=https://bob@github.com/acme/private.git\n\n",
+      encoding: "utf8",
+    });
+    expect(asBob.status).toBe(0);
+    expect(asBob.stdout).toContain("password=theirs\n");
+    expect(asBob.stderr).not.toContain("opengeni:");
   });
 
   test("a credential helper the image or the person set up answers, with nothing said", () => {
