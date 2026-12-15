@@ -208,7 +208,7 @@ resource "google_storage_bucket_object" "vm_host_env" {
   count   = local.vm_host == null ? 0 : 1
   bucket  = google_storage_bucket.main.name
   name    = "hosts/${local.vm_host}.env"
-  content = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = google_secret_manager_secret.vm_host[0].id }))
+  content = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = google_secret_manager_secret.vm_host[0].id }))}${local.host_extra}"
 }
 
 resource "google_compute_disk" "vm_host_state" {
