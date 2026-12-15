@@ -205,7 +205,7 @@ export type ComputeControlClientOptions = {
   fetch?: typeof fetch;
   /** Per-attempt request deadline. Create and wake can take a while: the
    * control service answers a create once the guest kept its init, and a wake once the
-   * sandbox runs (a restore from a remote archive takes seconds). */
+   * sandbox runs. A remote disk fetch can outlast several attempts. */
   requestTimeoutMs?: number;
   /** Bounded attempts for retryable failures (same body, same request_id). */
   maxAttempts?: number;
@@ -325,6 +325,19 @@ export class ComputeControlClient {
       "GET",
       `/v1/sandboxes/${encodeURIComponent(sandboxId)}`,
     );
+  }
+
+  /** A single, read-only observation of the owner's current step. Being
+   * remote alone does not mean the host has admitted a fetch. */
+  async fetchingDisk(sandboxId: string, timeoutMs: number): Promise<boolean> {
+    const state = await this.request<{ level: string; step: string | null }>(
+      "GET",
+      `/v1/sandboxes/${encodeURIComponent(sandboxId)}/state`,
+      undefined,
+      Math.min(timeoutMs, this.requestTimeoutMs),
+      1,
+    );
+    return state?.level === "remote" && state.step === "fetch";
   }
 
   /** Boot the sandbox afresh from its disk, keeping its files and shape. Its

@@ -126,7 +126,8 @@ class FakeControlService {
   private readonly stalls = new Set<() => void>();
   private readonly server: ReturnType<typeof Bun.serve>;
   /** Called when the control service wakes a sandbox. */
-  onWake: (box: FakeSandbox) => void = () => {};
+  onWake: (box: FakeSandbox) => unknown = () => {};
+  onState?: (box: FakeSandbox) => Response;
   onCreate: (box: FakeSandbox) => void = () => {};
   /** Called when the control service restarts a sandbox. */
   onRestart: (box: FakeSandbox) => void = () => {};
@@ -268,8 +269,11 @@ class FakeControlService {
           if (this.failWakes) {
             return Response.json({ code: "unavailable", message: "no room" }, { status: 503 });
           }
-          this.onWake(box);
+          await this.onWake(box);
           return Response.json({ waited_us: this.wakeWaitedUs, generation: 1, host: "h1" });
+        }
+        if (request.method === "GET" && parts[3] === "state" && this.onState) {
+          return this.onState(box);
         }
         if (request.method === "GET") return Response.json(this.view(box));
         if (request.method === "DELETE") {
@@ -1711,6 +1715,98 @@ describe("compute sandbox client", () => {
     expect(new TextDecoder().decode(await session.readFile({ path: "/workspace/d.txt" }))).toBe(
       "d",
     );
+  });
+
+  test("parallel starts wait for one remote disk fetch past agent readiness, then run once", async () => {
+    const { control, plane, client } = setup({ readyTimeoutMs: 200, execTimeoutMs: 0 });
+    const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+    const agent = session.state.enrollmentId;
+    plane.sessions.delete(agent);
+    const release = Promise.withResolvers<void>();
+    control.onWake = async () => {
+      await release.promise;
+      plane.open(agent);
+    };
+    let checks = 0;
+    control.onState = () => {
+      checks++;
+      if (checks === 1) void session.cancelExecCommand("call_cancelled:0");
+      if (checks === 2) release.resolve();
+      return Response.json({ host: "h1", level: "remote", step: "fetch", generation: 1 });
+    };
+    try {
+      const cancelled = runWithToolCallCorrelation("call_cancelled", () =>
+        session.exec({ cmd: "echo cancelled" }),
+      ).catch((error: unknown) => error);
+      const results = await Promise.all([
+        session.exec({ cmd: "echo first" }),
+        session.exec({ cmd: "echo second" }),
+      ]);
+      expect(results.map((result) => result.exitCode)).toEqual([0, 0]);
+      expect(await cancelled).toMatchObject({ detail: { cancelled: "true" } });
+      expect(plane.execs.map(({ cmd }) => cmd).sort()).toEqual(["echo first", "echo second"]);
+      expect(control.wakes).toBe(1);
+      expect(checks).toBe(2);
+      expect(control.restarts).toBe(0);
+    } finally {
+      release.resolve();
+    }
+  });
+
+  test("a remote box waiting for room or an unavailable status does not extend admission", async () => {
+    const { control, plane, client } = setup();
+    const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+    plane.sessions.delete(session.state.enrollmentId);
+    control.failWakes = true;
+    for (const response of [
+      Response.json({ host: "h1", level: "remote", step: null }),
+      Response.json({ code: "unavailable", message: "no status" }, { status: 503 }),
+    ]) {
+      let checks = 0;
+      control.onState = () => {
+        checks++;
+        return response;
+      };
+      await expect(session.gate.admit()).rejects.toMatchObject({ kind: "unavailable" });
+      expect(checks).toBe(1);
+    }
+    expect(plane.execs).toEqual([]);
+  });
+
+  test("a fetch can outlast all wake replies but never renews its own ceiling", async () => {
+    let clock = 0;
+    const checks: number[] = [];
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          throw new ComputeControlError({
+            kind: "unavailable",
+            status: 503,
+            message: "not reached",
+          });
+        },
+        fetchingDisk: async () => {
+          checks.push(clock);
+          return true;
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () => null,
+      probe: async () => false,
+      readyTimeoutMs: 120_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+        if (clock > 540_000) throw new Error("fetch wait exceeded");
+      },
+    });
+    await expect(gate.admit()).rejects.toMatchObject({
+      agentOffline: true,
+      detail: { compute_wake_timeout_seconds: "540" },
+    });
+    expect(checks).toEqual([0, 120_000, 240_000, 360_000, 480_000]);
+    expect(clock).toBe(540_000);
   });
 
   test("commands run over the agent's op-stream", async () => {
