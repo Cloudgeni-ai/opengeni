@@ -101,8 +101,9 @@ export const AGENT_SETUP_ERROR_CODES = [
   /** The choice makes more Can use rules than an agent keeps. */
   "agent_setup_too_many_rules",
   /**
-   * Another Turn on of this setup is still adding its trigger. Retryable:
-   * read the setup again, or turn it on again, in a moment.
+   * Another Turn on of this setup is still adding its trigger. No longer
+   * sent (concurrent Turn ons now return the same trigger); kept so clients
+   * that handle it still build.
    */
   "agent_setup_trigger_busy",
 ] as const;
@@ -329,6 +330,12 @@ export const AgentSetup = /* @__PURE__ */ defineSchema(() =>
     triggerAdded: z.boolean(),
     /** Its trigger while it exists; null before Turn on adds it, after it is removed, and for When asked. */
     triggerTaskId: z.string().uuid().nullable(),
+    /**
+     * Its trigger is saved but its schedule isn't set up yet (registering, or
+     * the scheduler unreachable or refusing it for now). The scheduler keeps
+     * retrying; its first run waits until this is false.
+     */
+    triggerPending: z.boolean().default(false),
   }),
 );
 export type AgentSetup = z.output<typeof AgentSetup>;

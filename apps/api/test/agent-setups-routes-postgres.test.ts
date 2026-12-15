@@ -393,12 +393,20 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     );
     for (const result of turnedOn) {
       expect(result.status, JSON.stringify(result.json)).toBe(200);
-      expect(result.json.triggerError).toBeNull();
+      // The view that creates the trigger sees it registered. A view that
+      // reads it while that registration is still in flight is told the
+      // truth: saved, its schedule still being set up.
+      if (result.json.triggerCreated) expect(result.json.triggerError).toBeNull();
+      else if (result.json.triggerError !== null) {
+        expect(result.json.triggerError.code).toBe("schedule_pending");
+      }
     }
     expect(turnedOn.filter((result) => result.json.agentCreated)).toHaveLength(1);
     expect(turnedOn.filter((result) => result.json.triggerCreated)).toHaveLength(1);
     const agentId = agentSetupAgentId(chat);
     const triggerTaskId = agentSetupTriggerTaskId(chat);
+    const settled = await call(alice, "GET", path);
+    expect(settled.json.setup).toMatchObject({ triggerAdded: true, triggerPending: false });
     const again = await call(alice, "POST", `${path}/activate`, { expectedRevision: 1, trigger });
     expect(again.json).toMatchObject({
       agentCreated: false,
@@ -528,13 +536,23 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const kept = await call(alice, "POST", `${path}/activate`, { expectedRevision: 0, trigger });
     expect(kept.status, JSON.stringify(kept.json)).toBe(200);
     const keptId = agentSetupTriggerTaskId(chat);
-    expect(kept.json).toMatchObject({ triggerCreated: true, triggerError: null });
-    expect(kept.json.setup).toMatchObject({ triggerAdded: true, triggerTaskId: keptId });
+    expect(kept.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: { code: "schedule_pending" },
+    });
+    expect(kept.json.setup).toMatchObject({
+      triggerAdded: true,
+      triggerTaskId: keptId,
+      triggerPending: true,
+    });
     const retried = await call(alice, "POST", `${path}/activate`, {
       expectedRevision: 0,
       trigger,
     });
-    expect(retried.json).toMatchObject({ triggerCreated: false, triggerError: null });
+    expect(retried.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: { code: "schedule_pending" },
+    });
     expect(retried.json.setup).toMatchObject({ triggerAdded: true, triggerTaskId: keptId });
     const live = await shared.admin<{ id: string }[]>`
       select id::text from scheduled_tasks
@@ -641,28 +659,42 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
 
     // The second view reads the task the first has saved while its schedule
     // is still registering; the registration then fails. Nothing undoes the
-    // saved task: the scheduler registers it later, so both views are right.
+    // saved task: both views have it, saying its schedule is still pending
+    // (the scheduler retries it), and neither starts its first run yet.
     const [first, second] = await raceTurnOn(turnOn, "rejected");
     expect(first.status, JSON.stringify(first.json)).toBe(200);
     expect(first.json).toMatchObject({
       agentCreated: true,
       triggerCreated: true,
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: id },
+      triggerError: { code: "schedule_pending" },
+      setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
     });
     expect(second.status, JSON.stringify(second.json)).toBe(200);
     expect(second.json).toMatchObject({
       triggerCreated: false,
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: id },
+      triggerError: { code: "schedule_pending" },
+      setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
     });
     expect(await liveTasks(workspace)).toEqual([id]);
     expect(await pendingRegistrations(id)).toBeGreaterThan(0);
     expect((await call(alice, "GET", path)).json.setup).toMatchObject({
       triggerAdded: true,
       triggerTaskId: id,
+      triggerPending: true,
     });
-    // Both views started the first run; it started once, on the one trigger.
+    expect(runStarts).toEqual([]);
+
+    // The scheduler registers it: from two views now, it is on and its
+    // first run starts once, on the one trigger.
+    await shared.admin`delete from scheduled_task_schedule_outbox where task_id = ${id}`;
+    const on = await Promise.all([turnOn(), turnOn()]);
+    for (const result of on) {
+      expect(result.json).toMatchObject({
+        triggerCreated: false,
+        triggerError: null,
+        setup: { triggerAdded: true, triggerTaskId: id, triggerPending: false },
+      });
+    }
     expect(new Set(runStarts.map((run) => run.taskId))).toEqual(new Set([id]));
     expect(new Set(runStarts.map((run) => run.workflowId)).size).toBe(1);
 
@@ -690,18 +722,28 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       choice: { when: schedule, tools: ["linear.app"] },
     });
     const okId = agentSetupTriggerTaskId(okChat);
-    const ok = await raceTurnOn(
+    const [okFirst, okSecond] = await raceTurnOn(
       () => turnOnAndRun(workspace, alice, okChat, { expectedRevision: 0, trigger }),
       "registered",
     );
-    for (const result of ok) {
-      expect(result.json).toMatchObject({
-        triggerError: null,
-        setup: { triggerAdded: true, triggerTaskId: okId },
-      });
-    }
-    expect(ok.filter((result) => result.json.triggerCreated)).toHaveLength(1);
+    expect(okFirst.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: okId, triggerPending: false },
+    });
+    // The second read it while it was still registering, and said so.
+    expect(okSecond.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: { code: "schedule_pending" },
+      setup: { triggerAdded: true, triggerTaskId: okId },
+    });
     expect(await pendingRegistrations(okId)).toBe(0);
+    const okPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${okChat}/agent-setup`;
+    expect((await call(alice, "GET", okPath)).json.setup).toMatchObject({
+      triggerAdded: true,
+      triggerTaskId: okId,
+      triggerPending: false,
+    });
   });
 
   test("a Turn on still registering when another takes over keeps the trigger that view reported", async () => {
@@ -726,21 +768,23 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       update sessions set metadata = metadata #- '{agentSetup,triggerClaim}' where id = ${chat}`;
     const second = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
     expect(second.json).toMatchObject({
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: id },
+      triggerError: { code: "schedule_pending" },
+      setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
     });
     // The first's registration then fails: the trigger the second reported stands.
     held.settle("rejected");
     const failedLate = await first;
     expect(failedLate.json).toMatchObject({
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: id },
+      triggerCreated: true,
+      triggerError: { code: "schedule_pending" },
+      setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
     });
     expect(await liveTasks(workspace)).toEqual([id]);
     expect(await pendingRegistrations(id)).toBeGreaterThan(0);
     expect((await call(alice, "GET", path)).json.setup).toMatchObject({
       triggerAdded: true,
       triggerTaskId: id,
+      triggerPending: true,
     });
   });
 
@@ -753,7 +797,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
 
     // With the scheduler unreachable, or the sync's own commit failing, the
-    // saved task is kept for the scheduler: it is on.
+    // saved task is kept for the scheduler, which registers it later.
     for (const outcome of ["unreachable", "uncommitted"] as const) {
       const chat = await setupChat(workspace, alice, {
         v: 1,
@@ -766,8 +810,8 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       const kept = await turnOn(chat);
       expect(kept.json, outcome).toMatchObject({
         triggerCreated: true,
-        triggerError: null,
-        setup: { triggerAdded: true, triggerTaskId: id },
+        triggerError: { code: "schedule_pending" },
+        setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
       });
       expect(await pendingRegistrations(id)).toBeGreaterThan(0);
 
@@ -781,8 +825,8 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       const noted = await turnOn(chat);
       expect(noted.json, outcome).toMatchObject({
         triggerCreated: false,
-        triggerError: null,
-        setup: { triggerAdded: true, triggerTaskId: id },
+        triggerError: { code: "schedule_pending" },
+        setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
       });
       expect(scheduleSyncs).toHaveLength(syncs);
       expect(await savedTask(id)).toEqual(saved);
@@ -894,12 +938,12 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(failed.status, JSON.stringify(failed.json)).toBe(200);
     expect(failed.json).toMatchObject({
       triggerCreated: true,
-      triggerError: null,
+      triggerError: { code: "schedule_pending" },
       setup: { triggerAdded: true, triggerTaskId: added },
     });
     expect(raced.json).toMatchObject({
       triggerCreated: false,
-      triggerError: null,
+      triggerError: { code: "schedule_pending" },
       setup: { triggerAdded: true, triggerTaskId: added },
     });
     expect(await liveTasks(workspace)).toEqual([added]);
@@ -916,6 +960,8 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
 
     const saved = await savedTask(added);
     const syncs = scheduleSyncs.length;
+    // Registered by the scheduler, it is on, and Turn on again changes nothing.
+    await shared.admin`delete from scheduled_task_schedule_outbox where task_id = ${added}`;
     const again = await turnOn();
     expect(again.json).toMatchObject({
       triggerCreated: false,

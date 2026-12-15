@@ -3163,9 +3163,10 @@ export async function syncCreatedScheduledTask(input: {
   task: ScheduledTask;
   /**
    * Keep the saved task whatever the sync's failure, for the scheduler to
-   * register from its registration entry, instead of undoing it. For a task
-   * others may already have read (a guided setup's one trigger), so a task
-   * that was seen never disappears again except when someone removes it.
+   * register from its registration entry (retried until it is), instead of
+   * undoing it. For a task others may already have read (a guided setup's
+   * one trigger): a task that was seen never disappears again except when
+   * someone removes it. Its pending entry says it isn't registered yet.
    */
   keepOnFailure?: boolean | undefined;
 }): Promise<ScheduledTaskSyncResult> {
@@ -3186,12 +3187,15 @@ export async function syncCreatedScheduledTask(input: {
           return null;
         }
         if (input.keepOnFailure) {
-          // The registration entry committed with the row stays (it is
-          // acknowledged only once registered); queuing it again only brings
-          // its retry forward.
-          await deferUnavailableScheduleSync(db, input.task, error, true, true);
-          schedule = "pending";
-          return null;
+          // Never undone. Queuing its registration again gives the entry a
+          // new id, so the synchronizer's acknowledgement of the one it read
+          // before this write leaves it; should that fail, the sync fails
+          // without acknowledging, and the entry saved with the row stays.
+          if (await deferUnavailableScheduleSync(db, input.task, error, true, true)) {
+            schedule = "pending";
+            return null;
+          }
+          return new ScheduledTaskSyncError(error, false);
         }
         let persistenceRestored = true;
         try {
