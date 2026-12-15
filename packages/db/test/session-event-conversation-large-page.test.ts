@@ -292,8 +292,8 @@ test("a backward conversation page costs the rows it returns, not the steps it s
           const blocks = planBlocks(root);
           // The page costs 3,200 to 4,030 blocks (13 to 16 per returned row):
           // choosing and assembling the rows, plus the row-security lookup of
-          // the session's row for each row read, which costs more when the
-          // planner reads sessions by index than by a sequential scan.
+          // the session's row for each of about 840 rows read, 1 or 2 blocks
+          // each depending on how many pages the two session rows take.
           // Walking the sequence index past the skipped steps cost over 70
           // blocks per returned row.
           const budget = 24 * PAGE;
