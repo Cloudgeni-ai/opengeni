@@ -1295,7 +1295,11 @@ With the defaults, the only new work a worker or API process does is one
 statement at startup and every 30 s that checks the one-row
 `orchestrator_cutover_marker` table and the per-workspace list
 `orchestrator_workspace_engines`; while both are empty everything runs
-exactly as before. It also records the process in `orchestrator_processes`
+as before, except that a background workflow start (a session title, a
+recording, a video) whose Temporal request hangs fails after 30 s and is
+retried by its caller, and a start that must not run twice first looks its
+id up in the Postgres engine's run history (one indexed query). It also
+records the process in `orchestrator_processes`
 (one row per process, updated every 30 s, removed on shutdown). If the marker appears (another process ran the Postgres
 engine on this database), the process starts the Postgres engine in place to
 fence and drain it: its session engine, and on workers its job lanes and the

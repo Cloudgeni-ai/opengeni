@@ -82,8 +82,9 @@ export type OrchestratorActivation<R> = {
  * work Postgres owns) but never starts the engine: its `held` and `fences`
  * follow the list as in mode `marker` while the engine is not running, so
  * the process refuses a held workspace's new work and fences its sessions'
- * Temporal peeks. It logs an error while Postgres owns open work, the marker
- * exists or a workspace is listed.
+ * Temporal peeks; its first check throws on a failed read, as the startup
+ * read of mode `marker` does. It logs an error while Postgres owns open work
+ * or a workspace is listed, and a warning once while only the marker remains.
  */
 export async function startOrchestratorActivation<R extends { close(): Promise<void> }>(input: {
   db: Database;
@@ -123,13 +124,16 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   let listed: ReadonlySet<string> = new Set(input.listed ?? []);
   let held: ReadonlySet<string> = new Set(input.held ?? []);
   let markerSeen = input.marker === true;
+  let markerOnlyLogged = false;
   let checkedAtMs = performance.now();
   const warn = (message: string) => observability?.warn?.(message, { surface: SURFACE });
+  // Mode drain_disabled reports listed workspaces only: a marker left after
+  // the rollback drain (§3) needs a marker clear, not this process's engine.
   const reportNotRunning = () =>
     observability?.setGauge?.({
       name: ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC,
       help: "1 while the cutover marker exists or workspaces are listed to run on the Postgres orchestrator but this process's Postgres engine is not running (moves to Postgres wait for it).",
-      value: !active && (markerSeen || listed.size > 0) ? 1 : 0,
+      value: !active && ((input.mode === "marker" && markerSeen) || listed.size > 0) ? 1 : 0,
     });
   const guarded = (work: () => Promise<void>) => {
     activating = work().finally(() => {
@@ -220,7 +224,10 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       await input.whileActive?.();
     });
 
-  const recheck = async () => {
+  // The startup check of mode drain_disabled throws, as mode marker's startup
+  // read does, so the process never serves before it knows which workspaces
+  // to hold and fence.
+  const recheck = async (atStartup = false) => {
     if (closed || activating) return;
     if (active) return await recheckActive();
     let activation = { marker: false, workspaceIds: [] as string[] };
@@ -237,16 +244,21 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       if (input.mode === "drain_disabled") {
         const owned = await orchestratorPostgresOwnedWork(db);
         input.ownedWork?.(owned);
+        const waiting = [...listed].filter((workspaceId) => !held.has(workspaceId)).sort();
         const problems = [
           ...(orchestratorPostgresOwnedTotal(owned) > 0
             ? [
                 `the Postgres orchestrator still owns open work (${orchestratorOwnedWorkText(owned)})`,
               ]
             : []),
-          ...(markerSeen ? ["the cutover marker exists"] : []),
-          ...(listed.size > 0
+          ...(held.size > 0
             ? [
-                `workspaces are listed to run on it (${[...listed].sort().join(", ")}): their new work is refused here and their sessions' Temporal turns are fenced`,
+                `workspaces run on it (${[...held].sort().join(", ")}): their new work is refused here and their sessions' Temporal turns are fenced`,
+              ]
+            : []),
+          ...(waiting.length > 0
+            ? [
+                `workspaces are listed for a move (${waiting.join(", ")}): they start on Temporal here, and a move to Postgres waits for this process`,
               ]
             : []),
         ];
@@ -256,10 +268,16 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
             `OPENGENI_ORCHESTRATOR_DRAIN=false but ${problems.join("; ")}; this process never runs the Postgres engine (set OPENGENI_ORCHESTRATOR_DRAIN=auto)`,
             { surface: SURFACE },
           );
+        } else if (markerSeen && !markerOnlyLogged) {
+          warn(
+            "OPENGENI_ORCHESTRATOR_DRAIN=false and the cutover marker exists: this process fences every session's Temporal turns; the Postgres orchestrator owns nothing, so clear the marker (orchestrator-workspace-engine.ts marker clear)",
+          );
         }
+        markerOnlyLogged = markerSeen && problems.length === 0;
       }
       reportSuccess();
     } catch (error) {
+      if (atStartup) throw error;
       reportFailure(
         input.mode === "marker" ? "cutover marker check" : "Postgres orchestrator check",
         error,
@@ -274,7 +292,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     else if (activation.workspaceIds.length > 0) await activate("workspaces");
     reportNotRunning();
   };
-  if (input.mode === "drain_disabled") await recheck();
+  if (input.mode === "drain_disabled") await recheck(true);
   else if (markerSeen || listed.size > 0) {
     await activate(markerSeen ? "marker" : "workspaces", true);
     reportNotRunning();

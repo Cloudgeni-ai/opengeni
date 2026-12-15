@@ -7,7 +7,11 @@ import type { PostgresWorkerJobs } from "../src/orchestrator/jobs/worker-jobs";
 // internal schedules had all started. While any of those failed, it refused
 // those starts at every check, though only the job starter was needed.
 
-/** The dormant runtime's onActivated: starts in order, stopping at the first failure. */
+/**
+ * A dormant runtime's onActivated that tries every step not started yet at
+ * each check, in order, without stopping at a failure (the real runtime
+ * stops; the steps must not depend on it).
+ */
 function dormantRuntime() {
   const entries: Array<{
     start: () => Promise<{ close: () => Promise<void> }>;
@@ -22,7 +26,7 @@ function dormantRuntime() {
         try {
           entry.started = await entry.start();
         } catch {
-          break;
+          continue;
         }
       }
       return entries.every((entry) => entry.started);
@@ -81,5 +85,21 @@ describe("worker job starts opened in place", () => {
     await runtime.stop();
     expect(routed).toBeUndefined();
     expect(events).toEqual(["schedules closed", "jobs closed"]);
+  });
+
+  test("a worker without job lanes starts nothing more once its starter opened", async () => {
+    const runtime = dormantRuntime();
+    let runs = 0;
+    openPostgresWorkerJobsInPlace({
+      onActivated: runtime.onActivated,
+      open: async () => undefined,
+      routed: () => undefined,
+      run: async () => {
+        runs += 1;
+        return undefined;
+      },
+    });
+    expect(await runtime.check()).toBe(true);
+    expect(runs).toBe(0);
   });
 });

@@ -52,13 +52,14 @@ type WorkspaceScopedWorkerStarts = Pick<
 
 /**
  * Workspace-scoped starts whose workflow id belongs to one turn attempt
- * (`background-command-credentials:<session>:<attempt>`): no other start of
- * that id comes from another process or a later turn, so none can land on
- * the other engine beside it, and a start of it is never held. While this
- * process does not route the workspace's starts yet, it starts on Temporal,
- * tracked like any unrouted start. A second start of the same attempt (an
- * activity retry) renews the same box generation, whose every write is a
- * compare-and-set (background-command-credentials.ts).
+ * (`background-command-credentials:<session>:<attempt>`): only that attempt's
+ * finalization starts it, so a start of it is never held. While this process
+ * does not route the workspace's starts yet, it starts on Temporal, tracked
+ * like any unrouted start, after looking the id up on the Postgres engine
+ * (its ALLOW_DUPLICATE_FAILED_ONLY policy; trackedOrchestratorStarter): a
+ * retry of the attempt's finalization never starts it beside the run an
+ * earlier try started there, nor again once that run completed. A routed
+ * start looks it up on Temporal the same way (workspaceRoutedWorkflowStart).
  */
 export const ATTEMPT_SCOPED_WORKER_STARTS: ReadonlySet<keyof WorkspaceScopedWorkerStarts> = new Set(
   ["startBackgroundCommandCredentialRenewal"],

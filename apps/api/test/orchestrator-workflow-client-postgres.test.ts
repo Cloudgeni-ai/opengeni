@@ -395,6 +395,7 @@ describe("API workflow client composition", () => {
   // P3 follow-up of PR #8574: an API with OPENGENI_ORCHESTRATOR_DRAIN=false
   // sent a workspace on Postgres's new work to Temporal unrouted.
   test("a DRAIN=false API refuses the starts of a workspace on Postgres and names it", async () => {
+    if (!shared) return;
     const operator = createDb(shared!.adminUrl, { max: 1, searchPath: shared!.schema });
     await shared!.admin.unsafe(
       `delete from ${shared!.schema}.orchestrator_cutover_marker; delete from ${shared!.schema}.orchestrator_workspace_engines`,

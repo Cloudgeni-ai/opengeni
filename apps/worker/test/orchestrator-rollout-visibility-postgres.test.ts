@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Context } from "@temporalio/activity";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
 import {
+  ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC,
   ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
   OrchestratorWorkspaceStartsNotReadyError,
   createOrchestratorStartsInFlight,
@@ -607,6 +608,7 @@ describe("Postgres orchestrator rollout visibility", () => {
             line.message.includes(onPostgres),
         ),
       ).toBe(true);
+      expect(seen.gauges.get(`${ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC}{}`)).toBe(1);
       // The engine never starts here.
       await Bun.sleep(200);
       expect(runtime!.engines.postgres).toBe(false);
@@ -686,7 +688,7 @@ describe("Postgres orchestrator rollout visibility", () => {
     expect(started).toEqual([
       rigProviderImageRefreshWorkflowId({ versionId: otherVersion, contentHash }),
     ]);
-    // Other reuse policies start without the lookup (a session title).
+    // An id with no run on record starts (a session title).
     expect(
       await starts.startSessionTitleWorkflow!({
         accountId: crypto.randomUUID(),

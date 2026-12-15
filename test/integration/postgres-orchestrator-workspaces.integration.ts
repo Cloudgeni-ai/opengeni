@@ -426,7 +426,8 @@ suite("per-workspace engine selection", () => {
 
   // P3 follow-up of PR #8574: a worker whose engine started in place kept
   // refusing a workspace on Postgres's starts while its job lanes, schedule
-  // tick or internal schedules failed to start, though its job starter was open.
+  // tick or internal schedules failed to start, though its job starter was
+  // open. It still acknowledges a move only once they have started.
   test("a dormant worker whose job lanes fail to start still routes a workspace on Postgres's starts there", async () => {
     const db = client!.db;
     await clearList();
@@ -453,14 +454,18 @@ suite("per-workspace engine selection", () => {
       db,
       markerRecheckMs: 100,
     });
-    // The worker entry's wiring (apps/worker/src/index.ts), with lanes that
-    // keep failing to start.
+    // The worker entry's wiring (apps/worker/src/index.ts), with a job
+    // starter that fails to open once and lanes that keep failing to start.
     let routed: ReturnType<typeof createWorkerWorkflowStarts> | undefined;
+    let opens = 0;
     let runs = 0;
+    let lanesUp = false;
     openPostgresWorkerJobsInPlace({
       onActivated: (start) => runtime!.onActivated!(start),
-      open: async () =>
-        await openPostgresWorkerJobs({
+      open: async () => {
+        opens += 1;
+        if (opens === 1) throw new Error("job starter not reachable");
+        return await openPostgresWorkerJobs({
           settings,
           engines: runtime!.engines,
           db,
@@ -472,13 +477,15 @@ suite("per-workspace engine selection", () => {
             listed: (workspaceId) => runtime!.listed(workspaceId),
           },
           runtime: { idlePollMs: 100, shutdownGraceMs: 1_000 },
-        }),
+        });
+      },
       routed: (starts) => {
         routed = starts;
       },
       run: async () => {
         runs += 1;
-        throw new Error("job lanes not reachable");
+        if (!lanesUp) throw new Error("job lanes not reachable");
+        return { close: async () => undefined };
       },
     });
     const starts = workspaceRoutedWorkerStarts(
@@ -489,18 +496,30 @@ suite("per-workspace engine selection", () => {
     const target = runtime!.worker.runTarget({ activities: {} });
     const running = target.run();
     const listed = crypto.randomUUID();
+    const acknowledged = async (workspaceId: string) => {
+      const [row] = await shared!.admin.unsafe<Array<{ acknowledged: boolean }>>(
+        `select effective_at <> 'infinity' as acknowledged
+           from ${SCHEMA}.orchestrator_workspace_engines where workspace_id = $1::uuid`,
+        [workspaceId],
+      );
+      return row?.acknowledged ?? false;
+    };
     try {
       await requestOrchestratorWorkspaceEngine(operator!.db, {
         workspaceId: listed,
         engine: "postgres",
       });
-      // Switched already (every process acknowledged it earlier): held here.
+      // The only live process opens its starter but not its lanes: it does
+      // not acknowledge the move.
+      await waitFor(() => runtime!.engines.postgres && runs >= 2, { timeoutMs: 15_000 });
+      expect(routed).toBeDefined();
+      expect(await acknowledged(listed)).toBe(false);
+      // Switched anyway (as if acknowledged before the lanes failed): held here.
       await shared!.admin.unsafe(
         `update ${SCHEMA}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = $1::uuid`,
         [listed],
       );
-      await waitFor(() => runtime!.engines.postgres && runs >= 2, { timeoutMs: 15_000 });
-      expect(runtime!.startsHeld!(listed)).toBe(true);
+      await waitFor(() => runtime!.startsHeld!(listed), { timeoutMs: 15_000 });
       const operationId = crypto.randomUUID();
       expect(
         await starts.startSessionTitleWorkflow!({
@@ -518,6 +537,14 @@ suite("per-workspace engine selection", () => {
         .describe()
         .catch((error: unknown) => error);
       expect(onTemporal).toBeInstanceOf(WorkflowNotFoundError);
+      // Once the lanes start, the next move is acknowledged.
+      lanesUp = true;
+      const next = crypto.randomUUID();
+      await requestOrchestratorWorkspaceEngine(operator!.db, {
+        workspaceId: next,
+        engine: "postgres",
+      });
+      await waitFor(() => acknowledged(next), { timeoutMs: 15_000 });
     } finally {
       target.shutdown();
       await running;
