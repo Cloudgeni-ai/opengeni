@@ -34,11 +34,13 @@ locals {
     regex("(?i)^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\\.Network/virtualNetworks/([^/]+)/subnets/([^/]+)$", var.host_subnet_id)...
   ), var.host_subnet_id)
   # host_subnet_id is added only when set, so deployments made before it
-  # existed keep the settings they recorded.
+  # existed keep the settings they recorded. It is compared in lower case:
+  # Azure treats resource names as the same in any casing and may answer
+  # them in another one.
   fixed = merge({
     region     = var.region, zone = var.zone, vnet_cidr = var.vnet_cidr, name_prefix = var.name_prefix, resource_group_name = var.resource_group_name,
     hosts_only = !local.stack, host_state_disk_gb = var.host_state_disk_gb, opengeni_vm_runs_sandboxes = var.opengeni_vm_runs_sandboxes
-  }, local.private ? { host_subnet_id = local.host_subnet_id } : {})
+  }, local.private ? { host_subnet_id = lower(local.host_subnet_id) } : {})
   subnet     = cidrsubnet(var.vnet_cidr, 8, 0)
   stack_ip   = cidrhost(local.subnet, 10)
   hosts_port = 30843

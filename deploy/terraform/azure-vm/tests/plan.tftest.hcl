@@ -355,6 +355,24 @@ run "a_subnet_id_as_azure_spells_it_is_the_same_subnet" {
   }
 }
 
+run "a_subnet_id_in_another_name_casing_is_the_same_subnet" {
+  command   = plan
+  state_key = "private_hosts"
+
+  variables {
+    allowed_cidrs    = ["10.60.32.0/27"]
+    existing_control = { url = "https://compute.internal.example.com:8443", dial_cidrs = ["10.60.0.0/20"] }
+    host_subnet_id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/Network-RG/providers/Microsoft.Network/virtualNetworks/AKS/subnets/Sandbox-Hosts"
+    host_args        = "--reach opengeni.internal.example.com:443 --reach relay.internal.example.com:443"
+    ssh_public_key   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz operator"
+  }
+
+  assert {
+    condition     = terraform_data.fixed.input.host_subnet_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/network-rg/providers/microsoft.network/virtualnetworks/aks/subnets/sandbox-hosts"
+    error_message = "Azure treats resource names as the same in any casing, so the subnet recorded at the first apply is compared in lower case and an id Azure answers as Network-RG still plans"
+  }
+}
+
 run "refuses_leaving_the_subnet_after_the_first_apply" {
   command   = plan
   state_key = "private_hosts"
