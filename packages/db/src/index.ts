@@ -92544,8 +92544,9 @@ async function sessionInputWaitingBesideTurn(
  * `sessionWorkPeekStartsTurn`), so the review does not delay ready work and
  * does not give way to input that will only wait. The settling attempt's own
  * pending quiescence receipt is ignored: finalization commits it after the
- * review. A goal continuation is armed only after the turn activity returns,
- * so it is not seen here. The probe is polled while the review runs: one
+ * review. A goal continuation is armed at settlement but materialized (and
+ * possibly paced) only after the turn activity returns, so the probe does not
+ * yield to it yet. The probe is polled while the review runs: one
  * indexed statement reads what may start a turn, and only then does the full
  * peek run, again when that changes or after `recheckMs` (the peek also
  * follows the clock: holds, retry backoff).
