@@ -612,7 +612,7 @@ afterEach(async () => {
 
 async function localHarness(
   value: EffectiveCredentialProfile,
-  options: { kind?: "local" | "opensandbox" } = {},
+  options: { rejectSecretFileWrites?: boolean } = {},
 ) {
   const settings = testSettings({ sandboxBackend: "local", webSearchEnabled: false });
   const client = createSandboxClientForBackend("local", settings) as {
@@ -628,6 +628,11 @@ async function localHarness(
   const rawExecCommand = local.execCommand.bind(local);
   local.execCommand = async (args) => {
     provider.push(args.cmd);
+    // A secret-file transfer starts with this line; reject it to model a
+    // sandbox that cannot receive private files.
+    if (options.rejectSecretFileWrites && args.cmd.startsWith("umask 077\n")) {
+      throw new Error("private file writes are unsupported");
+    }
     return await rawExecCommand(args);
   };
   const routing = new RoutingSandboxSession({
@@ -635,7 +640,7 @@ async function localHarness(
     resolveActiveBackend: async () => ({
       session: local as never,
       sandboxId: null,
-      kind: options.kind ?? "local",
+      kind: "local",
       leaseEpoch: 1,
       providerInstanceId: "instance",
       activeEpoch: 0,
@@ -726,9 +731,8 @@ describe("credential profiles on a managed sandbox (env-file path)", () => {
   }, 60_000);
 
   test("a sandbox that cannot receive the profile runs the command without it, with one note", async () => {
-    // OpenSandbox has no private file writes, so the env file cannot be written.
     const h = await localHarness(profile([["GH_TOKEN", ref("cloud-auth/GITHUB_TOKEN/value")]]), {
-      kind: "opensandbox",
+      rejectSecretFileWrites: true,
     });
     const first = await h.run('printf "<%s>" "${GH_TOKEN-unset}"');
     expect(first).toContain("<unset>");

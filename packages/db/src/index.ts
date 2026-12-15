@@ -443,6 +443,7 @@ import {
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
+import { isRetiredSandboxBackend } from "@opengeni/contracts";
 import {
   SessionLinkList as SessionLinkListSchema,
   SessionLink as SessionLinkSchema,
@@ -56311,6 +56312,31 @@ async function acquireLeaseOnce(
           };
         }
         const existingSnapshot = warmBillingSnapshot(row);
+        // A live box on a removed backend (OpenSandbox) can no longer be
+        // reached by this deployment. Hand it over like an image rotation:
+        // fence this arrival and expire the lease so the reaper settles it
+        // (its provider is missing) and the next arrival restores the saved
+        // /workspace on the current backend.
+        if (
+          row.backend !== backend &&
+          liveness !== "cold" &&
+          isRetiredSandboxBackend(row.backend)
+        ) {
+          const rotating = await tx.execute<LeaseRow>(sql`
+          update sandbox_leases set
+            rotation_requested_at = coalesce(rotation_requested_at, now()),
+            rotation_reason = coalesce(rotation_reason, 'operator'),
+            expires_at = least(expires_at, now()),
+            updated_at = now()
+          where id = ${row.id}
+          returning *
+        `);
+          return {
+            role: "fenced" as const,
+            reason: "rotation_in_progress" as const,
+            lease: mapLeaseRow(rotating[0] ?? row),
+          };
+        }
         // The accepted session route selects a replacement backend, not the
         // backend label of a box that was drained before a deployment move.
         // Never retarget an existing instance or an outcome-unknown create.
@@ -72201,6 +72227,91 @@ export type WorkspaceArchiveCaptureClaim = {
    * or release/re-arm. */
   publishedAt: Date | null;
 };
+
+/**
+ * Whether a box on a removed sandbox backend (OpenSandbox) may still be running
+ * work whose outcome is not settled. Opengeni can no longer reach such a box,
+ * so being unable to find it proves nothing: an older worker kept renewing its
+ * TTL while a holder of the lease heartbeated, and the box can outlive the
+ * last renewal by up to `maxLifetimeMs`. Until that bound passes on the
+ * database clock, its open requests, supervised commands and terminals must
+ * stay unsettled. A lease with none of them has nothing that could be settled
+ * wrongly. The bound is measured from the latest holder change or heartbeat,
+ * which is never earlier than the last renewal, plus a grace for a renewal
+ * still in flight.
+ */
+export async function retiredSandboxBoxMayStillRunWriters(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    expectedEpoch: number;
+    expectedInstanceId: string;
+    maxLifetimeMs: number;
+  },
+): Promise<{ mayStillRun: boolean; writers: boolean; mayRunUntil: Date | null }> {
+  const boundMs = Math.max(0, Math.trunc(input.maxLifetimeMs)) + PROVIDER_CREATE_DEADLINE_GRACE_MS;
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const rows = await scopedDb.execute<{
+        writers: boolean;
+        may_run_until: Date | string | null;
+        may_still_run: boolean | null;
+      }>(sql`
+        with lease as (
+          select l.*,
+            greatest(
+              l.holders_changed_at,
+              l.provider_created_at,
+              (select max(h.last_heartbeat_at) from sandbox_lease_holders h where h.lease_id = l.id)
+            ) + (${boundMs}::bigint * interval '1 millisecond') as may_run_until
+          from sandbox_leases l
+          where l.account_id = ${input.accountId}
+            and l.workspace_id = ${input.workspaceId}
+            and l.sandbox_group_id = ${input.sandboxGroupId}
+            and l.lease_epoch = ${input.expectedEpoch}
+            and l.instance_id = ${input.expectedInstanceId}
+        )
+        select
+          (
+            coalesce(cardinality(lease.unobservable_command_drain_ids), 0) > 0
+            or lease.untracked_writer_since is not null
+            or exists (
+              select 1 from sandbox_retained_processes p
+              where p.lease_id = lease.id and p.lease_epoch = lease.lease_epoch
+                and p.provider_instance_id = lease.instance_id and p.state = 'active'
+            )
+            or exists (
+              select 1 from sandbox_workspace_mutation_admissions a
+              where a.lease_id = lease.id and a.lease_epoch = lease.lease_epoch
+                and a.provider_instance_id = lease.instance_id and a.settled_at is null
+            )
+            or exists (
+              select 1 from sandbox_pty_sessions t
+              where t.lease_id = lease.id and t.lease_epoch = lease.lease_epoch
+                and t.provider_instance_id = lease.instance_id and t.status = 'open'
+            )
+          ) as writers,
+          lease.may_run_until,
+          coalesce(lease.may_run_until > now(), true) as may_still_run
+        from lease
+      `);
+      const row = rows[0];
+      // A changed lease is decided by the caller's own fenced commit.
+      if (!row) return { mayStillRun: false, writers: false, mayRunUntil: null };
+      return {
+        writers: row.writers === true,
+        mayStillRun: row.writers === true && row.may_still_run !== false,
+        mayRunUntil: timestampIso(row.may_run_until)
+          ? new Date(timestampIso(row.may_run_until)!)
+          : null,
+      };
+    },
+  );
+}
 
 /** Read the authoritative takeover clock for one exact unpublished capture.
  * Provider recovery must never compare a Postgres deadline with an application

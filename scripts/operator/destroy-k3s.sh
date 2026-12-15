@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
-  echo "destroy-opensandbox-k3s.sh must run as root" >&2
+  echo "destroy-k3s.sh must run as root" >&2
   exit 1
 fi
 

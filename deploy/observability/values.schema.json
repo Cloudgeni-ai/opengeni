@@ -6,21 +6,15 @@
     "opengeni": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sourceRevision", "opensandbox", "dashboards"],
+      "required": ["sourceRevision", "dashboards"],
       "properties": {
         "sourceRevision": {
           "type": "string",
           "maxLength": 128
         },
         "opensandbox": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["enabled", "namespace", "metricsService"],
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "namespace": { "type": "string", "minLength": 1 },
-            "metricsService": { "type": "string", "minLength": 1 }
-          }
+          "description": "Retired: OpenSandbox was removed. Accepted so older values files still load; enabled must be false.",
+          "type": "object"
         },
         "dashboards": {
           "type": "object",

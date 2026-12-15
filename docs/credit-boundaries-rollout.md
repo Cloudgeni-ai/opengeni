@@ -54,7 +54,7 @@ person proof, so monitor grants and abuse before scaling the offer.
    Kubernetes stack plans do not run that generator: set both
    `config.OPENGENI_SANDBOX_WARM_BILLING_MODE` and
    `config.OPENGENI_SANDBOX_WARM_RATE_MICROS_PER_SECOND_JSON` in the reviewed
-   Helm values file, using the actual backend key (`modal` or `opensandbox`).
+   Helm values file, using the actual backend key (for example `modal` or `compute`).
    Verify the rendered ConfigMap and API/worker pod environments before
    enabling charges. Exporting paid warm settings only into the stack-plan
    environment now fails instead of silently deploying the free chart default.

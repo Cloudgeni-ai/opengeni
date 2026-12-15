@@ -68,7 +68,7 @@ on the application's "Page not found" screen.
 The native infrastructure path is intended for Linux/WSL2 hosts without Docker.
 It changes a copied `OPENGENI_SANDBOX_BACKEND=docker` default to
 the in-process `local` sandbox provider, while preserving explicit remote
-providers such as Modal or OpenSandbox. Fresh storage uses Garage; existing
+providers such as Modal. Fresh storage uses Garage; existing
 native MinIO state is preserved, and incompatible provider changes fail with a
 diagnostic rather than silently using empty storage. MinIO remains an explicit
 compatibility option (`OPENGENI_OBJECT_STORAGE_FIXTURE=minio`). Switching an
@@ -374,22 +374,6 @@ or route mismatches report an unsupported-controller error with an image-update
 instruction, without retrying actions or restarting a live browser. After updating
 the deployment setting, use a fresh sandbox to verify the new image; existing
 sandbox leases retain their image and open tabs.
-
-### OpenSandbox
-
-For OpenSandbox runs, set `OPENGENI_SANDBOX_BACKEND=opensandbox`, a private
-`OPENGENI_OPENSANDBOX_BASE_URL`, `OPENGENI_OPENSANDBOX_API_KEY`, an
-immutable `OPENGENI_OPENSANDBOX_IMAGE` digest, and configured object storage.
-Kubernetes deployments can use the optional pinned upstream platform wrapper
-under `deploy/stacks`; it keeps the lifecycle service private and its lifecycle
-routes Secret-backed. Exec and files stay on that ClusterIP server-proxy.
-Channel B uses signed URI-mode ingress when
-`OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true` (default off: lifecycle proxy,
-in-box curl, and API frame-proxy). OpenSandbox v1 uses exact ID-addressed
-attach, renewable provider TTL, and portable `/workspace` tar archives in
-object storage. A desktop-class image advertises ttyd PTY and
-desktop/recording; native OpenSandbox snapshots and `runAs` stay unavailable.
-See [`deployment.md` § Optional OpenSandbox Kubernetes provider](deployment.md#optional-opensandbox-kubernetes-provider).
 
 ### Document indexing
 

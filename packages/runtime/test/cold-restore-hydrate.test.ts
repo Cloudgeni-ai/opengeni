@@ -1024,27 +1024,24 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
     expect(established.origin).toBe("created");
   });
 
-  test("an OpenSandbox create throttle records the failed create and bounded API signal", async () => {
+  test("a provider create throttle records the failed create and bounded API signal", async () => {
     const createMetrics: Array<{ backend: string; outcome: "completed" | "failed" }> = [];
     const throttles: Array<{ backend: string; operation: "create" | "renew" }> = [];
 
     await expect(
       establishRuntimeSandboxSessionFromEnvelope(
         testSettings({
-          sandboxBackend: "opensandbox",
-          openSandboxBaseUrl: "https://opensandbox.example.test",
-          openSandboxApiKey: "test-key",
-          openSandboxImage: `registry.example.test/sandbox@sha256:${"a".repeat(64)}`,
+          sandboxBackend: "docker",
         }),
         null,
         {
-          sessionId: "sess-opensandbox-create-throttle",
+          sessionId: "sess-provider-create-throttle",
           recovery: "create-or-restore",
           admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           environment: {},
-          backendOverride: "opensandbox",
+          backendOverride: "docker",
           clientFactory: () => ({
-            backendId: "opensandbox",
+            backendId: "docker",
             async create() {
               throw { statusCode: 429 };
             },
@@ -1062,9 +1059,9 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
     ).rejects.toMatchObject({ statusCode: 429 });
 
     expect(createMetrics).toEqual([
-      expect.objectContaining({ backend: "opensandbox", outcome: "failed" }),
+      expect.objectContaining({ backend: "docker", outcome: "failed" }),
     ]);
-    expect(throttles).toEqual([{ backend: "opensandbox", operation: "create" }]);
+    expect(throttles).toEqual([{ backend: "docker", operation: "create" }]);
   });
 
   test("directory archive mode remains pinned through logical image fallback", async () => {

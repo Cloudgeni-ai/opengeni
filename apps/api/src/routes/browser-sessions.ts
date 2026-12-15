@@ -248,7 +248,6 @@ import {
   controllerCacheAllowsHostFetch,
   controllerCachedUrlIsUsable,
   controllerHasCacheableDataPlane,
-  shouldPersistControllerDataPlaneUrl,
   isRetryableControllerTransport,
   withCachedController,
   withControllerTransportRecovery,
@@ -2530,15 +2529,7 @@ export function registerBrowserSessionRoutes(
                   request.targetId,
                   request.stream,
                 );
-                const attachment = placementUsesInteractionFrameProxy(placement.lease?.backend, {
-                  openSandboxSignedEndpoints: deps.settings.openSandboxSignedEndpoints,
-                  ...(typeof deps.settings.openSandboxInteractionFrameProxy === "boolean"
-                    ? {
-                        openSandboxInteractionFrameProxy:
-                          deps.settings.openSandboxInteractionFrameProxy,
-                      }
-                    : {}),
-                })
+                const attachment = placementUsesInteractionFrameProxy(placement.lease?.backend)
                   ? createInteractionFrameProxyAttachment({
                       requestUrl: context.req.url,
                       publicBaseUrl: deps.settings.publicBaseUrl,
@@ -4437,7 +4428,6 @@ export function registerBrowserSessionRoutes(
       (lease.liveness !== "warm" && lease.liveness !== "draining") ||
       lease.instanceId !== binding.placementInstanceId ||
       !lease.controllerDataPlaneUrl ||
-      (lease.backend === "opensandbox" && deps.settings.openSandboxSignedEndpoints) ||
       !controllerCachedUrlIsUsable(lease.controllerDataPlaneUrl)
     ) {
       return null;
@@ -4468,29 +4458,9 @@ export function registerBrowserSessionRoutes(
     ) {
       return placement;
     }
-    if (placement.lease.backend === "opensandbox" && deps.settings.openSandboxSignedEndpoints) {
-      if (!placement.lease.controllerDataPlaneUrl) return placement;
-      const lease = await recordLeaseControllerDataPlaneUrl(deps.db, {
-        accountId: grant.accountId,
-        workspaceId,
-        sandboxGroupId,
-        expectedEpoch: placement.lease.leaseEpoch,
-        expectedInstanceId: placement.lease.instanceId,
-        controllerDataPlaneUrl: null,
-      });
-      return lease ? { ...placement, lease } : placement;
-    }
     const endpoint = await placement.session.resolveExposedPort(BROWSER_CONTROL_PORT);
     const url = buildStreamUrl(endpoint);
-    if (
-      !shouldPersistControllerDataPlaneUrl({
-        backend: placement.lease.backend,
-        signedEndpoints: deps.settings.openSandboxSignedEndpoints,
-        url,
-      })
-    ) {
-      return placement;
-    }
+    if (!controllerCachedUrlIsUsable(url)) return placement;
     const lease = await recordLeaseControllerDataPlaneUrl(deps.db, {
       accountId: grant.accountId,
       workspaceId,
@@ -4519,15 +4489,7 @@ export function registerBrowserSessionRoutes(
     const cachedUrl = placement.lease?.controllerDataPlaneUrl;
     return await withCachedController({
       cachedUrl:
-        sandboxGroupId &&
-        cachedUrl &&
-        !(
-          placement.lease?.backend === "opensandbox" &&
-          routeDeps.settings.openSandboxSignedEndpoints
-        ) &&
-        controllerCachedUrlIsUsable(cachedUrl)
-          ? cachedUrl
-          : null,
+        sandboxGroupId && cachedUrl && controllerCachedUrlIsUsable(cachedUrl) ? cachedUrl : null,
       createCachedClient: (url) =>
         new BrowserControlClient(controllerOnlySession(url), {
           adminToken,

@@ -108,6 +108,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
   deploymentUnavailableFirstPartyMcpTools,
+  currentSandboxBackendFor,
   sandboxBackendServed,
   sandboxSizeOffered,
   sandboxResourceClassForPlanTier,
@@ -4610,8 +4611,12 @@ async function createSessionForRequestInFileScope(
       }
     }
   }
-  const effectiveSandboxBackend =
-    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend;
+  // A child of a chat stored on a removed backend (OpenSandbox) is created on
+  // this deployment's backend, where its parent's next turn also runs.
+  const effectiveSandboxBackend = currentSandboxBackendFor(
+    settings,
+    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend,
+  );
   const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
   // Never refuses a create: a size this deployment does not offer for the
   // session's box is the standard size.

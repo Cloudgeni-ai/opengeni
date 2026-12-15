@@ -1,0 +1,89 @@
+{{- /*
+The in-cluster check for the removed OpenSandbox backend when the pre-upgrade
+migration Job, which otherwise runs it, does not render (migrations or the API
+disabled). Offline renders cannot read live Secrets, so this hook refuses the
+install or upgrade before anything changes while an enabled workload would
+still start with OpenSandbox. See _retired-sandbox-backend.tpl.
+*/}}
+{{- $migrationHook := and .Values.migrations.enabled .Values.api.enabled }}
+{{- if and (or .Values.api.enabled .Values.worker.enabled) (not $migrationHook) }}
+{{- $values := .Values.api }}
+{{- if .Values.worker.enabled }}
+{{- $values = .Values.worker }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "opengeni.fullname" . }}-sandbox-backend-check
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sandbox-backend-check
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "opengeni.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: sandbox-backend-check
+    spec:
+      restartPolicy: Never
+      {{- /* An existing ServiceAccount the workloads use may carry registry
+      credentials, so the hook pulls the image as it. One the chart creates has
+      none (its pull credentials are global.imagePullSecrets) and may not exist
+      yet while pre-install and pre-upgrade hooks run, for example when it is
+      renamed, so the hook then uses the namespace's default account. */}}
+      {{- if not .Values.serviceAccount.create }}
+      serviceAccountName: {{ include "opengeni.serviceAccountName" . }}
+      {{- end }}
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: check
+          image: {{ include "opengeni.image" (dict "root" . "image" $values.image) | quote }}
+          imagePullPolicy: {{ $values.image.pullPolicy }}
+          command:
+            - bun
+            - -e
+            - {{ .Files.Get "files/retired-sandbox-backend-check.js" | quote }}
+          env:
+            {{- include "opengeni.retiredSandboxBackendCheckEnv" (dict "root" . "inline" true) | trim | nindent 12 }}
+          {{- with $values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      {{- /* Placed like the workload it checks, so it can run wherever that
+      workload may. Pod (anti-)affinity is about the workload's own pods, so
+      only node affinity carries over. */}}
+      {{- with $values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with ($values.affinity | default dict).nodeAffinity }}
+      affinity:
+        nodeAffinity:
+          {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- with $values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

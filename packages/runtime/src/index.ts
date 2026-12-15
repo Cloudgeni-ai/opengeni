@@ -724,7 +724,6 @@ import {
   withRoutingMutationOutputRejectionFence,
   renderRoutingMutationOutcomeUnknownToolResult,
   restoredSandboxSessionStateFromEntry,
-  setOpenSandboxApplyDiff,
   setSelfhostedApplyDiff,
   codemodeTokenFileFromEnvironment,
   GIT_SESSION_CONFIG_LINES,
@@ -1209,9 +1208,6 @@ export type {
 // diff semantics; without this, `createEditor()` throws a clear "not injected" error
 // rather than mis-editing. Runs at import time, before any turn binds a capability.
 setSelfhostedApplyDiff(
-  applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
-);
-setOpenSandboxApplyDiff(
   applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
 );
 
@@ -19402,7 +19398,6 @@ const MANAGED_SHELL_TOOLS_BACKENDS: ReadonlySet<Settings["sandboxBackend"]> = ne
   "blaxel",
   "cloudflare",
   "vercel",
-  "opensandbox",
 ]);
 
 /**

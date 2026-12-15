@@ -2,7 +2,6 @@ export type ObservabilityStackProfile = "single-node" | "production";
 
 interface ObservabilityStackOptions {
   profile?: ObservabilityStackProfile;
-  opensandbox?: boolean;
   compute?: boolean;
   namespace?: string;
   releaseName?: string;
@@ -18,7 +17,6 @@ export interface ObservabilityStackPlan {
   appNamespace: string;
   appReleaseName: string;
   environment: string;
-  opensandbox: boolean;
   compute: boolean;
   chartPath: "deploy/observability";
   chartVersion: "0.1.9";
@@ -38,7 +36,6 @@ interface Args {
   appNamespace: string;
   appReleaseName: string;
   environment?: string;
-  opensandbox: boolean;
   compute: boolean;
   json: boolean;
 }
@@ -52,7 +49,6 @@ if (import.meta.main) {
     appNamespace: args.appNamespace,
     appReleaseName: args.appReleaseName,
     environment: args.environment,
-    opensandbox: args.opensandbox,
     compute: args.compute,
   });
 
@@ -95,13 +91,11 @@ export function observabilityStackPlanFor(
   const environment = validateEnvironment(
     input.environment ?? (profile === "production" ? "production" : "self-hosted"),
   );
-  const opensandbox = input.opensandbox ?? false;
   const compute = input.compute ?? false;
   const profileValues =
     profile === "production" ? "deploy/observability/values.production.example.yaml" : null;
   const valuesFiles = [
     ...(profileValues ? [profileValues] : []),
-    ...(opensandbox ? ["deploy/observability/values.opensandbox.yaml"] : []),
     ...(compute ? ["deploy/observability/values.compute.yaml"] : []),
   ];
   const valuesArgs = valuesFiles.map((path) => ` --values ${path}`).join("");
@@ -116,7 +110,6 @@ export function observabilityStackPlanFor(
     appNamespace,
     appReleaseName,
     environment,
-    opensandbox,
     compute,
     chartPath: "deploy/observability",
     chartVersion: "0.1.9",
@@ -133,14 +126,11 @@ export function observabilityStackPlanFor(
       `helm upgrade --install ${releaseName} deploy/observability --namespace ${namespace}${valuesArgs} --set-string kube-prometheus-stack.prometheus.prometheusSpec.externalLabels.environment=${environment} --set-string ${sourceRevision} --set-string ${grafanaSourceRevision} --wait --timeout 20m`,
     ],
     verifyCommands: [
-      `bun run deployment:observability-verify -- --namespace ${namespace} --release ${releaseName} --app-namespace ${appNamespace}${opensandbox ? " --opensandbox" : ""}`,
+      `bun run deployment:observability-verify -- --namespace ${namespace} --release ${releaseName} --app-namespace ${appNamespace}`,
     ],
     destroyCommands: [`helm uninstall ${releaseName} --namespace ${namespace} --ignore-not-found`],
     notes: [
       "The observability wrapper installs kube-prometheus-stack separately from the Opengeni application chart.",
-      opensandbox
-        ? "OpenSandbox monitoring is enabled: install the pinned OpenSandbox CRDs and controller metrics Service before this wrapper."
-        : "OpenSandbox custom-resource and controller monitoring remains disabled unless --opensandbox is selected.",
       compute
         ? "Opengeni compute host metrics are enabled: Prometheus's OTLP receiver is on; set computeControl.metrics.hostsTo in the application release to its /api/v1/otlp/v1/metrics endpoint, and run hosts with --otlp-metrics-to-control."
         : "Prometheus's OTLP receiver for Opengeni compute host metrics remains off unless --compute is selected.",
@@ -192,7 +182,6 @@ function parseArgs(values: string[]): Args {
     releaseName: "opengeni-observability",
     appNamespace: "opengeni",
     appReleaseName: "opengeni",
-    opensandbox: false,
     compute: false,
     json: false,
   };
@@ -204,8 +193,9 @@ function parseArgs(values: string[]): Args {
       continue;
     }
     if (value === "--opensandbox") {
-      out.opensandbox = true;
-      continue;
+      throw new Error(
+        "--opensandbox: OpenSandbox was removed from Opengeni, so there is nothing to monitor; see the release notes",
+      );
     }
     if (value === "--compute") {
       out.compute = true;
