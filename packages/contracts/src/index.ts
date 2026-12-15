@@ -14097,7 +14097,6 @@ function everyDayOfMonth(days: unknown): boolean {
   if (items.length === 0) return true;
   const covered = new Set<number>();
   for (const item of items) {
-    if (item === "*") return true;
     const range =
       typeof item === "number"
         ? { start: item, end: item, step: 1 }

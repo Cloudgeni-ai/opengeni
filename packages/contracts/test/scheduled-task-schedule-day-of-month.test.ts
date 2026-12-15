@@ -93,6 +93,9 @@ describe("schedule day of month", () => {
       [{ start: 1, end: 1_000_000_000_000 }],
       [...Array.from({ length: 31 }, (_, index) => index + 1), 32],
       [{ start: 31, end: 1 }],
+      // "*" means every day only as the whole value, as in Temporal.
+      ["*", 15],
+      ["*"],
       ["1"],
       "monthly",
       15,
