@@ -58,9 +58,13 @@ export function agentSetupUpdatesUseSlackConnection(updates: AgentSetupUpdates |
 
 /**
  * The Opengeni tool permissions a ready-made agent's setup chat starts with:
- * all of `permissions` but automations. Turn on adds the agent's one
- * trigger, so the chat itself adds none (nor do the chats it starts, which
- * inherit its set). Null for any other chat, or when nothing would be left.
+ * all of `permissions` but automations, and but `workspace:admin`, which
+ * implies them. Turn on adds the agent's one trigger, so the chat itself
+ * adds none (nor do the chats it starts, which inherit its set), whether
+ * the set is given when the chat starts or later. Empty when nothing would
+ * be left, which is refused with its own message: it must never fall back
+ * to the set it was given. Null only for any other chat, which this doesn't
+ * apply to.
  * A setup described in words keeps them: its chat adds its agent's trigger.
  */
 export function agentSetupChatPermissions(
@@ -69,10 +73,12 @@ export function agentSetupChatPermissions(
 ): Permission[] | null {
   const templateKey = agentSetupRecordOf(metadata)?.templateKey;
   if (!templateKey || !agentTemplateByKey(templateKey)) return null;
-  const kept = permissions.filter(
-    (permission) => permission !== "scheduled_tasks:manage" && permission !== "scheduled_tasks:run",
+  return permissions.filter(
+    (permission) =>
+      permission !== "scheduled_tasks:manage" &&
+      permission !== "scheduled_tasks:run" &&
+      permission !== "workspace:admin",
   );
-  return kept.length > 0 ? kept : null;
 }
 
 function ruleKey(rule: Pick<AgentToolPermissionRule, "connector" | "tool">): string {
