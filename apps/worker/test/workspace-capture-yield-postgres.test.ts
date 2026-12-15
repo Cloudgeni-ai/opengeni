@@ -100,6 +100,44 @@ async function runningTurn() {
 }
 type Turn = Awaited<ReturnType<typeof runningTurn>>;
 
+/** The session workflow starts the next turn for the pending input. */
+async function claimNextTurn(previous: Turn): Promise<Turn> {
+  const attemptId = crypto.randomUUID();
+  const claim = await claimSessionWorkForAttempt(app.db, previous.workspaceId, {
+    sessionId: previous.sessionId,
+    workflowId: `session-${previous.sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: `dispatch-${crypto.randomUUID()}`,
+    trigger: { kind: "next" },
+  });
+  if (claim.action !== "claimed") throw new Error(`next turn was not claimed: ${claim.action}`);
+  return {
+    ...previous,
+    turnId: claim.turn.id,
+    triggerEventId: claim.turn.triggerEventId,
+    executionGeneration: claim.turn.executionGeneration,
+    attemptId,
+  };
+}
+
+/** A turn waited, a child result woke it, and the turn that result started
+ * has just ended: its wait is superseded but not yet cleared. */
+async function turnAfterSupersededWait(): Promise<Turn> {
+  const first = await runningTurn();
+  await waitForInput(first);
+  await completeTurn(first);
+  await addChildUpdate(first, "child_terminal_result");
+  const second = await claimNextTurn(first);
+  await completeTurn(second);
+  expect(await peekSessionWork(app.db, second.workspaceId, second.sessionId)).toMatchObject({
+    kind: "input-wait",
+    disposition: "superseded",
+    waitTurnId: first.turnId,
+  });
+  return second;
+}
+
 function attemptActor(turn: Turn) {
   return {
     type: "agent_attempt" as const,
@@ -491,6 +529,21 @@ describe("the turn-end capture yields when the next turn would start", () => {
     );
     expect(result.yielded).toBe(true);
     expect(result.afterArrivalMs).toBeLessThan(1_000);
+  });
+
+  test("a deferred notice behind a superseded wait stops the capture", async () => {
+    const turn = await turnAfterSupersededWait();
+    const result = await arriveDuringCapture(turn, () => addChildUpdate(turn, "child_progress"));
+    expect(result.yielded).toBe(true);
+    expect(result.afterArrivalMs).toBeLessThan(1_000);
+  });
+
+  test("a superseded wait alone does not stop the capture, even past its deadline", async () => {
+    const turn = await turnAfterSupersededWait();
+    await updateSession(turn, { input_wait_until: new Date(Date.now() - 1_000) });
+    const { elapsedMs, yielded } = await captureAtTurnEnd(turn, 1_500);
+    expect(yielded).toBe(false);
+    expect(elapsedMs).toBeGreaterThanOrEqual(1_400);
   });
 
   test("with nothing waiting the capture runs to its end on one cheap read per poll", async () => {

@@ -92994,8 +92994,11 @@ export async function peekSessionWork(
   observerAccountId?: string,
   /**
    * The attempt whose turn just settled and whose finalization is still
-   * running (turn-end review work). Its quiescence receipt is committed only
-   * after that work, so it does not count as awaiting quiescence here.
+   * running (turn-end review work). Peek as the session workflow will once
+   * that work is done: the attempt's quiescence receipt is committed only
+   * after it, so the attempt does not count as awaiting quiescence, and a
+   * wait a later turn superseded counts as cleared, as the workflow settles
+   * it before it peeks again.
    */
   settlingAttemptId?: string,
 ): Promise<SessionWorkPeek> {
@@ -93454,7 +93457,11 @@ export async function peekSessionWork(
       sources: ["user", "api"],
     });
     if (queued || session.compactRequested) return runnable;
-    const waitState = await sessionInputWaitStateTx(scopedDb, workspaceId, sessionId, session);
+    const observedWait = await sessionInputWaitStateTx(scopedDb, workspaceId, sessionId, session);
+    const waitState =
+      settlingAttemptId && observedWait.disposition === "superseded"
+        ? ({ disposition: "none" } as const)
+        : observedWait;
     const inputWaitPeek =
       session.inputWaitTurnId && session.inputWaitUntil && waitState.disposition !== "none"
         ? ({
