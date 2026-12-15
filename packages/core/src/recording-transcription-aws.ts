@@ -467,7 +467,7 @@ export function awsTranscribeRequest(
   const language = input.language?.trim() ? awsTranscribeLanguage(input.language) : null;
   if (input.language?.trim() && !language) {
     throw new RecordingTranscriptionError(
-      `Amazon Transcribe can't transcribe ${canonicalLanguageTag(input.language)} audio in one request; it takes ${SYNC_LANGUAGES.join(", ")}`,
+      `Amazon Transcribe can't transcribe ${canonicalLanguageTag(input.language)} audio; it transcribes only ${SYNC_LANGUAGES.join(", ")}`,
       "not_supported",
       false,
     );
