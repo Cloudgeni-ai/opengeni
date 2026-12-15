@@ -255,7 +255,8 @@ test("a message added while a tool runs is read at the next model request by the
     added = await send(ctx, session.id, "Also check the migration", "add_or_send");
   });
 
-  const result = await runTurn(ctx, session.id, runtime);
+  const bus = new MemoryEventBus();
+  const result = await runTurn(ctx, session.id, runtime, bus);
   expect(result.status).toBe("idle");
   // One turn, two model requests: the second one already reads the message.
   expect(scripted.calls).toBe(2);
@@ -290,6 +291,15 @@ test("a message added while a tool runs is read at the next model request by the
     beforeAttempt: true,
   });
   expect(timeline.filter((event) => event.type === "turn.completed")).toHaveLength(1);
+  // Live readers hear that the message joined the turn when it happens.
+  const live = bus.published.flat();
+  const joined = live.find(
+    (event) => event.type === "turn.superseded" && event.turnId === added!.turnId,
+  );
+  expect(joined?.id).toBe(superseded[0]!.id);
+  expect(live.indexOf(joined!)).toBeLessThan(
+    live.findIndex((event) => event.type === "turn.completed"),
+  );
   // The tool in flight finished with its real output.
   const output = timeline.find(
     (event) =>

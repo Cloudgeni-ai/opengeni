@@ -51289,8 +51289,9 @@ export async function hasPendingTurnAdditionForTurn(
  * the cached prompt prefix is unchanged) with `TURN_ADDITION_MODEL_CONTEXT`,
  * and its own queued turn ends `superseded` with `targetTurnId` naming this
  * turn: the same history rows and receipt a message merged into a turn at
- * claim gets. The running turn is not touched. Returns how many were taken;
- * 0 when none waits any more or the attempt lost its fence.
+ * claim gets. The running turn is not touched. Returns how many were taken
+ * (0 when none waits any more or the attempt lost its fence) and the ids of
+ * the events written, for the caller to publish after the commit.
  */
 export async function absorbPendingTurnAdditions(
   db: Database,
@@ -51302,7 +51303,7 @@ export async function absorbPendingTurnAdditions(
     executionGeneration: number;
     attemptId: string;
   },
-): Promise<{ absorbed: number; fenced: boolean }> {
+): Promise<{ absorbed: number; fenced: boolean; eventIds: string[] }> {
   return await retryRlsPersistence(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
@@ -51315,8 +51316,8 @@ export async function absorbPendingTurnAdditions(
         executionGeneration: input.executionGeneration,
         attemptId: input.attemptId,
       });
-      if (!allowed.allowed) return { absorbed: 0, fenced: true };
-      if (allowed.turn.status !== "running") return { absorbed: 0, fenced: false };
+      if (!allowed.allowed) return { absorbed: 0, fenced: true, eventIds: [] };
+      if (allowed.turn.status !== "running") return { absorbed: 0, fenced: false, eventIds: [] };
       const session = allowed.session;
       const carriers = await pendingTurnAdditions(tx, {
         accountId: input.accountId,
@@ -51325,7 +51326,7 @@ export async function absorbPendingTurnAdditions(
         turnId: input.turnId,
         lock: true,
       });
-      if (carriers.length === 0) return { absorbed: 0, fenced: false };
+      if (carriers.length === 0) return { absorbed: 0, fenced: false, eventIds: [] };
       const [historyEnd] = await tx
         .select({
           maxPosition: sql<number | null>`max(${schema.sessionHistoryItems.position})`,
@@ -51411,9 +51412,10 @@ export async function absorbPendingTurnAdditions(
         },
         occurredAt: now,
       }));
-      await tx
+      const inserted = await tx
         .insert(schema.sessionEvents)
-        .values(withLosslessContentWriteVersion(events, "payload", "payloadCodecVersion"));
+        .values(withLosslessContentWriteVersion(events, "payload", "payloadCodecVersion"))
+        .returning({ id: schema.sessionEvents.id });
       await tx
         .update(schema.sessions)
         .set({
@@ -51427,7 +51429,11 @@ export async function absorbPendingTurnAdditions(
             eq(schema.sessions.id, input.sessionId),
           ),
         );
-      return { absorbed: carriers.length, fenced: false };
+      return {
+        absorbed: carriers.length,
+        fenced: false,
+        eventIds: inserted.map((row) => row.id),
+      };
     },
   );
 }

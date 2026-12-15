@@ -2581,6 +2581,15 @@ Steer cooperatively settles the ordinary turn as `superseded` before another
 model request. A claimed standalone compaction instead completes its maintenance
 turn, then the waiting Steer is first to claim. Pause and Cancel remain immediate
 interruption fences.
+A message sent with `delivery: "add_or_send"` and marked for the running turn
+(architecture.md) never interrupts: at the next model-call admission the
+stream ends at the step boundary, the message is appended to the history and
+its own queued turn settles `superseded` with `targetTurnId` naming the running
+turn, which continues in the same attempt. A pending Steer wins at that
+boundary. If the running turn settles first (completed, failed or replaced by
+a Steer), the message's turn is still queued and runs next as an ordinary
+turn, so it is read exactly once; a Stop withdraws it with the rest of the
+queue, as it does a Send.
 A compaction cut short by its own attempt's cancellation (graceful worker
 shutdown during a deploy, or any other Temporal activity cancellation) is not a
 summarization failure. The worker classifies it structurally, from the attempt's

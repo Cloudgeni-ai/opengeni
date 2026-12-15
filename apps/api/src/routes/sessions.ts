@@ -5284,6 +5284,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         }),
       );
     } catch (error) {
+      // Core re-checks Steer authority for `steer` and `steer_or_send`; a
+      // refusal reads as "session not found", like the HTTP gate's.
+      if (
+        error instanceof SessionAuthorizationDeniedError ||
+        error instanceof SessionAuthorizationUnavailableError
+      ) {
+        throw sessionAuthorizationHttpError(error);
+      }
       return commandConflictResponse(c, error);
     }
     recordAcceptedApiAdmission(deps.observability, result);

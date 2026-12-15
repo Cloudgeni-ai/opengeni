@@ -88,11 +88,13 @@ const sent = await og.client
 The running turn reads it at its next model step and keeps going; its pending
 approvals and questions stay open, and nothing is cut short. It needs only
 Send's permission. When nothing is running, or the running turn was started by
-someone else, it is an ordinary Send. Follow `sent.turn`: if it ends
+someone else, it runs as its own turn like a Send (it never steers or replaces
+a wait). Follow `sent.turn`: if it ends
 `superseded` with a `targetTurnId`, the message joined that turn and that
 turn's answer covers it; do not report it as cancelled. Use `steerMessage`
 without `delivery` only when the new input should replace the current work.
-Older servers answer 422 naming `delivery`; fall back to `sendMessage`.
+Older servers refuse it (422 naming `delivery`, or 404 for a caller without
+Steer permission); fall back to `sendMessage`.
 
 ## Knowing when work finishes
 

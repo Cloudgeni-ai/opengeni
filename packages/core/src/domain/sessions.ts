@@ -11,13 +11,6 @@ import type {
   SessionPromptDelivery,
   SteerSessionMessageDelivery,
 } from "@opengeni/contracts";
-
-/** Every delivery a message admission accepts (Send, Steer and the Steer route's). */
-type MessageDelivery = SessionPromptDelivery | SteerSessionMessageDelivery;
-
-/** `add_or_send` is a Send with a mark: it shares Send's permission, receipt and limits. */
-const deliveryIsSend = (delivery: MessageDelivery): boolean =>
-  delivery === "send" || delivery === "add_or_send";
 import {
   sessionAgentFieldNamesOrgAgent,
   WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
@@ -398,6 +391,13 @@ import {
   agentPersonalGitHubRepositoryServices,
   resolveAgentPersonalGitHubRepositoryResources,
 } from "./agent-personal-github-resources";
+
+/** Every delivery a message admission accepts (Send, Steer and the Steer route's). */
+type MessageDelivery = SessionPromptDelivery | SteerSessionMessageDelivery;
+
+/** `add_or_send` is a Send with a mark: it shares Send's permission, receipt and limits. */
+const deliveryIsSend = (delivery: MessageDelivery): boolean =>
+  delivery === "send" || delivery === "add_or_send";
 
 const reservedSessionMcpServerIds = new Set(["opengeni", "files", "docs", "codex_apps"]);
 const maxSessionMcpCredentialHeaders = 16;

@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { and, asc, eq } from "drizzle-orm";
+import { TurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   absorbPendingTurnAdditions,
@@ -26,6 +27,9 @@ import * as schema from "../src/schema";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
+
+// Several tests start a run of chats against one database.
+setDefaultTimeout(60_000);
 
 beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("turn-additions");
@@ -89,6 +93,8 @@ async function submit(
     operationKey?: string;
     resources?: Array<{ kind: "file"; fileId: string }>;
     modelContext?: string;
+    turnExecutionPolicy?: TurnExecutionPolicyV1;
+    billingOrigin?: "app" | "api";
   } = {},
 ) {
   const actor = options.actor ?? value.human;
@@ -104,6 +110,10 @@ async function submit(
         delivery,
         text,
         ...(options.modelContext ? { modelContext: options.modelContext } : {}),
+        ...(options.turnExecutionPolicy
+          ? { turnExecutionPolicy: options.turnExecutionPolicy }
+          : {}),
+        ...(options.billingOrigin ? { billingOrigin: options.billingOrigin } : {}),
         resources: options.resources ?? [],
         model: "scripted-model",
         reasoningEffort: "medium",
@@ -132,9 +142,15 @@ async function claimNext(
 }
 
 /** A chat whose first message (from `actor`) is claimed and running. */
-async function runningChat(actor?: SessionCommandActor) {
+async function runningChat(
+  actor?: SessionCommandActor,
+  turnExecutionPolicy?: TurnExecutionPolicyV1,
+) {
   const value = await chat();
-  const first = await submit(value, "send", "review the PR", actor ? { actor } : {});
+  const first = await submit(value, "send", "review the PR", {
+    ...(actor ? { actor } : {}),
+    ...(turnExecutionPolicy ? { turnExecutionPolicy } : {}),
+  });
   const running = await claimNext(value);
   expect(running.id).toBe(first.turnId);
   return { value, running };
@@ -220,7 +236,7 @@ describe("add_or_send: a message added to the running turn", () => {
     });
 
     const before = await historyRows(value);
-    expect(await absorb(value, running)).toEqual({ absorbed: 1, fenced: false });
+    expect(await absorb(value, running)).toMatchObject({ absorbed: 1, fenced: false });
     const after = await historyRows(value);
     // Appended after everything the turn had: the cached prefix is unchanged.
     expect(after.slice(0, before.length)).toEqual(before);
@@ -256,7 +272,7 @@ describe("add_or_send: a message added to the running turn", () => {
     );
     expect(await hasPendingTurnAdditionForTurn(client.db, scopeOf(value, running.id))).toBe(false);
     // Taken exactly once.
-    expect(await absorb(value, running)).toEqual({ absorbed: 0, fenced: false });
+    expect(await absorb(value, running)).toMatchObject({ absorbed: 0, fenced: false });
   });
 
   test("several messages in a row are all added, in the order they were sent", async () => {
@@ -265,7 +281,7 @@ describe("add_or_send: a message added to the running turn", () => {
     const second = await submit(value, "add_or_send", "second update");
     expect(first.turn.metadata).toMatchObject({ addToTurnId: running.id });
     expect(second.turn.metadata).toMatchObject({ addToTurnId: running.id });
-    expect(await absorb(value, running)).toEqual({ absorbed: 2, fenced: false });
+    expect(await absorb(value, running)).toMatchObject({ absorbed: 2, fenced: false });
     const tail = (await historyRows(value)).slice(-2);
     expect(tail.map((row) => row.turnId)).toEqual([first.turnId, second.turnId]);
   });
@@ -343,7 +359,7 @@ describe("add_or_send: a message added to the running turn", () => {
     ]);
     const resumed = await claimNext(value, { kind: "approval", triggerEventId: decision!.id });
     expect(resumed.id).toBe(running.id);
-    expect(await absorb(value, resumed)).toEqual({ absorbed: 1, fenced: false });
+    expect(await absorb(value, resumed)).toMatchObject({ absorbed: 1, fenced: false });
   });
 
   test("an open question pauses additions; Opengeni's own secret approval card does not", async () => {
@@ -370,14 +386,14 @@ describe("add_or_send: a message added to the running turn", () => {
     expect(await hasPendingTurnAdditionForTurn(client.db, scopeOf(value, running.id))).toBe(true);
     const [question] = await insertRequest("tool_call", "question-call");
     expect(await hasPendingTurnAdditionForTurn(client.db, scopeOf(value, running.id))).toBe(false);
-    expect(await absorb(value, running)).toEqual({ absorbed: 0, fenced: false });
+    expect(await absorb(value, running)).toMatchObject({ absorbed: 0, fenced: false });
     await withWorkspaceRls(client.db, value.workspaceId, (db) =>
       db
         .update(schema.sessionHumanInputRequests)
         .set({ status: "answered" })
         .where(eq(schema.sessionHumanInputRequests.id, question!.id)),
     );
-    expect(await absorb(value, running)).toEqual({ absorbed: 1, fenced: false });
+    expect(await absorb(value, running)).toMatchObject({ absorbed: 1, fenced: false });
   });
 
   test("the read and the take agree when a Send is moved ahead of the message", async () => {
@@ -402,7 +418,7 @@ describe("add_or_send: a message added to the running turn", () => {
       ),
     );
     expect(await hasPendingTurnAdditionForTurn(client.db, scopeOf(value, running.id))).toBe(false);
-    expect(await absorb(value, running)).toEqual({ absorbed: 0, fenced: false });
+    expect(await absorb(value, running)).toMatchObject({ absorbed: 0, fenced: false });
   });
 
   test("steering the queued message makes it a plain Steer that no longer belongs to the turn", async () => {
@@ -442,10 +458,149 @@ describe("add_or_send: a message added to the running turn", () => {
       events: [],
     });
     // The ended turn can no longer take it.
-    expect(await absorb(value, running)).toEqual({ absorbed: 0, fenced: true });
+    expect(await absorb(value, running)).toMatchObject({ absorbed: 0, fenced: true });
     const next = await claimNext(value);
     expect(next.id).toBe(added.turnId);
     expect(await turnRow(value, added.turnId)).toMatchObject({ status: "running" });
+  });
+
+  test("a message never joins a turn that runs with other authority", async () => {
+    // The message and the running turn differ in one authority fact at a
+    // time; each keeps the message an ordinary Send.
+    type Case = {
+      label: string;
+      first?: SessionCommandActor;
+      firstBillingOrigin?: "app" | "api";
+      prepare?: (value: Chat, turnId: string) => Promise<unknown>;
+      message: (
+        value: Chat,
+        running: { id: string; activeAttemptId: string | null; executionGeneration: number },
+      ) => { actor?: SessionCommandActor; billingOrigin?: "app" | "api" };
+    };
+    const cases: Case[] = [
+      {
+        label: "an agent relays the person's message",
+        message: (value, running) => ({
+          actor: {
+            type: "agent_attempt",
+            sessionId: value.session.id,
+            turnId: running.id,
+            attemptId: running.activeAttemptId!,
+            executionGeneration: running.executionGeneration,
+          },
+        }),
+      },
+      {
+        label: "the running turn carries a setup-key restriction",
+        first: service({ credentialRestriction: "developer_setup" }),
+        message: () => ({ actor: service() }),
+      },
+      {
+        label: "another billing origin",
+        firstBillingOrigin: "app",
+        message: () => ({ billingOrigin: "api" }),
+      },
+      {
+        label: "an app-action grant only the running turn has",
+        prepare: (value, turnId) =>
+          shared.admin`insert into session_turn_app_action_grants
+            (turn_id, account_id, workspace_id, subject_id, changes, permissions)
+            values (${turnId}, ${value.grant.accountId}, ${value.workspaceId},
+              ${value.grant.subjectId}, 'confirm', ${["workspace:admin"]})`,
+        message: () => ({}),
+      },
+      {
+        label: "link-scoped authority on the running turn",
+        // A synthetic acceptance record: only this admin fixture transaction
+        // bypasses the triggers; the message is admitted with app permissions.
+        prepare: (value, turnId) =>
+          shared.admin.begin(async (tx) => {
+            await tx`set local session_replication_role = replica`;
+            await tx`insert into external_link_turn_authorities
+              (turn_id, account_id, workspace_id, session_id, link_id, link_revision,
+                canonical_snapshot, source_kind)
+              values (${turnId}, ${value.grant.accountId}, ${value.workspaceId},
+                ${value.session.id}, ${crypto.randomUUID()}, 1, ${tx.json({})}, 'direct')`;
+          }),
+        message: () => ({}),
+      },
+    ];
+    for (const entry of cases) {
+      const value = await chat();
+      await submit(value, "send", "review the PR", {
+        ...(entry.first ? { actor: entry.first } : {}),
+        ...(entry.firstBillingOrigin ? { billingOrigin: entry.firstBillingOrigin } : {}),
+      });
+      const running = await claimNext(value);
+      await entry.prepare?.(value, running.id);
+      const added = await submit(value, "add_or_send", entry.label, entry.message(value, running));
+      expect({ label: entry.label, routing: added.routing }).toEqual({
+        label: entry.label,
+        routing: "queued_for_execution",
+      });
+      expect({ label: entry.label, metadata: added.turn.metadata }).not.toMatchObject({
+        metadata: { addToTurnId: running.id },
+      });
+      expect(await hasPendingTurnAdditionForTurn(client.db, scopeOf(value, running.id))).toBe(
+        false,
+      );
+    }
+  });
+
+  test("the effective model must match; how it was chosen need not", async () => {
+    const policy = (productModelId: string, explicit: boolean) =>
+      TurnExecutionPolicyV1.parse({
+        schemaVersion: 1,
+        productModelId,
+        requestedModelId: explicit ? productModelId : null,
+        modelSource: explicit ? "explicit" : "session",
+        reasoningEffort: "high",
+        reasoningSource: explicit ? "explicit" : "session",
+        providerId: "xai",
+        upstreamModelId: productModelId,
+        wireApi: "responses",
+        credentialSource: { kind: "workspace_connection", mechanism: "api_key" },
+        billing: { upstreamPayer: "workspace", metering: "external" },
+        definitionVersion: `sha256:${"b".repeat(64)}`,
+      });
+    const same = await runningChat(undefined, policy("xai/grok-4.5", true));
+    const joined = await submit(same.value, "add_or_send", "same model", {
+      turnExecutionPolicy: policy("xai/grok-4.5", false),
+    });
+    expect(joined.turn.metadata).toMatchObject({ addToTurnId: same.running.id });
+
+    const other = await runningChat(undefined, policy("xai/grok-4.5", true));
+    const apart = await submit(other.value, "add_or_send", "another model", {
+      turnExecutionPolicy: policy("xai/grok-5", true),
+    });
+    expect(apart.turn.metadata).not.toHaveProperty("addToTurnId");
+
+    const restricted = await runningChat(undefined, policy("xai/grok-4.5", true));
+    const setupKey = await submit(restricted.value, "add_or_send", "restricted", {
+      turnExecutionPolicy: TurnExecutionPolicyV1.parse({
+        ...policy("xai/grok-4.5", true),
+        credentialRestriction: "developer_setup",
+      }),
+    });
+    expect(setupKey.turn.metadata).not.toHaveProperty("addToTurnId");
+  });
+
+  test("an attempt that lost its fence takes nothing; the message stays waiting", async () => {
+    const { value, running } = await runningChat();
+    const added = await submit(value, "add_or_send", "an update");
+    const before = await historyRows(value);
+    for (const stale of [
+      { ...running, activeAttemptId: crypto.randomUUID() },
+      { ...running, executionGeneration: running.executionGeneration + 1 },
+    ]) {
+      expect(await absorb(value, stale)).toEqual({ absorbed: 0, fenced: true, eventIds: [] });
+    }
+    expect(await historyRows(value)).toEqual(before);
+    expect(await turnRow(value, added.turnId)).toMatchObject({ status: "queued" });
+    expect(await hasPendingTurnAdditionForTurn(client.db, scopeOf(value, running.id))).toBe(true);
+    const taken = await absorb(value, running);
+    expect(taken).toMatchObject({ absorbed: 1, fenced: false });
+    expect(taken.eventIds).toHaveLength(1);
   });
 
   test("has Send's receipt action, and a retry with the same key replays it", async () => {

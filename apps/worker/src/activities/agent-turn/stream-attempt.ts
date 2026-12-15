@@ -3209,6 +3209,26 @@ export async function runTurnStreamAttempt(
       });
       if (taken.fenced) throw new TurnAttemptFencedError("turn ended before adding a message");
       if (taken.absorbed === 0) skipNextAdditionRead = true;
+      // Live readers (the queue, the chat and callers following the message's
+      // own turn) learn now that it joined this turn. The events are durable,
+      // so a failed publish is caught up by their next read.
+      if (bus && taken.eventIds.length > 0) {
+        try {
+          const events = (
+            await Promise.all(
+              taken.eventIds.map((eventId) => getSessionEvent(db, input.workspaceId, eventId)),
+            )
+          ).filter((event): event is SessionEvent => Boolean(event));
+          await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events);
+        } catch (error) {
+          observability.warn("turn addition event publish failed", {
+            ...safeErrorDiagnostic(error),
+            errorClass: "TurnAdditionEventPublishError",
+            errorCode: "turn_addition_event_publish_failed",
+            origin: "worker",
+          });
+        }
+      }
       await prepareRunAttemptInput();
       return "resume_after_turn_addition";
     }

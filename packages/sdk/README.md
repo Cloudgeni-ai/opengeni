@@ -1569,12 +1569,14 @@ its pending approvals and questions untouched. Nothing is cut short. The
 response's `turn` is the message's own turn. When the running turn reads it,
 that turn ends `superseded` with `targetTurnId` (also in
 `turn.metadata.addToTurnId`) naming the running turn, whose answer covers the
-message, so follow that turn instead. Otherwise it runs as its own turn,
-exactly like a Send: when nothing is running, when the running turn was
-started by someone else or with other settings, when the message brings its
-own resources, when other messages are already waiting ahead of it, or when
-the running turn ends before its next model step. Servers older than this
-option answer 422 naming `delivery`; send the message with `sendMessage` then.
+message, so follow that turn instead. Otherwise it runs as its own turn like
+a Send, except that it never steers and never replaces a wait: when nothing is
+running, when the running turn was started by someone else or with other
+settings, when the message brings its own resources, when other messages are
+already waiting ahead of it, or when the running turn ends before its next
+model step. Servers older than this option refuse it (422 naming `delivery`,
+or 404 for a caller without Steer permission); send the message with
+`sendMessage` then.
 
 ```ts
 // Queue (default): stacks behind the running turn.
