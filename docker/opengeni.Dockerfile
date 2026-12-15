@@ -138,19 +138,24 @@ COPY docker/check-package-plan.sh /check-package-plan.sh
 # CI's registry cache, a developer's builder) replayed the steps that apply
 # Debian's updates and install the system packages until something else they
 # depend on changed, so canary images kept packages Debian had already fixed.
-# Docker's archive is its own stage, so only the package plans
-# (server-package-plans) need to reach it. OPENGENI_ARCHIVE_STATE=off selects
-# the empty variants, which fetch nothing.
+# The steps fetch their own indexes through docker/apt-update-current.sh,
+# which updates until they are no older than these files, so a step is never
+# cached under a newer state than the one its apt saw. Docker's archive is its
+# own stage, so only the package plans (server-package-plans) need to reach
+# it. OPENGENI_ARCHIVE_STATE=off selects variants without the files, which
+# fetch nothing.
 FROM scratch AS debian-archives-fetch
 ARG DEBIAN_RELEASE
 ADD https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}/InRelease /debian/InRelease
 ADD https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}-updates/InRelease /debian-updates/InRelease
 ADD https://deb.debian.org/debian-security/dists/${DEBIAN_RELEASE}-security/InRelease /debian-security/InRelease
+COPY docker/apt-update-current.sh /apt-update-current.sh
 FROM scratch AS docker-archive
 ARG DEBIAN_RELEASE
 ADD https://download.docker.com/linux/debian/dists/${DEBIAN_RELEASE}/InRelease /InRelease
 ADD --chmod=0644 https://download.docker.com/linux/debian/gpg /docker.asc
 FROM scratch AS debian-archives-off
+COPY docker/apt-update-current.sh /apt-update-current.sh
 FROM debian-archives-${OPENGENI_ARCHIVE_STATE} AS debian-archives
 
 # Debian's published stable and security updates for the slim base image, as
@@ -202,7 +207,7 @@ ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 # every time stamp is the epoch, so the same certificates give the same bytes.
 FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store
 RUN --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \
-  apt-get update \
+  sh /run/opengeni-debian-archives/apt-update-current.sh /var/lib/apt/lists /run/opengeni-debian-archives -- apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && cp -rL /etc/ssl/certs /out-certs \

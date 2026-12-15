@@ -23,21 +23,25 @@ arch="$3"
 shift 3
 work="$(mktemp -d)"
 
-apt_target() {
-  apt-get -o "Dir::Etc=$root/etc/apt" -o "Dir::State::status=$root/var/lib/dpkg/status" \
-    -o "Dir::State::Lists=$work/lists" -o "Dir::Cache=$work/cache" \
-    -o "APT::Architecture=$arch" -o "APT::Architectures::=$arch" -o Debug::NoLocking=1 "$@"
-}
+# apt on the target's sources and dpkg status, for the target architecture.
+# The paths have no spaces, so the options split into words unquoted.
+apt_target="apt-get -o Dir::Etc=$root/etc/apt -o Dir::State::status=$root/var/lib/dpkg/status
+  -o Dir::State::Lists=$work/lists -o Dir::Cache=$work/cache
+  -o APT::Architecture=$arch -o APT::Architectures::=$arch -o Debug::NoLocking=1"
 
 mkdir -p "$work/lists/partial" "$work/cache/archives/partial" "$out"
 # apt fetches as its unprivileged _apt user, as it does in an ordinary RUN.
 chmod 0755 "$work"
 chown _apt:root "$work/lists/partial" "$work/cache/archives/partial"
-apt_target update -qq --error-on=any
+# The step binds debian-archives and docker-archive there: the indexes must be
+# no older than them.
+# shellcheck disable=SC2086 # $apt_target is a command and its options
+sh /run/opengeni-debian-archives/apt-update-current.sh "$work/lists" \
+  /run/opengeni-debian-archives /run/opengeni-docker-archive -- $apt_target update -qq --error-on=any
 for set do
   name="${set%%=*}"
-  # shellcheck disable=SC2086 # the package names are separate words
-  apt_target -s install --no-install-recommends ${set#*=} >"$work/plan"
+  # shellcheck disable=SC2086 # the command, its options and the package names are separate words
+  $apt_target -s install --no-install-recommends ${set#*=} >"$work/plan"
   # Inst NAME [OLD-VERSION] (VERSION ORIGIN [ARCH])
   sed -n 's/^Inst \([^ ]*\) \(\[[^]]*\] \)\{0,1\}(\([^ ]*\) .*/\1 \3/p' "$work/plan" |
     LC_ALL=C sort >"$out/$name"
