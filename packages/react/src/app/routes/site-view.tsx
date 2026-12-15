@@ -39,8 +39,9 @@ import {
   type RefObject,
 } from "react";
 import { SiteView } from "../../artifacts";
-import { useArtifactLabels } from "../../components/artifacts/artifact-chrome";
+import { siteLiveStateText, useArtifactLabels } from "../../components/artifacts/artifact-chrome";
 import type { SiteLiveState } from "../../components/artifacts/artifact-sandbox";
+import { useDeviceOnline } from "../../lib/use-calm-service-failure";
 import { AppServerStatusLine } from "../components/artifacts/app-server-status";
 import { SiteVersionMenu } from "../components/artifacts/site-version-menu";
 import { useArtifactsBackLink } from "../components/artifacts/artifact-page-chrome";
@@ -803,6 +804,7 @@ function SiteHeader({
 /** Only while the Site isn't current: Updating or Reconnecting, announced politely. */
 function SiteLiveStateLabel({ state }: { state: SiteLiveState | undefined }) {
   const labels = useArtifactLabels();
+  const online = useDeviceOnline();
   const busy = state === "updating" || state === "reconnecting";
   return (
     <span
@@ -826,9 +828,7 @@ function SiteLiveStateLabel({ state }: { state: SiteLiveState | undefined }) {
                 : "bg-status-waiting ring-4 ring-status-waiting/15",
             )}
           />
-          <span className="max-sm:sr-only">
-            {state === "updating" ? labels.liveUpdating : labels.liveReconnecting}
-          </span>
+          <span className="max-sm:sr-only">{siteLiveStateText(labels, state, online)}</span>
         </>
       ) : null}
     </span>

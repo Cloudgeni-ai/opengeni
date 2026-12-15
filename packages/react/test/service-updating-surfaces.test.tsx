@@ -1,21 +1,34 @@
 /* ----------------------------------------------------------------------------
-   What people see while Opengeni is updating: the composer shows one calm
-   "updating" line (no red error, no Reference), the queue chip does not ask
-   for attention, and both surface a real problem only when the failure is
-   definitive or outlasts a normal update.
+   What people see while Opengeni can't be reached: the composer shows one
+   calm line (no red error, no Reference) that names only the cause the app
+   knows: "updating" only for the maintenance marker, "offline" when the
+   device says so, otherwise a neutral "Reconnecting…". The queue chip does
+   not ask for attention, and both surface a real problem only when the
+   failure is definitive or outlasts a normal update.
    -------------------------------------------------------------------------- */
 import { afterEach, describe, expect, test } from "bun:test";
+import { act } from "react";
 import { OpenGeniApiError } from "@opengeni/sdk";
 
 import { ChatComposer } from "../src/components/chat-composer";
 import { SessionChrome } from "../src/components/session-chrome";
 import type { ComposerState } from "../src/hooks/use-composer";
 import type { UseTurnQueueResult } from "../src/hooks/use-turn-queue";
-import { markActionFailure, SERVICE_UPDATING_CALM_WINDOW_MS } from "../src/lib/transient-retry";
 import {
+  connectionActionNotice,
+  connectionNotice,
+  connectionNoticeCause,
+  markActionFailure,
+  SERVICE_UPDATING_CALM_WINDOW_MS,
+} from "../src/lib/transient-retry";
+import {
+  connectionWaitState,
   STREAM_RECONNECTING_NOTICE_DELAY_MS,
+  useComposerWithStreamState,
   useStreamReconnecting,
+  withConnectionWait,
 } from "../src/lib/use-calm-service-failure";
+import { createOpenGeniText } from "../src/messages/runtime";
 import { fakeTurn } from "./fake-client";
 import {
   flush,
@@ -28,6 +41,8 @@ import {
 registerDom({ clock: "virtual" });
 
 const UPDATING = "Opengeni is updating. We'll reconnect automatically.";
+const RECONNECTING = "Reconnecting…";
+const OFFLINE = "You're offline. We'll reconnect when you're back online.";
 const parked = () =>
   new OpenGeniApiError(503, JSON.stringify({ error: "maintenance" }), {
     mutation: true,
@@ -39,12 +54,23 @@ const unavailable = () =>
 let mounted: RenderedComponent | null = null;
 
 afterEach(async () => {
+  await setDeviceOnline(true);
   if (mounted) {
     const current = mounted;
     mounted = null;
     await current.unmount();
   }
 });
+
+/** What the browser reports about its network, with the event it fires. */
+async function setDeviceOnline(online: boolean): Promise<void> {
+  if (typeof navigator === "undefined") return;
+  if (navigator.onLine === online) return;
+  Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online });
+  await act(async () => {
+    window.dispatchEvent(new Event(online ? "online" : "offline"));
+  });
+}
 
 function composer(overrides: Partial<ComposerState> = {}): ComposerState {
   return {
@@ -105,6 +131,11 @@ function updatingLine(root: HTMLElement): HTMLElement | null {
   return root.querySelector('[data-og-composer-status="updating"]');
 }
 
+/** Every visible connection line (there must never be more than one). */
+function connectionLines(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>("[data-og-composer-status]")];
+}
+
 /** Live-region text (not animated, unlike the visible line's exit). */
 function announced(root: HTMLElement): string[] {
   return [...root.querySelectorAll(".sr-only p")].map((node) => node.textContent ?? "");
@@ -133,24 +164,76 @@ describe("composer while Opengeni is updating", () => {
     expect(failedLines(root)).toEqual([]);
   });
 
-  test("a reconnecting send or stream shows the same line and it clears on recovery", async () => {
+  test("a reconnecting send or stream says Reconnecting, not updating, and clears on recovery", async () => {
     mounted = await renderComponent(<ChatComposer composer={composer({ reconnecting: true })} />);
     await flush(10);
-    expect(updatingLine(mounted.container)?.textContent).toBe(UPDATING);
-    expect(announced(mounted.container)).toEqual([UPDATING]);
+    expect(connectionLines(mounted.container).map((line) => line.textContent)).toEqual([
+      RECONNECTING,
+    ]);
+    expect(updatingLine(mounted.container)).toBeNull();
+    expect(mounted.container.textContent).not.toContain("updating");
+    expect(announced(mounted.container)).toEqual([RECONNECTING]);
     await mounted.rerender(<ChatComposer composer={composer({ reconnecting: false })} />);
     await flush(1_000);
     expect(announced(mounted.container)).toEqual([]);
   });
 
-  test("a transient failure stays calm for an update window, then shows its error", async () => {
+  test("a reconnect Opengeni answered with the maintenance marker says updating", async () => {
+    mounted = await renderComponent(
+      <ChatComposer composer={composer({ reconnecting: true, serviceMaintenance: true })} />,
+    );
+    await flush(10);
+    expect(connectionLines(mounted.container).map((line) => line.textContent)).toEqual([UPDATING]);
+    expect(announced(mounted.container)).toEqual([UPDATING]);
+  });
+
+  test("an offline device says so once, without a spinner, and clears when back online", async () => {
+    mounted = await renderComponent(<ChatComposer composer={composer({ reconnecting: true })} />);
+    await flush(10);
+    await setDeviceOnline(false);
+    await flush(10);
+    const lines = connectionLines(mounted.container);
+    expect(lines.map((line) => line.textContent)).toEqual([OFFLINE]);
+    expect(lines[0]?.getAttribute("data-og-composer-status")).toBe("offline");
+    expect(lines[0]?.querySelector(".animate-og-spin")).toBeNull();
+    expect(announced(mounted.container)).toEqual([OFFLINE]);
+    // Even a stale maintenance answer can't make an offline device "updating".
+    await mounted.rerender(
+      <ChatComposer composer={composer({ reconnecting: true, serviceMaintenance: true })} />,
+    );
+    await flush(10);
+    expect(announced(mounted.container)).toEqual([OFFLINE]);
+    // Back online and reconnected: nothing is left.
+    await setDeviceOnline(true);
+    await mounted.rerender(<ChatComposer composer={composer({ reconnecting: false })} />);
+    await flush(1_000);
+    expect(announced(mounted.container)).toEqual([]);
+  });
+
+  test("a brief network switch never flashes offline; a lasting one shows it", async () => {
+    mounted = await renderComponent(<ChatComposer composer={composer()} />);
+    await flush(10);
+    await setDeviceOnline(false);
+    await flush(STREAM_RECONNECTING_NOTICE_DELAY_MS - 500);
+    expect(connectionLines(mounted.container)).toEqual([]);
+    await setDeviceOnline(true);
+    await flush(STREAM_RECONNECTING_NOTICE_DELAY_MS * 2);
+    expect(connectionLines(mounted.container)).toEqual([]);
+    await setDeviceOnline(false);
+    await flush(STREAM_RECONNECTING_NOTICE_DELAY_MS + 100);
+    expect(connectionLines(mounted.container).map((line) => line.textContent)).toEqual([OFFLINE]);
+  });
+
+  test("a plain transient failure stays calm as Reconnecting for an update window, then shows its error", async () => {
     const error = unavailable();
     mounted = await renderComponent(<ChatComposer composer={composer({ error })} />);
     await flush(10);
-    expect(updatingLine(mounted.container)?.textContent).toBe(UPDATING);
+    expect(connectionLines(mounted.container).map((line) => line.textContent)).toEqual([
+      RECONNECTING,
+    ]);
     expect(failedLines(mounted.container)).toEqual([]);
     await flush(SERVICE_UPDATING_CALM_WINDOW_MS);
-    expect(announced(mounted.container)).not.toContain(UPDATING);
+    expect(announced(mounted.container)).not.toContain(RECONNECTING);
     const [line] = failedLines(mounted.container);
     expect(line).toContain("temporarily unavailable");
     expect(line).toContain("Reference: edge-1");
@@ -172,6 +255,17 @@ describe("composer while Opengeni is updating", () => {
     // It stays until the person acts, however long the update lasts.
     await flush(30 * 60_000);
     expect(announced(root)).toEqual([action]);
+  });
+
+  test("a Stop or Steer that failed on a plain outage doesn't blame an update", async () => {
+    mounted = await renderComponent(
+      <ChatComposer composer={composer({ error: markActionFailure(unavailable()) })} />,
+    );
+    await flush(10);
+    expect(connectionLines(mounted.container)).toEqual([]);
+    expect(announced(mounted.container)).toEqual([
+      "Couldn't reach Opengeni, so that may not have gone through. Try again in a moment.",
+    ]);
   });
 
   test("a definitive error stays red at once", async () => {
@@ -216,9 +310,86 @@ describe("queue chip while Opengeni is updating", () => {
   });
 });
 
+describe("connection notice cause", () => {
+  const t = createOpenGeniText();
+
+  test("reads waiting on Opengeni reconnect the composer, and only a maintenance answer says updating", () => {
+    const answered = { unavailable: false, maintenance: false };
+    const outage = { unavailable: true, maintenance: false };
+    const update = { unavailable: true, maintenance: true };
+    expect(connectionWaitState([answered, answered])).toEqual({
+      reconnecting: false,
+      serviceMaintenance: false,
+    });
+    expect(connectionWaitState([outage, answered])).toEqual({
+      reconnecting: true,
+      serviceMaintenance: false,
+    });
+    expect(connectionWaitState([answered, update])).toEqual({
+      reconnecting: true,
+      serviceMaintenance: true,
+    });
+    // A maintenance flag on a read that answered says nothing.
+    expect(connectionWaitState([{ unavailable: false, maintenance: true }])).toEqual({
+      reconnecting: false,
+      serviceMaintenance: false,
+    });
+
+    const state = { reconnecting: false, serviceMaintenance: false, value: "draft" };
+    expect(withConnectionWait(state, [answered])).toBe(state);
+    expect(withConnectionWait(state, [outage])).toEqual({
+      reconnecting: true,
+      serviceMaintenance: false,
+      value: "draft",
+    });
+    // A held send that already saw the maintenance marker keeps saying so.
+    expect(withConnectionWait({ ...state, serviceMaintenance: true }, [outage])).toMatchObject({
+      serviceMaintenance: true,
+    });
+  });
+
+  test("names only the cause the app knows: offline first, updating only on maintenance", () => {
+    expect(connectionNoticeCause({ online: false, maintenance: true })).toBe("offline");
+    expect(connectionNoticeCause({ online: false, maintenance: false })).toBe("offline");
+    expect(connectionNoticeCause({ online: true, maintenance: true })).toBe("updating");
+    expect(connectionNoticeCause({ online: true, maintenance: false })).toBe("reconnecting");
+  });
+
+  test("each cause has its own short line and action notice", () => {
+    expect(connectionNotice(t, "updating")).toBe(UPDATING);
+    expect(connectionNotice(t, "offline")).toBe(OFFLINE);
+    expect(connectionNotice(t, "reconnecting")).toBe(RECONNECTING);
+    const actions = (["updating", "offline", "reconnecting"] as const).map((cause) =>
+      connectionActionNotice(t, cause),
+    );
+    expect(new Set(actions).size).toBe(3);
+    expect(connectionActionNotice(t, "reconnecting")).not.toMatch(/updating/i);
+    expect(connectionActionNotice(t, "offline")).not.toMatch(/updating/i);
+  });
+});
+
 describe("event stream reconnecting notice", () => {
   type StreamProps = { state: string; initialLoading: boolean };
   const past = STREAM_RECONNECTING_NOTICE_DELAY_MS + 1;
+
+  test("a dropped stream reconnects neutrally, and says updating only on the maintenance marker", async () => {
+    type ComposerProps = StreamProps & { serviceUpdating: boolean };
+    const idle = { reconnecting: false, serviceMaintenance: false };
+    const hook = await renderHook(
+      (props: ComposerProps) =>
+        useComposerWithStreamState(idle, props.state, props.initialLoading, props.serviceUpdating),
+      { state: "live", initialLoading: false, serviceUpdating: false },
+    );
+    expect(hook.result.current).toBe(idle);
+    await hook.rerender({ state: "reconnecting", initialLoading: false, serviceUpdating: false });
+    await flush(past);
+    expect(hook.result.current).toEqual({ reconnecting: true, serviceMaintenance: false });
+    await hook.rerender({ state: "reconnecting", initialLoading: false, serviceUpdating: true });
+    expect(hook.result.current).toEqual({ reconnecting: true, serviceMaintenance: true });
+    await hook.rerender({ state: "live", initialLoading: false, serviceUpdating: false });
+    expect(hook.result.current).toBe(idle);
+    await hook.unmount();
+  });
 
   test("a first connection that has not reported live never reads as an update", async () => {
     // A slow open, or a host client that never reports its stream state: the

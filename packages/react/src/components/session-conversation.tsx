@@ -498,13 +498,14 @@ function ConversationView({
     loadFailed,
   } = conversation;
   const context = conversation;
-  // A dropped event stream (an update or brief outage) reads as "updating" in
-  // the composer while it reconnects.
+  // A dropped event stream shows the composer's one connection line while it
+  // reconnects; it says "updating" only when Opengeni signals an update.
   const answerStore = useMemo(() => browserInteractiveAnswerStore(), []);
   const composerView = useComposerWithStreamState(
     composer,
     feed.connectionState,
     feed.initialLoading,
+    feed.serviceUpdating === true,
   );
   // Stop or Escape shows on the live row at once ("Stopping") until the run ends.
   const timelineStopping = useStoppingLatch(

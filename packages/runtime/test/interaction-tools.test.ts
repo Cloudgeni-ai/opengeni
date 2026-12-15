@@ -4050,6 +4050,62 @@ describe("interaction attempt tools", () => {
     expect(text).not.toContain("now posted in this chat");
   });
 
+  test("a tool refused for a missing card points to the chat's Add a card prompt", async () => {
+    const posted: string[] = [];
+    const recorded: string[] = [];
+    const result = await createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        listComputerSessions: async () => ({ revision: 0, sessions: [] }),
+        createComputerSession: async () => {
+          // The API's answer: a generic code, with the reason in details.
+          throw new OpenGeniApiError(
+            403,
+            JSON.stringify({
+              error: {
+                code: "forbidden",
+                message: "Sandboxes on the Free plan need a verified card.",
+                retryable: false,
+                requestId: "req_card",
+                details: { code: "sandbox_card_required" },
+              },
+            }),
+            { mutation: true },
+          );
+        },
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_open"],
+      permissions: ["sessions:read", "sessions:control"],
+      postSetupCard: async (blocker) => {
+        posted.push(blocker.code);
+        return { reader: "here", chatUrl: null };
+      },
+      postCardRequired: async (toolName) => {
+        recorded.push(toolName);
+        // A record that cannot be written changes nothing the model is told.
+        throw new Error("the event store is away");
+      },
+    })[0]!.execute(
+      { mode: "new" },
+      { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:fixture" } },
+    );
+
+    // The chat reads this code to show its prompt; no connection card is posted.
+    expect(posted).toEqual([]);
+    // The refusal is recorded in the chat, so the prompt is there when the
+    // chat is read again without this result.
+    expect(recorded).toEqual(["computer_open"]);
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: "sandbox_card_required", retryable: false, requestId: "req_card" },
+    });
+    const text = JSON.stringify(result.structuredContent);
+    expect(text).toContain("shows the person an Add a card prompt");
+    expect(text).toContain("Do not start card setup yourself");
+    expect(text).toContain("this chat continues by itself");
+  });
+
   test("projects one permission-filtered definition set into the exact attempt catalog", () => {
     const definitions = createInteractionAttemptToolDefinitions({
       transport: unusedTransport(),

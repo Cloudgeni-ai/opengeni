@@ -72,6 +72,7 @@ import {
   bootstrapWaitingPresentation,
   type BootstrapErrorPresentation,
 } from "./lib/bootstrap-error";
+import { deviceOnline } from "../lib/use-calm-service-failure";
 import { readBootstrap } from "./lib/bootstrap-read";
 import { startDeploymentRefresh } from "./lib/deployment-refresh";
 import {
@@ -881,7 +882,12 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
             onWaiting: (error, elapsedMs) => {
               if (!cancelled) {
                 setConfigError(
-                  bootstrapWaitingPresentation(error, "client_configuration", elapsedMs),
+                  bootstrapWaitingPresentation(
+                    error,
+                    "client_configuration",
+                    elapsedMs,
+                    deviceOnline(),
+                  ),
                 );
               }
             },
@@ -952,7 +958,14 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       waiting: {
         onWaiting: (error, elapsedMs) => {
           if (!cancelled) {
-            setConfigError(bootstrapWaitingPresentation(error, "client_configuration", elapsedMs));
+            setConfigError(
+              bootstrapWaitingPresentation(
+                error,
+                "client_configuration",
+                elapsedMs,
+                deviceOnline(),
+              ),
+            );
           }
         },
       },
@@ -1120,7 +1133,9 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
               !cancelled &&
               ownsPrincipalTransition(principalTransitionIdentity.current, acceptedPrincipal)
             ) {
-              setAccessError(bootstrapWaitingPresentation(error, "workspace_access", elapsedMs));
+              setAccessError(
+                bootstrapWaitingPresentation(error, "workspace_access", elapsedMs, deviceOnline()),
+              );
             }
           },
         },

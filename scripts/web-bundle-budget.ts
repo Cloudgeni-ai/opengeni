@@ -98,6 +98,13 @@ export type PageGraph = Readonly<{
  * gzip) and one file to the first load and sign-in page, and about 6-7 KB raw
  * (1.6-1.8 KB gzip) and three small files to each Console page. The Skill
  * review code itself loads only with a chat.
+ * The two chat pages were measured again on 15 Dec 2026 (main plus #8971),
+ * when a tool refused for a missing card started asking for the card in the
+ * chat. A chat now carries the card checkout and its return, the step that
+ * continues the chat once the card is verified, the failed turn's Add a card
+ * and Retry, and the new refusal event in the timeline; the row itself and
+ * the dialog load on demand. That adds about 29 KB raw (10 KB gzip) and one
+ * small shared chunk on main's 5.33 MB and 5.62 MB raw then.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_350_093, gzip: 626_114, files: 54 } },
@@ -106,7 +113,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
     // 14 Dec 2026: the shared session view's guided setup card and review (job
     // sources, cloud lines, plan, run now) and the agent setup SDK calls (#8916).
-    measured: { raw: 5_309_701, gzip: 1_571_449, files: 157 },
+    // Measured again on 15 Dec 2026 with #8971's card checkout.
+    measured: { raw: 5_355_124, gzip: 1_587_568, files: 159 },
   },
   {
     name: "new chat in a workspace",
@@ -116,7 +124,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "src/routes/session-route.tsx",
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
-    measured: { raw: 5_598_288, gzip: 1_665_813, files: 176 },
+    // Measured again on 15 Dec 2026 with #8971's card checkout.
+    measured: { raw: 5_646_423, gzip: 1_683_181, files: 180 },
   },
   {
     name: "sign-in page",
