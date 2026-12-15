@@ -4163,14 +4163,15 @@ async function createSessionForRequestInFileScope(
   if (!parentSession) {
     // A ready-made agent's setup chat adds no automations itself (see
     // agentSetupChatPermissions); its children inherit the narrower set.
+    const setupChatPermissions = agentSetupChatPermissions(
+      creationMetadata,
+      firstPartyMcpPermissions ??
+        DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+          hasPermission(grant.permissions, permission),
+        ),
+    );
     firstPartyMcpPermissions =
-      agentSetupChatPermissions(
-        creationMetadata,
-        firstPartyMcpPermissions ??
-          DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
-            hasPermission(grant.permissions, permission),
-          ),
-      ) ?? firstPartyMcpPermissions;
+      requireSetupChatPermissionsLeft(setupChatPermissions) ?? firstPartyMcpPermissions;
   }
   if (firstPartyMcpPermissions && firstPartyMcpPermissions.length === 0) {
     // An empty set would sign an unusable zero-permission token; the default
@@ -6306,6 +6307,21 @@ async function refuseMeetingSummaryToolChange(
 }
 
 /**
+ * A ready-made setup chat's set (agentSetupChatPermissions), refused when
+ * nothing is left rather than falling back to the set asked for. Null for
+ * any other chat.
+ */
+function requireSetupChatPermissionsLeft(permissions: Permission[] | null): Permission[] | null {
+  if (permissions?.length === 0) {
+    throw new HTTPException(422, {
+      message:
+        "A ready-made agent's setup chat can't use automation permissions or workspace:admin; include at least one other permission",
+    });
+  }
+  return permissions;
+}
+
+/**
  * Replace the durable session tool policy. The target and its parent (when
  * present) are locked by the DB event-writer helper, and the update/event are
  * committed under one version-fenced transaction. An already claimed turn
@@ -6336,9 +6352,16 @@ export async function updateSessionToolPolicy(
   // A new permission set never out-ranks the caller: the same delegation
   // rules as creating a session with that set. Parent, agent-narrowing and
   // goal checks run under the session lock below.
-  const requestedFirstPartyMcpPermissions = request.firstPartyMcpPermissions
+  let requestedFirstPartyMcpPermissions = request.firstPartyMcpPermissions
     ? [...new Set(request.firstPartyMcpPermissions)]
     : null;
+  // A ready-made setup chat never gains automations later either.
+  if (requestedFirstPartyMcpPermissions && !existingSession.parentSessionId) {
+    requestedFirstPartyMcpPermissions =
+      requireSetupChatPermissionsLeft(
+        agentSetupChatPermissions(existingSession.metadata, requestedFirstPartyMcpPermissions),
+      ) ?? requestedFirstPartyMcpPermissions;
+  }
   if (requestedFirstPartyMcpPermissions) {
     requireDeveloperSetupDelegatablePermissions(
       developerSetupCredentialRestricted({

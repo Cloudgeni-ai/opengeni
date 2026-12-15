@@ -2268,5 +2268,99 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(setupPermissions).not.toContain("scheduled_tasks:run");
     expect(await permissions(described)).toBeNull();
     expect(await permissions(plain.json.id)).toBeNull();
+
+    // Asked for automations only: nothing is left once they're removed, so
+    // the ready-made setup chat isn't created, rather than keeping them.
+    const automationsOnly: Permission[] = ["scheduled_tasks:manage", "scheduled_tasks:run"];
+    const sessionsBefore = (
+      await shared!.admin<{ n: number }[]>`
+        select count(*)::int as n from sessions where workspace_id = ${workspace.workspaceId}`
+    )[0]!.n;
+    const refused = await call(alice, "POST", `/v1/workspaces/${workspace.workspaceId}/sessions`, {
+      initialMessage: "Set up an agent",
+      model: "scripted-model",
+      metadata: { agentSetup: { v: 1, templateKey: "triage", choice } },
+      firstPartyMcpPermissions: automationsOnly,
+    });
+    expect(refused.status, JSON.stringify(refused.json)).toBe(422);
+    expect(JSON.stringify(refused.json)).toContain("can't use automation permissions");
+    expect(
+      (
+        await shared!.admin<{ n: number }[]>`
+          select count(*)::int as n from sessions where workspace_id = ${workspace.workspaceId}`
+      )[0]!.n,
+    ).toBe(sessionsBefore);
+    // A setup described in words, which this doesn't apply to, keeps them.
+    const describedWithAutomations = await call(
+      alice,
+      "POST",
+      `/v1/workspaces/${workspace.workspaceId}/sessions`,
+      {
+        initialMessage: "Set up an agent",
+        model: "scripted-model",
+        metadata: { agentSetup: { v: 1, describe: "Watch the support queue", choice } },
+        firstPartyMcpPermissions: automationsOnly,
+      },
+    );
+    expect(describedWithAutomations.status, JSON.stringify(describedWithAutomations.json)).toBe(
+      202,
+    );
+    expect((await permissions(describedWithAutomations.json.id))?.sort()).toEqual(
+      [...automationsOnly].sort(),
+    );
+
+    // workspace:admin implies automations, so a ready-made setup chat drops
+    // it too.
+    const aliceAdmin = `Bearer ${await signDelegatedAccessToken(DELEGATION_SECRET, {
+      ...workspace,
+      subjectId: "user:alice",
+      subjectLabel: "user:alice",
+      permissions: [...PERSON, "workspace:admin"],
+      principalKind: "human_session",
+      exp: Math.floor(Date.now() / 1000) + 3_600,
+    })}`;
+    const withAdmin = await call(
+      aliceAdmin,
+      "POST",
+      `/v1/workspaces/${workspace.workspaceId}/sessions`,
+      {
+        initialMessage: "Set up an agent",
+        model: "scripted-model",
+        metadata: { agentSetup: { v: 1, templateKey: "triage", choice } },
+        firstPartyMcpPermissions: ["workspace:read", "workspace:admin"],
+      },
+    );
+    expect(withAdmin.status, JSON.stringify(withAdmin.json)).toBe(202);
+    expect(await permissions(withAdmin.json.id)).toEqual(["workspace:read"]);
+
+    // Nor does it gain them when its set is changed later.
+    const policyPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/tool-policy`;
+    const policyVersion = async () =>
+      (
+        await shared!.admin<{ version: number }[]>`
+          select tool_policy_version as version from sessions where id = ${chat}`
+      )[0]!.version;
+    const widened = await call(aliceAdmin, "PUT", policyPath, {
+      mode: "workspace_default",
+      excludedMcpServerIds: [],
+      firstPartyMcpPermissions: [
+        ...setupPermissions!,
+        "scheduled_tasks:manage",
+        "scheduled_tasks:run",
+        "workspace:admin",
+      ],
+      expectedVersion: await policyVersion(),
+    });
+    expect(widened.status, JSON.stringify(widened.json)).toBe(200);
+    expect((await permissions(chat))?.sort()).toEqual([...setupPermissions!].sort());
+    const onlyAutomations = await call(aliceAdmin, "PUT", policyPath, {
+      mode: "workspace_default",
+      excludedMcpServerIds: [],
+      firstPartyMcpPermissions: automationsOnly,
+      expectedVersion: await policyVersion(),
+    });
+    expect(onlyAutomations.status, JSON.stringify(onlyAutomations.json)).toBe(422);
+    expect(JSON.stringify(onlyAutomations.json)).toContain("can't use automation permissions");
+    expect((await permissions(chat))?.sort()).toEqual([...setupPermissions!].sort());
   });
 });
