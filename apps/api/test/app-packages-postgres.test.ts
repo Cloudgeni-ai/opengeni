@@ -1636,6 +1636,35 @@ function skilledPackage(version: string, skillLine: string): Record<string, unkn
   };
 }
 
+test("an automation with a schedule that can't be saved is reported with its reason", async () => {
+  const f = await fixture();
+  const manager = await f.person(f.target.id, [
+    ...PERMISSIONS,
+    "documents:manage",
+    "scheduled_tasks:manage",
+  ]);
+  const pkg = skilledPackage("1.0.0", "Version one.");
+  pkg.automations = [
+    ...(pkg.automations as unknown[]),
+    {
+      name: "Monthly summary",
+      prompt: "Summarize the board {{appId}}",
+      schedule: { type: "calendar", timeZone: "UTC", hour: 9, minute: 0, daysOfMonth: [1] },
+    },
+  ];
+  const installed = await f.install({ package: pkg }, manager);
+  expect(installed.status, installed.text).toBe(201);
+  expect(installed.json.installed.automations).toEqual(["Tidy the board"]);
+  expect(installed.json.notInstalled).toEqual([
+    {
+      part: "automation",
+      name: "Monthly summary",
+      reason:
+        "schedule.daysOfMonth: Schedules can't run on days of the month yet, so daysOfMonth can't be saved. Use daysOfWeek for a weekly schedule, or an interval.",
+    },
+  ]);
+});
+
 test("packages carry Skills and automations; updates show them, and go back", async () => {
   const f = await fixture();
   const manager = await f.person(f.target.id, [

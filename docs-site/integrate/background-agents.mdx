@@ -24,6 +24,8 @@ await og.createScheduledTask(workspaceId, {
 
 `agent` is optional; without it, runs use the workspace defaults ([Configure the agent](/integrate/configure-the-agent)). `runMode` picks a new session per run, one reusable session, or an existing session. Select tools by id from a workspace [OpenAPI Integration or MCP connection](/integrate/your-data#openapi-integration).
 
+A `calendar` schedule runs every day, or on the `daysOfWeek` you list. Schedules can't run on days of the month yet; a `daysOfMonth` value is refused with a 400.
+
 Manage tasks with `listScheduledTasks`, `updateScheduledTask`, `pauseScheduledTask`, `resumeScheduledTask`, `triggerScheduledTask`, and `deleteScheduledTask`.
 
 A task an API key creates has no owner: its runs use workspace connections and secrets only, and anyone who can manage automations may change it. A task created as a user (`asUser`) belongs to that user and runs with their accounts. A signed-in person can choose the first kind in the app with Runs as: The workspace (`runAs: "workspace"` on create).
