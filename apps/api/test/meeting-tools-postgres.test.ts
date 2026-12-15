@@ -26,6 +26,7 @@ import {
   saveRecordingNote,
   startRecordingLiveTrack,
   updateRecording,
+  updateRecordingSegments,
   updateRecordingSpeakers,
   type DbClient,
 } from "@opengeni/db";
@@ -1662,5 +1663,190 @@ describe("meeting tools", () => {
       link: `meeting:${pipeline}`,
       isError: false,
     });
+  });
+  test("meeting_update corrects misheard words in one line, exactly once, and only those", async () => {
+    if (!client) return;
+    const scope = await fixture();
+    const tools = toolsFor(scope.grantFor(scope.owner));
+    const meetingId = await scope.meeting({
+      title: "Site walk",
+      visibility: "workspace",
+      segments: [
+        { at: 0, label: "speaker_0", text: "We met Ingred at the site." },
+        { at: 5_000, label: "speaker_0", text: "Ingred said the crane comes Monday." },
+        { at: 12_000, label: "speaker_1", text: "Thanks." },
+        { at: 20_200, label: "speaker_0", text: "Kari will confirm." },
+        { at: 20_700, label: "speaker_1", text: "Kari agrees." },
+      ],
+    });
+    const read = await tools("meeting_read", { meetingId });
+    expect(read.transcript.version).toBe(1);
+    const [first, second] = ["speaker_0", "speaker_1"].map(
+      (label) =>
+        read.meeting.speakers.find((speaker: { label: string }) => speaker.label === label).name,
+    );
+    const edits = async () =>
+      await shared!.admin`
+        select segment_index, speaker_label, text from recording_segment_edits
+        where recording_id = ${meetingId} order by segment_index`;
+    const correct = async (
+      corrections: Array<{ at: string; words: string; correction: string }>,
+      transcriptVersion: number | null = 1,
+    ) =>
+      await tools("meeting_update", {
+        meetingId,
+        corrections,
+        ...(transcriptVersion === null ? {} : { transcriptVersion }),
+      });
+
+    // The version read is required, and a different one refuses.
+    expect(
+      await correct([{ at: "0:00", words: "met Ingred", correction: "met Ingrid" }], null),
+    ).toMatchObject({ isError: true, error: { code: "version_required" } });
+    expect(
+      await correct([{ at: "0:00", words: "met Ingred", correction: "met Ingrid" }], 2),
+    ).toMatchObject({
+      isError: true,
+      error: {
+        code: "version_changed",
+        message:
+          "The transcript is now version 1, not 2. Read the lines again with meeting_read and correct them there. Nothing was saved.",
+      },
+    });
+
+    // Words in the line twice name no place; the line comes back as it reads.
+    const line = `[0:00] ${first}: We met Ingred at the site. Ingred said the crane comes Monday.`;
+    expect(await correct([{ at: "0:00", words: "Ingred", correction: "Ingrid" }])).toEqual({
+      error: {
+        code: "words_ambiguous",
+        message:
+          '"Ingred" is in the line at 0:00 more than once. Include enough of the words around it that it occurs once. Nothing was saved.',
+      },
+      lines: [line],
+      isError: true,
+    });
+    // A stamp no line starts at points to the lines near it.
+    expect(await correct([{ at: "0:03", words: "Ingred", correction: "Ingrid" }])).toMatchObject({
+      isError: true,
+      error: { code: "line_not_found" },
+      lines: [
+        line,
+        `[0:12] ${second}: Thanks.`,
+        `[0:20] ${first}: Kari will confirm.`,
+        `[0:20] ${second}: Kari agrees.`,
+      ],
+    });
+    // Words across the two stored parts of a line are corrected part by part.
+    expect(
+      await correct([{ at: "0:00", words: "site. Ingred", correction: "site. Ingrid" }]),
+    ).toMatchObject({
+      isError: true,
+      error: { code: "words_span_segments" },
+      parts: ["We met Ingred at the site.", "Ingred said the crane comes Monday."],
+    });
+    // All or nothing: the second can't be placed, so the first isn't saved.
+    expect(
+      await correct([
+        { at: "0:00", words: "met Ingred", correction: "met Ingrid" },
+        { at: "0:12", words: "Thank you", correction: "Thanks" },
+      ]),
+    ).toMatchObject({
+      isError: true,
+      error: {
+        code: "words_not_found",
+        message: expect.stringContaining("Correction 2 of 2: "),
+      },
+      lines: [`[0:12] ${second}: Thanks.`],
+    });
+    expect(await edits()).toEqual([]);
+
+    // Placed once, only those words change, in that one segment.
+    expect(await correct([{ at: "0:00", words: "met Ingred", correction: "met Ingrid" }])).toEqual({
+      updated: true,
+      transcriptVersion: 1,
+      corrected: [
+        `[0:00] ${first}: We met Ingrid at the site. Ingred said the crane comes Monday.`,
+      ],
+      link: `meeting:${meetingId}`,
+      isError: false,
+    });
+    expect(await edits()).toEqual([
+      { segment_index: 0, speaker_label: null, text: "We met Ingrid at the site." },
+    ]);
+    // Two lines starting in one second: the words pick the line.
+    expect(await correct([{ at: "0:20", words: "Kari", correction: "Carrie" }])).toMatchObject({
+      isError: true,
+      error: { code: "words_ambiguous" },
+      lines: [`[0:20] ${first}: Kari will confirm.`, `[0:20] ${second}: Kari agrees.`],
+    });
+    expect(
+      (await correct([{ at: "0:20", words: "Kari agrees", correction: "Carrie agrees" }]))
+        .corrected,
+    ).toEqual([`[0:20] ${second}: Carrie agrees.`]);
+
+    // A colleague's correction since wins: the stale words are not found, and
+    // a correction of other words in that segment keeps theirs.
+    await updateRecordingSegments(client.db, {
+      ...scope.actor,
+      recordingId: meetingId,
+      edits: [{ segmentIndex: 1, text: "Ingrid said the crane comes Monday." }],
+    });
+    expect(
+      await correct([{ at: "0:00", words: "Ingred said", correction: "Ingrid said" }]),
+    ).toMatchObject({
+      isError: true,
+      error: { code: "words_not_found" },
+      lines: [`[0:00] ${first}: We met Ingrid at the site. Ingrid said the crane comes Monday.`],
+    });
+    expect(
+      (await correct([{ at: "0:05", words: "comes Monday", correction: "comes on Tuesday" }]))
+        .corrected,
+    ).toEqual([`[0:05] ${first}: Ingrid said the crane comes on Tuesday.`]);
+
+    // Read and search see the corrections; the speakers and notes are as they were.
+    const after = await tools("meeting_read", { meetingId });
+    expect(after.lines).toContain(
+      `[0:00] ${first}: We met Ingrid at the site. Ingrid said the crane comes on Tuesday.`,
+    );
+    expect(after.meeting.speakers.map((speaker: { name: string }) => speaker.name)).toEqual([
+      first,
+      second,
+    ]);
+    expect(await listRecordingNotes(client.db, { ...scope.actor, recordingId: meetingId })).toEqual(
+      [],
+    );
+    expect(
+      (await tools("meetings_search", { query: "Tuesday" })).meetings.map(
+        (meeting: { id: string }) => meeting.id,
+      ),
+    ).toEqual([meetingId]);
+
+    // Correcting words back restores what was transcribed: no correction is left.
+    await correct([{ at: "0:00", words: "met Ingrid", correction: "met Ingred" }]);
+    await correct([{ at: "0:20", words: "Carrie", correction: "Kari" }]);
+    expect((await edits()).map((edit) => edit.segment_index)).toEqual([1]);
+    // Words corrected to themselves change nothing.
+    expect(await correct([{ at: "0:12", words: "Thanks", correction: "Thanks" }])).toMatchObject({
+      updated: false,
+      corrected: [`[0:12] ${second}: Thanks.`],
+    });
+    // Words taken out leave one space, and a part is never left empty.
+    expect((await correct([{ at: "0:05", words: "the crane", correction: "" }])).corrected).toEqual(
+      [`[0:05] ${first}: Ingrid said comes on Tuesday.`],
+    );
+    expect(await correct([{ at: "0:12", words: "Thanks.", correction: " " }])).toMatchObject({
+      isError: true,
+      error: { code: "segment_emptied" },
+    });
+
+    // No finished transcript yet: nothing to correct.
+    const unheard = await scope.meeting({ visibility: "workspace" });
+    expect(
+      await tools("meeting_update", {
+        meetingId: unheard,
+        corrections: [{ at: "0:00", words: "a", correction: "b" }],
+        transcriptVersion: 1,
+      }),
+    ).toMatchObject({ isError: true, error: { code: "transcript_not_ready" } });
   });
 });

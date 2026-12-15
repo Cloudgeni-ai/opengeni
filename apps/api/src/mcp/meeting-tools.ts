@@ -29,6 +29,7 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
+  correctRecordingTranscriptWords,
   getRecording,
   getRecordingSearchDetails,
   getRecordingTranscriptPage,
@@ -57,6 +58,7 @@ import {
   type OwnRecordingWorkspace,
   type RecordingActor,
   type RecordingImageRecord,
+  type TranscriptWordCorrectionOutcome,
 } from "@opengeni/db";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import sharp from "sharp";
@@ -209,6 +211,32 @@ function decodeSearchCursor(value: string): { startedAt: Date; id: string } | nu
 
 function failure(json: JsonResult, code: string, message: string) {
   return { ...json({ error: { code, message } }), isError: true };
+}
+
+/** Transcript word corrections that could not be placed; nothing was saved. */
+class CorrectionRefused extends Error {
+  constructor(readonly outcome: Extract<TranscriptWordCorrectionOutcome, { ok: false }>) {
+    super(outcome.refusal);
+  }
+}
+
+/** Corrected or refused lines as meeting_read shows them. */
+function correctionLines(
+  outcome: TranscriptWordCorrectionOutcome,
+  lines: TranscriptWordCorrectionOutcome["lines"],
+): string[] {
+  const names = new Map(outcome.speakers.map((speaker) => [speaker.label, speakerName(speaker)]));
+  return lines.flatMap((line) =>
+    joinTurns(
+      line.map((segment) => ({
+        startMilliseconds: segment.startMilliseconds,
+        speaker: segment.speakerLabel
+          ? (names.get(segment.speakerLabel) ?? segment.speakerLabel)
+          : null,
+        text: segment.text,
+      })),
+    ).map(renderLine),
+  );
 }
 
 /** How a meeting is linked for the person in chat Markdown. */
@@ -752,7 +780,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_update",
     {
       description:
-        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, or name its speakers. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me; meeting_read's recordedByYou says whether they did.",
+        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, name its speakers, or correct misheard words in its transcript. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me; meeting_read's recordedByYou says whether they did. A word correction changes only those words in that one line, never its speaker or the notes, and correcting them back restores what was transcribed.",
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         title: z
@@ -787,6 +815,40 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           .describe(
             "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion. A name that matches exactly one person in the workspace's people directory is linked to that person.",
           ),
+        corrections: z
+          .array(
+            z.object({
+              at: z
+                .string()
+                .max(12)
+                .describe('The stamp of the line as meeting_read shows it, such as "12:31".'),
+              words: z
+                .string()
+                .min(1)
+                .max(1_000)
+                .describe(
+                  "The words to correct, exactly as the line reads now; they must occur in it once.",
+                ),
+              correction: z
+                .string()
+                .max(1_000)
+                .describe("What they should say; empty removes them."),
+            }),
+          )
+          .min(1)
+          .max(20)
+          .optional()
+          .describe(
+            "Misheard words to correct in the current transcript, each in the line at its stamp. All are saved or none: words not found once in the line, or changed by someone since, are refused with the line as it reads now.",
+          ),
+        transcriptVersion: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe(
+            "The transcript's version from meeting_read, required with corrections; they are refused when the meeting's transcript is no longer that version.",
+          ),
       },
     },
     async (request) => {
@@ -794,8 +856,38 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       if (request.title !== undefined && !title) {
         return failure(json, "invalid_title", "Give the meeting a name that isn't blank.");
       }
-      if (title === undefined && request.visibility === undefined && !request.speakers) {
-        return failure(json, "nothing_to_change", "Pass a title, a visibility or speakers.");
+      if (
+        title === undefined &&
+        request.visibility === undefined &&
+        !request.speakers &&
+        !request.corrections
+      ) {
+        return failure(
+          json,
+          "nothing_to_change",
+          "Pass a title, a visibility, speakers or corrections.",
+        );
+      }
+      const corrections: Array<{ atMilliseconds: number; words: string; correction: string }> = [];
+      if (request.corrections) {
+        if (request.transcriptVersion === undefined) {
+          return failure(
+            json,
+            "version_required",
+            "Pass transcriptVersion, the transcript's version from meeting_read, with corrections.",
+          );
+        }
+        for (const correction of request.corrections) {
+          const atMilliseconds = parseMeetingTimestamp(correction.at);
+          if (atMilliseconds === null) {
+            return failure(
+              json,
+              "invalid_time",
+              'Give each correction\'s at as the line\'s stamp, "m:ss" or "h:mm:ss".',
+            );
+          }
+          corrections.push({ ...correction, atMilliseconds });
+        }
       }
       const { who, recordedIn, readOnly } = await actorForMeeting(
         request.meetingId,
@@ -947,7 +1039,19 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
               : was.personId === null && was.name === assignment.name)
           );
         });
-        const { updated, named } = await deps.db.transaction(async (tx) => {
+        const { updated, named, corrected } = await deps.db.transaction(async (tx) => {
+          // Corrections first: one that can't be placed leaves everything as it was.
+          let words: Extract<TranscriptWordCorrectionOutcome, { ok: true }> | undefined;
+          if (corrections.length > 0) {
+            const outcome = await correctRecordingTranscriptWords(tx, {
+              ...who,
+              recordingId: recording.id,
+              versionNumber: request.transcriptVersion!,
+              corrections,
+            });
+            if (!outcome.ok) throw new CorrectionRefused(outcome);
+            words = outcome;
+          }
           const saved =
             renaming || resharing
               ? await updateRecording(tx, {
@@ -970,7 +1074,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
             const labels = new Set(assignments.map((assignment) => assignment.label));
             speakers = all.filter((speaker) => labels.has(speaker.label));
           }
-          return { updated: saved, named: speakers };
+          return { updated: saved, named: speakers, corrected: words };
         });
         // Truthful when it was already so: the same name, sharing or speakers.
         const changed =
@@ -980,6 +1084,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           (updated.sharedWorkspaceId ?? null) !== (recording.sharedWorkspaceId ?? null) ||
           JSON.stringify(updated.reachWorkspaceIds ?? null) !==
             JSON.stringify(recording.reachWorkspaceIds ?? null) ||
+          (corrected?.changedSegments ?? 0) > 0 ||
           (named ?? []).some((speaker) => {
             const was = before.get(speaker.label);
             return (
@@ -1004,9 +1109,32 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
                 })),
               }
             : {}),
+          ...(corrected
+            ? {
+                transcriptVersion: corrected.version.versionNumber,
+                corrected: correctionLines(corrected, corrected.lines),
+              }
+            : {}),
           link: meetingLink(recording.id),
         });
       } catch (error) {
+        if (error instanceof CorrectionRefused) {
+          return correctionRefused(
+            error.outcome,
+            request.corrections ?? [],
+            request.transcriptVersion,
+          );
+        }
+        if (
+          (error instanceof RecordingNotFoundError && error.message === "Transcript not found") ||
+          (error instanceof RecordingConflictError && error.code === "transcript_not_ready")
+        ) {
+          return failure(
+            json,
+            "transcript_not_ready",
+            "This meeting has no finished transcript yet; correct its words once it has.",
+          );
+        }
         if (error instanceof RecordingNotFoundError && error.message === "Person not found") {
           return failure(
             json,
@@ -1030,6 +1158,60 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       "not_owner",
       "Only the person who recorded this meeting can share it or make it Only me.",
     );
+  }
+
+  /** Why corrections were refused, with the lines as they read now; nothing was saved. */
+  function correctionRefused(
+    outcome: Extract<TranscriptWordCorrectionOutcome, { ok: false }>,
+    asked: ReadonlyArray<{ at: string; words: string }>,
+    askedVersion: number | undefined,
+  ) {
+    const fix = asked[outcome.correction];
+    const quoted = JSON.stringify(fix?.words ?? "");
+    const at = fix?.at ?? "";
+    const message = (() => {
+      switch (outcome.refusal) {
+        case "version_changed":
+          return `The transcript is now version ${outcome.version.versionNumber}, not ${askedVersion}. Read the lines again with meeting_read and correct them there.`;
+        case "line_not_found":
+          return `No line starts at ${at}. Give the stamp of the line as meeting_read shows it; lines starting near it are below.`;
+        case "words_not_found":
+          return `${quoted} is not in the line at ${at}. It reads as below now (someone may have corrected it since); pass the words exactly as it reads.`;
+        case "words_ambiguous":
+          return `${quoted} is in the line at ${at} more than once. Include enough of the words around it that it occurs once.`;
+        case "words_span_segments":
+          return `${quoted} runs across two parts of the line at ${at}, which are corrected separately. Correct the words in each part (below) as two corrections.`;
+        case "segment_emptied":
+          return `Correcting ${quoted} would leave a part of the line at ${at} with no words. Correct it to something instead.`;
+      }
+    })();
+    const which =
+      asked.length > 1 ? `Correction ${outcome.correction + 1} of ${asked.length}: ` : "";
+    return {
+      ...json({
+        error: {
+          code: outcome.refusal,
+          message: `${which}${message} Nothing was saved.`,
+        },
+        ...(outcome.lines.length > 0
+          ? {
+              lines: correctionLines(outcome, outcome.lines),
+              ...(outcome.refusal === "words_span_segments"
+                ? {
+                    parts: [
+                      ...new Map(
+                        outcome.lines
+                          .flat()
+                          .map((segment) => [segment.index, segment.text.trim()] as const),
+                      ).values(),
+                    ],
+                  }
+                : {}),
+            }
+          : {}),
+      }),
+      isError: true,
+    };
   }
 
   /** The one person in the meeting's people directory with this name, if exactly one. */
