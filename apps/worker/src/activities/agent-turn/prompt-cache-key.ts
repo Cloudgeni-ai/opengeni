@@ -6,10 +6,12 @@ import { acceptsPromptCacheKeyForTurn } from "./codex";
 
 /**
  * GPT-5.6 and later model ids, including every GPT-6.x (an optional date or
- * other suffix after the variant is allowed). On these models OpenAI and Azure
- * OpenAI route prompt caches themselves and `prompt_cache_key` only separates
- * cache accounting: requests under different keys never share a cached
- * prefix. Earlier models use the key as a routing hint with a per-key
+ * other suffix after the variant is allowed). OpenAI's prompt-caching guide
+ * says that on these models the key is not needed to optimize caching and
+ * `prompt_cache_key` only separates cache accounting: requests under
+ * different keys never share a cached prefix. Production data from the
+ * registry azure-sol route, which sends no key, shows no cache loss up to 70
+ * requests a minute. Earlier models use the key as a routing hint with a per-key
  * throughput limit, so they are deliberately excluded. Unrecognized ids (for
  * example an Azure deployment with a custom name) are excluded too, which
  * keeps their per-session key.

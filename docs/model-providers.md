@@ -134,8 +134,10 @@ Hosted GPT image generation is attached only for reviewed built-in models on
 `prompt_cache_key` on the built-in route: for GPT-5.6 and later model ids
 (`gpt-5.6-*`, `gpt-6*` and later, matched on the upstream model id), the key
 is a versioned SHA-256 of the workspace id. On these models OpenAI and Azure
-OpenAI route caches themselves and the key only separates cache accounting:
-requests under different keys never share a cached prefix. A per-session key
+OpenAI's prompt-caching guide says the key is not needed to optimize caching and
+only separates cache accounting: requests under different keys never share a
+cached prefix. Production data from a GPT-6.1 Azure route that sends no key
+shows no cache loss up to 70 requests a minute. A per-session key
 therefore made every new session write its whole prompt again, even when the
 workspace had just cached the same tools and instructions. With the workspace
 key, a workspace's sessions can read each other's cached prefix. Different

@@ -1915,10 +1915,11 @@ const SettingsSchema = z.object({
   // reasoning continuity without depending on provider-side storage.
   openaiReasoningEncryptedContent: EnvBoolean.default(true),
   // prompt_cache_key scope on the built-in OpenAI/Azure route for GPT-5.6 and
-  // later models. On those models the key only separates cache accounting
-  // (OpenAI routes caches itself), so a per-session key keeps every new
-  // session from reading a prefix the workspace's other sessions already
-  // cached. "workspace" sends a one-way hash of the workspace id; "session"
+  // later models. OpenAI's guide says the key is not needed to optimize
+  // caching on those models and only separates cache accounting, so a
+  // per-session key keeps every new session from reading a prefix the
+  // workspace's other sessions already cached. "workspace" sends a one-way
+  // hash of the workspace id; "session"
   // restores the session id. Older models, registry, Codex and Claude routes
   // always keep their existing keys.
   openaiPromptCacheKeyScope: z.enum(["workspace", "session"]).default("workspace"),

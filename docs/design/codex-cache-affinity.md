@@ -348,11 +348,12 @@ This supersedes the October 22 decision for the built-in OpenAI/Azure route on
 GPT-5.6 and later models only. Earlier models, the Codex affinity header, and
 the registry, Codex and Claude routes are unchanged.
 
-- On GPT-5.6 and later, OpenAI and Azure OpenAI route prompt caches
-  automatically; OpenAI's prompt-caching guide says the key is not needed to
-  optimize caching. `prompt_cache_key` only separates cache accounting, so
-  requests under different keys never share a cached prefix. A per-session key
-  makes every new session write the shared tools-and-instructions prefix again.
+- OpenAI's prompt-caching guide says that on GPT-5.6 and later the key is not
+  needed to optimize caching and only separates cache accounting, so requests
+  under different keys never share a cached prefix. Production data from the
+  registry azure-sol route, which sends no key, shows no cache loss up to 70
+  requests a minute (below). A per-session key makes every new session write
+  the shared tools-and-instructions prefix again.
 - On those models the built-in route sends one key per workspace:
   `sha256(JSON.stringify(["opengeni-prompt-cache-workspace-v1", workspaceId]))`
   in hex (`apps/worker/src/activities/agent-turn/prompt-cache-key.ts`). Keys
@@ -365,15 +366,16 @@ the registry, Codex and Claude routes are unchanged.
 Why this does not repeat the account cohort (#5161, reverted by #5179): that
 cohort shared one key across an account on models where OpenAI routes by key
 and advises about 15 requests per minute per key, so a busy key could overflow
-to cold machines and lose long sessions' cached history. On GPT-5.6 and later
-the key does not route. The registry azure-sol route (gpt-6.1-sol) sends no
-key at all; its cached share by provider-wide request rate in 5-minute windows
-was 92.1% under 5 rpm (495M input tokens), 93.2% at 5–10 rpm (301M), 95.3% at
-10–15 rpm (139M), 91.8% at 15–30 rpm (46M) and 95.9% above 30 rpm (48M, peak
-70 rpm). Caching does not degrade above 15 rpm. One workspace key on the
-built-in route peaks well below these rates: the busiest built-in workspace
-reached 12 rpm, and two customer workspaces burst to 49 and 35 rpm, all in
-short sessions.
+to cold machines and lose long sessions' cached history. For GPT-5.6 and later,
+OpenAI's guide says the key is not needed to optimize caching and only
+separates cache accounting, and production data agrees: the registry azure-sol
+route (gpt-6.1-sol) sends no key at all, and its cached share by provider-wide
+request rate in 5-minute windows was 92.1% under 5 rpm (495M input tokens),
+93.2% at 5–10 rpm (301M), 95.3% at 10–15 rpm (139M), 91.8% at 15–30 rpm (46M)
+and 95.9% above 30 rpm (48M, peak 70 rpm). There is no cache loss up to 70
+requests a minute. One workspace key on the built-in route peaks well below
+these rates: the busiest built-in workspace reached 12 rpm, and two customer
+workspaces burst to 49 and 35 rpm, all in short sessions.
 
 Evidence (production, seven days, from `opengeni_model_tokens_total` and usage
 facts, excluding session-title calls and prompts under 1,024 tokens; warm
@@ -381,7 +383,7 @@ means a cost per token under 0.05 micro-USD, where cold first calls sit at
 about 0.14–0.15):
 
 - Customers: 705 first calls, 0.3% warm; 30 later calls, 70% warm.
-- The synthetic uptime prober: 12,584 first calls, 0% warm; 2,213 later calls,
+- The synthetic uptime prober: 12,588 first calls, 0% warm; 2,213 later calls,
   99.9% warm.
 - The built-in route overall: 260M input tokens, 15% cached and 84% cache
   writes. Expected saving about $110/month in production and $11/month in
@@ -390,9 +392,25 @@ about 0.14–0.15):
 Later calls are already warm; the waste is the first call of every new
 session.
 
-Watch after release: the built-in route's first-call warm share should rise
-from about 0% toward the registry route's level, and its later-call warm share
-must stay at about 99.9% for the prober and must not fall for customers. Any
-drop means setting `OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`. Known
-effect: the prober's first calls become warm, so its first-call latency no
-longer reflects a brand-new workspace's cold first call.
+Who the saving comes from: the synthetic uptime prober's first calls cost
+$29.32 a week (12,588 calls, 212.5M tokens); customers' first calls cost $0.38
+a week (705 calls, 2.5M tokens). About 95% of first calls, and nearly all of
+the roughly $110 a month, is the prober's monitoring traffic. The customer
+share is about $1–2 a month today and grows with built-in route usage.
+
+Prober effect, accepted: with a workspace key the prober's first calls turn
+warm, so it stops measuring the cold first call a brand-new customer gets. The
+prober checks availability and end-to-end turn latency, and a brand-new
+workspace's first session is still cold, so the cold first-call path stays
+observable in customer traffic and in the per-call cache metrics. The prober
+is not changed.
+
+Watch after release:
+
+- Primary: the prober's later-call warm share (2,213 calls a week, 99.9% warm
+  before) must not fall.
+- Secondary: customers' later-call warm share (about 30 calls a week, 70%
+  warm) is too small to detect a drop on its own.
+- Expected: the built-in route's first-call warm share rises from about 0%.
+
+Rollback: set `OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`.
