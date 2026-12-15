@@ -366,9 +366,10 @@ background commands held as retained processes on the box, and a compute
 sandbox holds its commands through its own agent instead; keeping the files
 fresh would also mean sending that agent requests on a timer, and every request
 wakes a sleeping sandbox ([compute backend](compute-backend.md)). So on compute
-the turn removes the files at turn end: a background command keeps running, but
-its Azure or GCP sign-in stops working soon after. Do cloud work that needs the
-identity inside the turn.
+the turn removes the files at turn end: a background command keeps running and
+can use access tokens it already obtained until they expire, but it can no
+longer refresh its Azure or GCP sign-in. Do cloud work that needs the identity
+inside the turn.
 AWS keys are not renewed after the turn: a background process keeps the keys it
 started with until they expire.
 
