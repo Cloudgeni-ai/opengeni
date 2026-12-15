@@ -2166,26 +2166,36 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     }).then(() => {
       state.edited = true;
     });
-    const deadline = Date.now() + 10_000;
-    while (!state.edited) {
-      if (Date.now() > deadline) throw new Error("the edit neither polled nor finished in 10 s");
-      // The edit's own backend: in this database, holding this workspace's
-      // session-tenancy lock (which an allowance mutation takes before its
-      // command), and sleeping in the command's poll.
-      const [polling] = await shared.admin`with k as (
-          select hashtextextended(${`session-tenancy:${scope.workspaceId}`}, 0) as key)
-        select count(*)::int as n from pg_stat_activity a, k
-        where a.datname=current_database() and a.wait_event='PgSleep'
-          and a.query like '%usage_allowance_command%' and a.pid<>pg_backend_pid()
-          and exists (select 1 from pg_locks l where l.pid=a.pid and l.locktype='advisory'
-            and l.granted and l.database=(select oid from pg_database where datname=current_database())
-            and l.objsubid=1 and l.classid=((k.key>>32)&4294967295)::oid
-            and l.objid=(k.key&4294967295)::oid)`;
-      if (polling!.n > 0) break;
-      await Bun.sleep(5);
+    let editedBeforeCommit = false;
+    let failed = true;
+    try {
+      const deadline = Date.now() + 10_000;
+      while (!state.edited) {
+        if (Date.now() > deadline) throw new Error("the edit neither polled nor finished in 10 s");
+        // The edit's own backend: in this database, holding this workspace's
+        // session-tenancy lock (which an allowance mutation takes before its
+        // command), and sleeping in the command's poll.
+        const [polling] = await shared.admin`with k as (
+            select hashtextextended(${`session-tenancy:${scope.workspaceId}`}, 0) as key)
+          select count(*)::int as n from pg_stat_activity a, k
+          where a.datname=current_database() and a.wait_event='PgSleep'
+            and a.query like '%usage_allowance_command%' and a.pid<>pg_backend_pid()
+            and exists (select 1 from pg_locks l where l.pid=a.pid and l.locktype='advisory'
+              and l.granted and l.database=(select oid from pg_database where datname=current_database())
+              and l.objsubid=1 and l.classid=((k.key>>32)&4294967295)::oid
+              and l.objid=(k.key&4294967295)::oid)`;
+        if (polling!.n > 0) break;
+        await Bun.sleep(5);
+      }
+      editedBeforeCommit = state.edited;
+      failed = false;
+    } finally {
+      // Even when the edit blocks instead of polling: end the settlement, so
+      // its transaction never outlives the test and the edit it holds up can
+      // finish, then wait for the edit before the failure surfaces.
+      await commitUsage();
+      if (failed) await within(10_000, editing).catch(() => undefined);
     }
-    const editedBeforeCommit = state.edited;
-    await commitUsage();
     await within(10_000, editing);
     // Main: the grant waited for the settlement's lock, so the usage counted
     // at its settlement, before the expiry, and left the new grant alone.
