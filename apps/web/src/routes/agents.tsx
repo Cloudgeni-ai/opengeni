@@ -33,6 +33,12 @@ import {
   type AgentBrainPromptModelPreference,
 } from "@/lib/agent-brain-prompt-model";
 import { agentSetupModelPreferences, agentSetupReturnHref } from "@/lib/agent-setup-model";
+import {
+  describedSetupReturnPath,
+  newAgentSetupResumeKey,
+  readAgentSetupResume,
+  saveAgentSetupResume,
+} from "@/lib/agent-setup-resume";
 import { useAgentBrainPromptCatalog } from "@/routes/agent-brain-prompt";
 
 /** Detail pages draw their own 960px frame, back link and padding. */
@@ -61,13 +67,16 @@ export function AgentsRoute({ workspaceId }: { workspaceId: string }) {
 export function AgentSetupRoute({
   workspaceId,
   templateKey,
-  describe,
+  describe: describeParam,
+  resumeKey,
   launchModel,
   launchEffort,
 }: {
   workspaceId: string;
   templateKey?: string | undefined;
   describe?: string | undefined;
+  /** A described setup coming back from Connect (agent-setup-resume.ts). */
+  resumeKey?: string | undefined;
   /** The credits model (and effort) an onboarding checkout returned with. */
   launchModel?: string | undefined;
   launchEffort?: string | undefined;
@@ -75,6 +84,25 @@ export function AgentSetupRoute({
   const context = useAppContext();
   const navigate = useNavigate();
   const catalog = useAgentBrainPromptCatalog(workspaceId);
+  const describe = useMemo(
+    () =>
+      describeParam ??
+      (resumeKey && !templateKey ? readAgentSetupResume(workspaceId, resumeKey) : undefined),
+    [describeParam, resumeKey, templateKey, workspaceId],
+  );
+  // A description too long for Connect's return link waits in this tab under this key.
+  const connectResumeKey = useMemo(() => resumeKey ?? newAgentSetupResumeKey(), [resumeKey]);
+  const describedReturn = useMemo(
+    () =>
+      templateKey
+        ? null
+        : describedSetupReturnPath(
+            agentSetupHref(workspaceId, { describe: describe ?? "" }),
+            workspaceId,
+            connectResumeKey,
+          ),
+    [templateKey, describe, workspaceId, connectResumeKey],
+  );
   const [chosenModel, setChosenModel] = useState<{
     workspaceId: string;
     preference: AgentBrainPromptModelPreference | null;
@@ -106,13 +134,12 @@ export function AgentSetupRoute({
   // Connect on the setup card: the usual sign-in, then back to this setup.
   const connect = useSetupConnect(
     workspaceId,
-    agentSetupReturnHref(
-      agentSetupHref(
-        workspaceId,
-        templateKey ? { template: templateKey } : { describe: describe ?? "" },
-      ),
-      { model: launchModel, effort: launchEffort },
-    ),
+    describedReturn
+      ? describedReturn.path
+      : agentSetupReturnHref(agentSetupHref(workspaceId, { template: templateKey ?? "" }), {
+          model: launchModel,
+          effort: launchEffort,
+        }),
     "Agent setup",
     () => window.location.reload(),
   );
@@ -180,7 +207,9 @@ export function AgentSetupRoute({
         describe={describe}
         startChat={startChat}
         startUnavailable={unavailable}
-        onConnect={(tool) =>
+        onConnect={(tool) => {
+          if (describedReturn?.resume && describe)
+            saveAgentSetupResume(workspaceId, connectResumeKey, describe);
           void connect({
             provider: tool.key,
             name: tool.name,
@@ -191,8 +220,8 @@ export function AgentSetupRoute({
             canConnect: tool.canConnect === true,
             catalogItemId: tool.capabilityId ?? null,
             connectVia: tool.connectVia ?? null,
-          })
-        }
+          });
+        }}
       />
     </ContentPage>
   );

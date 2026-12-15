@@ -1038,7 +1038,9 @@ should do" box, then the Ready-made cards). Code:
   this page, also for the GitHub App's install) where the app can connect it, else **Not connected** for the
   chat's Connect card. The card's choices are kept in the tab
   (`sessionStorage`, for an hour) through that sign-in, and cleared when the
-  chat starts. Connecting turns nothing on.
+  chat starts. A description too long for the return link (512 characters)
+  waits in the tab too, and the sign-in comes back to `?resume=<key>`
+  (`apps/web/src/lib/agent-setup-resume.ts`). Connecting turns nothing on.
   At most 20 tools: past that, the switches that are off can't be turned
   on and the card says so. Tools are optional: with none, the chat is an
   ordinary chat that works from what the person shares.

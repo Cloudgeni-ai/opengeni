@@ -1198,7 +1198,7 @@ const workspaceAgentSetupRoute = createRoute({
   path: "agents/setup",
   validateSearch: (
     search: Record<string, unknown>,
-  ): { template?: string; describe?: string; model?: string; effort?: string } => {
+  ): { template?: string; describe?: string; resume?: string; model?: string; effort?: string } => {
     if (typeof search.template === "string" && AGENT_TEMPLATE_KEY.test(search.template)) {
       // An onboarding checkout returns with the credits model it paid for;
       // the setup chat uses it only while the workspace can run it.
@@ -1212,6 +1212,9 @@ const workspaceAgentSetupRoute = createRoute({
     }
     if (typeof search.describe === "string" && search.describe.trim())
       return { describe: search.describe.slice(0, 2000) };
+    // A described setup back from Connect; its description waits in this tab.
+    if (typeof search.resume === "string" && /^[A-Za-z0-9_-]{8,64}$/u.test(search.resume))
+      return { resume: search.resume };
     return {};
   },
   component: AgentSetup,
@@ -2011,12 +2014,13 @@ function AgentNew() {
 
 function AgentSetup() {
   const { workspaceId } = workspaceAgentSetupRoute.useParams();
-  const { template, describe, model, effort } = workspaceAgentSetupRoute.useSearch();
+  const { template, describe, resume, model, effort } = workspaceAgentSetupRoute.useSearch();
   return (
     <LazyAgentSetupRoute
       workspaceId={workspaceId}
       templateKey={template}
       describe={describe}
+      resumeKey={resume}
       launchModel={model}
       launchEffort={effort}
     />
