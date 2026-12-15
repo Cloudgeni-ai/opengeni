@@ -170,15 +170,22 @@ export function githubRepositoryReferencesInText(
   const elsewhere: Array<[number, number]> = [];
   const inside = (spans: Array<[number, number]>, at: number) =>
     spans.some(([start, end]) => at >= start && at < end);
-  for (const match of text.matchAll(URL_IN_TEXT)) {
-    const at = match.index ?? 0;
+  const urls = new RegExp(URL_IN_TEXT.source, URL_IN_TEXT.flags);
+  for (let match = urls.exec(text); match; match = urls.exec(text)) {
+    const at = match.index;
     const closer = LINK_CLOSERS[text[at - 1] ?? ""];
-    const closed = closer === undefined ? -1 : closingIndex(match[0], closer);
+    // A link its opener closes (a Markdown destination, `<link>`, a quoted
+    // link) is everything up to that closer, commas and brackets included.
+    const run = /^\S*/u.exec(text.slice(at))![0];
+    const closed = closer === undefined ? -1 : closingIndex(run, closer);
     // The whole link: up to where its opener closes, or the next whitespace.
-    const whole = closed < 0 ? match[0] : match[0].slice(0, closed);
-    const end = whole.search(LINK_END);
+    const whole = closed < 0 ? match[0] : run.slice(0, closed);
+    // In prose, a bracket or quote ends the link; a closed link keeps them.
+    const end = closed < 0 ? whole.search(LINK_END) : -1;
     // Trailing sentence punctuation is not part of the link.
     const link = (end < 0 ? whole : whole.slice(0, end)).replace(/[.,;:!?]+$/u, "");
+    // Scanning goes on after the closer, so a link right after it is found.
+    if (closed >= 0) urls.lastIndex = at + Math.max(whole.length, 1);
     const path = githubLinkPath(link);
     if (path === null) {
       elsewhere.push([at, at + whole.length]);

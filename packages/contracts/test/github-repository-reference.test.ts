@@ -211,6 +211,27 @@ describe("githubRepositoryReferencesInText", () => {
         10,
       ).map((r) => r.key),
     ).toEqual(["acme/real"]);
+    // Right after a closed foreign link, a trailing-dot host or a port still names its repository.
+    expect(
+      githubRepositoryReferencesInText(
+        "[docs](https://example.com/guide),[repo](https://github.com./acme/widget) and [d](https://example.com/g),[r](https://github.com:443/acme/port)",
+        10,
+      ).map((r) => r.key),
+    ).toEqual(["acme/widget", "acme/port"]);
+    // Commas inside a Markdown destination don't split it.
+    expect(
+      githubRepositoryReferencesInText(
+        "[compare](https://example.com/compare?urls=https://example.com/a,https://github.com/acme/widget)",
+        10,
+      ),
+    ).toEqual([]);
+    // A branch with parentheses keeps them inside a Markdown destination.
+    expect(
+      githubRepositoryReferencesInText(
+        "[branch](https://github.com/acme/widget/tree/feature(foo))",
+        10,
+      ).map((r) => [r.key, r.tree]),
+    ).toEqual([["acme/widget", "feature(foo)"]]);
     // A branch link keeps its ref.
     expect(
       githubRepositoryReferencesInText("https://github.com/acme/app/tree/release/2026", 10).map(
