@@ -769,6 +769,35 @@ const SettingsSchema = z.object({
   temporalTlsRootCaCertificateBase64: z.string().optional(),
   temporalTlsClientCertificateBase64: z.string().optional(),
   temporalTlsClientPrivateKeyBase64: z.string().optional(),
+  // Which engine coordinates session loops, turn dispatch, background jobs and
+  // user schedules. `temporal` (the default) keeps today's behaviour exactly.
+  // `postgres` runs the Postgres-native coordinator, turn dispatch, pg-boss jobs
+  // and next_fire_at schedules; Temporal is then optional (docs/postgres-orchestrator.md).
+  orchestrator: z.enum(["temporal", "postgres"]).default("temporal"),
+  // Whether this process also runs the other engine so work it still owns can
+  // finish (cutover and rollback). `auto`: with `postgres`, drain Temporal when
+  // OPENGENI_TEMPORAL_HOST is set; with `temporal`, drain Postgres only once the
+  // Postgres engine has been used on this database (a durable marker row).
+  orchestratorDrain: z.enum(["auto", "true", "false"]).default("auto"),
+  // Postgres engine: a running turn whose worker did not renew its lease for
+  // this long is declared lost and recovered (Temporal's heartbeatTimeout
+  // analogue). Runners renew every 10 s; the sweeper also waits until it has
+  // had healthy database access this long, so a database outage does not
+  // declare live turns lost.
+  orchestratorTurnLeaseMs: z.coerce.number().int().min(15_000).max(600_000).default(60_000),
+  // Postgres engine: session loops one control process runs at once. A loop
+  // whose turn runs gives its slot back until the turn settles, so this caps
+  // sessions being decided, not running turns.
+  orchestratorMaxSessionLoops: z.coerce.number().int().min(1).max(10_000).default(512),
+  // Postgres engine: connections of its own pool in a control worker and in a
+  // turn worker (claims, lease renewals, dispatch, sweeps, hint flushes;
+  // pg-boss and activities keep the shared pool), opened on demand. Each
+  // counts against max_connections. A control worker's session loops need
+  // about 10 (docs/postgres-orchestrator.md, "Benchmark").
+  orchestratorControlPoolMax: z.coerce.number().int().min(1).max(100).default(10),
+  orchestratorTurnPoolMax: z.coerce.number().int().min(1).max(100).default(3),
+  // True when OPENGENI_TEMPORAL_HOST was set explicitly (not the built-in default).
+  temporalHostConfigured: EnvBoolean.default(false),
   startupDependencyRetryAttempts: z.coerce.number().int().positive().default(30),
   startupDependencyRetryInitialDelayMs: z.coerce.number().int().positive().default(1000),
   startupDependencyRetryMaxDelayMs: z.coerce.number().int().positive().default(5000),
@@ -936,6 +965,11 @@ const SettingsSchema = z.object({
   // search answers with no results and the API never contacts the registry;
   // the stored catalog and configured connections are unaffected.
   mcpRegistryDiscoveryEnabled: EnvBoolean.default(true),
+  // Keep remote MCP servers' tool lists across turns in each worker, keyed by
+  // workspace, person, server configuration and the exact credential used, for
+  // at most ten minutes (refreshed in the background after one). Off, every
+  // turn lists every remote server live, as before.
+  mcpToolListCacheEnabled: EnvBoolean.default(true),
   // Optional independent beta-channel pointer. When unset, the beta update
   // manifest route is unavailable rather than silently serving stable.
   agentBetaVersion: z
@@ -1885,6 +1919,15 @@ const SettingsSchema = z.object({
   // so request reasoning.encrypted_content and send it back with each call:
   // reasoning continuity without depending on provider-side storage.
   openaiReasoningEncryptedContent: EnvBoolean.default(true),
+  // prompt_cache_key scope on the built-in OpenAI/Azure route for GPT-5.6 and
+  // later models. OpenAI's guide says the key is not needed to optimize
+  // caching on those models and only separates cache accounting, so a
+  // per-session key keeps every new session from reading a prefix the
+  // workspace's other sessions already cached. "workspace" sends a one-way
+  // hash of the workspace id; "session"
+  // restores the session id. Older models, registry, Codex and Claude routes
+  // always keep their existing keys.
+  openaiPromptCacheKeyScope: z.enum(["workspace", "session"]).default("workspace"),
   // Model-call retry budget for transient provider failures (429s and friends).
   // The openai client default of 2 retries is too small for sustained TPM
   // backpressure during long autonomous runs.
@@ -4660,6 +4703,30 @@ export const RegistryProviderKind = z.enum([
 ]);
 export type RegistryProviderKind = z.infer<typeof RegistryProviderKind>;
 
+/**
+ * Kinds only a tenant's own connection adds (a workspace's or an
+ * organization's), never a deployment catalog. Their models are ids under the
+ * overlay's reserved provider namespace.
+ */
+const TENANT_OVERLAY_PROVIDER_KINDS: ReadonlySet<string> = new Set<RegistryProviderKind>([
+  "vercel-gateway-workspace",
+  "vercel-gateway-organization",
+  "direct-openai-workspace",
+  "direct-azure-workspace",
+  "direct-compatible-workspace",
+  "direct-openai-organization",
+  "direct-azure-organization",
+  "direct-compatible-organization",
+  "openrouter-workspace",
+  "openrouter-organization",
+  "opper-workspace",
+  "opper-organization",
+  "anthropic-organization",
+  "claude-subscription-organization",
+  "anthropic-workspace",
+  "claude-subscription-workspace",
+]);
+
 /** A single model exposed by a registry provider. */
 const ModelLogoUrlSchema = z
   .string()
@@ -7308,6 +7375,13 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     temporalTlsClientCertificateBase64: optional("OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64"),
     temporalTlsClientPrivateKeyBase64: optional("OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64"),
+    orchestrator: optional("OPENGENI_ORCHESTRATOR"),
+    orchestratorDrain: optional("OPENGENI_ORCHESTRATOR_DRAIN"),
+    orchestratorTurnLeaseMs: optional("OPENGENI_ORCHESTRATOR_TURN_LEASE_MS"),
+    orchestratorMaxSessionLoops: optional("OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS"),
+    orchestratorControlPoolMax: optional("OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX"),
+    orchestratorTurnPoolMax: optional("OPENGENI_ORCHESTRATOR_TURN_POOL_MAX"),
+    temporalHostConfigured: optional("OPENGENI_TEMPORAL_HOST") ? "true" : undefined,
     startupDependencyRetryAttempts: optional("OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS"),
     startupDependencyRetryInitialDelayMs: optional(
       "OPENGENI_STARTUP_DEPENDENCY_RETRY_INITIAL_DELAY_MS",
@@ -7363,6 +7437,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     desktopStableVersion: optional("OPENGENI_DESKTOP_STABLE_VERSION"),
     desktopReleaseLookupEnabled: optional("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED"),
     mcpRegistryDiscoveryEnabled: optional("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED"),
+    mcpToolListCacheEnabled: optional("OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED"),
     agentAutoUpdate: optional("OPENGENI_AGENT_AUTO_UPDATE"),
     productAccessMode: optional("OPENGENI_PRODUCT_ACCESS_MODE"),
     billingMode: optional("OPENGENI_BILLING_MODE"),
@@ -7615,6 +7690,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     openaiResponsesTransport: optional("OPENGENI_OPENAI_RESPONSES_TRANSPORT"),
     openaiProviderItemIds: optional("OPENGENI_OPENAI_PROVIDER_ITEM_IDS"),
     openaiReasoningEncryptedContent: optional("OPENGENI_OPENAI_REASONING_ENCRYPTED_CONTENT"),
+    openaiPromptCacheKeyScope: optional("OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE"),
     openaiMaxRetries: optional("OPENGENI_OPENAI_MAX_RETRIES"),
     webSearchEnabled: optional("OPENGENI_WEB_SEARCH_ENABLED"),
     webSearchProvider: optional("OPENGENI_WEB_SEARCH_PROVIDER"),
@@ -9523,7 +9599,37 @@ function configuredRegistryProviders(settings: Settings): InternalRegistryProvid
     : null;
   if (opper) injected.push(opper);
   injected.push(...bedrockRegistryProviders(settings));
-  return injected;
+  return yieldToTenantOverlays(injected);
+}
+
+/**
+ * A tenant overlay owns the ids in its provider namespace. Catalog validation
+ * reserves only provider ids, so a valid catalog may still name such an id as
+ * one of its own models or aliases; while the tenant's connection is present,
+ * that catalog model or alias yields to it (for routing and pricing alike)
+ * instead of colliding. Registries without an overlay are returned unchanged.
+ */
+function yieldToTenantOverlays(providers: InternalRegistryProvider[]): InternalRegistryProvider[] {
+  const overlayIds = new Set(
+    providers
+      .filter((provider) => TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind))
+      .flatMap((provider) => provider.models.map((model) => model.id)),
+  );
+  if (overlayIds.size === 0) return providers;
+  return providers.map((provider) =>
+    TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind)
+      ? provider
+      : {
+          ...provider,
+          models: provider.models
+            .filter((model) => !overlayIds.has(model.id))
+            .map((model) =>
+              model.aliases?.some((alias) => overlayIds.has(alias))
+                ? { ...model, aliases: model.aliases.filter((alias) => !overlayIds.has(alias)) }
+                : model,
+            ),
+        },
+  );
 }
 
 const BEDROCK_GEO_LABELS: Record<string, string> = {
@@ -12252,7 +12358,9 @@ function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, re
   const models = configuredModels(graphSettings);
   const byProvider = new Map<string, ConfiguredModel[]>();
   for (const model of models) {
-    byProvider.set(model.providerId, [...(byProvider.get(model.providerId) ?? []), model]);
+    const group = byProvider.get(model.providerId);
+    if (group) group.push(model);
+    else byProvider.set(model.providerId, [model]);
   }
   // A reference names the model on the same provider by id, then alias, then
   // a unique upstream id. Anything else is ignored.
@@ -14319,6 +14427,42 @@ export function environmentsEncryptionKeyBytes(settings: Settings): Uint8Array |
     );
   }
   return new Uint8Array(decoded);
+}
+
+export type OrchestratorBackend = "temporal" | "postgres";
+
+/**
+ * Which orchestration engines one process runs. `primary` receives all new
+ * work that has no recorded owner and is the migration target. The other
+ * engine runs only to drain work it still owns. `postgresDrainNeedsMarker`
+ * means the Postgres engine starts only once the durable cutover marker
+ * exists (it was used on this database before). Opengeni's worker and API
+ * read it at startup and every 30 s while it is absent, and start the
+ * Postgres engine in place when it appears. Until then behaviour is exactly
+ * the pre-orchestrator code path.
+ */
+export type OrchestratorEngines = {
+  primary: OrchestratorBackend;
+  temporal: boolean;
+  postgres: boolean;
+  postgresDrainNeedsMarker: boolean;
+};
+
+export function resolveOrchestratorEngines(
+  settings: Pick<Settings, "orchestrator" | "orchestratorDrain" | "temporalHostConfigured">,
+): OrchestratorEngines {
+  if (settings.orchestrator === "postgres") {
+    const temporal =
+      settings.orchestratorDrain === "true" ||
+      (settings.orchestratorDrain === "auto" && settings.temporalHostConfigured);
+    return { primary: "postgres", temporal, postgres: true, postgresDrainNeedsMarker: false };
+  }
+  return {
+    primary: "temporal",
+    temporal: true,
+    postgres: settings.orchestratorDrain === "true",
+    postgresDrainNeedsMarker: settings.orchestratorDrain === "auto",
+  };
 }
 
 /**
@@ -16545,6 +16689,16 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       "OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS was renamed to OPENGENI_API_TRUSTED_PROXY_HOPS, which now sets the client address for every API rate limit and auth session; rename the variable",
     );
   }
+  if (
+    settings.orchestrator === "postgres" &&
+    settings.orchestratorDrain === "true" &&
+    !settings.temporalHostConfigured
+  ) {
+    // The drain would otherwise connect to the built-in 127.0.0.1:7233.
+    throw new Error(
+      "OPENGENI_ORCHESTRATOR_DRAIN=true needs OPENGENI_TEMPORAL_HOST: set it to the Temporal server being drained, or use OPENGENI_ORCHESTRATOR_DRAIN=auto (drains only when the host is set)",
+    );
+  }
   const trustedProxyCidrs = trustedProxyCidrEntries(settings.apiTrustedProxyCidrs);
   if (trustedProxyCidrs.length > 0 && settings.apiTrustedProxyHops === 0) {
     throw new Error(
@@ -17176,23 +17330,8 @@ export function validateModelCatalogSettings(
   const providerIds = new Set<string>();
   for (const provider of registryProviders) {
     if (
+      TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind) ||
       provider.kind === "vercel-gateway-managed" ||
-      provider.kind === "vercel-gateway-workspace" ||
-      provider.kind === "vercel-gateway-organization" ||
-      provider.kind === "direct-openai-workspace" ||
-      provider.kind === "direct-azure-workspace" ||
-      provider.kind === "direct-compatible-workspace" ||
-      provider.kind === "direct-openai-organization" ||
-      provider.kind === "direct-azure-organization" ||
-      provider.kind === "direct-compatible-organization" ||
-      provider.kind === "openrouter-workspace" ||
-      provider.kind === "openrouter-organization" ||
-      provider.kind === "opper-workspace" ||
-      provider.kind === "opper-organization" ||
-      provider.kind === "anthropic-organization" ||
-      provider.kind === "anthropic-workspace" ||
-      provider.kind === "claude-subscription-workspace" ||
-      provider.kind === "claude-subscription-organization" ||
       provider.kind === "claude-subscription" ||
       provider.kind === "xai-subscription"
     ) {

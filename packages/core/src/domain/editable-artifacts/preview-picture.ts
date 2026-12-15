@@ -548,7 +548,9 @@ export function presentationPreviewSvg(
   const children = new Map<string | null, PresentationArtifactEditorSceneNode[]>();
   for (const node of nodes) {
     const parent = node.parentId && byId.has(node.parentId) ? node.parentId : null;
-    children.set(parent, [...(children.get(parent) ?? []), node]);
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(node);
+    else children.set(parent, [node]);
   }
   const rank = { master: 0, layout: 1, slide: 2 } as const;
   const ordered = (parent: string | null) =>

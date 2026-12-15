@@ -2,15 +2,16 @@
 // routes. Kept out of the route bodies so the don't-orphan rules (never remove
 // the last admin, never delete an account's last workspace or one with a live
 // session) are unit-testable without a database.
-import type { Permission, WorkspaceMember } from "@opengeni/contracts";
+import {
+  grantManagesWorkspaceMembers,
+  type Permission,
+  type WorkspaceMember,
+} from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
-
-/** The membership permission that grants member-management (admin is the wildcard). */
-const MEMBER_ADMIN_PERMISSIONS: Permission[] = ["workspace:admin", "members:manage"];
 
 /** A member can manage other members (directly or via the admin wildcard). */
 export function memberCanAdminister(member: Pick<WorkspaceMember, "permissions">): boolean {
-  return member.permissions.some((permission) => MEMBER_ADMIN_PERMISSIONS.includes(permission));
+  return grantManagesWorkspaceMembers(member.permissions);
 }
 
 /** Only `user:` subjects are people; `api_key:` subjects belong to API keys. */
@@ -64,15 +65,21 @@ export function assertWorkspaceMemberRemovable(input: {
   }
 }
 
-/** Keep scoped member edits from orphaning the workspace or changing the caller's own grant. */
+/**
+ * Keep scoped member edits from orphaning the workspace. The caller changes
+ * their own grant only when `callerChangesOwnAccess` (an organization owner or
+ * admin, see `changesOwnWorkspaceAccess`); the last member who manages people
+ * stays one for everyone.
+ */
 export function assertWorkspaceMemberUpdateAllowed(input: {
   members: WorkspaceMember[];
   subjectId: string;
   callerSubjectId: string;
   nextPermissions: Permission[];
+  callerChangesOwnAccess?: boolean;
 }): void {
-  const { members, subjectId, callerSubjectId, nextPermissions } = input;
-  if (subjectId === callerSubjectId) {
+  const { members, subjectId, callerSubjectId, nextPermissions, callerChangesOwnAccess } = input;
+  if (subjectId === callerSubjectId && !callerChangesOwnAccess) {
     throw new HTTPException(409, {
       message: "you cannot change your own workspace access",
     });

@@ -12,6 +12,13 @@ const MAX_RESPONSE_MESSAGE_BYTES = 64 * 1024 * 1024;
 const MAX_PENDING_REQUESTS = 4_096;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,2048}$/u;
+/** The name the agent gave this process for the debugger attachments it
+ * holds. Controllers of other workspaces can use the same tab, and the agent,
+ * where all of their requests meet, detaches a tab only once its last holder
+ * releases it, or once a holder's process has ended. */
+function bridgeHolder(): string | undefined {
+  return process.env.OPENGENI_BROWSERD_BRIDGE_HOLDER?.trim() || undefined;
+}
 
 type BridgeAuthority = {
   protocolVersion: typeof BRIDGE_PROTOCOL_VERSION;
@@ -144,6 +151,7 @@ export class AttachedBrowserBridgeClient {
       );
     }
     const requestId = randomUUID();
+    const holder = bridgeHolder();
     const timeoutMs =
       options.timeoutMs === undefined
         ? this.timeoutMs
@@ -169,6 +177,7 @@ export class AttachedBrowserBridgeClient {
           deviceId: this.deviceId,
           expectedConnectionGeneration: this.connectionGeneration,
           payload,
+          ...(holder ? { holder } : {}),
         });
       } catch (error) {
         this.settle(requestId);

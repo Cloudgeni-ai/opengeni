@@ -129,7 +129,29 @@ Hosted GPT image generation is attached only for reviewed built-in models on
 `https://api.openai.com/v1`, including GPT-6.3 Astra. Built-in Responses knobs:
 `OPENGENI_OPENAI_RESPONSES_TRANSPORT` (`http` default, or `websocket`),
 `OPENGENI_OPENAI_PROVIDER_ITEM_IDS`, `OPENGENI_OPENAI_REASONING_ENCRYPTED_CONTENT`,
-`OPENGENI_WEB_SEARCH_ENABLED`.
+`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE`, `OPENGENI_WEB_SEARCH_ENABLED`.
+
+`prompt_cache_key` on the built-in route: for GPT-5.6 and later model ids
+(`gpt-5.6-*`, `gpt-6*` and later, matched on the upstream model id), the key
+is a versioned SHA-256 of the workspace id. On these models OpenAI and Azure
+OpenAI's prompt-caching guide says the key is not needed to optimize caching and
+only separates cache accounting: requests under different keys never share a
+cached prefix. Production data from a GPT-6.1 Azure route that sends no key
+shows no cache loss up to 70 requests a minute. A per-session key
+therefore made every new session write its whole prompt again, even when the
+workspace had just cached the same tools and instructions. With the workspace
+key, a workspace's sessions can read each other's cached prefix. Different
+workspaces still never share a cache, and the raw id is never sent. Models before
+GPT-5.6 use the key as a routing hint with a per-key throughput limit, and an
+Azure deployment whose name is not a recognized model id cannot be classified,
+so both keep the session id. The classified id is the model the built-in route
+actually serves: the turn's model on OpenAI and on Azure with
+`OPENGENI_AZURE_OPENAI_BASE_URL`, and `OPENGENI_AZURE_OPENAI_DEPLOYMENT` on
+Azure without a base URL, where that one deployment serves every model.
+`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`
+restores the session id for every model. Registry providers send no key, and Codex
+and native Claude keep the session id because they also read it as session
+identity. Nothing the model sees changes.
 
 Responses requests to Azure OpenAI and the OpenAI platform (the built-in
 provider on `https://api.openai.com/v1`, or a workspace or organization key)
@@ -1495,7 +1517,20 @@ runtime tools (`exec_command`, `write_stdin`, `apply_patch`, `view_image`,
 and exact session MCP refs marked
 `eager: true`, never the deferred MCP catalogue or Browser/Computer/`generate_image`/
 `generate_video`/`get_video_generation_capabilities` schemas. A search result carries only bounded
-matching definitions. A valid `tool_invoke` call is renamed to the exact real authorized tool and
+matching definitions, and tells the model to call those tools through `tool_invoke` only: the
+request never declares them, and a provider that accepts only declared function names turns a call
+by the tool's own name into a call to a tool the request did declare. A by-name call that a
+provider passes through is still bound. A tool first declared under the earlier call-by-name text is
+declared once more, with the `tool_invoke`-only text, the first time it is loaded again. Every
+adapter sends the `tool_invoke`-only text only to a request that declares `tool_invoke`
+(`requestToolRouter`): a native-search request shows the declaration in the native form (load with
+`tool_search`, then call by name), and a request with no router (tool search turned off for a chat
+that keeps none) names the tools it declares itself as callable by name, or leaves the declaration
+out when it declares none of them. Stored history is not changed. The marker field that selects the
+`tool_invoke`-only text (`invokeOnly`) is additive: a worker from before it reads the same receipt as
+an earlier one and sends the earlier call-by-name text, so during a rolling deploy a chat that moves
+between old and new workers may get the earlier wording and miss the prompt cache, as with any
+release that rewords the prompt ([prompt epochs](prompt-epochs.md#existing-sessions)). A valid `tool_invoke` call is renamed to the exact real authorized tool and
 bound through `resolveMissingFunctionTool` in that same model response before
 normal approval, guardrail, timeout, MCP error, and event handling. Leftover
 historical registration items stay out of provider and user-visible history.

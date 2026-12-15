@@ -9,6 +9,11 @@ import { type OpenGeniText } from "./messages/runtime";
 import { isFileOnlyPlaceholderText } from "./timeline/file-only-message";
 
 export { QUEUE_ITEM_CONTENT_UNAVAILABLE, queueItemContent };
+export {
+  countAuthoritativeQueuedTurns,
+  isAuthoritativeQueuedTurn,
+  isSteeringTurn,
+} from "./queued-turns";
 
 export const QUEUE_ROW_PREVIEW_CHARACTERS = 360;
 export const QUEUE_COLLAPSED_PREVIEW_CHARACTERS = 180;
@@ -448,25 +453,6 @@ export function queuedTurnPresentation(t: OpenGeniText, turn: SessionTurn): Queu
     return { kind: "prompt", text: t("queuePresentationModel.attachments", { count: files }) };
   }
   return { kind: "prompt", text: turn.prompt };
-}
-
-export function isSteeringTurn(turn: SessionTurn): boolean {
-  return turn.metadata.delivery === "steer";
-}
-
-/** A queued turn that is really waiting: not already a steer in flight. */
-export function isAuthoritativeQueuedTurn(
-  turn: SessionTurn,
-  mutationFor: (turnId: string) => string | null,
-): boolean {
-  return !isSteeringTurn(turn) && mutationFor(turn.id) !== "steer";
-}
-
-export function countAuthoritativeQueuedTurns(
-  turns: readonly SessionTurn[],
-  mutationFor: (turnId: string) => string | null,
-): number {
-  return turns.filter((turn) => isAuthoritativeQueuedTurn(turn, mutationFor)).length;
 }
 
 /** The move anchors for one row's Move up / Move down. */

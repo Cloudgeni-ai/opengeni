@@ -1,8 +1,12 @@
-import { accountDeletionWork } from "@opengeni/db";
-import { z } from "zod";
+// ---- Postgres orchestrator (docs/postgres-orchestrator.md) ----
+import {
+  createOrchestratorApiWorkflowClient,
+  type TemporalScheduleWriters,
+} from "./orchestrator/workflow-client";
+import { orchestratorTemporalFallbackStarter } from "@opengeni/orchestrator";
+// ---- end Postgres orchestrator ----
 import { startAccountDeletionDispatch } from "./account-deletion";
 import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
-import { createHash } from "node:crypto";
 import {
   dbSearchPath,
   getSettings,
@@ -29,7 +33,6 @@ import {
   databasePoolOptions,
   observeDatabaseCredentialEvents,
   defaultDatabasePreparedStatements,
-  eventOccurrenceProducerKey,
   markSessionWorkflowWakeDelivered,
   reportRuntimeDatabaseDegraded,
   runtimeDatabaseReadyCheck,
@@ -57,9 +60,6 @@ import {
   installComputeAgentPlane,
   resolveCatalogSettings,
   scheduledTaskSpringForwardFires,
-  SESSION_WORKFLOW_WAKE_DISPATCH_REQUESTED_SIGNAL,
-  SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_ID,
-  SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_TYPE,
   settleSlackEventRecordings,
 } from "@opengeni/core";
 import {
@@ -67,8 +67,6 @@ import {
   Client as TemporalClient,
   ScheduleNotFoundError,
   ScheduleOverlapPolicy,
-  WorkflowExecutionAlreadyStartedError,
-  WorkflowNotFoundError,
 } from "@temporalio/client";
 import type { ScheduleOptions, ScheduleSpec, ScheduleUpdateOptions } from "@temporalio/client";
 import {
@@ -77,6 +75,7 @@ import {
   type DocumentIndexClient,
   type SessionWorkflowClient,
 } from "./app";
+import { createApiNonSessionWorkflowStarts } from "./orchestrator/workflow-starts";
 import { startBrowserHoldRenewalPump } from "./browser-hold-renewal";
 import { startBillingCreditNotificationDelivery } from "./billing-credit-notifications";
 import { observabilityEventBusOptions } from "./observability";
@@ -88,7 +87,10 @@ import { startTeamsBotPump } from "./integrations/teams-bot";
 import { startSlackInteractionPump } from "./integrations/slack-interactions";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
 import { startMemorySlackPublicationPump } from "./memory-slack-delivery";
-import { startTemporalScheduleCleanupPump } from "./temporal-schedule-cleanup";
+import {
+  scheduleCleanupDeleteInput,
+  startTemporalScheduleCleanupPump,
+} from "./temporal-schedule-cleanup";
 import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
@@ -138,16 +140,6 @@ import {
 import { installApiFatalProcessBoundary } from "./fatal-process-boundary";
 import { installApiShutdownHandlers } from "./shutdown";
 
-/**
- * A REJECT_DUPLICATE start collides on the deterministic workflowId when the
- * same manual trigger token fires twice. Temporal surfaces that as
- * WorkflowExecutionAlreadyStartedError; the caller treats it as an idempotent
- * no-op rather than a failure.
- */
-function isWorkflowAlreadyStarted(error: unknown): boolean {
-  return error instanceof WorkflowExecutionAlreadyStartedError;
-}
-
 const TEMPORAL_MONTHS = [
   "JANUARY",
   "FEBRUARY",
@@ -175,6 +167,8 @@ export async function createTemporalWorkflowClient(
     agentId: string;
     operationId: string;
   }) => Promise<void>;
+  temporalSchedules?: TemporalScheduleWriters;
+  holdWorkspaceStarts: (held: (workspaceId: string) => boolean) => void;
   close: () => Promise<void>;
 }> {
   const connection = await Connection.connect(temporalConnectionOptions(settings));
@@ -182,11 +176,28 @@ export async function createTemporalWorkflowClient(
     connection,
     namespace: settings.temporalNamespace,
   });
-  const scheduledTasks = createTemporalScheduleSynchronizer({
+  // Each start counted while in flight, so a workspace move is acknowledged
+  // only after the starts that began before it (OrchestratorStartsInFlight).
+  // While a dormant orchestrator holds a listed workspace's starts
+  // (holdWorkspaceStarts), they are refused rather than started here.
+  // A REJECT_DUPLICATE id (a retried manual trigger) first looks for a run
+  // the Postgres engine retains: a workspace moved back from Postgres is not
+  // listed once its move settles.
+  let held: ((workspaceId: string) => boolean) | undefined;
+  const starts = createApiNonSessionWorkflowStarts({
+    settings,
     db,
-    withDeadline: (deadline, work) => temporal.withDeadline(deadline, work),
-    upsert: async (task) => {
-      const options = temporalScheduleOptions(task, settings.temporalTaskQueue);
+    workflow: orchestratorTemporalFallbackStarter(temporal.workflow, {
+      db,
+      dbSchema: settings.dbSchema,
+      held: (workspaceId) => held?.(workspaceId) ?? false,
+    }),
+  });
+  const scheduleWriters = {
+    withDeadline: <T>(deadline: number, work: () => Promise<T>) =>
+      temporal.withDeadline(deadline, work),
+    upsert: async (task: ScheduledTask, clockRevision: number) => {
+      const options = temporalScheduleOptions(task, settings.temporalTaskQueue, clockRevision);
       try {
         await temporal.schedule
           .getHandle(task.temporalScheduleId)
@@ -196,14 +207,15 @@ export async function createTemporalWorkflowClient(
         await temporal.schedule.create(options);
       }
     },
-    remove: async (temporalScheduleId) => {
+    remove: async (temporalScheduleId: string) => {
       try {
         await temporal.schedule.getHandle(temporalScheduleId).delete();
       } catch (error) {
         if (!(error instanceof ScheduleNotFoundError)) throw error;
       }
     },
-  });
+  };
+  const scheduledTasks = createTemporalScheduleSynchronizer({ db, ...scheduleWriters });
   const client: SessionWorkflowClient = {
     signalUserMessage: async ({ eventId, workflowId }) => {
       await temporal.workflow.getHandle(workflowId).signal("userMessage", eventId);
@@ -231,15 +243,6 @@ export async function createTemporalWorkflowClient(
         sessionId,
         temporalWorkflowId: workflowId,
         wakeRevision,
-      });
-    },
-    requestSessionWorkflowWakeDispatch: async () => {
-      await temporal.workflow.signalWithStart(SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_TYPE, {
-        taskQueue: settings.temporalTaskQueue,
-        workflowId: SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_ID,
-        workflowIdReusePolicy: "ALLOW_DUPLICATE",
-        args: [],
-        signal: SESSION_WORKFLOW_WAKE_DISPATCH_REQUESTED_SIGNAL,
       });
     },
     signalCodexCapacity: async ({
@@ -293,277 +296,25 @@ export async function createTemporalWorkflowClient(
     syncScheduledTask: async ({ task, onFailure }) => scheduledTasks.sync(task, onFailure),
     deleteScheduledTaskSchedule: async ({ temporalScheduleId }) =>
       scheduledTasks.remove(temporalScheduleId),
-    triggerScheduledTask: async ({
-      task,
-      agentRunUsageIdempotencyKey,
-      triggerWorkflowId,
-      initiator,
-      credentialRestriction,
-      triggerType = "manual",
-    }) => {
-      // Deterministic workflowId (derived from the trigger token by the
-      // caller) + REJECT_DUPLICATE makes a retried manual trigger idempotent:
-      // the second start collides on the id and is rejected instead of
-      // spawning a second run. The shared idempotency key dedupes the charge.
-      const workflowId = triggerWorkflowId;
-      try {
-        await temporal.workflow.start("scheduledTaskFireWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId,
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
-          args: [
-            {
-              accountId: task.accountId,
-              workspaceId: task.workspaceId,
-              taskId: task.id,
-              triggerType,
-              agentRunUsageIdempotencyKey,
-              initiator,
-              ...(credentialRestriction ? { credentialRestriction } : {}),
-            },
-          ],
-        });
-      } catch (error) {
-        // A duplicate trigger token started this run already; treat the retry
-        // as a no-op so the (idempotent) usage charge stays the only effect.
-        if (isWorkflowAlreadyStarted(error)) {
-          return;
-        }
-        throw error;
-      }
-    },
-    startRigVerification: async ({ workspaceId, changeId, versionId, workflowId }) => {
-      const targetId = changeId ?? versionId;
-      if (!targetId) {
-        throw new Error("sandbox environment verification requires changeId or versionId");
-      }
-      try {
-        await temporal.workflow.start("rigVerificationWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: workflowId ?? `rig-verification-${targetId}-${crypto.randomUUID()}`,
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
-          args: [
-            {
-              workspaceId,
-              ...(changeId ? { changeId } : {}),
-              ...(versionId ? { versionId } : {}),
-            },
-          ],
-        });
-      } catch (error) {
-        // A lost start acknowledgement is indistinguishable from a retry. The
-        // caller-owned workflow id makes both cases the same successful start.
-        if (isWorkflowAlreadyStarted(error)) return;
-        throw error;
-      }
-    },
-    startRecordingWorkflow: async (work) => {
-      const transcript = work.kind === "transcript" && work.versionId !== null;
-      try {
-        await temporal.workflow.start(
-          transcript ? "recordingTranscriptWorkflow" : "recordingDeletionWorkflow",
-          {
-            taskQueue: settings.temporalTaskQueue,
-            workflowId: transcript
-              ? `recording-transcript:${work.versionId}`
-              : `recording-deletion:${work.recordingId}`,
-            workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-            args: [
-              {
-                accountId: work.accountId,
-                workspaceId: work.workspaceId,
-                recordingId: work.recordingId,
-                ownerSubjectId: work.ownerSubjectId,
-                ...(transcript ? { versionId: work.versionId } : {}),
-              },
-            ],
-          },
-        );
-      } catch (error) {
-        if (isWorkflowAlreadyStarted(error)) return;
-        throw error;
-      }
-    },
-    startRecordingSpeakerScan: async (input) => {
-      try {
-        await temporal.workflow.start("recordingSpeakerScanWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: `recording-speaker-scan:${input.recordingId}`,
-          // One that ended (a long pause) starts again when audio does.
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [input],
-        });
-      } catch (error) {
-        if (isWorkflowAlreadyStarted(error)) return;
-        throw error;
-      }
-    },
-    startImportedRecordingSummary: async (input) => {
-      try {
-        await temporal.workflow.start("recordingImportedSummaryWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          // One per version: a repeated import never starts a second summary.
-          workflowId: `recording-imported-summary:${input.versionId}`,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-          args: [input],
-        });
-      } catch (error) {
-        if (isWorkflowAlreadyStarted(error)) return;
-        throw error;
-      }
-    },
-    startBrowserRecordingVideo: async (input) => {
-      try {
-        await temporal.workflow.start("browserRecordingVideoWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: `recording-browser-video:${input.recordingId}`,
-          // A rerun after a finished one finds the recording made and stops,
-          // and one after its deletion makes it again from the bundle.
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [input],
-        });
-      } catch (error) {
-        if (isWorkflowAlreadyStarted(error)) return;
-        throw error;
-      }
-    },
-    scheduleSessionArchive: async (input) => {
-      try {
-        await temporal.workflow.start("sessionArchiveRequestWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          // One Archive, one run: an undone and repeated Archive has a new time.
-          workflowId: `session-archive-request-${input.workspaceId}-${input.sessionId}-${Date.parse(input.archivedAt)}`,
-          startDelay: Math.max(0, input.runAt.getTime() - Date.now()),
-          args: [
-            {
-              accountId: input.accountId,
-              workspaceId: input.workspaceId,
-              sessionId: input.sessionId,
-              subjectId: input.subjectId,
-              archivedAt: input.archivedAt,
-            },
-          ],
-        });
-      } catch (error) {
-        if (isWorkflowAlreadyStarted(error)) return;
-        throw error;
-      }
-    },
-    scheduleSessionArchiveRestore: async (input) => {
-      try {
-        await temporal.workflow.start("sessionArchiveRestoreWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          // One restore request, one run; a repeated request has a new time.
-          workflowId: `session-archive-restore-${input.workspaceId}-${input.sessionId}-${Date.parse(input.requestedAt)}`,
-          args: [
-            {
-              accountId: input.accountId,
-              workspaceId: input.workspaceId,
-              sessionId: input.sessionId,
-              subjectId: input.subjectId,
-            },
-          ],
-        });
-      } catch (error) {
-        if (isWorkflowAlreadyStarted(error)) return;
-        throw error;
-      }
-    },
-    startAccountDeletion: async (requestId) => {
-      const workflowId = `account-deletion-${requestId}`;
-      try {
-        const execution = await temporal.workflow.getHandle(workflowId).describe();
-        if (execution.status.name === "RUNNING") return;
-      } catch (error) {
-        if (!(error instanceof WorkflowNotFoundError)) throw error;
-      }
-      const ticket = await accountDeletionWork(db, "ticket", { requestId }, z.uuid());
-      try {
-        await temporal.workflow.start("accountDeletionWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [{ requestId, ticket }],
-        });
-      } catch (error) {
-        if (!isWorkflowAlreadyStarted(error)) throw error;
-      }
-    },
-    scheduleTransientObjectDeletion: async ({ workspaceId, objectKeys, deleteAfter }) => {
-      const keys = [...new Set(objectKeys)].sort();
-      if (keys.length === 0) return;
-      const digest = createHash("sha256").update(JSON.stringify(keys)).digest("hex");
-      try {
-        await temporal.workflow.start("transientObjectDeletionWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          // Keys already waiting keep their first deadline; once that run has
-          // finished, the same keys can be scheduled again.
-          workflowId: `transient-object-deletion-${workspaceId}-${digest}`,
-          startDelay: Math.max(0, deleteAfter.getTime() - Date.now()),
-          args: [{ workspaceId, objectKeys: keys }],
-        });
-      } catch (error) {
-        if (isWorkflowAlreadyStarted(error)) return;
-        throw error;
-      }
-    },
+    // Non-session starts, shared with the Postgres orchestrator's job starter.
+    ...starts.client,
     check: async () => {
       await connection.workflowService.getSystemInfo({});
     },
   };
-  const documentIndexer: DocumentIndexClient = {
-    indexDocument: async (input) => {
-      const { documentId } = input;
-      const workflowId = `document-index-${documentId}-${crypto.randomUUID()}`;
-      await temporal.workflow.start("documentIndexWorkflow", {
-        taskQueue: settings.temporalTaskQueue,
-        workflowId,
-        args: [input],
-      });
-    },
-  };
   return {
     client,
-    documentIndexer,
-    // An event occurrence's run. The workflow id is the occurrence's producer
-    // key, so a retried start collides instead of starting a second run.
-    startScheduledTaskEventRun: async (occurrence: EventOccurrenceToStart) => {
-      try {
-        await temporal.workflow.start("scheduledTaskFireWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: eventOccurrenceProducerKey(occurrence.id),
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
-          args: [
-            {
-              accountId: occurrence.accountId,
-              workspaceId: occurrence.workspaceId,
-              taskId: occurrence.taskId,
-              triggerType: "event",
-            },
-          ],
-        });
-      } catch (error) {
-        if (!isWorkflowAlreadyStarted(error)) throw error;
-      }
+    documentIndexer: starts.documentIndexer,
+    startScheduledTaskEventRun: starts.startScheduledTaskEventRun,
+    startOrgAgentPublishMove: starts.startOrgAgentPublishMove,
+    holdWorkspaceStarts: (hold) => {
+      held = hold;
     },
-    // A publish that moves running chats. One operation, one run.
-    startOrgAgentPublishMove: async (input) => {
-      try {
-        await temporal.workflow.start("orgAgentPublishMoveWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: `org-agent-publish-move-${input.operationId}`,
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
-          args: [
-            {
-              accountId: input.accountId,
-              agentId: input.agentId,
-              operationId: input.operationId,
-            },
-          ],
-        });
-      } catch (error) {
-        if (!isWorkflowAlreadyStarted(error)) throw error;
-      }
+    // The Postgres orchestrator's schedule handover writes through these.
+    temporalSchedules: {
+      synchronizer: scheduledTasks,
+      schedule: temporal.schedule,
+      ...scheduleWriters,
     },
     close: async () => {
       await connection.close();
@@ -695,8 +446,16 @@ export async function startApi(options: StartApiOptions = {}) {
       },
     );
     workflowClient = await retryStartupDependency(
-      "Temporal",
-      () => createTemporalWorkflowClient(settings, dbClient.db),
+      settings.orchestrator === "postgres" ? "Postgres orchestrator" : "Temporal",
+      // ---- Postgres orchestrator: with default settings createTemporalWorkflowClient,
+      // plus a re-read of the cutover marker every 30 s ----
+      () =>
+        createOrchestratorApiWorkflowClient({
+          settings,
+          db: dbClient.db,
+          temporal: () => createTemporalWorkflowClient(settings, dbClient.db),
+          logger: observability,
+        }),
       {
         ...retryOptions,
         onRetry,
@@ -731,14 +490,17 @@ export async function startApi(options: StartApiOptions = {}) {
       throw error;
     }
   }
+  const workflowEngineSpanLabel =
+    settings.orchestrator === "postgres" ? "postgres_orchestrator" : "temporal";
   const { app, routeDeps, renewBrowserHolds, stopBillingAutoTopUps } = createAppComposition(
     {
       ...startApiSessionAuthorizationOverride(options),
       settings,
       db: dbClient.db,
       bus,
-      workflowClient: traceClientCalls(workflowClient.client, "temporal"),
-      documentIndexer: traceClientCalls(workflowClient.documentIndexer, "temporal"),
+      // Client spans name the primary workflow engine ("temporal" by default).
+      workflowClient: traceClientCalls(workflowClient.client, workflowEngineSpanLabel),
+      documentIndexer: traceClientCalls(workflowClient.documentIndexer, workflowEngineSpanLabel),
       orgAgentPublishMoveStarter: workflowClient.startOrgAgentPublishMove,
       objectStorage,
       ...(editableArtifactComposition
@@ -906,8 +668,10 @@ export async function startApi(options: StartApiOptions = {}) {
   });
   const stopTemporalScheduleCleanupPump = startTemporalScheduleCleanupPump({
     db: dbClient.db,
-    deleteSchedule: async (temporalScheduleId) => {
-      await workflowClient.client.deleteScheduledTaskSchedule({ temporalScheduleId });
+    deleteSchedule: async (temporalScheduleId, claim) => {
+      await workflowClient.client.deleteScheduledTaskSchedule(
+        scheduleCleanupDeleteInput(temporalScheduleId, claim),
+      );
     },
     observability,
   });
@@ -1224,7 +988,11 @@ function temporalMonth(monthIndex: number) {
   return TEMPORAL_MONTHS[monthIndex]!;
 }
 
-function temporalScheduleOptions(task: ScheduledTask, taskQueue: string): ScheduleOptions {
+function temporalScheduleOptions(
+  task: ScheduledTask,
+  taskQueue: string,
+  clockRevision: number,
+): ScheduleOptions {
   return {
     scheduleId: task.temporalScheduleId,
     spec: temporalScheduleSpec(task.schedule),
@@ -1238,6 +1006,7 @@ function temporalScheduleOptions(task: ScheduledTask, taskQueue: string): Schedu
           workspaceId: task.workspaceId,
           taskId: task.id,
           triggerType: "scheduled",
+          clockRevision,
         },
       ],
     },

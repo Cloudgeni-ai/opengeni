@@ -1850,6 +1850,38 @@ export function recordSandboxOrphansTerminated(observability: Observability, cou
   });
 }
 
+/** A provider orphan sweep that failed. `response_too_large` means the
+ * provider's sandbox list passed the compute control answer bound, so orphans
+ * are not being cleaned up until the list shrinks or is paged. The last
+ * failure's time is also kept as a gauge, so an alert sees a failure however
+ * the worker restarts around it. */
+export function recordSandboxOrphanSweepFailure(
+  observability: Observability,
+  provider: "modal" | "compute",
+  error: unknown,
+  now: number = Date.now(),
+): void {
+  const kind =
+    error && typeof error === "object" && "kind" in error
+      ? (error as { kind: unknown }).kind
+      : null;
+  const labels = {
+    provider,
+    reason: kind === "response_too_large" ? "response_too_large" : "error",
+  };
+  observability.incrementCounter({
+    name: "opengeni_sandbox_orphan_sweep_failures_total",
+    help: "Failed provider-side orphan sandbox sweeps by provider and reason.",
+    labels,
+  });
+  observability.setGauge({
+    name: "opengeni_sandbox_orphan_sweep_last_failure_timestamp_seconds",
+    help: "Unix timestamp of the latest failed provider-side orphan sandbox sweep, by provider and reason.",
+    labels,
+    value: now / 1_000,
+  });
+}
+
 export type SandboxCheckpointArtifactMetricState =
   | "candidate"
   | "current"
@@ -3146,6 +3178,18 @@ export async function measureTurnStartupPhase<T>(
       // Telemetry is not an execution gate.
     }
   }
+}
+
+/** One remote MCP server's cross-turn tool list lookup. */
+export function recordMcpToolListCacheLookup(
+  observability: Observability,
+  outcome: "hit" | "miss",
+): void {
+  observability.incrementCounter({
+    name: "opengeni_mcp_tool_list_cache_lookups_total",
+    help: "Remote MCP tool lists served from the cross-turn cache (hit) or listed live (miss).",
+    labels: { outcome },
+  });
 }
 
 /** Background MCP preparation must not inflate startup phase distributions. */

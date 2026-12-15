@@ -22,9 +22,12 @@ import {
   normalizeGitHubAppPrivateKey,
   openPersonalGitHubGitBrokerClaims,
   personalGitHubGitBrokerRouteId,
+  listGitHubAppWebhookDeliveries,
+  redeliverGitHubAppWebhookDelivery,
   sealPersonalGitHubGitBrokerClaims,
   verifyPublicGitHubRepositoryRef,
   verifySignedState,
+  type GitHubAppWebhookDeliveryAttempt,
 } from "../src";
 
 const pkcs8PrivateKeyHeader = `-----BEGIN ${"PRIVATE KEY"}-----`;
@@ -499,6 +502,74 @@ describe("GitHub app manifest helpers", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  test("a refused webhook redelivery names its error kind and HTTP status", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const settings = {
+      githubAppId: "98765",
+      githubAppPrivateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    };
+    const refusing = (async () =>
+      new Response(JSON.stringify({ message: "Validation Failed" }), {
+        status: 422,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+    await expect(
+      redeliverGitHubAppWebhookDelivery(settings as any, "42", refusing),
+    ).rejects.toMatchObject({ name: "GitHubAppApiError", status: 422 });
+  });
+
+  test("webhook delivery attempt ids past 2^53 stay exact from listing to redelivery", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const settings = {
+      githubAppId: "98765",
+      githubAppPrivateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    };
+    // GitHub's body as sent: bare integers a JavaScript number rounds.
+    const body = `[{"id":3859604931728113737,"guid":"0b1c","delivered_at":"2026-12-14T17:15:00Z",
+      "redelivery":false,"duration":0.31,"status":"Bad Gateway","status_code":502,
+      "event":"push","action":null,"installation_id":12345,"repository_id":67890,
+      "throttled_at":null},
+      {"id" : 3859604931728113001 ,"guid":"\\"id\\": 1","delivered_at":"2026-12-14T17:14:00Z",
+      "redelivery":true,"status_code":200,"event":"push"}]`;
+    const requested: string[] = [];
+    const github = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      requested.push(`${init?.method ?? "GET"} ${url.pathname}`);
+      return url.pathname === "/app/hook/deliveries"
+        ? new Response(body, { status: 200, headers: { "Content-Type": "application/json" } })
+        : new Response(null, { status: 202 });
+    }) as unknown as typeof fetch;
+    const page = await listGitHubAppWebhookDeliveries(settings as any, {}, github);
+    expect(page.attempts.map((attempt) => [attempt.attemptId, attempt.guid])).toEqual([
+      ["3859604931728113737", "0b1c"],
+      ["3859604931728113001", '"id": 1'],
+    ]);
+    // The deprecated number field stays a number for existing callers.
+    expect(typeof page.attempts[0]!.id).toBe("number");
+    await redeliverGitHubAppWebhookDelivery(settings as any, page.attempts[0]!.attemptId, github);
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/3859604931728113737/attempts");
+    await redeliverGitHubAppWebhookDelivery(settings as any, 42, github);
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
+    await expect(
+      redeliverGitHubAppWebhookDelivery(settings as any, "1e21", github),
+    ).rejects.toMatchObject({ name: "GitHubAppApiError" });
+    await expect(
+      redeliverGitHubAppWebhookDelivery(settings as any, Number("3859604931728113737"), github),
+    ).rejects.toMatchObject({ name: "GitHubAppApiError" });
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
+    // An attempt built without `attemptId`, as before it existed, still type-checks.
+    const built: GitHubAppWebhookDeliveryAttempt = {
+      id: 42,
+      guid: "0b1d",
+      deliveredAt: new Date(),
+      redelivery: false,
+      statusCode: 502,
+      event: "push",
+    };
+    await redeliverGitHubAppWebhookDelivery(settings as any, built.attemptId ?? built.id, github);
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
   });
 
   test("keeps platform-App configuration strict while allowing a separate signing-only App", async () => {

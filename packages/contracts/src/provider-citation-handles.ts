@@ -46,6 +46,10 @@ const UNFINISHED_PROVIDER_CITATION_HANDLE = /\s*\u{E200}[^\u{E201}\s]*$/u;
 const PROVIDER_CITATION_DELIMITER = /[\u{E200}-\u{E202}]/gu;
 /** `cite` or `filecite` glued to one or more references, which no prose writes. */
 const BARE_PROVIDER_CITATION_HANDLE = /[ \t]*(?:file)?cite(?:turn\d+[a-z_]+\d+)+/gu;
+// Only this suffix can still become a bare handle. Even a complete reference
+// can grow more digits or another `turn…` in the next fragment.
+const BARE_TAIL =
+  /(?:f|fi|fil|file|filec|fileci|filecit|c|ci|cit|(?:file)?cite(?:turn\d+[a-z_]+\d+)*(?:t|tu|tur|turn(?:\d+[a-z_]*)?)?)$/u;
 
 /** Whether the text may hold a citation handle; a cheap check before rewriting. */
 function mayHoldHandle(text: string): boolean {
@@ -60,20 +64,20 @@ function mayHoldHandle(text: string): boolean {
  */
 export function withoutProviderCitationHandles(text: string): string {
   if (!mayHoldHandle(text)) return text;
-  return removeHandles(text, true);
+  const stream = new ProviderCitationHandleStream();
+  return stream.push(text) + stream.finish();
 }
 
 /**
- * Complete handles, unclosed ones that a space or line break ended, plain-text
- * ones and stray delimiters removed, and with `atEnd` one still being written
- * at the end too.
+ * Strip delimited handles before considering the resulting plain text. A
+ * stray delimiter can itself split a bare handle.
  */
-function removeHandles(text: string, atEnd: boolean): string {
+function removeDelimited(text: string, atEnd: boolean): string {
+  if (!text.includes("\uE200")) return text.replace(PROVIDER_CITATION_DELIMITER, "");
   const complete = text.replace(PROVIDER_CITATION_HANDLE, "");
   return (atEnd ? complete.replace(UNFINISHED_PROVIDER_CITATION_HANDLE, "") : complete)
     .replace(UNCLOSED_PROVIDER_CITATION_HANDLE, "")
-    .replace(PROVIDER_CITATION_DELIMITER, "")
-    .replace(BARE_PROVIDER_CITATION_HANDLE, "");
+    .replace(PROVIDER_CITATION_DELIMITER, "");
 }
 
 /**
@@ -89,22 +93,39 @@ const MAX_HELD_HANDLE_CHARS = 512;
  * shows what follows: an opened handle that has not closed yet and no space or
  * line break has ended, and the spaces or line breaks right before the end,
  * which belong to a handle that may come next. Everything else is released at
- * once, so text after a handle that never closes shows as soon as it arrives.
- * Joined, the released fragments
- * are the message without its handles; whatever is still held when the
- * message completes is dropped, because the completed text replaces it.
+ * once. After stripping delimiters, keep only the possible plain-text marker
+ * and its leading horizontal space. The completed event supplies the final
+ * suffix to append-only clients; standalone users finish the stream directly.
  */
 export class ProviderCitationHandleStream {
   #held = "";
+  #bare = "";
 
   /** The part of the text so far that can be shown now, cleaned. */
   push(fragment: string): string {
     const text = this.#held + fragment;
-    if (!this.#held && !mayHoldHandle(text) && !/\s$/u.test(text)) return fragment;
+    if (
+      !this.#held &&
+      !this.#bare &&
+      !mayHoldHandle(text) &&
+      !/\s$/u.test(text) &&
+      !BARE_TAIL.test(text)
+    )
+      return fragment;
     const split = heldFrom(text);
     this.#held = text.slice(split);
-    // What is released never ends in a handle still being written.
-    return removeHandles(text.slice(0, split), false);
+    const plain = this.#bare + removeDelimited(text.slice(0, split), false);
+    let start = BARE_TAIL.exec(plain)?.index ?? plain.length;
+    while (start > 0 && /[ \t]/u.test(plain[start - 1]!)) start--;
+    this.#bare = plain.slice(start);
+    return plain.slice(0, start).replace(BARE_PROVIDER_CITATION_HANDLE, "");
+  }
+
+  /** Flush prose such as a final “cite”, but not a completed or open handle. */
+  finish(): string {
+    const rest = this.#bare + removeDelimited(this.#held, true);
+    this.#held = this.#bare = "";
+    return rest.replace(BARE_PROVIDER_CITATION_HANDLE, "");
   }
 }
 

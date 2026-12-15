@@ -11,6 +11,10 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { eq } from "drizzle-orm";
 import {
   getSessionTurn,
+  getSessionTurnMcpAccountBindings,
+  getSessionToolEventBindings,
+  appendSessionEventsForTurnAttempt,
+  beginConnectorActionExecution,
   settleSessionAttemptInterruptions,
   mutateSessionControlInTransaction,
   mutateWorkspaceControlInTransaction,
@@ -202,6 +206,113 @@ function codemodeCall(
 }
 
 describe("durable attempt tool catalogs", () => {
+  test("event bindings require the exact turn route and catalog, including before execution and on output-only pages", async () => {
+    if (!available) return;
+    const scope = await fixture("mail.example.test");
+    const turn = (await getSessionTurn(client.db, scope.workspaceId, scope.turnId))!;
+    const [binding] = (await getSessionTurnMcpAccountBindings(
+      client.db,
+      scope.workspaceId,
+      scope.sessionId,
+      scope.turnId,
+    ))!;
+    const connection = { serverId: "mail", connectionId: binding!.connectionId };
+    const exactCatalog = createAttemptToolEnvironment({
+      scope,
+      generation: 1,
+      definitions: [
+        {
+          identity: { serverId: "mail", toolName: "change" },
+          modelName: "unique_adapter_alias",
+          inputSchema: { type: "object" },
+          source: "mcp",
+          approval: "policy",
+          execute: () => ({ content: [] }),
+        },
+      ],
+    }).catalog;
+    await persistAttemptToolCatalog(client.db, exactCatalog);
+    const approvalId = crypto.randomUUID();
+    const args = { id: "private-argument" };
+    const prepared = await prepareConnectorActionApproval(
+      client.db,
+      { ...scope, initiator: turn.initiator },
+      {
+        ...connection,
+        approvalId,
+        toolName: "change",
+        arguments: args,
+        minimumDecision: "ask",
+      },
+    );
+    expect(prepared).toMatchObject({ managed: true, approvalStatus: "pending" });
+    const { events } = await appendSessionEventsForTurnAttempt(
+      client.db,
+      scope.workspaceId,
+      scope.sessionId,
+      scope.turnId,
+      scope.executionGeneration,
+      scope.attemptId,
+      [
+        {
+          type: "agent.toolCall.created",
+          payload: { id: "c", name: "unique_adapter_alias", arguments: args },
+        },
+        {
+          type: "agent.toolCall.output",
+          payload: { id: "c", output: "private-result", error: true },
+        },
+        {
+          type: "agent.toolCall.created",
+          payload: {
+            id: "other",
+            name: "mail__change",
+            display: { toolName: "change", providerDomain: "mail.example.test" },
+          },
+        },
+        { type: "agent.toolCall.output", payload: { id: "other", output: "not a match" } },
+        {
+          type: "session.requiresAction",
+          payload: { approvals: [{ id: approvalId, arguments: args }, { id: "c" }] },
+        },
+      ],
+    );
+    const read = (eventIds: string[], connections = [connection]) =>
+      getSessionToolEventBindings(client.db, { ...scope, connections, eventIds });
+    const page = await read([events[1]!.id]);
+    expect(page).toEqual([
+      {
+        eventId: events[1]!.id,
+        turnId: scope.turnId,
+        callId: "c",
+        toolName: "change",
+        connectionIndex: 0,
+        created: { id: events[0]!.id, sequence: events[0]!.sequence },
+      },
+    ]);
+    const ids = events.map((e) => e.id);
+    const matches = await read(ids);
+    expect(matches).toHaveLength(3);
+    expect(matches.find((m) => m.eventId === events[4]!.id)).toMatchObject({
+      callId: approvalId,
+      connectionIndex: 0,
+      created: null,
+      toolName: "change",
+    });
+    expect(JSON.stringify(matches)).not.toContain("private-");
+    expect(JSON.stringify(matches)).not.toContain(connection.connectionId);
+    expect(await read(ids, [{ ...connection, connectionId: crypto.randomUUID() }])).toEqual([]);
+    expect(await read(ids, [{ ...connection, serverId: "other" }])).toEqual([]);
+    expect(
+      await getSessionToolEventBindings(client.db, {
+        ...scope,
+        sessionId: crypto.randomUUID(),
+        connections: [connection],
+        eventIds: ids,
+      }),
+    ).toEqual([]);
+  });
+
   test("fresh persistence verifies RETURNING without reloading the header; replay reads it", async () => {
     if (!available) return;
     const scope = await fixture();
@@ -849,6 +960,14 @@ describe("durable programmatic review", () => {
     expect(await getToolActionReview(client.db, input)).toMatchObject({
       availableActions: ["approve", "reject"],
     });
+    expect(
+      await getToolActionReview(client.db, { ...input, expectedTurnId: scope.turnId }),
+    ).toMatchObject({
+      availableActions: ["approve", "reject"],
+    });
+    expect(
+      await getToolActionReview(client.db, { ...input, expectedTurnId: crypto.randomUUID() }),
+    ).toBeNull();
   });
   for (const crash of [
     // Lost before its worker claimed or prepared it: no effect digest is bound yet.
@@ -1011,10 +1130,19 @@ describe("durable programmatic review", () => {
       }
     });
   }
-  for (const outcome of ["approve", "reject", "stale"] as const) {
-    test(`preserves origin and fences continuation: ${outcome}`, async () => {
+  for (const scenario of ["approve", "reject", "stale", "connected"] as const) {
+    test(`preserves origin and fences continuation: ${scenario}`, async () => {
       if (!available) throw new Error("Real database is required");
-      const original = await fixture();
+      const outcome = scenario === "connected" ? "approve" : scenario;
+      const original = await fixture(scenario === "connected" ? "mail.example.test" : undefined);
+      const binding = (
+        await getSessionTurnMcpAccountBindings(
+          client.db,
+          original.workspaceId,
+          original.sessionId,
+          original.turnId,
+        )
+      )?.[0];
       const turn = (await getSessionTurn(client.db, original.workspaceId, original.turnId))!;
       const environment = createAttemptToolEnvironment({
         scope: original,
@@ -1054,17 +1182,46 @@ describe("durable programmatic review", () => {
           catalogDigest: environment.catalog.digest,
         }),
       ).toMatchObject({ status: "claimed" });
+      const origin =
+        scenario === "connected"
+          ? (
+              await appendSessionEventsForTurnAttempt(
+                client.db,
+                original.workspaceId,
+                original.sessionId,
+                original.turnId,
+                original.executionGeneration,
+                original.attemptId,
+                [
+                  {
+                    type: "agent.toolCall.created",
+                    clientEventId: `opengeni:codemode-tool-call-created:${operationId}`,
+                    producerId: call.caller.subjectId,
+                    payload: {
+                      id: operationId,
+                      name: "mail__change",
+                      arguments: call.arguments,
+                      origin: "codemode",
+                    },
+                  },
+                ],
+              )
+            ).events[0]
+          : undefined;
+      const invocation = {
+        approvalId: operationId,
+        connectionId: binding?.connectionId ?? "session-mcp:mail:synthetic",
+        serverId: "mail",
+        toolName: "change",
+        arguments: call.arguments,
+        ...(binding
+          ? { minimumDecision: "ask" as const }
+          : { approvalMode: "session_mcp" as const }),
+      };
       const preparation = await prepareConnectorActionApproval(
         client.db,
         { ...original, initiator: turn.initiator },
-        {
-          approvalId: operationId,
-          connectionId: "session-mcp:mail:synthetic",
-          serverId: "mail",
-          toolName: "change",
-          arguments: call.arguments,
-          approvalMode: "session_mcp",
-        },
+        invocation,
       );
       if (!preparation.managed || !preparation.requestId) throw new Error("Expected exact review");
       const effectDigest = environment.effectDigest(call.identity);
@@ -1221,6 +1378,64 @@ describe("durable programmatic review", () => {
             claimId: winner.claimId,
           }),
         ).toBe(true);
+        if (scenario === "connected") {
+          expect(binding).toBeDefined();
+          const unrelated = (
+            await appendSessionEventsForTurnAttempt(
+              client.db,
+              current.workspaceId,
+              current.sessionId,
+              current.turnId,
+              current.executionGeneration,
+              current.attemptId,
+              [
+                {
+                  type: "agent.toolCall.output",
+                  producerId: `sandbox:${current.attemptId}`,
+                  payload: { id: operationId, output: "different producer" },
+                },
+              ],
+            )
+          ).events[0]!;
+          const lookup = (id: string) =>
+            getSessionToolEventBindings(client.db, {
+              ...current,
+              connections: [{ serverId: "mail", connectionId: binding!.connectionId }],
+              eventIds: [id],
+            });
+          expect(await lookup(unrelated.id)).toEqual([]);
+          expect(
+            await beginConnectorActionExecution(
+              client.db,
+              { ...current, initiator: turn.initiator },
+              invocation,
+            ),
+          ).toMatchObject({ allowed: true });
+          expect(await lookup(unrelated.id)).toEqual([]);
+          const settled = await settleCodemodeOperationWithOutput(client.db, {
+            ...current,
+            operationId,
+            claimId: winner.claimId,
+            producerId: call.caller.subjectId,
+            settlement: {
+              state: "completed",
+              result: { content: [{ type: "text", text: "Synthetic effect completed" }] },
+            },
+          });
+          expect(settled.committed).toBe(true);
+          const result = settled.events[0]!;
+          expect(await lookup(unrelated.id)).toEqual([]);
+          expect(await lookup(result.id)).toMatchObject([
+            {
+              eventId: result.id,
+              callId: operationId,
+              toolName: "change",
+              connectionIndex: 0,
+              created: { id: origin!.id, sequence: origin!.sequence },
+            },
+          ]);
+          return;
+        }
         expect(
           await completeCodemodeOperation(client.db, {
             ...current,

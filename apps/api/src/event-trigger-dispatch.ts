@@ -8,6 +8,7 @@ import type { Settings } from "@opengeni/config";
 import {
   closeKeptMcpEventSessions,
   eventTriggersEnabled,
+  githubWebhookReconcileFailureAttributes,
   pumpDueEventSourceFeeds,
   pumpDueMcpEventSubscriptions,
   reconcileGitHubWebhookDeliveries,
@@ -257,17 +258,30 @@ export function startGitHubWebhookReconcilerPump(
   return startLoop(
     async () => {
       const result = await reconcileGitHubWebhookDeliveries(deps);
-      if (result.ran && result.redelivered > 0) {
+      if (!result.ran) return;
+      if (result.redelivered > 0) {
         deps.observability?.warn("Asked GitHub to redeliver failed webhook deliveries", {
+          op: "github_webhook_reconcile",
           redelivered: result.redelivered,
           unsettled: result.unsettled,
         });
+      }
+      if (!result.caughtUp) {
+        deps.observability?.info?.(
+          "GitHub webhook reconciler is catching up; the next pass continues",
+          {
+            op: "github_webhook_reconcile",
+            examined: result.examined,
+            unsettled: result.unsettled,
+          },
+        );
       }
     },
     tickMs,
     (error) =>
       deps.observability?.error("GitHub webhook reconciler pass failed; it will retry", {
-        error: errorMessage(error),
+        ...githubWebhookReconcileFailureAttributes(error),
+        error,
       }),
   );
 }

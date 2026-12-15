@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 
 import {
   createDb,
+  prewarmDatabaseConnections,
   rawRows,
   warmDatabaseConnectionIntervalMs,
   type Database,
@@ -219,6 +220,86 @@ describe("warm connections", () => {
       while (seen.opened() < 2 && Date.now() < deadline) await Bun.sleep(50);
       await Bun.sleep(200);
       expect(seen.opened()).toBe(2);
+    } finally {
+      await pool.close();
+    }
+  }, 30_000);
+});
+
+// A caller that knows a burst of parallel reads is coming opens the missing
+// connections first. Without that, every read past the idle connections is
+// handed a connection that is still opening and waits for the whole open.
+describe("connection prewarm", () => {
+  const options = { max: 12, idleTimeoutSeconds: 0, maxLifetimeSeconds: 0 } as const;
+
+  test("a burst wider than the open connections opens the rest itself", async () => {
+    const seen = recorder();
+    const pool = createDb(shared.appUrl, { ...options, poolObserver: seen.observer });
+    try {
+      await Promise.all([inTransaction(pool.db, 50), inTransaction(pool.db, 50)]);
+      await settledAt(pool.db, 2);
+      expect(seen.opened()).toBe(2);
+      const pids = await Promise.all(Array.from({ length: 8 }, () => inTransaction(pool.db, 50)));
+      expect(new Set(pids).size).toBe(8);
+      // Six of the eight transactions each waited for a connection to open.
+      expect(seen.opened()).toBe(8);
+    } finally {
+      await pool.close();
+    }
+  }, 30_000);
+
+  test("a prewarmed pool has them open before the burst, which then opens none", async () => {
+    const seen = recorder();
+    const pool = createDb(shared.appUrl, { ...options, poolObserver: seen.observer });
+    try {
+      const first = await Promise.all([inTransaction(pool.db, 50), inTransaction(pool.db, 50)]);
+      await settledAt(pool.db, 2);
+      await prewarmDatabaseConnections(pool.db, 8);
+      // The two idle connections answered their pings before this resolved, so
+      // the caller's next query reuses one of them instead of opening a ninth.
+      expect(first).toContain(await backendPid(pool.db));
+      const during = poolStats(pool.db);
+      expect(during.idle + during.active).toBe(8);
+      await settledAt(pool.db, 8);
+      expect(seen.opened()).toBe(8);
+      const pids = await Promise.all(Array.from({ length: 8 }, () => inTransaction(pool.db, 50)));
+      expect(new Set(pids).size).toBe(8);
+      expect(seen.opened()).toBe(8);
+      // Enough are open now: asking again sends nothing.
+      await prewarmDatabaseConnections(pool.db, 8);
+      expect(poolStats(pool.db)).toEqual({ idle: 8, active: 0 });
+      expect(seen.opened()).toBe(8);
+    } finally {
+      await pool.close();
+    }
+  }, 30_000);
+
+  test("never opens past the pool size, and a transaction handle opens nothing", async () => {
+    const seen = recorder();
+    const pool = createDb(shared.appUrl, { ...options, max: 3, poolObserver: seen.observer });
+    try {
+      await pool.db.transaction(async (tx) => {
+        await prewarmDatabaseConnections(tx as unknown as Database, 8);
+        await backendPid(tx as unknown as Database);
+      });
+      await settledAt(pool.db, 1);
+      expect(seen.opened()).toBe(1);
+      await prewarmDatabaseConnections(pool.db, 8);
+      await settledAt(pool.db, 3);
+      expect(seen.opened()).toBe(3);
+    } finally {
+      await pool.close();
+    }
+  }, 30_000);
+
+  test("a pool that cannot reach the server neither fails nor holds the caller", async () => {
+    const unreachable = new URL(shared.appUrl);
+    unreachable.port = "1";
+    const pool = createDb(unreachable.toString(), { ...options, bootConnectGraceMs: 0 });
+    try {
+      const started = performance.now();
+      await prewarmDatabaseConnections(pool.db, 4);
+      expect(performance.now() - started).toBeLessThan(1_000);
     } finally {
       await pool.close();
     }

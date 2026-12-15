@@ -3581,31 +3581,50 @@ describe("GitHub event sources", () => {
     // While Opengeni was down GitHub got no answer for one delivery; another
     // was refused, which asking again can't fix.
     const attempts = [
-      { id: 1, guid: lost, deliveredAt: new Date(now - 4 * 60_000), statusCode: 0 },
-      { id: 2, guid: refused, deliveredAt: new Date(now - 3 * 60_000), statusCode: 400 },
+      {
+        attemptId: "3859604931728113701",
+        guid: lost,
+        deliveredAt: new Date(now - 4 * 60_000),
+        statusCode: 0,
+        redelivery: false,
+      },
+      {
+        attemptId: "3859604931728113702",
+        guid: refused,
+        deliveredAt: new Date(now - 3 * 60_000),
+        statusCode: 400,
+        redelivery: false,
+      },
     ];
-    const redelivered: number[] = [];
+    const redelivered: string[] = [];
     let receiverUrl = "https://opengeni.example/v1/webhooks/github";
     const port: GitHubWebhookRedeliveryPort = {
       appId: `app-${crypto.randomUUID()}`,
       getWebhookUrl: async () => receiverUrl,
       listAttempts: async () => ({
-        attempts: [...attempts].sort((a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime()),
+        // `id` rounded past 2^53, as `response.json()` parses it.
+        attempts: [...attempts]
+          .sort((a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime())
+          .map((attempt) => ({ ...attempt, id: Number(attempt.attemptId) })),
         nextCursor: null,
       }),
-      // GitHub sends the delivery again with its original id, and records the attempt.
       redeliver: async (attemptId) => {
+        throw new Error(`redelivery by a rounded id: ${attemptId}`);
+      },
+      // GitHub sends the delivery again with its original id, and records the attempt.
+      redeliverExact: async (attemptId) => {
         redelivered.push(attemptId);
-        const attempt = attempts.find((candidate) => candidate.id === attemptId)!;
+        const attempt = attempts.find((candidate) => candidate.attemptId === attemptId)!;
         const response = await f.app.request(
           "/v1/webhooks/github",
           signed(body, "pull_request", attempt.guid),
         );
         attempts.push({
-          id: attempts.length + 1,
+          attemptId: String(3_859_604_931_728_113_700n + BigInt(attempts.length + 1)),
           guid: attempt.guid,
           deliveredAt: new Date(),
           statusCode: response.status,
+          redelivery: true,
         });
       },
     };
@@ -3625,16 +3644,26 @@ describe("GitHub event sources", () => {
         )
       ).events.length as number;
 
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 1, unsettled: 1 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 1,
+      unsettled: 1,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
     expect(await stored()).toBe(1);
     // Another replica can't run a pass while this one's is due later.
     expect(
       await reconcileGitHubWebhookDeliveries({ db: db.db, settings: f.settings, github: port }),
     ).toEqual({ ran: false });
     // The next pass sees it delivered and leaves everything alone.
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
     // GitHub sending it once more by itself is still one event.
     await f.app.request("/v1/webhooks/github", signed(body, "pull_request", lost));
     expect(await stored()).toBe(1);
@@ -3646,13 +3675,19 @@ describe("GitHub event sources", () => {
     // While the App sends its webhooks elsewhere, its failures are not ours to repeat.
     receiverUrl = "https://ci.example/hooks/github";
     attempts.push({
-      id: attempts.length + 1,
+      attemptId: String(3_859_604_931_728_113_700n + BigInt(attempts.length + 1)),
       guid: crypto.randomUUID(),
       deliveredAt: new Date(Date.now() - 4 * 60_000),
       statusCode: 502,
+      redelivery: false,
     });
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
   });
 
   test("a deployment with a separate webhook address gives that address out", async () => {

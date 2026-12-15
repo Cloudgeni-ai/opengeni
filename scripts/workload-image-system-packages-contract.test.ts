@@ -31,7 +31,7 @@ function keepsSpecializedWorkloadPackagesCoalesced(source: string): boolean {
 
   return (
     sourceBase.startsWith("FROM oven/bun:${BUN_VERSION} AS source-base") &&
-    sourceBase.includes("RUN bun install --frozen-lockfile") &&
+    sourceBase.includes("RUN timeout --kill-after=10 180 bun install --frozen-lockfile") &&
     aptTransactions(sourceBase) === 0 &&
     base.startsWith("FROM source-base AS base") &&
     aptTransactions(base) === 1 &&
@@ -230,10 +230,12 @@ describe("workload image system package contract", () => {
 
   test("keeps upload conversion on the existing control worker and voice decoding local", async () => {
     const api = await readFile(resolve(root, "apps/api/src/index.ts"), "utf8");
-    expect(api).toContain('temporal.workflow.start("documentIndexWorkflow"');
-    expect(api).toContain(
-      'documentIndexer: traceClientCalls(workflowClient.documentIndexer, "temporal")',
+    const workflowStarts = await readFile(
+      resolve(root, "apps/api/src/orchestrator/workflow-starts.ts"),
+      "utf8",
     );
+    expect(workflowStarts).toContain('temporal.workflow.start("documentIndexWorkflow"');
+    expect(api).toContain("documentIndexer: traceClientCalls(workflowClient.documentIndexer,");
     const control = await readFile(resolve(root, "apps/worker/src/activities-control.ts"), "utf8");
     expect(control).toContain("createDocumentActivities(services, resolveDocumentServices)");
     const segmenter = await readFile(

@@ -1,3 +1,4 @@
+export * from "./orchestrator-jobs";
 export * from "./billing-credit-notifications";
 export {
   agentRepositoriesToAttach,
@@ -10,6 +11,7 @@ export * from "./account-denial";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
+import { withoutRepeatedTurnFinalAnswersTx } from "./session-turn-final-answer";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -70,6 +72,11 @@ import {
   syncGitHubEventRoutes,
   wakeScheduledTaskEventSubscriptions,
 } from "./event-triggers";
+import { enqueueScheduledTaskScheduleReconciliation } from "./scheduled-task-lifecycle";
+import {
+  ObsoleteScheduledTaskFire,
+  requireCurrentScheduledTaskClock,
+} from "./scheduled-task-fire-state";
 export {
   listExhaustedScheduledTasks,
   retireExhaustedScheduledTask,
@@ -77,6 +84,8 @@ export {
   enqueueScheduledTaskScheduleReconciliation,
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
+  pendingScheduledTaskScheduleReconciliationId,
+  discardScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
 export * from "./scheduled-task-run-summaries";
@@ -291,7 +300,11 @@ import {
   type ModelAllowlist,
 } from "@opengeni/contracts";
 import { workspaceModelAllowlists } from "./workspace-model-allowlists";
-import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
+import {
+  API_CREDITS_REQUIRED_MESSAGE,
+  grantManagesWorkspaceMembers,
+  WORKSPACE_OWNER_PERMISSIONS,
+} from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
 import {
   agentRepositoriesToAttach,
@@ -785,7 +798,9 @@ export {
 } from "./scheduled-task-start-pacing";
 export {
   claimScheduledTaskFire,
+  ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,
+  readScheduledTaskClockRevision,
   SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
   type ScheduledTaskFireClaim,
 } from "./scheduled-task-fire-state";
@@ -1771,6 +1786,9 @@ import {
 export {
   createDb,
   sessionListChangesFor,
+  databaseListenConnectionFor,
+  dedicatedDatabasePoolFor,
+  type DatabaseListenConnection,
   databasePoolOptions,
   databaseReconnectBackoffSeconds,
   DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS,
@@ -1779,6 +1797,7 @@ export {
   warmDatabaseConnectionIntervalMs,
   defaultDatabasePreparedStatements,
   isTransactionHandle,
+  prewarmDatabaseConnections,
   registerDbBinding,
   retrySessionActivityRls,
   rlsContextForWorkspace,
@@ -4249,6 +4268,11 @@ export class WorkspaceMemberManagementError extends Error {
  * The SECURITY DEFINER candidate check runs after the fence is held, so a
  * concurrent lifecycle transition cannot invalidate authority between the
  * check and the membership write.
+ *
+ * Changing your own grant is refused unless `selfAsOrganizationAdministrator`
+ * is set and the actor is, under that same fence, an active owner or admin of
+ * the organization (`changesOwnWorkspaceAccess`). The last member who manages
+ * people stays one either way.
  */
 export async function upsertWorkspaceMemberAsWorkspaceManager(
   db: Database,
@@ -4258,6 +4282,7 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     actorSubjectId: string;
     targetSubjectId: string;
     mode: "add" | "update";
+    selfAsOrganizationAdministrator?: boolean;
     subjectLabel?: string;
     role: string;
     permissions: Permission[];
@@ -4272,7 +4297,20 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     );
     await assertWorkspaceMemberManagementCandidate(tx, input);
     if (input.targetSubjectId === input.actorSubjectId) {
-      throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_SELF_UPDATE");
+      if (input.mode !== "update" || !input.selfAsOrganizationAdministrator) {
+        throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_SELF_UPDATE");
+      }
+      // Re-derives the organization role under the fence held above (42501
+      // when it was lost in the meantime).
+      await withOrganizationSharedWorkspaceAdministration(
+        tx,
+        {
+          organizationId: input.accountId,
+          workspaceId: input.workspaceId,
+          actorSubjectId: input.actorSubjectId,
+        },
+        async () => undefined,
+      );
     }
     if (!input.targetSubjectId.startsWith("user:")) {
       throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_NOT_FOUND");
@@ -4294,10 +4332,8 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     if (input.mode === "update" && !target) {
       throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_NOT_FOUND");
     }
-    const administers = (permissions: unknown): boolean => {
-      const normalized = normalizeWorkspaceMembershipPermissions(permissions);
-      return normalized.includes("workspace:admin") || normalized.includes("members:manage");
-    };
+    const administers = (permissions: unknown): boolean =>
+      grantManagesWorkspaceMembers(normalizeWorkspaceMembershipPermissions(permissions));
     if (
       target &&
       administers(target.permissions) &&
@@ -8554,6 +8590,8 @@ export type CreateScheduledTaskInput = {
 };
 
 export type UpdateScheduledTaskInput = Partial<{
+  /** The explicit access refresh never synchronizes a Temporal schedule. */
+  accessRefreshOnly: true;
   name: string;
   vaultPolicy: import("@opengeni/contracts").VaultPolicy;
   status: ScheduledTaskStatus;
@@ -22220,6 +22258,7 @@ export async function createScheduledTask(
       ]);
 
       await input.captureLinkAuthority?.(scopedDb, mapScheduledTask(row));
+      await enqueueScheduledTaskScheduleReconciliation(scopedDb, row.workspaceId, row.id);
       return mapScheduledTask(row);
     },
   );
@@ -22621,7 +22660,17 @@ export async function updateScheduledTask(
         mapped,
         input.clonePersonalResourceAuthorityFromRevision ?? previousLinkRevision.authorityRevision,
       );
-
+    // Every save, including a prompt-only edit or compensation, has its own
+    // receipt. Access-only refreshes never write Temporal fields.
+    if (
+      !input.accessRefreshOnly ||
+      input.name !== undefined ||
+      input.schedule !== undefined ||
+      input.status !== undefined ||
+      input.overlapPolicy !== undefined
+    ) {
+      await enqueueScheduledTaskScheduleReconciliation(scopedDb, workspaceId, taskId);
+    }
     return mapped;
   });
 }
@@ -22647,6 +22696,37 @@ export async function getScheduledTask(
   });
 }
 
+/** Read the exact clock and pending write with its task in one MVCC snapshot. */
+export async function getScheduledTaskForTemporalSync(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+) {
+  return withWorkspaceRls(db, workspaceId, async (tx) => {
+    const task = schema.scheduledTasks;
+    const pending = schema.scheduledTaskScheduleOutbox;
+    const [row] = await tx
+      .select({
+        task,
+        receiptId: pending.id,
+        clockRevision: sql<number>`coalesce((select clock_revision from scheduled_task_fire_state
+        where task_id = ${task.id}), 0)`,
+      })
+      .from(task)
+      .leftJoin(pending, eq(pending.taskId, task.id))
+      .where(and(eq(task.workspaceId, workspaceId), eq(task.id, taskId)))
+      .limit(1);
+    return row
+      ? {
+          task: mapScheduledTask(row.task),
+          deleted: row.task.deletedAt !== null,
+          clockRevision: row.clockRevision,
+          receiptId: row.receiptId,
+        }
+      : null;
+  });
+}
+
 /** Internal delete-recovery lookup; public list/get surfaces hide tombstones. */
 export async function getScheduledTaskIncludingDeleted(
   db: Database,
@@ -22668,6 +22748,37 @@ export async function getScheduledTaskIncludingDeleted(
       ? {
           ...mapScheduledTask(row),
           deletedAt: row.deletedAt?.toISOString() ?? null,
+        }
+      : null;
+  });
+}
+
+/**
+ * `getScheduledTaskIncludingDeleted` with the task's clock revision read in
+ * the same statement, so the revision is the one of the schedule read: a
+ * timing edit raises both in one transaction.
+ */
+export async function getScheduledTaskWithClockIncludingDeleted(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<(ScheduledTask & { deletedAt: string | null; clockRevision: number }) | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const task = schema.scheduledTasks;
+    const [row] = await scopedDb
+      .select({
+        task,
+        clockRevision: sql<number>`coalesce((select clock_revision from scheduled_task_fire_state
+        where task_id = ${task.id}), 0)`,
+      })
+      .from(task)
+      .where(and(eq(task.workspaceId, workspaceId), eq(task.id, taskId)))
+      .limit(1);
+    return row
+      ? {
+          ...mapScheduledTask(row.task),
+          deletedAt: row.task.deletedAt?.toISOString() ?? null,
+          clockRevision: Number(row.clockRevision),
         }
       : null;
   });
@@ -23494,6 +23605,7 @@ export async function recordScheduledTaskAdmissionFailure(
     taskId: string;
     taskAuthorityRevision: number;
     taskExecutionDigest: string;
+    clockRevision?: number;
     triggerType: ScheduledTaskTriggerType;
     producerKey: string;
     scheduledAt?: Date | null;
@@ -23535,6 +23647,7 @@ export async function recordScheduledTaskAdmissionFailure(
     };
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
+    await requireCurrentScheduledTaskClock(tx, task.id, input.clockRevision);
     if (
       task.status !== "active" ||
       task.deletedAt ||
@@ -23591,6 +23704,7 @@ export type ScheduledTaskAdmissionRefusalReason =
 export const SCHEDULED_TASK_DISPATCH_EXHAUSTED = "scheduled_dispatch_exhausted";
 
 type ScheduledTaskRefusalIdentity = {
+  clockRevision?: number;
   workspaceId: string;
   taskId: string;
   producerKey: string;
@@ -23677,6 +23791,7 @@ export async function recordScheduledTaskAdmissionRefusal(
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
     if (dispatchExhausted && (task.status !== "active" || task.deletedAt)) return null;
+    await requireCurrentScheduledTaskClock(tx, task.id, input.clockRevision);
     if (
       !dispatchExhausted &&
       (task.status !== "active" ||
@@ -23724,6 +23839,7 @@ export async function createScheduledTaskRun(
   db: Database,
   input: {
     runId?: string;
+    clockRevision?: number;
     workspaceId: string;
     taskId: string;
     /** Exact task snapshot read by the dispatching worker. */
@@ -23884,6 +24000,12 @@ export async function createScheduledTaskRun(
             ${JSON.stringify(acceptedExecutionSnapshot)}::jsonb
           ) as id`,
         );
+        // SQL admission takes the task lock and checks the execution digest.
+        // Check the clock in its transaction, with a fresh post-lock snapshot,
+        // before any usage, session or handoff. A mismatch rolls back the run.
+        // Do not take the lock earlier: a competing cold producer must still be
+        // able to bind a reusable session before this snapshot is submitted.
+        await requireCurrentScheduledTaskClock(scopedDb, taskRow.id, input.clockRevision);
         if (created) {
           [inserted] = await scopedDb
             .select()
@@ -23892,6 +24014,17 @@ export async function createScheduledTaskRun(
             .limit(1);
         }
       } else {
+        // Direct inserts (including App sync) have no SQL admission routine.
+        if (input.clockRevision !== undefined) {
+          const [locked] = await scopedDb
+            .select({ id: schema.scheduledTasks.id })
+            .from(schema.scheduledTasks)
+            .where(taskFilter)
+            .for("update")
+            .limit(1);
+          if (!locked) throw new ObsoleteScheduledTaskFire();
+          await requireCurrentScheduledTaskClock(scopedDb, locked.id, input.clockRevision);
+        }
         [inserted] = input.producerKey
           ? await scopedDb
               .insert(schema.scheduledTaskRuns)
@@ -39999,6 +40132,9 @@ function scheduledRunFoldPage(input: {
  * runs themselves: each automation's first matching run in `order`, kept when
  * `withinPage` admits it (runs are in page order, so an automation whose first
  * matching run lies beyond the page has none within it).
+ * The `sessions` run check repeats the source's (the cursor copies it) so a
+ * project page can find its runs on `sessions_channel_scheduled_task_idx`
+ * instead of reading every chat in the project.
  */
 function scheduledRunMatchingHeads(input: {
   workspaceId: string;
@@ -40012,6 +40148,7 @@ function scheduledRunMatchingHeads(input: {
     from ${input.source.from}
     where ${input.source.workspaceId} = ${input.workspaceId}::uuid
       and ${input.source.taskId} is not null
+      and ${sessionScheduledTaskIdSql} is not null
       and ${input.matching}
       and ${input.withinPage}
     order by ${input.source.taskId}, ${sql.join([...input.order], sql`, `)}`;
@@ -41055,6 +41192,9 @@ async function readSessionListForSubject(
         // over all of them. A date window keeps the walk: a recent one ("from")
         // matches the newest runs, which the walk reaches first, and an upper
         // bound ("before") skips the newer runs inside the run index.
+        // A project page is one of these: few runs are filed in a project, so
+        // a walk would step over every automation's runs to find none of them.
+        // Chats outside any project (`channelId: null`) keep the walk.
         const foldSelective = Boolean(
           options.mineOnly ||
           options.needsYouOnly ||
@@ -41063,6 +41203,7 @@ async function readSessionListForSubject(
           options.sessionIds ||
           options.originSiteId ||
           options.siteAccessId ||
+          (options.channelId !== undefined && options.channelId !== null) ||
           // A scoped caller sees few runs: take heads from those, not from
           // every automation row security lets the walk visit.
           options.authorizationScope?.kind === "scoped" ||
@@ -56771,14 +56912,21 @@ async function acquireLeaseOnce(
                   planLimit.runningBoxesPerOrganization + 1e-9),
           );
           const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
-          const casRows = await tx.execute<{ id: string }>(sql`
-          update sandbox_leases set
-            liveness = 'warming',
-            backend = ${backend},
-            compute_unpaid = ${unpaidBox},
-            ${
-              input.warmBilling
-                ? sql`resume_state = coalesce(resume_state, '{}'::jsonb) ||
+          // Cold transitions can select the retained archive again, even after
+          // a failed empty create. Bind this election to the empty spawner's
+          // null identity, without dropping the archive or its failure verdict.
+          let warmingState =
+            freshWorkspaceRecoveryId !== null &&
+            recovery.restore.status !== "restoring" &&
+            recovery.restore.status !== "verifying" &&
+            (recovery.restore.selectedRevision !== null ||
+              recovery.restore.rematerializationId !== null)
+              ? sql`jsonb_set(resume_state, '{opengeniRecovery,restore}',
+                  (resume_state #> '{opengeniRecovery,restore}') ||
+                  '{"rematerializationId":null,"selectedRevision":null}'::jsonb)`
+              : undefined;
+          if (input.warmBilling) {
+            warmingState = sql`coalesce(${warmingState ?? sql`resume_state`}, '{}'::jsonb) ||
               jsonb_build_object('opengeniWarmBilling', ${JSON.stringify({
                 mode: warmPolicy.mode,
                 rateMicrosPerSecond: warmPolicy.rateMicrosPerSecond,
@@ -56786,9 +56934,14 @@ async function acquireLeaseOnce(
                 workspaceId,
                 attribution: await resolveAdmittedAttribution(),
                 ...(admittedLarge ? { sizeAdmitted: "large" } : {}),
-              })}::jsonb),`
-                : sql``
-            }
+              })}::jsonb)`;
+          }
+          const casRows = await tx.execute<{ id: string }>(sql`
+          update sandbox_leases set
+            liveness = 'warming',
+            backend = ${backend},
+            compute_unpaid = ${unpaidBox},
+            ${warmingState ? sql`resume_state = ${warmingState},` : sql``}
             ${image !== null ? sql`image = ${image},` : sql``}
             ${rigVersionId !== null ? sql`rig_version_id = ${rigVersionId},` : sql``}
             updated_at = now()
@@ -59290,6 +59443,9 @@ const portableRequest = portableDecision.extend({
   acceptConcurrentGap: z.literal(true),
   verifiedReadback: z.literal(true),
   compatibleReaders: z.literal(true),
+  /** The exact pending automatic empty-workspace decision this selection
+   * replaces, from preview. Required while one is pending, absent otherwise. */
+  supersedesFreshWorkspaceOperationId: z.uuid().optional(),
   source: z.strictObject({
     leaseId: z.uuid(),
     leaseEpoch: z.int().nonnegative(),
@@ -59338,6 +59494,40 @@ function requirePortable(value: unknown): asserts value {
     throw new SandboxRecoveryConflictError(
       "Portable recovery evidence or target changed; preview again",
     );
+}
+
+/** A pending empty-workspace decision the system made on its own, which an
+ * operator selection of a verified independent copy may replace before any
+ * empty box was published. Never a person's explicit decision. */
+async function supersedableFreshWorkspaceRecoveryTx(
+  tx: Database,
+  row: LeaseRow,
+): Promise<FreshWorkspaceRecoveryMarker | null> {
+  const marker = pendingFreshWorkspaceRecovery(row.resume_state);
+  if (!marker || marker.source === "explicit" || marker.abandonedRevision) return null;
+  if ((await freshWorkspaceAuthorizationTx(tx, row))?.operationId !== marker.operationId)
+    return null;
+  const [audit] = await tx
+    .select({ subjectId: schema.auditEvents.subjectId, metadata: schema.auditEvents.metadata })
+    .from(schema.auditEvents)
+    .where(
+      and(
+        eq(schema.auditEvents.id, marker.operationId),
+        eq(schema.auditEvents.accountId, row.account_id),
+        eq(schema.auditEvents.workspaceId, row.workspace_id),
+        eq(schema.auditEvents.targetId, row.sandbox_group_id),
+        eq(schema.auditEvents.action, FRESH_WORKSPACE_RECOVERY_ACTION),
+      ),
+    );
+  return audit?.subjectId === AUTOMATIC_SANDBOX_RECOVERY_SUBJECT &&
+    audit.metadata.reason !== "restore_abandoned"
+    ? marker
+    : null;
+}
+
+function withoutFreshWorkspaceRecovery(row: LeaseRow): LeaseRow {
+  const { [FRESH_WORKSPACE_RECOVERY_KEY]: _, ...resumeState } = row.resume_state ?? {};
+  return { ...row, resume_state: resumeState };
 }
 
 function matchesPortableSource(row: LeaseRow, request: PortableRequest): boolean {
@@ -59496,6 +59686,14 @@ export async function previewPortableWorkspaceRecovery(db: Database, raw: unknow
       members: await sandboxGroupMembersTx(tx, session),
       loss: providerLossRecord(row.resume_state),
       selectedOperationId: portableSelectionId(row),
+      /** A pending empty-workspace decision; only an automatic one can be
+       * replaced, by naming it in supersedesFreshWorkspaceOperationId. */
+      pendingFreshWorkspace: (() => {
+        const marker = pendingFreshWorkspaceRecovery(row.resume_state);
+        return marker
+          ? { operationId: marker.operationId, source: marker.source ?? "automatic" }
+          : null;
+      })(),
       liveness: row.liveness,
     };
   });
@@ -59584,10 +59782,24 @@ export async function decidePortableWorkspaceRecovery(db: Database, raw: unknown
       );
       const recovery = recoveryStateFromLeaseRow(row);
       const late = recovery.lateArchiveCapture;
+      let superseded: FreshWorkspaceRecoveryMarker | null = null;
       if (request.action === "select") {
+        // Selecting the copy replaces a pending automatic empty-workspace
+        // decision in this transaction, before any empty box was published.
+        // It must be named exactly, so a selection prepared before a newer
+        // decision can never silently replace it.
+        if (
+          pendingFreshWorkspaceRecovery(row.resume_state) ||
+          request.supersedesFreshWorkspaceOperationId !== undefined
+        ) {
+          superseded = await supersedableFreshWorkspaceRecoveryTx(tx, row);
+          requirePortable(
+            superseded && superseded.operationId === request.supersedesFreshWorkspaceOperationId,
+          );
+        }
         requirePortable(
           !row.resume_state?.opengeniHistoricalArchiveRecoveryId &&
-            matchesPortableSource(row, request) &&
+            matchesPortableSource(superseded ? withoutFreshWorkspaceRecovery(row) : row, request) &&
             sessions.every(
               (s) =>
                 s.sandboxBackend === "modal" &&
@@ -59633,15 +59845,19 @@ export async function decidePortableWorkspaceRecovery(db: Database, raw: unknown
               loss: providerLossRecord(row.resume_state),
               prior: recovery.archive.current,
               ...(late && request.action === "select" ? { retiredLate: late } : {}),
+              ...(superseded ? { supersededFreshWorkspaceRecovery: superseded } : {}),
             },
           },
           "metadata",
           "metadataCodecVersion",
         ),
       );
+      const base = superseded
+        ? sql`(resume_state - ${FRESH_WORKSPACE_RECOVERY_KEY}::text)`
+        : sql`resume_state`;
       const next =
         request.action === "select"
-          ? sql`jsonb_set(resume_state #- '{opengeniRecovery,lateArchiveCapture}','{opengeniHistoricalArchiveRecoveryId}',to_jsonb(${PORTABLE_PREFIX + request.operationId}::text))`
+          ? sql`jsonb_set(${base} #- '{opengeniRecovery,lateArchiveCapture}','{opengeniHistoricalArchiveRecoveryId}',to_jsonb(${PORTABLE_PREFIX + request.operationId}::text))`
           : sql`resume_state - 'opengeniHistoricalArchiveRecoveryId'`;
       await tx.execute(
         sql`update sandbox_leases set resume_state=${next},updated_at=now() where id=${row.id}`,
@@ -67028,6 +67244,39 @@ export async function listMeterableWarmLeases(db: Database): Promise<MeterableWa
     leaseEpoch: Number(r.lease_epoch),
     backend: r.backend,
   }));
+}
+
+/**
+ * Of one workspace's listed warm leases, the groups whose box is asleep with
+ * its awake time before the sleep already metered: {@link accrueWarmSeconds}
+ * bounds a tick at `compute_asleep_since`, so for these it would lock the row
+ * and return nothing. Waking moves the cursor (recordComputeSandboxPower), so
+ * a group leaves this set when its box runs again. The 999 ms bound keeps
+ * every group that could still have a whole second to meter, including the
+ * millisecond its timestamps lose in JavaScript. One read, no row lock.
+ */
+export async function listAsleepMeteredWarmLeaseGroups(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sandboxGroupIds: readonly string[] },
+): Promise<Set<string>> {
+  if (input.sandboxGroupIds.length === 0) return new Set();
+  const rows = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      await rawRows<{ sandbox_group_id: string }>(
+        scopedDb,
+        sql`
+        select sandbox_group_id
+        from sandbox_leases
+        where workspace_id = ${input.workspaceId}
+          and sandbox_group_id = any(${`{${input.sandboxGroupIds.join(",")}}`}::uuid[])
+          and compute_asleep_since is not null
+          and last_meter_at > compute_asleep_since - interval '999 milliseconds'
+      `,
+      ),
+  );
+  return new Set(rows.map((row) => String(row.sandbox_group_id)));
 }
 
 /** Workspaces whose durable viewer-drain admission intent must be reevaluated
@@ -91260,6 +91509,53 @@ export async function reconcileSessionAttemptQuiescence(
 }
 
 /**
+ * The decision an interruption settlement already applied for this exact
+ * attempt (its interruption rows are `settled`; only a settlement sets that),
+ * when no interruption for it is still live: `paused` or `continue` as the
+ * settlement answers, else null. Read-only. A Postgres session loop that
+ * re-attaches to a still-running turn after the loop that settled its
+ * interruption stopped before cancelling the turn reads this when its own
+ * settlement answers `stale`, and still cancels, as a Temporal run replays the
+ * settlement's result from history.
+ */
+export async function appliedSessionAttemptInterruptionDecision(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  attemptId: string,
+): Promise<"paused" | "continue" | null> {
+  return await withWorkspaceSessionActivityRls(db, workspaceId, async (scopedDb) =>
+    scopedDb.transaction(async (tx) => {
+      const rows = await tx
+        .select({ state: schema.sessionAttemptInterruptions.state })
+        .from(schema.sessionAttemptInterruptions)
+        .where(
+          and(
+            eq(schema.sessionAttemptInterruptions.workspaceId, workspaceId),
+            eq(schema.sessionAttemptInterruptions.sessionId, sessionId),
+            eq(schema.sessionAttemptInterruptions.attemptId, attemptId),
+            inArray(schema.sessionAttemptInterruptions.state, [
+              "pending",
+              "delivered",
+              "acknowledged",
+              "settled",
+            ]),
+          ),
+        );
+      if (!rows.some((row) => row.state === "settled")) return null;
+      // A live interruption is the settlement's to apply, not a replay.
+      if (rows.some((row) => row.state !== "settled")) return null;
+      const effectiveControl = await evaluateSessionControl(
+        tx as unknown as Database,
+        workspaceId,
+        sessionId,
+      );
+      return effectiveControl.state === "paused" ? "paused" : "continue";
+    }),
+  );
+}
+
+/**
  * Settle every durable interruption cause for one exact first-class attempt.
  * Steer wins the logical-turn fate when causes coexist; effective control after
  * settlement independently decides whether the workflow holds or continues.
@@ -91743,7 +92039,7 @@ export async function settleSessionAttemptInterruptions(
   );
 }
 
-export { isSessionDefinitivelyDeleted } from "./session-deletion";
+export { definitivelyDeletedSessions, isSessionDefinitivelyDeleted } from "./session-deletion";
 
 export type SessionWorkPeek =
   | { kind: "unavailable" }
@@ -97535,13 +97831,20 @@ export async function applySessionTurnSettlement(
         failedPayload !== undefined
           ? turnFailureRecoveryHint(failedPayload, { sessionFailed })
           : null;
+      // A settlement that repeats the answer the stream already completed (or a
+      // retried settlement after a lost commit acknowledgement) writes it once.
+      const answeredInputEvents = await withoutRepeatedTurnFinalAnswersTx(
+        tx,
+        { workspaceId, sessionId: input.sessionId, turnId: input.turnId },
+        inputEvents,
+      );
       const stampedInputEvents = recoveryHint
-        ? inputEvents.map((event) =>
+        ? answeredInputEvents.map((event) =>
             event.type === "turn.failed" && event.payload && typeof event.payload === "object"
               ? { ...event, payload: { ...(event.payload as object), recoveryHint } }
               : event,
           )
-        : inputEvents;
+        : answeredInputEvents;
       // A failure pause applies only while the goal still points at this turn
       // as its latest continuation. Resuming, setting the goal again or
       // clearing it mid-turn resets that pointer, so a stale failure never
@@ -105206,6 +105509,28 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                   canonicalStartupMilestones: [],
                 };
               }
+              // A turn's answer is written once: a write retried after its
+              // commit acknowledgement was lost (a database restart) or a
+              // recovered attempt's repeat of the committed answer is dropped
+              // here, under the session lock every timeline append takes.
+              const appendInputs = fence.allowed
+                ? await withoutRepeatedTurnFinalAnswersTx(
+                    tx as unknown as Database,
+                    { workspaceId, sessionId, turnId },
+                    inputs,
+                  )
+                : inputs;
+              if (appendInputs.length === 0) {
+                if (mutate && typeof mutate !== "function") {
+                  await mutate.project?.(tx, fence, []);
+                }
+                return {
+                  events: [],
+                  accepted: true,
+                  mutationApplied: true,
+                  canonicalStartupMilestones: [],
+                };
+              }
               let sequence = session.lastSequence;
               const now = new Date();
               const usageSourceKey = (input: AppendEventInput): string | null => {
@@ -105221,7 +105546,9 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
               };
               const incomingUsageKeys = [
                 ...new Set(
-                  inputs.map(usageSourceKey).filter((value): value is string => value !== null),
+                  appendInputs
+                    .map(usageSourceKey)
+                    .filter((value): value is string => value !== null),
                 ),
               ];
               const existingUsageRows = await runSessionEventAppendPhase(
@@ -105259,7 +105586,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                   canonicalUsageIds.set(value, row.id);
                 }
               }
-              const values = inputs.map((input) => {
+              const values = appendInputs.map((input) => {
                 const id = timeOrderedUuid();
                 if (!fence.allowed) {
                   return {
@@ -107675,6 +108002,7 @@ export * from "./session-unattended";
 export * from "./codemode-operations";
 export * from "./codemode-approvals";
 export * from "./tool-action-reviews";
+export * from "./session-tool-event-bindings";
 export * from "./browser-sessions";
 export * from "./browser-deadline-checkpoints";
 export * from "./sandbox-interaction-idle";
@@ -107722,6 +108050,7 @@ export * from "./feedback";
 export * from "./console";
 export * from "./console-roles";
 export * from "./session-final-reply";
+export * from "./session-turn-final-answer";
 export * from "./knowledge-entries";
 
 export * from "./knowledge-indexing";

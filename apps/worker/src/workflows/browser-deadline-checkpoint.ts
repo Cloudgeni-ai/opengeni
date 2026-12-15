@@ -6,18 +6,16 @@ import {
   startChild,
   workflowInfo,
 } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type { BrowserDeadlineCheckpointTarget } from "@opengeni/db";
 import type * as activities from "../activities";
 
-const inventory = proxyActivities<Pick<typeof activities, "listDueBrowserCheckpoints">>({
-  startToCloseTimeout: "5 minutes",
-  heartbeatTimeout: "20 seconds",
-});
-const checkpoint = proxyActivities<Pick<typeof activities, "checkpointBrowserBeforeDeadline">>({
-  startToCloseTimeout: "25 minutes",
-  heartbeatTimeout: "20 seconds",
-  retry: { initialInterval: "1 second", maximumInterval: "30 seconds" },
-});
+const inventory = proxyActivities<Pick<typeof activities, "listDueBrowserCheckpoints">>(
+  WORKFLOW_ACTIVITY_OPTIONS.listDueBrowserCheckpoints,
+);
+const checkpoint = proxyActivities<Pick<typeof activities, "checkpointBrowserBeforeDeadline">>(
+  WORKFLOW_ACTIVITY_OPTIONS.checkpointBrowserBeforeDeadline,
+);
 
 export async function browserDeadlineCheckpointWorkflow(target: BrowserDeadlineCheckpointTarget) {
   return await checkpoint.checkpointBrowserBeforeDeadline(target);

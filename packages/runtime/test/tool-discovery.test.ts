@@ -457,6 +457,137 @@ describe("compact candidates and exact schema loading", () => {
       expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before));
     }
   });
+  test("a generic search declares its tools through tool_invoke alone; an earlier receipt keeps its text", () => {
+    const runtime = new LazyToolRuntime("generic_dispatch", new Set());
+    runtime.refresh([candidate("tasks__get", "Get task")]);
+    const args = { query: "", names: ["tasks__get"] };
+    const marked = transformGenericDispatchResponse(
+      { usage: new Usage(), output: [call("load", "tool_search", args)] },
+      runtime,
+    ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+    const marker = marked.providerData["opengeni.lazy_search.v1"]!;
+    expect(marker.invokeOnly).toBe(true);
+    const result = {
+      type: "function_call_result",
+      callId: "load",
+      name: "tool_search",
+      output: runtime.genericSearchOutput(args),
+    };
+    const text = (search: unknown) =>
+      String(
+        (
+          expandInteractionFamilyDisclosures([search, result] as Record<string, unknown>[]).at(
+            -1,
+          ) as { content: unknown }
+        ).content,
+      );
+    // A provider that only accepts declared tool names turns a call by the
+    // tool's own name into a call to a tool the request did declare.
+    expect(text(marked)).toStartWith(
+      "These tools are now available through tool_invoke: pass the tool's exact name and a nested arguments object. Do not call one by its own name, which may run a different tool. Definitions:\n",
+    );
+    expect(text(marked)).toContain('"name":"tasks__get"');
+    // A search recorded before invokeOnly existed replays the bytes it was sent with.
+    const { invokeOnly: _invokeOnly, ...earlier } = marker;
+    expect(text({ ...marked, providerData: { "opengeni.lazy_search.v1": earlier } })).toStartWith(
+      "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n",
+    );
+  });
+  test("a tool loaded under the earlier text is declared once more by the first tool_invoke-only load", () => {
+    const runtime = new LazyToolRuntime("generic_dispatch", new Set());
+    runtime.refresh([candidate("tasks__get", "Get task")]);
+    const args = { query: "", names: ["tasks__get"] };
+    const load = (id: string, earlier = false) => {
+      const marked = transformGenericDispatchResponse(
+        { usage: new Usage(), output: [call(id, "tool_search", args)] },
+        runtime,
+      ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+      const { invokeOnly: _invokeOnly, ...before } =
+        marked.providerData["opengeni.lazy_search.v1"]!;
+      return [
+        earlier ? { ...marked, providerData: { "opengeni.lazy_search.v1": before } } : marked,
+        {
+          type: "function_call_result",
+          callId: id,
+          name: "tool_search",
+          output: runtime.genericSearchOutput(args),
+        },
+      ] as Record<string, unknown>[];
+    };
+    const content = (item: unknown) => String((item as { content: unknown }).content);
+    // A chat that loaded the tool before the tool_invoke-only text existed.
+    const before = expandInteractionFamilyDisclosures(load("first", true));
+    expect(before).toHaveLength(3);
+    expect(content(before[2])).toStartWith("These tools are now available. Call one by its name");
+    // Loading it again now says to use tool_invoke; the earlier message is unchanged.
+    const reloaded = expandInteractionFamilyDisclosures([
+      ...load("first", true),
+      ...load("second"),
+    ]);
+    expect(reloaded).toHaveLength(6);
+    expect(JSON.stringify(reloaded.slice(0, 3))).toBe(JSON.stringify(before));
+    expect(content(reloaded[5])).toStartWith("These tools are now available through tool_invoke:");
+    expect(content(reloaded[5])).toContain('"name":"tasks__get"');
+    // Only once: a further load repeats nothing.
+    const again = expandInteractionFamilyDisclosures([
+      ...load("first", true),
+      ...load("second"),
+      ...load("third"),
+    ]);
+    expect(again).toHaveLength(8);
+    expect(JSON.stringify(again.slice(0, 6))).toBe(JSON.stringify(reloaded));
+  });
+  test("a reader that ignores invokeOnly gets the earlier projection of the same receipts", () => {
+    // During a rolling deploy a worker from before invokeOnly can read receipts
+    // a new worker wrote. The field is additive: without it the receipts are the
+    // earlier ones, byte for byte, so that worker sends what it always sent.
+    const runtime = new LazyToolRuntime("generic_dispatch", new Set());
+    runtime.refresh([candidate("tasks__get", "Get task")]);
+    const args = { query: "", names: ["tasks__get"] };
+    const load = (id: string) => {
+      const marked = transformGenericDispatchResponse(
+        { usage: new Usage(), output: [call(id, "tool_search", args)] },
+        runtime,
+      ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+      const marker = marked.providerData["opengeni.lazy_search.v1"]!;
+      const { invokeOnly, ...earlier } = marker;
+      expect(invokeOnly).toBe(true);
+      const result = {
+        type: "function_call_result",
+        callId: id,
+        name: "tool_search",
+        output: runtime.genericSearchOutput(args),
+      };
+      return {
+        written: [marked, result] as Record<string, unknown>[],
+        asOlderReaderSeesIt: [
+          { ...marked, providerData: { "opengeni.lazy_search.v1": earlier } },
+          result,
+        ] as Record<string, unknown>[],
+      };
+    };
+    const content = (item: unknown) => String((item as { content: unknown }).content);
+    const first = load("first");
+    const second = load("second");
+    // The only difference between the two receipts is the one field.
+    expect(Object.keys(first.written[0]!.providerData as object)).toEqual(
+      Object.keys(first.asOlderReaderSeesIt[0]!.providerData as object),
+    );
+    const older = expandInteractionFamilyDisclosures([
+      ...first.asOlderReaderSeesIt,
+      ...second.asOlderReaderSeesIt,
+    ]);
+    // One declaration with the earlier text, and no second one for the reload.
+    expect(older).toHaveLength(5);
+    expect(content(older[2])).toStartWith(
+      "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n",
+    );
+    const current = expandInteractionFamilyDisclosures([...first.written, ...second.written]);
+    expect(current).toHaveLength(5);
+    // Both readers declare the same definitions; only the instruction differs.
+    const definitions = (text: string) => text.slice(text.indexOf("\n") + 1);
+    expect(definitions(content(older[2]))).toBe(definitions(content(current[2])));
+  });
   test("compact hits do not suppress a subsequent full disclosure", () => {
     const selected = candidate("tasks__get", "Get task");
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());

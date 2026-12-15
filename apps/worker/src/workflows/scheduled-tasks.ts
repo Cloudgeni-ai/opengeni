@@ -5,69 +5,21 @@ import {
   sleep,
   workflowInfo,
 } from "@temporalio/workflow";
-import type { TurnInitiator } from "@opengeni/contracts";
 import { SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
-import type { DispatchScheduledTaskRunInput } from "../activities/types";
+import {
+  scheduledTaskDispatchInput,
+  type ScheduledTaskFireWorkflowInput,
+} from "./scheduled-task-input";
 import {
   scheduledTaskActivity,
   scheduledTaskFailureActivity,
   scheduledTaskPacingActivity,
 } from "./activities";
 
-type ScheduledTaskFireWorkflowBase = {
-  accountId: string;
-  workspaceId: string;
-  taskId: string;
-};
-
-export type ScheduledTaskFireWorkflowInput = ScheduledTaskFireWorkflowBase &
-  (
-    | {
-        triggerType: "scheduled";
-        agentRunUsageIdempotencyKey?: never;
-        initiator?: never;
-        credentialRestriction?: never;
-      }
-    | {
-        /**
-         * Events matched the automation. The workflow id is the occurrence's
-         * producer key, `scheduled-task-event:<occurrenceId>`.
-         */
-        triggerType: "event";
-        agentRunUsageIdempotencyKey?: never;
-        initiator?: never;
-        credentialRestriction?: never;
-      }
-    | {
-        triggerType: "manual" | "initial" | "provider_event" | "retry" | "repair";
-        agentRunUsageIdempotencyKey: string;
-        initiator: TurnInitiator;
-        credentialRestriction?: "developer_setup";
-      }
-  );
-
-export function scheduledTaskDispatchInput(
-  input: ScheduledTaskFireWorkflowInput,
-  producerKey: string,
-): DispatchScheduledTaskRunInput {
-  const base = {
-    workspaceId: input.workspaceId,
-    taskId: input.taskId,
-    producerKey,
-  };
-  if (input.triggerType === "scheduled" || input.triggerType === "event") {
-    return { ...base, triggerType: input.triggerType };
-  }
-  return {
-    ...base,
-    triggerType: input.triggerType,
-    agentRunUsageIdempotencyKey: input.agentRunUsageIdempotencyKey,
-    initiator: input.initiator,
-    ...(input.credentialRestriction === "developer_setup"
-      ? { credentialRestriction: input.credentialRestriction }
-      : {}),
-  };
-}
+export {
+  scheduledTaskDispatchInput,
+  type ScheduledTaskFireWorkflowInput,
+} from "./scheduled-task-input";
 
 export async function scheduledTaskFireWorkflow(
   input: ScheduledTaskFireWorkflowInput,

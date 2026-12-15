@@ -85,6 +85,7 @@ import {
   recordRecoveredModalProviderCreate,
   markWarmBillingStopCutoff,
   listMeterableWarmLeases,
+  listAsleepMeteredWarmLeaseGroups,
   countInteractionOnlyWarmLeasesByIdle,
   listSandboxViewerForceDrainWorkspaceIds,
   markSandboxCheckpointArtifactDeletePending,
@@ -241,6 +242,7 @@ import {
   type SandboxIdleCheckpointPlan,
 } from "../sandbox-reaper-contract";
 import { CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES } from "../concurrency";
+import { markActivityPhase } from "../activity-memory-telemetry";
 import { browserCheckpointPrerequisites } from "./browser-deadline-checkpoint";
 import { assertSandboxDrainInputTiming, sandboxDrainTiming } from "../sandbox-reaper-timeout";
 import type { ControlActivityServices as ActivityServices } from "./types";
@@ -280,6 +282,7 @@ import {
   recordModalSandboxInventoryGauges,
   recordInteractionOnlyLeaseGauges,
   recordSandboxOrphansTerminated,
+  recordSandboxOrphanSweepFailure,
   recordSandboxCommandContainment,
   recordSandboxIdleInteractionRelease,
   recordSandboxProviderMissingBeforeCapture,
@@ -1437,6 +1440,7 @@ export function createSandboxLeaseActivities(
     try {
       const service = await services();
       const { db, settings, observability } = service;
+      markActivityPhase("parent_updates");
       const parentUpdates = await reconcilePendingParentSystemUpdates(service, 100).catch(
         (error) => {
           observability.warn("system-update outbox reconciliation failed", {
@@ -1445,6 +1449,7 @@ export function createSandboxLeaseActivities(
           return { claimed: 0, delivered: 0, failed: 1 };
         },
       );
+      markActivityPhase("session_list_snapshots");
       const expiredSessionListSnapshots = await reapExpiredSessionListSnapshots(db, 500).catch(
         (error) => {
           observability.warn("session-list snapshot reconciliation failed", {
@@ -1470,6 +1475,7 @@ export function createSandboxLeaseActivities(
       // Connected Machine commands are not managed-sandbox lease state. Their
       // immutable launch locators must reconcile even when managed ownership is
       // disabled, otherwise an exact runner exit/loss proof can remain stranded.
+      markActivityPhase("connected_commands");
       await reconcileConnectedMachineBackgroundCommands(
         db,
         settings,
@@ -1479,11 +1485,13 @@ export function createSandboxLeaseActivities(
         undefined,
         service.wakeSessionWorkflow,
       );
+      markActivityPhase("connected_command_output");
       await reconcileConnectedCommandOutputReleases(db, settings, observability, service.bus);
 
       // Disabling new lease ownership cannot strand a previously dispatched
       // operation. This only attributes a positive receipt; normal draining
       // already runs in both ownership modes.
+      markActivityPhase("modal_creates");
       try {
         await reconcileModalProviderCreates(
           db,
@@ -1500,6 +1508,7 @@ export function createSandboxLeaseActivities(
       if (!settings.sandboxOwnershipEnabled) {
         // Inventory remains useful while provider ownership is intentionally
         // disabled, and this scheduled activity is its single projection owner.
+        markActivityPhase("gauges");
         await refreshQueueLeaseAndCreditGauges(
           db,
           settings,
@@ -1517,6 +1526,7 @@ export function createSandboxLeaseActivities(
       // Warm metering and cost-stop run after current drain children launch.
       // Freshly force-drained billing rows are admission-fenced immediately and
       // receive their own provider child on the next bounded schedule tick.
+      markActivityPhase("warm_metering");
       const meterResult = await accrueWarmTick(db, settings, observability);
       metered = meterResult.accrued;
       const forceDrainWorkspaceIds = new Set<string>();
@@ -1537,6 +1547,7 @@ export function createSandboxLeaseActivities(
           error: errorMessage(error),
         });
       }
+      markActivityPhase("force_drain");
       forceDrained = await forceDrainOverLimitWorkspaces(
         db,
         settings,
@@ -1548,6 +1559,7 @@ export function createSandboxLeaseActivities(
       // hold each workspace and organization to its viewer-only box limits.
       // Drained boxes get their provider child on a following sweep, as any
       // other drain.
+      markActivityPhase("viewer_bounds");
       try {
         const bounds = await boundViewerOnlyWarmBoxes(
           { db, settings, observability },
@@ -1568,6 +1580,7 @@ export function createSandboxLeaseActivities(
       // a spent daily box-time budget, or (idleDrainAllHolders) a box no turn
       // holds that nobody used for the idle window, or a box of a young
       // unpaid organization that never started a turn (youngTurnlessBoxSeconds).
+      markActivityPhase("compute_bounds");
       try {
         const bounds = await boundComputeBoundedWarmBoxes(
           { db, settings, observability },
@@ -1587,6 +1600,7 @@ export function createSandboxLeaseActivities(
       }
       // The unpaid fleet's pressure and box time (fleet limits), recorded for
       // alerting; admission enforces them.
+      markActivityPhase("unpaid_fleet");
       try {
         await observeUnpaidSandboxFleet({ db, settings, observability });
       } catch (error) {
@@ -1598,6 +1612,7 @@ export function createSandboxLeaseActivities(
       // Terminal-owner process reconciliation is ancillary to lease dispatch.
       // Exact provider proof is durably checkpointed before settlement; every
       // ambiguous outcome remains claimed/deferred for another sweep.
+      markActivityPhase("retained_processes");
       await reconcileTerminalRetainedProcesses(
         db,
         settings,
@@ -1610,6 +1625,7 @@ export function createSandboxLeaseActivities(
 
       // A request or PTY left on a Modal box whose lease epoch has ended can
       // never progress once that box is gone; settle it on exact proof.
+      markActivityPhase("ended_epoch_blockers");
       await settleEndedEpochBlockers(
         db,
         settings,
@@ -1618,21 +1634,25 @@ export function createSandboxLeaseActivities(
         endedEpochProbeBackoff,
       );
 
+      markActivityPhase("modal_orphans");
       try {
         modalOrphansTerminated = await sweepModalOrphans(settings, db, observability);
         recordSandboxOrphansTerminated(observability, modalOrphansTerminated);
       } catch (error) {
+        recordSandboxOrphanSweepFailure(observability, "modal", error);
         observability.warn("sandbox reaper: Modal orphan sweep failed", {
           error: errorMessage(error),
         });
       }
 
+      markActivityPhase("compute_orphans");
       try {
         recordSandboxOrphansTerminated(
           observability,
           await sweepComputeOrphanSandboxes(settings, db, observability),
         );
       } catch (error) {
+        recordSandboxOrphanSweepFailure(observability, "compute", error);
         observability.warn("sandbox reaper: compute orphan sweep failed", {
           error: errorMessage(error),
         });
@@ -1640,12 +1660,14 @@ export function createSandboxLeaseActivities(
 
       // Before the checkpoint GC, so the snapshots of a sandbox forgotten
       // here go in the same pass.
+      markActivityPhase("archived_chat_sandboxes");
       await forgetColdSandboxesOfArchivedChats(db, observability).catch((error) => {
         observability.warn("sandbox reaper: archived chats' sandbox sweep failed", {
           error: errorMessage(error),
         });
       });
 
+      markActivityPhase("checkpoint_gc");
       const checkpointGc = await gcSandboxCheckpointArtifacts(db, settings, observability).catch(
         (error) => {
           observability.warn("sandbox reaper: checkpoint artifact GC failed", {
@@ -1655,11 +1677,15 @@ export function createSandboxLeaseActivities(
         },
       );
 
+      markActivityPhase("gauges");
       await refreshQueueLeaseAndCreditGauges(
         db,
         settings,
         observability,
         inspectOpenSandboxInventory,
+        // The warm leases this sweep already read for metering: the gauges
+        // need the same list, so it is not read and held a second time.
+        meterResult.leasesRead ? meterResult.leases : undefined,
       );
 
       if (
@@ -4300,6 +4326,8 @@ async function accrueWarmTick(
   accrued: number;
   workspaceIds: Set<string>;
   leases: MeterableWarmLease[];
+  /** Whether `leases` is the complete warm-lease list (its read succeeded). */
+  leasesRead: boolean;
 }> {
   const workspaceIds = new Set<string>();
   let accrued = 0;
@@ -4310,12 +4338,18 @@ async function accrueWarmTick(
     observability.warn("sandbox reaper: warm-lease read failed", {
       error: errorMessage(error),
     });
-    return { accrued, workspaceIds, leases };
+    return { accrued, workspaceIds, leases, leasesRead: false };
   }
   for (const lease of leases) {
     workspaceIds.add(lease.workspaceId);
   }
-  await forEachWithConcurrency(leases, SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, async (lease) => {
+  // A sleeping box has nothing to meter until it wakes, yet each accrual
+  // locks its lease row and commits. Staging held thousands of sleeping
+  // boxes, so this pass committed hundreds of empty transactions a second.
+  // One read per workspace finds them; a failed read meters as before.
+  const asleep = await asleepMeteredWarmLeases(db, observability, leases);
+  const due = leases.filter((lease) => !asleep.has(`${lease.workspaceId}:${lease.sandboxGroupId}`));
+  await forEachWithConcurrency(due, SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, async (lease) => {
     try {
       const rate =
         settings.sandboxWarmBillingMode === "usage_only"
@@ -4344,7 +4378,45 @@ async function accrueWarmTick(
       });
     }
   });
-  return { accrued, workspaceIds, leases };
+  return { accrued, workspaceIds, leases, leasesRead: true };
+}
+
+/** `workspaceId:sandboxGroupId` of listed leases whose box sleeps, already metered. */
+async function asleepMeteredWarmLeases(
+  db: ActivityServices["db"],
+  observability: ActivityServices["observability"],
+  leases: readonly MeterableWarmLease[],
+): Promise<Set<string>> {
+  const byWorkspace = new Map<string, { accountId: string; sandboxGroupIds: string[] }>();
+  for (const lease of leases) {
+    const entry = byWorkspace.get(lease.workspaceId) ?? {
+      accountId: lease.accountId,
+      sandboxGroupIds: [],
+    };
+    entry.sandboxGroupIds.push(lease.sandboxGroupId);
+    byWorkspace.set(lease.workspaceId, entry);
+  }
+  const asleep = new Set<string>();
+  await forEachWithConcurrency(
+    [...byWorkspace],
+    SANDBOX_MAINTENANCE_ITEM_CONCURRENCY,
+    async ([workspaceId, entry]) => {
+      try {
+        const groups = await listAsleepMeteredWarmLeaseGroups(db, {
+          accountId: entry.accountId,
+          workspaceId,
+          sandboxGroupIds: entry.sandboxGroupIds,
+        });
+        for (const group of groups) asleep.add(`${workspaceId}:${group}`);
+      } catch (error) {
+        observability.warn("sandbox reaper: asleep warm-lease read failed", {
+          workspaceId,
+          error: errorMessage(error),
+        });
+      }
+    },
+  );
+  return asleep;
 }
 
 /**
@@ -4400,6 +4472,8 @@ async function refreshQueueLeaseAndCreditGauges(
   settings: ActivityServices["settings"],
   observability: ActivityServices["observability"],
   inspectOpenSandboxInventory: InspectOpenSandboxKubernetesInventoryFn,
+  /** The complete warm-lease list when the caller already read it. */
+  warmLeases?: readonly MeterableWarmLease[],
 ): Promise<void> {
   await Promise.all([
     (async () => {
@@ -4497,7 +4571,10 @@ async function refreshQueueLeaseAndCreditGauges(
       async () => {
         recordInteractionOnlyLeaseGauges(
           observability,
-          await countInteractionOnlyWarmLeasesByIdle(db, await listMeterableWarmLeases(db)),
+          await countInteractionOnlyWarmLeasesByIdle(
+            db,
+            warmLeases ?? (await listMeterableWarmLeases(db)),
+          ),
         );
       },
     ),

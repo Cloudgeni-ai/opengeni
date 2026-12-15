@@ -6,6 +6,7 @@ import {
   acquireLease,
   authorizeAutomaticSandboxCheckpointRecovery,
   authorizeHistoricalSandboxCheckpointRecovery,
+  beginModalProviderCreate,
   beginSandboxRematerialization,
   bootstrapWorkspace,
   claimSandboxCheckpointArtifactsForGc,
@@ -269,6 +270,11 @@ describe("explicit current-workspace recovery", () => {
 
   test("fresh continuation requires control of every member and preserves group/archive identity", async () => {
     const f = await fixture();
+    await shared.admin`update sandbox_leases set resume_state = jsonb_set(resume_state,
+      '{opengeniRecovery,restore}', (resume_state #> '{opengeniRecovery,restore}') ||
+        jsonb_build_object('rematerializationId', ${crypto.randomUUID()}::text,
+          'selectedRevision', resume_state #>> '{sessionState,workspaceArchiveMeta,revision}'))
+      where id = ${f.leaseId}`;
     const child = await f.create(f.session.sandboxGroupId);
     const scope = { ...f.scope, sessionId: f.session.id };
     const canControlMember = async (_tx: unknown, id: string) => id === f.session.id;
@@ -340,6 +346,7 @@ describe("explicit current-workspace recovery", () => {
         rematerializationId: crypto.randomUUID(),
       }),
     ).toMatchObject({ status: "blocked", code: "fresh_workspace_pending" });
+    await recordFreshModalCreate(f, elected.lease.leaseEpoch, "empty-box");
     expect(
       await commitWarmingToWarm(client.db, {
         ...groupLease(f),
@@ -1972,6 +1979,52 @@ async function claimedAttempt(f: RecoveryFixture, sessionId: string, protocol: 3
   return input;
 }
 
+/** The spawner dispatches an empty create with no restore identity, even when
+ * the lost workspace's archive remains on the lease. */
+async function recordFreshModalCreate(
+  f: RecoveryFixture,
+  expectedEpoch: number,
+  instanceId: string,
+  retainedRevision = f.request.selection.revision,
+) {
+  const operationId = crypto.randomUUID();
+  const intent = {
+    ...groupLease(f),
+    expectedEpoch,
+    operationId,
+    providerBindingKey: "fixture-provider",
+    rematerializationId: null,
+    selectedRevision: null,
+    imageId: "im-fixture",
+    imageRef: null,
+    appId: "ap-fixture",
+    providerName: `opengeni-create-${operationId}`,
+    requestSha256: "b".repeat(64),
+  };
+  await expect(
+    beginModalProviderCreate(client.db, { ...intent, selectedRevision: retainedRevision }),
+  ).rejects.toThrow("selected recovery revision changed before dispatch");
+  await beginModalProviderCreate(client.db, intent);
+  await expect(beginModalProviderCreate(client.db, intent)).rejects.toThrow(
+    "provider_create_outcome_unknown",
+  );
+  expect(
+    await recordWarmingSandboxCreated(client.db, {
+      ...groupLease(f),
+      expectedEpoch,
+      providerCreateOperationId: operationId,
+      rematerializationId: null,
+      instanceId,
+      resumeBackendId: "modal",
+      resumeState: {
+        backendId: "modal",
+        sessionState: { providerState: { sandboxId: instanceId } },
+      },
+      leaseTtlMs: 60_000,
+    }),
+  ).toMatchObject({ recorded: true });
+}
+
 /** Parent plus two shared children, all quiescent, lost at the provider deadline. */
 async function sharedGroup() {
   const f = await fixture();
@@ -3421,6 +3474,49 @@ describe("automatic continuity after definitive managed sandbox loss", () => {
       if (shape.expected.lane === "checkpoint")
         expect(elected.lease.historicalRecoveryAuthorized, shape.name).toBe(true);
       else expect(elected.lease.freshWorkspaceRecoveryId, shape.name).toBeTruthy();
+      if (shape.expected.reason === "checkpoint_unrestorable") {
+        // A failed spawner re-derives selectedRevision from the retained tar.
+        // An already accepted decision must work on that cold row too.
+        await failWarmingToCold(client.db, {
+          ...groupLease(f),
+          expectedEpoch: elected.lease.leaseEpoch,
+        });
+        const cold = (await readLease(client.db, f.workspaceId, f.session.sandboxGroupId))!;
+        const revision = cold.recovery.archive.current!.revision;
+        expect(cold.recovery.restore.selectedRevision).toBe(revision);
+        const retry = await acquireLease(client.db, {
+          computePolicy: "unbounded_test_fixture",
+          ...groupLease(f),
+          kind: "turn",
+          holderId: initiator.attemptId,
+          backend: "modal",
+          warmBilling: { mode: "usage_only", rateMicrosPerSecond: 0 },
+          leaseTtlMs: 60_000,
+        });
+        expect(retry.lease.freshWorkspaceRecoveryId).toBe(elected.lease.freshWorkspaceRecoveryId);
+        const expectedEpoch = retry.lease.leaseEpoch;
+        await recordFreshModalCreate(f, expectedEpoch, "sb-empty-retry", revision);
+        expect(retry.lease.resumeState?.opengeniWarmBilling).toMatchObject({ mode: "usage_only" });
+        expect(retry.lease.recovery.restore).toEqual({
+          ...cold.recovery.restore,
+          selectedRevision: null,
+        });
+        const result = await commitWarmingToWarm(client.db, {
+          ...groupLease(f),
+          expectedEpoch,
+          instanceId: "sb-empty-retry",
+          leaseTtlMs: 60_000,
+          resumeBackendId: "modal",
+          freshWorkspace: { operationId: elected.lease.freshWorkspaceRecoveryId! },
+        });
+        expect(result).toMatchObject({
+          committed: true,
+          lease: {
+            archiveGeneration: cold.archiveGeneration,
+            recovery: { archive: cold.recovery.archive, restore: { status: "not_required" } },
+          },
+        });
+      }
     }
   });
 

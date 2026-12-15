@@ -1540,6 +1540,22 @@ required pair finishes before downstream catalog writes and each reader retains
 its own RLS scope. Required-read failures prevent downstream preparation without
 bypassing execution fences.
 
+Two more reads of tool-context preparation start with that metadata, after
+native-link authorization, instead of each waiting for the step before it: the
+agents whose Can use rules apply to the chat, and whether the chat's history
+holds a tool-search router. Neither reads anything the steps in between write.
+The metadata join waits for both, so neither outlives a failed preparation. Each
+is used, and its failure raised, where it was read before: the agent chain after
+the title operation, and the router fact before the session's first-request
+tools revision is recorded. An earlier step's failure therefore still wins, and
+the events, their order and the prepared tools are unchanged.
+
+The initiating human used for attribution is not started early. It is read under
+the turn's cancellation wait, after the `tools` phase starts and before any tool
+is prepared. Started with the metadata it could hold a pool connection that a
+joined read is waiting for, and the join cannot be cancelled, so Stop would wait
+behind it.
+
 An explicitly empty effective first-party permission ceiling is zero delegated
 authority. Before eager/deferred preparation, runtime omits only remote
 Opengeni-delegated MCP matches; it neither signs an empty token nor pads the
@@ -3824,7 +3840,8 @@ bun scripts/operator/sandbox-recovery.ts decide-copy /private/decision.json
 
 Use the four private scope fields above (`accountId`, `workspaceId`, `sessionId`,
 `subjectId`). Preview returns `target`, ordered `members` including route and
-authority epochs, `loss`, `liveness` and `selectedOperationId`. It is a snapshot,
+authority epochs, `loss`, `liveness`, `selectedOperationId` and
+`pendingFreshWorkspace` (`{ operationId, source }` or null). It is a snapshot,
 not permission to proceed. The flat decision JSON contains the scope, exact
 preview `target` and `members`, a new `operationId` UUID, a nonempty `reason`
 without secrets, and one of:
@@ -3836,10 +3853,21 @@ without secrets, and one of:
   (lowercase SHA-256 of the exact opaque storage version token in UTF-8, quotes
   included if present). Use a unique upload UUID scoped to the same group.
   No reduced save, host projection, raw version token or credentials.
+  While an **automatic** empty-workspace decision is pending (no empty box
+  published yet), also pass its exact preview operation ID as
+  `supersedesFreshWorkspaceOperationId`. The selection replaces that decision
+  in the same transaction and records it in the selection audit. It is
+  required while one is pending and refused otherwise. A person's explicit
+  empty-workspace choice, or an empty workspace already published, is never
+  replaced. Members keep their earlier notice that the system chose an empty
+  workspace; tell the people relying on the session that the copy was
+  restored instead.
 - `action: "withdraw"`, the exact `selectedOperationId` and
   `acceptResumeNormalRecovery: true`. Use a **new preview** after a failure.
   Withdrawal makes ordinary recovery choices possible again, including empty
-  continuation if eligible. It is not a rollback of a published workspace.
+  continuation if eligible. It is not a rollback of a published workspace and
+  does not reinstate a replaced empty-workspace decision; a later one is a new
+  decision with new notices.
 
 The transaction checks the cold, idle group and original loss, rejects unresolved
 creates and competing decisions, and waits for any matching late publication
@@ -5207,6 +5235,40 @@ settling activity completed last is the reply; an activity that resumed the
 turn after an approval, a human-input answer or a recovery and completed none
 reads the turn's newest current durable `agent.message.completed` instead.
 
+A turn answers once, however its attempts end. An attempt commits its answer
+(the assistant message in conversation history and the shown
+`agent.message.completed`) before it settles the turn, so a Pause, a lost
+lease, a worker death or a database restart in between leaves a recovering
+turn that has already answered. Its next attempt checks this at claim
+(`readCommittedTurnFinalAnswer`): when the turn's newest history item is a
+non-empty assistant message and the same text is the turn's newest current
+message, the attempt settles the turn `completed` with that text as `output`
+and does not call the model. A turn whose answer did not commit, whose
+conversation went on after it (a tool call, a steer), a compaction turn and an
+approval or human-input resume run as before. A shown answer is always in
+history: a response's `agent.message.completed` commits with its usage, and
+when the response is a reply its history items commit in that same
+transaction, although the SDK adds them to its own history only after it. A
+reply is a response of only messages, reasoning and calls the provider ran
+and settled in the response (web search, image generation): such a call
+carries its own result, so there is nothing to pair, and its
+`agent.toolCall.created` commits in the same transaction too. A generated
+image is retained when its call is read, before that transaction writes its
+history row. Until the SDK holds the items, every later checkpoint of the
+attempt reads history with them (`TurnHistorySink`), so the durable prefix and
+positions stay those the SDK reaches. A response with a call of ours commits
+its history as before, with the call's result; a hosted call still awaiting
+a response (an MCP approval request) commits at the next checkpoint. Every
+final-answer write is also
+deduplicated under the session lock that timeline appends take
+(`withoutRepeatedTurnFinalAnswersTx`, in turn-attempt appends and settlement):
+an `agent.message.completed` that is not commentary and repeats the text of the
+turn's newest current message, itself a final answer with no `user.message`
+after it, is dropped, so a write retried after its commit acknowledgement was
+lost or a settlement copy of a streamed answer is not shown twice. A worker
+without this check behaves as before, so old and new workers can run side by
+side.
+
 `wait_for_input` also takes an optional `reply` argument: the agent's complete
 message for the person, exactly as written. Text a model writes just before a
 tool call is not always delivered verbatim (Claude Opus 5.5 and Sonnet 5.5
@@ -6335,10 +6397,17 @@ queue-hold evidence before attributing these samples to platform saturation.
 The per-request pre-dispatch metric has a different boundary and does not
 include that earlier work. Histogram quantiles cannot be subtracted to recover
 a per-turn preparation duration. Initial session creation adds content-free
-`api.session_create.authorization|body_read|site_origin|core_create|response_projection`
+`api.session_create.authorization|body_read|site_origin|connection_prewarm|core_create|response_projection`
 child spans within the existing HTTP span. Authorization still precedes body
 handling and creation; response policy projection remains outside the create
-rejection envelope, after committed creation. Core children
+rejection envelope, after committed creation. `connection_prewarm` runs after
+every route check and before creation: it asks the API's pool to have open the
+connections the response reads will use together (12 for a full Session
+response, 7 for the compact one, never past the pool maximum), so the missing
+ones open while the create runs instead of each response read waiting for its
+own connection after the commit. It sends only `select 1`, waits at most
+25 ms for the idle connections it touches, never fails the request, and does
+nothing on a pool that already has enough. Core children
 `workspace_read|model_catalog_initial|default_model|model_catalog_effective|capability_settings|initiator_freeze|allowance|shell_insert`
 attribute existing pre-initialization reads and admission work, including both
 keyed and unkeyed shell insertion. Conditional work emits a child only when it
@@ -6419,6 +6488,25 @@ entry, not provider network dispatch. Background MCP connection/catalog work
 starts immediately but does not gate the first request; its measurements use
 `opengeni_tool_background_preparation_duration_seconds` instead of startup
 phases. Required and best-effort connections can also run concurrently.
+A model call to one of the attempt's own sandbox tools (`exec_command`,
+`write_stdin`, `apply_patch`, `view_image`) dispatches without waiting for that
+background work; every other function call, and tool search, still joins it.
+A Codemode request from such a command waits at the API (up to 25 seconds, while
+its attempt is still active, under both clients' 30-second request timeout) for
+the attempt catalog instead of answering not-ready, and the TypeScript client
+asks again on a not-ready answer within 30 seconds in all (not after a request
+the API already held for its wait); a background
+preparation that failed meanwhile fails the turn with its error at the next
+model request. Each worker also keeps remote MCP
+servers' tool lists across turns, keyed by workspace, credential subject, server
+configuration and URL, resolved connection and a digest of the exact request
+headers the live setup sent; every turn still connects live, so a revoked or
+changed credential never reaches a cached list. An entry is refreshed in the
+background after a minute and dropped after ten, or at once when a call to one
+of its tools fails (thrown or as an error result).
+`opengeni_mcp_tool_list_cache_lookups_total{outcome}` counts hits and misses;
+`OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` lists every server live on every
+turn.
 The database returns a milestone receipt only when the current transaction
 inserted the first canonical current-association checkpoint, so ordinary
 attempt recovery and callback replay cannot deterministically double-count it.

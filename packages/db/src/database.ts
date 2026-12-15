@@ -437,6 +437,121 @@ function keepDatabaseConnectionsWarm(
   };
 }
 
+/** The pool facts and the one query a prewarm needs (see `createConnectionPrewarmer`). */
+export type PrewarmablePool = {
+  /** Idle connections, and those opening or in use. */
+  poolStats(): { idle: number; active: number };
+  /** One cheap query on whichever connection the pool hands it. */
+  ping(): PromiseLike<unknown>;
+};
+
+/**
+ * Longest a prewarm keeps its caller waiting for the pings that ride on idle
+ * connections. One round trip normally takes about a millisecond; the bound
+ * only keeps a stalled connection from holding the caller.
+ */
+export const PREWARM_IDLE_PING_WAIT_MS = 25;
+
+const prewarmSettled: Promise<void> = Promise.resolve();
+
+/**
+ * Open the connections a known burst will need, ahead of it.
+ *
+ * The pool gives a query to an idle connection when one exists and otherwise
+ * opens a new connection FOR that query, which then waits for the whole open
+ * (TLS, login and type discovery) even when another connection frees up a few
+ * milliseconds later. A burst of parallel reads wider than the connections
+ * open at that moment therefore stalls for a connection open on every read
+ * past the idle ones. A caller that knows the burst is coming calls this
+ * first, so the missing connections open while it does other work.
+ *
+ * It sends one ping per idle connection plus one per missing connection, all
+ * at once: the pings take the idle connections, so each remaining ping opens
+ * a connection. It resolves when the pings on idle connections have answered
+ * (or after `idleWaitMs`), never waiting for a connection to open: until they
+ * answer no connection is idle, and the caller's own next query would be
+ * handed a new connection and wait for it. Nothing is sent when enough
+ * connections are already open or opening, so the pool never grows past
+ * `connections`, nor past `max`. Connections opened here idle out like any
+ * other. Ping failures are ignored and this never rejects: a prewarm is a
+ * hint, and the caller's own queries report any real database failure.
+ *
+ * Callers overlap. The pool's counts show a batch of pings only once the
+ * driver has handed them to connections, a few microtasks after they are
+ * sent. Until then a second caller asking for the same or fewer connections
+ * shares the batch, and one asking for more waits for the counts and then
+ * opens only the difference, so a small prewarm never stands in for a larger
+ * one. Either way a caller waits for idle connections another caller's pings
+ * are holding.
+ */
+export function createConnectionPrewarmer(
+  pool: PrewarmablePool,
+  max: number,
+  idleWaitMs: number = PREWARM_IDLE_PING_WAIT_MS,
+): (connections: number) => Promise<void> {
+  // The batch whose pings the pool's counts do not show yet, and the size it
+  // brings the pool to. Reading the counts in this gap would plan the same
+  // connections a second time.
+  let unseen: { target: number; counted: Promise<void> } | null = null;
+  // Resolves when every idle connection a batch pinged has answered or the
+  // bound has passed; null when no ping is holding an idle connection.
+  let idleBusy: Promise<void> | null = null;
+  const ping = async (): Promise<void> => {
+    try {
+      await pool.ping();
+    } catch {
+      // A hint only: see above.
+    }
+  };
+  const prewarm = (connections: number): Promise<void> => {
+    const target = Math.min(Math.floor(connections), max);
+    if (unseen) {
+      if (!(target > unseen.target)) return idleBusy ?? prewarmSettled;
+      return unseen.counted.then(() => prewarm(connections));
+    }
+    let stats: { idle: number; active: number };
+    try {
+      stats = pool.poolStats();
+    } catch {
+      return prewarmSettled;
+    }
+    const missing = target - stats.idle - stats.active;
+    if (!(missing > 0)) return idleBusy ?? prewarmSettled;
+    const pings = Array.from({ length: stats.idle + missing }, ping);
+    const onIdleConnections = pings.slice(0, stats.idle);
+    const earlier = idleBusy;
+    const waited: Promise<void> =
+      onIdleConnections.length === 0
+        ? (earlier ?? prewarmSettled)
+        : new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, idleWaitMs);
+            void Promise.all([earlier, ...onIdleConnections]).then(() => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+    if (onIdleConnections.length > 0) {
+      idleBusy = waited;
+      void waited.then(() => {
+        if (idleBusy === waited) idleBusy = null;
+      });
+    }
+    const batch = {
+      target,
+      // A macrotask later every ping of this batch has reached a connection.
+      counted: new Promise<void>((resolve) => {
+        setImmediate(() => {
+          if (unseen === batch) unseen = null;
+          resolve();
+        });
+      }),
+    };
+    unseen = batch;
+    return waited;
+  };
+  return prewarm;
+}
+
 /**
  * The active RLS strategy + userLookup for an injected `Database`, recorded in a
  * side WeakMap so helpers (and `getManagedUserByEmail`) can consult the host's
@@ -450,9 +565,46 @@ type DbBinding = {
   userProfileLookup?: UserProfileLookup;
   sessionListChanges?: SessionListChangeSource;
   cancellableTransactions?: boolean;
+  /** Connection options for a dedicated LISTEN connection, built on demand. */
+  listenConnection?: (databaseUrl: string) => DatabaseListenConnection;
+  /** A separate small pool with the handle's settings, opened on demand. */
+  dedicatedPool?: (max: number) => DbClient;
+  /** Only pools `createDb` built: see `prewarmDatabaseConnections`. */
+  prewarmConnections?: (connections: number) => Promise<void>;
 };
 
 const dbBindings = new WeakMap<object, DbBinding>();
+
+/** What a pinned LISTEN connection needs to log in as the handle's runtime user. */
+export type DatabaseListenConnection = {
+  databaseUrl: string;
+  searchPath?: string;
+  credential?: RotatingDatabasePassword;
+};
+
+/**
+ * LISTEN connection options for `databaseUrl` (default: the handle's own URL)
+ * with the handle's search path and, for the same login, its rotating password.
+ * Nothing is opened here. Absent for handles built outside `createDb`.
+ */
+export function databaseListenConnectionFor(
+  db: Database,
+  databaseUrl?: string,
+): DatabaseListenConnection | undefined {
+  const binding = dbBindings.get(db as object);
+  if (!binding?.listenConnection) return undefined;
+  return binding.listenConnection(databaseUrl ?? "");
+}
+
+/**
+ * A separate pool of at most `max` connections with the handle's URL, schema,
+ * rotating password and RLS binding, so a latency-sensitive caller never
+ * queues behind the shared pool. Its connections open on first use; the caller
+ * closes it. Absent for handles built outside `createDb`.
+ */
+export function dedicatedDatabasePoolFor(db: Database, max: number): DbClient | undefined {
+  return dbBindings.get(db as object)?.dedicatedPool?.(max);
+}
 
 /** Absent for externally constructed handles or transaction-only connections. */
 export function sessionListChangesFor(db: Database): SessionListChangeSource | undefined {
@@ -1109,9 +1261,39 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   dbBindings.set(db as unknown as object, {
     rlsStrategy: options.rlsStrategy ?? "force",
     cancellableTransactions: true,
+    prewarmConnections: createConnectionPrewarmer(
+      { poolStats: () => client.poolStats(), ping: () => client`select 1` },
+      poolMax,
+    ),
     ...(options.userLookup ? { userLookup: options.userLookup } : {}),
     ...(options.userProfileLookup ? { userProfileLookup: options.userProfileLookup } : {}),
     ...(sessionListChanges ? { sessionListChanges } : {}),
+    dedicatedPool: (max: number) => {
+      // Without the LISTEN source, warm-up and the shared pool's observer.
+      const {
+        notificationDatabaseUrl: _listen,
+        warmConnections: _warm,
+        poolObserver: _observer,
+        ...rest
+      } = options;
+      return createDb(databaseUrl, { ...rest, max });
+    },
+    // A closure only: the orchestrator opens its LISTEN connection itself, and
+    // only when it runs.
+    listenConnection: (listenUrl: string) => {
+      const url = listenUrl || databaseUrl;
+      const listenCredential =
+        credential && databaseUrlUser(url) === databaseUrlUser(databaseUrl)
+          ? rotatingDatabasePasswordFor(url, options.passwordFiles, (event) =>
+              onCredentialEvent(event, "notifications"),
+            )
+          : undefined;
+      return {
+        databaseUrl: url,
+        ...(options.searchPath ? { searchPath: options.searchPath } : {}),
+        ...(listenCredential ? { credential: listenCredential } : {}),
+      };
+    },
   });
   return {
     db,
@@ -2118,4 +2300,21 @@ export async function withAccountRls<T>(
 /** Internal lookup for the host binding attached to a database handle. */
 export function dbBindingFor(db: Database): DbBinding | undefined {
   return dbBindings.get(db as unknown as object);
+}
+
+/**
+ * Ask a pool to have `connections` open before a burst of parallel work the
+ * caller knows is coming (see `createConnectionPrewarmer`). Await it before
+ * the caller's next query. A no-op for a transaction handle, whose work runs
+ * on its one connection, and for a handle `createDb` did not build. Never
+ * rejects.
+ */
+export function prewarmDatabaseConnections(db: Database, connections: number): Promise<void> {
+  try {
+    return (
+      dbBindings.get(db as unknown as object)?.prewarmConnections?.(connections) ?? prewarmSettled
+    );
+  } catch {
+    return prewarmSettled;
+  }
 }

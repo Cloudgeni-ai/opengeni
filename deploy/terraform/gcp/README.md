@@ -10,6 +10,7 @@ This root creates a cleanup-friendly GCP substrate for the Helm chart:
 - Optional Cloud SQL PostgreSQL when `postgres.mode = "managed"`.
 - Private Service Connect / service networking for managed Cloud SQL when `postgres.private_ip_enabled = true`.
 - `temporal.mode = "officialChart"` output wiring for the stack-wrapper managed upstream Temporal chart, or `external` for Temporal Cloud/customer endpoints.
+- `temporal.mode = "none"` with `orchestrator = { backend = "postgres" }` for an install without Temporal: no Temporal host or Temporal Helm values are emitted, and `helm_set_values` carries `orchestrator.backend`. The defaults keep the Temporal orchestrator and today's outputs. See the Postgres orchestrator section in `docs/deployment.md`.
 
 Connected Machines (`OPENGENI_SANDBOX_BACKEND=selfhosted`) add one more deployed
 component, the `opengeni-relay` stream relay. Its image is pushed to the same
