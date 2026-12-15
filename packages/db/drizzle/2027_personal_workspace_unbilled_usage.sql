@@ -44,18 +44,29 @@ BEGIN
   -- neither and answers false, today's rule; it never raises.
   -- (get_workspace_kind would raise unless the session's workspace is this
   -- one.) Still an invoker, as 2020 made it, for the runtime posture.
+  -- plpgsql, not sql: a sql function with a pinned search_path is never
+  -- inlined and is planned again by every statement that calls it, row
+  -- security policies included. plpgsql keeps its plans for the session and
+  -- returns before touching a table when the workspace has a budget or the
+  -- organization hasn't opted in.
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION usage_allowance_counts_unbilled(p_account uuid, p_workspace uuid, p_config jsonb)
   RETURNS boolean
-  LANGUAGE sql STABLE
+  LANGUAGE plpgsql STABLE
   SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
   AS $body$
-SELECT CASE WHEN p_config IS NOT NULL THEN coalesce(p_config->>'unbilledUsage' = 'list_price', false)
-  ELSE EXISTS (SELECT 1 FROM organization_privacy_preferences preferences
-    JOIN organization_memberships membership ON membership.account_id = preferences.account_id
-      AND membership.personal_workspace_id = p_workspace
+BEGIN
+  IF p_config IS NOT NULL THEN
+    RETURN coalesce(p_config->>'unbilledUsage' = 'list_price', false);
+  END IF;
+  PERFORM 1 FROM organization_privacy_preferences preferences
     WHERE preferences.account_id = p_account
-      AND preferences.personal_workspace_unbilled_usage = 'list_price')
+      AND preferences.personal_workspace_unbilled_usage = 'list_price';
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  RETURN EXISTS (SELECT 1 FROM organization_memberships membership
+    WHERE membership.account_id = p_account AND membership.personal_workspace_id = p_workspace);
 END
 $body$
 $create$, data_schema);
