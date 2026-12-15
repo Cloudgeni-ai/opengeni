@@ -299,7 +299,37 @@ async function receipts(scope: Scope) {
   }
 }
 
-async function runSequence(run: Run, phases: Phase[], folds: boolean, dataSchema: string) {
+/** How far off the second phase's period end is set; it only grows (see runSequence). */
+let periodLead = 1_000;
+
+/**
+ * Runs the three phases on a new workspace (or `first`). Every step of the
+ * second phase must run before the period end it sets, or the run compares
+ * a different sequence; a loaded machine can run them past it. Such a run
+ * starts over on another new workspace, with the end twice as far off for
+ * it and every later run.
+ */
+async function runSequence(
+  label: string,
+  phases: Phase[],
+  folds: boolean,
+  dataSchema: string,
+  first?: Scope,
+): Promise<Run> {
+  for (let attempt = 0; ; attempt += 1) {
+    const scope = attempt === 0 && first ? first : await workspace(`${label}-${attempt}`);
+    if (scope !== first) await receipts(scope);
+    const run: Run = { scope, version: 0, videos: [], reads: [], t2: null };
+    if (await runPhases(run, phases, folds, dataSchema)) return run;
+    if (periodLead >= 16_000) {
+      throw new Error(`the second phase of ${label} ran past its period end ${attempt + 1} times`);
+    }
+    periodLead *= 2;
+  }
+}
+
+/** False if the second phase ran past its period end (what it queued is folded). */
+async function runPhases(run: Run, phases: Phase[], folds: boolean, dataSchema: string) {
   const admin = owned!.admin;
   const [first, second, third] = phases as [Phase, Phase, Phase];
   for (const op of first) await apply(run, op, folds, dataSchema);
@@ -313,13 +343,19 @@ async function runSequence(run: Run, phases: Phase[], folds: boolean, dataSchema
   // The active window becomes an old month that ends during the next phase.
   // Folded first, as everything before it happened under the old window.
   if (folds) await foldUsageAllowances(admin, run.scope.workspaceId);
-  run.t2 = new Date(Date.now() + 1_000);
+  run.t2 = new Date(Date.now() + periodLead);
   await admin`update opengeni_private.workspace_usage_allowances set active_period_key='2000-01',
     active_start_at='2000-01-01',active_end_at=${run.t2} where workspace_id=${run.scope.workspaceId}`;
   for (const op of second.slice(1)) await apply(run, op, folds, dataSchema);
+  const [ahead] = await admin`select clock_timestamp()<${run.t2} as early`;
+  if (!ahead!.early) {
+    if (folds) await foldUsageAllowances(admin, run.scope.workspaceId);
+    return false;
+  }
   await Bun.sleep(Math.max(0, run.t2.getTime() - Date.now() + 100));
   for (const op of third) await apply(run, op, folds, dataSchema);
   if (folds) await foldUsageAllowances(admin, run.scope.workspaceId);
+  return true;
 }
 
 async function tables(run: Run) {
@@ -381,17 +417,14 @@ test("2020 gives the previous triggers' results row for row and stays exact acro
   // The triggers before 2020.
   const before: Run[] = [];
   for (const [index] of SEEDS.entries()) {
-    const scope = await workspace(`old-${index}`);
-    await receipts(scope);
-    const run: Run = { scope, version: 0, videos: [], reads: [], t2: null };
-    await runSequence(run, phases[index]!, false, dataSchema);
-    before.push(run);
+    before.push(await runSequence(`old-${index}`, phases[index]!, false, dataSchema));
   }
-  const after: Run[] = [];
+  // Workspaces made before 2020 for the runs after it.
+  const made: Scope[] = [];
   for (const [index] of SEEDS.entries()) {
     const scope = await workspace(`new-${index}`);
     await receipts(scope);
-    after.push({ scope, version: 0, videos: [], reads: [], t2: null });
+    made.push(scope);
   }
 
   // Rolling deploy: a debit counted by the old trigger is still uncommitted
@@ -460,8 +493,9 @@ test("2020 gives the previous triggers' results row for row and stays exact acro
   expect([...counters]).toEqual([{ used: 135, included_used: 100, grants_used: 35 }]);
 
   // The same sequences through the queue, folded at random points.
-  for (const [index, run] of after.entries()) {
-    await runSequence(run, phases[index]!, true, dataSchema);
+  const after: Run[] = [];
+  for (const [index] of SEEDS.entries()) {
+    after.push(await runSequence(`new-${index}`, phases[index]!, true, dataSchema, made[index]));
   }
   for (const [index, run] of after.entries()) {
     expect({ seed: SEEDS[index], reads: run.reads }).toEqual({

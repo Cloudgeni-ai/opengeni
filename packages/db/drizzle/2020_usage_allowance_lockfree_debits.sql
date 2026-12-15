@@ -1999,12 +1999,15 @@ BEGIN
 END $body$
 $create$, data_schema);
 
+  -- JIT off: on a large signal backlog the sweep's cleanup is estimated
+  -- past the JIT threshold, and compiling it costs more than running it.
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION maintain_usage_allowances(p_limit integer, p_member_limit integer)
  RETURNS integer
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+ SET jit TO 'off'
 AS $body$
 DECLARE
   target record; saved opengeni_private.workspace_usage_allowances%%ROWTYPE; p record; member_row record;
@@ -2144,6 +2147,10 @@ BEGIN
   -- at once, or a few seconds later when this one leaves signals it could
   -- not clear: rosters other transactions hold (they end with those
   -- transactions), or a change that committed during the pass.
+  -- Any membership change signals, even for an account with no rosters,
+  -- so a due pass inside a read-only transaction fails with 25006 at the
+  -- sweep row's lock while a signal is pending, until a writable pass
+  -- clears it.
   -- A roster a debit stores at a revision a change has already passed is
   -- marked by its own workspace's fold (its debit is queued in the same
   -- transaction), or by this pass if the change commits after that fold.

@@ -469,8 +469,31 @@ async function each(runs: Run[], work: (run: Run) => Promise<void>) {
   await Promise.all(runs.map(work));
 }
 
+/** Whether the clock is past `at`: the steps that had to precede it ran late. */
+async function ranPast(at: Date) {
+  const [row] = await shared.admin`select clock_timestamp()>=${at} as late`;
+  return row!.late as boolean;
+}
+
 test("the check's in-memory replay reads exactly what the fold leaves, field for field (randomized)", async () => {
+  // A loaded machine can run a phase's steps past the expiry or period end
+  // they must precede; the scenario then starts over on new workspaces with
+  // both twice as far off.
+  for (let scale = 1; !(await replayScenario(scale)); scale *= 2) {
+    if (scale >= 8) throw new Error("the steps before the expiry or period end kept running late");
+  }
+});
+
+/**
+ * False if a phase ran past the expiry or period end it had to precede;
+ * what the abandoned workspaces queued is then folded.
+ */
+async function replayScenario(scale: number) {
   const runs = await Promise.all(SEEDS.map(workspace));
+  const abandon = async () => {
+    for (const { scope } of runs) await foldUsageAllowances(shared.admin, scope.workspaceId);
+    return false;
+  };
   const plans = runs.map((run) => {
     const next = random(run.seed);
     return {
@@ -489,8 +512,8 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
   await play((plan) => plan.beforeExpiry);
   // Every grant granted to expire in 2090 expires now, after the first
   // phase's debits settled: unfolded debits must still spend them.
-  const expiry = new Date(Date.now() + 1_500);
-  for (const run of runs) run.quietUntil = expiry.getTime() - 1_350;
+  const expiry = new Date(Date.now() + 1_500 * scale);
+  for (const run of runs) run.quietUntil = expiry.getTime() - 1_350 * scale;
   await shared.admin`update opengeni_private.workspace_allowance_grants set expires_at=${expiry}
     where workspace_id in ${shared.admin(runs.map((run) => run.scope.workspaceId))}
       and expires_at='2090-01-01T00:00:00Z'`;
@@ -517,6 +540,12 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
   const settlements = await Promise.all(
     open.map((run) => settlementOpenAcross(run, expiry, racer)),
   );
+  if (await ranPast(expiry)) {
+    for (const { commit } of races) await commit();
+    for (const { commit } of settlements) await commit();
+    await racer.end();
+    return await abandon();
+  }
   await Bun.sleep(Math.max(0, expiry.getTime() - Date.now() + 100));
   for (let pass = 0; pass < 2; pass += 1) {
     await shared.admin`select maintain_usage_allowances(100, 100)`;
@@ -557,8 +586,8 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
 
   // The active window becomes an old month that ends during the next phase;
   // queued rows stay queued, so they span it.
-  const end = new Date(Date.now() + 2_500);
-  for (const run of runs) run.quietUntil = end.getTime() - 300;
+  const end = new Date(Date.now() + 2_500 * scale);
+  for (const run of runs) run.quietUntil = end.getTime() - 300 * scale;
   await each(runs, async ({ scope }) => {
     const [saved] =
       await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
@@ -579,6 +608,7 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
     });
   });
   await play((plan) => plan.beforeEnd);
+  if (await ranPast(end)) return await abandon();
   await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 100));
   for (const run of runs) run.quietUntil = Number.POSITIVE_INFINITY;
   await play((plan) => plan.afterEnd);
@@ -592,4 +622,5 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
   expect(checkpoints).toBeGreaterThan(replayed);
   // Reads of the earlier period replayed its queued rows too.
   expect(historical).toBeGreaterThanOrEqual(SEEDS.length);
-});
+  return true;
+}

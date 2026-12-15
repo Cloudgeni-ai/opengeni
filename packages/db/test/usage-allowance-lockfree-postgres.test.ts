@@ -59,6 +59,7 @@ async function fixture(included = 1_000, grants: Array<[string, number]> = []): 
     actorSubjectId: subjectId,
     subjectId,
   };
+  fixtures.push(scope.workspaceId);
   await setWorkspaceAllowance(app.db, {
     ...scope,
     includedCredits: included,
@@ -145,10 +146,13 @@ async function hold(statement: (tx: typeof shared.admin) => Promise<unknown>) {
   });
   done.catch(held.reject);
   await held.promise;
-  return async () => {
+  const end = async () => {
+    openHolds.delete(end);
     release.resolve();
     await done;
   };
+  openHolds.add(end);
+  return end;
 }
 
 type AppDb = Parameters<typeof grantWorkspaceCredits>[0];
@@ -164,10 +168,13 @@ async function holdApp(scope: Scope, work: (tx: AppDb) => Promise<unknown>) {
   });
   done.catch(held.reject);
   await held.promise;
-  return async () => {
+  const end = async () => {
+    openHolds.delete(end);
     release.resolve();
     await done;
   };
+  openHolds.add(end);
+  return end;
 }
 
 /** Unbilled usage of `amount` that settles now and commits when released, without waiting for anyone. */
@@ -183,6 +190,61 @@ async function holdUsage(scope: Scope, amount: number) {
 
 async function until(at: Date) {
   await Bun.sleep(Math.max(0, at.getTime() - Date.now() + 100));
+}
+
+/** Thrown by `reach` when the steps that had to come before a deadline ran past it. */
+class RanPastDeadline extends Error {}
+
+/** The releases of the transactions `hold` and `holdApp` keep open, so a restart can end them. */
+const openHolds = new Set<() => Promise<void>>();
+
+/** Every workspace `fixture` made, so a restart can fold what an abandoned attempt queued. */
+const fixtures: string[] = [];
+
+/**
+ * Waits until `margin` ms past `at`, a deadline from `lead` (see
+ * `deadlineTest`). Every step before this call had to happen before `at`;
+ * if the clock is already past it (a loaded machine), the test would check
+ * something else, so this throws for the test to start over.
+ */
+async function reach(at: Date, margin = 100) {
+  const [row] = await shared.admin`select clock_timestamp()<${at} as early`;
+  if (!row!.early) throw new RanPastDeadline(`the steps before ${at.toISOString()} ran past it`);
+  await Bun.sleep(Math.max(0, at.getTime() - Date.now() + margin));
+}
+
+/**
+ * A test whose steps must happen before a deadline it sets `ms` from now
+ * with `lead(ms)`. If they ran past it (see `reach`), it runs again from
+ * the start, on new fixtures, with every deadline twice as far off, up to
+ * eight times; what the abandoned attempt queued is folded first, so later
+ * passes don't inherit it. Either way, a failed attempt's transactions still
+ * held commit before it ends.
+ */
+function deadlineTest(
+  name: string,
+  body: (lead: (ms: number) => Date) => Promise<void>,
+  timeout?: number,
+) {
+  test(
+    name,
+    async () => {
+      for (let scale = 1; ; scale *= 2) {
+        const made = fixtures.length;
+        try {
+          await body((ms) => new Date(Date.now() + ms * scale));
+          return;
+        } catch (error) {
+          await Promise.allSettled([...openHolds].map(async (release) => await release()));
+          if (!(error instanceof RanPastDeadline) || scale >= 8) throw error;
+          for (const workspaceId of fixtures.slice(made)) {
+            await foldUsageAllowances(shared.admin, workspaceId);
+          }
+        }
+      }
+    },
+    timeout,
+  );
 }
 
 async function pendingRows(workspaceId: string) {
@@ -803,160 +865,172 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     expect(afterEdit).toEqual({ fold_error: null, fold_failed_at: null });
   });
 
-  test("a queue spanning a period end is read exactly without writing, then folded into both periods", async () => {
-    const scope = await fixture(100, [["bought", 1_000]]);
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    // The active window is an old month that ends a moment from now.
-    const end = new Date(Date.now() + 1_500);
-    await oldWindowEndingAt(scope, end);
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 80, true));
-    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 300, true));
-    // The 80 belongs to the old window and the 300 to the new one; the read
-    // runs the fold in memory and writes nothing.
-    expect(await pendingRows(scope.workspaceId)).toBe(2);
-    expect(await rawUsage(scope)).toMatchObject({
-      used: 300,
-      includedUsed: 100,
-      grantsUsed: 200,
-      grantsRemaining: 800,
-      members: [{ subjectId: scope.subjectId, used: 300 }],
-    });
-    expect(await checkWorkspaceAllowance(app.db, scope)).toBeNull();
-    expect(await pendingRows(scope.workspaceId)).toBe(2);
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    expect(await pendingRows(scope.workspaceId)).toBe(0);
-    expect(await rawUsage(scope)).toMatchObject({
-      used: 300,
-      includedUsed: 100,
-      grantsUsed: 200,
-      grantsRemaining: 800,
-      members: [{ subjectId: scope.subjectId, used: 300 }],
-    });
-    const counters =
-      await shared.admin`select period_key,subject_id,used::int,included_used::int,grants_used::int
+  deadlineTest(
+    "a queue spanning a period end is read exactly without writing, then folded into both periods",
+    async (lead) => {
+      const scope = await fixture(100, [["bought", 1_000]]);
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      // The active window is an old month that ends a moment from now.
+      const end = lead(1_500);
+      await oldWindowEndingAt(scope, end);
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 80, true));
+      await reach(end, 200);
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 300, true));
+      // The 80 belongs to the old window and the 300 to the new one; the read
+      // runs the fold in memory and writes nothing.
+      expect(await pendingRows(scope.workspaceId)).toBe(2);
+      expect(await rawUsage(scope)).toMatchObject({
+        used: 300,
+        includedUsed: 100,
+        grantsUsed: 200,
+        grantsRemaining: 800,
+        members: [{ subjectId: scope.subjectId, used: 300 }],
+      });
+      expect(await checkWorkspaceAllowance(app.db, scope)).toBeNull();
+      expect(await pendingRows(scope.workspaceId)).toBe(2);
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      expect(await pendingRows(scope.workspaceId)).toBe(0);
+      expect(await rawUsage(scope)).toMatchObject({
+        used: 300,
+        includedUsed: 100,
+        grantsUsed: 200,
+        grantsRemaining: 800,
+        members: [{ subjectId: scope.subjectId, used: 300 }],
+      });
+      const counters =
+        await shared.admin`select period_key,subject_id,used::int,included_used::int,grants_used::int
       from opengeni_private.workspace_allowance_counters where workspace_id=${scope.workspaceId}
       order by period_key,subject_id`;
-    const current = counters.find((row) => row.period_key !== "2000-01")!.period_key;
-    expect([...counters]).toEqual([
-      { period_key: "2000-01", subject_id: "", used: 90, included_used: 90, grants_used: 0 },
-      {
-        period_key: "2000-01",
-        subject_id: scope.subjectId,
-        used: 90,
-        included_used: 0,
-        grants_used: 0,
-      },
-      { period_key: current, subject_id: "", used: 300, included_used: 100, grants_used: 200 },
-      {
-        period_key: current,
-        subject_id: scope.subjectId,
-        used: 300,
-        included_used: 0,
-        grants_used: 0,
-      },
-    ]);
-    const [closed] = await shared.admin`select closed_at=${end}::timestamptz as at_end
+      const current = counters.find((row) => row.period_key !== "2000-01")!.period_key;
+      expect([...counters]).toEqual([
+        { period_key: "2000-01", subject_id: "", used: 90, included_used: 90, grants_used: 0 },
+        {
+          period_key: "2000-01",
+          subject_id: scope.subjectId,
+          used: 90,
+          included_used: 0,
+          grants_used: 0,
+        },
+        { period_key: current, subject_id: "", used: 300, included_used: 100, grants_used: 200 },
+        {
+          period_key: current,
+          subject_id: scope.subjectId,
+          used: 300,
+          included_used: 0,
+          grants_used: 0,
+        },
+      ]);
+      const [closed] = await shared.admin`select closed_at=${end}::timestamptz as at_end
       from opengeni_private.workspace_allowance_periods
       where workspace_id=${scope.workspaceId} and period_key='2000-01'`;
-    expect(closed!.at_end).toBe(true);
-  });
+      expect(closed!.at_end).toBe(true);
+    },
+  );
 
   // Reads used to fold a queue that spans a grant expiry or a period end
   // under the workspace lock: rolled back (round 1) the queue never drained;
   // committed (round 2) a check refused inside its caller's transaction
   // still rolled it back and held the key the background pass needs.
-  test("concurrent checks after a grant expires stay fast while the background pass drains the queue", async () => {
-    const scope = await fixture(1_000_000);
-    await grantWorkspaceCredits(app.db, {
-      ...scope,
-      operationId: "expiring",
-      credits: 1_000,
-      expiresAt: new Date(Date.now() + 3_000).toISOString(),
-    });
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    await queueDirect(scope, 40_000);
-    const [grant] = await shared.admin`select extract(epoch from expires_at)*1000 as at
+  deadlineTest(
+    "concurrent checks after a grant expires stay fast while the background pass drains the queue",
+    async (lead) => {
+      const scope = await fixture(1_000_000);
+      await grantWorkspaceCredits(app.db, {
+        ...scope,
+        operationId: "expiring",
+        credits: 1_000,
+        expiresAt: lead(3_000).toISOString(),
+      });
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      await queueDirect(scope, 40_000);
+      const [grant] = await shared.admin`select extract(epoch from expires_at)*1000 as at
       from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId}`;
-    await Bun.sleep(Math.max(0, Number(grant!.at) - Date.now() + 200));
-    const { pending } = await concurrentChecks(scope, 40, 4);
-    expect(pending.at(-1)).toBe(0);
-    expect(await rawUsage(scope)).toMatchObject({
-      used: 40_000,
-      includedUsed: 40_000,
-      grantsUsed: 0,
-      grantsRemaining: 0,
-    });
-  });
+      await reach(new Date(Number(grant!.at)), 200);
+      const { pending } = await concurrentChecks(scope, 40, 4);
+      expect(pending.at(-1)).toBe(0);
+      expect(await rawUsage(scope)).toMatchObject({
+        used: 40_000,
+        includedUsed: 40_000,
+        grantsUsed: 0,
+        grantsRemaining: 0,
+      });
+    },
+  );
 
-  test("concurrent checks across a period end stay fast while the background pass drains the queue", async () => {
-    const scope = await fixture(1_000_000);
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    const end = new Date(Date.now() + 3_000);
-    await oldWindowEndingAt(scope, end);
-    await queueDirect(scope, 40_000);
-    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 25));
-    // The read across the period end takes no lock either: it finishes while
-    // the test holds the workspace's allowance lock.
-    expect(await pendingRows(scope.workspaceId)).toBe(40_001);
-    const release = await holdFence(scope);
-    try {
-      expect(await within(10_000, rawUsage(scope))).toMatchObject({ used: 25, includedUsed: 25 });
+  deadlineTest(
+    "concurrent checks across a period end stay fast while the background pass drains the queue",
+    async (lead) => {
+      const scope = await fixture(1_000_000);
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      const end = lead(3_000);
+      await oldWindowEndingAt(scope, end);
+      await queueDirect(scope, 40_000);
+      await reach(end, 200);
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 25));
+      // The read across the period end takes no lock either: it finishes while
+      // the test holds the workspace's allowance lock.
       expect(await pendingRows(scope.workspaceId)).toBe(40_001);
-    } finally {
-      await release();
-    }
-    const { pending } = await concurrentChecks(scope, 40, 4);
-    expect(pending.at(-1)).toBe(0);
-    expect(await rawUsage(scope)).toMatchObject({ used: 25, includedUsed: 25 });
-    const [old] =
-      await shared.admin`select used::int from opengeni_private.workspace_allowance_counters
-      where workspace_id=${scope.workspaceId} and period_key='2000-01' and subject_id=''`;
-    expect(old!.used).toBe(40_000);
-  });
-
-  test("a check refused inside its caller's transaction holds nothing the background pass needs", async () => {
-    const scope = await fixture(100);
-    await grantWorkspaceCredits(app.db, {
-      ...scope,
-      operationId: "expiring",
-      credits: 1_000,
-      expiresAt: new Date(Date.now() + 3_000).toISOString(),
-    });
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    await queueDirect(scope, 40_000);
-    const [grant] = await shared.admin`select extract(epoch from expires_at)*1000 as at
-      from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId}`;
-    await Bun.sleep(Math.max(0, Number(grant!.at) - Date.now() + 200));
-    const rejected = new Error("admission refused");
-    const drained: number[] = [];
-    // As Send/Steer and prepaid image/video admission do: check inside a
-    // larger transaction, keep it open, then throw on exhaustion.
-    const outcome = withRlsContext(app.db, scope, async (tx) => {
-      const refusal = await checkWorkspaceAllowance(tx, scope);
-      expect(refusal?.code).toBe("allowance_exhausted");
-      for (let pass = 0; pass < 6 && (drained.at(-1) ?? 1) > 0; pass += 1) {
-        await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
-        drained.push(await pendingRows(scope.workspaceId));
+      const release = await holdFence(scope);
+      try {
+        expect(await within(10_000, rawUsage(scope))).toMatchObject({ used: 25, includedUsed: 25 });
+        expect(await pendingRows(scope.workspaceId)).toBe(40_001);
+      } finally {
+        await release();
       }
-      throw rejected;
-    });
-    await expect(outcome).rejects.toBe(rejected);
-    expect(drained.at(-1)).toBe(0);
-    expect(await pendingRows(scope.workspaceId)).toBe(0);
-    // Rows settled before the expiry spent the grant.
-    expect(await rawUsage(scope)).toMatchObject({
-      used: 40_000,
-      includedUsed: 100,
-      grantsUsed: 1_000,
-      grantsRemaining: 0,
-    });
-    expect((await checkWorkspaceAllowance(app.db, scope))?.code).toBe("allowance_exhausted");
-  });
+      const { pending } = await concurrentChecks(scope, 40, 4);
+      expect(pending.at(-1)).toBe(0);
+      expect(await rawUsage(scope)).toMatchObject({ used: 25, includedUsed: 25 });
+      const [old] =
+        await shared.admin`select used::int from opengeni_private.workspace_allowance_counters
+      where workspace_id=${scope.workspaceId} and period_key='2000-01' and subject_id=''`;
+      expect(old!.used).toBe(40_000);
+    },
+  );
 
-  test("a delayed fold keeps the roster a closed period's debits saw", async () => {
+  deadlineTest(
+    "a check refused inside its caller's transaction holds nothing the background pass needs",
+    async (lead) => {
+      const scope = await fixture(100);
+      await grantWorkspaceCredits(app.db, {
+        ...scope,
+        operationId: "expiring",
+        credits: 1_000,
+        expiresAt: lead(3_000).toISOString(),
+      });
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      await queueDirect(scope, 40_000);
+      const [grant] = await shared.admin`select extract(epoch from expires_at)*1000 as at
+      from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId}`;
+      await reach(new Date(Number(grant!.at)), 200);
+      const rejected = new Error("admission refused");
+      const drained: number[] = [];
+      // As Send/Steer and prepaid image/video admission do: check inside a
+      // larger transaction, keep it open, then throw on exhaustion.
+      const outcome = withRlsContext(app.db, scope, async (tx) => {
+        const refusal = await checkWorkspaceAllowance(tx, scope);
+        expect(refusal?.code).toBe("allowance_exhausted");
+        for (let pass = 0; pass < 6 && (drained.at(-1) ?? 1) > 0; pass += 1) {
+          await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+          drained.push(await pendingRows(scope.workspaceId));
+        }
+        throw rejected;
+      });
+      await expect(outcome).rejects.toBe(rejected);
+      expect(drained.at(-1)).toBe(0);
+      expect(await pendingRows(scope.workspaceId)).toBe(0);
+      // Rows settled before the expiry spent the grant.
+      expect(await rawUsage(scope)).toMatchObject({
+        used: 40_000,
+        includedUsed: 100,
+        grantsUsed: 1_000,
+        grantsRemaining: 0,
+      });
+      expect((await checkWorkspaceAllowance(app.db, scope))?.code).toBe("allowance_exhausted");
+    },
+  );
+
+  deadlineTest("a delayed fold keeps the roster a closed period's debits saw", async (lead) => {
     // Recorded on the period's snapshot before the window ends; the member
     // leaves after the end, before the fold.
     const scope = await fixture(1_000);
@@ -964,12 +1038,12 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     await addMember(scope, second);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
     await foldUsageAllowances(shared.admin, scope.workspaceId);
-    const end = new Date(Date.now() + 1_500);
+    const end = lead(1_500);
     await oldWindowEndingAt(scope, end);
     const before = await snapshot(scope, "2000-01");
     expect(Object.keys(before.member_rules)).toContain(second);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
-    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
+    await reach(end, 200);
     await shared.admin`delete from workspace_memberships
       where workspace_id=${scope.workspaceId} and subject_id=${second}`;
     await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
@@ -983,30 +1057,33 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     expect(Object.keys(now.member_rules)).not.toContain(second);
   });
 
-  test("a delayed fold keeps a roster that changed after the period's last capture", async () => {
-    // The member joins after the snapshot was taken, so the debit records the
-    // roster itself; the member leaves after the end, before the fold.
-    const scope = await fixture(1_000);
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    const end = new Date(Date.now() + 1_500);
-    await oldWindowEndingAt(scope, end);
-    const alone = await snapshot(scope, "2000-01");
-    const second = `user:lockfree:${crypto.randomUUID()}`;
-    await addMember(scope, second);
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
-    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
-    await shared.admin`delete from workspace_memberships
+  deadlineTest(
+    "a delayed fold keeps a roster that changed after the period's last capture",
+    async (lead) => {
+      // The member joins after the snapshot was taken, so the debit records the
+      // roster itself; the member leaves after the end, before the fold.
+      const scope = await fixture(1_000);
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      const end = lead(1_500);
+      await oldWindowEndingAt(scope, end);
+      const alone = await snapshot(scope, "2000-01");
+      const second = `user:lockfree:${crypto.randomUUID()}`;
+      await addMember(scope, second);
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
+      await reach(end, 200);
+      await shared.admin`delete from workspace_memberships
       where workspace_id=${scope.workspaceId} and subject_id=${second}`;
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    const closed = await snapshot(scope, "2000-01");
-    expect(closed.closed).toBe(true);
-    expect(closed.member_count).toBe(alone.member_count + 1);
-    expect(Object.keys(closed.member_rules).sort()).toEqual(
-      [...Object.keys(alone.member_rules), second].sort(),
-    );
-  });
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      const closed = await snapshot(scope, "2000-01");
+      expect(closed.closed).toBe(true);
+      expect(closed.member_count).toBe(alone.member_count + 1);
+      expect(Object.keys(closed.member_rules).sort()).toEqual(
+        [...Object.keys(alone.member_rules), second].sort(),
+      );
+    },
+  );
 
   test("a fold right after the debit captures the same roster (control)", async () => {
     const scope = await fixture(1_000);
@@ -1456,37 +1533,40 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     expect(await pendingRows(scope.workspaceId)).toBe(3);
   });
 
-  test("a read of an earlier period whose rows are still queued reads what the fold leaves, without folding", async () => {
-    // A member is in the workspace when the period's last debit settles and
-    // leaves after the period ends, before anything folds.
-    const scope = await fixture(1_000);
-    const second = `user:lockfree:${crypto.randomUUID()}`;
-    await addMember(scope, second);
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    const end = new Date(Date.now() + 1_500);
-    await oldWindowEndingAt(scope, end);
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
-    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
-    await shared.admin`delete from workspace_memberships
+  deadlineTest(
+    "a read of an earlier period whose rows are still queued reads what the fold leaves, without folding",
+    async (lead) => {
+      // A member is in the workspace when the period's last debit settles and
+      // leaves after the period ends, before anything folds.
+      const scope = await fixture(1_000);
+      const second = `user:lockfree:${crypto.randomUUID()}`;
+      await addMember(scope, second);
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      const end = lead(1_500);
+      await oldWindowEndingAt(scope, end);
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
+      await reach(end, 200);
+      await shared.admin`delete from workspace_memberships
       where workspace_id=${scope.workspaceId} and subject_id=${second}`;
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
-    expect(await pendingRows(scope.workspaceId)).toBe(2);
-    const release = await holdFence(scope);
-    let replayed: Record<string, unknown>;
-    try {
-      replayed = await within(5_000, periodUsage(scope, "2000-01"));
-    } finally {
-      await release();
-    }
-    expect(await pendingRows(scope.workspaceId)).toBe(2);
-    expect(replayed).toMatchObject({ used: 30, memberCount: 2 });
-    expect((replayed.members as Array<{ subjectId: string }>).map((m) => m.subjectId)).toContain(
-      second,
-    );
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    expect(await periodUsage(scope, "2000-01")).toEqual(replayed);
-  });
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
+      expect(await pendingRows(scope.workspaceId)).toBe(2);
+      const release = await holdFence(scope);
+      let replayed: Record<string, unknown>;
+      try {
+        replayed = await within(5_000, periodUsage(scope, "2000-01"));
+      } finally {
+        await release();
+      }
+      expect(await pendingRows(scope.workspaceId)).toBe(2);
+      expect(replayed).toMatchObject({ used: 30, memberCount: 2 });
+      expect((replayed.members as Array<{ subjectId: string }>).map((m) => m.subjectId)).toContain(
+        second,
+      );
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      expect(await periodUsage(scope, "2000-01")).toEqual(replayed);
+    },
+  );
 
   test("unbilled usage settling while an edit turns list-price accounting on counts once the edit commits", async () => {
     for (const [from, to, counted] of [
@@ -1544,363 +1624,384 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
   // Round 9: a queued row counts no earlier than the commit of an edit it
   // raced, as main's trigger counted after waiting for the edit's lock. The
   // check's replay before the fold reads what the fold then leaves.
-  test("usage that settles while a grant is open across its expiry never spends it", async () => {
-    // Main: a grant committed after its expiry gives the waiting usage
-    // nothing; one committed before it gives what it has; usage in flight
-    // across an expiry with no edit open counts at its settlement and spends it.
-    for (const [grantCommits, spent] of [
-      ["after its expiry", 0],
-      ["before its expiry", 100],
-      ["before the usage settles", 100],
-    ] as const) {
+  deadlineTest(
+    "usage that settles while a grant is open across its expiry never spends it",
+    async (lead) => {
+      // Main: a grant committed after its expiry gives the waiting usage
+      // nothing; one committed before it gives what it has; usage in flight
+      // across an expiry with no edit open counts at its settlement and spends it.
+      for (const [grantCommits, spent] of [
+        ["after its expiry", 0],
+        ["before its expiry", 100],
+        ["before the usage settles", 100],
+      ] as const) {
+        const scope = await fixture(1);
+        const expiresAt = lead(grantCommits === "before its expiry" ? 60_000 : 1_500);
+        const grant = (db: AppDb) =>
+          grantWorkspaceCredits(db, {
+            ...scope,
+            operationId: "expiring",
+            credits: 100,
+            expiresAt: expiresAt.toISOString(),
+          });
+        let commitGrant = async () => {};
+        if (grantCommits === "before the usage settles") await grant(app.db);
+        else commitGrant = await holdApp(scope, grant);
+        const commitUsage = await holdUsage(scope, 101);
+        if (grantCommits !== "before its expiry") await reach(expiresAt);
+        await commitGrant();
+        await commitUsage();
+        const expected = { used: 101, includedUsed: 1, grantsUsed: spent, grantsRemaining: 0 };
+        const read = await rawUsage(scope);
+        await foldUsageAllowances(shared.admin, scope.workspaceId);
+        expect({ grantCommits, read, folded: await rawUsage(scope) }).toMatchObject({
+          grantCommits,
+          read: expected,
+          folded: expected,
+        });
+      }
+    },
+  );
+
+  deadlineTest(
+    "usage that raced a grant, both committing before its expiry, keeps spending it however late the first fold",
+    async (lead) => {
+      // Main: the usage waited for the grant's lock and counted right after
+      // its commit, while the grant was valid.
       const scope = await fixture(1);
-      const expiresAt = new Date(
-        Date.now() + (grantCommits === "before its expiry" ? 60_000 : 1_500),
-      );
-      const grant = (db: AppDb) =>
-        grantWorkspaceCredits(db, {
+      const stamp = async () => {
+        const [row] = await shared.admin`select edit_xid::text as xid, edit_committed_at as at
+        from opengeni_private.usage_allowance_fold_state where workspace_id=${scope.workspaceId}`;
+        return row as { xid: string | null; at: Date | null };
+      };
+      // A rolled-back edit stamps nothing and leaves the last edit as it was.
+      const before = await stamp();
+      await expect(
+        withRlsContext(app.db, scope, async (tx) => {
+          await setWorkspaceAllowance(tx, {
+            ...scope,
+            includedCredits: 1,
+            period: "monthly",
+            unbilledUsage: "list_price",
+            expectedVersion: 1,
+          });
+          throw new Error("rolled back");
+        }),
+      ).rejects.toThrow("rolled back");
+      expect(await stamp()).toEqual(before);
+      const expiresAt = lead(2_000);
+      const commitGrant = await holdApp(scope, (tx) =>
+        grantWorkspaceCredits(tx, {
           ...scope,
           operationId: "expiring",
           credits: 100,
           expiresAt: expiresAt.toISOString(),
-        });
-      let commitGrant = async () => {};
-      if (grantCommits === "before the usage settles") await grant(app.db);
-      else commitGrant = await holdApp(scope, grant);
+        }),
+      );
       const commitUsage = await holdUsage(scope, 101);
-      if (grantCommits !== "before its expiry") await until(expiresAt);
+      const committing = Date.now();
       await commitGrant();
+      const committed = Date.now();
       await commitUsage();
-      const expected = { used: 101, includedUsed: 1, grantsUsed: spent, grantsRemaining: 0 };
-      const read = await rawUsage(scope);
+      // The edit stamped its own commit, before any fold.
+      const edit = await stamp();
+      expect(edit.xid).not.toBeNull();
+      expect(edit.at).not.toBeNull();
+      expect(edit.at!.getTime()).toBeGreaterThanOrEqual(committing - 5);
+      expect(edit.at!.getTime()).toBeLessThanOrEqual(committed + 5);
+      const expected = { used: 101, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 };
+      const beforeExpiry = await rawUsage(scope);
+      await reach(expiresAt);
+      const afterExpiry = await rawUsage(scope);
+      expect(await pendingRows(scope.workspaceId)).toBe(1);
       await foldUsageAllowances(shared.admin, scope.workspaceId);
-      expect({ grantCommits, read, folded: await rawUsage(scope) }).toMatchObject({
-        grantCommits,
-        read: expected,
-        folded: expected,
+      expect({ beforeExpiry, afterExpiry, folded: await rawUsage(scope) }).toMatchObject({
+        beforeExpiry: expected,
+        afterExpiry: { used: 101, includedUsed: 1, grantsUsed: 100 },
+        folded: { used: 101, includedUsed: 1, grantsUsed: 100 },
       });
-    }
-  });
+    },
+  );
 
-  test("usage that raced a grant, both committing before its expiry, keeps spending it however late the first fold", async () => {
-    // Main: the usage waited for the grant's lock and counted right after
-    // its commit, while the grant was valid.
-    const scope = await fixture(1);
-    const stamp = async () => {
-      const [row] = await shared.admin`select edit_xid::text as xid, edit_committed_at as at
-        from opengeni_private.usage_allowance_fold_state where workspace_id=${scope.workspaceId}`;
-      return row as { xid: string | null; at: Date | null };
-    };
-    // A rolled-back edit stamps nothing and leaves the last edit as it was.
-    const before = await stamp();
-    await expect(
-      withRlsContext(app.db, scope, async (tx) => {
-        await setWorkspaceAllowance(tx, {
-          ...scope,
-          includedCredits: 1,
-          period: "monthly",
-          unbilledUsage: "list_price",
-          expectedVersion: 1,
-        });
-        throw new Error("rolled back");
-      }),
-    ).rejects.toThrow("rolled back");
-    expect(await stamp()).toEqual(before);
-    const expiresAt = new Date(Date.now() + 2_000);
-    const commitGrant = await holdApp(scope, (tx) =>
-      grantWorkspaceCredits(tx, {
-        ...scope,
-        operationId: "expiring",
-        credits: 100,
-        expiresAt: expiresAt.toISOString(),
-      }),
-    );
-    const commitUsage = await holdUsage(scope, 101);
-    const committing = Date.now();
-    await commitGrant();
-    const committed = Date.now();
-    await commitUsage();
-    // The edit stamped its own commit, before any fold.
-    const edit = await stamp();
-    expect(edit.xid).not.toBeNull();
-    expect(edit.at).not.toBeNull();
-    expect(edit.at!.getTime()).toBeGreaterThanOrEqual(committing - 5);
-    expect(edit.at!.getTime()).toBeLessThanOrEqual(committed + 5);
-    const expected = { used: 101, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 };
-    const beforeExpiry = await rawUsage(scope);
-    expect(Date.now()).toBeLessThan(expiresAt.getTime());
-    await until(expiresAt);
-    const afterExpiry = await rawUsage(scope);
-    expect(await pendingRows(scope.workspaceId)).toBe(1);
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    expect({ beforeExpiry, afterExpiry, folded: await rawUsage(scope) }).toMatchObject({
-      beforeExpiry: expected,
-      afterExpiry: { used: 101, includedUsed: 1, grantsUsed: 100 },
-      folded: { used: 101, includedUsed: 1, grantsUsed: 100 },
-    });
-  });
-
-  test("usage that settles while a refund restores credit to a grant expiring before the refund commits does not spend it", async () => {
-    const scope = await fixture(1);
-    const expiresAt = new Date(Date.now() + 2_000);
-    await grantWorkspaceCredits(app.db, {
-      ...scope,
-      operationId: "expiring",
-      credits: 100,
-      expiresAt: expiresAt.toISOString(),
-    });
-    const operationId = crypto.randomUUID();
-    await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
-        source_type,source_id,idempotency_key)
-      values (${scope.accountId},${scope.workspaceId},'video_generation_debit',-50,
-        'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    expect(await rawUsage(scope)).toMatchObject({
-      used: 50,
-      includedUsed: 1,
-      grantsUsed: 49,
-      grantsRemaining: 51,
-    });
-    const commitRefund = await holdApp(scope, async (tx) => {
-      await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,
-          amount_micros,source_type,source_id,idempotency_key)
-        values (${scope.accountId},${scope.workspaceId},'video_generation_refund',50,
-          'video_generation_operation',${operationId},${`credit:video_generation_refund:${operationId}`})`);
-    });
-    const commitUsage = await holdUsage(scope, 60);
-    await until(expiresAt);
-    await commitRefund();
-    await commitUsage();
-    // Main: the usage waited for the refund and counted after the grant expired.
-    const expected = { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 };
-    const read = await rawUsage(scope);
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    expect({ read, folded: await rawUsage(scope) }).toMatchObject({
-      read: expected,
-      folded: expected,
-    });
-  });
-
-  test("usage committing between two edits of one transaction counts after that transaction commits", async () => {
-    // Two video refunds in one transaction (video-generation.ts), or a refund
-    // and a grant: the second edit folds while the first is uncommitted. The
-    // usage did not see the first edit, so, as when it waited for the edit's
-    // lock on main, it counts after the commit, when the grant has expired.
-    for (const second of ["refund", "grant", "rolled back"] as const) {
+  deadlineTest(
+    "usage that settles while a refund restores credit to a grant expiring before the refund commits does not spend it",
+    async (lead) => {
       const scope = await fixture(1);
-      const expiresAt = new Date(Date.now() + 2_500);
+      const expiresAt = lead(2_000);
       await grantWorkspaceCredits(app.db, {
         ...scope,
         operationId: "expiring",
         credits: 100,
         expiresAt: expiresAt.toISOString(),
       });
-      const videos = [
-        { operationId: crypto.randomUUID(), credits: 50 },
-        { operationId: crypto.randomUUID(), credits: 10 },
-      ] as const;
-      for (const { operationId, credits } of videos) {
-        await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
-            source_type,source_id,idempotency_key)
-          values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${-credits},
-            'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
-      }
+      const operationId = crypto.randomUUID();
+      await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+        source_type,source_id,idempotency_key)
+      values (${scope.accountId},${scope.workspaceId},'video_generation_debit',-50,
+        'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
       await foldUsageAllowances(shared.admin, scope.workspaceId);
       expect(await rawUsage(scope)).toMatchObject({
-        used: 60,
+        used: 50,
         includedUsed: 1,
-        grantsUsed: 59,
-        grantsRemaining: 41,
+        grantsUsed: 49,
+        grantsRemaining: 51,
       });
-      const refund = async (tx: AppDb, video: (typeof videos)[number]) =>
+      const commitRefund = await holdApp(scope, async (tx) => {
         await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,
-            amount_micros,source_type,source_id,idempotency_key)
-          values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${video.credits},
-            'video_generation_operation',${video.operationId},
-            ${`credit:video_generation_refund:${video.operationId}`})`);
-      const firstEdit = Promise.withResolvers<void>();
-      const usageCommitted = Promise.withResolvers<void>();
-      const secondEdit = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const edits = withRlsContext(app.db, scope, async (tx) => {
-        await refund(tx, videos[0]);
-        firstEdit.resolve();
-        await usageCommitted.promise;
-        if (second === "grant") {
-          await grantWorkspaceCredits(tx, { ...scope, operationId: "second", credits: 1 });
-        } else await refund(tx, videos[1]);
-        secondEdit.resolve();
-        await release.promise;
-        if (second === "rolled back") throw new Error("rolled back");
+          amount_micros,source_type,source_id,idempotency_key)
+        values (${scope.accountId},${scope.workspaceId},'video_generation_refund',50,
+          'video_generation_operation',${operationId},${`credit:video_generation_refund:${operationId}`})`);
       });
-      const outcome = edits.then(
-        () => "committed",
-        (error: Error) => error.message,
-      );
-      void outcome.then(() => {
-        firstEdit.reject(new Error("ended early"));
-        secondEdit.reject(new Error("ended early"));
-      });
-      await firstEdit.promise;
       const commitUsage = await holdUsage(scope, 60);
+      await reach(expiresAt);
+      await commitRefund();
       await commitUsage();
-      usageCommitted.resolve();
-      await secondEdit.promise;
-      if (second !== "rolled back") await until(expiresAt);
-      release.resolve();
-      expect(await outcome).toBe(second === "rolled back" ? "rolled back" : "committed");
-      // Main: the usage waited for the edits and counted after the grant
-      // expired; after a rollback it counted then, before the expiry.
-      const expected = {
-        refund: { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 },
-        grant: { used: 70, includedUsed: 1, grantsUsed: 11, grantsRemaining: 0 },
-        "rolled back": { used: 120, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 },
-      }[second];
+      // Main: the usage waited for the refund and counted after the grant expired.
+      const expected = { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 };
       const read = await rawUsage(scope);
       await foldUsageAllowances(shared.admin, scope.workspaceId);
-      expect({ second, read, folded: await rawUsage(scope) }).toMatchObject({
-        second,
+      expect({ read, folded: await rawUsage(scope) }).toMatchObject({
         read: expected,
         folded: expected,
       });
-    }
-  });
+    },
+  );
 
-  test("usage committing while a second edit of one transaction reads the queue is never folded by that edit", async () => {
-    // The second edit's fold reads the first queued row that missed the
-    // transaction's own first edit, and the rows it takes. Usage committing
-    // between those two reads must not be taken. A queue of dead rows makes
-    // the reads long, and another connection holding the second refund's
-    // ledger key (without triggers) holds that refund just before its fold,
-    // so the usage commits while the fold is reading. Where the reads fall
-    // after the refund is released varies, so the usage commits after a
-    // sweep of delays, one workspace each; the transactions stay open until
-    // every grant has expired.
-    const side = postgres(shared.adminUrl, { max: 3, onnotice: () => undefined });
-    const raced: Array<{ delay: number; scope: Scope; release: () => Promise<void> }> = [];
-    let lastExpiry = Date.now();
-    try {
-      for (const delay of [0, 10, 20, 30, 40, 50]) {
+  deadlineTest(
+    "usage committing between two edits of one transaction counts after that transaction commits",
+    async (lead) => {
+      // Two video refunds in one transaction (video-generation.ts), or a refund
+      // and a grant: the second edit folds while the first is uncommitted. The
+      // usage did not see the first edit, so, as when it waited for the edit's
+      // lock on main, it counts after the commit, when the grant has expired.
+      for (const second of ["refund", "grant", "rolled back"] as const) {
         const scope = await fixture(1);
-        const expiresAt = new Date(Date.now() + 5_000);
-        lastExpiry = expiresAt.getTime();
+        const expiresAt = lead(2_500);
         await grantWorkspaceCredits(app.db, {
           ...scope,
           operationId: "expiring",
           credits: 100,
           expiresAt: expiresAt.toISOString(),
         });
-        const videos = [crypto.randomUUID(), crypto.randomUUID()];
-        for (const [index, operationId] of videos.entries()) {
+        const videos = [
+          { operationId: crypto.randomUUID(), credits: 50 },
+          { operationId: crypto.randomUUID(), credits: 10 },
+        ] as const;
+        for (const { operationId, credits } of videos) {
           await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
-              source_type,source_id,idempotency_key)
-            values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${index === 0 ? -50 : -10},
-              'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
+            source_type,source_id,idempotency_key)
+          values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${-credits},
+            'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
         }
         await foldUsageAllowances(shared.admin, scope.workspaceId);
-        const refund = async (tx: AppDb, index: number) =>
-          await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
-              source_type,source_id,idempotency_key)
-            values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${index === 0 ? 50 : 10},
-              'video_generation_operation',${videos[index]!},${`credit:video_generation_refund:${videos[index]!}`})`);
-        const firstEdit = Promise.withResolvers<{ pid: number }>();
-        const go = Promise.withResolvers<void>();
+        expect(await rawUsage(scope)).toMatchObject({
+          used: 60,
+          includedUsed: 1,
+          grantsUsed: 59,
+          grantsRemaining: 41,
+        });
+        const refund = async (tx: AppDb, video: (typeof videos)[number]) =>
+          await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,
+            amount_micros,source_type,source_id,idempotency_key)
+          values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${video.credits},
+            'video_generation_operation',${video.operationId},
+            ${`credit:video_generation_refund:${video.operationId}`})`);
+        const firstEdit = Promise.withResolvers<void>();
+        const usageCommitted = Promise.withResolvers<void>();
         const secondEdit = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
         const edits = withRlsContext(app.db, scope, async (tx) => {
-          await refund(tx, 0);
-          const rows = await tx.execute(sql`select pg_backend_pid() as pid`);
-          firstEdit.resolve((rows as unknown as Array<{ pid: number }>)[0]!);
-          await go.promise;
-          await refund(tx, 1);
+          await refund(tx, videos[0]);
+          firstEdit.resolve();
+          await usageCommitted.promise;
+          if (second === "grant") {
+            await grantWorkspaceCredits(tx, { ...scope, operationId: "second", credits: 1 });
+          } else await refund(tx, videos[1]);
           secondEdit.resolve();
           await release.promise;
+          if (second === "rolled back") throw new Error("rolled back");
         });
-        edits.catch((error: unknown) => {
-          firstEdit.reject(error);
-          secondEdit.reject(error);
+        const outcome = edits.then(
+          () => "committed",
+          (error: Error) => error.message,
+        );
+        void outcome.then(() => {
+          firstEdit.reject(new Error("ended early"));
+          secondEdit.reject(new Error("ended early"));
         });
-        raced.push({
-          delay,
-          scope,
-          release: async () => {
-            release.resolve();
-            await edits;
-          },
+        // Ends the edits' transaction, also when the attempt stops early.
+        const endEdits = async () => {
+          openHolds.delete(endEdits);
+          usageCommitted.resolve();
+          release.resolve();
+          await outcome;
+        };
+        openHolds.add(endEdits);
+        await firstEdit.promise;
+        const commitUsage = await holdUsage(scope, 60);
+        await commitUsage();
+        usageCommitted.resolve();
+        await secondEdit.promise;
+        if (second !== "rolled back") await reach(expiresAt);
+        await endEdits();
+        expect(await outcome).toBe(second === "rolled back" ? "rolled back" : "committed");
+        // Main: the usage waited for the edits and counted after the grant
+        // expired; after a rollback it counted then, before the expiry.
+        const expected = {
+          refund: { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 },
+          grant: { used: 70, includedUsed: 1, grantsUsed: 11, grantsRemaining: 0 },
+          "rolled back": { used: 120, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 },
+        }[second];
+        const read = await rawUsage(scope);
+        await foldUsageAllowances(shared.admin, scope.workspaceId);
+        expect({ second, read, folded: await rawUsage(scope) }).toMatchObject({
+          second,
+          read: expected,
+          folded: expected,
         });
-        const edit = await firstEdit.promise;
-        // Dead rows the fold's reads walk: deleted after the transaction
-        // began, so no reader may skip them yet.
-        const [span] = await shared.admin`with added as (
+      }
+    },
+  );
+
+  deadlineTest(
+    "usage committing while a second edit of one transaction reads the queue is never folded by that edit",
+    async (lead) => {
+      // The second edit's fold reads the first queued row that missed the
+      // transaction's own first edit, and the rows it takes. Usage committing
+      // between those two reads must not be taken. A queue of dead rows makes
+      // the reads long, and another connection holding the second refund's
+      // ledger key (without triggers) holds that refund just before its fold,
+      // so the usage commits while the fold is reading. Where the reads fall
+      // after the refund is released varies, so the usage commits after a
+      // sweep of delays, one workspace each; the transactions stay open until
+      // every grant has expired.
+      const side = postgres(shared.adminUrl, { max: 3, onnotice: () => undefined });
+      const raced: Array<{ delay: number; scope: Scope; release: () => Promise<void> }> = [];
+      let lastExpiry = Date.now();
+      try {
+        for (const delay of [0, 10, 20, 30, 40, 50]) {
+          const scope = await fixture(1);
+          const expiresAt = lead(5_000);
+          lastExpiry = expiresAt.getTime();
+          await grantWorkspaceCredits(app.db, {
+            ...scope,
+            operationId: "expiring",
+            credits: 100,
+            expiresAt: expiresAt.toISOString(),
+          });
+          const videos = [crypto.randomUUID(), crypto.randomUUID()];
+          for (const [index, operationId] of videos.entries()) {
+            await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+              source_type,source_id,idempotency_key)
+            values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${index === 0 ? -50 : -10},
+              'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`})`;
+          }
+          await foldUsageAllowances(shared.admin, scope.workspaceId);
+          const refund = async (tx: AppDb, index: number) =>
+            await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+              source_type,source_id,idempotency_key)
+            values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${index === 0 ? 50 : 10},
+              'video_generation_operation',${videos[index]!},${`credit:video_generation_refund:${videos[index]!}`})`);
+          const firstEdit = Promise.withResolvers<{ pid: number }>();
+          const go = Promise.withResolvers<void>();
+          const secondEdit = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          const edits = withRlsContext(app.db, scope, async (tx) => {
+            await refund(tx, 0);
+            const rows = await tx.execute(sql`select pg_backend_pid() as pid`);
+            firstEdit.resolve((rows as unknown as Array<{ pid: number }>)[0]!);
+            await go.promise;
+            await refund(tx, 1);
+            secondEdit.resolve();
+            await release.promise;
+          });
+          edits.catch((error: unknown) => {
+            firstEdit.reject(error);
+            secondEdit.reject(error);
+          });
+          raced.push({
+            delay,
+            scope,
+            release: async () => {
+              release.resolve();
+              await edits;
+            },
+          });
+          const edit = await firstEdit.promise;
+          // Dead rows the fold's reads walk: deleted after the transaction
+          // began, so no reader may skip them yet.
+          const [span] = await shared.admin`with added as (
             insert into opengeni_private.usage_allowance_pending
               (data_schema,account_id,workspace_id,kind,amount,settled_at,transaction_at)
             select 'public',${scope.accountId},${scope.workspaceId},'debit',1,now(),now()
             from generate_series(1, 300000) returning id)
           select min(id)::text as low, max(id)::text as high from added`;
-        await shared.admin`delete from opengeni_private.usage_allowance_pending
+          await shared.admin`delete from opengeni_private.usage_allowance_pending
           where workspace_id=${scope.workspaceId} and id between ${span!.low} and ${span!.high}`;
-        const usageCommitted = Promise.withResolvers<void>();
-        const commitUsage = Promise.withResolvers<void>();
-        const usage = side.begin(async (tx) => {
-          await tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
+          const usageCommitted = Promise.withResolvers<void>();
+          const commitUsage = Promise.withResolvers<void>();
+          const usage = side.begin(async (tx) => {
+            await tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
             ${scope.subjectId},60,'public')`;
-          usageCommitted.resolve();
-          await commitUsage.promise;
-        });
-        usage.catch(usageCommitted.reject);
-        await usageCommitted.promise;
-        const holdRelease = Promise.withResolvers<void>();
-        const holding = Promise.withResolvers<void>();
-        const holder = side
-          .begin(async (tx) => {
-            await tx`set local session_replication_role = replica`;
-            await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+            usageCommitted.resolve();
+            await commitUsage.promise;
+          });
+          usage.catch(usageCommitted.reject);
+          await usageCommitted.promise;
+          const holdRelease = Promise.withResolvers<void>();
+          const holding = Promise.withResolvers<void>();
+          const holder = side
+            .begin(async (tx) => {
+              await tx`set local session_replication_role = replica`;
+              await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
                 source_type,source_id,idempotency_key)
               values (${scope.accountId},${scope.workspaceId},'video_generation_refund',10,
                 'video_generation_operation',${videos[1]!},${`credit:video_generation_refund:${videos[1]!}`})`;
-            holding.resolve();
-            await holdRelease.promise;
-            throw new Error("release");
-          })
-          .catch(() => undefined);
-        await holding.promise;
-        go.resolve();
-        for (;;) {
-          const [state] =
-            await side`select wait_event_type from pg_stat_activity where pid=${edit.pid}`;
-          if (state?.wait_event_type === "Lock") break;
-          await Bun.sleep(2);
+              holding.resolve();
+              await holdRelease.promise;
+              throw new Error("release");
+            })
+            .catch(() => undefined);
+          await holding.promise;
+          go.resolve();
+          for (;;) {
+            const [state] =
+              await side`select wait_event_type from pg_stat_activity where pid=${edit.pid}`;
+            if (state?.wait_event_type === "Lock") break;
+            await Bun.sleep(2);
+          }
+          holdRelease.resolve();
+          await holder;
+          if (delay > 0) await Bun.sleep(delay);
+          commitUsage.resolve();
+          await usage;
+          await secondEdit.promise;
         }
-        holdRelease.resolve();
-        await holder;
-        if (delay > 0) await Bun.sleep(delay);
-        commitUsage.resolve();
-        await usage;
-        await secondEdit.promise;
+        await reach(new Date(lastExpiry));
+        for (const { release } of raced) await release();
+      } finally {
+        await Promise.allSettled(raced.map(async ({ release }) => await release()));
+        await side.end();
       }
-      await until(new Date(lastExpiry));
-      for (const { release } of raced) await release();
-    } finally {
-      await Promise.allSettled(raced.map(async ({ release }) => await release()));
-      await side.end();
-    }
-    const expected = { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 };
-    const totals = ({ used, includedUsed, grantsUsed, grantsRemaining }: RawUsage) => ({
-      used,
-      includedUsed,
-      grantsUsed,
-      grantsRemaining,
-    });
-    const outcomes = [];
-    for (const { delay, scope } of raced) {
-      const read = totals(await rawUsage(scope));
-      await foldUsageAllowances(shared.admin, scope.workspaceId);
-      outcomes.push({ delay, read, folded: totals(await rawUsage(scope)) });
-    }
-    expect(outcomes).toEqual(
-      raced.map(({ delay }) => ({ delay, read: expected, folded: expected })),
-    );
-  }, 300_000);
+      const expected = { used: 60, includedUsed: 1, grantsUsed: 0, grantsRemaining: 0 };
+      const totals = ({ used, includedUsed, grantsUsed, grantsRemaining }: RawUsage) => ({
+        used,
+        includedUsed,
+        grantsUsed,
+        grantsRemaining,
+      });
+      const outcomes = [];
+      for (const { delay, scope } of raced) {
+        const read = totals(await rawUsage(scope));
+        await foldUsageAllowances(shared.admin, scope.workspaceId);
+        outcomes.push({ delay, read, folded: totals(await rawUsage(scope)) });
+      }
+      expect(outcomes).toEqual(
+        raced.map(({ delay }) => ({ delay, read: expected, folded: expected })),
+      );
+    },
+    300_000,
+  );
 
   test("a refund of a debit still queued behind its own transaction's earlier edit cancels it", async () => {
     const scope = await fixture(1_000);
@@ -1940,335 +2041,356 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     });
   });
 
-  test("usage that settles while an edit is open across a period end counts in the new period", async () => {
-    const scope = await fixture(1_000);
-    const end = new Date(Date.now() + 1_500);
-    await oldWindowEndingAt(scope, end);
-    const commitGrant = await holdApp(scope, (tx) =>
-      grantWorkspaceCredits(tx, { ...scope, operationId: "across-end", credits: 10 }),
-    );
-    const commitUsage = await holdUsage(scope, 40);
-    await until(end);
-    await commitGrant();
-    await commitUsage();
-    // Main: the usage waited for the grant and counted after the period ended.
-    const read = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    const folded = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
-    const expected = { current: { used: 40, includedUsed: 40 }, old: { used: 0 } };
-    expect({ read, folded }).toMatchObject({ read: expected, folded: expected });
-  });
+  deadlineTest(
+    "usage that settles while an edit is open across a period end counts in the new period",
+    async (lead) => {
+      const scope = await fixture(1_000);
+      const end = lead(1_500);
+      await oldWindowEndingAt(scope, end);
+      const commitGrant = await holdApp(scope, (tx) =>
+        grantWorkspaceCredits(tx, { ...scope, operationId: "across-end", credits: 10 }),
+      );
+      const commitUsage = await holdUsage(scope, 40);
+      await reach(end);
+      await commitGrant();
+      await commitUsage();
+      // Main: the usage waited for the grant and counted after the period ended.
+      const read = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      const folded = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
+      const expected = { current: { used: 40, includedUsed: 40 }, old: { used: 0 } };
+      expect({ read, folded }).toMatchObject({ read: expected, folded: expected });
+    },
+  );
 
   // Round 13: main's settling writer held the allowance lock until it
   // committed, so maintenance skipped the workspace and no write moved past
   // a boundary the settlement had settled before. A pass, or a fold of usage
   // settling later, must not either.
-  test("usage settling before a grant expires, still open when a pass runs after it, spends the grant", async () => {
-    for (const later of [false, true]) {
-      const scope = await fixture(1);
-      const expiresAt = new Date(Date.now() + 1_500);
+  deadlineTest(
+    "usage settling before a grant expires, still open when a pass runs after it, spends the grant",
+    async (lead) => {
+      for (const later of [false, true]) {
+        const scope = await fixture(1);
+        const expiresAt = lead(1_500);
+        await grantWorkspaceCredits(app.db, {
+          ...scope,
+          operationId: "expiring",
+          credits: 100,
+          expiresAt: expiresAt.toISOString(),
+        });
+        const commitUsage = await holdUsage(scope, 101);
+        await reach(expiresAt);
+        // With `later`, usage settling after the expiry commits and folds first.
+        if (later) {
+          await shared.admin`select count_unbilled_allowance_usage(${scope.accountId}::uuid,
+          ${scope.workspaceId}::uuid,${scope.subjectId},5,'public')`;
+        }
+        // Nothing waits for the open settlement: passes, a fold, a debit, a check.
+        await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+        await within(10_000, foldUsageAllowances(shared.admin, scope.workspaceId));
+        await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+        await within(10_000, applyCreditLedgerEntry(app.db, debitInput(scope, 2)));
+        await within(10_000, checkWorkspaceAllowance(app.db, scope));
+        await commitUsage();
+        const used = 101 + 2 + (later ? 5 : 0);
+        const expected = { used, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 };
+        const read = await rawUsage(scope);
+        await foldUsageAllowances(shared.admin, scope.workspaceId);
+        await maintainWorkspaceAllowances(app.db, { limit: 100 });
+        expect({ later, read, folded: await rawUsage(scope) }).toMatchObject({
+          later,
+          read: expected,
+          folded: expected,
+        });
+        expect(await pendingRows(scope.workspaceId)).toBe(0);
+      }
+    },
+  );
+
+  deadlineTest(
+    "usage settling before a period ends, still open when a pass runs after it, counts in that period",
+    async (lead) => {
+      const scope = await fixture(1_000);
+      const end = lead(1_500);
+      await oldWindowEndingAt(scope, end);
+      const commitUsage = await holdUsage(scope, 40);
+      await reach(end);
+      await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+      await within(10_000, foldUsageAllowances(shared.admin, scope.workspaceId));
+      // The pass left the period open for the settlement.
+      const closedWhileOpen = (await snapshot(scope, "2000-01")).closed;
+      await commitUsage();
+      const read = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      await maintainWorkspaceAllowances(app.db, { limit: 100 });
+      const folded = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
+      const expected = { current: { used: 0 }, old: { used: 40 } };
+      expect({ closedWhileOpen, read, folded }).toMatchObject({
+        closedWhileOpen: false,
+        read: expected,
+        folded: expected,
+      });
+      // Once it committed, the next pass closed the period.
+      expect((await snapshot(scope, "2000-01")).closed).toBe(true);
+    },
+  );
+
+  deadlineTest(
+    "usage settling before a grant expires, committing while a pass folds, spends the grant",
+    async (lead) => {
+      const scope = await fixture(2);
+      const expiresAt = lead(1_500);
       await grantWorkspaceCredits(app.db, {
         ...scope,
         operationId: "expiring",
         credits: 100,
         expiresAt: expiresAt.toISOString(),
       });
+      await shared.admin`select count_unbilled_allowance_usage(${scope.accountId}::uuid,
+      ${scope.workspaceId}::uuid,${scope.subjectId},1,'public')`;
       const commitUsage = await holdUsage(scope, 101);
-      await until(expiresAt);
-      // With `later`, usage settling after the expiry commits and folds first.
-      if (later) {
-        await shared.admin`select count_unbilled_allowance_usage(${scope.accountId}::uuid,
-          ${scope.workspaceId}::uuid,${scope.subjectId},5,'public')`;
+      await reach(expiresAt);
+      // The pass folds the committed row and, before it decides whether to
+      // roll the workspace over, the open settlement commits. A recorded fold
+      // failure keeps the pass's first stage off the workspace, so the fold
+      // that clears it is the one inside the rollover stage; a trigger on that
+      // clearing waits for the test.
+      const key = 913_013;
+      await shared.admin`update opengeni_private.usage_allowance_fold_state
+      set fold_error='test hook',fold_failed_at=now() where workspace_id=${scope.workspaceId}`;
+      await shared.admin
+        .unsafe(`create or replace function public.lockfree_test_fold_hook() returns trigger
+      language plpgsql as $$ begin perform pg_advisory_xact_lock_shared(${key}); return null; end $$`);
+      await shared.admin.unsafe(`create trigger lockfree_test_fold_hook
+      after update on opengeni_private.usage_allowance_fold_state for each row
+      when (new.workspace_id='${scope.workspaceId}' and old.fold_error is not null and new.fold_error is null)
+      execute function public.lockfree_test_fold_hook()`);
+      const gate = await shared.admin.reserve();
+      try {
+        await gate`select pg_advisory_lock(${key})`;
+        const pass = maintainWorkspaceAllowances(app.db, { limit: 100 });
+        const deadline = Date.now() + 5_000;
+        for (;;) {
+          const [row] = await shared.admin`select count(*)::int as n from pg_locks
+          where locktype='advisory' and not granted and objid=${key}`;
+          if (row!.n > 0) break;
+          if (Date.now() > deadline) throw new Error("the pass never reached the hook");
+          await Bun.sleep(10);
+        }
+        await commitUsage();
+        await gate`select pg_advisory_unlock(${key})`;
+        await within(5_000, pass);
+      } finally {
+        gate.release();
+        await shared.admin.unsafe(
+          "drop trigger if exists lockfree_test_fold_hook on opengeni_private.usage_allowance_fold_state",
+        );
+        await shared.admin.unsafe("drop function if exists public.lockfree_test_fold_hook()");
       }
-      // Nothing waits for the open settlement: passes, a fold, a debit, a check.
-      await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
-      await within(10_000, foldUsageAllowances(shared.admin, scope.workspaceId));
-      await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
-      await within(10_000, applyCreditLedgerEntry(app.db, debitInput(scope, 2)));
-      await within(10_000, checkWorkspaceAllowance(app.db, scope));
-      await commitUsage();
-      const used = 101 + 2 + (later ? 5 : 0);
-      const expected = { used, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 };
+      // Main: the settling writer held the lock, so the pass skipped the
+      // workspace and the usage counted before the expiry.
+      const expected = { used: 102, includedUsed: 2, grantsUsed: 100, grantsRemaining: 0 };
       const read = await rawUsage(scope);
       await foldUsageAllowances(shared.admin, scope.workspaceId);
       await maintainWorkspaceAllowances(app.db, { limit: 100 });
-      expect({ later, read, folded: await rawUsage(scope) }).toMatchObject({
-        later,
+      expect({ read, folded: await rawUsage(scope) }).toMatchObject({
         read: expected,
         folded: expected,
       });
       expect(await pendingRows(scope.workspaceId)).toBe(0);
-    }
-  });
-
-  test("usage settling before a period ends, still open when a pass runs after it, counts in that period", async () => {
-    const scope = await fixture(1_000);
-    const end = new Date(Date.now() + 1_500);
-    await oldWindowEndingAt(scope, end);
-    const commitUsage = await holdUsage(scope, 40);
-    await until(end);
-    await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
-    await within(10_000, foldUsageAllowances(shared.admin, scope.workspaceId));
-    // The pass left the period open for the settlement.
-    const closedWhileOpen = (await snapshot(scope, "2000-01")).closed;
-    await commitUsage();
-    const read = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    await maintainWorkspaceAllowances(app.db, { limit: 100 });
-    const folded = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
-    const expected = { current: { used: 0 }, old: { used: 40 } };
-    expect({ closedWhileOpen, read, folded }).toMatchObject({
-      closedWhileOpen: false,
-      read: expected,
-      folded: expected,
-    });
-    // Once it committed, the next pass closed the period.
-    expect((await snapshot(scope, "2000-01")).closed).toBe(true);
-  });
-
-  test("usage settling before a grant expires, committing while a pass folds, spends the grant", async () => {
-    const scope = await fixture(2);
-    const expiresAt = new Date(Date.now() + 1_500);
-    await grantWorkspaceCredits(app.db, {
-      ...scope,
-      operationId: "expiring",
-      credits: 100,
-      expiresAt: expiresAt.toISOString(),
-    });
-    await shared.admin`select count_unbilled_allowance_usage(${scope.accountId}::uuid,
-      ${scope.workspaceId}::uuid,${scope.subjectId},1,'public')`;
-    const commitUsage = await holdUsage(scope, 101);
-    await until(expiresAt);
-    // The pass folds the committed row and, before it decides whether to
-    // roll the workspace over, the open settlement commits. A recorded fold
-    // failure keeps the pass's first stage off the workspace, so the fold
-    // that clears it is the one inside the rollover stage; a trigger on that
-    // clearing waits for the test.
-    const key = 913_013;
-    await shared.admin`update opengeni_private.usage_allowance_fold_state
-      set fold_error='test hook',fold_failed_at=now() where workspace_id=${scope.workspaceId}`;
-    await shared.admin
-      .unsafe(`create or replace function public.lockfree_test_fold_hook() returns trigger
-      language plpgsql as $$ begin perform pg_advisory_xact_lock_shared(${key}); return null; end $$`);
-    await shared.admin.unsafe(`create trigger lockfree_test_fold_hook
-      after update on opengeni_private.usage_allowance_fold_state for each row
-      when (new.workspace_id='${scope.workspaceId}' and old.fold_error is not null and new.fold_error is null)
-      execute function public.lockfree_test_fold_hook()`);
-    const gate = await shared.admin.reserve();
-    try {
-      await gate`select pg_advisory_lock(${key})`;
-      const pass = maintainWorkspaceAllowances(app.db, { limit: 100 });
-      const deadline = Date.now() + 5_000;
-      for (;;) {
-        const [row] = await shared.admin`select count(*)::int as n from pg_locks
-          where locktype='advisory' and not granted and objid=${key}`;
-        if (row!.n > 0) break;
-        if (Date.now() > deadline) throw new Error("the pass never reached the hook");
-        await Bun.sleep(10);
-      }
-      await commitUsage();
-      await gate`select pg_advisory_unlock(${key})`;
-      await within(5_000, pass);
-    } finally {
-      gate.release();
-      await shared.admin.unsafe(
-        "drop trigger if exists lockfree_test_fold_hook on opengeni_private.usage_allowance_fold_state",
-      );
-      await shared.admin.unsafe("drop function if exists public.lockfree_test_fold_hook()");
-    }
-    // Main: the settling writer held the lock, so the pass skipped the
-    // workspace and the usage counted before the expiry.
-    const expected = { used: 102, includedUsed: 2, grantsUsed: 100, grantsRemaining: 0 };
-    const read = await rawUsage(scope);
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    await maintainWorkspaceAllowances(app.db, { limit: 100 });
-    expect({ read, folded: await rawUsage(scope) }).toMatchObject({
-      read: expected,
-      folded: expected,
-    });
-    expect(await pendingRows(scope.workspaceId)).toBe(0);
-  });
+    },
+  );
 
   // Round 14: a workspace whose fold stops before its first row (a
   // settlement still open before a boundary its oldest visible row is past)
   // folds nothing; counted as folded, it used up a pass's limit, and the
   // workspaces after it stayed queued until that settlement ended.
-  test("a workspace held back by an open settlement leaves a pass's limit to the others", async () => {
-    // Workspaces other tests left queued would be folded first.
-    for (let i = 0; i < 5; i += 1) await shared.admin`select maintain_usage_allowances(100, 100)`;
-    const held = await fixture(1);
-    const expiresAt = new Date(Date.now() + 1_500);
-    await grantWorkspaceCredits(app.db, {
-      ...held,
-      operationId: "expiring",
-      credits: 100,
-      expiresAt: expiresAt.toISOString(),
-    });
-    const commitUsage = await holdUsage(held, 101);
-    await until(expiresAt);
-    // Committed after the expiry: the held workspace's oldest visible row.
-    await shared.admin`select count_unbilled_allowance_usage(${held.accountId}::uuid,
+  deadlineTest(
+    "a workspace held back by an open settlement leaves a pass's limit to the others",
+    async (lead) => {
+      // Workspaces other tests left queued would be folded first.
+      for (let i = 0; i < 5; i += 1) await shared.admin`select maintain_usage_allowances(100, 100)`;
+      const held = await fixture(1);
+      const expiresAt = lead(1_500);
+      await grantWorkspaceCredits(app.db, {
+        ...held,
+        operationId: "expiring",
+        credits: 100,
+        expiresAt: expiresAt.toISOString(),
+      });
+      const commitUsage = await holdUsage(held, 101);
+      await reach(expiresAt);
+      // Committed after the expiry: the held workspace's oldest visible row.
+      await shared.admin`select count_unbilled_allowance_usage(${held.accountId}::uuid,
       ${held.workspaceId}::uuid,${held.subjectId},5,'public')`;
-    const healthy = await fixture(1_000);
-    await applyCreditLedgerEntry(app.db, debitInput(healthy, 10));
-    const others =
-      await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_pending
+      const healthy = await fixture(1_000);
+      await applyCreditLedgerEntry(app.db, debitInput(healthy, 10));
+      const others =
+        await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_pending
       where workspace_id not in (${held.workspaceId},${healthy.workspaceId})`;
-    expect(others[0]!.n).toBe(0);
-    let passes = 0;
-    try {
-      for (; passes < 3; passes += 1) {
-        await within(10_000, shared.admin`select maintain_usage_allowances(1, 100)`);
+      expect(others[0]!.n).toBe(0);
+      let passes = 0;
+      try {
+        for (; passes < 3; passes += 1) {
+          await within(10_000, shared.admin`select maintain_usage_allowances(1, 100)`);
+        }
+        expect({
+          healthy: await pendingRows(healthy.workspaceId),
+          held: await pendingRows(held.workspaceId),
+        }).toEqual({ healthy: 0, held: 1 });
+      } finally {
+        await commitUsage();
       }
+      // Once the settlement commits, the held workspace folds too and keeps
+      // the grant for the usage that settled before its expiry.
+      await shared.admin`select maintain_usage_allowances(1, 100)`;
       expect({
-        healthy: await pendingRows(healthy.workspaceId),
-        held: await pendingRows(held.workspaceId),
-      }).toEqual({ healthy: 0, held: 1 });
-    } finally {
-      await commitUsage();
-    }
-    // Once the settlement commits, the held workspace folds too and keeps
-    // the grant for the usage that settled before its expiry.
-    await shared.admin`select maintain_usage_allowances(1, 100)`;
-    expect({
-      queued: await pendingRows(held.workspaceId),
-      read: await rawUsage(held),
-    }).toMatchObject({
-      queued: 0,
-      read: { used: 106, includedUsed: 1, grantsUsed: 100 },
-    });
-  });
+        queued: await pendingRows(held.workspaceId),
+        read: await rawUsage(held),
+      }).toMatchObject({
+        queued: 0,
+        read: { used: 106, includedUsed: 1, grantsUsed: 100 },
+      });
+    },
+  );
 
   // Round 16: a fold held back that way read its whole batch (up to 20,000
   // rows) before stopping at the first; it now tests that row alone. Round
   // 17: once the queue had planner statistics, that row's read walked the
   // primary key over every older queued row of the table.
-  test("a fold held back by an open settlement reads one queued row, not its batch, with or without statistics", async () => {
-    // Older queued rows of another workspace, which a walk of the primary
-    // key would read first.
-    const other = await fixture(1_000_000);
-    await queueDirect(other, 10_000);
-    // Autovacuum must not analyze the queue during the case without statistics.
-    await shared.admin`alter table opengeni_private.usage_allowance_pending set (autovacuum_enabled=false)`;
-    const reads: Record<string, number> = {};
-    try {
-      for (const analyzed of [false, true]) {
-        const held = await fixture(1);
-        const expiresAt = new Date(Date.now() + 1_500);
-        await grantWorkspaceCredits(app.db, {
-          ...held,
-          operationId: "expiring",
-          credits: 100,
-          expiresAt: expiresAt.toISOString(),
-        });
-        const commitUsage = await holdUsage(held, 101);
-        try {
-          await until(expiresAt);
-          await queueDirect(held, 2_000);
-          if (analyzed) {
-            await shared.admin`analyze opengeni_private.usage_allowance_pending`;
-          } else {
-            await shared.admin`delete from pg_statistic
+  deadlineTest(
+    "a fold held back by an open settlement reads one queued row, not its batch, with or without statistics",
+    async (lead) => {
+      // Older queued rows of another workspace, which a walk of the primary
+      // key would read first.
+      const other = await fixture(1_000_000);
+      await queueDirect(other, 10_000);
+      // Autovacuum must not analyze the queue during the case without statistics.
+      await shared.admin`alter table opengeni_private.usage_allowance_pending set (autovacuum_enabled=false)`;
+      const reads: Record<string, number> = {};
+      try {
+        for (const analyzed of [false, true]) {
+          const held = await fixture(1);
+          const expiresAt = lead(1_500);
+          await grantWorkspaceCredits(app.db, {
+            ...held,
+            operationId: "expiring",
+            credits: 100,
+            expiresAt: expiresAt.toISOString(),
+          });
+          const commitUsage = await holdUsage(held, 101);
+          try {
+            await reach(expiresAt);
+            await queueDirect(held, 2_000);
+            if (analyzed) {
+              await shared.admin`analyze opengeni_private.usage_allowance_pending`;
+            } else {
+              await shared.admin`delete from pg_statistic
               where starelid='opengeni_private.usage_allowance_pending'::regclass`;
-            await shared.admin`update pg_class set reltuples=-1,relpages=0,relallvisible=0
+              await shared.admin`update pg_class set reltuples=-1,relpages=0,relallvisible=0
               where oid='opengeni_private.usage_allowance_pending'::regclass`;
-          }
-          const { rows, read } = await shared.admin.begin(async (tx) => {
-            await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${held.workspaceId}`}, 0))`;
-            const before = await queueReads(tx as unknown as typeof shared.admin);
-            const [fold] = await tx`select fold_usage_allowance_pending(${held.accountId}::uuid,
+            }
+            const { rows, read } = await shared.admin.begin(async (tx) => {
+              await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${held.workspaceId}`}, 0))`;
+              const before = await queueReads(tx as unknown as typeof shared.admin);
+              const [fold] = await tx`select fold_usage_allowance_pending(${held.accountId}::uuid,
               ${held.workspaceId}::uuid, 20000) as n`;
-            const foldRead = (await queueReads(tx as unknown as typeof shared.admin)) - before;
-            return { rows: fold!.n as number, read: foldRead };
-          });
-          expect({ analyzed, rows, queued: await pendingRows(held.workspaceId) }).toEqual({
+              const foldRead = (await queueReads(tx as unknown as typeof shared.admin)) - before;
+              return { rows: fold!.n as number, read: foldRead };
+            });
+            expect({ analyzed, rows, queued: await pendingRows(held.workspaceId) }).toEqual({
+              analyzed,
+              rows: 0,
+              queued: 2_000,
+            });
+            reads[analyzed ? "analyzed" : "unanalyzed"] = read;
+          } finally {
+            await commitUsage();
+          }
+          await foldUsageAllowances(shared.admin, held.workspaceId);
+          expect({
             analyzed,
-            rows: 0,
-            queued: 2_000,
+            queued: await pendingRows(held.workspaceId),
+            read: await rawUsage(held),
+          }).toMatchObject({
+            analyzed,
+            queued: 0,
+            read: { used: 2_101, includedUsed: 1, grantsUsed: 100 },
           });
-          reads[analyzed ? "analyzed" : "unanalyzed"] = read;
-        } finally {
-          await commitUsage();
         }
-        await foldUsageAllowances(shared.admin, held.workspaceId);
-        expect({
-          analyzed,
-          queued: await pendingRows(held.workspaceId),
-          read: await rawUsage(held),
-        }).toMatchObject({
-          analyzed,
-          queued: 0,
-          read: { used: 2_101, includedUsed: 1, grantsUsed: 100 },
-        });
+      } finally {
+        await shared.admin`alter table opengeni_private.usage_allowance_pending reset (autovacuum_enabled)`;
+        await foldUsageAllowances(shared.admin, other.workspaceId);
       }
-    } finally {
-      await shared.admin`alter table opengeni_private.usage_allowance_pending reset (autovacuum_enabled)`;
-      await foldUsageAllowances(shared.admin, other.workspaceId);
-    }
-    // Before round 16, the batch (2,000) or more; on round 16 after
-    // ANALYZE, the 10,000 older rows of the other workspace and more.
-    expect({
-      unanalyzed: reads.unanalyzed! < 10,
-      analyzed: reads.analyzed! < 10,
-      reads,
-    }).toMatchObject({ unanalyzed: true, analyzed: true });
-  });
+      // Before round 16, the batch (2,000) or more; on round 16 after
+      // ANALYZE, the 10,000 older rows of the other workspace and more.
+      expect({
+        unanalyzed: reads.unanalyzed! < 10,
+        analyzed: reads.analyzed! < 10,
+        reads,
+      }).toMatchObject({ unanalyzed: true, analyzed: true });
+    },
+  );
 
   // Round 18: the pre-check filtered on the data schema in the scan, so a
   // workspace with nothing queued walked every later row of another data
   // schema sharing the database (maintenance folds due workspaces at a
   // grant expiry or period end, which usually have nothing queued).
-  test("a fold at a boundary with nothing queued reads no other data schema's rows, with or without statistics", async () => {
-    const otherSchema = `lockfree_other_${crypto.randomUUID().slice(0, 8)}`;
-    // Queued rows of another data schema at the end of the (workspace_id, id) order.
-    await shared.admin`insert into opengeni_private.usage_allowance_pending
+  deadlineTest(
+    "a fold at a boundary with nothing queued reads no other data schema's rows, with or without statistics",
+    async (lead) => {
+      const otherSchema = `lockfree_other_${crypto.randomUUID().slice(0, 8)}`;
+      // Queued rows of another data schema at the end of the (workspace_id, id) order.
+      await shared.admin`insert into opengeni_private.usage_allowance_pending
       (data_schema,account_id,workspace_id,kind,amount,settled_at,transaction_at)
       select ${otherSchema},gen_random_uuid(),'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid,'debit',1,now(),now()
       from generate_series(1, 10000)`;
-    await shared.admin`alter table opengeni_private.usage_allowance_pending set (autovacuum_enabled=false)`;
-    const reads: Record<string, number> = {};
-    try {
-      for (const analyzed of [false, true]) {
-        const due = await fixture(1);
-        const expiresAt = new Date(Date.now() + 1_500);
-        await grantWorkspaceCredits(app.db, {
-          ...due,
-          operationId: "expiring",
-          credits: 100,
-          expiresAt: expiresAt.toISOString(),
-        });
-        await until(expiresAt);
-        expect(await pendingRows(due.workspaceId)).toBe(0);
-        if (analyzed) {
-          await shared.admin`analyze opengeni_private.usage_allowance_pending`;
-        } else {
-          await shared.admin`delete from pg_statistic
+      await shared.admin`alter table opengeni_private.usage_allowance_pending set (autovacuum_enabled=false)`;
+      const reads: Record<string, number> = {};
+      try {
+        for (const analyzed of [false, true]) {
+          const due = await fixture(1);
+          const expiresAt = lead(1_500);
+          await grantWorkspaceCredits(app.db, {
+            ...due,
+            operationId: "expiring",
+            credits: 100,
+            expiresAt: expiresAt.toISOString(),
+          });
+          await reach(expiresAt);
+          expect(await pendingRows(due.workspaceId)).toBe(0);
+          if (analyzed) {
+            await shared.admin`analyze opengeni_private.usage_allowance_pending`;
+          } else {
+            await shared.admin`delete from pg_statistic
             where starelid='opengeni_private.usage_allowance_pending'::regclass`;
-          await shared.admin`update pg_class set reltuples=-1,relpages=0,relallvisible=0
+            await shared.admin`update pg_class set reltuples=-1,relpages=0,relallvisible=0
             where oid='opengeni_private.usage_allowance_pending'::regclass`;
-        }
-        const { rows, read } = await shared.admin.begin(async (tx) => {
-          await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${due.workspaceId}`}, 0))`;
-          const before = await queueReads(tx as unknown as typeof shared.admin);
-          const [fold] = await tx`select fold_usage_allowance_pending(${due.accountId}::uuid,
+          }
+          const { rows, read } = await shared.admin.begin(async (tx) => {
+            await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${due.workspaceId}`}, 0))`;
+            const before = await queueReads(tx as unknown as typeof shared.admin);
+            const [fold] = await tx`select fold_usage_allowance_pending(${due.accountId}::uuid,
             ${due.workspaceId}::uuid, 20000) as n`;
-          const foldRead = (await queueReads(tx as unknown as typeof shared.admin)) - before;
-          return { rows: fold!.n as number, read: foldRead };
-        });
-        expect({ analyzed, rows }).toEqual({ analyzed, rows: 0 });
-        reads[analyzed ? "analyzed" : "unanalyzed"] = read;
+            const foldRead = (await queueReads(tx as unknown as typeof shared.admin)) - before;
+            return { rows: fold!.n as number, read: foldRead };
+          });
+          expect({ analyzed, rows }).toEqual({ analyzed, rows: 0 });
+          reads[analyzed ? "analyzed" : "unanalyzed"] = read;
+        }
+      } finally {
+        await shared.admin`alter table opengeni_private.usage_allowance_pending reset (autovacuum_enabled)`;
+        await shared.admin`delete from opengeni_private.usage_allowance_pending where data_schema=${otherSchema}`;
       }
-    } finally {
-      await shared.admin`alter table opengeni_private.usage_allowance_pending reset (autovacuum_enabled)`;
-      await shared.admin`delete from opengeni_private.usage_allowance_pending where data_schema=${otherSchema}`;
-    }
-    // On round 17, the 10,000 rows of the other data schema.
-    expect({
-      unanalyzed: reads.unanalyzed! < 10,
-      analyzed: reads.analyzed! < 10,
-      reads,
-    }).toMatchObject({ unanalyzed: true, analyzed: true });
-  });
+      // On round 17, the 10,000 rows of the other data schema.
+      expect({
+        unanalyzed: reads.unanalyzed! < 10,
+        analyzed: reads.analyzed! < 10,
+        reads,
+      }).toMatchObject({ unanalyzed: true, analyzed: true });
+    },
+  );
 
   // Round 18: after a few folds in one session, the batch statement could
   // switch to a cached generic plan that walks the primary key over the
