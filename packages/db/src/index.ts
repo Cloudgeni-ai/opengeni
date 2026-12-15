@@ -38781,6 +38781,30 @@ export async function sessionTreeStatsForSessions(
       `Session tree stats projection exceeds ${SESSION_TREE_STATS_MAX_ROOTS} roots`,
     );
   }
+  // Most chats have no sub-chats, and a root without a child (no session
+  // names it as parent) has empty stats: every count below reads only
+  // descendants. The stats statement costs about 100 ms to plan without row
+  // security and several times that with it, against well under a
+  // millisecond to run, and the plan cache keeps re-planning it for a single
+  // root. One child probe per root through sessions_parent_idx (planned in
+  // well under a millisecond) leaves it only for roots that have children.
+  // A root on a legacy parent cycle has a child (the cycle's edge back to it)
+  // and keeps the full statement, which reports it as truncated. Callers read
+  // a missing root as empty.
+  const parentRows = await rawRows<{ id: string }>(
+    db,
+    sql`
+      select listed.id
+      from unnest(${new Param(uniqueRootIds)}::uuid[]) as listed(id)
+      where exists (
+        select 1 from ${schema.sessions} child
+        where child.workspace_id = ${workspaceId}
+          and child.parent_session_id = listed.id
+      )
+    `,
+  );
+  if (parentRows.length === 0) return new Map();
+  const parentRootIds = parentRows.map((row) => row.id);
   const rows = await rawRows<SessionTreeStatsRow>(
     db,
     sql`
@@ -39090,7 +39114,7 @@ export async function sessionTreeStatsForSessions(
         from counted
       ) stats
       where root.workspace_id = ${workspaceId}
-        and ${anyOf(sql`root.id`, uniqueRootIds, "uuid")}
+        and ${anyOf(sql`root.id`, parentRootIds, "uuid")}
     `,
   );
   return new Map(
