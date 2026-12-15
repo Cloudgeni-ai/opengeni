@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AppendRecordingLiveSegmentsRequest, RecordingLiveSession } from "@opengeni/contracts";
 import { OpenGeniApiError } from "../src/errors";
+import { decodeEventStreamMessages, encodeEventStreamMessage } from "../src/aws-event-stream";
 import {
   createLiveTranscriber,
   resamplePcm16,
@@ -849,6 +850,179 @@ describe("live transcriber on OpenAI Realtime", () => {
     live.push(tenth(), 16_000, 100);
     await settle();
     expect(api.grants()).toBe(1);
+  });
+});
+
+const awsGrant: RecordingLiveSession = {
+  providerId: "aws-transcribe",
+  model: "transcribe-streaming",
+  protocol: "aws.transcribe_streaming",
+  url: "wss://transcribestreaming.eu-west-1.amazonaws.com:8443/stream-transcription-websocket?X-Amz-Signature=s",
+  audio: { encoding: "pcm_s16le", sampleRate: 16_000 },
+  expiresAt: new Date(Date.now() + 300_000).toISOString(),
+};
+
+function awsFrame(headers: Record<string, string>, body: unknown): ArrayBuffer {
+  return encodeEventStreamMessage(headers, new TextEncoder().encode(JSON.stringify(body))).buffer;
+}
+
+function transcriptEvent(result: Record<string, unknown>): ArrayBuffer {
+  return awsFrame(
+    {
+      ":content-type": "application/json",
+      ":event-type": "TranscriptEvent",
+      ":message-type": "event",
+    },
+    { Transcript: { Results: [result] } },
+  );
+}
+
+function awsException(type: string, message: string): ArrayBuffer {
+  return awsFrame(
+    {
+      ":content-type": "application/json",
+      ":exception-type": type,
+      ":message-type": "exception",
+    },
+    { Message: message },
+  );
+}
+
+/** Amazon Transcribe's WebSocket: binary event-stream frames both ways. */
+class FakeAwsSocket implements LiveWebSocket {
+  static opened: FakeAwsSocket[] = [];
+  readyState = 0;
+  binaryType?: string;
+  sent: Array<{ headers: Record<string, string | boolean>; payload: Uint8Array }> = [];
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: { code?: number }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  constructor(readonly url: string) {
+    FakeAwsSocket.opened.push(this);
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+  receive(frame: ArrayBuffer) {
+    this.onmessage?.({ data: frame });
+  }
+  send(data: string | ArrayBuffer) {
+    if (typeof data === "string") throw new Error("Amazon Transcribe takes binary frames only.");
+    const [message] = decodeEventStreamMessages(new Uint8Array(data));
+    this.sent.push(message!);
+    // The end of the audio: the provider sends its last result, then closes.
+    if (message!.payload.length === 0) {
+      queueMicrotask(() => {
+        this.receive(
+          transcriptEvent({
+            IsPartial: false,
+            StartTime: 0.5,
+            EndTime: 0.7,
+            Alternatives: [{ Transcript: "See you." }],
+          }),
+        );
+        this.close();
+      });
+    }
+  }
+  close() {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.onclose?.({ code: 1000 });
+  }
+}
+
+describe("live transcriber with Amazon Transcribe", () => {
+  test("streams binary audio events, shows partial results and saves timed final results", async () => {
+    FakeAwsSocket.opened = [];
+    const api = client({ grant: awsGrant });
+    const live = createLiveTranscriber({
+      client: api,
+      workspaceId: "w",
+      recordingId: "r",
+      trackNumber: 1,
+      WebSocket: FakeAwsSocket,
+    });
+    live.push(tenth(), 16_000, 2_000);
+    await settle();
+    const socket = FakeAwsSocket.opened[0]!;
+    expect(socket.url).toBe(awsGrant.url);
+    expect(socket.binaryType).toBe("arraybuffer");
+    socket.open();
+    expect(live.snapshot.state).toBe("live");
+    expect(socket.sent[0]!.headers).toEqual({
+      ":content-type": "application/octet-stream",
+      ":event-type": "AudioEvent",
+      ":message-type": "event",
+    });
+    expect(socket.sent[0]!.payload.length).toBe(3_200);
+    socket.receive(
+      transcriptEvent({
+        IsPartial: true,
+        StartTime: 0.02,
+        EndTime: 0.1,
+        Alternatives: [{ Transcript: "Good morn" }],
+      }),
+    );
+    expect(live.snapshot.partial).toBe("Good morn");
+    socket.receive(
+      transcriptEvent({
+        IsPartial: false,
+        StartTime: 0.02,
+        EndTime: 0.19,
+        Alternatives: [{ Transcript: "Good morning." }],
+      }),
+    );
+    // Times are the recording's: the session's audio began 2 s in.
+    expect(live.snapshot.segments).toEqual([
+      {
+        trackNumber: 1,
+        segmentNumber: 0,
+        startMilliseconds: 2_020,
+        endMilliseconds: 2_190,
+        text: "Good morning.",
+      },
+    ]);
+    expect(live.snapshot.partial).toBe("");
+    await live.close();
+    expect(socket.sent.at(-1)!.payload.length).toBe(0);
+    expect(live.snapshot.segments.map((segment) => segment.text)).toEqual([
+      "Good morning.",
+      "See you.",
+    ]);
+    expect(live.snapshot.state).toBe("closed");
+    expect(api.saved.flatMap((request) => request.segments.map((segment) => segment.text))).toEqual(
+      ["Good morning.", "See you."],
+    );
+  });
+
+  test("refused credentials make it unavailable; another exception is only reported", async () => {
+    for (const [type, state] of [
+      ["UnrecognizedClientException", "unavailable"],
+      ["BadRequestException", "live"],
+    ] as const) {
+      FakeAwsSocket.opened = [];
+      const live = createLiveTranscriber({
+        client: client({ grant: awsGrant }),
+        workspaceId: "w",
+        recordingId: "r",
+        trackNumber: 0,
+        WebSocket: FakeAwsSocket,
+      });
+      live.push(tenth(), 16_000, 0);
+      await settle();
+      const socket = FakeAwsSocket.opened[0]!;
+      socket.open();
+      socket.receive(awsException(type, "No."));
+      expect({ type, state: live.snapshot.state, code: live.snapshot.error?.code }).toEqual({
+        type,
+        state,
+        code: type,
+      });
+      live.abort();
+    }
   });
 });
 

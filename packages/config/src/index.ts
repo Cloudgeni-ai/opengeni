@@ -1587,9 +1587,43 @@ const SettingsSchema = z.object({
     .optional(),
   recordingAzureSpeechApiKey: z.string().trim().min(1).optional(),
   /**
+   * Amazon Transcribe in the deployment's own AWS account
+   * (docs/amazon-transcribe.md): setting the region turns it on, for
+   * meetings, dictation and the live transcript. Requests are signed with
+   * the AWS SDK default credential chain (IRSA, EKS Pod Identity, instance
+   * role), as Amazon Bedrock's are, never with keys from settings.
+   */
+  awsTranscribeRegion: z
+    .string()
+    .trim()
+    .regex(
+      /^(?!cn-)[a-z]{2}(-[a-z]+)+-\d+$/u,
+      "must be an AWS region such as eu-west-1 (China regions are not supported)",
+    )
+    .optional(),
+  /**
+   * The languages Amazon Transcribe chooses between when a recording names
+   * none, as comma-separated Amazon Transcribe locales, one per language,
+   * such as en-GB,no-NO. Unset means en-US, es-US, fr-FR, de-DE and it-IT.
+   */
+  awsTranscribeLanguageOptions: z
+    .string()
+    .trim()
+    .refine((value) => {
+      const locales = value.split(",").map((part) => part.trim());
+      const bases = locales.map((locale) => locale.split("-")[0]);
+      return (
+        locales.length >= 2 &&
+        locales.every((locale) => /^[a-z]{2,3}-[A-Z]{2}$/u.test(locale)) &&
+        new Set(bases).size === bases.length
+      );
+    }, "OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS must list two or more locales such as en-US,de-DE, one per language")
+    .optional(),
+  /**
    * The transcription model recordings use unless a workspace or request
    * picks one, as `provider/model`. Defaults to Azure Speech when its
-   * account is configured, else ElevenLabs Scribe v2.
+   * account is configured, else Amazon Transcribe when its region is, else
+   * ElevenLabs Scribe v2.
    */
   recordingTranscriptionDefault: z
     .string()
@@ -1598,7 +1632,8 @@ const SettingsSchema = z.object({
     .optional(),
   /**
    * The model a recorder streams to for the live transcript, as
-   * `provider/model`. Defaults to ElevenLabs Scribe v2 Realtime. With
+   * `provider/model`. Defaults to Amazon Transcribe streaming when its
+   * region is configured, else ElevenLabs Scribe v2 Realtime. With
    * OPENGENI_SPEECH_TO_TEXT_PINNED, the live transcript goes only to the
    * pinned provider or this model.
    */
@@ -1627,8 +1662,9 @@ const SettingsSchema = z.object({
   // Connected subscription STT is preferred by default; operators can put
   // openai/azure-openai first explicitly.
   // Supported: supergrok-subscription, codex-subscription, openai, azure-openai,
-  // azure-speech (also azure-mai) and elevenlabs. Speech-to-text providers
-  // not named here follow in the deployment's own order.
+  // azure-speech (also azure-mai), aws-transcribe and elevenlabs.
+  // Speech-to-text providers not named here follow in the deployment's own
+  // order.
   voiceInputProviderOrder: z
     .string()
     .default("supergrok-subscription,codex-subscription,openai,azure-openai"),
@@ -3608,6 +3644,7 @@ export const SPEECH_TO_TEXT_PROVIDER_IDS: readonly string[] = [
   "openai",
   "azure-openai",
   "azure-speech",
+  "aws-transcribe",
   "codex-subscription",
   "supergrok-subscription",
   "elevenlabs",
@@ -7603,6 +7640,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     recordingWordAlignment: optional("OPENGENI_RECORDING_WORD_ALIGNMENT"),
     recordingAzureSpeechEndpoint: optional("OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT"),
     recordingAzureSpeechApiKey: optional("OPENGENI_RECORDING_AZURE_SPEECH_API_KEY"),
+    awsTranscribeRegion: optional("OPENGENI_AWS_TRANSCRIBE_REGION"),
+    awsTranscribeLanguageOptions: optional("OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS"),
     recordingTranscriptionDefault: optional("OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT"),
     recordingLiveTranscription: optional("OPENGENI_RECORDING_LIVE_TRANSCRIPTION"),
     speechToTextPinned: optional("OPENGENI_SPEECH_TO_TEXT_PINNED"),
@@ -16442,6 +16481,9 @@ function validateRecordingTranscriptionSettings(settings: Settings): void {
       throw new Error(
         `${env} names azure-speech but OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT is not set`,
       );
+    }
+    if (provider === "aws-transcribe" && !settings.awsTranscribeRegion) {
+      throw new Error(`${env} names aws-transcribe but OPENGENI_AWS_TRANSCRIBE_REGION is not set`);
     }
   }
 }

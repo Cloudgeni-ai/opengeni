@@ -171,6 +171,7 @@ export {
   awsStsEndpoint,
   AwsStsError,
   isAwsRegionName,
+  presignAwsUrl,
   signAwsRequest,
   type AssumeAwsRoleInput,
   type AwsCredentials,

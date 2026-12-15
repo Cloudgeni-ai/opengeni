@@ -215,6 +215,79 @@ describe("speech-to-text deployment", () => {
     ).toThrow(/live transcript/u);
   });
 
+  test("an AWS region adds Amazon Transcribe, which becomes the meeting and live default", async () => {
+    const aws = { awsTranscribeRegion: "eu-west-1" };
+    const deployment = createSpeechToTextDeployment({ settings: testSettings(aws) });
+    expect(deployment.order).toEqual(["openai", "aws-transcribe", "elevenlabs"]);
+    expect(deployment.registry.get("aws-transcribe")?.funding).toBe("deployment");
+    expect(deployment.meetingDefault).toEqual({
+      providerId: "aws-transcribe",
+      model: "transcribe",
+    });
+    expect(deployment.liveDefault).toEqual({
+      providerId: "aws-transcribe",
+      model: "transcribe-streaming",
+    });
+    expect(
+      await deployment.credentials("aws-transcribe", { accountId: "a", workspaceId: "w" }),
+    ).toEqual({ credentials: null });
+    // The deployment's Azure Speech account stays the meeting default.
+    expect(
+      createSpeechToTextDeployment({ settings: testSettings({ ...azure, ...aws }) }).meetingDefault,
+    ).toEqual({ providerId: "azure-speech", model: "MAI-Transcribe-2" });
+    // Pinned, it is the only provider and streams the live transcript itself.
+    const pinned = createSpeechToTextDeployment({
+      settings: testSettings({ ...aws, speechToTextPinned: "aws-transcribe/transcribe" }),
+    });
+    expect(speechToTextModelFor(pinned, "dictation", null)).toEqual({
+      providerId: "aws-transcribe",
+      model: "transcribe",
+    });
+    expect(pinned.liveDefault).toEqual({
+      providerId: "aws-transcribe",
+      model: "transcribe-streaming",
+    });
+    // Its place in the order can be named like the other recording providers.
+    expect(
+      createSpeechToTextDeployment({
+        settings: testSettings({ ...aws, voiceInputProviderOrder: "aws-transcribe,openai" }),
+      }).order,
+    ).toEqual(["aws-transcribe", "openai", "elevenlabs"]);
+    // Without a region nothing changes.
+    const without = createSpeechToTextDeployment({ settings: testSettings({}) });
+    expect(without.registry.has("aws-transcribe")).toBe(false);
+    expect(without.liveRoute("aws-transcribe")).toBeNull();
+  });
+
+  test("Amazon Transcribe signs with the deployment's AWS identity", async () => {
+    const sent: string[] = [];
+    const deployment = createSpeechToTextDeployment(
+      { settings: testSettings({ awsTranscribeRegion: "us-east-1" }) },
+      {
+        awsCredentials: async () => ({ accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" }),
+        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          sent.push(`${String(input)} ${(init?.headers as Record<string, string>)?.authorization}`);
+          return new Response(
+            JSON.stringify({ TranscriptResponse: { Results: { Transcript: "Hi.", Items: [] } } }),
+          );
+        }) as typeof fetch,
+      },
+    );
+    const result = await deployment.registry.get("aws-transcribe")!.transcribe(
+      {
+        audio: { bytes: new Uint8Array([0]), mimeType: "audio/wav", fileName: "a.wav" },
+        model: "transcribe",
+        diarize: false,
+      },
+      null,
+    );
+    expect(result.text).toBe("Hi.");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toStartWith(
+      "https://transcribe.us-east-1.amazonaws.com/ AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/",
+    );
+  });
+
   test("a pinned deployment can stream the live transcript to its Azure OpenAI deployment, signed in with its identity", async () => {
     const minted: Array<{ url: string; authorization: string | null; body: unknown }> = [];
     const deployment = createSpeechToTextDeployment(

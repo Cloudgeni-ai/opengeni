@@ -1890,6 +1890,9 @@ export function createAppComposition(
             settings: deps.settings,
             ...(catalogSettings ? { catalogSettings } : {}),
             objectStorage: routeDeps.objectStorage,
+            liveTranscriptionOrigins: [...speechToText.registry.values()].flatMap(
+              (provider) => provider.liveOrigins ?? [],
+            ),
           }),
         );
       consoleContentSecurity = { expiresAt: now + 60_000, value };

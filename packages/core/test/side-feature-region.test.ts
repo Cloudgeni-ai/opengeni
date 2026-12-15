@@ -21,7 +21,10 @@ import {
   speechToTextProcessingResidency,
 } from "../src/transcription-service";
 
-function declaration(deploymentType: "self_hosted" | "azure_data_zone", region: string) {
+function declaration(
+  deploymentType: "self_hosted" | "azure_data_zone" | "provider_default",
+  region: string,
+) {
   return {
     geography: "eu",
     deploymentType,
@@ -230,6 +233,43 @@ describe("speech to text under EU-only inference", () => {
       geography: "eu",
       deploymentType: "azure_data_zone",
       regions: ["swedencentral"],
+    });
+  });
+
+  test("Amazon Transcribe serves an EU-only workspace where its regional endpoints are declared EU", async () => {
+    const awsTranscribe = { awsTranscribeRegion: "eu-west-1" } satisfies Partial<Settings>;
+    const undeclared = createSpeechToTextDeployment(
+      { settings: testSettings(awsTranscribe) },
+      { isEuOnly: async () => true },
+    );
+    expect(undeclared.route("aws-transcribe")).toEqual({
+      route: "transcription.aws-transcribe",
+      endpoint: "https://transcribe.eu-west-1.amazonaws.com",
+    });
+    expect(undeclared.liveRoute("aws-transcribe")).toEqual({
+      route: "transcription.aws-transcribe-streaming",
+      endpoint: "https://transcribestreaming.eu-west-1.amazonaws.com",
+    });
+    expect(await undeclared.regionAllowed("aws-transcribe", scope)).toBe(false);
+    // Batch and streaming are declared one by one.
+    const settings = testSettings({
+      ...awsTranscribe,
+      sideFeatureResidencyJson: declare({
+        "transcription.aws-transcribe": [
+          "https://transcribe.eu-west-1.amazonaws.com",
+          declaration("provider_default", "eu-west-1"),
+        ],
+      }),
+    });
+    const deployment = createSpeechToTextDeployment({ settings }, { isEuOnly: async () => true });
+    expect(await deployment.regionAllowed("aws-transcribe", scope)).toBe(true);
+    expect(await deployment.regionAllowed("aws-transcribe", scope, "live_transcription")).toBe(
+      false,
+    );
+    expect(speechToTextProcessingResidency(settings, deployment.route("aws-transcribe"))).toEqual({
+      geography: "eu",
+      deploymentType: "provider_default",
+      regions: ["eu-west-1"],
     });
   });
 

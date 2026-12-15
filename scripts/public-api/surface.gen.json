@@ -29966,7 +29966,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"elevenlabs.scribe_realtime\\\"\",\"\\\"openai.realtime\\\"\"]"
+        "$": "enum=[\"\\\"aws.transcribe_streaming\\\"\",\"\\\"elevenlabs.scribe_realtime\\\"\",\"\\\"openai.realtime\\\"\"]"
       }
     },
     "RecordingLiveSegment": {

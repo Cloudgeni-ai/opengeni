@@ -175,6 +175,11 @@ export type RecordingTranscriptionProvider = {
     request: RecordingLiveSessionRequest,
     credentials: RecordingTranscriptionCredentials | null,
   ): Promise<RecordingLiveSessionGrant>;
+  /**
+   * The origins a client connects to for this provider's live sessions
+   * (`wss://host:port`), which a browser's Content-Security-Policy allows.
+   */
+  liveOrigins?: readonly string[];
 };
 
 export type RecordingTranscriptionErrorCode =

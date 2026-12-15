@@ -2247,10 +2247,14 @@ export function registerRecordingRoutes(
       throw new ApiHttpError(rejected ? 409 : 502, {
         code: rejected ? "conflict" : "upstream_unavailable",
         message: rejected
-          ? `${provider.name} rejected this workspace's API key.`
+          ? provider.funding === "deployment"
+            ? `${provider.name} rejected this deployment's credentials.`
+            : `${provider.name} rejected this workspace's API key.`
           : error.code === "quota_exceeded"
             ? `${provider.name} has no credit left for a live transcript.`
-            : `${provider.name} could not start a live transcript. Try again.`,
+            : error.code === "not_supported"
+              ? `${provider.name} can't transcribe this recording's language live.`
+              : `${provider.name} could not start a live transcript. Try again.`,
         retryable: error.retryable,
         details: { code: error.code, providerId: provider.id },
       });

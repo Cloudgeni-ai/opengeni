@@ -232,6 +232,44 @@ describe("recording transcription settings", () => {
       ).recordingTranscriptionDefault,
     ).toBe("elevenlabs/scribe_v2");
   });
+
+  test("turns Amazon Transcribe on with a region and checks its languages", () => {
+    const settings = withEnv(
+      {
+        OPENGENI_AWS_TRANSCRIBE_REGION: "eu-west-1",
+        OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS: "en-GB, no-NO",
+        OPENGENI_SPEECH_TO_TEXT_PINNED: "aws-transcribe/transcribe",
+      },
+      () => getSettings(),
+    );
+    expect(settings.awsTranscribeRegion).toBe("eu-west-1");
+    expect(settings.awsTranscribeLanguageOptions).toBe("en-GB, no-NO");
+    expect(settings.speechToTextPinned).toBe("aws-transcribe/transcribe");
+    expect(withEnv({}, () => getSettings()).awsTranscribeRegion).toBeUndefined();
+    expect(() =>
+      withEnv({ OPENGENI_AWS_TRANSCRIBE_REGION: "cn-north-1" }, () => getSettings()),
+    ).toThrow("China regions are not supported");
+    expect(() =>
+      withEnv({ OPENGENI_AWS_TRANSCRIBE_REGION: "eu-west-1.evil.example" }, () => getSettings()),
+    ).toThrow("must be an AWS region");
+    for (const options of ["en-US", "en-US,en-GB", "english,german"]) {
+      expect(() =>
+        withEnv(
+          {
+            OPENGENI_AWS_TRANSCRIBE_REGION: "eu-west-1",
+            OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS: options,
+          },
+          () => getSettings(),
+        ),
+      ).toThrow("OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS");
+    }
+    expect(() =>
+      withEnv(
+        { OPENGENI_RECORDING_LIVE_TRANSCRIPTION: "aws-transcribe/transcribe-streaming" },
+        () => getSettings(),
+      ),
+    ).toThrow("OPENGENI_AWS_TRANSCRIBE_REGION is not set");
+  });
 });
 
 describe("optional resource credits and verified signup trial", () => {
