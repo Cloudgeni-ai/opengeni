@@ -287,17 +287,22 @@ test("charges and calls never wait for other writers of the workspace or the fol
   expect(scope!.ready).toBe(true);
 }, 300_000);
 
-// Seeded random changes: calls recorded (late too), deleted and moved
-// between chats and schedules; chats deleted, hidden and shown again;
-// trees moved between projects and agents; folds in partial batches; the
-// day rollups reset and backfilled; the levels threshold crossed; on UTC
-// and New York sessions. After them, random windows (ragged edges, partial
-// months, DST days, windows ending now) read the same through the levels,
+// Seeded random changes: calls recorded (late too, up to a year back),
+// deleted, back-dated and moved between chats, schedules and days (a call
+// moved to a later day within one fold nets its root's sums to nothing);
+// debits deleted, changed, back-dated and moved between chats, refunds and
+// credits (never charges); chats deleted, hidden and shown again; trees
+// moved between projects and agents; projects and agents renamed and
+// deleted, schedules deleted; folds in partial batches; the day rollups
+// reset and backfilled; the levels threshold crossed; on UTC and New York
+// sessions. After them, random windows (ragged edges, partial months, DST
+// days, windows ending now, windows of exactly 1, 30, 90, 120 and 365
+// days) read the same through the levels,
 // 1977's day rollups and per chat, for every grouping and filter, every
 // field included, "data through" too: exactly the per-chat read's after
 // calls leave rows that keep their recording time (a call deleted, moved
 // or rescheduled, a chat deleted or hidden or shown, a root's project or
-// agent changed), as 2019 reads it.
+// agent changed), as 2021 reads it.
 // OPENGENI_SPEND_FUZZ_SEEDS runs more seeds (for example "1-40").
 test("Spend reads exactly as per chat through seeded random changes", async () => {
   const spec = process.env.OPENGENI_SPEND_FUZZ_SEEDS ?? "1,2";
@@ -382,6 +387,8 @@ async function spendFuzz(seed: number): Promise<number> {
     );
   };
   const made: string[] = [];
+  // Every debit written, with its chat.
+  const debits: Array<{ id: string; sessionId: string }> = [];
   const shapes: Array<{ sessionId: string; at: number; provider: string; model: string }> = [];
   // Instants between two calls of one chat, day, provider and model whose
   // call outside the edge (recorded last) was deleted once folded: windows
@@ -425,7 +432,8 @@ async function spendFuzz(seed: number): Promise<number> {
       });
       made.push(one.id);
       if (one.billing === "opengeni_credits") {
-        await debit(grant, { of: one, at, micros: 10 + rand(1_000), sessionId });
+        const id = await debit(grant, { of: one, at, micros: 10 + rand(1_000), sessionId });
+        debits.push({ id, sessionId });
       }
     }
   };
@@ -529,8 +537,18 @@ async function spendFuzz(seed: number): Promise<number> {
     await foldAll();
 
     const window = () => {
-      const kind = rand(5);
+      const kind = rand(6);
       if (kind === 0) return { range: pick(["30d", "90d"] as const) };
+      // Exactly 1, 30, 90, 120 or 365 days, ending now or at a day's start.
+      if (kind === 5) {
+        const to = rand(2) === 0 ? now.getTime() : Math.floor(instant() / DAY) * DAY + DAY;
+        const length = pick([1, 30, 90, 120, 365]) * DAY;
+        return {
+          range: "custom" as const,
+          from: new Date(Math.max(to - length, origin)).toISOString(),
+          to: new Date(Math.min(to, now.getTime())).toISOString(),
+        };
+      }
       let from = instant();
       let to = from + (1 + rand(200)) * DAY + rand(24) * HOUR + rand(60) * MINUTE;
       if (kind === 1 && dst.length > 0) {
@@ -584,7 +602,7 @@ async function spendFuzz(seed: number): Promise<number> {
       { groupBy: "schedule", provider: ["anthropic"] },
       { groupBy: "rootSession", person: [subjectId] },
       // Filtered reads of the month and day rollups of the kept attribute
-      // sets (2019): by project, person, agent or schedule, alone, together
+      // sets (2021): by project, person, agent or schedule, alone, together
       // and with provider and model filters, under every grouping they serve.
       { groupBy: "payer", projectId: [pick(projects)] },
       { groupBy: "project", projectId: ["unfiled", pick(projects)] },
@@ -600,11 +618,17 @@ async function spendFuzz(seed: number): Promise<number> {
         provider: ["openai"],
         payer: ["opengeni_credits"],
       },
-      // By root chat from the root spans (2019): filtered by projects,
+      // By root chat from the root spans (2021): filtered by projects,
       // agents or people (with a model, the day rollups).
       { groupBy: "rootSession", projectId: ["unfiled", pick(projects)] },
       { groupBy: "rootSession", agentId: [pick(agents)], person: [subjectId] },
       { groupBy: "rootSession", model: [`openai/m-${rand(3)}`], projectId: [pick(projects)] },
+      // Filters that keep every attribute set (every project and
+      // "unfiled"), read from the axis rollups (2021), and every agent.
+      { groupBy: "person", projectId: ["unfiled", ...projects] },
+      { groupBy: "rootSession", projectId: ["unfiled", ...projects] },
+      { groupBy: "project", projectId: ["unfiled", ...projects], person: [subjectId] },
+      { groupBy: "model", agentId: agents },
     ];
     // Every read of the checkpoint, through the path the scopes take now:
     // as the owner, and for the items marked so as a member and a stranger.
@@ -711,7 +735,7 @@ async function spendFuzz(seed: number): Promise<number> {
 
     const steps = 40;
     for (let step = 0; step < steps; step++) {
-      const op = rand(100);
+      const op = rand(125);
       if (op < 31) {
         await record(1 + rand(4));
       } else if (op < 35) {
@@ -784,9 +808,105 @@ async function spendFuzz(seed: number): Promise<number> {
         await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
           set ready = false, backfilled_from = null, level_hours = null
           where account_id = ${accountId}::uuid`;
-      } else if (op < 96 && !levels) {
-        await fold.unsafe(`set opengeni.insights_usage_level_hours = '1'`);
-        levels = true;
+      } else if (op < 100) {
+        if (op < 96 && !levels) {
+          await fold.unsafe(`set opengeni.insights_usage_level_hours = '1'`);
+          levels = true;
+        }
+      } else if (op < 106) {
+        // A debit deleted, changed, back-dated (up to a year) or moved to
+        // another chat.
+        if (debits.length > 0) {
+          const index = rand(debits.length);
+          const { id } = debits[index]!;
+          const change = rand(4);
+          if (change === 0) {
+            await shared.admin`delete from credit_ledger_entries where id = ${id}::uuid`;
+            debits.splice(index, 1);
+          } else if (change === 1) {
+            await shared.admin`update credit_ledger_entries set amount_micros = ${-1 - rand(2_000)}
+              where id = ${id}::uuid`;
+          } else if (change === 2) {
+            await shared.admin`update credit_ledger_entries
+              set occurred_at = occurred_at - ${`${1 + rand(365)} days`}::interval
+              where id = ${id}::uuid`;
+          } else {
+            const sessionId = pick(chats);
+            await shared.admin`update credit_ledger_entries
+              set metadata = ${shared.admin.json({ sessionId })}
+              where id = ${id}::uuid`;
+            debits[index] = { id, sessionId };
+          }
+        }
+      } else if (op < 109) {
+        // A refund and a credit of a recorded call: not charges.
+        const ids = await live();
+        if (ids.length > 0) {
+          const [one] = await shared.admin<
+            { turnId: string; sourceKey: string; sessionId: string; at: Date }[]
+          >`select turn_id as "turnId", source_key as "sourceKey", session_id as "sessionId",
+              occurred_at as at from model_call_facts where id = ${pick(ids)}::uuid`;
+          await debit(grant, {
+            of: one!,
+            at: one!.at,
+            micros: -(1 + rand(500)),
+            sessionId: one!.sessionId,
+            type: rand(2) === 0 ? "model_usage_refund" : "model_usage_debit",
+          });
+        }
+      } else if (op < 114) {
+        // A call recorded and folded, then moved to a later day (or back up
+        // to a year) within one fold: its root's sums net to nothing.
+        const sessionId = pick(chats);
+        const at = Math.min(instant(), now.getTime() - 4 * DAY);
+        const shape = {
+          sessionId,
+          provider: rand(4) === 0 ? "anthropic" : "openai",
+          model: `m-${rand(3)}`,
+          billing: rand(2) === 0 ? ("external" as const) : ("opengeni_credits" as const),
+        };
+        const first = await call(grant, { ...shape, at: new Date(at) });
+        made.push(first.id);
+        await foldAll();
+        await shared.admin`delete from model_call_facts where id = ${first.id}::uuid`;
+        const moved =
+          rand(3) === 0 ? Math.max(origin, at - (1 + rand(365)) * DAY) : at + (1 + rand(3)) * DAY;
+        const again = await call(grant, { ...shape, at: new Date(moved) });
+        made.push(again.id);
+        if (again.billing === "opengeni_credits") {
+          const id = await debit(grant, { of: again, at: new Date(moved), micros: 9, sessionId });
+          debits.push({ id, sessionId });
+        }
+        shapes.push({ sessionId, at: moved, provider: shape.provider, model: shape.model });
+      } else if (op < 117) {
+        // A recorded call back-dated, up to a year.
+        const ids = await live();
+        if (ids.length > 0) {
+          const target = (await aim())?.id ?? pick(ids);
+          await shared.admin`update model_call_facts
+            set occurred_at = greatest(occurred_at - ${`${1 + rand(365)} days`}::interval, ${new Date(origin)}::timestamptz)
+            where id = ${target}::uuid`;
+        }
+      } else if (op < 120) {
+        // A project or an agent renamed.
+        if (rand(2) === 0) {
+          await shared.admin`update channels set name = ${`Fuzz project ${rand(1_000)}`}
+            where id = ${pick(projects)}::uuid`;
+        } else {
+          await shared.admin`update agents set name = ${`Fuzz agent ${rand(1_000)}`}
+            where id = ${pick(agents)}::uuid`;
+        }
+      } else if (op < 125) {
+        // A project (its chats become unfiled), an agent or a schedule
+        // deleted; filters may still name it.
+        const which = rand(3);
+        if (which === 0) {
+          await shared.admin`delete from channels where id = ${pick(projects)}::uuid`;
+        } else if (which === 1) {
+          await shared.admin`delete from agents where id = ${pick(agents)}::uuid`;
+        } else {
+          await shared.admin`delete from scheduled_tasks where id = ${pick(tasks)}::uuid`;
+        }
       }
       if (step === steps / 2) await checkpoint(step);
     }
@@ -851,6 +971,12 @@ async function spendFuzz(seed: number): Promise<number> {
     await checkpoint(steps + 3, [{ range: "30d" }], false);
     await foldAll();
     await checkpoint(steps + 4);
+    // Windows of exactly 1, 30, 90, 120 and 365 days ending now.
+    await checkpoint(
+      steps + 5,
+      [1, 30, 90, 120, 365].map((days) => custom(now.getTime() - days * DAY, now.getTime())),
+      false,
+    );
   } finally {
     if (zone !== "UTC") {
       await shared.admin.unsafe(
@@ -1059,7 +1185,7 @@ test("a fold pass keeps a TRUNCATE of the ledger out until it commits", async ()
 // items. A move never lowers a row's recording time, so the rolled-up rows
 // alone can hold a time later than any call the viewer still sees once a
 // chat is made private, or a tree whose root was. The read finds the time
-// from the hourly rows of the chats it sees (2019) and must match the
+// from the hourly rows of the chats it sees (2021) and must match the
 // per-chat read exactly.
 test("data through matches the per-chat read once a chat is made private or its latest call deleted", async () => {
   await maintain();

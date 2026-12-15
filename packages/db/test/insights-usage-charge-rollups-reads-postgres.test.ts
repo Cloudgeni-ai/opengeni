@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { InsightsCallsQuery, InsightsUsageQuery } from "@opengeni/contracts/insights-usage";
+import { sql } from "drizzle-orm";
 import postgres from "postgres";
 import {
   appendSessionEvents,
@@ -10,6 +11,7 @@ import {
   readInsightsCalls,
   readInsightsUsage,
   reconcileModelCallFacts,
+  withRlsContext,
   withSessionRlsActorContext,
 } from "../src";
 import {
@@ -1423,7 +1425,7 @@ test("a backfill makes whole the levels a previous release's fold did not write"
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
-// 2019 has every scope with levels backfill them again (month rows and root
+// 2021 has every scope with levels backfill them again (month rows and root
 // spans), as a TRUNCATE or levels switched on do. The backfill's first step
 // replaces the workspace's month rows and root spans, so they never hold a
 // day twice, and the folds meanwhile add only to the days the backfill has
@@ -1456,7 +1458,7 @@ test("levels backfilled again replace the month rows and root spans instead of a
       where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`),
   ];
   expect(await stored()).toEqual([{ rows: 2, calls: 54 }, { calls: 54 }]);
-  // As 2019 leaves the scope, then calls on old and recent days fold while
+  // As 2021 leaves the scope, then calls on old and recent days fold while
   // its levels are built again in small steps.
   await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
     set levels_ready = false, levels_from = null
@@ -1792,7 +1794,7 @@ test("a level threshold that is not a whole number falls back to the default", a
 
 // A long window filtered by project, agent, person or schedule reads the
 // month rows of the attribute sets its filters keep for its whole months
-// (the prior window's total here) and their day rows for the chart (2019);
+// (the prior window's total here) and their day rows for the chart (2021);
 // a long window by root chat chooses its largest root chats from their
 // spans, with or without a filter by projects, agents or people, and a
 // root chat reaching past the window's start by its days in the window:
@@ -1953,4 +1955,425 @@ test("Spend reads long filtered windows from month rows and root chats from thei
     where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and root_session_id = ${edge}::uuid`;
   expect(lowered.count).toBeGreaterThan(0);
   expect(await top250()).toEqual([[[`item:${roots[0]}`, recent * 102]], 9]);
+}, 300_000);
+
+/** Spend's response for a window ending at now (its rollups, or per chat when raw). */
+async function spendRead(
+  grant: Grant,
+  query: Record<string, unknown>,
+  from: number,
+  options: { raw?: boolean; now?: Date } = {},
+) {
+  const { accountId, workspaceId, subjectId } = grant;
+  const now = options.now ?? new Date();
+  const read = () =>
+    withSessionRlsActorContext({ subjectId }, () =>
+      readInsightsUsage(client.db, {
+        accountId,
+        workspaceId,
+        detailsWorkspaceIds: [workspaceId],
+        now,
+        query: InsightsUsageQuery.parse({
+          range: "custom",
+          from: new Date(from).toISOString(),
+          to: now.toISOString(),
+          seriesGroups: true,
+          ...query,
+        }),
+      }),
+    );
+  if (options.raw !== true) return await read();
+  await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
+    where account_id = ${accountId}::uuid`;
+  try {
+    return await read();
+  } finally {
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
+      where account_id = ${accountId}::uuid`;
+  }
+}
+
+/** Spend's response from its rollups and per chat, at the same time. */
+async function spendBoth(grant: Grant, query: Record<string, unknown>, from: number) {
+  const now = new Date();
+  return {
+    rolled: await spendRead(grant, query, from, { now }),
+    raw: await spendRead(grant, query, from, { now, raw: true }),
+  };
+}
+
+/** As a release without 2021's month build leaves a workspace: no month rows, root spans or build. */
+async function forgetMonthBuild(workspaceId: string) {
+  await shared.admin`delete from opengeni_private.insights_usage_month_rollups where workspace_id = ${workspaceId}::uuid`;
+  await shared.admin`delete from opengeni_private.insights_usage_root_spans where workspace_id = ${workspaceId}::uuid`;
+  await shared.admin.unsafe(`do $$ begin
+    if to_regclass('opengeni_private.insights_usage_month_builds') is not null then
+      delete from opengeni_private.insights_usage_month_builds where workspace_id = '${workspaceId}'::uuid;
+    end if; end $$`);
+}
+
+const dayStart = (ms: number) => Math.floor(ms / DAY) * DAY;
+
+// 2021 can apply while a workspace is partway through a backfill (its first
+// after 2002, or one a truncation started), and a previous release's step
+// that was running when 2021 committed, or runs while this release's pods
+// roll out, can finish a backfill this release started. The month rows and
+// root spans follow only this release's own build (insights_usage_month_
+// builds): a backfill they did not follow starts again, and readers take
+// them only once whole.
+test("month rows and root spans are built whole when 2021 lands mid-backfill or an old step finishes a rebuild", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const root = await chat(grant);
+  const child = await chat(grant, { parentSessionId: root });
+  const other = await chat(grant);
+  const now = Date.now();
+  for (let day = 80; day >= 2; day -= 3) {
+    for (const [i, sessionId] of [root, child, other].entries()) {
+      const at = new Date(now - day * DAY + (5 + i) * HOUR);
+      const made = await call(grant, { sessionId, at });
+      await debit(grant, { of: made, at, micros: 10 + day + 100 * i, sessionId });
+    }
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const progress = async () =>
+    (
+      await shared.admin<
+        { ready: boolean; from: Date | null; levelsReady: boolean; levelsFrom: Date | null }[]
+      >`
+        select ready, backfilled_from as from, levels_ready as "levelsReady", levels_from as "levelsFrom"
+        from opengeni_private.insights_usage_day_rollup_scopes
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`
+    )[0]!;
+  const year = dayStart(now - 364 * DAY);
+  const byRoot = { groupBy: "rootSession", limit: 1 };
+
+  // Partway through a backfill as 2002 starts one, when 2021 applies.
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set ready = false, backfilled_from = null
+    where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+  for (let steps = 0; ; steps++) {
+    if (steps > 50) throw new Error("the backfill did not start");
+    await maintainOnce(20);
+    const state = await progress();
+    if (!state.ready && state.from !== null) break;
+  }
+  await forgetMonthBuild(workspaceId);
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  {
+    const { rolled, raw } = await spendBoth(grant, byRoot, year);
+    expect(rolled).toEqual(raw);
+  }
+
+  // This release rebuilds them (as a truncation or a reset starts it), and a
+  // previous release's step finishes that backfill partway.
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set levels_ready = false, levels_from = null
+    where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+  for (let steps = 0; ; steps++) {
+    if (steps > 50) throw new Error("the rebuild did not start");
+    await maintainOnce(20);
+    const state = await progress();
+    if (!state.levelsReady && state.levelsFrom !== null) break;
+  }
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set levels_from = '-infinity', levels_ready = true
+    where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
+      and ready and levels and not levels_ready`;
+  // Read meanwhile from the day rollups, exactly.
+  {
+    const { rolled, raw } = await spendBoth(grant, byRoot, year);
+    expect(rolled).toEqual(raw);
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  {
+    const { rolled, raw } = await spendBoth(grant, byRoot, year);
+    expect(rolled).toEqual(raw);
+  }
+}, 300_000);
+
+// A call that leaves one day for another in the same fold nets its root's
+// span sums to nothing; the span still reaches the day it moved to, so a
+// window starting after its first day still finds that root chat.
+test("a call moved to a later day in one fold widens its root chat's span", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const busy = await chat(grant);
+  const lone = await chat(grant);
+  const now = Date.now();
+  for (let day = 40; day >= 4; day -= 2) {
+    const at = new Date(now - day * DAY + 3 * HOUR);
+    const made = await call(grant, { sessionId: busy, at });
+    await debit(grant, { of: made, at, micros: 20, sessionId: busy });
+  }
+  const first = new Date(dayStart(now - 6 * DAY) + 9 * HOUR);
+  const byok = await call(grant, {
+    sessionId: lone,
+    at: first,
+    billing: "external",
+    model: "m-own",
+  });
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  // In one fold: gone from its first day, recorded two days later.
+  await shared.admin`delete from model_call_facts where id = ${byok.id}::uuid`;
+  await call(grant, {
+    sessionId: lone,
+    at: new Date(first.getTime() + 2 * DAY),
+    billing: "external",
+    model: "m-own",
+  });
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const query = { groupBy: "rootSession", limit: 6 };
+  const from = dayStart(first.getTime() + DAY);
+  const { rolled, raw } = await spendBoth(grant, query, from);
+  expect(JSON.stringify(rolled)).toContain(lone);
+  expect(rolled).toEqual(raw);
+}, 300_000);
+
+// A caller older than #8786 (no opengeni.insights_usage_day_protocol)
+// reads 1977's day rollups as before: each item row keeps its recording
+// time and no "through" row comes back, which it would count as a group.
+test("a caller without the day protocol reads recording times on items and no through row", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const sessionId = await chat(grant);
+  const now = Date.now();
+  for (const day of [5, 3, 1]) {
+    const at = new Date(now - day * DAY);
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 30, sessionId });
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const rows = await withSessionRlsActorContext({ subjectId }, () =>
+    withRlsContext(client.db, { accountId, workspaceId }, async (scoped) => {
+      await scoped.execute(sql`select set_config('opengeni.insights_usage_day_rollups','on',true),
+        set_config('opengeni.insights_usage_day_grain','facets,payer',true)`);
+      return (await scoped.execute(sql`select payload from opengeni_private.insights_scoped_usage_rows(
+        ${accountId}::uuid, ${workspaceId}::uuid, ${new Date(dayStart(now - 29 * DAY)).toISOString()}::timestamptz,
+        ${new Date(now).toISOString()}::timestamptz, 'day', array[${workspaceId}::uuid]::uuid[], false)`)) as unknown as Array<{
+        payload: { kind: string; recordedAt: string | null };
+      }>;
+    }),
+  );
+  const items = rows.filter((row) => row.payload.kind === "item");
+  expect(items.length).toBeGreaterThan(0);
+  expect(items.every((row) => row.payload.recordedAt !== null)).toBe(true);
+  expect(rows.filter((row) => row.payload.kind === "through")).toEqual([]);
+}, 300_000);
+
+// The step that makes a workspace's month rows and root spans whole gives
+// them statistics when they have none (as after 2021) or autovacuum would
+// take them, so the first reads after a rebuild plan with them.
+test("a rebuild that makes the month rows whole analyzes them when they have no statistics", async () => {
+  await maintain();
+  const tables = ["insights_usage_month_rollups", "insights_usage_root_spans"];
+  const analyzed = async () => [
+    ...(await shared.admin<{ table: string; count: number }[]>`
+      select c.relname as table, pg_stat_get_analyze_count(c.oid)::int as count
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'opengeni_private' and c.relname = any(${tables}::text[]) order by 1`),
+  ];
+  for (const table of tables) {
+    await shared.admin.unsafe(
+      `alter table opengeni_private.${table} set (autovacuum_enabled = false)`,
+    );
+  }
+  try {
+    const grant = await workspace();
+    const { accountId, workspaceId } = grant;
+    const root = await chat(grant);
+    const child = await chat(grant, { parentSessionId: root });
+    const now = Date.now();
+    for (let day = 30; day >= 2; day -= 2) {
+      for (const sessionId of [root, child]) {
+        const at = new Date(now - day * DAY + 4 * HOUR);
+        const made = await call(grant, { sessionId, at });
+        await debit(grant, { of: made, at, micros: 15, sessionId });
+      }
+    }
+    await maintain();
+    for (const table of tables) {
+      await shared.admin.unsafe(
+        `select pg_stat_reset_single_table_counters('opengeni_private.${table}'::regclass)`,
+      );
+    }
+    expect(await analyzed()).toEqual(tables.map((table) => ({ table, count: 0 })));
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+      set levels_ready = false, levels_from = null
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    await maintain();
+    await expectRollupsExact(accountId, [workspaceId]);
+    expect((await analyzed()).map((row) => row.count > 0)).toEqual([true, true]);
+  } finally {
+    for (const table of tables) {
+      await shared.admin.unsafe(`alter table opengeni_private.${table} reset (autovacuum_enabled)`);
+    }
+  }
+}, 300_000);
+
+// A filter by projects, agents or people that keeps every attribute set
+// (every project and unfiled here) reads the item classes' axis rollups of
+// the grouped attribute, as an unfiltered read does, instead of every
+// set's rows; and a long window by root chat reads exactly whichever of
+// the root spans and the root ranks it chooses. Every read equals the
+// per-chat read.
+test("Spend reads filters that keep every set from the axis rollups and root chats exactly at any window", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const project = (
+    await withSessionRlsActorContext({ subjectId }, () =>
+      createChannel(client.db, { accountId, workspaceId, name: "Every project" }),
+    )
+  ).id;
+  const roots = [await chat(grant), await chat(grant), await chat(grant), await chat(grant)];
+  const children = [
+    await chat(grant, { parentSessionId: roots[0]! }),
+    await chat(grant, { parentSessionId: roots[2]! }),
+  ];
+  await shared.admin`update sessions set channel_id = ${project}::uuid
+    where id = any(${[roots[0]!, roots[1]!]}::uuid[])`;
+  const now = Date.now();
+  let n = 0;
+  for (let day = 330; day >= 1; day -= 5) {
+    for (const sessionId of [...roots, ...children]) {
+      n += 1;
+      if (n % 3 === 0) continue;
+      const at = new Date(now - day * DAY + (n % 20) * HOUR);
+      const made = await call(grant, {
+        sessionId,
+        at,
+        model: `m-${n % 3}`,
+        provider: n % 4 ? "openai" : "anthropic",
+      });
+      await debit(grant, { of: made, at, micros: 5 + (n % 17), sessionId });
+    }
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  expect(await dayReader(accountId, workspaceId)).toBe(2);
+  const every = { projectId: [project, "unfiled"] };
+  const windows = [364, 280, 180, 120, 90, 30].map((back) => dayStart(now - back * DAY));
+  for (const from of windows) {
+    for (const groupBy of [
+      "person",
+      "model",
+      "provider",
+      "project",
+      "agent",
+      "payer",
+      "schedule",
+    ]) {
+      const { rolled, raw } = await spendBoth(grant, { groupBy, ...every }, from);
+      expect({ from, groupBy, read: rolled }).toEqual({ from, groupBy, read: raw });
+    }
+    const { rolled, raw } = await spendBoth(grant, { groupBy: "rootSession", limit: 2 }, from);
+    expect({ from, read: rolled }).toEqual({ from, read: raw });
+  }
+  // The axis rows serve it: a change to a month row of the prior window
+  // (read from its whole months) shows in a filter that keeps some sets,
+  // not in one that keeps them all.
+  const from = dayStart(now - 150 * DAY);
+  const month = new Date(from - (now - from) + 75 * DAY);
+  const prior = async (query: Record<string, unknown>) =>
+    (
+      (await spendRead(grant, { groupBy: "person", ...query }, from)) as unknown as {
+        prior: { chargedMicros: number };
+      }
+    ).prior.chargedMicros;
+  const kept = await prior(every);
+  const some = await prior({ projectId: [project] });
+  const raised = await shared.admin`update opengeni_private.insights_usage_month_rollups
+    set charged_micros = charged_micros + 1000
+    where ctid = (select r.ctid from opengeni_private.insights_usage_month_rollups r
+      join opengeni_private.insights_usage_dims d on d.id = r.dim_id
+      where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid
+        and d.root_channel_id = ${project}::uuid and r.month = date_trunc('month', ${month}::timestamptz, 'UTC')
+      order by r.charged_micros desc limit 1)`;
+  expect(raised.count).toBe(1);
+  expect([await prior(every), await prior({ projectId: [project] })]).toEqual([kept, some + 1000]);
+}, 600_000);
+
+// A rebuild's first steps clear the month rows and root spans they build
+// again a bounded batch at a time (one statement over a large workspace
+// would outlast a step's time limit) and go no further while any are
+// left; readers and folds leave them meanwhile, and the rebuild goes on
+// once they are gone.
+test("a rebuild clears the previous month rows and root spans a batch at a time and reads exactly meanwhile", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const roots = [await chat(grant), await chat(grant), await chat(grant)];
+  const child = await chat(grant, { parentSessionId: roots[0]! });
+  const now = Date.now();
+  for (let day = 300; day >= 10; day -= 10) {
+    for (const [i, sessionId] of [...roots, child].entries()) {
+      const at = new Date(now - day * DAY + (3 + i) * HOUR);
+      const made = await call(grant, { sessionId, at, model: `m-${(day / 10 + i) % 4}` });
+      await debit(grant, { of: made, at, micros: 10 + i, sessionId });
+    }
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const stored = async () => {
+    const [row] = await shared.admin<{ rows: number }[]>`
+      select (select count(*) from opengeni_private.insights_usage_root_spans
+          where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid)::int
+        + (select count(*) from opengeni_private.insights_usage_month_rollups
+          where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid)::int as rows`;
+    return row!.rows;
+  };
+  const levelsFrom = async () => {
+    const [row] = await shared.admin<{ from: Date | null }[]>`
+      select levels_from as from from opengeni_private.insights_usage_day_rollup_scopes
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    return row!.from;
+  };
+  const before = await stored();
+  expect(before).toBeGreaterThan(24);
+  const year = dayStart(now - 364 * DAY);
+  const reads = [
+    { groupBy: "model", person: [subjectId] },
+    { groupBy: "rootSession", limit: 2 },
+  ];
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set levels_ready = false, levels_from = null
+    where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+  // Steps of two rows clear at most eight rows each.
+  let steps = 0;
+  for (let left = before; (await levelsFrom()) === null; steps++) {
+    if (steps > before) throw new Error("the rebuild did not start");
+    await maintainOnce(1);
+    const count = await stored();
+    if ((await levelsFrom()) === null) {
+      expect(left - count).toBeGreaterThan(0);
+      expect(left - count).toBeLessThanOrEqual(8);
+    }
+    left = count;
+    if (steps === 2) {
+      // A call folded meanwhile, and reads exact.
+      const at = new Date(Date.now() - 20 * DAY);
+      const made = await call(grant, { sessionId: roots[1]!, at });
+      await debit(grant, { of: made, at, micros: 5, sessionId: roots[1]! });
+      for (const query of reads) {
+        const { rolled, raw } = await spendBoth(grant, query, year);
+        expect(rolled).toEqual(raw);
+      }
+    }
+  }
+  expect(steps).toBeGreaterThanOrEqual(Math.ceil(before / 8));
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  for (const query of reads) {
+    const { rolled, raw } = await spendBoth(grant, query, year);
+    expect(rolled).toEqual(raw);
+  }
 }, 300_000);

@@ -563,7 +563,10 @@ Before an upgrade, read the release notes for the new version on the
 3. Run the [check](#check-that-it-works).
 
 Database changes run before the new version starts, and almost all of them
-are compatible with the previous version. To roll back:
+are compatible with the previous version. Some also add pre-summed tables
+that the background maintenance fills after the update, such as Spend's
+monthly sums on the Usage page: reads give the same results meanwhile, and
+the release notes say how much disk the tables take. To roll back:
 
 ```bash
 helm history opengeni --namespace opengeni

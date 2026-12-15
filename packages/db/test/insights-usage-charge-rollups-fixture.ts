@@ -214,12 +214,12 @@ export async function dayDifference(accountId: string, scope: string | null) {
  * trees' (every root with at least 64 recorded chats is one, and a tree
  * that shrank below stays one), the root ranks every root's per day, class
  * and payer, and the axis rollups the day rollups' per class and grouping
- * value, per day and per month; the month rollups (2019) the day rollups'
- * priced rows per UTC month, and the root spans (2019) every root's per
- * attribute set and whether priced, over the days its backfill has built,
- * each with its first and last day around them and marked single when it
- * is its root's only one; a scope without the levels holds none of them.
- * Empty when exact.
+ * value, per day and per month; the month rollups (2021) the day rollups'
+ * priced rows per UTC month, and the root spans (2021) every root's per
+ * attribute set and whether priced, over the days this release's backfill
+ * has built (insights_usage_month_builds), each with its first and last day
+ * around them and marked single when it is its root's only one; a scope
+ * without the levels holds none of them. Empty when exact.
  */
 export async function levelDifference(accountId: string, workspaceId: string) {
   return [
@@ -228,10 +228,8 @@ export async function levelDifference(accountId: string, workspaceId: string) {
       select coalesce((select levels from opengeni_private.insights_usage_day_rollup_scopes
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid), false) as kept
     ), built as (
-      select coalesce((select case when s.ready and s.levels_ready then '-infinity'::timestamptz
-          when s.ready then coalesce(s.levels_from, 'infinity') else coalesce(s.backfilled_from, 'infinity') end
-        from opengeni_private.insights_usage_day_rollup_scopes s
-        where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid), 'infinity') as since
+      -- The first day the month rows and root spans hold (2021).
+      select opengeni_insights_internal.insights_usage_built_from(${accountId}::uuid, ${workspaceId}::uuid) as since
     ), day as (
       select r.*, k.class_id, k.root_channel_id, k.root_agent_id, k.leaf_owner_subject, k.leaf_owner_membership,
         coalesce(k.leaf_present and k.root_present, false) as present
@@ -412,6 +410,14 @@ export async function expectRollupsExact(
     expect({ scope, rows: await dayDifference(accountId, scope) }).toEqual({ scope, rows: [] });
     if (scope !== null) {
       expect({ scope, rows: await levelDifference(accountId, scope) }).toEqual({ scope, rows: [] });
+      // Once folded, a workspace with levels has its month rows and root
+      // spans whole (2021), as its levels are.
+      const [months] = await shared.admin<{ levels: boolean; whole: boolean }[]>`
+        select s.levels and s.levels_ready as levels,
+          opengeni_insights_internal.insights_usage_built_from(s.account_id, s.workspace_id) = '-infinity' as whole
+        from opengeni_private.insights_usage_day_rollup_scopes s
+        where s.account_id = ${accountId}::uuid and s.workspace_id = ${scope}::uuid`;
+      if (months) expect({ scope, whole: months.whole }).toEqual({ scope, whole: months.levels });
     }
   }
 }
