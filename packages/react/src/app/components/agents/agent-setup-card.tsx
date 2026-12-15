@@ -364,7 +364,7 @@ export function AgentSetupCard({
         aria-labelledby={headingId}
         value={cadence}
         onChange={setCadence}
-        frequencies={["daily", "weekdays", "weekly", "monthly"]}
+        frequencies={["daily", "weekdays", "weekly"]}
         previewCount={1}
       />
     ) : null;

@@ -3229,6 +3229,22 @@ test("the incident responder keeps Alerts, Schedule and When asked in view, each
   expect(summary()).toMatch(/^Every day at 08:00, /u);
   expect(card.querySelector("[data-setup-when-section] input")).toBeNull();
   await act(async () => card.querySelector<HTMLElement>("[aria-label='Change its time']")!.click());
+  // Only what a schedule can run: no monthly, which the API can't set up yet.
+  await act(async () =>
+    card.querySelector<HTMLElement>("[data-setup-when-section] [role='combobox']")!.click(),
+  );
+  expect([...document.querySelectorAll("[role='option']")].map((node) => node.textContent)).toEqual(
+    [
+      "Every dayIncluding weekends",
+      "Every weekdayMonday to Friday",
+      "Every weekOn the days you pick",
+    ],
+  );
+  await act(async () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
   const time = card.querySelector<HTMLInputElement>(
     "[data-setup-when-section] input[placeholder='08:00']",
   )!;
