@@ -132,11 +132,20 @@ export function SignedOutPage({
   );
   const hasFooter = legal.length > 0 || Boolean(tagline);
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    // Once the column is centred, a classic scrollbar appearing for a taller
+    // form doesn't move the page sideways.
+    <div className="min-h-0 flex-1 overflow-y-auto min-[1041px]:[scrollbar-gutter:stable_both-edges]">
       <div
         className="og-page-glow flex min-h-full flex-col text-fg"
-        // The footer's fixed height on a wider screen, so the pitch can leave it out.
-        style={hasFooter ? ({ "--so-footer": "calc(3.5rem + 1px)" } as CSSProperties) : undefined}
+        // On a wider screen the pitch is centred in the first screen below the
+        // header, the two 2rem content insets, any footer (its fixed height)
+        // and the desktop app's window bar, whatever the form's height.
+        style={
+          {
+            "--so-footer": hasFooter ? "calc(3.5rem + 1px)" : "0px",
+            "--so-cap": "calc(100dvh - 9rem - var(--so-footer) - var(--og-window-bar-height, 0px))",
+          } as CSSProperties
+        }
       >
         <header
           data-signed-out-column
@@ -156,13 +165,10 @@ export function SignedOutPage({
           className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col px-4 py-8 min-[721px]:px-10"
         >
           <div className="grid items-center gap-10 min-[721px]:flex-auto min-[721px]:grid-cols-[minmax(0,1fr)_minmax(0,390px)] min-[721px]:gap-16">
-            {/* Keep the pitch in the first screen when a taller form needs to scroll.
-                Reserve the header, the two 2rem content insets, any footer and the
-                desktop app's window bar, so the pitch is centred in the same area
-                whatever the form's height. */}
+            {/* Keep the pitch in the first screen when a taller form needs to scroll. */}
             <section
               aria-labelledby="signed-out-heading"
-              className="min-w-0 min-[721px]:flex min-[721px]:h-full min-[721px]:max-h-[calc(100dvh-9rem-var(--so-footer,0px)-var(--og-window-bar-height,0px))] min-[721px]:min-h-min min-[721px]:flex-col min-[721px]:justify-center min-[721px]:self-start"
+              className="min-w-0 min-[721px]:flex min-[721px]:h-full min-[721px]:max-h-(--so-cap) min-[721px]:min-h-min min-[721px]:flex-col min-[721px]:justify-center min-[721px]:self-start"
             >
               <h1
                 id="signed-out-heading"

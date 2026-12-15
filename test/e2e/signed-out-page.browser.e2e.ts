@@ -289,13 +289,20 @@ describe("signed-out homepage on the real app route", () => {
   }, 90_000);
 
   test("with legal links configured, the pitch stays put on both tabs", async () => {
-    const context = await browser.newContext();
+    // Classic scrollbars, as on Windows or with a mouse on macOS: a Sign up form
+    // tall enough to scroll must not move the pitch sideways either.
+    const classic = await chromium.launch({
+      headless: true,
+      ignoreDefaultArgs: ["--hide-scrollbars"],
+    });
+    const context = await classic.newContext();
     try {
       await installApi(context, "legacy", { legal: true });
       const page = await context.newPage();
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       for (const [width, height] of [
+        [960, 720],
         [1280, 768],
         [1366, 768],
         [1280, 800],
@@ -324,8 +331,9 @@ describe("signed-out homepage on the real app route", () => {
       expect(errors).toEqual([]);
     } finally {
       await context.close();
+      await classic.close();
     }
-  }, 60_000);
+  }, 90_000);
 
   test("in a short window with a mouse, no field off screen takes focus", async () => {
     const context = await browser.newContext({ viewport: { width: 320, height: 568 } });
