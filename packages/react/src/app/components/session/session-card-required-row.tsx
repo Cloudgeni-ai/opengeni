@@ -1,4 +1,3 @@
-import type { BillingCardVerificationStatus } from "@opengeni/contracts";
 import { OpenGeniApiError, type ChatClient, type SendMessageInput } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { CheckIcon, CreditCardIcon } from "lucide-react";
@@ -12,6 +11,7 @@ import {
   finishCardContinue,
   holdCardContinue,
   pendingCardContinue,
+  useCardVerificationStatus,
   type CardVerificationClient,
 } from "../../lib/card-verification";
 import { AddCardButton } from "../add-card-button";
@@ -163,38 +163,18 @@ export function SessionCardRequiredRow(props: {
   sessionId: string;
 }) {
   const { client, accountId, sessionId } = props;
-  const [status, setStatus] = useState<BillingCardVerificationStatus | null>(null);
+  // One read for every refused step on the page, and for each one's button.
+  const { status } = useCardVerificationStatus(client, accountId);
   // This chat's own checkout returned verified: that is the card being there,
-  // whatever the status read below answers, or even if it fails.
+  // whatever the status read answers, or even if it fails.
   const [verifiedHere, setVerifiedHere] = useState(() => cardVerifiedFromChat(sessionId));
   useEffect(() => {
-    if (!client || !accountId) return;
-    // Only the newest read counts: one started before the card was confirmed
-    // may answer after the one started by the confirmation.
-    let newest = 0;
-    let active = true;
-    const load = () => {
-      const read = ++newest;
-      client
-        .getBillingCardVerification({ accountId })
-        .then((next) => {
-          if (active && read === newest) setStatus(next);
-        })
-        .catch(() => {
-          // Unknown: the button below still asks, and setup explains a refusal.
-        });
-    };
     const verified = () => {
       if (cardVerifiedFromChat(sessionId)) setVerifiedHere(true);
-      load();
     };
-    load();
     window.addEventListener(CARD_VERIFIED_EVENT, verified);
-    return () => {
-      active = false;
-      window.removeEventListener(CARD_VERIFIED_EVENT, verified);
-    };
-  }, [client, accountId, sessionId]);
+    return () => window.removeEventListener(CARD_VERIFIED_EVENT, verified);
+  }, [sessionId]);
 
   const verified = verifiedHere || status?.verified === true;
   const done = verified || (status !== null && !status.required);

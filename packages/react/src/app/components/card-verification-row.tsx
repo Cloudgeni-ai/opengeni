@@ -1,7 +1,5 @@
-import { useEffect, useState } from "react";
-
 import { SettingRow } from "../../ui/setting-row";
-import { CARD_VERIFIED_EVENT, type CardVerificationClient } from "../lib/card-verification";
+import { useCardVerificationStatus, type CardVerificationClient } from "../lib/card-verification";
 import { AddCardButton } from "./add-card-button";
 
 /**
@@ -12,34 +10,11 @@ import { AddCardButton } from "./add-card-button";
  */
 export function CardVerificationRow(props: { client: CardVerificationClient; accountId: string }) {
   const { client, accountId } = props;
-  const [needed, setNeeded] = useState<{ accountId: string; value: boolean } | null>(null);
-  useEffect(() => {
-    // Only the newest read counts: one started before the card was confirmed
-    // may answer after the one started by the confirmation.
-    let newest = 0;
-    let active = true;
-    const load = () => {
-      const read = ++newest;
-      const current = () => active && read === newest;
-      client
-        .getBillingCardVerification({ accountId })
-        .then((status) => {
-          if (current()) setNeeded({ accountId, value: status.required && !status.verified });
-        })
-        .catch(() => {
-          // Unknown: say nothing here; a refused sandbox still asks for the card.
-          if (current()) setNeeded({ accountId, value: false });
-        });
-    };
-    load();
-    // Checkout returned to this page and the card was confirmed.
-    window.addEventListener(CARD_VERIFIED_EVENT, load);
-    return () => {
-      active = false;
-      window.removeEventListener(CARD_VERIFIED_EVENT, load);
-    };
-  }, [client, accountId]);
-  if (!needed?.value || needed.accountId !== accountId) return null;
+  // Shared with the row's own button. Unknown (unread, or a read that never
+  // answered with a status): say nothing here; a refused sandbox still asks
+  // for the card.
+  const { status } = useCardVerificationStatus(client, accountId);
+  if (!status || status.accountId !== accountId || !status.required || status.verified) return null;
   return (
     <SettingRow
       label="Verify your card"

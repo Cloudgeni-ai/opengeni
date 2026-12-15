@@ -565,7 +565,9 @@ as a `sandbox.card_required` event (`{toolName}`, at most once per turn
 attempt, under the attempt fence), and the prompt is drawn from it: the
 refused result is one of the turn's steps, which a chat opened again after
 its turn settled reads without, so the event is what keeps Add a card there
-for someone who comes back before adding it. Back from Stripe the card is confirmed without another
+for someone who comes back before adding it. A page reads an organization's
+card status once for every prompt and button that shows it, and once more
+when a card is verified. Back from Stripe the card is confirmed without another
 step, and the chat the person added it from continues by itself (it sends
 "I added a card. Please continue." once; a chat waiting on the person's own
 answer offers Continue instead). Each Add a card press names itself in its

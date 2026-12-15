@@ -1,10 +1,13 @@
 import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import {
+  type BillingCardVerificationStatus,
   CARD_VERIFICATION_RETURN_QUERY,
   cardVerificationConfirmationSettled,
   SANDBOX_CARD_REQUIRED_CODE,
 } from "@opengeni/contracts";
+
+import { useCallback, useSyncExternalStore } from "react";
 
 import { apiErrorFacts } from "../../ui/api-error";
 
@@ -397,4 +400,107 @@ export function releaseCardConfirmation(checkoutSessionId: string): void {
 /** Tells the page a card was just verified, so what shows its status reads it again. */
 export function noteCardVerified(): void {
   window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
+}
+
+/** What an organization's card status last read as. */
+export type CardVerificationStatusRead = {
+  /** The newest status read; kept when a later read fails. */
+  status: BillingCardVerificationStatus | null;
+  /** Why the newest read failed, when it did. */
+  error: unknown;
+  /** Whether a read has answered at all, with a status or a failure. */
+  settled: boolean;
+};
+
+const UNREAD_CARD_STATUS: CardVerificationStatusRead = {
+  status: null,
+  error: null,
+  settled: false,
+};
+
+type CardStatusQuery = {
+  client: Pick<CardVerificationClient, "getBillingCardVerification">;
+  accountId: string;
+  read: CardVerificationStatusRead;
+  newest: number;
+  listeners: Set<() => void>;
+};
+
+// One status query per client and organization, shared by everything on the
+// page that shows it (a chat can hold many refused steps, each with its row
+// and button): one read when the first of them mounts, and one more each time
+// the page hears a card was verified. Kept only while something shows it.
+const cardStatusQueries = new WeakMap<object, Map<string, CardStatusQuery>>();
+const shownCardStatusQueries = new Set<CardStatusQuery>();
+
+function readCardStatus(query: CardStatusQuery): void {
+  // Only the newest read counts: one started before the card was confirmed
+  // may answer after the one started by the confirmation.
+  const read = ++query.newest;
+  const answer = (next: CardVerificationStatusRead) => {
+    if (read !== query.newest) return;
+    query.read = next;
+    for (const listener of [...query.listeners]) listener();
+  };
+  query.client.getBillingCardVerification({ accountId: query.accountId }).then(
+    (status) => answer({ status, error: null, settled: true }),
+    (error: unknown) => answer({ status: query.read.status, error, settled: true }),
+  );
+}
+
+function readShownCardStatuses(): void {
+  for (const query of [...shownCardStatusQueries]) readCardStatus(query);
+}
+
+/**
+ * An organization's card status, read once for everything on the page that
+ * shows it and again once whenever a card is verified. Unread without a
+ * client or an organization.
+ */
+export function useCardVerificationStatus(
+  client: Pick<CardVerificationClient, "getBillingCardVerification"> | null | undefined,
+  accountId: string | null | undefined,
+): CardVerificationStatusRead {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!client || !accountId) return () => {};
+      let queries = cardStatusQueries.get(client);
+      if (!queries) cardStatusQueries.set(client, (queries = new Map()));
+      let query = queries.get(accountId);
+      if (!query) {
+        query = { client, accountId, read: UNREAD_CARD_STATUS, newest: 0, listeners: new Set() };
+        queries.set(accountId, query);
+      }
+      const shown = query;
+      shown.listeners.add(listener);
+      if (shown.listeners.size === 1) {
+        if (shownCardStatusQueries.size === 0) {
+          window.addEventListener(CARD_VERIFIED_EVENT, readShownCardStatuses);
+        }
+        shownCardStatusQueries.add(shown);
+        readCardStatus(shown);
+      }
+      return () => {
+        shown.listeners.delete(listener);
+        if (shown.listeners.size > 0) return;
+        // Nothing shows it any more: the next to show it reads it anew.
+        shown.newest += 1;
+        shownCardStatusQueries.delete(shown);
+        if (cardStatusQueries.get(client)?.get(accountId) === shown) {
+          cardStatusQueries.get(client)?.delete(accountId);
+        }
+        if (shownCardStatusQueries.size === 0) {
+          window.removeEventListener(CARD_VERIFIED_EVENT, readShownCardStatuses);
+        }
+      };
+    },
+    [client, accountId],
+  );
+  const snapshot = useCallback(
+    () =>
+      (client && accountId ? cardStatusQueries.get(client)?.get(accountId)?.read : undefined) ??
+      UNREAD_CARD_STATUS,
+    [client, accountId],
+  );
+  return useSyncExternalStore(subscribe, snapshot, () => UNREAD_CARD_STATUS);
 }

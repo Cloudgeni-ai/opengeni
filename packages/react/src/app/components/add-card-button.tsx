@@ -1,10 +1,11 @@
 import { CreditCardIcon, Loader2Icon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "../../ui/button";
 import { isPermissionDenied, userErrorText } from "../../ui/api-error";
 import {
   startCardVerification,
+  useCardVerificationStatus,
   type CardContinueTarget,
   type CardVerificationClient,
 } from "../lib/card-verification";
@@ -21,28 +22,17 @@ export function AddCardButton(props: {
 }) {
   const client = props.client;
   const [busy, setBusy] = useState(false);
-  const [canVerify, setCanVerify] = useState<{ accountId: string; value: boolean } | null>(null);
-  useEffect(() => {
-    const accountId = props.accountId;
-    if (!client || !accountId) return;
-    let active = true;
-    client
-      .getBillingCardVerification({ accountId })
-      .then((status) => {
-        if (active) setCanVerify({ accountId, value: status.canVerify });
-      })
-      .catch((error: unknown) => {
-        // Refused for permission (a member without billing access): only the
-        // owner adds the card. Anything else is unknown: offer the button;
-        // setup refuses a non-owner with a reason.
-        if (active) setCanVerify({ accountId, value: !isPermissionDenied(error) });
-      });
-    return () => {
-      active = false;
-    };
-  }, [client, props.accountId]);
-  const known = canVerify !== null && canVerify.accountId === props.accountId;
-  if (!client || !props.accountId || (known && !canVerify.value)) {
+  // Shared with everything else on the page that shows this organization's
+  // card status. Refused for permission (a member without billing access):
+  // only the owner adds the card. Any other failure is unknown: offer the
+  // button; setup refuses a non-owner with a reason.
+  const {
+    status,
+    error: unread,
+    settled: known,
+  } = useCardVerificationStatus(client, props.accountId);
+  const canVerify = status ? status.canVerify : !isPermissionDenied(unread);
+  if (!client || !props.accountId || (known && !canVerify)) {
     return <span className="text-sm text-fg-muted">Ask the organization owner to add a card.</span>;
   }
   const accountId = props.accountId;

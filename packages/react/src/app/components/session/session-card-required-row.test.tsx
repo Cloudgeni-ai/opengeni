@@ -423,6 +423,25 @@ test("two refused steps in one chat continue it once", async () => {
   await act(async () => root.unmount());
 });
 
+test("ten refused steps read the organization's card status once, and once more when a card is verified", async () => {
+  const { host, root } = await render(true, 10);
+  // Ten rows, each with its own Add a card button: one read between them.
+  expect(host.querySelectorAll("[data-og-card-required='needed']")).toHaveLength(10);
+  expect(getBillingCardVerification).toHaveBeenCalledTimes(1);
+  expect([...host.querySelectorAll("button")].every((button) => !button.disabled)).toBe(true);
+  status = { ...status, verified: true };
+  await act(async () => {
+    window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
+  });
+  expect(getBillingCardVerification).toHaveBeenCalledTimes(2);
+  expect(host.querySelectorAll("[data-og-card-required='done']")).toHaveLength(10);
+  await act(async () => root.unmount());
+  // Nothing shows the status any more: the next chat to show it reads it anew.
+  const again = await render();
+  expect(getBillingCardVerification).toHaveBeenCalledTimes(3);
+  await act(async () => again.root.unmount());
+});
+
 test("the same chat shown twice on a page continues once, from one of them", async () => {
   await chatCheckout(sessionId, true);
   sendMessage.mockImplementationOnce(async () => {

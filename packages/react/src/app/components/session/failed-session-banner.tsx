@@ -32,6 +32,7 @@ import {
   cardVerifiedFromChat,
   SANDBOX_CARD_REQUIRED_CODE,
   takeCardContinue,
+  useCardVerificationStatus,
   type CardVerificationClient,
 } from "../../lib/card-verification";
 import {
@@ -407,33 +408,11 @@ function useCardSettled(
   client: CardVerificationClient | null | undefined,
   accountId: string | null,
 ): "verified" | "not_needed" | null {
-  const [settled, setSettled] = useState<"verified" | "not_needed" | null>(null);
-  useEffect(() => {
-    if (!client || !accountId) return;
-    // Only the newest read counts: an older one may answer after it.
-    let newest = 0;
-    let active = true;
-    const load = () => {
-      const read = ++newest;
-      client
-        .getBillingCardVerification({ accountId })
-        .then((status) => {
-          if (active && read === newest) {
-            setSettled(status.verified ? "verified" : status.required ? null : "not_needed");
-          }
-        })
-        .catch(() => {
-          // Unknown: Add a card stays, and setup explains a refusal.
-        });
-    };
-    load();
-    window.addEventListener(CARD_VERIFIED_EVENT, load);
-    return () => {
-      active = false;
-      window.removeEventListener(CARD_VERIFIED_EVENT, load);
-    };
-  }, [client, accountId]);
-  return settled;
+  // Shared with the banner's own Add a card. A read that fails leaves what
+  // was known: Add a card stays, and setup explains a refusal.
+  const { status } = useCardVerificationStatus(client, accountId);
+  if (!status) return null;
+  return status.verified ? "verified" : status.required ? null : "not_needed";
 }
 
 /** The banner's one unblocking action is the primary; next to Connect it is the outline. */
