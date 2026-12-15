@@ -9,23 +9,36 @@ import {
   acceptSessionHumanInputResponse,
   addSessionSystemUpdate,
   adoptConnectedMachineSessionBackgroundCommand,
+  appendSessionEvents,
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  createTurnEndGoalContinuation,
   createTurnEndNextTurnProbe,
   initializeSessionStartAtomically,
+  listOutstandingSessionSystemUpdates,
   peekSessionWork,
   settleConnectedMachineSessionBackgroundCommand,
+  settleSessionIdleWithParentOutbox,
   submitHumanPromptInTransaction,
+  type TurnEndGoalContinuation,
+  type TurnEndSettlingAttempt,
   waitForSessionInputWithEvent,
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
+import type { EventBus } from "@opengeni/events";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import {
+  keepChildResultReportedOnce,
+  reportChildResultAtTurnEnd,
+} from "../src/activities/agent-turn/turn-end-child-result";
+import { notifyParentOfChildIdle, type NotifyServices } from "../src/activities/parent-wake";
 import { captureWhileIdle } from "../src/activities/workspace-capture";
 
 setDefaultTimeout(120_000);
@@ -44,23 +57,46 @@ afterAll(async () => {
   await fixture?.release();
 }, 60_000);
 
+type ParentTurn = {
+  accountId: string;
+  workspaceId: string;
+  subjectId: string;
+  sessionId: string;
+  turnId: string;
+  executionGeneration: number;
+  attemptId: string;
+};
+
 /** A session whose only turn is running: the turn whose end captures. */
-async function runningTurn() {
+async function runningTurn(options: { goal?: string; parent?: ParentTurn } = {}) {
   const suffix = crypto.randomUUID();
-  const access = await bootstrapWorkspace(app.db, {
-    accountExternalSource: "test",
-    accountExternalId: `account-${suffix}`,
-    accountName: "Capture yield",
-    workspaceExternalSource: "test",
-    workspaceExternalId: `workspace-${suffix}`,
-    workspaceName: "Capture yield",
-    subjectId: `subject-${suffix}`,
-  });
-  const grant = access.workspaceGrants[0]!;
+  const grant = options.parent
+    ? {
+        accountId: options.parent.accountId,
+        workspaceId: options.parent.workspaceId,
+        subjectId: options.parent.subjectId,
+      }
+    : (
+        await bootstrapWorkspace(app.db, {
+          accountExternalSource: "test",
+          accountExternalId: `account-${suffix}`,
+          accountName: "Capture yield",
+          workspaceExternalSource: "test",
+          workspaceExternalId: `workspace-${suffix}`,
+          workspaceName: "Capture yield",
+          subjectId: `subject-${suffix}`,
+        })
+      ).workspaceGrants[0]!;
   const workspaceId = grant.workspaceId!;
   const session = await createSession(app.db, {
     accountId: grant.accountId,
     workspaceId,
+    ...(options.parent
+      ? {
+          parentSessionId: options.parent.sessionId,
+          createdByActor: attemptActor(options.parent),
+        }
+      : {}),
     resources: [],
     metadata: {},
     model: "test-model",
@@ -75,6 +111,7 @@ async function runningTurn() {
     sessionId: session.id,
     reasoningEffortFallback: "low",
     createdEventPayload: {},
+    ...(options.goal ? { goal: { text: options.goal, mutationPolicy: "preserve_intent" } } : {}),
   });
   const attemptId = crypto.randomUUID();
   const claim = await claimSessionWorkForAttempt(app.db, workspaceId, {
@@ -138,7 +175,7 @@ async function turnAfterSupersededWait(): Promise<Turn> {
   return second;
 }
 
-function attemptActor(turn: Turn) {
+function attemptActor(turn: ParentTurn) {
   return {
     type: "agent_attempt" as const,
     attemptId: turn.attemptId,
@@ -408,14 +445,22 @@ async function addChildUpdate(
 
 /** Runs the turn-end capture as finalization does, with a stub that blocks
  * until it is told to stop or `blockMs` passes. */
-async function captureAtTurnEnd(turn: Turn, blockMs: number, onStart?: () => void) {
+async function captureAtTurnEnd(
+  turn: Turn,
+  blockMs: number,
+  onStart?: () => void,
+  probe: { writers?: TurnEndSettlingAttempt["writers"]; goal?: TurnEndGoalContinuation } = {},
+) {
   const startedAt = performance.now();
   let yielded = false;
   await captureWhileIdle({
-    hasPendingWork: createTurnEndNextTurnProbe(app.db, turn.workspaceId, turn.sessionId, {
-      turnId: turn.turnId,
-      attemptId: turn.attemptId,
-    }),
+    hasPendingWork: createTurnEndNextTurnProbe(
+      app.db,
+      turn.workspaceId,
+      turn.sessionId,
+      { turnId: turn.turnId, attemptId: turn.attemptId },
+      probe,
+    ),
     capture: (signal) =>
       new Promise<void>((resolve) => {
         onStart?.();
@@ -465,6 +510,134 @@ async function deadlineDuringCapture(
   await setDeadline(deadline);
   const { yielded } = await capture;
   return { yielded, afterDeadlineMs: Date.now() - deadline.getTime() };
+}
+
+/** Settling the turn armed its active goal's next continuation. */
+async function armGoal(turn: Turn): Promise<void> {
+  await fixture.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update session_goals
+      set continuation_wake_revision = continuation_observed_revision + 1
+      where workspace_id = ${turn.workspaceId} and session_id = ${turn.sessionId}`;
+  });
+}
+
+/** Counts full session peeks (each starts with one read of pending
+ * interruptions in request order). */
+async function countingPeeks<T>(run: () => Promise<T>): Promise<{ result: T; peeks: number }> {
+  const driver = (app.db as unknown as { $client: postgres.Sql }).$client;
+  let peeks = 0;
+  driver.options.debug = (_connection, query) => {
+    if (query.includes("session_attempt_interruptions") && query.includes("requested_at")) {
+      peeks += 1;
+    }
+  };
+  try {
+    return { result: await run(), peeks };
+  } finally {
+    driver.options.debug = false;
+  }
+}
+
+/** Events the session records while the capture runs (here, every 50ms). */
+async function appendEventsDuring<T>(turn: Turn, run: Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  const appending = (async () => {
+    while (!stop.signal.aborted) {
+      await appendSessionEvents(app.db, turn.workspaceId, turn.sessionId, [
+        { type: "sandbox.box.snapshot", payload: { trigger: "turn-end" } },
+      ]);
+      await Bun.sleep(50);
+    }
+  })();
+  try {
+    return await run;
+  } finally {
+    stop.abort();
+    await appending;
+  }
+}
+
+/** A workspace write of the turn whose provider outcome is unknown: nothing
+ * in finalization settles it, so the next turn waits for its recovery. */
+async function leaveUnknownWrite(turn: Turn): Promise<void> {
+  const leaseId = crypto.randomUUID();
+  await fixture.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into sandbox_leases ${tx({
+      id: leaseId,
+      account_id: turn.accountId,
+      workspace_id: turn.workspaceId,
+      sandbox_group_id: turn.sandboxGroupId,
+      backend: "modal",
+      expires_at: new Date(Date.now() + 60_000),
+    })}`;
+    await tx`insert into sandbox_workspace_mutation_admissions ${tx({
+      id: crypto.randomUUID(),
+      account_id: turn.accountId,
+      workspace_id: turn.workspaceId,
+      session_id: turn.sessionId,
+      lease_id: leaseId,
+      sandbox_group_id: turn.sandboxGroupId,
+      lease_epoch: 0,
+      provider_backend: "modal",
+      provider_instance_id: "sb-test",
+      route_kind: "home",
+      route_epoch: 0,
+      actor_kind: "turn",
+      actor_id: turn.attemptId,
+      turn_id: turn.turnId,
+      attempt_id: turn.attemptId,
+      execution_generation: turn.executionGeneration,
+      holder_kind: "turn",
+      holder_id: `turn:${turn.attemptId}`,
+      workspace_generation: 1,
+      operation: "execCommand",
+      orphaned_at: new Date(),
+    })}`;
+  });
+}
+
+function notifyServices(): NotifyServices {
+  return {
+    db: app.db,
+    bus: { publish: async () => undefined } as unknown as EventBus,
+    settings: testSettings(),
+    observability: {
+      info: () => undefined,
+      error: (_message: string, detail: unknown) => {
+        throw new Error(`notify failed: ${JSON.stringify(detail)}`);
+      },
+    } as unknown as NotifyServices["observability"],
+    wakeSessionWorkflow: null,
+  };
+}
+
+/** What the workflow's markSessionIdle does once the child's activity returns. */
+async function markChildIdle(child: Turn): Promise<void> {
+  const settled = await settleSessionIdleWithParentOutbox(
+    app.db,
+    child.workspaceId,
+    child.sessionId,
+  );
+  if (settled.action !== "settled" || !settled.notifyParent) return;
+  await notifyParentOfChildIdle(
+    notifyServices(),
+    child.workspaceId,
+    child.sessionId,
+    settled.episodeKey,
+  );
+}
+
+async function childResultsFor(parent: Turn, child: Turn): Promise<number> {
+  const updates = await listOutstandingSessionSystemUpdates(
+    app.db,
+    parent.workspaceId,
+    parent.sessionId,
+  );
+  return updates.filter(
+    (update) => update.kind === "child_terminal_result" && update.sourceId === child.sessionId,
+  ).length;
 }
 
 describe("the turn-end capture yields when the next turn would start", () => {
@@ -606,9 +779,14 @@ describe("the turn-end capture yields when the next turn would start", () => {
   test("a superseded wait alone does not stop the capture, even past its deadline", async () => {
     const turn = await turnAfterSupersededWait();
     await updateSession(turn, { input_wait_until: new Date(Date.now() - 1_000) });
-    const { elapsedMs, yielded } = await captureAtTurnEnd(turn, 1_500);
+    const {
+      result: { elapsedMs, yielded },
+      peeks,
+    } = await countingPeeks(() => captureAtTurnEnd(turn, 2_500));
     expect(yielded).toBe(false);
-    expect(elapsedMs).toBeGreaterThanOrEqual(1_400);
+    expect(elapsedMs).toBeGreaterThanOrEqual(2_400);
+    // Its passed deadline is not a timeout, so it never opens the full peek.
+    expect(peeks).toBe(0);
   });
 
   test("with nothing waiting the capture runs to its end on one cheap read per poll", async () => {
@@ -631,5 +809,175 @@ describe("the turn-end capture yields when the next turn would start", () => {
     // The full peek (here, its interruption and session reads) never runs.
     expect(queries.some((query) => query.includes("session_attempt_interruptions"))).toBe(false);
     expect(reads.every((query) => query.includes("session_system_updates"))).toBe(true);
+  });
+});
+
+describe("the turn-end work does not hold back the next turn", () => {
+  test("an armed goal continuation stops the capture once the goal step continues it", async () => {
+    const turn = await runningTurn({ goal: "Ship the release" });
+    await completeTurn(turn);
+    await armGoal(turn);
+    let steps = 0;
+    const goal = createTurnEndGoalContinuation(async () => {
+      steps += 1;
+      // The step materializes the continuation the next turn delivers.
+      await queueMessage(turn);
+      return { action: "continue" };
+    });
+    // It gives way at its first check: the capture does not start.
+    const { elapsedMs } = await captureAtTurnEnd(turn, 20_000, undefined, { goal });
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(steps).toBe(1);
+  });
+
+  test("a paced goal continuation keeps the capture, without re-running its step or peeking", async () => {
+    const turn = await runningTurn({ goal: "Ship the release" });
+    await completeTurn(turn);
+    await armGoal(turn);
+    let steps = 0;
+    const goal = createTurnEndGoalContinuation(async () => {
+      steps += 1;
+      return { action: "deferred", notBefore: new Date(Date.now() + 60_000) };
+    });
+    const {
+      result: { elapsedMs, yielded },
+      peeks,
+    } = await countingPeeks(() => captureAtTurnEnd(turn, 2_500, undefined, { goal }));
+    expect(yielded).toBe(false);
+    expect(elapsedMs).toBeGreaterThanOrEqual(2_400);
+    expect(steps).toBe(1);
+    expect(peeks).toBe(1);
+  });
+
+  test("a goal step that decides nothing, or fails, is not run again", async () => {
+    for (const outcome of ["none", "error"] as const) {
+      const turn = await runningTurn({ goal: "Ship the release" });
+      await completeTurn(turn);
+      await armGoal(turn);
+      let steps = 0;
+      const errors: unknown[] = [];
+      const goal = createTurnEndGoalContinuation(
+        async () => {
+          steps += 1;
+          if (outcome === "error") throw new Error("goal admission unavailable");
+          return { action: "none" };
+        },
+        (error) => errors.push(error),
+      );
+      const { yielded } = await captureAtTurnEnd(turn, 2_500, undefined, { goal });
+      expect(yielded).toBe(false);
+      expect(steps).toBe(1);
+      expect(errors).toHaveLength(outcome === "error" ? 1 : 0);
+    }
+  });
+
+  test("new events re-peek at most twice a second while the turn waits on a person", async () => {
+    const turn = await runningTurn();
+    await askPerson(turn);
+    const {
+      result: { yielded },
+      peeks,
+    } = await countingPeeks(() => appendEventsDuring(turn, captureAtTurnEnd(turn, 2_000)));
+    expect(yielded).toBe(false);
+    // One peek at the start, then one per 500ms at most: not one per event.
+    expect(peeks).toBeLessThanOrEqual(5);
+  });
+
+  test("events do not re-peek while no turn is open", async () => {
+    const turn = await runningTurn();
+    await waitForInput(turn);
+    await completeTurn(turn);
+    await addChildUpdate(turn, "child_progress");
+    const {
+      result: { yielded },
+      peeks,
+    } = await countingPeeks(() => appendEventsDuring(turn, captureAtTurnEnd(turn, 1_500)));
+    expect(yielded).toBe(false);
+    expect(peeks).toBe(1);
+  });
+
+  test("a write of the turn's own attempt that nothing settles keeps the capture", async () => {
+    const turn = await runningTurn();
+    await completeTurn(turn);
+    await leaveUnknownWrite(turn);
+    await queueMessage(turn);
+    // The session workflow waits for that write's recovery before the next
+    // turn, so the capture has no reason to give way.
+    expect(
+      await peekSessionWork(app.db, turn.workspaceId, turn.sessionId, false, undefined, {
+        attemptId: turn.attemptId,
+        writers: "settling",
+      }),
+    ).toEqual({ kind: "cancellation-wait", attemptId: turn.attemptId });
+    const { yielded, elapsedMs } = await captureAtTurnEnd(turn, 1_500);
+    expect(yielded).toBe(false);
+    expect(elapsedMs).toBeGreaterThanOrEqual(1_400);
+  });
+
+  test("after the tools close, a process that outlived them holds the strict gate", async () => {
+    const turn = await runningTurn();
+    await completeTurn(turn);
+    await leaveProcessOpen(turn);
+    await queueMessage(turn);
+    const probe = (writers: TurnEndSettlingAttempt["writers"]) =>
+      createTurnEndNextTurnProbe(
+        app.db,
+        turn.workspaceId,
+        turn.sessionId,
+        { turnId: turn.turnId, attemptId: turn.attemptId },
+        { writers },
+      )();
+    // Before the close the capture gives way (the close ends the process);
+    // after it, the recapture does not give way to a turn that still waits.
+    expect(await probe("settling")).toBe(true);
+    expect(await probe("strict")).toBe(false);
+    const { yielded } = await captureAtTurnEnd(turn, 1_500, undefined, { writers: "strict" });
+    expect(yielded).toBe(false);
+  });
+
+  test("a finished child reports its result before its turn-end work, and only once", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    const episodeKey = await reportChildResultAtTurnEnd(notifyServices(), {
+      workspaceId: child.workspaceId,
+      sessionId: child.sessionId,
+      attemptId: child.attemptId,
+    });
+    expect(episodeKey).not.toBeNull();
+    expect(await childResultsFor(parent, child)).toBe(1);
+    // The capture then records its revision, and finalization keeps the
+    // result to one report before the workflow settles the child idle.
+    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+      { type: "sandbox.box.snapshot", payload: { trigger: "turn-end" } },
+    ]);
+    await keepChildResultReportedOnce(
+      { db: app.db },
+      { workspaceId: child.workspaceId, sessionId: child.sessionId, episodeKey: episodeKey! },
+    );
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
+  test("a child with more work does not report early", async () => {
+    const parent = await runningTurn();
+    const goalChild = await runningTurn({ parent, goal: "Finish the audit" });
+    await completeTurn(goalChild);
+    const waitingChild = await runningTurn({ parent });
+    await waitForInput(waitingChild);
+    await completeTurn(waitingChild);
+    const queuedChild = await runningTurn({ parent });
+    await completeTurn(queuedChild);
+    await queueMessage(queuedChild);
+    for (const child of [goalChild, waitingChild, queuedChild]) {
+      expect(
+        await reportChildResultAtTurnEnd(notifyServices(), {
+          workspaceId: child.workspaceId,
+          sessionId: child.sessionId,
+          attemptId: child.attemptId,
+        }),
+      ).toBeNull();
+      expect(await childResultsFor(parent, child)).toBe(0);
+    }
   });
 });
