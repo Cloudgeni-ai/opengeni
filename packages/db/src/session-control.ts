@@ -595,14 +595,11 @@ export async function lockWorkspaceInferenceControl(
   const [prior] = budget
     ? await db.execute<{ value: string }>(sql`select current_setting('lock_timeout') as value`)
     : [];
-  if (mode !== "none") {
-    await boundedLockStep(db, workspaceId, budget, () =>
-      db.execute(
-        sql`select ${advisoryLockFunction(mode)}(hashtextextended(${`workspace-control:${workspaceId}`}, 0))`,
-      ),
+  const advisoryLock = (advisoryMode: "share" | "update") =>
+    db.execute(
+      sql`select ${advisoryLockFunction(advisoryMode)}(hashtextextended(${`workspace-control:${workspaceId}`}, 0))`,
     );
-  }
-  const rows = await boundedLockStep(db, workspaceId, budget, () =>
+  const rowLock = () =>
     db.execute<WorkspaceControlRow>(sql`
       select
         workspace_id as "workspaceId",
@@ -619,8 +616,19 @@ export async function lockWorkspaceInferenceControl(
       from ${schema.workspaceInferenceControls}
       where workspace_id = ${workspaceId}
       ${lockClause(mode)}
-    `),
-  );
+    `);
+  let rows: WorkspaceControlRow[];
+  if (mode !== "none" && !budget) {
+    // Send both on the transaction-pinned connection without waiting for the
+    // advisory lock's reply. The server runs them in this order, so the row
+    // lock is still requested only after the advisory lock is held; this saves
+    // one round trip on every control-aware writer. A budgeted lock sets
+    // lock_timeout per step and stays sequential.
+    [, rows] = await Promise.all([advisoryLock(mode), rowLock()]);
+  } else {
+    if (mode !== "none") await boundedLockStep(db, workspaceId, budget, () => advisoryLock(mode));
+    rows = await boundedLockStep(db, workspaceId, budget, rowLock);
+  }
   if (budget) {
     await db.execute(sql`select set_config('lock_timeout', ${prior?.value ?? "0"}, true)`);
   }
@@ -738,6 +746,12 @@ export type SessionEventWriteLocks = {
 type SessionEventWriteProjectionInput = SessionEventWriteLockInput & {
   /** Event-only appenders need identity, ownership and projection fields, not frozen inputs. */
   rowProjection?: "full" | "event";
+  /**
+   * Also read whether this exact attempt has an open (pending, delivered or
+   * acknowledged) interruption, after every row lock is requested. It is sent
+   * with the last lock statements instead of waiting a round trip after them.
+   */
+  pendingInterruptionProbe?: { sessionId: string; attemptId: string };
 };
 
 const eventWorkspaceColumns = {
@@ -795,6 +809,8 @@ export type SessionEventWriteFenceLocks = {
   attempts: Array<
     Pick<typeof schema.sessionTurnAttempts.$inferSelect, keyof typeof eventAttemptColumns>
   >;
+  /** Set only for `pendingInterruptionProbe`: the open interruption's id, or null. */
+  pendingInterruptionId?: string | null;
 };
 
 /**
@@ -898,83 +914,137 @@ export async function lockSessionEventWriteRows(
   const workspace = workspaces[0] ?? null;
   let sessions = lockedSessions;
 
+  const turnIds = [...new Set(input.turnIds ?? [])].sort();
+  const attemptIds = [...new Set(input.attemptIds ?? [])].sort();
+  const turnAttemptLock = sessionLock === "share" ? "share" : "update";
+  const lockTurns = () =>
+    turnIds.length > 0
+      ? db
+          .select(eventOnly ? eventTurnColumns : getTableColumns(schema.sessionTurns))
+          .from(schema.sessionTurns)
+          .where(
+            and(
+              eq(schema.sessionTurns.workspaceId, input.workspaceId),
+              anyOf(schema.sessionTurns.id, turnIds),
+            ),
+          )
+          .orderBy(schema.sessionTurns.id)
+          .for(turnAttemptLock)
+      : [];
+  const lockAttempts = () =>
+    attemptIds.length > 0
+      ? db
+          .select(eventOnly ? eventAttemptColumns : getTableColumns(schema.sessionTurnAttempts))
+          .from(schema.sessionTurnAttempts)
+          .where(
+            and(
+              eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
+              anyOf(schema.sessionTurnAttempts.id, attemptIds),
+            ),
+          )
+          .orderBy(schema.sessionTurnAttempts.id)
+          .for(turnAttemptLock)
+      : [];
+  const probe = input.pendingInterruptionProbe;
+  // Sent last in the same flight, so it runs after every lock above is held.
+  const readPendingInterruption = () =>
+    probe
+      ? db
+          .select({ id: schema.sessionAttemptInterruptions.id })
+          .from(schema.sessionAttemptInterruptions)
+          .where(
+            and(
+              eq(schema.sessionAttemptInterruptions.workspaceId, input.workspaceId),
+              eq(schema.sessionAttemptInterruptions.sessionId, probe.sessionId),
+              eq(schema.sessionAttemptInterruptions.attemptId, probe.attemptId),
+              inArray(schema.sessionAttemptInterruptions.state, [
+                "pending",
+                "delivered",
+                "acknowledged",
+              ]),
+            ),
+          )
+          .limit(1)
+      : [];
+  const probeResult = (rows: Array<{ id: string }>) =>
+    probe ? { pendingInterruptionId: rows[0]?.id ?? null } : {};
+
   if (sessionLock === "share") {
     // A read-only admission allocates no sequence, so it neither locks nor
     // reads the cursor. FOR SHARE on the session, turn and attempt is what it
     // needs: none of them can change until it commits, while other
     // admissions of the same session proceed concurrently.
-    const turnIds = [...new Set(input.turnIds ?? [])].sort();
-    const attemptIds = [...new Set(input.attemptIds ?? [])].sort();
-    const [turns, attempts] = await Promise.all([
-      turnIds.length > 0
-        ? db
-            .select(eventOnly ? eventTurnColumns : getTableColumns(schema.sessionTurns))
-            .from(schema.sessionTurns)
-            .where(
-              and(
-                eq(schema.sessionTurns.workspaceId, input.workspaceId),
-                anyOf(schema.sessionTurns.id, turnIds),
-              ),
-            )
-            .orderBy(schema.sessionTurns.id)
-            .for("share")
-        : [],
-      attemptIds.length > 0
-        ? db
-            .select(eventOnly ? eventAttemptColumns : getTableColumns(schema.sessionTurnAttempts))
-            .from(schema.sessionTurnAttempts)
-            .where(
-              and(
-                eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
-                anyOf(schema.sessionTurnAttempts.id, attemptIds),
-              ),
-            )
-            .orderBy(schema.sessionTurnAttempts.id)
-            .for("share")
-        : [],
+    const [turns, attempts, interruptions] = await Promise.all([
+      lockTurns(),
+      lockAttempts(),
+      readPendingInterruption(),
     ]);
-    return { control, workspace, sessions, cursors: [], turns, attempts };
+    return {
+      control,
+      workspace,
+      sessions,
+      cursors: [],
+      turns,
+      attempts,
+      ...probeResult(interruptions),
+    };
   }
 
-  const cursors =
-    sessions.length > 0
-      ? await db
+  // Submit the cursor, the KEY SHARE session re-read, the turn and attempt
+  // locks and the probe in canonical order on the transaction-pinned
+  // connection, without waiting a round trip between them. The server runs
+  // them in this order, each with a fresh READ COMMITTED snapshot, so every
+  // lock is requested only after the previous one is held, exactly as when
+  // they were awaited one by one. The cursor lock is keyed by the requested
+  // session ids rather than the rows just locked; a cursor whose session was
+  // not locked is left out of the checks below, as before.
+  const lockCursors = () =>
+    sessionIds.length > 0
+      ? db
           .select()
           .from(schema.sessionEventCursors)
           .where(
             and(
               eq(schema.sessionEventCursors.workspaceId, input.workspaceId),
-              inArray(
-                schema.sessionEventCursors.sessionId,
-                sessions.map((session) => session.id),
-              ),
+              inArray(schema.sessionEventCursors.sessionId, sessionIds),
             ),
           )
           .orderBy(schema.sessionEventCursors.sessionId)
           .for("update")
       : [];
+  // KEY SHARE is intentionally compatible with a semantic writer's NO KEY
+  // UPDATE. If that writer reached the cursor first it may have committed a
+  // control/authority/session-state change after our initial identity read.
+  // Re-read only after owning the cursor so the attempt fence evaluates the
+  // latest committed session state while later semantic writers wait here.
+  const rereadSessions = () =>
+    sessionLock === "key_share" && sessions.length > 0
+      ? db
+          .select(sessionColumns)
+          .from(schema.sessions)
+          .where(
+            and(
+              eq(schema.sessions.workspaceId, input.workspaceId),
+              anyOf(schema.sessions.id, sessionIds),
+            ),
+          )
+          .orderBy(schema.sessions.id)
+          .for("key share")
+      : null;
+  const [lockedCursors, rereadRows, turns, attempts, interruptions] = await Promise.all([
+    lockCursors(),
+    rereadSessions(),
+    lockTurns(),
+    lockAttempts(),
+    readPendingInterruption(),
+  ]);
+  if (rereadRows) sessions = rereadRows;
+  const lockedSessionIds = new Set(lockedSessions.map((session) => session.id));
+  const cursors = lockedCursors.filter((cursor) => lockedSessionIds.has(cursor.sessionId));
   if (cursors.length !== sessions.length) {
     throw new SessionControlInvariantError(
       `Session event cursor lock set was incomplete for workspace ${input.workspaceId}`,
     );
-  }
-  if (sessionLock === "key_share" && sessions.length > 0) {
-    // KEY SHARE is intentionally compatible with a semantic writer's NO KEY
-    // UPDATE. If that writer reached the cursor first it may have committed a
-    // control/authority/session-state change after our initial identity read.
-    // Re-read only after owning the cursor so the attempt fence evaluates the
-    // latest committed session state while later semantic writers wait here.
-    sessions = await db
-      .select(sessionColumns)
-      .from(schema.sessions)
-      .where(
-        and(
-          eq(schema.sessions.workspaceId, input.workspaceId),
-          anyOf(schema.sessions.id, sessionIds),
-        ),
-      )
-      .orderBy(schema.sessions.id)
-      .for("key share");
   }
   const canonicalSessions = sessions.map((session, index) => {
     const cursor = cursors[index]!;
@@ -1000,38 +1070,15 @@ export async function lockSessionEventWriteRows(
     return { ...session, lastSequence: cursor.lastSequence };
   });
 
-  const turnIds = [...new Set(input.turnIds ?? [])].sort();
-  const attemptIds = [...new Set(input.attemptIds ?? [])].sort();
-  const [turns, attempts] = await Promise.all([
-    turnIds.length > 0
-      ? db
-          .select(eventOnly ? eventTurnColumns : getTableColumns(schema.sessionTurns))
-          .from(schema.sessionTurns)
-          .where(
-            and(
-              eq(schema.sessionTurns.workspaceId, input.workspaceId),
-              anyOf(schema.sessionTurns.id, turnIds),
-            ),
-          )
-          .orderBy(schema.sessionTurns.id)
-          .for("update")
-      : [],
-    attemptIds.length > 0
-      ? db
-          .select(eventOnly ? eventAttemptColumns : getTableColumns(schema.sessionTurnAttempts))
-          .from(schema.sessionTurnAttempts)
-          .where(
-            and(
-              eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
-              anyOf(schema.sessionTurnAttempts.id, attemptIds),
-            ),
-          )
-          .orderBy(schema.sessionTurnAttempts.id)
-          .for("update")
-      : [],
-  ]);
-
-  return { control, workspace, sessions: canonicalSessions, cursors, turns, attempts };
+  return {
+    control,
+    workspace,
+    sessions: canonicalSessions,
+    cursors,
+    turns,
+    attempts,
+    ...probeResult(interruptions),
+  };
 }
 
 export async function registerSessionTurnAttemptClaim(

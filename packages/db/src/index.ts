@@ -69046,6 +69046,42 @@ async function sessionMayAwaitQuiescence(
   return row?.possible === true;
 }
 
+/**
+ * False when the session has no closed, unquiesced attempt among its
+ * quiescence candidates, or when `sessionMayAwaitQuiescenceSql` is false.
+ * `nextSessionAttemptAwaitingQuiescence` can only return a closed, unquiesced
+ * candidate that awaits its receipt, and each test is necessary for that, so a
+ * false answer gives the same result without its exact query.
+ *
+ * The closed-attempt test is added there because a workspace mutation is
+ * settled while its own admission is still unsettled: that admission makes the
+ * session's running attempt a pending writer, so the writer test alone was true
+ * on every settlement and every shell command paid the exact query's planning
+ * cost (tens of milliseconds under row security). A running attempt is not
+ * closed, so it no longer passes. Closed attempts without writers,
+ * interruptions or recovery debt still skip the exact query, as before.
+ */
+export async function sessionMayHaveClosedAttemptAwaitingQuiescence(
+  db: Database,
+  scope: { workspaceId: string; sessionId: string },
+): Promise<boolean> {
+  const [row] = await db.execute<{ possible: boolean }>(sql`
+    select case
+      when exists (
+        select 1
+        from ${sessionQuiescenceCandidateAttemptIdsSql(scope)} as candidate(id)
+        join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
+        where closed_attempt.workspace_id = ${scope.workspaceId}
+          and closed_attempt.session_id = ${scope.sessionId}
+          and closed_attempt.state = 'closed'
+          and closed_attempt.quiesced_at is null
+      ) then ${sessionMayAwaitQuiescenceSql(scope)}
+      else false
+    end as possible
+  `);
+  return row?.possible === true;
+}
+
 /** True while an exact closed attempt still owns the physical-quiescence gate.
  * Both user control interruptions and activity-owned recoverable shutdowns use
  * this predicate so wake delivery cannot turn an unfinished writer drain into
@@ -92303,7 +92339,9 @@ async function nextSessionAttemptAwaitingQuiescence(
 ): Promise<{
   attemptId: string;
 } | null> {
-  if (!(await sessionMayAwaitQuiescence(db, { workspaceId, sessionId }))) return null;
+  if (!(await sessionMayHaveClosedAttemptAwaitingQuiescence(db, { workspaceId, sessionId }))) {
+    return null;
+  }
   const [row] = await db
     .select({
       attemptId: schema.sessionTurnAttempts.id,

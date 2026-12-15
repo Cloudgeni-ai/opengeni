@@ -2630,6 +2630,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       const read =
         state.processSession?.writeStdinForProcessRead ??
         state.processSession?.writeStdinForProcessControl;
+      const readStartedAt = performance.now();
       let next: unknown;
       try {
         next = read
@@ -2684,9 +2685,16 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
         throw new Error("Retained command read returned no matching provider status");
       }
 
-      // A conforming provider blocks for the requested slice. Avoid a hot loop
-      // when an adapter returns a running receipt immediately.
-      await this.pause(Math.min(SHELL_POLL_MS, Math.max(0, remainingMs)));
+      // A conforming provider blocks for the requested slice and returns as
+      // soon as the command exits, so read again after one timer tick: a
+      // longer pause is time in which an exit goes unseen. The tick still lets
+      // a Pause or Steer that landed during the read run before the next
+      // cancellation check. Pause for the full interval only when the read
+      // came back well before its slice (an adapter that returns a running
+      // receipt immediately, or a command that keeps printing), so a
+      // non-blocking adapter still cannot hot-loop against the provider.
+      const readBlocked = performance.now() - readStartedAt >= yieldTimeMs / 2;
+      await this.pause(readBlocked ? 0 : Math.min(SHELL_POLL_MS, Math.max(0, remainingMs)));
     }
     if (this.cancelled) throw cancellationError(this.reason);
     if (canAdoptInBackground && state.processSession?.adoptRetainedProcessAsBackgroundCommand) {
