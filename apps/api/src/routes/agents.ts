@@ -159,6 +159,28 @@ const CALENDAR_CADENCE_FREQUENCIES: ReadonlySet<string> = new Set(["daily", "wee
 const MONTHLY_SCHEDULE_UNSUPPORTED =
   "A monthly schedule can't be set up yet. Choose a weekly or daily one.";
 
+/**
+ * Refuse (422) a setup schedule the scheduler can't run as chosen: monthly,
+ * or a calendar rule in a time zone it doesn't know (its own check). Only the
+ * rules the review writes as a calendar schedule (toScheduleSpec) name a time
+ * zone the scheduler reads.
+ */
+function requireSetupScheduleRunnable(choice: AgentSetupChoice): void {
+  const cadence = choice.when.kind === "schedule" ? choice.when.cadence : null;
+  if (!cadence) return;
+  const frequency = (cadence.rule as { frequency?: unknown } | null | undefined)?.frequency;
+  const problem =
+    frequency === "monthly"
+      ? MONTHLY_SCHEDULE_UNSUPPORTED
+      : CALENDAR_CADENCE_FREQUENCIES.has(frequency as string) &&
+          typeof cadence.timeZone === "string"
+        ? scheduledTaskTimeZoneProblem(cadence.timeZone)
+        : null;
+  if (problem) {
+    throw new ApiHttpError(422, { code: "validation_failed", message: problem, retryable: false });
+  }
+}
+
 /** A monthly setup: its saved choice, or the trigger sent with a day of month. */
 function monthlySetupTrigger(choice: AgentSetupChoice, trigger: Record<string, unknown>): boolean {
   const cadence = choice.when.kind === "schedule" ? choice.when.cadence : null;
@@ -1048,30 +1070,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
     }
     if (template) setupAgentRules(template, choice);
-    // A schedule whose time zone the scheduler can't use is refused here,
-    // with the scheduler's own check, rather than at Turn on. Only for the
-    // rules the review writes as a calendar schedule (toScheduleSpec): the
-    // scheduler reads no time zone for the others.
-    const cadence = choice.when.kind === "schedule" ? choice.when.cadence : null;
-    const rule = cadence?.rule as { frequency?: unknown } | null | undefined;
-    if (request.choice && cadence && rule?.frequency === "monthly") {
-      throw new ApiHttpError(422, {
-        code: "validation_failed",
-        message: MONTHLY_SCHEDULE_UNSUPPORTED,
-        retryable: false,
-      });
-    }
-    if (request.choice && cadence && CALENDAR_CADENCE_FREQUENCIES.has(rule?.frequency as string)) {
-      const timeZone = cadence.timeZone;
-      const problem = typeof timeZone === "string" ? scheduledTaskTimeZoneProblem(timeZone) : null;
-      if (problem) {
-        throw new ApiHttpError(422, {
-          code: "validation_failed",
-          message: problem,
-          retryable: false,
-        });
-      }
-    }
+    // A schedule the scheduler can't run as chosen is refused here, rather
+    // than at Turn on.
+    if (request.choice) requireSetupScheduleRunnable(choice);
     const next: AgentSetupRecord = {
       ...record,
       choice,
@@ -1140,6 +1141,10 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
     }
     if (record.activatedRevision === null) {
+      // Checked again before anything is added: a choice saved with the
+      // chat (not through the PUT) may name a schedule the scheduler can't
+      // run, and refused now, it can still be changed.
+      requireSetupScheduleRunnable(record.choice);
       setupAgentRules(template, record.choice);
       // Fix the choice: from here the agent and trigger come from it alone.
       const fixed = await saveSetup(

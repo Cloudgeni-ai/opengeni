@@ -1056,38 +1056,6 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(scheduleSyncs).toHaveLength(monthlySyncs);
     expect(await liveTasks(workspace)).toEqual([]);
-    // Saved as monthly before the check (or by a client that skipped it):
-    // refused at Turn on even when the trigger sent has no day of month.
-    const savedMonthly = await setupChat(workspace, alice, {
-      v: 1,
-      templateKey: "triage",
-      choice: {
-        when: {
-          kind: "schedule",
-          cadence: {
-            rule: { frequency: "monthly", dayOfMonth: 1, time: "09:00" },
-            timeZone: "Europe/Oslo",
-          },
-        },
-        tools: ["linear.app"],
-      },
-    });
-    const savedMonthlyTurnOn = await turnOnAndRun(workspace, alice, savedMonthly, {
-      expectedRevision: 0,
-      trigger: {
-        ...trigger,
-        schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 0 },
-      },
-    });
-    expect(savedMonthlyTurnOn.status, JSON.stringify(savedMonthlyTurnOn.json)).toBe(200);
-    expect(savedMonthlyTurnOn.json).toMatchObject({
-      triggerCreated: false,
-      triggerError: { code: "validation_failed" },
-      setup: { triggerAdded: false, triggerTaskId: null },
-    });
-    expect(scheduleSyncs).toHaveLength(monthlySyncs);
-    expect(await liveTasks(workspace)).toEqual([]);
-
     // A trigger built with it: not saved (nothing to register forever), and
     // the Turn on says why.
     const calendar = { type: "calendar", timeZone: "Europe/Osol", hour: 9, minute: 0 };
@@ -1129,6 +1097,74 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(runStarts.map((run) => run.taskId)).toEqual([id]);
     // Saved as the scheduler reads it.
     expect(await savedTask(id)).toMatchObject({ schedule: { timeZone: "Europe/Oslo" } });
+  });
+
+  test("a setup saved with a schedule the scheduler can't run is refused at Turn on before anything is added", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup saved schedule refused");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const daily = (timeZone: string) => ({
+      when: { kind: "schedule", cadence: { rule: { frequency: "daily" }, timeZone } },
+      tools: ["linear.app"],
+    });
+    // Saved with the chat (not through the PUT) as a schedule the scheduler
+    // can't run: Turn on refuses it before adding anything, so the choice
+    // can still be changed, and then it turns on.
+    for (const [cadence, named] of [
+      [
+        { rule: { frequency: "monthly", dayOfMonth: 1, time: "09:00" }, timeZone: "Europe/Oslo" },
+        "monthly",
+      ],
+      [{ rule: { frequency: "daily" }, timeZone: "Europe/Osol" }, "Europe/Osol"],
+    ] as const) {
+      const seeded = await setupChat(workspace, alice, {
+        v: 1,
+        templateKey: "triage",
+        choice: { when: { kind: "schedule", cadence }, tools: ["linear.app"] },
+      });
+      const seededPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${seeded}/agent-setup`;
+      const syncsBefore = scheduleSyncs.length;
+      const seededTurnOn = await turnOnAndRun(workspace, alice, seeded, {
+        expectedRevision: 0,
+        trigger: {
+          ...trigger,
+          schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 0 },
+        },
+      });
+      expect(seededTurnOn.status, JSON.stringify(seededTurnOn.json)).toBe(422);
+      expect(seededTurnOn.json.error).toMatchObject({
+        code: "validation_failed",
+        retryable: false,
+      });
+      expect(JSON.stringify(seededTurnOn.json)).toContain(named);
+      expect(scheduleSyncs).toHaveLength(syncsBefore);
+      const agents = await shared.admin<{ id: string }[]>`
+        select id::text from agents where id = ${agentSetupAgentId(seeded)}`;
+      expect(agents).toEqual([]);
+      expect((await call(alice, "GET", seededPath)).json.setup).toMatchObject({
+        revision: 0,
+        agentAdded: false,
+        triggerAdded: false,
+      });
+      // Changed: it turns on.
+      const changedChoice = await call(alice, "PUT", seededPath, {
+        expectedRevision: 0,
+        choice: daily("Europe/Oslo"),
+      });
+      expect(changedChoice.status, JSON.stringify(changedChoice.json)).toBe(200);
+      const on = await turnOnAndRun(workspace, alice, seeded, {
+        expectedRevision: changedChoice.json.setup.revision,
+        trigger,
+      });
+      expect(on.status, JSON.stringify(on.json)).toBe(200);
+      expect(on.json).toMatchObject({
+        agentCreated: true,
+        triggerCreated: true,
+        triggerError: null,
+        setup: { agentAdded: true, triggerTaskId: agentSetupTriggerTaskId(seeded) },
+      });
+    }
   });
 
   test("a schedule the scheduler can never accept reads as failed, isn't retried, and recovers once changed", async () => {

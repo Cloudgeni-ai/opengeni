@@ -1291,6 +1291,9 @@ routes in `apps/api/src/routes/agents.ts`.
   A monthly schedule can't be set up yet (a calendar schedule has no day of
   month): a monthly choice gets 422 `validation_failed`, and a trigger whose
   calendar schedule has `daysOfMonth` returns `triggerError` with nothing saved.
+  The first Turn on checks the saved choice the same way before adding
+  anything (a choice saved with the chat skips the PUT): it gets 422
+  `validation_failed`, nothing is added, and the choice can still be changed.
   `triggerError` means nothing was saved (permission, consent, a limit, an
   invalid trigger), and calling again retries it. If
   the agent can't be added (for example a repository the person can't
