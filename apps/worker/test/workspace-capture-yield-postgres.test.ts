@@ -313,6 +313,15 @@ async function updateSession(turn: Turn, change: Record<string, unknown>): Promi
   });
 }
 
+async function setQuestionDeadline(turn: Turn, expiresAt: Date): Promise<void> {
+  await fixture.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update session_human_input_requests set expires_at = ${expiresAt}
+      where workspace_id = ${turn.workspaceId} and session_id = ${turn.sessionId}
+        and status = 'pending'`;
+  });
+}
+
 /** A background command the turn started; returns a function that finishes it. */
 async function startBackgroundCommand(turn: Turn): Promise<() => Promise<void>> {
   const command = {
@@ -399,7 +408,7 @@ async function addChildUpdate(
 
 /** Runs the turn-end capture as finalization does, with a stub that blocks
  * until it is told to stop or `blockMs` passes. */
-async function captureAtTurnEnd(turn: Turn, blockMs: number) {
+async function captureAtTurnEnd(turn: Turn, blockMs: number, onStart?: () => void) {
   const startedAt = performance.now();
   let yielded = false;
   await captureWhileIdle({
@@ -409,6 +418,7 @@ async function captureAtTurnEnd(turn: Turn, blockMs: number) {
     }),
     capture: (signal) =>
       new Promise<void>((resolve) => {
+        onStart?.();
         const onAbort = () => {
           yielded = true;
           clearTimeout(timer);
@@ -433,6 +443,26 @@ async function arriveDuringCapture(turn: Turn, arrive: () => Promise<void>) {
   const arrivedAt = performance.now();
   const { yielded } = await capture;
   return { yielded, afterArrivalMs: performance.now() - arrivedAt };
+}
+
+/** Starts the capture while the deadline is still distant, then sets it
+ * `leadMs` ahead once the capture runs, so setup time cannot move it;
+ * resolves with when the capture yielded relative to that deadline. */
+async function deadlineDuringCapture(
+  turn: Turn,
+  setDeadline: (at: Date) => Promise<void>,
+  leadMs: number,
+) {
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const capture = captureAtTurnEnd(turn, 20_000, started);
+  await running;
+  const deadline = new Date(Date.now() + leadMs);
+  await setDeadline(deadline);
+  const { yielded } = await capture;
+  return { yielded, afterDeadlineMs: Date.now() - deadline.getTime() };
 }
 
 describe("the turn-end capture yields when the next turn would start", () => {
@@ -523,14 +553,13 @@ describe("the turn-end capture yields when the next turn would start", () => {
 
   test("a question whose deadline passes during the capture stops it", async () => {
     const turn = await runningTurn();
-    const expiresAt = new Date(Date.now() + 1_500);
-    await askPerson(turn, { expiresAt });
-    const { yielded } = await captureAtTurnEnd(turn, 20_000);
-    // Measured from the deadline: the setup's own duration does not matter.
-    const afterDeadlineMs = Date.now() - expiresAt.getTime();
-    expect(yielded).toBe(true);
-    expect(afterDeadlineMs).toBeGreaterThanOrEqual(-50);
-    expect(afterDeadlineMs).toBeLessThan(1_000);
+    await askPerson(turn, { expiresAt: new Date(Date.now() + 60_000) });
+    // The deadline lands after the probe's 2s re-peek, so the remembered
+    // approval wait must be judged against the clock.
+    const result = await deadlineDuringCapture(turn, (at) => setQuestionDeadline(turn, at), 2_700);
+    expect(result.yielded).toBe(true);
+    expect(result.afterDeadlineMs).toBeGreaterThanOrEqual(-50);
+    expect(result.afterDeadlineMs).toBeLessThan(1_000);
   });
 
   test("a question whose deadline is still ahead does not stop the capture", async () => {
@@ -545,13 +574,14 @@ describe("the turn-end capture yields when the next turn would start", () => {
     const turn = await runningTurn();
     await waitForInput(turn);
     await completeTurn(turn);
-    const until = new Date(Date.now() + 1_000);
-    await updateSession(turn, { input_wait_until: until });
-    const { yielded } = await captureAtTurnEnd(turn, 20_000);
-    const afterDeadlineMs = Date.now() - until.getTime();
-    expect(yielded).toBe(true);
-    expect(afterDeadlineMs).toBeGreaterThanOrEqual(-50);
-    expect(afterDeadlineMs).toBeLessThan(1_000);
+    const result = await deadlineDuringCapture(
+      turn,
+      (at) => updateSession(turn, { input_wait_until: at }),
+      1_000,
+    );
+    expect(result.yielded).toBe(true);
+    expect(result.afterDeadlineMs).toBeGreaterThanOrEqual(-50);
+    expect(result.afterDeadlineMs).toBeLessThan(1_000);
   });
 
   test("a compaction request stops the capture", async () => {
