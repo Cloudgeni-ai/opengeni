@@ -921,6 +921,12 @@ export {
   type RoutingTransitionEvent,
 } from "./routing/routing-session";
 export {
+  runToolCallWithSandboxTiming,
+  takeToolCallSandboxTiming,
+  type ToolCallSandboxPhase,
+  type ToolCallSandboxTiming,
+} from "./routing/tool-call-sandbox-timing";
+export {
   DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
   DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES,
   DirectSandboxOperationBudget,
