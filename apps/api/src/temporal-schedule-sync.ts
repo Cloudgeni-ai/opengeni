@@ -61,14 +61,15 @@ export function isTemporalRefusedError(error: unknown): boolean {
 }
 
 /**
- * True when the schedule can never be written as it is: Temporal answered
- * INVALID_ARGUMENT, or building it threw a RangeError (a time zone this
- * runtime doesn't know, an invalid date), which the same input repeats.
+ * True when the schedule can't be written as it is: Temporal answered
+ * INVALID_ARGUMENT, or the writer already found it couldn't build the
+ * schedule (ScheduledTaskScheduleRejectedError). Other errors, including a
+ * RangeError from transport or storage code, are not read as this.
  */
 export function isTemporalScheduleRejectedError(error: unknown): boolean {
   if (temporalGrpcStatus(error) === REJECTED_GRPC_STATUS_CODE) return true;
   for (const record of nestedErrorRecords(error)) {
-    if (record instanceof RangeError) return true;
+    if (record instanceof ScheduledTaskScheduleRejectedError) return true;
   }
   return false;
 }
@@ -79,6 +80,7 @@ export function isTemporalScheduleRejectedError(error: unknown): boolean {
  * never be written as it is), or the error as is.
  */
 export function temporalScheduleWriteFailure(error: unknown): unknown {
+  if (error instanceof ScheduledTaskScheduleRejectedError) return error;
   if (isTemporalUnavailableError(error)) return new ScheduledTaskScheduleUnavailableError(error);
   if (isTemporalRefusedError(error)) return new ScheduledTaskScheduleRefusedError(error);
   if (isTemporalScheduleRejectedError(error)) return new ScheduledTaskScheduleRejectedError(error);

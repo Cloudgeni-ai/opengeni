@@ -25,7 +25,7 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { ScheduleNotFoundError, ServiceError } from "@temporalio/client";
-import { temporalScheduleSpec } from "../src/index";
+import { temporalScheduleOptions } from "../src/index";
 import { reconcileExhaustedScheduledTasks } from "../src/scheduled-task-lifecycle";
 import {
   createTemporalScheduleSynchronizer,
@@ -1133,9 +1133,16 @@ test.each(["create", "update"] as const)(
 test("a schedule Temporal can never accept, or that can't be built, is a rejection, not a retry", () => {
   const rejected = temporalScheduleWriteFailure(temporalRpcFailure("create", 3));
   expect(rejected).toBeInstanceOf(ScheduledTaskScheduleRejectedError);
-  expect(
-    temporalScheduleWriteFailure(new RangeError("Invalid time zone specified: Europe/Osol")),
-  ).toBeInstanceOf(ScheduledTaskScheduleRejectedError);
+  const unbuildable = new ScheduledTaskScheduleRejectedError(
+    new RangeError("Invalid time zone specified: Europe/Osol"),
+  );
+  expect(temporalScheduleWriteFailure(unbuildable)).toBe(unbuildable);
+  // A RangeError from anywhere else in the write (a buffer, transport or
+  // storage code) is not read as the schedule's fault.
+  const elsewhere = new RangeError('The value of "offset" is out of range.');
+  expect(temporalScheduleWriteFailure(elsewhere)).toBe(elsewhere);
+  const wrapped = new Error("write failed", { cause: elsewhere });
+  expect(temporalScheduleWriteFailure(wrapped)).toBe(wrapped);
   // Limits and an unreachable Temporal keep their own meaning; anything
   // else stays as it is (retried).
   expect(temporalScheduleWriteFailure(temporalRpcFailure("create", 8))).toBeInstanceOf(
@@ -1165,16 +1172,25 @@ test("the time zone check refuses every name the schedule can't be built with", 
     const problem = scheduledTaskTimeZoneProblem(timeZone);
     let built: unknown = null;
     try {
-      temporalScheduleSpec({ type: "calendar", timeZone, hour: 9, minute: 0 });
+      temporalScheduleOptions(
+        {
+          id: crypto.randomUUID(),
+          temporalScheduleId: "scheduled-task-zone-check",
+          schedule: { type: "calendar", timeZone, hour: 9, minute: 0 },
+          overlapPolicy: "buffer_one",
+          status: "active",
+        } as ScheduledTask,
+        "scheduled-tasks",
+        0,
+      );
     } catch (error) {
       built = error;
     }
     if (built !== null) {
       expect(problem, timeZone).toContain(timeZone);
       // What the scheduler would meet: a rejection, parked, not retried.
-      expect(temporalScheduleWriteFailure(built), timeZone).toBeInstanceOf(
-        ScheduledTaskScheduleRejectedError,
-      );
+      expect(built, timeZone).toBeInstanceOf(ScheduledTaskScheduleRejectedError);
+      expect(temporalScheduleWriteFailure(built), timeZone).toBe(built);
     }
     // Temporal reads zone names exactly as written: other letter case is refused too.
     if (timeZone.toLowerCase() === "europe/oslo" && timeZone !== "Europe/Oslo")
@@ -1224,8 +1240,8 @@ test("a kept create the scheduler can never accept is parked as failed until its
     db: client.db,
     withDeadline,
     upsert: async (current) => {
-      // As the real writer does: build the spec, then write it.
-      temporalScheduleSpec(current.schedule);
+      // As the real writer does: build the schedule, then write it.
+      temporalScheduleOptions(current, "scheduled-tasks", 0);
       installed.push(current.id);
     },
     remove: async () => {},
@@ -1316,6 +1332,50 @@ test("Temporal's INVALID_ARGUMENT on a kept create is parked; the pump parks one
   expect(errors).toEqual([]);
   expect(await outboxEntries(created.id)).toBe(1);
   expect(await pendingReconciliations(created.id)).toEqual([]);
+
+  // Tried again rarely, not never: after a day, then after about as long as
+  // it has waited, up to a week. A release that fixes a fault on our side
+  // so recovers it on its own.
+  const parkedFor = async () => {
+    const [row] = await shared.admin<{ hours: number }[]>`
+      select extract(epoch from next_attempt_at - now()) / 3600 as hours
+      from scheduled_task_schedule_outbox where task_id = ${created.id}`;
+    return Number(row!.hours);
+  };
+  expect(await parkedFor()).toBeGreaterThan(23);
+  expect(await parkedFor()).toBeLessThan(25);
+  for (const [waitedDays, parkedDays] of [
+    [3, 3],
+    [30, 7],
+  ] as const) {
+    await shared.admin`
+      update scheduled_task_schedule_outbox
+      set next_attempt_at = now(), created_at = now() - make_interval(days => ${waitedDays})
+      where task_id = ${created.id}`;
+    await reconcileExhaustedScheduledTasks({
+      db: client.db,
+      sync: (pending) => invalid.sync(pending),
+      observability,
+    });
+    expect(await parkedFor()).toBeGreaterThan(parkedDays * 24 - 1);
+    expect(await parkedFor()).toBeLessThan(parkedDays * 24 + 1);
+  }
+  expect(warnings).toHaveLength(3);
+  // Once the scheduler accepts it, the next try registers it.
+  await shared.admin`
+    update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${created.id}`;
+  const accepting = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {},
+    remove: async () => {},
+  });
+  await reconcileExhaustedScheduledTasks({
+    db: client.db,
+    sync: (pending) => accepting.sync(pending),
+    observability,
+  });
+  expect(await outboxEntries(created.id)).toBe(0);
 });
 
 test("a create Temporal can never accept, not kept, is undone and reported", async () => {

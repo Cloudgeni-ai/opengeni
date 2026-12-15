@@ -2,11 +2,15 @@ import { sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 
 /**
- * The attempt time of an entry the scheduler can never accept as written:
- * never due, and finite so queue wake hints and due-time reads stay ordinary
- * numbers on every PostgreSQL version.
+ * An entry the scheduler rejected is parked: tried again after a day, then
+ * after about as long again as it has waited (up to a week), so a schedule
+ * that only failed through a fault on our side (fixed by a release) recovers
+ * on its own without retrying every minute. Its own deferral is a minute, so
+ * an entry due more than this far ahead is a parked one.
  */
-export const PARKED_SCHEDULE_RECONCILIATION_AT = "9999-12-31T00:00:00Z";
+export const scheduleReconciliationParkedAfter = sql`now() + interval '1 hour'`;
+const scheduleReconciliationParkedUntil = sql`now() + least(
+  greatest(now() - created_at, interval '1 day'), interval '7 days')`;
 
 /** Identity-only system inventory; all mutation is tenant-scoped and rechecked. */
 export async function listExhaustedScheduledTasks(db: Database, limit = 32) {
@@ -140,7 +144,7 @@ export async function scheduledTaskScheduleRegistration(
   const [row] = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
     rawRows<{ parked: boolean }>(
       scopedDb,
-      sql`select next_attempt_at >= ${PARKED_SCHEDULE_RECONCILIATION_AT}::timestamptz as parked
+      sql`select next_attempt_at > ${scheduleReconciliationParkedAfter} as parked
         from scheduled_task_schedule_outbox
         where workspace_id = ${workspaceId} and task_id = ${taskId}`,
     ),
@@ -149,11 +153,12 @@ export async function scheduledTaskScheduleRegistration(
 }
 
 /**
- * Stop retrying an entry the scheduler can never accept as written. It stays,
- * never due, as the record that the task's schedule isn't registered. Any
- * change to the task's schedule or status queues it again (a new id, due
- * now), so a fix is tried at once. Matches only this entry: one queued since
- * by a newer write is left to be tried. True when this entry was parked.
+ * Stop retrying every minute an entry the scheduler rejected as written. It
+ * stays, as the record that the task's schedule isn't registered, and is
+ * tried again only rarely (scheduleReconciliationParkedUntil). Any change to
+ * the task's schedule or status queues it again (a new id, due now), so a
+ * fix is tried at once. Matches only this entry: one queued since by a newer
+ * write is left to be tried. True when this entry was parked.
  */
 export async function parkScheduledTaskScheduleReconciliation(
   db: Database,
@@ -164,7 +169,7 @@ export async function parkScheduledTaskScheduleReconciliation(
     rawRows<{ id: string }>(
       scopedDb,
       sql`update scheduled_task_schedule_outbox
-        set next_attempt_at = ${PARKED_SCHEDULE_RECONCILIATION_AT}::timestamptz
+        set next_attempt_at = ${scheduleReconciliationParkedUntil}
         where workspace_id = ${workspaceId} and id = ${id}
         returning id::text`,
     ),
