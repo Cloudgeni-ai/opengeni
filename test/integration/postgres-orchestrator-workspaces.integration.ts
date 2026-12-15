@@ -52,6 +52,7 @@ import {
 import { temporalOverlapPolicy, temporalScheduleSpec } from "../../apps/api/src/index";
 import {
   createOrchestratorWorkspaceRouting,
+  orchestratorRetainedRuns,
   startOrchestratorMigrationSweep,
 } from "@opengeni/orchestrator";
 import {
@@ -59,6 +60,12 @@ import {
   type ApiWorkflowClientBundle,
 } from "../../apps/api/src/orchestrator/workflow-client";
 import { createOrchestratorWorkerRuntime } from "../../apps/worker/src/orchestrator/runtime";
+import { openPostgresWorkerJobsInPlace } from "../../apps/worker/src/orchestrator/jobs/in-place";
+import { openPostgresWorkerJobs } from "../../apps/worker/src/orchestrator/jobs/worker-jobs";
+import {
+  createWorkerWorkflowStarts,
+  workspaceRoutedWorkerStarts,
+} from "../../apps/worker/src/workflow-starts";
 import { orchestratorTestBackend } from "./helpers/orchestrator";
 
 // Per-workspace engine selection (docs/postgres-orchestrator.md §3.1) with a
@@ -410,6 +417,108 @@ suite("per-workspace engine selection", () => {
       expect(lanesOpen).toBe(true);
     } finally {
       openLanes();
+      target.shutdown();
+      await running;
+      await runtime!.close();
+      await clearList();
+    }
+  }, 60_000);
+
+  // P3 follow-up of PR #8574: a worker whose engine started in place kept
+  // refusing a workspace on Postgres's starts while its job lanes, schedule
+  // tick or internal schedules failed to start, though its job starter was open.
+  test("a dormant worker whose job lanes fail to start still routes a workspace on Postgres's starts there", async () => {
+    const db = client!.db;
+    await clearList();
+    await shared!.admin.unsafe(
+      `delete from ${SCHEMA}.orchestrator_cutover_marker; delete from ${SCHEMA}.orchestrator_processes`,
+    );
+    const settings = testSettings({
+      dbSchema: SCHEMA,
+      orchestrator: "temporal",
+      orchestratorDrain: "auto",
+      temporalHost: temporalAddress,
+    });
+    const observability = {
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      setGauge: () => undefined,
+      incrementCounter: () => undefined,
+      observeHistogram: () => undefined,
+    };
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "control",
+      settings,
+      db,
+      markerRecheckMs: 100,
+    });
+    // The worker entry's wiring (apps/worker/src/index.ts), with lanes that
+    // keep failing to start.
+    let routed: ReturnType<typeof createWorkerWorkflowStarts> | undefined;
+    let runs = 0;
+    openPostgresWorkerJobsInPlace({
+      onActivated: (start) => runtime!.onActivated!(start),
+      open: async () =>
+        await openPostgresWorkerJobs({
+          settings,
+          engines: runtime!.engines,
+          db,
+          role: "control",
+          observability: observability as never,
+          routing: {
+            temporalWorkflow: temporal!.workflow as never,
+            primaryFor: (workspaceId) => runtime!.primaryFor(workspaceId),
+            listed: (workspaceId) => runtime!.listed(workspaceId),
+          },
+          runtime: { idlePollMs: 100, shutdownGraceMs: 1_000 },
+        }),
+      routed: (starts) => {
+        routed = starts;
+      },
+      run: async () => {
+        runs += 1;
+        throw new Error("job lanes not reachable");
+      },
+    });
+    const starts = workspaceRoutedWorkerStarts(
+      createWorkerWorkflowStarts(settings, temporal!.workflow),
+      () => routed,
+      (workspaceId) => runtime!.startsHeld!(workspaceId),
+    );
+    const target = runtime!.worker.runTarget({ activities: {} });
+    const running = target.run();
+    const listed = crypto.randomUUID();
+    try {
+      await requestOrchestratorWorkspaceEngine(operator!.db, {
+        workspaceId: listed,
+        engine: "postgres",
+      });
+      // Switched already (every process acknowledged it earlier): held here.
+      await shared!.admin.unsafe(
+        `update ${SCHEMA}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = $1::uuid`,
+        [listed],
+      );
+      await waitFor(() => runtime!.engines.postgres && runs >= 2, { timeoutMs: 15_000 });
+      expect(runtime!.startsHeld!(listed)).toBe(true);
+      const operationId = crypto.randomUUID();
+      expect(
+        await starts.startSessionTitleWorkflow!({
+          accountId: crypto.randomUUID(),
+          workspaceId: listed,
+          operationId,
+        }),
+      ).toBe("started");
+      // On the job engine, not Temporal.
+      expect(
+        await orchestratorRetainedRuns(db, SCHEMA)(`session-title:${operationId}`),
+      ).not.toBeNull();
+      const onTemporal = await temporal!.workflow
+        .getHandle(`session-title:${operationId}`)
+        .describe()
+        .catch((error: unknown) => error);
+      expect(onTemporal).toBeInstanceOf(WorkflowNotFoundError);
+    } finally {
       target.shutdown();
       await running;
       await runtime!.close();
