@@ -103,7 +103,27 @@ beforeAll(async () => {
       ],
     );
   }
-  await shared.admin.unsafe("vacuum analyze session_events");
+  // The page also reads sessions: its row-security check looks up the
+  // session's row once per row it reads. The inserts' triggers update both
+  // session rows every turn, which leaves 200 dead versions, and sessions has
+  // no statistics yet. Until a vacuum removes them, the planner checks each
+  // row through an index over the whole workspace and walks those versions,
+  // 16 to 33 blocks per row instead of 2; whether autovacuum had reached this
+  // database first decided the test. Vacuum and analyze both tables once no
+  // snapshot from before the last insert remains (autovacuum analyzes
+  // session_events while the inserts run), so every dead version goes.
+  const [{ marker }] = await shared.admin<{ marker: string }[]>`
+    select xid(pg_current_xact_id())::text as marker`;
+  for (let attempt = 0; ; attempt += 1) {
+    const [{ older }] = await shared.admin<{ older: number }[]>`
+      select count(*)::int as older from pg_stat_activity
+      where datname = current_database() and pid <> pg_backend_pid()
+        and age(backend_xmin) > age(${marker}::xid)`;
+    if (older === 0) break;
+    if (attempt === 600) throw new Error("A snapshot from the inserts was never released");
+    await Bun.sleep(100);
+  }
+  await shared.admin.unsafe("vacuum (analyze) session_events, sessions");
 }, 600_000);
 
 afterAll(async () => {
