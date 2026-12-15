@@ -436,7 +436,11 @@ import {
 } from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
-import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
+import {
+  SessionAvatar as SessionAvatarSchema,
+  type SessionAvatar,
+  StatelessModelUsage,
+} from "@opengeni/contracts";
 import {
   SessionLinkList as SessionLinkListSchema,
   SessionLink as SessionLinkSchema,
@@ -107678,7 +107682,20 @@ function mapGitHubInstallation(
 }
 
 function mapUsageEvent(row: typeof schema.usageEvents.$inferSelect): UsageEvent {
+  // Project only the settlement snapshot. Never return arbitrary caller
+  // context, decision-provider metadata or a second copy on a cap event.
+  const snapshot = row.initiatorContext?.statelessUsage;
+  const modelCall =
+    row.eventType === "model.cost" &&
+    row.sourceResourceType === "model_response" &&
+    row.sourceResourceId?.startsWith("model_call:") &&
+    !row.sessionId &&
+    snapshot &&
+    typeof snapshot === "object"
+      ? StatelessModelUsage.safeParse({ ...snapshot, model: row.initiatorContext.model })
+      : null;
   return {
+    ...(modelCall?.success ? { modelCall: modelCall.data } : {}),
     ...(typeof row.initiatorContext?.tenantLabel === "string"
       ? { tenantLabel: row.initiatorContext.tenantLabel }
       : {}),

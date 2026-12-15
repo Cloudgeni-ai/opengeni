@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import type {
   BillingOrigin,
   LatencyMode,
+  StatelessModelUsage,
   TurnInitiator,
   TurnInitiatorContext,
 } from "@opengeni/contracts";
@@ -91,6 +92,8 @@ export type ModelUsageSettlementInput = {
   /** Stateless caller provenance. Context labels never select a paying workspace. */
   initiator?: TurnInitiator;
   initiatorContext?: TurnInitiatorContext;
+  /** Opt in only for the single-call APIs. Session facts remain separate. */
+  statelessKind?: StatelessModelUsage["kind"];
   /** Product model id used for pricing and ledger attribution. */
   model: string;
   chargesOpenGeniCredits: boolean;
@@ -430,13 +433,29 @@ function settlementCharges(
         ? creditCostMicros > 0
           ? `credit:model_usage_debit:${sourceId}`
           : `usage:model.cost:${sourceId}`
-        : tokensKey),
+        : input.statelessKind
+          ? `usage:model.cost:${sourceId}`
+          : tokensKey),
   };
 }
 
-function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput) {
-  const normalizedUsage = input.normalizedUsage;
-  const usageContext = {
+type CostSource = Pick<
+  ModelUsageSettlementInput,
+  | "accountId"
+  | "workspaceId"
+  | "sourceId"
+  | "model"
+  | "statelessKind"
+  | "initiator"
+  | "initiatorContext"
+  | "sessionId"
+  | "turnId"
+  | "turnAttemptId"
+  | "processingResidency"
+>;
+
+function usageAttribution(input: CostSource) {
+  return {
     ...(input.initiator
       ? { initiator: input.initiator, initiatorContext: input.initiatorContext ?? {} }
       : {}),
@@ -445,6 +464,61 @@ function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput)
     ...(input.turnAttemptId ? { turnAttemptId: input.turnAttemptId } : {}),
     ...(input.processingResidency ? { processingResidency: input.processingResidency } : {}),
   };
+}
+
+// One idempotency key and one immutable source for both reporting and the
+// model charge. Never put provider cost in quantity or repeat the snapshot
+// on model.tokens, which measures only deployment-funded cap consumption.
+async function recordModelCost(
+  db: Database,
+  input: CostSource,
+  quantity: number,
+  pricing: ModelUsageBillingRecord | null,
+) {
+  const context = usageAttribution(input);
+  if (input.statelessKind && input.initiator) {
+    const usage = pricing?.normalizedUsage;
+    const statelessUsage: Omit<StatelessModelUsage, "model"> = {
+      kind: input.statelessKind,
+      inputTokens: usage?.telemetry.inputTokens ?? null,
+      outputTokens: usage?.telemetry.outputTokens ?? null,
+      cachedTokens: usage?.telemetry.cachedTokens ?? null,
+      cacheWriteTokens: usage?.telemetry.cacheWriteTokens ?? null,
+      reasoningTokens: usage?.telemetry.reasoningTokens ?? null,
+      totalTokens: usage?.totalTokens ?? null,
+      providerCostMicros: pricing?.estimatedProviderCostMicros ?? null,
+      costSource: !pricing?.pricingSource
+        ? null
+        : pricing.pricingSource === "gateway_reported"
+          ? "provider-reported"
+          : "estimate",
+    };
+    context.initiatorContext = { ...context.initiatorContext, model: input.model, statelessUsage };
+  }
+  await recordUsageEvent(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    eventType: "model.cost",
+    quantity,
+    unit: "usd_micros",
+    sourceResourceType: "model_response",
+    sourceResourceId: input.sourceId,
+    ...context,
+    idempotencyKey: `usage:model.cost:${input.sourceId}`,
+  });
+}
+
+/** Reporting only: no usage frame to settle and no evidence of provider cost. */
+export async function recordUnreportedModelCall(
+  db: Database,
+  input: CostSource & Required<Pick<CostSource, "statelessKind" | "initiator">>,
+): Promise<void> {
+  await recordModelCost(db, input, 0, null);
+}
+
+function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput) {
+  const normalizedUsage = input.normalizedUsage;
+  const usageContext = usageAttribution(input);
   const sanitizedUsage = sanitizedModelUsageInput(normalizedUsage);
   const inputTokens = sanitizedUsage.inputTokens ?? 0;
   const outputTokens = sanitizedUsage.outputTokens ?? 0;
@@ -739,17 +813,7 @@ export async function settleModelUsage(
         idempotencyKey: `usage:${eventType}:${input.sourceId}`,
       });
     }
-    await recordUsageEvent(db, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      eventType: "model.cost",
-      quantity: 0,
-      unit: "usd_micros",
-      sourceResourceType: "model_response",
-      sourceResourceId: input.sourceId,
-      ...usageContext,
-      idempotencyKey: `usage:model.cost:${input.sourceId}`,
-    });
+    await recordModelCost(db, input, 0, pricing.record);
     // The fee is planned in `settlementCharges`: explicit from the caller,
     // else the served route (the person's own API key, never their own
     // subscription or a deployment-funded free model).
@@ -797,6 +861,7 @@ export async function settleModelUsage(
     });
   };
   if (!charges.debits) {
+    if (input.statelessKind) await recordModelCost(db, input, 0, pricing.record);
     // Only a debiting deployment plans hosted searches.
     await settleHostedWebSearch();
     return {
@@ -814,17 +879,7 @@ export async function settleModelUsage(
     throw new Error(`Missing model pricing for ${input.model}`);
   }
   const costMicros = charges.creditCostMicros;
-  await recordUsageEvent(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    eventType: "model.cost",
-    quantity: costMicros,
-    unit: "usd_micros",
-    sourceResourceType: "model_response",
-    sourceResourceId: input.sourceId,
-    ...usageContext,
-    idempotencyKey: `usage:model.cost:${input.sourceId}`,
-  });
+  await recordModelCost(db, input, costMicros, pricing.record);
   if (costMicros > 0) {
     const result = await applyCreditDebitAfterUse(db, {
       accountId: input.accountId,

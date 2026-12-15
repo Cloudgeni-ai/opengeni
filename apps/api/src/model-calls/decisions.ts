@@ -112,6 +112,7 @@ export function createDecisionCallService(deps: {
           byok: false,
           billingOrigin: "api" as const,
           sourceId: `model_call:${input.requestId}`,
+          statelessKind: "decision" as const,
           processingResidency: sideFeatureProcessingResidency(settings, target),
           initiator: {
             kind:

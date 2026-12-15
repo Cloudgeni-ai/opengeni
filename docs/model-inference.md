@@ -139,6 +139,27 @@ must drain `routeDeps.decisions.flushUsage()` before closing their database.
 Abrupt process loss before persistence can lose a queued receipt: this is not a
 durable exactly-once queue. The response usage remains available to the caller.
 
+## Stateless usage events
+
+For new chat completions, embeddings and decisions, count the `model.cost`
+events with `modelCall` in the billing usage feed (`billing:read`). Each
+`sourceResourceId` identifies one response. Group by `tenantLabel` (optional),
+`modelCall.kind` and `modelCall.model`. The event's `quantity` is still the
+model credit charge in USD micros, often zero. A separate platform fee may
+apply. The `modelCall` fields are reporting only:
+
+- `inputTokens`, `outputTokens`, `totalTokens`, `cachedTokens`, `cacheWriteTokens`
+  and `reasoningTokens` are normalized counts. Missing counts are null.
+- `providerCostMicros` is the provider's reported amount (`costSource`:
+  `provider-reported`) or the deployment's price estimate at settlement
+  (`estimate`), in USD micros. Both are null when unknown. An estimate is
+  not an invoice. Do not add the separate decision provider-cost event again.
+
+`model.tokens` continues to count only usage subject to the deployment token
+cap. Older events have no snapshot; their original token counts and prices
+cannot be inferred from a zero charge. The recent billing endpoint returns
+at most 100 events, not a full historical export.
+
 ## Latency verification
 
 The opt-in API test measures end-to-end HTTP time minus provider time, with a real

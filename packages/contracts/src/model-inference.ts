@@ -6,6 +6,34 @@ import type {
   DecisionUsage,
 } from "./decision-types";
 
+// These labels go to the ledger, not the provider. Reject strings that
+// PostgreSQL JSON cannot store before dispatch, never during settlement.
+export const ModelCallTenantLabel = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine(
+    (value) => !value.includes("\u0000") && !/[\ud800-\udfff]/u.test(value),
+    "Expected a Unicode label without NUL",
+  );
+
+const Count = z.number().int().nonnegative().nullable();
+/** One reporting snapshot per stateless model.cost, independent of the charge. */
+export const StatelessModelUsage = z.object({
+  kind: z.enum(["chat", "embedding", "decision"]),
+  model: z.string(),
+  inputTokens: Count,
+  outputTokens: Count,
+  totalTokens: Count,
+  cachedTokens: Count,
+  cacheWriteTokens: Count,
+  reasoningTokens: Count,
+  /** USD micros. Null means unknown; estimates are not provider invoices. */
+  providerCostMicros: Count,
+  costSource: z.enum(["estimate", "provider-reported"]).nullable(),
+});
+export type StatelessModelUsage = z.infer<typeof StatelessModelUsage>;
+
 const Instructions = z.union([z.string(), z.record(z.string(), z.unknown()), z.array(z.unknown())]);
 const Question = z.discriminatedUnion("type", [
   z
@@ -115,7 +143,7 @@ const Assets = z
 /** No model/credential override: these endpoints use the deployment's configured categories. */
 export const ModelDecisionRequest = z
   .object({
-    tenantLabel: z.string().min(1).max(256).optional(),
+    tenantLabel: ModelCallTenantLabel.optional(),
     input: z.unknown().refine((value) => value !== undefined, "input is required"),
     questions: z
       .record(z.string().min(1), Question)
@@ -185,7 +213,7 @@ export const ModelEmbeddingRequest = z
     dimensions: z.number().int().positive().optional(),
     encoding_format: z.enum(["float", "base64"]).optional(),
     /** Reporting only: never changes caller identity, workspace or funding. */
-    tenantLabel: z.string().min(1).max(256).optional(),
+    tenantLabel: ModelCallTenantLabel.optional(),
   })
   .superRefine((request, ctx) => {
     const inputs = typeof request.input === "string" ? [request.input] : request.input;
