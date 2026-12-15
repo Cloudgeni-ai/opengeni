@@ -156,6 +156,26 @@ describe("repositories a message names", () => {
         )
       ).map((r) => r.ref),
     ).toEqual(["release!"]);
+    // Regression (workspace review): a quoted link without a scheme keeps a
+    // branch's parentheses.
+    expect(
+      (
+        await select(
+          'Inspect "github.com/codefreezefi/registration/tree/feature(foo)"',
+          [],
+          deps(["feature", "feature(foo)"]),
+        )
+      ).map((r) => r.ref),
+    ).toEqual(["feature(foo)"]);
+    // Regression (workspace review): a long destination doesn't hide the
+    // link right after it.
+    expect(
+      (
+        await select(
+          `[compare](https://example.test/compare?state=${"x".repeat(2_050)}),https://github.com/codefreezefi/registration`,
+        )
+      ).map((r) => r.mountPath),
+    ).toEqual(["repos/github.com/codefreezefi/registration"]);
     // Regression (workspace review): a link the length limit would cut
     // attaches nothing, not the shorter branch.
     const cut = "https://github.com/codefreezefi/registration/tree/release";

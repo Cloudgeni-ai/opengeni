@@ -160,18 +160,22 @@ const CODE_OR_QUOTE = /```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]+`|^[ \t]*>[^\n]*/gm
 // Only the start of a long text is read: a person names repositories early,
 // and at most a few are used.
 const MAX_SCANNED_TEXT = 65_536;
-// Where a link's opener closes is looked for this far at most; a longer
-// link reads as one in prose.
+// A link opened by a bracket or quote that doesn't close within this many
+// characters, in a longer whitespace-free run, names nothing. A link without
+// a scheme is looked for its closer this far at most.
 const MAX_CLOSED_LINK = 2_048;
 
 /**
  * Where the link at `from` ends when its opener closes with `closer`, looking
- * before `to`; -1 when it doesn't close there. Nested pairs of `(` count.
+ * before `to` and before whitespace; -1 when it doesn't close there. Nested
+ * pairs of `(` count.
  */
 function closingIndex(text: string, from: number, to: number, closer: string): number {
   let depth = 0;
   for (let index = from; index < to; index += 1) {
     const char = text[index];
+    const code = text.charCodeAt(index);
+    if ((code <= 32 || code >= 127) && /\s/u.test(char!)) return -1;
     if (closer !== ")") {
       if (char === closer) return index;
     } else if (char === "(") depth += 1;
@@ -229,10 +233,10 @@ export function githubRepositoryReferencesInText(
         runStart = at;
         runStop = runEnd.lastIndex;
       }
-      const stop = Math.min(runStop, at + MAX_CLOSED_LINK);
-      const index = closingIndex(text, at, stop, closer);
-      if (index < 0 && runStop > stop) {
-        // Too long to find where it closes: nothing in it names a repository.
+      // Scanning resumes after the closer (or the run), so the search stays linear.
+      const index = closingIndex(text, at, runStop, closer);
+      if (index < 0 && runStop - at > MAX_CLOSED_LINK) {
+        // A long run its opener never closes: nothing in it names a repository.
         mark(taken, at, runStop);
         urls.lastIndex = runStop;
         continue;
@@ -266,12 +270,16 @@ export function githubRepositoryReferencesInText(
   for (const match of text.matchAll(LINK_IN_TEXT)) {
     const at = match.index ?? 0;
     if (taken[at]) continue;
-    mark(taken, at, at + match[0].length);
-    // A link its opener closes right after it (`"github.com/o/r/tree/x!"`) is
-    // read as closed.
+    // A link its opener closes (`"github.com/o/r/tree/feature(x)!"`) is read
+    // whole up to the closer, as a link with a scheme is.
     const closer = LINK_CLOSERS[text[at - 1] ?? ""];
-    const closed = closer !== undefined && text[at + match[0].length] === closer;
-    add(at, parseGitHubRepositoryReference(withoutTrailingPunctuation(match[0], closed)));
+    let index = -1;
+    if (closer !== undefined) {
+      index = closingIndex(text, at, Math.min(text.length, at + MAX_CLOSED_LINK), closer);
+    }
+    const link = index < 0 ? match[0] : text.slice(at, index);
+    mark(taken, at, at + link.length);
+    add(at, parseGitHubRepositoryReference(withoutTrailingPunctuation(link, index >= 0)));
   }
   for (const match of text.matchAll(SSH_IN_TEXT)) {
     const at = match.index ?? 0;

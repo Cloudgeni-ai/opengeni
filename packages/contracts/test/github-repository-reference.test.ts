@@ -225,6 +225,20 @@ describe("githubRepositoryReferencesInText", () => {
         10,
       ),
     ).toEqual([]);
+    // Right after a long destination, a link joined by a comma is still read.
+    expect(
+      githubRepositoryReferencesInText(
+        `[compare](https://example.test/compare?state=${"x".repeat(2_050)}),https://github.com/acme/widget`,
+        10,
+      ).map((r) => r.key),
+    ).toEqual(["acme/widget"]);
+    // A quoted link without a scheme is read whole up to its closer.
+    expect(
+      githubRepositoryReferencesInText(
+        'Inspect "github.com/acme/widget/tree/feature(foo)"',
+        10,
+      ).map((r) => r.tree),
+    ).toEqual(["feature(foo)"]);
     // A branch with parentheses keeps them inside a Markdown destination.
     expect(
       githubRepositoryReferencesInText(
@@ -288,6 +302,7 @@ describe("githubRepositoryReferencesInText", () => {
       "(https://e.example/a)".repeat(50_000),
       "https://e.example/a,".repeat(50_000),
       "(https://e.example/a,".repeat(50_000),
+      '"github.com/a/b(x'.repeat(60_000),
       `https://e.example/${".".repeat(1_000_000)}x`,
       `[x](https://e.example/${"(".repeat(1_000_000)}`,
     ];
