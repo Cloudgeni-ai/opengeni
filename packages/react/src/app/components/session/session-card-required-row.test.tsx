@@ -15,7 +15,8 @@ import type { ChatSendContext } from "../capabilities/session-github-repositorie
 GlobalRegistrator.register({ url: "https://app.opengeni.test/workspaces/w/sessions/s" });
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
-const { CARD_ADDED_MESSAGE, SessionCardRequiredRow } = await import("./session-card-required-row");
+const { CARD_ADDED_MESSAGE, SessionCardContinue, SessionCardRequiredRow } =
+  await import("./session-card-required-row");
 afterAll(() => {
   GlobalRegistrator.unregister();
 });
@@ -35,7 +36,8 @@ const client = {
   getBillingCardVerification,
   createBillingCardVerificationSession,
   sendMessage,
-} as unknown as Parameters<typeof SessionCardRequiredRow>[0]["client"];
+} as unknown as Parameters<typeof SessionCardRequiredRow>[0]["client"] &
+  Parameters<typeof SessionCardContinue>[0]["client"];
 let chat: ChatSendContext = { blocked: null, awaitingHuman: false, extras: { model: "m" } };
 
 beforeEach(() => {
@@ -52,19 +54,33 @@ beforeEach(() => {
   chat = { blocked: null, awaitingHuman: false, extras: { model: "m" } };
 });
 
-async function render(canMessage = true) {
+/**
+ * A chat as its page shows it: the pane's continue step, and the refused
+ * step's row unless the page left that step out (`steps: 0`, as a chat opened
+ * again after its turn settled does).
+ */
+async function render(canMessage = true, steps = 1) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => {
     root.render(
-      <SessionCardRequiredRow
-        client={client}
-        accountId={accountId}
-        workspaceId={workspaceId}
-        sessionId={sessionId}
-        canMessage={canMessage}
-        sendContext={() => chat}
-      />,
+      <>
+        {Array.from({ length: steps }, (_, step) => (
+          <SessionCardRequiredRow
+            key={step}
+            client={client}
+            accountId={accountId}
+            sessionId={sessionId}
+          />
+        ))}
+        <SessionCardContinue
+          client={client}
+          workspaceId={workspaceId}
+          sessionId={sessionId}
+          canMessage={canMessage}
+          sendContext={() => chat}
+        />
+      </>,
     );
   });
   return { host, root };
@@ -392,12 +408,26 @@ test("a reload after a refused send offers Continue, built anew under the same i
   await act(async () => root.unmount());
 });
 
-test("two refused steps in one chat continue it once, from one of them", async () => {
+test("two refused steps in one chat continue it once", async () => {
   await chatCheckout(sessionId, true);
   sendMessage.mockImplementationOnce(async () => {
     throw new Error("offline");
   });
   status = { ...status, verified: true };
+  const { host, root } = await render(true, 2);
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  expect(host.querySelectorAll("[data-og-card-required='done']")).toHaveLength(2);
+  expect([...host.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+    "Continue",
+  ]);
+  await act(async () => root.unmount());
+});
+
+test("the same chat shown twice on a page continues once, from one of them", async () => {
+  await chatCheckout(sessionId, true);
+  sendMessage.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
   const first = await render();
   const second = await render();
   expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -405,6 +435,57 @@ test("two refused steps in one chat continue it once, from one of them", async (
   expect(second.host.querySelector("button")).toBeNull();
   await act(async () => first.root.unmount());
   await act(async () => second.root.unmount());
+});
+
+test("a chat opened again without its refused step still continues by itself", async () => {
+  // The turn settled before the person came back: the page shows no refused
+  // step, so no row is there to continue the chat.
+  const attempt = await chatCheckout(sessionId, true);
+  const { host, root } = await render(true, 0);
+  expect(host.querySelector("[data-og-card-required]")).toBeNull();
+  expect(sendMessage.mock.calls).toEqual([
+    [workspaceId, sessionId, { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: attempt }],
+  ]);
+  // Sent: nothing is left to show.
+  expect(host.textContent).toBe("");
+  await act(async () => root.unmount());
+});
+
+test("a chat opened again without its refused step hears the return confirmed", async () => {
+  const attempt = await chatCheckout(sessionId, null);
+  const { host, root } = await render(true, 0);
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(host.textContent).toBe("");
+  await act(async () => {
+    settleCardContinue(attempt, true);
+    window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
+  });
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  await act(async () => root.unmount());
+});
+
+test("a chat opened again without its refused step offers a saved Continue", async () => {
+  const attempt = await chatCheckout(sessionId, true);
+  sendMessage.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  const before = await render(true, 0);
+  expect(before.host.textContent).toContain("Couldn't continue.");
+  await act(async () => before.root.unmount());
+  // Opened again: Continue is offered with the request as it was sent.
+  const { host, root } = await render(true, 0);
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain("Card added");
+  const button = host.querySelector("button");
+  expect(button?.textContent).toBe("Continue");
+  await act(async () => button?.click());
+  expect(sendMessage.mock.calls.at(-1)).toEqual([
+    workspaceId,
+    sessionId,
+    { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: attempt },
+  ]);
+  expect(host.textContent).toBe("");
+  await act(async () => root.unmount());
 });
 
 test("a send the server refused is retried with what a Send carries now, under the same id", async () => {

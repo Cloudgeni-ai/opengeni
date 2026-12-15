@@ -56,7 +56,10 @@ import type {
   AuthNeededRecoveryResult,
 } from "../../components/auth-needed-row";
 import { FailureRecoveryBoundary } from "../components/session/failure-recovery-boundary";
-import { SessionCardRequiredRow } from "../components/session/session-card-required-row";
+import {
+  SessionCardContinue,
+  SessionCardRequiredRow,
+} from "../components/session/session-card-required-row";
 import { CardRequiredPresentationProvider } from "../../timeline/card-required-row";
 import { useMessageSenderRenderer } from "../components/session/message-senders";
 import {
@@ -3929,22 +3932,24 @@ function SessionChatPane(props: {
         <SessionCardRequiredRow
           client={context.client}
           accountId={workspaceAccountId}
-          workspaceId={props.session.workspaceId}
           sessionId={props.session.id}
-          canMessage={canControlSession}
-          sendContext={readChatSendContext}
         />
       ) : null,
-    [
-      showPurchasePrompts,
-      context.client,
-      workspaceAccountId,
-      props.session.workspaceId,
-      props.session.id,
-      canControlSession,
-      readChatSendContext,
-    ],
+    [showPurchasePrompts, context.client, workspaceAccountId, props.session.id],
   );
+  // The card added from this chat is verified: the chat continues from here,
+  // whether or not the refused step is on the page (a chat opened again on the
+  // way back from adding the card may not show it).
+  const cardContinue = showPurchasePrompts ? (
+    <SessionCardContinue
+      key={props.session.id}
+      client={context.client}
+      workspaceId={props.session.workspaceId}
+      sessionId={props.session.id}
+      canMessage={canControlSession && !terminal}
+      sendContext={readChatSendContext}
+    />
+  ) : null;
   const composerPolicyValid = Boolean(
     composerPolicy &&
     (catalogComboValid || (matchesFrozenSessionPolicy && !composerModelUnavailable)),
@@ -5085,6 +5090,7 @@ function SessionChatPane(props: {
                                   {/* Recovery follows the failed request, only in the latest history window.
                         Credit exhaustion also surfaces on idle sessions. */}
                                   {failureRecovery}
+                                  {cardContinue}
                                   {/* The pause's other approvals stay up while a decision
                         resumes the turn: deciding them never waits for it. */}
                                   {pinnedConnectionCard ? (

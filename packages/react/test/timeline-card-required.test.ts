@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { SESSION_EVENT_STEP_TYPES } from "@opengeni/contracts";
 import type { SessionEvent } from "@opengeni/sdk";
 import { buildTimeline, groupTimeline } from "../src/timeline/projection";
 import { cardRequiredFromToolOutput } from "../src/timeline/card-required";
@@ -75,6 +76,21 @@ describe("card required timeline notice", () => {
         group.kind === "item" ? group.item.kind : group.kind,
       ),
     ).toEqual(["user-message", "turn", "notice", "agent-message"]);
+  });
+
+  test("a settled turn read as conversation history has no refused step to show", () => {
+    // A chat opened again reads its settled turns without their steps, so the
+    // notice (and the Add a card row it draws) is not there: continuing the
+    // chat after the card is added belongs to the chat pane, not to that row.
+    const steps: readonly string[] = SESSION_EVENT_STEP_TYPES;
+    const history = [
+      event("user.message", { text: "Open the pricing page and take a screenshot" }),
+      ...refusedOpen("call-1"),
+      event("agent.message.completed", { text: "Please add a card with the prompt above." }),
+      event("turn.completed", {}),
+    ].filter((entry) => !steps.includes(entry.type));
+    const items = buildTimeline(englishText, history);
+    expect(items.some((item) => item.kind === "notice")).toBe(false);
   });
 
   test("a later turn refused again gets its own notice; other failures get none", () => {

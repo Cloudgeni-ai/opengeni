@@ -578,7 +578,10 @@ failed send or a reload the chat offers Continue with that same request
 instead of losing it or sending a second one. A verified checkout nobody
 acted on lapses half an hour after it was verified. The chat's own verified
 return is enough for it to continue: a card status read that fails
-afterwards changes nothing. A host that shows no purchase prompts only says the sandbox is
+afterwards changes nothing. The chat itself continues, not the refused
+step's row: a chat opened again after its turn settled reads that turn
+without its steps and may not show the row, and it still sends the message
+(or offers the saved Continue) at the end of the conversation. A host that shows no purchase prompts only says the sandbox is
 unavailable.
 
 An agent acting as the owner (an app action the owner approves in a chat, or

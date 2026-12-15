@@ -17,9 +17,8 @@ import {
 import { AddCardButton } from "../add-card-button";
 import type { ChatSendContext } from "../capabilities/session-github-repositories";
 
-// One row continues a chat: with several refused steps on the page, the
-// others stay as they are.
-const continuingRows = new Map<string, symbol>();
+// One pane continues a chat, however many show it.
+const continuingPanes = new Map<string, symbol>();
 
 /** What the person's chat sends once their card is verified. */
 export const CARD_ADDED_MESSAGE = "I added a card. Please continue.";
@@ -27,14 +26,13 @@ export const CARD_ADDED_MESSAGE = "I added a card. Please continue.";
 type SendClient = Pick<ChatClient<OpenGeniBrowserClient>, "sendMessage">;
 
 /**
- * The step a person takes when the agent could not start a sandbox or browser
- * for a missing verified card: Add a card, at the place it was refused. The
- * card is verified when they return from adding it, and the chat they added it
- * from then continues by itself.
+ * Continues a chat once the card its person added from it is verified. It
+ * belongs to the chat, not to the refused step: a chat opened again (as on the
+ * way back from adding the card) may not show that step at all. Shows nothing
+ * unless continuing needs the person: then Continue, with the same message.
  */
-export function SessionCardRequiredRow(props: {
-  client: (CardVerificationClient & SendClient) | null | undefined;
-  accountId: string | null | undefined;
+export function SessionCardContinue(props: {
+  client: SendClient | null | undefined;
   workspaceId: string;
   sessionId: string;
   /** Whether this person may write in the chat. */
@@ -42,58 +40,30 @@ export function SessionCardRequiredRow(props: {
   /** What a composer Send would carry now, so continuing follows the same rules. */
   sendContext?: (() => ChatSendContext) | undefined;
 }) {
-  const { client, accountId, workspaceId, sessionId, canMessage, sendContext } = props;
-  const [status, setStatus] = useState<BillingCardVerificationStatus | null>(null);
+  const { client, workspaceId, sessionId, canMessage, sendContext } = props;
   const [continuing, setContinuing] = useState<"idle" | "sending" | "sent" | "offer">("idle");
   const [sendError, setSendError] = useState<string | null>(null);
 
-  // Raised each time this page hears a card was verified, so the row looks
-  // again for its own checkout's return even when its status did not change.
+  // Raised each time this page hears a card was verified, so the chat looks
+  // for its own checkout's return.
   const [heard, setHeard] = useState(0);
-  // This chat's own checkout returned verified: that is the card being there,
-  // whatever the status read below answers, or even if it fails.
-  const [verifiedHere, setVerifiedHere] = useState(() => cardVerifiedFromChat(sessionId));
   useEffect(() => {
-    if (!client || !accountId) return;
-    // Only the newest read counts: one started before the card was confirmed
-    // may answer after the one started by the confirmation.
-    let newest = 0;
-    let active = true;
-    const load = () => {
-      const read = ++newest;
-      client
-        .getBillingCardVerification({ accountId })
-        .then((next) => {
-          if (active && read === newest) setStatus(next);
-        })
-        .catch(() => {
-          // Unknown: the button below still asks, and setup explains a refusal.
-        });
-    };
-    const verified = () => {
-      setHeard((count) => count + 1);
-      if (cardVerifiedFromChat(sessionId)) setVerifiedHere(true);
-      load();
-    };
-    load();
+    const verified = () => setHeard((count) => count + 1);
     window.addEventListener(CARD_VERIFIED_EVENT, verified);
-    return () => {
-      active = false;
-      window.removeEventListener(CARD_VERIFIED_EVENT, verified);
-    };
-  }, [client, accountId, sessionId]);
+    return () => window.removeEventListener(CARD_VERIFIED_EVENT, verified);
+  }, []);
 
-  // The one message this row sends, kept whole (here and across a reload)
+  // The one message this chat sends, kept whole (here and across a reload)
   // until the server takes it: a retry after an unclear failure repeats the
   // same request, so the server never takes it twice.
   const request = useRef<SendMessageInput | null>(null);
   const eventId = useRef<string | null>(null);
-  const [row] = useState(() => Symbol("card-required-row"));
+  const [pane] = useState(() => Symbol("card-continue"));
   useEffect(
     () => () => {
-      if (continuingRows.get(sessionId) === row) continuingRows.delete(sessionId);
+      if (continuingPanes.get(sessionId) === pane) continuingPanes.delete(sessionId);
     },
-    [sessionId, row],
+    [sessionId, pane],
   );
   const sending = useRef(false);
   const sendContinue = useCallback(async () => {
@@ -130,17 +100,14 @@ export function SessionCardRequiredRow(props: {
     }
   }, [client, sendContext, sessionId, workspaceId]);
 
-  const verified = verifiedHere || status?.verified === true;
-  const done = verified || (status !== null && !status.required);
   useEffect(() => {
-    // Only a verified card continues the chat, and only after the checkout
-    // this chat started returned verified.
-    if (!verified || !canMessage) return;
+    // Only the checkout this chat started, returned verified, continues it.
+    if (!canMessage) return;
     const pending = pendingCardContinue(sessionId);
     if (!pending) return;
-    const continuingRow = continuingRows.get(sessionId) ?? row;
-    if (continuingRow !== row) return;
-    continuingRows.set(sessionId, row);
+    const continuingPane = continuingPanes.get(sessionId) ?? pane;
+    if (continuingPane !== pane) return;
+    continuingPanes.set(sessionId, pane);
     eventId.current = pending.attempt;
     if (pending.tried) {
       // A message was already tried (before a reload, or a moment ago): offer
@@ -156,7 +123,81 @@ export function SessionCardRequiredRow(props: {
       return;
     }
     void sendContinue();
-  }, [verified, heard, canMessage, sessionId, sendContext, sendContinue, row]);
+  }, [heard, canMessage, sessionId, sendContext, sendContinue, pane]);
+
+  if (!canMessage || continuing === "idle" || continuing === "sent") return null;
+  return (
+    <div
+      className="mb-2 flex items-start gap-2.5 rounded-og-md border border-og-status-waiting/35 bg-og-status-waiting/8 px-3.5 py-2.5 text-og-menu text-og-fg"
+      role="status"
+      data-og-card-continue={continuing}
+    >
+      <CheckIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-og-status-idle" />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">Card added</p>
+        {continuing === "sending" ? <p className="mt-0.5 text-og-fg-muted">Continuing…</p> : null}
+        {sendError ? (
+          <p className="mt-0.5 text-og-fg-muted">{`Couldn't continue. ${sendError}`}</p>
+        ) : null}
+        {continuing === "offer" ? (
+          <div className="mt-2">
+            <Button type="button" size="sm" onClick={() => void sendContinue()}>
+              Continue
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The step a person takes when the agent could not start a sandbox or browser
+ * for a missing verified card: Add a card, at the place it was refused. The
+ * card is verified when they return from adding it, and `SessionCardContinue`
+ * then continues the chat they added it from.
+ */
+export function SessionCardRequiredRow(props: {
+  client: CardVerificationClient | null | undefined;
+  accountId: string | null | undefined;
+  sessionId: string;
+}) {
+  const { client, accountId, sessionId } = props;
+  const [status, setStatus] = useState<BillingCardVerificationStatus | null>(null);
+  // This chat's own checkout returned verified: that is the card being there,
+  // whatever the status read below answers, or even if it fails.
+  const [verifiedHere, setVerifiedHere] = useState(() => cardVerifiedFromChat(sessionId));
+  useEffect(() => {
+    if (!client || !accountId) return;
+    // Only the newest read counts: one started before the card was confirmed
+    // may answer after the one started by the confirmation.
+    let newest = 0;
+    let active = true;
+    const load = () => {
+      const read = ++newest;
+      client
+        .getBillingCardVerification({ accountId })
+        .then((next) => {
+          if (active && read === newest) setStatus(next);
+        })
+        .catch(() => {
+          // Unknown: the button below still asks, and setup explains a refusal.
+        });
+    };
+    const verified = () => {
+      if (cardVerifiedFromChat(sessionId)) setVerifiedHere(true);
+      load();
+    };
+    load();
+    window.addEventListener(CARD_VERIFIED_EVENT, verified);
+    return () => {
+      active = false;
+      window.removeEventListener(CARD_VERIFIED_EVENT, verified);
+    };
+  }, [client, accountId, sessionId]);
+
+  const verified = verifiedHere || status?.verified === true;
+  const done = verified || (status !== null && !status.required);
 
   return (
     <div
@@ -171,22 +212,7 @@ export function SessionCardRequiredRow(props: {
       )}
       <div className="min-w-0 flex-1">
         {done ? (
-          <>
-            <p className="font-medium">{verified ? "Card added" : "A card is no longer needed"}</p>
-            {continuing === "sending" ? (
-              <p className="mt-0.5 text-og-fg-muted">Continuing…</p>
-            ) : null}
-            {sendError ? (
-              <p className="mt-0.5 text-og-fg-muted">{`Couldn't continue. ${sendError}`}</p>
-            ) : null}
-            {continuing === "offer" && canMessage ? (
-              <div className="mt-2">
-                <Button type="button" size="sm" onClick={() => void sendContinue()}>
-                  Continue
-                </Button>
-              </div>
-            ) : null}
-          </>
+          <p className="font-medium">{verified ? "Card added" : "A card is no longer needed"}</p>
         ) : (
           <>
             <p className="font-medium">Add a card to continue</p>
