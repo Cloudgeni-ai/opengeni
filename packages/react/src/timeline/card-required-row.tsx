@@ -1,4 +1,4 @@
-import { CreditCardIcon } from "lucide-react";
+import { CircleSlashIcon } from "lucide-react";
 import { createContext, useContext, type ReactNode } from "react";
 
 import { cn } from "../lib/cn";
@@ -49,7 +49,9 @@ export function CardRequiredRow({ item }: { item: NoticeItem }) {
       role="status"
       data-og-card-required=""
     >
-      <CreditCardIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-og-status-waiting" />
+      {/* Not the card glyph: this row offers no payment step, and that glyph
+          loads only with the payment surfaces, never with a chat. */}
+      <CircleSlashIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-og-status-waiting" />
       <p className="min-w-0 flex-1">{t("lib.format.sandboxUnavailableInApp")}</p>
     </div>
   );

@@ -598,13 +598,20 @@ const config = defineConfig({
             {
               // Credit balance events: the chat and the Usage page both listen.
               // Kept apart from the models UI so the chat doesn't load it.
-              // Add a card rides with them: the chat (its row, banner and
-              // dialog) and the Console's Billing page both offer it. Left to
-              // entry-aware grouping the button sat in a chat chunk, and the
-              // Console pages downloaded the chat (about 3 MB); a chunk of its
-              // own would add a file to every chat.
               name: "credit-balance-events",
-              test: /packages[\\/]react[\\/]src[\\/]app[\\/](?:lib[\\/]credit-balance-events|components[\\/](?:add-card-button|card-verification-row))\.tsx$/,
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]credit-balance-events\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Add a card: the chat's row, failed-turn banner and dialog,
+              // all loaded on demand, and the Console's Billing page offer
+              // it. Left to entry-aware grouping the button sat in a chat
+              // chunk, and the Console pages downloaded the chat (about
+              // 3 MB). A leaf of its own keeps the button, and the card glyph
+              // it draws, off a chat opened directly.
+              name: "add-card",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/](?:add-card-button|card-verification-row)\.tsx$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
