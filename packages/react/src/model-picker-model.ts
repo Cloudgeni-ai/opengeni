@@ -288,7 +288,8 @@ export function modelPickerMenuView<TIcon>(
   const currentId = selected?.id ?? props.model;
   // Older versions a newer selectable version replaces stay out of the list
   // (only rows marked for it), never the current choice.
-  const listed = newestVersionRows(rows, currentId, props.keepVisible);
+  const keepVisible = props.keepVisible?.map((id) => findPickerRow(rows, id)?.id ?? id);
+  const listed = newestVersionRows(rows, currentId, keepVisible);
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const filtered = listed.filter((row) => {
     const description = groupPresentationFor(props, row.billingClass)?.description;
