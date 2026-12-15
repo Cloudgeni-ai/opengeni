@@ -153,6 +153,8 @@ describe("signed-out homepage on the real app route", () => {
       text: (await signedOutHeading(page).innerText()).trim(),
       x: heading.x,
       y: heading.y,
+      // A narrower column re-wraps the headline even where x and y hold.
+      width: heading.width,
       height: heading.height,
       jobs: await page.locator("main ul li").count(),
     };
@@ -302,6 +304,7 @@ describe("signed-out homepage on the real app route", () => {
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       for (const [width, height] of [
+        [900, 800],
         [960, 720],
         [1280, 768],
         [1366, 768],
@@ -316,6 +319,14 @@ describe("signed-out homepage on the real app route", () => {
         const footer = page.locator("footer");
         expect(await footer.getByRole("link", { name: "Privacy" }).count()).toBe(1);
         expect(await footer.innerText()).not.toContain("Opengeni");
+        // The scrollbar gutters at the sides are the page's canvas, not the body behind it.
+        const scrollerBackground = await page.evaluate(
+          () =>
+            getComputedStyle(
+              document.querySelector("#signed-out-heading")!.closest(".overflow-y-auto")!,
+            ).backgroundColor,
+        );
+        expect(scrollerBackground).not.toBe("rgba(0, 0, 0, 0)");
         const signInPitch = await pitchBox(page);
         await page
           .locator("main div.grid.grid-cols-2 > button")

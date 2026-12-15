@@ -132,11 +132,12 @@ export function SignedOutPage({
   );
   const hasFooter = legal.length > 0 || Boolean(tagline);
   return (
-    // Once the column is centred, a classic scrollbar appearing for a taller
-    // form doesn't move the page sideways.
-    <div className="min-h-0 flex-1 overflow-y-auto min-[1041px]:[scrollbar-gutter:stable_both-edges]">
+    // A classic scrollbar appearing for a taller form neither narrows the page
+    // (re-wrapping the headline) nor, once the column is centred, moves it
+    // sideways. The scroller carries the page's canvas, so its gutters match.
+    <div className="og-page-glow min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] min-[1041px]:[scrollbar-gutter:stable_both-edges]">
       <div
-        className="og-page-glow flex min-h-full flex-col text-fg"
+        className="flex min-h-full flex-col text-fg"
         // On a wider screen the pitch is centred in the first screen below the
         // header, the two 2rem content insets, any footer (its fixed height)
         // and the desktop app's window bar, whatever the form's height.
