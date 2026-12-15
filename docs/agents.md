@@ -1278,7 +1278,15 @@ routes in `apps/api/src/routes/agents.ts`.
   `triggerTaskId` are read from that task itself. While its schedule is
   still being registered, the setup's `triggerPending` is true: the trigger
   is saved, the scheduler registers it automatically, and calling again
-  changes nothing.
+  changes nothing. When the scheduler can never accept the schedule as
+  written (Temporal rejects it as invalid, or it can't be built), the
+  setup's `triggerFailed` is true instead: the trigger is saved but won't
+  run, and it isn't retried until its schedule or status changes on its
+  page, which tries it again at once. A calendar time zone the scheduler
+  doesn't know is refused before anything is saved, with the scheduler's
+  own check: a choice whose schedule names one gets 422
+  `validation_failed`, and creating or editing any scheduled task with one
+  gets 422.
   `triggerError` means nothing was saved (permission, consent, a limit, an
   invalid trigger), and calling again retries it. If
   the agent can't be added (for example a repository the person can't

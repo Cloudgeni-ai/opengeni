@@ -336,6 +336,12 @@ export const AgentSetup = /* @__PURE__ */ defineSchema(() =>
      * retrying.
      */
     triggerPending: z.boolean().default(false),
+    /**
+     * Its trigger is saved but the scheduler can never accept its schedule as
+     * written, so it won't run and isn't retried. Changing its schedule (on
+     * its page) tries it again.
+     */
+    triggerFailed: z.boolean().default(false),
   }),
 );
 export type AgentSetup = z.output<typeof AgentSetup>;

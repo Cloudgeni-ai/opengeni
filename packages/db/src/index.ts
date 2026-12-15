@@ -72,7 +72,10 @@ import {
   syncGitHubEventRoutes,
   wakeScheduledTaskEventSubscriptions,
 } from "./event-triggers";
-import { enqueueScheduledTaskScheduleReconciliation } from "./scheduled-task-lifecycle";
+import {
+  enqueueScheduledTaskScheduleReconciliation,
+  PARKED_SCHEDULE_RECONCILIATION_AT,
+} from "./scheduled-task-lifecycle";
 import {
   ObsoleteScheduledTaskFire,
   requireCurrentScheduledTaskClock,
@@ -85,6 +88,8 @@ export {
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
   pendingScheduledTaskScheduleReconciliationId,
+  scheduledTaskScheduleRegistration,
+  parkScheduledTaskScheduleReconciliation,
   discardScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
@@ -23508,6 +23513,13 @@ export async function deleteScheduledTask(
               isNull(schema.scheduledTasks.deletedAt),
             ),
           );
+        // A schedule parked as never accepted is due again, so the pump
+        // settles the deleted task and drops its entry.
+        await tx.execute(
+          sql`update scheduled_task_schedule_outbox set next_attempt_at = now()
+            where workspace_id = ${workspaceId} and task_id = ${taskId}
+              and next_attempt_at >= ${PARKED_SCHEDULE_RECONCILIATION_AT}::timestamptz`,
+        );
       }
       const claimId = randomUUID();
       const [cleanup] = await tx

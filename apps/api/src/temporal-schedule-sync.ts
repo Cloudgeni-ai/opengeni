@@ -1,6 +1,7 @@
 import type { ScheduledTask } from "@opengeni/contracts";
 import {
   ScheduledTaskScheduleRefusedError,
+  ScheduledTaskScheduleRejectedError,
   ScheduledTaskScheduleUnavailableError,
   ScheduledTaskSyncError,
 } from "@opengeni/core";
@@ -32,6 +33,10 @@ const UNAVAILABLE_GRPC_STATUS_CODES = new Set([
 // is a definite rejection the caller is told about, never a silent retry.
 const REFUSED_GRPC_STATUS_CODE = 8;
 
+// INVALID_ARGUMENT: Temporal answered that it can never accept the request
+// as written. Retrying the same write fails the same way.
+const REJECTED_GRPC_STATUS_CODE = 3;
+
 function temporalGrpcStatus(error: unknown): number | null {
   for (const record of nestedErrorRecords(error)) {
     if (isGrpcServiceError(record)) return record.code;
@@ -56,12 +61,27 @@ export function isTemporalRefusedError(error: unknown): boolean {
 }
 
 /**
+ * True when the schedule can never be written as it is: Temporal answered
+ * INVALID_ARGUMENT, or building it threw a RangeError (a time zone this
+ * runtime doesn't know, an invalid date), which the same input repeats.
+ */
+export function isTemporalScheduleRejectedError(error: unknown): boolean {
+  if (temporalGrpcStatus(error) === REJECTED_GRPC_STATUS_CODE) return true;
+  for (const record of nestedErrorRecords(error)) {
+    if (record instanceof RangeError) return true;
+  }
+  return false;
+}
+
+/**
  * The schedule-write failure callers act on: unavailable (keep the saved
- * write and reconcile), refused (undo and tell the caller), or the error as is.
+ * write and reconcile), refused (undo and tell the caller), rejected (can
+ * never be written as it is), or the error as is.
  */
 export function temporalScheduleWriteFailure(error: unknown): unknown {
   if (isTemporalUnavailableError(error)) return new ScheduledTaskScheduleUnavailableError(error);
   if (isTemporalRefusedError(error)) return new ScheduledTaskScheduleRefusedError(error);
+  if (isTemporalScheduleRejectedError(error)) return new ScheduledTaskScheduleRejectedError(error);
   return error;
 }
 
