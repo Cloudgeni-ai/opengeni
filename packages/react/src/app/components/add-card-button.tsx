@@ -46,10 +46,16 @@ export function AddCardButton(props: {
         setBusy(true);
         startCardVerification(client, accountId, {
           continues: props.continues,
-        }).catch((error: unknown) => {
-          setBusy(false);
-          toast.error("Couldn't add a card", { description: userErrorText(error) });
-        });
+        }).then(
+          (opening) => {
+            // A later press took over: this button is ready again.
+            if (!opening) setBusy(false);
+          },
+          (error: unknown) => {
+            setBusy(false);
+            toast.error("Couldn't add a card", { description: userErrorText(error) });
+          },
+        );
       }}
     >
       {busy ? (

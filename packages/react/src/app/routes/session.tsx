@@ -56,10 +56,7 @@ import type {
   AuthNeededRecoveryResult,
 } from "../../components/auth-needed-row";
 import { FailureRecoveryBoundary } from "../components/session/failure-recovery-boundary";
-import {
-  SessionCardContinue,
-  SessionCardRequiredRow,
-} from "../components/session/session-card-required-row";
+import { useCardContinueWanted } from "../lib/card-verification";
 import { CardRequiredPresentationProvider } from "../../timeline/card-required-row";
 import { useMessageSenderRenderer } from "../components/session/message-senders";
 import {
@@ -495,6 +492,20 @@ const SubagentTree = lazy(() =>
 const LazyFailedSessionBanner = lazy(() =>
   import("../components/session/failed-session-banner").then((module) => ({
     default: module.FailedSessionBanner,
+  })),
+);
+
+// Only a chat refused for a missing card shows them (Add a card at the
+// refused step, and what continues the chat once the card is verified), so
+// they stay out of the direct session bundle.
+const LazySessionCardRequiredRow = lazy(() =>
+  import("../components/session/session-card-required-row").then((module) => ({
+    default: module.SessionCardRequiredRow,
+  })),
+);
+const LazySessionCardContinue = lazy(() =>
+  import("../components/session/session-card-required-row").then((module) => ({
+    default: module.SessionCardContinue,
   })),
 );
 
@@ -3927,30 +3938,49 @@ function SessionChatPane(props: {
   // The agent was refused for a missing verified card: Add a card at that
   // step. A host that shows no purchase prompts keeps the timeline's plain row.
   const renderCardRequired = useCallback(
-    () =>
-      showPurchasePrompts ? (
-        <SessionCardRequiredRow
-          client={context.client}
-          accountId={workspaceAccountId}
-          sessionId={props.session.id}
-        />
-      ) : null,
+    (item: { text: string }) => {
+      if (!showPurchasePrompts) return null;
+      // The plain notice shows while the row's chunk loads, or if it fails.
+      const plain = (
+        <p role="status" className="px-1.5 text-sm text-fg-muted">
+          {item.text}
+        </p>
+      );
+      return (
+        <FailureRecoveryBoundary key={props.session.id} fallback={plain}>
+          <Suspense fallback={plain}>
+            <LazySessionCardRequiredRow
+              client={context.client}
+              accountId={workspaceAccountId}
+              sessionId={props.session.id}
+            />
+          </Suspense>
+        </FailureRecoveryBoundary>
+      );
+    },
     [showPurchasePrompts, context.client, workspaceAccountId, props.session.id],
   );
   // The card added from this chat is verified: the chat continues from the
   // row above the composer, whatever the conversation shows (a chat opened
   // again on the way back from adding the card may not show the refused step,
-  // or anything at all).
-  const cardContinue = showPurchasePrompts ? (
-    <SessionCardContinue
-      key={props.session.id}
-      client={context.client}
-      workspaceId={props.session.workspaceId}
-      sessionId={props.session.id}
-      canMessage={canControlSession && !terminal}
-      sendContext={readChatSendContext}
-    />
-  ) : null;
+  // or anything at all). Loaded only for a chat that has something to
+  // continue.
+  const cardContinueWanted = useCardContinueWanted(props.session.id);
+  const cardContinue =
+    showPurchasePrompts && cardContinueWanted ? (
+      <FailureRecoveryBoundary key={props.session.id} fallback={null}>
+        <Suspense fallback={null}>
+          <LazySessionCardContinue
+            key={props.session.id}
+            client={context.client}
+            workspaceId={props.session.workspaceId}
+            sessionId={props.session.id}
+            canMessage={canControlSession && !terminal}
+            sendContext={readChatSendContext}
+          />
+        </Suspense>
+      </FailureRecoveryBoundary>
+    ) : null;
   const composerPolicyValid = Boolean(
     composerPolicy &&
     (catalogComboValid || (matchesFrozenSessionPolicy && !composerModelUnavailable)),

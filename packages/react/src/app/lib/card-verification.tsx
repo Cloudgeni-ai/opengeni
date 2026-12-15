@@ -7,7 +7,7 @@ import {
   SANDBOX_CARD_REQUIRED_CODE,
 } from "@opengeni/contracts";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { apiErrorFacts } from "../../ui/api-error";
 
@@ -75,19 +75,26 @@ export type CardContinueTarget =
   | { sessionId: string; by: "message" }
   | { sessionId: string; by: "retry"; failureEventId?: string | null | undefined };
 
+// The latest Add a card press in this tab, from a chat or from Billing: only
+// its checkout opens.
+let latestCardSetup: string | null = null;
+
 /**
  * Opens Stripe Checkout for the card in this tab. `continues` names the chat
  * that asked for the card and the way it continues by itself once this very
  * checkout returns verified. Any other start forgets an earlier chat's wish,
- * so only the latest press can continue one.
+ * so only the latest press can continue one, and only the latest press opens
+ * its checkout: resolves false, opening nothing, for a press a later one took
+ * over while it waited.
  */
 export async function startCardVerification(
   client: CardVerificationClient,
   accountId: string,
   options: { continues?: CardContinueTarget | undefined } = {},
-): Promise<void> {
+): Promise<boolean> {
   const href = window.location.href;
   const attempt = crypto.randomUUID();
+  latestCardSetup = attempt;
   const continues = options.continues;
   writeCardContinue(
     continues
@@ -109,8 +116,13 @@ export async function startCardVerification(
       successUrl: cardVerificationReturnUrl(href, accountId, "success", attempt),
       cancelUrl: cardVerificationReturnUrl(href, accountId, "cancelled", attempt),
     });
+    // A later press took over while this one waited: its checkout is the one
+    // the tab opens, and the one whose return continues anything.
+    if (latestCardSetup !== attempt) return false;
     window.location.assign(url);
+    return true;
   } catch (error) {
+    if (latestCardSetup !== attempt) return false;
     // Nothing was started, so nothing continues.
     settleCardContinue(attempt, false);
     throw error;
@@ -284,6 +296,25 @@ export function pendingCardContinue(
 }
 
 /**
+ * Whether this chat has had a continuation to act on since it was shown: a
+ * verified return of its own Add a card, or a message kept from an earlier
+ * try. Stays true once seen, so what continues the chat (loaded only then)
+ * stays up until the chat is left.
+ */
+export function useCardContinueWanted(sessionId: string): boolean {
+  const [wanted, setWanted] = useState(() => (pendingCardContinue(sessionId) ? sessionId : null));
+  useEffect(() => {
+    const look = () => {
+      if (pendingCardContinue(sessionId)) setWanted(sessionId);
+    };
+    look();
+    window.addEventListener(CARD_VERIFIED_EVENT, look);
+    return () => window.removeEventListener(CARD_VERIFIED_EVENT, look);
+  }, [sessionId]);
+  return wanted === sessionId;
+}
+
+/**
  * The row offered or started continuing under this press: keep the request
  * it sends (null: build it again) until `finishCardContinue`.
  */
@@ -423,13 +454,23 @@ type CardStatusQuery = {
   accountId: string;
   read: CardVerificationStatusRead;
   newest: number;
+  /** Whether the newest read is still on its way. */
+  reading: boolean;
+  /** When the newest answer arrived. */
+  answeredAt: number;
   listeners: Set<() => void>;
 };
+
+/** How long an answer is taken as current by something new that shows it. */
+export const CARD_STATUS_FRESH_MS = 10_000;
 
 // One status query per client and organization, shared by everything on the
 // page that shows it (a chat can hold many refused steps, each with its row
 // and button): one read when the first of them mounts, and one more each time
-// the page hears a card was verified. Kept only while something shows it.
+// the page hears a card was verified. A card can also be verified where this
+// page does not hear of it (another tab), so an answer that is no longer
+// fresh is read again, once, when something new shows it or the person comes
+// back to the page. Kept only while something shows it.
 const cardStatusQueries = new WeakMap<object, Map<string, CardStatusQuery>>();
 const shownCardStatusQueries = new Set<CardStatusQuery>();
 
@@ -437,8 +478,11 @@ function readCardStatus(query: CardStatusQuery): void {
   // Only the newest read counts: one started before the card was confirmed
   // may answer after the one started by the confirmation.
   const read = ++query.newest;
+  query.reading = true;
   const answer = (next: CardVerificationStatusRead) => {
     if (read !== query.newest) return;
+    query.reading = false;
+    query.answeredAt = Date.now();
     query.read = next;
     for (const listener of [...query.listeners]) listener();
   };
@@ -452,10 +496,30 @@ function readShownCardStatuses(): void {
   for (const query of [...shownCardStatusQueries]) readCardStatus(query);
 }
 
+/** Reads again an answer that is no longer fresh, unless a read is on its way. */
+function refreshCardStatus(query: CardStatusQuery): void {
+  if (query.reading || Date.now() - query.answeredAt < CARD_STATUS_FRESH_MS) return;
+  readCardStatus(query);
+}
+
+function refreshShownCardStatuses(): void {
+  if (document.visibilityState === "hidden") return;
+  for (const query of [...shownCardStatusQueries]) refreshCardStatus(query);
+}
+
+function watchCardStatuses(watch: boolean): void {
+  const change = watch ? "addEventListener" : "removeEventListener";
+  window[change](CARD_VERIFIED_EVENT, readShownCardStatuses);
+  window[change]("focus", refreshShownCardStatuses);
+  document[change]("visibilitychange", refreshShownCardStatuses);
+}
+
 /**
  * An organization's card status, read once for everything on the page that
- * shows it and again once whenever a card is verified. Unread without a
- * client or an organization.
+ * shows it, again once whenever a card is verified, and again once when an
+ * answer older than CARD_STATUS_FRESH_MS meets something new that shows it or
+ * the person coming back to the page. Unread without a client or an
+ * organization.
  */
 export function useCardVerificationStatus(
   client: Pick<CardVerificationClient, "getBillingCardVerification"> | null | undefined,
@@ -468,17 +532,28 @@ export function useCardVerificationStatus(
       if (!queries) cardStatusQueries.set(client, (queries = new Map()));
       let query = queries.get(accountId);
       if (!query) {
-        query = { client, accountId, read: UNREAD_CARD_STATUS, newest: 0, listeners: new Set() };
+        query = {
+          client,
+          accountId,
+          read: UNREAD_CARD_STATUS,
+          newest: 0,
+          reading: false,
+          answeredAt: 0,
+          listeners: new Set(),
+        };
         queries.set(accountId, query);
       }
       const shown = query;
       shown.listeners.add(listener);
       if (shown.listeners.size === 1) {
-        if (shownCardStatusQueries.size === 0) {
-          window.addEventListener(CARD_VERIFIED_EVENT, readShownCardStatuses);
-        }
+        if (shownCardStatusQueries.size === 0) watchCardStatuses(true);
         shownCardStatusQueries.add(shown);
         readCardStatus(shown);
+      } else {
+        // Something new shows a status others already do (another chat was
+        // opened beside this one): an old answer is read again, once for all
+        // that mount together.
+        refreshCardStatus(shown);
       }
       return () => {
         shown.listeners.delete(listener);
@@ -489,9 +564,7 @@ export function useCardVerificationStatus(
         if (cardStatusQueries.get(client)?.get(accountId) === shown) {
           cardStatusQueries.get(client)?.delete(accountId);
         }
-        if (shownCardStatusQueries.size === 0) {
-          window.removeEventListener(CARD_VERIFIED_EVENT, readShownCardStatuses);
-        }
+        if (shownCardStatusQueries.size === 0) watchCardStatuses(false);
       };
     },
     [client, accountId],

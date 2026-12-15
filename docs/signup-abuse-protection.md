@@ -567,7 +567,11 @@ refused result is one of the turn's steps, which a chat opened again after
 its turn settled reads without, so the event is what keeps Add a card there
 for someone who comes back before adding it. A page reads an organization's
 card status once for every prompt and button that shows it, and once more
-when a card is verified. Back from Stripe the card is confirmed without another
+when a card is verified; an answer older than ten seconds is read again,
+once, when another chat that shows it is opened or the person comes back
+to the page, since the card may have been verified in another tab. Of
+several Add a card presses still waiting on Stripe, only the latest opens
+its checkout. Back from Stripe the card is confirmed without another
 step, and the chat the person added it from continues by itself (it sends
 "I added a card. Please continue." once; a chat waiting on the person's own
 answer offers Continue instead). Each Add a card press names itself in its

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -6,7 +6,9 @@ import { createRoot } from "react-dom/client";
 import { OpenGeniApiError } from "@opengeni/sdk";
 
 import {
+  CARD_STATUS_FRESH_MS,
   CARD_VERIFIED_EVENT,
+  pendingCardContinue,
   settleCardContinue,
   startCardVerification,
 } from "../../lib/card-verification";
@@ -440,6 +442,123 @@ test("ten refused steps read the organization's card status once, and once more 
   const again = await render();
   expect(getBillingCardVerification).toHaveBeenCalledTimes(3);
   await act(async () => again.root.unmount());
+});
+
+test("a chat opened beside one that shows an old status reads it again, once", async () => {
+  const now = spyOn(Date, "now");
+  const start = 1_800_000_000_000;
+  now.mockImplementation(() => start);
+  try {
+    // A chat with a refused step stays open (a side pane).
+    const beside = await render();
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(1);
+    // Another chat opened right away takes the answer as it is.
+    const soon = await render(true, 10);
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(1);
+    await act(async () => soon.root.unmount());
+    // Later the card is verified where this page does not hear of it (another
+    // tab), and another chat with ten refused steps is opened.
+    now.mockImplementation(() => start + CARD_STATUS_FRESH_MS);
+    status = { ...status, verified: true };
+    const opened = await render(true, 10);
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(2);
+    expect(opened.host.querySelectorAll("[data-og-card-required='done']")).toHaveLength(10);
+    expect(beside.host.querySelectorAll("[data-og-card-required='done']")).toHaveLength(1);
+    await act(async () => opened.root.unmount());
+    await act(async () => beside.root.unmount());
+  } finally {
+    now.mockRestore();
+  }
+});
+
+test("coming back to the page reads an old status again, once", async () => {
+  const now = spyOn(Date, "now");
+  const start = 1_800_000_000_000;
+  now.mockImplementation(() => start);
+  try {
+    const { host, root } = await render(true, 10);
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(1);
+    // Back at once: the answer is still current.
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(1);
+    // Back after verifying the card in another tab.
+    now.mockImplementation(() => start + CARD_STATUS_FRESH_MS);
+    status = { ...status, verified: true };
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(2);
+    expect(host.querySelectorAll("[data-og-card-required='done']")).toHaveLength(10);
+    await act(async () => root.unmount());
+  } finally {
+    now.mockRestore();
+  }
+});
+
+test("of two Add a card presses still waiting, only the later one opens its checkout", async () => {
+  const opened = spyOn(window.location, "assign").mockImplementation(() => {});
+  try {
+    const answers: Array<(url: string) => void> = [];
+    createBillingCardVerificationSession.mockImplementation(
+      () => new Promise<{ url: string }>((resolve) => answers.push((url) => resolve({ url }))),
+    );
+    // Add a card on this chat's refused step, then, while Stripe is slow, on
+    // another chat's.
+    const other = "44444444-4444-4444-8444-444444444444";
+    const first = startCardVerification(client!, accountId, {
+      continues: { sessionId, by: "message" },
+    });
+    const second = startCardVerification(client!, accountId, {
+      continues: { sessionId: other, by: "message" },
+    });
+    const [firstPress, secondPress] = createBillingCardVerificationSession.mock.calls.map(
+      ([request]) => request.idempotencyKey,
+    );
+    // The earlier answer arrives, first or last: it opens nothing.
+    answers[0]!("https://checkout.stripe.test/c/first");
+    expect(await first).toBe(false);
+    expect(opened).not.toHaveBeenCalled();
+    answers[1]!("https://checkout.stripe.test/c/second");
+    expect(await second).toBe(true);
+    expect(opened.mock.calls).toEqual([["https://checkout.stripe.test/c/second"]]);
+    // Only the later press's return continues a chat: the one it was made in.
+    settleCardContinue(firstPress!, true);
+    expect(pendingCardContinue(sessionId)).toBeNull();
+    expect(pendingCardContinue(other)).toBeNull();
+    settleCardContinue(secondPress!, true);
+    expect(pendingCardContinue(sessionId)).toBeNull();
+    expect(pendingCardContinue(other)).toMatchObject({ attempt: secondPress, tried: false });
+  } finally {
+    opened.mockRestore();
+  }
+});
+
+test("a press taken over by Billing's own opens nothing, and its button is ready again", async () => {
+  const opened = spyOn(window.location, "assign").mockImplementation(() => {});
+  try {
+    const answers: Array<(url: string) => void> = [];
+    createBillingCardVerificationSession.mockImplementation(
+      () => new Promise<{ url: string }>((resolve) => answers.push((url) => resolve({ url }))),
+    );
+    const { host, root } = await render();
+    const button = host.querySelector("button")!;
+    await act(async () => button.click());
+    expect(button.disabled).toBe(true);
+    // Billing's Verify your card, pressed while the chat's own still waits.
+    const billing = startCardVerification(client!, accountId);
+    await act(async () => answers[0]!("https://checkout.stripe.test/c/chat"));
+    expect(opened).not.toHaveBeenCalled();
+    expect(host.querySelector("button")?.disabled).toBe(false);
+    answers[1]!("https://checkout.stripe.test/c/billing");
+    expect(await billing).toBe(true);
+    expect(opened.mock.calls).toEqual([["https://checkout.stripe.test/c/billing"]]);
+    await act(async () => root.unmount());
+  } finally {
+    opened.mockRestore();
+  }
 });
 
 test("the same chat shown twice on a page continues once, from one of them", async () => {
