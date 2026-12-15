@@ -3044,9 +3044,12 @@ export class ScheduledTaskScheduleRefusedError extends Error {
  * retried only rarely (a release may fix a fault on our side).
  */
 export class ScheduledTaskScheduleRejectedError extends Error {
-  constructor(cause: unknown) {
+  /** The schedule itself can't be built (not Temporal's own refusal of the write). */
+  readonly scheduleUnbuildable: boolean;
+  constructor(cause: unknown, options: { scheduleUnbuildable?: boolean } = {}) {
     super(errorMessage(cause), { cause });
     this.name = "ScheduledTaskScheduleRejectedError";
+    this.scheduleUnbuildable = options.scheduleUnbuildable ?? false;
   }
 }
 
@@ -3299,9 +3302,9 @@ export async function syncUpdatedScheduledTask(input: {
   // still undone on a refusal.
   const pauses = input.previous.task.status !== "paused" && input.task.status === "paused";
   // A change that leaves the schedule and status as they were (a rename, a
-  // new prompt) didn't cause a rejection of the schedule, which the
-  // scheduler already rejected before it: the change stands, and the
-  // schedule stays parked as failed until it's fixed.
+  // new prompt) can't have made the saved schedule unbuildable: it already
+  // was, so the change stands, and the schedule stays parked as failed until
+  // it's fixed. Temporal's own refusal of such a change is still undone.
   const scheduleKept =
     isDeepStrictEqual(input.previous.task.schedule, input.task.schedule) &&
     input.previous.task.status === input.task.status;
@@ -3313,7 +3316,10 @@ export async function syncUpdatedScheduledTask(input: {
           schedule = "pending";
           return null;
         }
-        if (error instanceof ScheduledTaskScheduleRejectedError && (pauses || scheduleKept)) {
+        if (
+          error instanceof ScheduledTaskScheduleRejectedError &&
+          (pauses || (scheduleKept && error.scheduleUnbuildable))
+        ) {
           const parked = await db
             .transaction((tx) =>
               parkScheduledTaskScheduleReconciliationOfTask(

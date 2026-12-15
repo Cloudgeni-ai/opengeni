@@ -637,7 +637,7 @@ export function orchestratedScheduleWriteFailure(
 ): unknown {
   if (error instanceof handoverPending) return new ScheduledTaskScheduleUnavailableError(error);
   if (specInvalid && error instanceof specInvalid)
-    return new ScheduledTaskScheduleRejectedError(error);
+    return new ScheduledTaskScheduleRejectedError(error, { scheduleUnbuildable: true });
   return temporalScheduleWriteFailure(error);
 }
 

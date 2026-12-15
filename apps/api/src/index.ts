@@ -1003,7 +1003,7 @@ export function temporalScheduleOptions(
   try {
     spec = temporalScheduleSpec(task.schedule);
   } catch (error) {
-    throw new ScheduledTaskScheduleRejectedError(error);
+    throw new ScheduledTaskScheduleRejectedError(error, { scheduleUnbuildable: true });
   }
   return {
     scheduleId: task.temporalScheduleId,

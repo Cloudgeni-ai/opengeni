@@ -58,7 +58,14 @@ let failingScheduleSyncs = 0;
  * INVALID_ARGUMENT). `uncommitted`: the sync's own transaction fails (no
  * undo; the saved task and its entry stay).
  */
-type ScheduleSyncOutcome = "registered" | "rejected" | "invalid" | "unreachable" | "uncommitted";
+/** `invalid`: the schedule can't be built; `invalid_argument`: Temporal refuses the write as invalid. */
+type ScheduleSyncOutcome =
+  | "registered"
+  | "rejected"
+  | "invalid"
+  | "invalid_argument"
+  | "unreachable"
+  | "uncommitted";
 /** What the next schedule syncs do, in order, once each (then `failingScheduleSyncs`). */
 const scheduleSyncPlan: (() => ScheduleSyncOutcome | Promise<ScheduleSyncOutcome>)[] = [];
 /** The task id of every schedule sync. */
@@ -217,8 +224,12 @@ beforeAll(async () => {
           outcome === "unreachable"
             ? new ScheduledTaskScheduleUnavailableError(new Error("scheduler unreachable"))
             : outcome === "invalid"
-              ? new ScheduledTaskScheduleRejectedError(new Error("invalid schedule"))
-              : new Error("schedule rejected"),
+              ? new ScheduledTaskScheduleRejectedError(new RangeError("invalid schedule"), {
+                  scheduleUnbuildable: true,
+                })
+              : outcome === "invalid_argument"
+                ? new ScheduledTaskScheduleRejectedError(new Error("INVALID_ARGUMENT"))
+                : new Error("schedule rejected"),
         );
         if (failure) throw failure;
       },
@@ -1006,6 +1017,45 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(lowerCase.status, JSON.stringify(lowerCase.json)).toBe(200);
     const revision = lowerCase.json.setup.revision as number;
+    // Monthly: the calendar schedule has no day of month yet, so it would run
+    // every day. Refused where it's chosen, and at Turn on nothing is saved.
+    const monthly = await call(alice, "PUT", path, {
+      expectedRevision: revision,
+      choice: {
+        when: {
+          kind: "schedule",
+          cadence: {
+            rule: { frequency: "monthly", dayOfMonth: 1, time: "09:00" },
+            timeZone: "Europe/Oslo",
+          },
+        },
+        tools: ["linear.app"],
+      },
+    });
+    expect(monthly.status, JSON.stringify(monthly.json)).toBe(422);
+    expect(monthly.json.error).toMatchObject({ code: "validation_failed", retryable: false });
+    const monthlySyncs = scheduleSyncs.length;
+    const monthlyTurnOn = await turnOnAndRun(workspace, alice, chat, {
+      expectedRevision: revision,
+      trigger: {
+        ...trigger,
+        schedule: {
+          type: "calendar",
+          timeZone: "Europe/Oslo",
+          hour: 9,
+          minute: 0,
+          daysOfMonth: [1],
+        },
+      },
+    });
+    expect(monthlyTurnOn.status, JSON.stringify(monthlyTurnOn.json)).toBe(200);
+    expect(monthlyTurnOn.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: { code: "validation_failed", message: expect.stringContaining("monthly") },
+      setup: { triggerAdded: false, triggerTaskId: null },
+    });
+    expect(scheduleSyncs).toHaveLength(monthlySyncs);
+    expect(await liveTasks(workspace)).toEqual([]);
 
     // A trigger built with it: not saved (nothing to register forever), and
     // the Turn on says why.
@@ -1130,6 +1180,11 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(await parkedRegistration(id)).toBe(true);
     expect((await call(alice, "GET", path)).json.setup).toMatchObject({ triggerFailed: true });
     expect((await pumpScheduler(id, "invalid")).synced).toBe(0);
+    // Temporal itself refusing a rename (not the saved schedule) undoes it.
+    scheduleSyncPlan.push(() => "invalid_argument");
+    const refusedRename = await call(alice, "PATCH", taskPath, { name: "Refused rename" });
+    expect(refusedRename.status, JSON.stringify(refusedRename.json)).toBeGreaterThanOrEqual(400);
+    expect(await savedTask(id)).toMatchObject({ name: "Renamed while failed" });
 
     // Fixed on its page: its schedule changes, so it's tried again at once.
     const changed = await call(
