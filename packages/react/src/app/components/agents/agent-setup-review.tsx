@@ -192,10 +192,10 @@ const APPROVAL_WORD: Record<AgentToolPermission, string> = {
 
 /** Each approval in the choice, for the chat: "Merge a pull request: Block." */
 export function agentSetupApprovalsMessage(
-  template: Pick<AgentTemplate, "setup">,
+  template: Pick<AgentTemplate, "setup"> | null,
   choice: AgentSetupChoice,
 ): string {
-  const guardrails = agentSetupGuardrails(template, choice);
+  const guardrails = template ? agentSetupGuardrails(template, choice) : [];
   if (guardrails.length === 0) return "";
   return ` Approvals: ${guardrails
     .map(
@@ -203,6 +203,29 @@ export function agentSetupApprovalsMessage(
     )
     .join("; ")}.`;
 }
+
+/**
+ * What the chat hears after a save: the person's own words for it, if any
+ * ("Changed: …", "Continue without …"), and, when a plan was cleared, a
+ * request for one that fits the choice the server took, with each approval.
+ */
+export function agentSetupToldMessage(input: {
+  said: string | null;
+  rewrite: AgentSetupChoice | null;
+  template: Pick<AgentTemplate, "setup"> | null;
+  events: readonly AgentSetupEvent[];
+  tools: readonly AgentSetupTool[];
+}): string | null {
+  const { said, rewrite } = input;
+  if (!rewrite) return said;
+  return `${said ?? `Changed: ${agentSetupChoiceMessage(rewrite, input.events, input.tools)}`}${agentSetupApprovalsMessage(
+    input.template,
+    rewrite,
+  )} Update its plan to fit.`;
+}
+
+/** A view's save: what went wrong, if anything, and the choice the chat's plan must now fit. */
+type AgentSetupSaved = { error: unknown; rewrite: AgentSetupChoice | null };
 
 /** The Connect card a chat shows for one tool, as if its agent had asked for it. */
 export function agentSetupConnectItem(input: {
@@ -378,26 +401,33 @@ function AgentSetupChatParts({
     }
     return revision;
   }, []);
+  // A save of this view cleared a plan: the chat is asked for one that fits
+  // once this view's saves settle, from the choice the server took last.
+  const rewriteOwed = useRef(false);
   const saveChoice = useCallback(
-    async (next: AgentSetupChoice): Promise<{ clearedPlan: boolean }> => {
-      if (!setup) throw new Error("This setup isn't ready yet. Try again in a moment.");
+    async (next: AgentSetupChoice): Promise<AgentSetupSaved> => {
+      if (!setup) {
+        return {
+          error: new Error("This setup isn't ready yet. Try again in a moment."),
+          rewrite: null,
+        };
+      }
       const base = setup.revision;
-      // Whether the save took away a plan: the one it replaced, or one the
-      // chat saved meanwhile (the retry below).
-      let clearedPlan = false;
       setPending(next);
       // A change that takes access away from the choice it replaces (the
       // last one the server took, not the one shown when it was made: an
       // earlier save may have failed) clears any plan that may count on it.
-      const put = (from: AgentSetup, expectedRevision: number) => {
+      const put = async (from: AgentSetup, expectedRevision: number) => {
         const before = parseAgentSetupChoice(from.choice);
         const clearPlan = !before || agentSetupRemovesAccess(before, next);
-        if (clearPlan && from.plan) clearedPlan = true;
-        return client.updateAgentSetup(workspaceId, session.id, {
+        const saved = await client.updateAgentSetup(workspaceId, session.id, {
           expectedRevision,
           choice: agentSetupChoiceRequest(next),
           ...(clearPlan ? { plan: null } : {}),
         });
+        // The plan it replaced, or one the chat saved meanwhile (the retry below).
+        if (clearPlan && from.plan) rewriteOwed.current = true;
+        return saved;
       };
       const run = saves.current
         .catch(() => undefined)
@@ -429,25 +459,35 @@ function AgentSetupChatParts({
           keep(saved);
         });
       saves.current = run;
+      let error: unknown = null;
       try {
         await run;
-        return { clearedPlan };
-      } catch (error) {
-        if (isRevisionConflict(error)) {
+      } catch (failure) {
+        error = failure;
+        if (isRevisionConflict(failure)) {
           await refetch().catch(() => undefined);
-          throw new Error("It changed in another view. This shows the latest now.", {
-            cause: error,
+          error = new Error("It changed in another view. This shows the latest now.", {
+            cause: failure,
           });
         }
-        if (setupErrorCode(error) === "agent_setup_already_on") {
+        if (setupErrorCode(failure) === "agent_setup_already_on") {
           await refetch().catch(() => undefined);
-          throw new Error("It's on now. Change it on its page.", { cause: error });
+          error = new Error("It's on now. Change it on its page.", { cause: failure });
         }
-        throw error;
       } finally {
         // A later save still on its way keeps showing its own change.
         if (saves.current === run) setPending(null);
       }
+      // The last save to settle, even one that failed, asks for the plan,
+      // from the newest choice the server took (never one still on its way).
+      if (saves.current !== run || !rewriteOwed.current) return { error, rewrite: null };
+      rewriteOwed.current = false;
+      let newest: AgentSetup | null = null;
+      for (const seen of setupAt.current.values()) {
+        if (!newest || seen.revision > newest.revision) newest = seen;
+      }
+      const rewrite = newest && !newest.active ? parseAgentSetupChoice(newest.choice) : null;
+      return { error, rewrite };
     },
     [client, keep, ownRevision, refetch, session.id, setup, workspaceId],
   );
@@ -533,20 +573,23 @@ function AgentSetupChatParts({
           // Any plan that counted on it goes too (even one the chat saved a
           // moment ago), and the chat is asked for one that fits.
           skipping.current = true;
-          let clearedPlan: boolean;
-          try {
-            ({ clearedPlan } = await saveChoice(without));
-          } catch (failure) {
-            toast.error("Couldn't save the change", { description: userErrorText(failure) });
-            return;
-          } finally {
+          const saved = await saveChoice(without).finally(() => {
             skipping.current = false;
+          });
+          if (saved.error) {
+            toast.error("Couldn't save the change", { description: userErrorText(saved.error) });
           }
-          const error = await onSend(
-            `Continue without ${namesList(dropped.map((tool) => tool.name))}.${
-              clearedPlan ? " Update its plan to fit." : ""
-            }`,
-          );
+          const text = agentSetupToldMessage({
+            said: saved.error
+              ? null
+              : `Continue without ${namesList(dropped.map((tool) => tool.name))}.`,
+            rewrite: saved.rewrite,
+            template,
+            events: agentEvents,
+            tools,
+          });
+          if (!text) return;
+          const error = await onSend(text);
           if (error) toast.error("Saved, but couldn't tell the chat", { description: error });
         }}
       />
@@ -672,7 +715,7 @@ function AgentSetupReviewBody({
   /** The server's setup for this chat; null when it couldn't be read. */
   setup: AgentSetup | null;
   onSetup: (next: AgentSetup) => void;
-  saveChoice: (next: AgentSetupChoice) => Promise<{ clearedPlan: boolean }>;
+  saveChoice: (next: AgentSetupChoice) => Promise<AgentSetupSaved>;
   settledRevision: (base: number) => Promise<number>;
 }) {
   const context = useAppContext();
@@ -1043,7 +1086,8 @@ function AgentSetupReviewBody({
   /**
    * Saves a change and tells the chat, with the whole choice. A plan that
    * counted on something taken away is cleared in the same save, so it can't
-   * be turned on, and the chat is asked for one that fits, with each approval.
+   * be turned on, and once this view's saves settle the chat is asked for one
+   * that fits, with each approval. A quiet change says nothing else.
    */
   async function saveAndTell(
     next: AgentSetupChoice,
@@ -1051,24 +1095,28 @@ function AgentSetupReviewBody({
     {
       note = "",
       onSaved,
-      onlyIfPlanCleared = false,
-    }: { note?: string; onSaved?: () => void; onlyIfPlanCleared?: boolean } = {},
+      quiet = false,
+    }: { note?: string; onSaved?: () => void; quiet?: boolean } = {},
   ) {
     // Any plan, even one the chat saved a moment ago, goes with the access.
-    let clearedPlan: boolean;
-    try {
-      ({ clearedPlan } = await saveChoice(next));
-    } catch (failure) {
-      toast.error(`Couldn't save ${what}`, { description: userErrorText(failure) });
-      return;
+    const saved = await saveChoice(next);
+    if (saved.error) {
+      toast.error(`Couldn't save ${what}`, { description: userErrorText(saved.error) });
+    } else {
+      onSaved?.();
     }
-    onSaved?.();
-    if (onlyIfPlanCleared && !clearedPlan) return;
-    const error = await onSend(
-      `Changed: ${agentSetupChoiceMessage(next, agentEvents, tools)}${note}${
-        clearedPlan ? `${agentSetupApprovalsMessage(template, next)} Update its plan to fit.` : ""
-      }`,
-    );
+    const text = agentSetupToldMessage({
+      said:
+        saved.error || quiet
+          ? null
+          : `Changed: ${agentSetupChoiceMessage(next, agentEvents, tools)}${note}`,
+      rewrite: saved.rewrite,
+      template,
+      events: agentEvents,
+      tools,
+    });
+    if (!text) return;
+    const error = await onSend(text);
     if (error) toast.error("Saved, but couldn't tell the chat", { description: error });
   }
 
@@ -1080,7 +1128,7 @@ function AgentSetupReviewBody({
   // A change made in the review (a repository, an approval) just saves.
   // One that clears a plan that may count on it asks the chat for one that fits.
   const save = (next: AgentSetupChoice, what: string) =>
-    void saveAndTell(next, what, { onlyIfPlanCleared: true });
+    void saveAndTell(next, what, { quiet: true });
   const saveRepositories = (next: AgentRepository[]) =>
     save({ ...choice, repositories: next }, "the repositories");
 

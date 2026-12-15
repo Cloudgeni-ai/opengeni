@@ -1107,8 +1107,10 @@ should do" box, then the Ready-made cards). Code:
   from the choice the server last saved (a tool, a repository, Slack updates,
   an approval set to Block, or **Continue without …**) also clears the saved
   plan, even one the chat saved a moment before or a change queued behind one
-  that failed, and once saved tells the chat to update it, with each approval,
-  so Turn on never applies a plan written for access the agent no longer has. There is no Focus: a `scope` saved by an older
+  that failed. Once the view's saves settle (even if the last one failed), the
+  chat is asked once for a plan that fits the newest choice the server took,
+  with each approval, so Turn on never applies a plan written for access the
+  agent no longer has. There is no Focus: a `scope` saved by an older
   setup is kept, shown with the plan as "It looks at: …" with **Remove**,
   told to the chat (its plan keeps to it) and still written as "What to look
   at" at Turn on unless removed first.

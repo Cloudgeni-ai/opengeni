@@ -1429,7 +1429,9 @@ test("Continue without access its plan counted on clears the plan and asks the c
   const connect = container.querySelector<HTMLElement>("[data-agent-setup-connect]")!;
   await act(async () => button(connect, "Continue without Slack").click());
   await flush();
-  expect(sent).toEqual(["Continue without Slack. Update its plan to fit."]);
+  expect(sent).toEqual([
+    "Continue without Slack. Approvals: Merge a pull request: Block. Update its plan to fit.",
+  ]);
   expect(server.state.plan).toBeNull();
   expect((server.state.choice as { updates: unknown }).updates).toBeNull();
 });
@@ -1468,7 +1470,9 @@ test("Continue without clears a plan the chat saved a moment before, and saves b
   expect((server.state.choice as { updates: unknown }).updates).toBeNull();
   // The chat hears of it after the save, and is asked for a plan that fits.
   expect(order).toEqual(["send:no plan"]);
-  expect(sent).toEqual(["Continue without Slack. Update its plan to fit."]);
+  expect(sent).toEqual([
+    "Continue without Slack. Approvals: Merge a pull request: Block. Update its plan to fit.",
+  ]);
 });
 
 const ANOTHER_EVENT = {
@@ -3534,15 +3538,19 @@ test("a PR reviewer's Change offers no Slack updates, but one saved before shows
 // --- A review edit and the chat's plan -----------------------------------------
 
 /** A review over WEEKLY (or `choice`) with a plan, recording what the chat is told. */
-async function reviewWithPlan(choice: object = WEEKLY, plan: string | null = "Check the logs") {
-  const client = fakeAgentsClient([], { templates: [optimizer] });
-  const server = withSetupServer(client, choice);
+async function reviewWithPlan(
+  choice: object = WEEKLY,
+  plan: string | null = "Check the logs",
+  templateKey = "optimizer",
+) {
+  const client = fakeAgentsClient([], { templates: [optimizer, triage] });
+  const server = withSetupServer(client, choice, templateKey);
   server.state.plan = plan;
   const sent: string[] = [];
   const container = await render(
     <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
-        session={setupSession(choice)}
+        session={setupSession(choice, {}, templateKey)}
         events={[{ type: "turn.completed" } as never]}
         onSend={async (text) => {
           sent.push(text);
@@ -3703,6 +3711,102 @@ test("a change queued behind a Block that failed still clears the plan, and the 
   await flush();
   expect(activations()).toEqual([expect.objectContaining({ expectedRevision: 2 })]);
   expect(activations()[0]!.plan).toBeUndefined();
+});
+
+/** Holds the next setup save until released; it then saves, or fails when `fail` is set. */
+function holdNextSave(client: ReturnType<typeof fakeAgentsClient>) {
+  const fake = client as typeof client & Record<string, unknown>;
+  const real = fake.updateAgentSetup as (...args: unknown[]) => Promise<unknown>;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const control = { release, failNext: false };
+  let first = true;
+  fake.updateAgentSetup = async (...args: unknown[]) => {
+    if (first) {
+      first = false;
+      await held;
+      return real(...args);
+    }
+    if (control.failNext) {
+      client.calls.push(["updateAgentSetup", ...(args as [string, string, unknown])]);
+      throw new Error("Network down");
+    }
+    return real(...args);
+  };
+  return control;
+}
+
+test("two restrictions queued one behind the other ask once for a plan, with both", async () => {
+  const MERGE = "[data-review-rule='github.com:merge_pull_request,pull_request_merge']";
+  const OPEN = "[data-review-rule='github.com:create_pull_request,pull_request_create']";
+  const ASK = {
+    ...WEEKLY,
+    approvals: [
+      { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+      { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
+      { connector: "github.com", tool: "pull_request_create", permission: "ask" },
+      { connector: "github.com", tool: "create_pull_request", permission: "ask" },
+    ],
+  };
+  const { client, container, server, sent, updates } = await reviewWithPlan(
+    ASK,
+    "Merge when green",
+    "triage",
+  );
+  const hold = holdNextSave(client);
+  await choose(container.querySelector<HTMLElement>(MERGE)!, "Ask first", "Block");
+  await choose(container.querySelector<HTMLElement>(OPEN)!, "Ask first", "Block");
+  await act(async () => hold.release());
+  await flush();
+  await flush();
+  expect(updates().map((update) => [update.expectedRevision, update.plan])).toEqual([
+    [1, null],
+    [2, null],
+  ]);
+  expect((server.state.choice as { approvals: unknown[] }).approvals).toEqual([]);
+  expect(server.state.plan).toBeNull();
+  // One request, from the choice both saves left: never the first save's.
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatch(/^Changed: /u);
+  expect(sent[0]).toContain(
+    " Approvals: Merge a pull request: Block; Open a pull request: Block. Update its plan to fit.",
+  );
+});
+
+test("a save queued behind a Block that fails still asks for a plan, from what was saved", async () => {
+  const MERGE = "[data-review-rule='github.com:merge_pull_request,pull_request_merge']";
+  const ASK = {
+    ...WEEKLY,
+    scope: "Payments API",
+    approvals: [
+      { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+      { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
+    ],
+  };
+  const { client, container, server, sent, updates } = await reviewWithPlan(
+    ASK,
+    "Merge when green",
+  );
+  const hold = holdNextSave(client);
+  await choose(container.querySelector<HTMLElement>(MERGE)!, "Ask first", "Block");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>("[aria-label='Remove what it looks at']")!.click(),
+  );
+  hold.failNext = true;
+  await act(async () => hold.release());
+  await flush();
+  await flush();
+  // The Block saved and cleared the plan; the scope's Remove didn't save.
+  expect(updates()).toHaveLength(2);
+  expect(server.state.plan).toBeNull();
+  expect((server.state.choice as { scope: unknown }).scope).toBe("Payments API");
+  // The chat is asked once, for the choice that was saved.
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatch(/^Changed: /u);
+  expect(sent[0]).not.toContain("no longer looks only");
+  expect(sent[0]).toContain(" Approvals: Merge a pull request: Block. Update its plan to fit.");
 });
 
 test("a review edit made while another view changed the choice isn't retried", async () => {
