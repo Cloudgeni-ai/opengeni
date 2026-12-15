@@ -53,6 +53,7 @@ import {
   savePersonalInstructionForAgent,
 } from "./personal-instructions-tool";
 import { markToolRefusal } from "./tool-refusal";
+import { observeKnowledgeRead, observeKnowledgeSearch } from "../knowledge-observability";
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -424,12 +425,14 @@ export function registerKnowledgeEntryTools(
     (input) =>
       run(async (context) => {
         await requireAgentMemoryRead({ groupId: input.groupId });
-        return searchKnowledgeEntries(
-          deps.db,
-          context,
-          input,
-          () => deps.getDocumentServices().embedder,
-          deps.settings,
+        return observeKnowledgeSearch(deps.observability, "mcp", input, () =>
+          searchKnowledgeEntries(
+            deps.db,
+            context,
+            input,
+            () => deps.getDocumentServices().embedder,
+            deps.settings,
+          ),
         );
       }),
   );
@@ -473,6 +476,7 @@ export function registerKnowledgeEntryTools(
           revisionId: input.revisionId,
           view: input.view,
         });
+        observeKnowledgeRead(deps.observability, "mcp", record !== null);
         if (!record) return { found: false };
         await requireAgentMemoryRead({
           entryId: input.entryId,

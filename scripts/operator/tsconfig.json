@@ -9,6 +9,7 @@
     "repair-invalid-tool-names.ts",
     "repair-invalid-tool-names.test.ts",
     "bench-http-model-catalog.ts",
+    "bench-knowledge-search-scale.ts",
     "credit-promotion-policy.ts",
     "nango.ts",
     "connected-machine-load-profile.ts",
