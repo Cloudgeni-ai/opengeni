@@ -1,4 +1,5 @@
 import * as z from "zod/v4";
+import { withSharedUnionIssues } from "../http/union-issues";
 
 /**
  * Publish the input side of a contract, validate it, and retain the exact call.
@@ -133,8 +134,9 @@ export function assertDescribedToolInput(schema: unknown, tool = "tool"): void {
 }
 
 /** Only raw contract preflight errors, never downstream provider or storage exceptions. */
-function inputIssues(issues: readonly z.core.$ZodIssue[]): z.core.$ZodIssueCustom[] {
+function inputIssues(reported: readonly z.core.$ZodIssue[]): z.core.$ZodIssueCustom[] {
   const result: z.core.$ZodIssueCustom[] = [];
+  const issues = withSharedUnionIssues(reported);
   for (const issue of issues.slice(0, 8)) {
     const path = [...issue.path];
     let message: string;
