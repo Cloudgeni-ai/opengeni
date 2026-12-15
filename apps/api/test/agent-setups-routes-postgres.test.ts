@@ -14,13 +14,11 @@ import {
 } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import {
-  AgentSetupTriggerBusyError,
   createAgent,
   createDb,
   createSession,
   getSessionCanUseChain,
   sessionToolFacts,
-  withSessionAgentSetupTriggerClaim,
   withSessionRlsActorContext,
   type DbClient,
 } from "@opengeni/db";
@@ -524,30 +522,29 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const repeat = await call(alice, "POST", `${path}/activate`, { expectedRevision: 0 });
     expect(repeat.json).toMatchObject({ agentCreated: false, triggerCreated: false });
 
-    // Its trigger's schedule can't be saved: the agent stays on and says why.
+    // Its trigger's schedule is refused for now: the trigger is kept for the
+    // scheduler to register, and Turn on again changes nothing.
     failingScheduleSyncs = 1;
-    const failed = await call(alice, "POST", `${path}/activate`, { expectedRevision: 0, trigger });
-    expect(failed.status, JSON.stringify(failed.json)).toBe(200);
-    expect(failed.json.triggerCreated).toBe(false);
-    expect(failed.json.triggerError).toMatchObject({ code: "schedule_sync_failed" });
-    expect(failed.json.setup).toMatchObject({ triggerAdded: false, triggerTaskId: null });
-    // Turn on again adds it, under a new id (the failed one's is spent).
+    const kept = await call(alice, "POST", `${path}/activate`, { expectedRevision: 0, trigger });
+    expect(kept.status, JSON.stringify(kept.json)).toBe(200);
+    const keptId = agentSetupTriggerTaskId(chat);
+    expect(kept.json).toMatchObject({ triggerCreated: true, triggerError: null });
+    expect(kept.json.setup).toMatchObject({ triggerAdded: true, triggerTaskId: keptId });
     const retried = await call(alice, "POST", `${path}/activate`, {
       expectedRevision: 0,
       trigger,
     });
-    expect(retried.json).toMatchObject({ triggerCreated: true, triggerError: null });
-    const retriedId = agentSetupTriggerTaskId(chat, 1);
-    expect(retried.json.setup).toMatchObject({ triggerAdded: true, triggerTaskId: retriedId });
+    expect(retried.json).toMatchObject({ triggerCreated: false, triggerError: null });
+    expect(retried.json.setup).toMatchObject({ triggerAdded: true, triggerTaskId: keptId });
     const live = await shared.admin<{ id: string }[]>`
       select id::text from scheduled_tasks
       where workspace_id = ${workspace.workspaceId} and deleted_at is null`;
-    expect(live).toEqual([{ id: retriedId }]);
+    expect(live).toEqual([{ id: keptId }]);
     // Built from the fixed choice: no Slack update was ever chosen.
     const task = await call(
       alice,
       "GET",
-      `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${retriedId}`,
+      `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${keptId}`,
     );
     expect(task.json.agentConfig.prompt).toBe("Triage what came in today.");
   });
@@ -619,7 +616,14 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     return row?.task;
   }
 
-  test("a Turn on racing one whose schedule can't be registered adds the trigger, once, and runs it once", async () => {
+  /** Registration entries the scheduler still has to complete for a task. */
+  async function pendingRegistrations(taskId: string): Promise<number> {
+    const [row] = await shared!.admin<{ count: number }[]>`
+      select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${taskId}`;
+    return row!.count;
+  }
+
+  test("racing Turn ons whose registration fails late both have the one trigger, kept for the scheduler, run once", async () => {
     if (!shared) return;
     const workspace = await freshWorkspace("agent setup trigger race");
     await member(workspace, "user:alice");
@@ -633,69 +637,76 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     runStarts.length = 0;
     const turnOn = () =>
       turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger }, { runNow: true });
+    const id = agentSetupTriggerTaskId(chat);
 
-    const [failed, raced] = await raceTurnOn(turnOn, "rejected");
-    // The view whose registration failed says so, and nothing of its task stands.
-    expect(failed.status, JSON.stringify(failed.json)).toBe(200);
-    expect(failed.json).toMatchObject({
+    // The second view reads the task the first has saved while its schedule
+    // is still registering; the registration then fails. Nothing undoes the
+    // saved task: the scheduler registers it later, so both views are right.
+    const [first, second] = await raceTurnOn(turnOn, "rejected");
+    expect(first.status, JSON.stringify(first.json)).toBe(200);
+    expect(first.json).toMatchObject({
       agentCreated: true,
-      triggerCreated: false,
-      triggerError: { code: "schedule_sync_failed" },
-      setup: { triggerAdded: false, triggerTaskId: null },
-    });
-    // The other waited for it, then added the trigger under the next id.
-    const added = agentSetupTriggerTaskId(chat, 1);
-    expect(raced.status, JSON.stringify(raced.json)).toBe(200);
-    expect(raced.json).toMatchObject({
-      agentCreated: false,
       triggerCreated: true,
       triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: added },
+      setup: { triggerAdded: true, triggerTaskId: id },
     });
-    expect(await liveTasks(workspace)).toEqual([added]);
-    const read = await call(alice, "GET", path);
-    expect(read.json.setup).toMatchObject({ triggerAdded: true, triggerTaskId: added });
-    // Its first run started once, on the trigger that stands.
-    expect(runStarts.map((run) => run.taskId)).toEqual([added]);
+    expect(second.status, JSON.stringify(second.json)).toBe(200);
+    expect(second.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: id },
+    });
+    expect(await liveTasks(workspace)).toEqual([id]);
+    expect(await pendingRegistrations(id)).toBeGreaterThan(0);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerAdded: true,
+      triggerTaskId: id,
+    });
+    // Both views started the first run; it started once, on the one trigger.
+    expect(new Set(runStarts.map((run) => run.taskId))).toEqual(new Set([id]));
+    expect(new Set(runStarts.map((run) => run.workflowId)).size).toBe(1);
 
     // Again, from two views: no second task, no schedule written again (its
     // next run stays where it was) and no second first run.
-    const saved = await savedTask(added);
+    const saved = await savedTask(id);
     const syncs = scheduleSyncs.length;
     const again = await Promise.all([turnOn(), turnOn()]);
     for (const result of again) {
       expect(result.json).toMatchObject({
         triggerCreated: false,
         triggerError: null,
-        setup: { triggerAdded: true, triggerTaskId: added },
+        setup: { triggerAdded: true, triggerTaskId: id },
       });
     }
     expect(scheduleSyncs).toHaveLength(syncs);
-    expect(await savedTask(added)).toEqual(saved);
-    expect(await liveTasks(workspace)).toEqual([added]);
-    expect(new Set(runStarts.map((run) => run.taskId))).toEqual(new Set([added]));
+    expect(await savedTask(id)).toEqual(saved);
+    expect(await liveTasks(workspace)).toEqual([id]);
     expect(new Set(runStarts.map((run) => run.workflowId)).size).toBe(1);
 
-    // A Turn on that saved its trigger but stopped before noting it: the
-    // next one notes the saved trigger, without saving or writing it again.
-    await shared.admin`
-      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'false')
-      where id = ${chat}`;
-    expect((await call(alice, "GET", path)).json.setup.triggerAdded).toBe(false);
-    const noted = await turnOn();
-    expect(noted.json).toMatchObject({
-      triggerCreated: false,
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: added },
+    // A late success: the same one trigger, registered.
+    const okChat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
     });
-    expect(scheduleSyncs).toHaveLength(syncs);
-    expect(await savedTask(added)).toEqual(saved);
-    expect(new Set(runStarts.map((run) => run.workflowId)).size).toBe(1);
+    const okId = agentSetupTriggerTaskId(okChat);
+    const ok = await raceTurnOn(
+      () => turnOnAndRun(workspace, alice, okChat, { expectedRevision: 0, trigger }),
+      "registered",
+    );
+    for (const result of ok) {
+      expect(result.json).toMatchObject({
+        triggerError: null,
+        setup: { triggerAdded: true, triggerTaskId: okId },
+      });
+    }
+    expect(ok.filter((result) => result.json.triggerCreated)).toHaveLength(1);
+    expect(await pendingRegistrations(okId)).toBe(0);
   });
 
-  test("racing Turn ons whose registrations both fail leave the trigger to the next one; a queued one is added", async () => {
+  test("a Turn on still registering when another takes over keeps the trigger that view reported", async () => {
     if (!shared) return;
-    const workspace = await freshWorkspace("agent setup trigger race fails");
+    const workspace = await freshWorkspace("agent setup trigger takeover");
     await member(workspace, "user:alice");
     const alice = await bearer(workspace, "user:alice");
     const chat = await setupChat(workspace, alice, {
@@ -704,90 +715,147 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       choice: { when: schedule, tools: ["linear.app"] },
     });
     const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
-    runStarts.length = 0;
-    const turnOn = () =>
-      turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger }, { runNow: true });
-
-    const both = await raceTurnOn(turnOn, "rejected", ["rejected"]);
-    for (const result of both) {
-      expect(result.status, JSON.stringify(result.json)).toBe(200);
-      expect(result.json).toMatchObject({
-        triggerCreated: false,
-        triggerError: { code: "schedule_sync_failed" },
-        setup: { active: true, agentAdded: true, triggerAdded: false, triggerTaskId: null },
-      });
-    }
-    expect(await liveTasks(workspace)).toEqual([]);
-    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
-      triggerAdded: false,
-      triggerTaskId: null,
+    const id = agentSetupTriggerTaskId(chat);
+    scheduleSyncPlan.length = 0;
+    const held = holdNextScheduleSync();
+    const first = turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
+    await held.started;
+    // However long the first takes (here, whatever held it ran out), another
+    // Turn on goes ahead and reports the saved trigger.
+    await shared.admin`
+      update sessions set metadata = metadata #- '{agentSetup,triggerClaim}' where id = ${chat}`;
+    const second = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
+    expect(second.json).toMatchObject({
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: id },
     });
-    expect(runStarts).toEqual([]);
+    // The first's registration then fails: the trigger the second reported stands.
+    held.settle("rejected");
+    const failedLate = await first;
+    expect(failedLate.json).toMatchObject({
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: id },
+    });
+    expect(await liveTasks(workspace)).toEqual([id]);
+    expect(await pendingRegistrations(id)).toBeGreaterThan(0);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerAdded: true,
+      triggerTaskId: id,
+    });
+  });
 
-    // The next Turn on adds it, under the next unspent id, and runs it once.
-    const retried = await turnOn();
-    const added = agentSetupTriggerTaskId(chat, 2);
+  test("a saved trigger whose registration is pending is noted, not saved or registered again", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger pending");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const turnOn = (chat: string) =>
+      turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
+
+    // With the scheduler unreachable, or the sync's own commit failing, the
+    // saved task is kept for the scheduler: it is on.
+    for (const outcome of ["unreachable", "uncommitted"] as const) {
+      const chat = await setupChat(workspace, alice, {
+        v: 1,
+        templateKey: "triage",
+        choice: { when: schedule, tools: ["linear.app"] },
+      });
+      const id = agentSetupTriggerTaskId(chat);
+      scheduleSyncPlan.length = 0;
+      scheduleSyncPlan.push(() => outcome);
+      const kept = await turnOn(chat);
+      expect(kept.json, outcome).toMatchObject({
+        triggerCreated: true,
+        triggerError: null,
+        setup: { triggerAdded: true, triggerTaskId: id },
+      });
+      expect(await pendingRegistrations(id)).toBeGreaterThan(0);
+
+      // A Turn on that stopped before saying so (its note gone): the next
+      // one has the pending trigger, without saving or registering it again.
+      await shared.admin`
+        update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'false')
+        where id = ${chat}`;
+      const saved = await savedTask(id);
+      const syncs = scheduleSyncs.length;
+      const noted = await turnOn(chat);
+      expect(noted.json, outcome).toMatchObject({
+        triggerCreated: false,
+        triggerError: null,
+        setup: { triggerAdded: true, triggerTaskId: id },
+      });
+      expect(scheduleSyncs).toHaveLength(syncs);
+      expect(await savedTask(id)).toEqual(saved);
+      expect(await liveTasks(workspace)).toContain(id);
+    }
+  });
+
+  test("a trigger that couldn't be saved is added by the next Turn on; a setup noted without one recovers", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger retry");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    const id = agentSetupTriggerTaskId(chat);
+
+    // Refused before anything was saved: it says why, and nothing stands.
+    const refused = await turnOnAndRun(workspace, alice, chat, {
+      expectedRevision: 0,
+      trigger: { ...trigger, schedule: { type: "interval", everySeconds: -1 } },
+    });
+    expect(refused.status, JSON.stringify(refused.json)).toBe(200);
+    expect(refused.json).toMatchObject({
+      agentCreated: true,
+      triggerCreated: false,
+      triggerError: { message: expect.any(String) },
+      setup: { triggerAdded: false, triggerTaskId: null },
+    });
+    expect(await liveTasks(workspace)).toEqual([]);
+    const retried = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
     expect(retried.json).toMatchObject({
       triggerCreated: true,
       triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: added },
+      setup: { triggerAdded: true, triggerTaskId: id },
     });
-    expect(await liveTasks(workspace)).toEqual([added]);
-    expect(runStarts.map((run) => run.taskId)).toEqual([added]);
+    expect(await liveTasks(workspace)).toEqual([id]);
 
-    // With the scheduler unreachable, the saved task is queued for it: both
-    // views have it, and it is registered later, not added again.
-    const queuedWorkspace = await freshWorkspace("agent setup trigger queued");
-    await member(queuedWorkspace, "user:alice");
-    const queuedAlice = await bearer(queuedWorkspace, "user:alice");
-    const queuedChat = await setupChat(queuedWorkspace, queuedAlice, {
+    // A setup noted as having a trigger that doesn't exist (an earlier
+    // build's lost race) says so, and Turn on adds it.
+    const stuck = await setupChat(workspace, alice, {
       v: 1,
       templateKey: "triage",
       choice: { when: schedule, tools: ["linear.app"] },
     });
-    const queued = await raceTurnOn(
-      () =>
-        turnOnAndRun(queuedWorkspace, queuedAlice, queuedChat, { expectedRevision: 0, trigger }),
-      "unreachable",
-    );
-    const queuedId = agentSetupTriggerTaskId(queuedChat);
-    for (const result of queued) {
-      expect(result.json).toMatchObject({
-        triggerError: null,
-        setup: { triggerAdded: true, triggerTaskId: queuedId },
-      });
-    }
-    expect(queued.filter((result) => result.json.triggerCreated)).toHaveLength(1);
-    expect(await liveTasks(queuedWorkspace)).toEqual([queuedId]);
-    const pending = await shared.admin<{ count: number }[]>`
-      select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${queuedId}`;
-    expect(pending[0]!.count).toBeGreaterThan(0);
-
-    // A sync whose own commit failed keeps the saved task for the scheduler
-    // too: it is on, and isn't reported as a trigger to add again.
-    const keptChat = await setupChat(queuedWorkspace, queuedAlice, {
-      v: 1,
-      templateKey: "triage",
-      choice: { when: schedule, tools: ["linear.app"] },
+    await shared.admin`
+      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'true')
+      where id = ${stuck}`;
+    const stuckPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${stuck}/agent-setup`;
+    expect((await call(alice, "GET", stuckPath)).json.setup).toMatchObject({
+      triggerAdded: false,
+      triggerTaskId: null,
     });
-    scheduleSyncPlan.length = 0;
-    scheduleSyncPlan.push(() => "uncommitted");
-    const kept = await turnOnAndRun(queuedWorkspace, queuedAlice, keptChat, {
+    const recovered = await turnOnAndRun(workspace, alice, stuck, {
       expectedRevision: 0,
       trigger,
     });
-    const keptId = agentSetupTriggerTaskId(keptChat);
-    expect(kept.json).toMatchObject({
+    const stuckId = agentSetupTriggerTaskId(stuck);
+    expect(recovered.json).toMatchObject({
       triggerCreated: true,
       triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: keptId },
+      setup: { triggerAdded: true, triggerTaskId: stuckId },
     });
-    const keptPending = await shared.admin<{ count: number }[]>`
-      select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${keptId}`;
-    expect(keptPending[0]!.count).toBeGreaterThan(0);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerAdded: true,
+      triggerTaskId: id,
+    });
   });
 
-  test("a Turn on racing one whose event trigger can't be saved adds it, once", async () => {
+  test("racing Turn ons whose event trigger fails to register both have it, listening once", async () => {
     if (!shared) return;
     const workspace = await freshWorkspace("agent setup event trigger race");
     await member(workspace, "user:alice");
@@ -822,15 +890,15 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       );
 
     const [failed, raced] = await raceTurnOn(turnOn, "rejected");
+    const added = agentSetupTriggerTaskId(chat);
     expect(failed.status, JSON.stringify(failed.json)).toBe(200);
     expect(failed.json).toMatchObject({
-      triggerCreated: false,
-      triggerError: { code: "schedule_sync_failed" },
-      setup: { triggerAdded: false, triggerTaskId: null },
-    });
-    const added = agentSetupTriggerTaskId(chat, 1);
-    expect(raced.json).toMatchObject({
       triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: added },
+    });
+    expect(raced.json).toMatchObject({
+      triggerCreated: false,
       triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: added },
     });
@@ -856,95 +924,6 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(scheduleSyncs).toHaveLength(syncs);
     expect(await savedTask(added)).toEqual(saved);
-  });
-
-  test("a Turn on waits for another's trigger claim, takes one that ran out, and gives up retryably", async () => {
-    if (!shared) return;
-    const workspace = await freshWorkspace("agent setup trigger claim");
-    await member(workspace, "user:alice");
-    const alice = await bearer(workspace, "user:alice");
-    const chat = await setupChat(workspace, alice, {
-      v: 1,
-      templateKey: "triage",
-      choice: { when: schedule, tools: ["linear.app"] },
-    });
-    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
-    const claimFor = async (ms: number) => {
-      await shared!.admin`
-        update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerClaim}',
-          jsonb_build_object('id', 'another-view',
-            'until', floor(extract(epoch from clock_timestamp()) * 1000) + ${ms}::bigint))
-        where id = ${chat}`;
-    };
-    const claimOf = async () => {
-      const [row] = await shared!.admin<{ claim: unknown }[]>`
-        select metadata -> 'agentSetup' -> 'triggerClaim' as claim from sessions where id = ${chat}`;
-      return row?.claim ?? null;
-    };
-
-    // Another Turn on holds the claim: this one waits, adding nothing.
-    await claimFor(60_000);
-    const waiting = turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
-    await Bun.sleep(1_000);
-    expect(await liveTasks(workspace)).toEqual([]);
-    // The holder finishes (releases): the waiting one adds the trigger, then
-    // releases its own claim. The claim never reaches the setup's views.
-    await shared.admin`
-      update sessions set metadata = metadata #- '{agentSetup,triggerClaim}' where id = ${chat}`;
-    const turnedOn = await waiting;
-    expect(turnedOn.json).toMatchObject({
-      triggerCreated: true,
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: agentSetupTriggerTaskId(chat) },
-    });
-    expect(JSON.stringify(turnedOn.json)).not.toContain("triggerClaim");
-    expect(await claimOf()).toBeNull();
-
-    // A holder that stopped without releasing: its claim runs out, and the
-    // next Turn on takes it over.
-    await shared.admin`
-      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'false')
-      where id = ${chat}`;
-    await claimFor(-1);
-    const takenOver = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
-    expect(takenOver.json).toMatchObject({
-      triggerCreated: false,
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: agentSetupTriggerTaskId(chat) },
-    });
-    expect(await claimOf()).toBeNull();
-    expect((await call(alice, "GET", path)).json.setup).not.toHaveProperty("triggerClaim");
-
-    // A claim ending later than any lease could (written with the chat, not
-    // by a Turn on) doesn't hold the setup either.
-    await shared.admin`
-      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'false')
-      where id = ${chat}`;
-    await claimFor(3_600_000);
-    const startedAt = Date.now();
-    const notHeld = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
-    expect(Date.now() - startedAt).toBeLessThan(10_000);
-    expect(notHeld.json).toMatchObject({
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: agentSetupTriggerTaskId(chat) },
-    });
-    expect(await claimOf()).toBeNull();
-
-    // Held past the wait, it gives up without running the work, and the
-    // other's claim stays.
-    await claimFor(60_000);
-    let ran = false;
-    const gaveUp = await withSessionAgentSetupTriggerClaim(
-      client.db,
-      { workspaceId: workspace.workspaceId, sessionId: chat },
-      async () => {
-        ran = true;
-      },
-      { waitMs: 300, pollMs: 50 },
-    ).catch((error: unknown) => error);
-    expect(gaveUp).toBeInstanceOf(AgentSetupTriggerBusyError);
-    expect(ran).toBe(false);
-    expect(await claimOf()).toMatchObject({ id: "another-view" });
   });
 
   test("Turn on adds its trigger with a database pool of one connection", async () => {
@@ -976,45 +955,6 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       await single.close().catch(() => undefined);
     }
   }, 60_000);
-
-  test("a registration that fails takes back a note another Turn on made of its task", async () => {
-    if (!shared) return;
-    const workspace = await freshWorkspace("agent setup trigger note taken back");
-    await member(workspace, "user:alice");
-    const alice = await bearer(workspace, "user:alice");
-    const chat = await setupChat(workspace, alice, {
-      v: 1,
-      templateKey: "triage",
-      choice: { when: schedule, tools: ["linear.app"] },
-    });
-    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
-    scheduleSyncPlan.length = 0;
-    const held = holdNextScheduleSync();
-    const first = turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
-    await held.started;
-    // A Turn on that lost its lock (its connection dropped) notes the saved task.
-    await shared.admin`
-      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'true')
-      where id = ${chat}`;
-    held.settle("rejected");
-    const failed = await first;
-    expect(failed.json).toMatchObject({
-      triggerError: { code: "schedule_sync_failed" },
-      setup: { triggerAdded: false, triggerTaskId: null },
-    });
-    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
-      triggerAdded: false,
-      triggerTaskId: null,
-    });
-    const retried = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
-    const added = agentSetupTriggerTaskId(chat, 1);
-    expect(retried.json).toMatchObject({
-      triggerCreated: true,
-      triggerError: null,
-      setup: { triggerAdded: true, triggerTaskId: added },
-    });
-    expect(await liveTasks(workspace)).toEqual([added]);
-  });
 
   test("a Turn on whose agent can't be added leaves the choice open to change", async () => {
     if (!shared) return;
