@@ -2095,6 +2095,59 @@ describe("allowance writes take no workspace-wide lock (2022)", () => {
     }).toMatchObject({ unanalyzed: true, analyzed: true });
   });
 
+  // Round 18: after a few folds in one session, the batch statement could
+  // switch to a cached generic plan that walks the primary key over the
+  // whole queue, so folding a workspace with nothing queued read every
+  // queued row (the maintenance drain is many folds in one session).
+  test("a fold in a session that switched to generic plans reads only its own workspace's rows", async () => {
+    const busy = await fixture(1_000_000);
+    const otherBusy = await fixture(1_000_000);
+    const idle = await fixture(1_000_000);
+    await queueDirect(busy, 4_000);
+    await queueDirect(otherBusy, 4_000);
+    await shared.admin`analyze opengeni_private.usage_allowance_pending`;
+    // One backend, so the folds share its plan cache; generic plans from the
+    // first execution, as a session switches to after five.
+    const session = postgres(shared.adminUrl, { max: 1, onnotice: () => undefined });
+    try {
+      await session`set plan_cache_mode=force_generic_plan`;
+      // Reads of the queue table counted on this backend; they can include
+      // earlier transactions' counts not flushed yet, so a fold's reads are
+      // the difference across it.
+      const readSoFar = async (tx: typeof session) => {
+        const [stats] =
+          await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
+          from pg_stat_xact_user_tables
+          where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
+        return (stats?.read as number | undefined) ?? 0;
+      };
+      const fold = async (scope: Scope, limit: number) =>
+        await session.begin(async (tx) => {
+          await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${scope.workspaceId}`}, 0))`;
+          const before = await readSoFar(tx as unknown as typeof session);
+          const [row] = await tx`select fold_usage_allowance_pending(${scope.accountId}::uuid,
+            ${scope.workspaceId}::uuid, ${limit}::int) as n`;
+          const read = (await readSoFar(tx as unknown as typeof session)) - before;
+          return { rows: row!.n as number, read };
+        });
+      for (let i = 0; i < 6; i += 1) {
+        expect((await fold(busy, 100)).rows).toBe(100);
+      }
+      const empty = await fold(idle, 20_000);
+      expect({ rows: empty.rows, readFew: empty.read < 10, read: empty.read }).toMatchObject({
+        rows: 0,
+        readFew: true,
+      });
+    } finally {
+      await session.end();
+    }
+    await foldUsageAllowances(shared.admin, busy.workspaceId);
+    await foldUsageAllowances(shared.admin, otherBusy.workspaceId);
+    expect([await pendingRows(busy.workspaceId), await pendingRows(otherBusy.workspaceId)]).toEqual(
+      [0, 0],
+    );
+  });
+
   test("an edit waits for a settlement already open, so it counts before the edit", async () => {
     const scope = await fixture(1);
     const expiresAt = new Date(Date.now() + 1_500);

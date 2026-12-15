@@ -793,6 +793,15 @@ BEGIN
       END IF;
     END IF;
   END IF;
+  -- The batch is this workspace's rows as a closed range of the
+  -- (workspace_id, id) index, from (p_workspace, lowest id) to
+  -- (p_workspace, highest id): exactly workspace_id=p_workspace, but a
+  -- generic plan, which a session switches to after a few folds, still
+  -- reads it from that index. A generic plan of workspace_id=$1 ... ORDER BY
+  -- id (with or without workspace_id in the ORDER BY, which an equality
+  -- drops) can walk the primary key over every queued row of the table.
+  -- The same holds for the own-edit cutoff (the first row that did not see
+  -- the edit).
   SELECT array_agg(q.id ORDER BY q.id),array_agg(q.kind ORDER BY q.id),array_agg(q.amount ORDER BY q.id),
       array_agg(q.human_subject_id ORDER BY q.id),array_agg(q.settled_at ORDER BY q.id),
       array_agg(q.transaction_at ORDER BY q.id),array_agg(q.ledger_id ORDER BY q.id),
@@ -800,11 +809,16 @@ BEGIN
       array_agg(q.edit_xid ORDER BY q.id)
     INTO r_id,r_kind,r_amount,r_human,r_settled,r_txat,r_ledger,r_video,r_revision,r_edit
   FROM (SELECT * FROM opengeni_private.usage_allowance_pending
-    WHERE workspace_id=p_workspace AND data_schema=v_data_schema
-      AND (own IS NULL OR id<coalesce((SELECT min(unseen.id) FROM opengeni_private.usage_allowance_pending unseen
-        WHERE unseen.workspace_id=p_workspace AND unseen.data_schema=v_data_schema
-          AND unseen.edit_xid IS DISTINCT FROM own),9223372036854775807))
-    ORDER BY id LIMIT p_limit) q;
+    WHERE (workspace_id,id)>=(p_workspace,-9223372036854775808)
+      AND (workspace_id,id)<=(p_workspace,9223372036854775807)
+      AND data_schema=v_data_schema
+      AND (own IS NULL OR id<coalesce((SELECT unseen.id FROM opengeni_private.usage_allowance_pending unseen
+        WHERE (unseen.workspace_id,unseen.id)>=(p_workspace,-9223372036854775808)
+          AND (unseen.workspace_id,unseen.id)<=(p_workspace,9223372036854775807)
+          AND unseen.data_schema=v_data_schema
+          AND unseen.edit_xid IS DISTINCT FROM own
+        ORDER BY unseen.workspace_id,unseen.id LIMIT 1),9223372036854775807))
+    ORDER BY workspace_id,id LIMIT p_limit) q;
   n := coalesce(array_length(r_id,1),0);
   IF n=0 THEN
     IF opened=1 THEN
