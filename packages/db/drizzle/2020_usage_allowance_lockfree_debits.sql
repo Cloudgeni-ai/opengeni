@@ -179,9 +179,10 @@
 --   members it has. The newest roster is superseded by a membership change
 --   alone, so this needs no later debit: every fold marks its workspace's
 --   superseded rosters (usage_allowance_rosters.superseded_at), and
---   maintenance walks the accounts 1,000 a pass, a full round at most
---   once a minute, and marks the rosters behind each account's live
---   revision. Every fold drops what is due, and maintenance drops it for
+--   maintenance marks the rosters behind their account's live revision,
+--   1,000 a pass; with none behind, it takes no lock, writes nothing and
+--   looks again within a minute.
+--   Every fold drops what is due, and maintenance drops it for
 --   workspaces with nothing queued, so an idle workspace keeps no former
 --   member an hour after the change. Each is one linear pass over the
 --   workspace's rosters.
@@ -343,18 +344,15 @@ CREATE INDEX usage_allowance_rosters_superseded_idx
 COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
   'Per workspace and membership revision: the allowance members a queued debit saw (2020).';
 
--- Per data schema: where maintenance's walk over the accounts (marking
--- rosters behind a membership change) resumes, and when the next round
--- starts. A pass takes the row with SKIP LOCKED, so passes never wait for
--- each other.
+-- Per data schema: when maintenance next looks for rosters behind a
+-- membership change. A pass that marks some takes the row with SKIP
+-- LOCKED, so passes never wait for each other or mark the same rosters.
 CREATE TABLE opengeni_private.usage_allowance_roster_sweeps (
     data_schema text PRIMARY KEY,
-    -- The last account of the previous batch; NULL: the next batch starts a round.
-    after_account uuid,
     next_at timestamp with time zone NOT NULL DEFAULT '-infinity'
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_roster_sweeps IS
-  'Per data schema: the allowance roster sweep position (2020).';
+  'Per data schema: when the allowance roster sweep next runs (2020).';
 INSERT INTO opengeni_private.usage_allowance_roster_sweeps (data_schema) VALUES (current_schema())
   ON CONFLICT DO NOTHING;
 
@@ -1970,8 +1968,8 @@ DECLARE
   member_limit integer:=greatest(1,least(coalesce(p_member_limit,100),200));
   fold_limit integer:=greatest(1,least(coalesce(p_limit,20),100)); folded integer:=0;
   pruned integer:=0;
-  -- Accounts one pass checks for rosters behind a membership change.
-  sweep_batch constant integer:=1000; sweep_accounts uuid[]; sweep_revisions bigint[];
+  -- Rosters behind a membership change one pass marks at most.
+  sweep_batch constant integer:=1000; sweep_version text; sweep_checked text;
   behind_ids bigint[]; roster_cutoff timestamptz;
   -- Rows one pass folds at most, so a pass after a backlog stays short and
   -- holds each workspace lock it took only briefly.
@@ -2083,46 +2081,47 @@ BEGIN
     PERFORM set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true);
   END IF;
   -- Rosters a membership change superseded, also in workspaces that never
-  -- debit again: the next batch of accounts (in id order, a round at most
-  -- once a minute) marks every roster behind the account's live revision.
-  -- The batch is one range of the membership index, read with each
-  -- account's revision, and each account's current rosters one probe of
-  -- the partial index, so a pass costs the same however many accounts
-  -- there are.
-  -- A pass that finds the position held by another pass skips this, and a
-  -- roster another transaction holds is marked by a later round or fold.
-  -- A plain read first: a pass with no round due takes no row lock and no
-  -- transaction ID, so maintenance with nothing due stays write-free (and
-  -- runs in a read-only transaction).
-  PERFORM 1 FROM opengeni_private.usage_allowance_roster_sweeps
-    WHERE data_schema=v_data_schema AND next_at<=clock_timestamp();
-  IF FOUND THEN
-    PERFORM 1 FROM opengeni_private.usage_allowance_roster_sweeps
-      WHERE data_schema=v_data_schema AND next_at<=clock_timestamp() FOR UPDATE SKIP LOCKED;
-  END IF;
-  IF FOUND THEN
-    SELECT array_agg(batch.account_id ORDER BY batch.account_id),
-        array_agg(batch.revision ORDER BY batch.account_id)
-      INTO sweep_accounts,sweep_revisions
-      FROM (SELECT c.account_id,c.revision FROM opengeni_private.usage_allowance_membership_changes c
-        WHERE c.data_schema=v_data_schema AND c.account_id>coalesce((SELECT s.after_account
-          FROM opengeni_private.usage_allowance_roster_sweeps s WHERE s.data_schema=v_data_schema),
-          '00000000-0000-0000-0000-000000000000'::uuid)
-        ORDER BY c.account_id LIMIT sweep_batch) batch;
-    SELECT array_agg(behind.id) INTO behind_ids
-      FROM unnest(sweep_accounts,sweep_revisions) batch(account_id,revision)
-      CROSS JOIN LATERAL (SELECT r.id FROM opengeni_private.usage_allowance_rosters r
-        WHERE r.data_schema=v_data_schema AND r.account_id=batch.account_id
-          AND r.revision<batch.revision AND r.superseded_at IS NULL
-        FOR UPDATE SKIP LOCKED) behind;
-    UPDATE opengeni_private.usage_allowance_rosters SET superseded_at=clock_timestamp()
-      WHERE id=ANY(behind_ids);
-    UPDATE opengeni_private.usage_allowance_roster_sweeps SET
-      after_account=CASE WHEN coalesce(cardinality(sweep_accounts),0)<sweep_batch THEN NULL
-        ELSE sweep_accounts[sweep_batch] END,
-      next_at=CASE WHEN coalesce(cardinality(sweep_accounts),0)<sweep_batch
-        THEN clock_timestamp()+interval '1 minute' ELSE '-infinity' END
-      WHERE data_schema=v_data_schema;
+  -- debit again: a pass marks up to sweep_batch current rosters behind
+  -- their account's live revision, then the next due at once while it
+  -- found a full batch, else a minute later.
+  -- The rosters are found with plain reads, so a pass takes the sweep row,
+  -- and with it a row lock and a transaction ID, only when some roster is
+  -- behind: the timer alone is no work, and maintenance with nothing to
+  -- mark stays write-free (and runs in a read-only transaction). A pass
+  -- that finds the row held by another pass skips this without waiting,
+  -- and a roster another transaction holds is marked by a later pass or
+  -- fold. Finding none, the session notes it (a setting, which needs no
+  -- transaction ID) for the sweep row's version and the current minute,
+  -- so it reads the rosters again at most once a minute while nothing is
+  -- behind; a pass that marks rosters changes the row, so the next one
+  -- reads them again.
+  SELECT s.xmin::text INTO sweep_version FROM opengeni_private.usage_allowance_roster_sweeps s
+    WHERE s.data_schema=v_data_schema AND s.next_at<=clock_timestamp();
+  sweep_checked:=v_data_schema||'/'||sweep_version||'/'||floor(extract(epoch FROM clock_timestamp())/60)::bigint;
+  IF sweep_version IS NOT NULL
+    AND current_setting('opengeni.usage_allowance_roster_check',true) IS DISTINCT FROM sweep_checked THEN
+    SELECT array_agg(behind.id) INTO behind_ids FROM (SELECT r.id
+      FROM opengeni_private.usage_allowance_rosters r
+      JOIN opengeni_private.usage_allowance_membership_changes c
+        ON c.data_schema=v_data_schema AND c.account_id=r.account_id
+      WHERE r.data_schema=v_data_schema AND r.superseded_at IS NULL AND r.revision<c.revision
+      LIMIT sweep_batch) behind;
+    IF behind_ids IS NULL THEN
+      PERFORM set_config('opengeni.usage_allowance_roster_check',sweep_checked,false);
+    ELSE
+      PERFORM 1 FROM opengeni_private.usage_allowance_roster_sweeps
+        WHERE data_schema=v_data_schema AND next_at<=clock_timestamp() FOR UPDATE SKIP LOCKED;
+      IF FOUND THEN
+        -- A revision only grows, so a roster read behind is still behind.
+        UPDATE opengeni_private.usage_allowance_rosters SET superseded_at=clock_timestamp()
+          WHERE id IN (SELECT r.id FROM opengeni_private.usage_allowance_rosters r
+            WHERE r.id=ANY(behind_ids) AND r.superseded_at IS NULL FOR UPDATE SKIP LOCKED);
+        UPDATE opengeni_private.usage_allowance_roster_sweeps SET
+          next_at=CASE WHEN cardinality(behind_ids)<sweep_batch
+            THEN clock_timestamp()+interval '1 minute' ELSE '-infinity' END
+          WHERE data_schema=v_data_schema;
+      END IF;
+    END IF;
   END IF;
   -- Superseded rosters that are due in workspaces with nothing queued (a
   -- queued workspace drops them when it folds). The same fence as the fold

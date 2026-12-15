@@ -327,13 +327,13 @@ async function ageRosters(scope: Scope) {
   }
 }
 
-/** Maintenance starts a new round over the accounts at its next pass (absent before round 7). */
+/** Maintenance looks for rosters behind a membership change at its next pass (absent before round 7). */
 async function restartRosterSweep() {
   const [table] =
     await shared.admin`select to_regclass('opengeni_private.usage_allowance_roster_sweeps') is not null as present`;
   if (table!.present) {
     await shared.admin`update opengeni_private.usage_allowance_roster_sweeps
-      set after_account=null,next_at='-infinity'`;
+      set next_at='-infinity'`;
   }
 }
 
@@ -1163,6 +1163,41 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     await foldUsageAllowances(shared.admin, scope.workspaceId);
     expect(await state()).toEqual({ rosters: 1, with_second: 0, queued: 0 });
     expect(await rawUsage(scope)).toMatchObject({ used: 2 });
+  });
+
+  test("a pass skips a roster round another pass holds, without waiting, and a later pass runs it", async () => {
+    const scope = await fixture(1_000);
+    // A workspace without a policy or queue: only the sweep marks its rosters.
+    const bare: Scope = { ...scope, workspaceId: crypto.randomUUID() };
+    await shared.admin`insert into workspaces(id,account_id,name) values(${bare.workspaceId},${scope.accountId},'No policy')`;
+    const [live] = await shared.admin`select coalesce((select revision
+      from opengeni_private.usage_allowance_membership_changes
+      where data_schema='public' and account_id=${scope.accountId}),0)::int as revision`;
+    expect(live!.revision).toBeGreaterThan(0);
+    await shared.admin`insert into opengeni_private.usage_allowance_rosters
+      (data_schema,workspace_id,account_id,revision,members)
+      values('public',${bare.workspaceId},${scope.accountId},${live!.revision - 1},'{}')`;
+    const current = async () =>
+      (
+        await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_rosters
+          where workspace_id=${bare.workspaceId} and superseded_at is null`
+      )[0]!.n;
+    await restartRosterSweep();
+    const release = await hold(
+      async (tx) =>
+        await tx`select 1 from opengeni_private.usage_allowance_roster_sweeps where data_schema='public' for update`,
+    );
+    try {
+      await shared.admin.begin(async (tx) => {
+        await tx`set local lock_timeout = '2s'`;
+        await tx`select maintain_usage_allowances(100, 100)`;
+      });
+      expect(await current()).toBe(1);
+    } finally {
+      await release();
+    }
+    await shared.admin`select maintain_usage_allowances(100, 100)`;
+    expect(await current()).toBe(0);
   });
 
   test("cleaning up after 3,600 recent membership revisions takes one linear pass", async () => {
