@@ -1915,6 +1915,15 @@ const SettingsSchema = z.object({
   // so request reasoning.encrypted_content and send it back with each call:
   // reasoning continuity without depending on provider-side storage.
   openaiReasoningEncryptedContent: EnvBoolean.default(true),
+  // prompt_cache_key scope on the built-in OpenAI/Azure route for GPT-5.6 and
+  // later models. OpenAI's guide says the key is not needed to optimize
+  // caching on those models and only separates cache accounting, so a
+  // per-session key keeps every new session from reading a prefix the
+  // workspace's other sessions already cached. "workspace" sends a one-way
+  // hash of the workspace id; "session"
+  // restores the session id. Older models, registry, Codex and Claude routes
+  // always keep their existing keys.
+  openaiPromptCacheKeyScope: z.enum(["workspace", "session"]).default("workspace"),
   // Model-call retry budget for transient provider failures (429s and friends).
   // The openai client default of 2 retries is too small for sustained TPM
   // backpressure during long autonomous runs.
@@ -7676,6 +7685,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     openaiResponsesTransport: optional("OPENGENI_OPENAI_RESPONSES_TRANSPORT"),
     openaiProviderItemIds: optional("OPENGENI_OPENAI_PROVIDER_ITEM_IDS"),
     openaiReasoningEncryptedContent: optional("OPENGENI_OPENAI_REASONING_ENCRYPTED_CONTENT"),
+    openaiPromptCacheKeyScope: optional("OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE"),
     openaiMaxRetries: optional("OPENGENI_OPENAI_MAX_RETRIES"),
     webSearchEnabled: optional("OPENGENI_WEB_SEARCH_ENABLED"),
     webSearchProvider: optional("OPENGENI_WEB_SEARCH_PROVIDER"),

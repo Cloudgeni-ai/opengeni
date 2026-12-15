@@ -1389,13 +1389,15 @@ const workspaceSiteViewRoute = createRoute({
   component: SiteViewPage,
 });
 // An app opened from the sidebar, as a page: its own address after `apps/<id>/`
-// (its query and fragment, rarely, in `?at=`). The app itself is drawn by
-// `AppPages` in the rail shell, which keeps the last few open.
+// (its query and fragment, rarely, in `?at=`, or the whole address where the
+// router would tidy the path). The app itself is drawn by `AppPages` in the
+// rail shell, which keeps the last few open, and which checks `at` where it
+// reads it (`matchAppPage`): any string is kept here.
 const workspaceAppPageRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "apps/$appId/$",
   validateSearch: (search: Record<string, unknown>): { at?: string } =>
-    typeof search.at === "string" && /^[?#]/u.test(search.at) ? { at: search.at } : {},
+    typeof search.at === "string" ? { at: search.at } : {},
   component: AppPageOutlet,
 });
 // The sidebar's links and groups: your own, and the workspace default for admins.

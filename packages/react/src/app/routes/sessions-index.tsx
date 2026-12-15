@@ -279,6 +279,7 @@ import {
 } from "../lib/only-me-project-audience";
 import { composerAgentModelStep } from "../lib/composer-agent-model";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
+import { PANE_TITLE_CLASS, PaneTitleHeader } from "../components/rail/pane-title-header";
 
 const useCommitSynchronousEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
@@ -2720,6 +2721,10 @@ function SessionsIndexRouteContent({
   return createElement(
     LightboxProvider,
     null,
+    // In a split, the pane's header first, as every pane's (nothing otherwise).
+    <PaneTitleHeader key="pane-header">
+      <span className={PANE_TITLE_CLASS}>New session</span>
+    </PaneTitleHeader>,
     // One route-level lightbox for whichever view shows.
     pendingFirstMessageView ?? newChatForm,
   );

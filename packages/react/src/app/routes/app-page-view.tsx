@@ -4,6 +4,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactEle
 
 import { SiteView } from "../../components/artifacts/site-view";
 import { Button } from "../../ui/button";
+import { Skeleton } from "../../ui/skeleton";
 import { useAppContext } from "../app-context";
 import {
   SiteActionsMenu,
@@ -20,14 +21,15 @@ import { useAppearance } from "../lib/appearance";
 import { useConsoleSiteToolBridge, useConsoleSiteViewer } from "../lib/console-site";
 import { useNavigate } from "../lib/navigation";
 import { hasWorkspacePermission } from "../lib/permissions";
-import { useSessionUiFeature } from "../lib/session-ui-features";
-import { useSiteChatPanelLayout } from "../lib/site-chat-panel";
+import { useSiteChatPanelLayout, useSiteChatStacked } from "../lib/site-chat-panel";
 import { useRecordSiteOpened } from "../lib/site-opened";
 import { useSiteLiveVersion } from "../lib/site-live-version";
 import { cn } from "../lib/utils";
-import { useSideOpener, useWorkbench } from "../lib/workbench";
+import { PaneChromeContext, paneDragProps, usePaneChrome } from "../lib/workbench-pane";
+import { PaneCloseButton } from "../components/rail/pane-close-button";
+import { PANE_TITLE_CLASS } from "../components/rail/pane-title-header";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
-import { APP_PAGE_ROUTE, splitAppSiteHref } from "./app-page";
+import { appPageLocation } from "../lib/workbench-layout";
 
 // The Site view's chat, loaded the first time someone opens it here.
 const AppPageChat = /* @__PURE__ */ lazy(() =>
@@ -39,12 +41,24 @@ export function AppPage({
   appId,
   siteHref,
   active,
+  inPane = false,
+  onPaneLocationChange,
 }: {
   workspaceId: string;
   appId: string;
   siteHref: string;
   active: boolean;
+  /**
+   * Shown in a workbench pane of its own, off the route: on screen, but its
+   * own moves never change the page's address.
+   */
+  inPane?: boolean;
+  /** In a pane, where the app's own moves go instead of the address. */
+  onPaneLocationChange?: (href: string) => void;
 }) {
+  const onScreen = active || inPane;
+  // In a split, the header is the pane's: the same as a chat pane's, with close.
+  const pane = usePaneChrome();
   const { client, accessContext } = useAppContext();
   const navigate = useNavigate();
   const viewer = useConsoleSiteViewer();
@@ -65,7 +79,7 @@ export function AppPage({
   const publication = useSitePublicationLink({ client, workspaceId, siteId: appId });
   const [reloadToken, setReloadToken] = useState(0);
   const reload = useCallback(() => setReloadToken((value) => value + 1), []);
-  const screen = useSiteFullScreen(active && artifact?.status === "active");
+  const screen = useSiteFullScreen(onScreen && artifact?.status === "active");
   const { fullScreen, setFullScreen } = screen;
   const openPublishing = useCallback(() => {
     setFullScreen(false);
@@ -89,6 +103,8 @@ export function AppPage({
   // Mounted on first open, then kept (hidden) so its conversation stays.
   const [chatMounted, setChatMounted] = useState(false);
   const page = useRef<HTMLDivElement>(null);
+  // In a narrow pane the chat goes below the app, as in a narrow window.
+  const stacked = useSiteChatStacked(page);
   const [focus, setFocus] = useState<"show" | "hide" | null>(null);
   const openChat = useCallback(() => {
     setChatMounted(true);
@@ -100,20 +116,6 @@ export function AppPage({
     setFocus("show");
   }, []);
   const onChatOpen = useCallback((open: boolean) => setChatOpen(open), []);
-  // Before its chat has opened, a chat dropped or opened to the side opens
-  // there; once open, the chat panel takes it over itself.
-  const workbench = useWorkbench();
-  const anyChat = useSessionUiFeature("workbench") && workbench !== null;
-  const [firstConversation, setFirstConversation] = useState<string | undefined>(undefined);
-  useSideOpener(
-    anyChat && active && canChat && !chatMounted
-      ? (chat) => {
-          if (chat.workspaceId !== workspaceId) return;
-          setFirstConversation(chat.sessionId);
-          openChat();
-        }
-      : null,
-  );
   // Showing and hiding move focus to the control that undoes it, once it is there.
   useEffect(() => {
     if (!focus) return;
@@ -133,21 +135,24 @@ export function AppPage({
     attempt();
     return () => cancelAnimationFrame(frame);
   }, [appId, focus]);
-  // Only the app on screen names the window bar.
+  // Only the app on the page names the window bar.
   const inWindowBar = useWindowBarTitle(active ? (artifact?.title ?? null) : null, !active, {
     copyable: true,
   });
   const activeRef = useRef(active);
   activeRef.current = active;
+  const paneLocationRef = useRef(inPane ? onPaneLocationChange : undefined);
+  paneLocationRef.current = inPane ? onPaneLocationChange : undefined;
   const onSiteLocationChange = useCallback(
     (href: string, options: { replace: boolean }) => {
-      // An app kept open behind another page never moves the page.
-      if (!activeRef.current) return;
-      const { splat, at } = splitAppSiteHref(href);
+      // An app kept open behind another page never moves the page; one in a
+      // pane of its own moves only its pane.
+      if (!activeRef.current) {
+        paneLocationRef.current?.(href);
+        return;
+      }
       void navigate({
-        to: APP_PAGE_ROUTE,
-        params: { workspaceId, appId, _splat: splat },
-        search: at ? { at } : {},
+        ...appPageLocation(workspaceId, appId, href),
         ...(options.replace ? { replace: true } : {}),
       });
     },
@@ -221,14 +226,45 @@ export function AppPage({
       data-app-page-layout=""
       className={cn(
         "flex min-h-0 min-w-0 flex-1 max-lg:flex-col",
-        layout.position === "left" && "lg:flex-row-reverse",
+        stacked ? "flex-col" : layout.position === "left" && "lg:flex-row-reverse",
       )}
     >
       {/* Each time the app comes back on screen counts as opening it (Recent apps). */}
-      {active ? <RecordAppOpened workspaceId={workspaceId} appId={appId} /> : null}
+      {onScreen ? <RecordAppOpened workspaceId={workspaceId} appId={appId} /> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Kept while the chat is open, so opening it doesn't resize the app. */}
-        {!fullScreen && !inBar && artifact ? (
+        {/* In a split the header shows from the start, so a pane whose app
+            can't load (deleted, no longer shared) can still be closed. */}
+        {!fullScreen && !inBar && pane ? (
+          <div
+            data-app-page-header=""
+            {...paneDragProps(pane)}
+            className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
+          >
+            {artifact ? (
+              renderTitle?.(
+                <span
+                  tabIndex={0}
+                  className={cn(
+                    PANE_TITLE_CLASS,
+                    "rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+                  )}
+                  title={artifact.title}
+                >
+                  {artifact.title}
+                </span>,
+              )
+            ) : live.failed ? (
+              <span className={PANE_TITLE_CLASS}>App</span>
+            ) : (
+              <Skeleton className="h-3.5 w-40" aria-label="Loading app" />
+            )}
+            <span className="ml-auto flex shrink-0 items-center gap-1">
+              {controls}
+              <PaneCloseButton onClose={pane.close} />
+            </span>
+          </div>
+        ) : !fullScreen && !inBar && artifact ? (
           <div
             data-app-page-header=""
             className="flex h-10 shrink-0 items-center gap-1 bg-canvas px-3"
@@ -249,43 +285,47 @@ export function AppPage({
         {!fullScreen && inBar && controls ? (
           <WindowBarEndControls>{controls}</WindowBarEndControls>
         ) : null}
-        <SiteView
-          client={client}
-          workspaceId={workspaceId}
-          siteId={appId}
-          toolBridge={toolBridge}
-          viewer={viewer}
-          siteLocation={siteHref}
-          onSiteLocationChange={onSiteLocationChange}
-          theme={resolvedTheme}
-          showToolbar={false}
-          renderTitle={fullScreen ? renderTitle : undefined}
-          liveStatus={fullScreen ? siteControls : null}
-          versionControl={fullScreen ? versionMenu : null}
-          fullScreen={fullScreen}
-          onFullScreenChange={setFullScreen}
-          reloadToken={reloadToken}
-          versionId={artifact ? (artifact.currentVersion?.id ?? null) : undefined}
-          watch={live.watch}
-          archivedMessage="This app is archived."
-          loadingLabel="Opening app…"
-          instant
-        />
+        {/* What the app shows isn't the pane's header. */}
+        <PaneChromeContext.Provider value={null}>
+          <SiteView
+            client={client}
+            workspaceId={workspaceId}
+            siteId={appId}
+            toolBridge={toolBridge}
+            viewer={viewer}
+            siteLocation={siteHref}
+            onSiteLocationChange={onSiteLocationChange}
+            theme={resolvedTheme}
+            showToolbar={false}
+            renderTitle={fullScreen ? renderTitle : undefined}
+            liveStatus={fullScreen ? siteControls : null}
+            versionControl={fullScreen ? versionMenu : null}
+            fullScreen={fullScreen}
+            onFullScreenChange={setFullScreen}
+            reloadToken={reloadToken}
+            versionId={artifact ? (artifact.currentVersion?.id ?? null) : undefined}
+            watch={live.watch}
+            archivedMessage="This app is archived."
+            loadingLabel="Opening app…"
+            instant
+          />
+        </PaneChromeContext.Provider>
       </div>
       {canChat && chatMounted ? (
         <Suspense fallback={null}>
-          <AppPageChat
-            workspaceId={workspaceId}
-            siteId={appId}
-            live={live}
-            initialConversation={firstConversation}
-            onScreen={active}
-            layout={layout}
-            updateLayout={updateLayout}
-            open={chatOpen}
-            onOpen={onChatOpen}
-            onHide={hideChat}
-          />
+          <PaneChromeContext.Provider value={null}>
+            <AppPageChat
+              workspaceId={workspaceId}
+              siteId={appId}
+              live={live}
+              layout={layout}
+              updateLayout={updateLayout}
+              stacked={stacked}
+              open={chatOpen}
+              onOpen={onChatOpen}
+              onHide={hideChat}
+            />
+          </PaneChromeContext.Provider>
         </Suspense>
       ) : null}
     </div>

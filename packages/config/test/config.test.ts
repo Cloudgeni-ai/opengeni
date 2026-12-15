@@ -3153,6 +3153,25 @@ describe("provider item id policy", () => {
   });
 });
 
+describe("built-in prompt cache key scope", () => {
+  test("defaults to the workspace scope", () => {
+    expect(withEnv({}, () => getSettings()).openaiPromptCacheKeyScope).toBe("workspace");
+  });
+
+  test("the session switch restores per-session keys", () => {
+    const settings = withEnv({ OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE: "session" }, () =>
+      getSettings(),
+    );
+    expect(settings.openaiPromptCacheKeyScope).toBe("session");
+  });
+
+  test("rejects unknown scopes", () => {
+    expect(() =>
+      withEnv({ OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE: "account" }, () => getSettings()),
+    ).toThrow();
+  });
+});
+
 describe("backend-gated sandbox required-credential validation", () => {
   test("a backend's creds are NOT required when it is not the active backend", () => {
     // sandboxBackend defaults to docker (no creds). Modal/daytona/etc creds may

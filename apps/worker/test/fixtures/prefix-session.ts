@@ -61,7 +61,7 @@ import {
 import { requestBodyText } from "../../../../packages/runtime/src/replayable-json-body";
 import { ARTIFACT_ORIGIN_KEY } from "../../../../packages/runtime/src/provider-history-adapter";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
-import { acceptsPromptCacheKeyForTurn } from "../../src/activities/agent-turn/codex";
+import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
   historyImagesToOmitForTurn,
@@ -802,6 +802,14 @@ export function prefixChat(
       reasoningEffort: "medium",
       reasoningSource: "session",
     });
+    // The key the worker sends on this route, derived as production derives it.
+    const promptCacheKey = promptCacheKeyForTurn({
+      settings,
+      resolvedModel,
+      upstreamModelId: turnExecutionPolicy.upstreamModelId,
+      workspaceId: SCOPE.workspaceId,
+      sessionId: SCOPE.sessionId,
+    });
     const promptEpoch = promptEpochs
       ? createPromptEpochBinding({
           db: {} as db.Database,
@@ -915,9 +923,7 @@ export function prefixChat(
         capabilitySettings: settings,
         nativeImageProviderBinding: null,
         resolvedModel,
-        ...(acceptsPromptCacheKeyForTurn(resolvedModel)
-          ? { promptCacheKey: SCOPE.sessionId }
-          : {}),
+        ...(promptCacheKey ? { promptCacheKey } : {}),
         ...(wire.subscription
           ? {
               codexContext: wire.subscription === "codex-subscription" ? {} : undefined,
@@ -1034,9 +1040,7 @@ export function prefixChat(
             model: turnExecutionPolicy.upstreamModelId,
             maxOutputTokens: 4_000,
             preparedRequest: preparedCompactionRequest(built.agent),
-            ...(acceptsPromptCacheKeyForTurn(resolvedModel)
-              ? { promptCacheKey: SCOPE.sessionId }
-              : {}),
+            ...(promptCacheKey ? { promptCacheKey } : {}),
           }).catch(() => {
             // The fixture answers in the streaming form only; the checkpoint
             // request it captured is what the case compares.

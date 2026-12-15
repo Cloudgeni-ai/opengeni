@@ -258,6 +258,52 @@ test.each([null, [], { latest: 4 }, { canary: null }, false].map((tags) => ({ ta
   },
 );
 
+test("a package npm has never published reads as absent: dist-tags 401, package 404", async () => {
+  const urls: string[] = [];
+  let additionalCharges = 0;
+  const current = await readRegistryPackage(
+    "@example/new-package",
+    async (url) => {
+      urls.push(new URL(String(url)).pathname);
+      return String(url).includes("/dist-tags")
+        ? Response.json("Unauthorized", { status: 401 })
+        : Response.json({ error: "Not found" }, { status: 404 });
+    },
+    "https://registry.example.test",
+    {
+      revalidate: true,
+      receiptVersion: version,
+      beforeAdditionalRequest: () => {
+        additionalCharges++;
+      },
+    },
+  );
+  expect(current).toEqual({ "dist-tags": {}, versions: {} });
+  expect(urls).toEqual([
+    "/-/package/%40example%2Fnew-package/dist-tags",
+    "/%40example%2Fnew-package",
+  ]);
+  expect(additionalCharges).toBe(1);
+});
+
+test("a dist-tags 401 for a package npm serves stays a failure", async () => {
+  let requests = 0;
+  await expect(
+    readRegistryPackage(
+      "@example/package",
+      async (url) => {
+        requests++;
+        return String(url).includes("/dist-tags")
+          ? Response.json("Unauthorized", { status: 401 })
+          : Response.json({ "dist-tags": { latest: "1.0.0" }, versions: {} });
+      },
+      "https://registry.example.test",
+      { receiptVersion: version },
+    ),
+  ).rejects.toThrow("Registry metadata for @example/package failed: 401");
+  expect(requests).toBe(2);
+});
+
 test("a hidden selected version stays pending within the original elapsed budget", async () => {
   let requests = 0,
     elapsed = 0;

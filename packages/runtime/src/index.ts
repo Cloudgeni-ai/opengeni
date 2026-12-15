@@ -3032,10 +3032,11 @@ export type BuildAgentOptions = {
   codexConnectorNamespaces?: ReadonlySet<string>;
   /** Live: best-effort MCP servers unavailable this attempt (PreparedAgentTools.unavailableMcpServers). */
   unavailableMcpServers?: ReadonlyMap<string, string>;
-  // Stable per-session routing key for provider-side prompt prefix caches. The
-  // worker passes this only for transports whose docs/API surface accept
-  // prompt_cache_key; registry providers that use a different affinity field stay
-  // unset to avoid unknown-parameter 400s.
+  // Stable key for provider-side prompt prefix caches: the session id, or a
+  // workspace hash on the built-in route for GPT-5.6+ models (see the worker's
+  // promptCacheKeyForTurn). The worker passes this only for transports whose
+  // docs/API surface accept prompt_cache_key; registry providers that use a
+  // different affinity field stay unset to avoid unknown-parameter 400s.
   promptCacheKey?: string;
   sandboxEnvironment?: Record<string, string>;
   /**
