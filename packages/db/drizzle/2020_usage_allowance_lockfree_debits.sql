@@ -282,7 +282,7 @@ CREATE INDEX usage_allowance_pending_workspace_idx
 CREATE INDEX usage_allowance_pending_ledger_idx
   ON opengeni_private.usage_allowance_pending (ledger_id) WHERE ledger_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
-  'Allowance debits and unbilled usage not folded into the allowance counters yet (2022).';
+  'Allowance debits and unbilled usage not folded into the allowance counters yet (2020).';
 
 CREATE TABLE opengeni_private.usage_allowance_fold_state (
     workspace_id uuid PRIMARY KEY,
@@ -308,7 +308,7 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
-  'Per workspace: the allowance fold watermark (2022).';
+  'Per workspace: the allowance fold watermark (2020).';
 
 -- A workspace's members at one membership revision of its account, written
 -- by the first debit of that revision (a debit committing meanwhile may write
@@ -341,7 +341,7 @@ CREATE INDEX usage_allowance_rosters_current_idx
 CREATE INDEX usage_allowance_rosters_superseded_idx
   ON opengeni_private.usage_allowance_rosters (superseded_at) WHERE superseded_at IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
-  'Per workspace and membership revision: the allowance members a queued debit saw (2022).';
+  'Per workspace and membership revision: the allowance members a queued debit saw (2020).';
 
 -- Per data schema: where maintenance's walk over the accounts (marking
 -- rosters behind a membership change) resumes, and when the next round
@@ -354,7 +354,7 @@ CREATE TABLE opengeni_private.usage_allowance_roster_sweeps (
     next_at timestamp with time zone NOT NULL DEFAULT '-infinity'
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_roster_sweeps IS
-  'Per data schema: the allowance roster sweep position (2022).';
+  'Per data schema: the allowance roster sweep position (2020).';
 INSERT INTO opengeni_private.usage_allowance_roster_sweeps (data_schema) VALUES (current_schema())
   ON CONFLICT DO NOTHING;
 
@@ -646,7 +646,7 @@ END $body$
 $create$, data_schema);
 
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
-  -- order, exactly as the triggers applied each before 2022. The caller holds
+  -- order, exactly as the triggers applied each before 2020. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
   -- It never moves the watermark past a grant expiry or a period end that a
   -- settlement still open may have settled before: it stops before the
@@ -703,10 +703,14 @@ DECLARE
   -- is checked on the row fetched, not filtered in the scan: a filter would
   -- walk past every later row of other data schemas sharing the database
   -- when this workspace has none queued. A row of another workspace or
-  -- data schema decides nothing; the fold goes on to its batch.
+  -- data schema decides nothing about the rows; the fold goes on to its
+  -- batch, except that no row, or a first row of a later workspace, shows
+  -- in index order that this workspace had none queued when read: the fold
+  -- returns as an empty batch does, and a row committed since then folds
+  -- on a later fold.
   first_pending CURSOR FOR SELECT q.workspace_id,q.data_schema,q.settled_at,q.edit_xid
     FROM opengeni_private.usage_allowance_pending q
-    WHERE (q.workspace_id,q.id)>(p_workspace,-9223372036854775808)
+    WHERE (q.workspace_id,q.id)>=(p_workspace,-9223372036854775808)
     ORDER BY q.workspace_id,q.id;
   first_workspace uuid; first_schema text; first_settled timestamptz; first_edit xid8;
   first_found boolean;
@@ -768,6 +772,15 @@ BEGIN
         FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
       OPEN first_pending;
       FETCH first_pending INTO first_workspace,first_schema,first_settled,first_edit;
+      IF NOT FOUND OR first_workspace<>p_workspace THEN
+        CLOSE first_pending;
+        IF opened=1 THEN
+          DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
+            AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=v_data_schema
+            AND workspace_id=p_workspace;
+        END IF;
+        RETURN 0;
+      END IF;
       first_found := FOUND AND first_workspace=p_workspace AND first_schema=v_data_schema;
       CLOSE first_pending;
       eff := NULL;

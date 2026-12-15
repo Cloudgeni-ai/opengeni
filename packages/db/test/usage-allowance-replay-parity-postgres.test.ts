@@ -14,7 +14,7 @@ import {
   withRlsContext,
 } from "../src/index";
 
-// 2022: while queued rows span a grant expiry or a period end, usage and
+// 2020: while queued rows span a grant expiry or a period end, usage and
 // check replay the fold in memory (usage_allowance_read) instead of folding,
 // and a read of the earlier period replays the fold's capture of it too.
 // Random sequences of debits, video debits and refunds, unbilled usage,

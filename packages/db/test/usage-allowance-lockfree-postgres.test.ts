@@ -17,7 +17,7 @@ import {
   withRlsContext,
 } from "../src/index";
 
-// 2022: recording a debit or unbilled usage appends one queue row and takes
+// 2020: recording a debit or unbilled usage appends one queue row and takes
 // no lock or row that the workspace's other writers share; the fold applies
 // the queue later and usage/check add what is not folded yet.
 
@@ -200,6 +200,18 @@ async function queueDirect(scope: Scope, rows: number) {
 }
 
 /**
+ * Reads of the queue table counted on this backend, by any scan. They can
+ * include earlier transactions' reads not flushed to the shared statistics
+ * yet, so a statement's reads are the difference across it.
+ */
+async function queueReads(tx: typeof shared.admin) {
+  const [stats] = await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
+    from pg_stat_xact_user_tables
+    where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
+  return (stats?.read as number | undefined) ?? 0;
+}
+
+/**
  * One round of concurrent checks while the test holds the workspace's
  * allowance lock (the checks must not wait for it, so they finish while it
  * is held: a check that waited would hang until the lock is released), then
@@ -356,9 +368,9 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   }
 }
 
-describe("allowance writes take no workspace-wide lock (2022)", () => {
+describe("allowance writes take no workspace-wide lock (2020)", () => {
   test("a debit and unbilled usage complete while the allowance fence and its rows are held", async () => {
-    // Fails before 2022: the debit waits for the fence and the rows.
+    // Fails before 2020: the debit waits for the fence and the rows.
     const scope = await fixture(100, [["bought", 50]]);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10));
     await maintainWorkspaceAllowances(app.db, { limit: 100 });
@@ -1995,14 +2007,11 @@ describe("allowance writes take no workspace-wide lock (2022)", () => {
           }
           const { rows, read } = await shared.admin.begin(async (tx) => {
             await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${held.workspaceId}`}, 0))`;
+            const before = await queueReads(tx as unknown as typeof shared.admin);
             const [fold] = await tx`select fold_usage_allowance_pending(${held.accountId}::uuid,
               ${held.workspaceId}::uuid, 20000) as n`;
-            // This transaction's reads of the queue table, by any scan.
-            const [stats] =
-              await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
-              from pg_stat_xact_user_tables
-              where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
-            return { rows: fold!.n as number, read: stats!.read as number };
+            const foldRead = (await queueReads(tx as unknown as typeof shared.admin)) - before;
+            return { rows: fold!.n as number, read: foldRead };
           });
           expect({ analyzed, rows, queued: await pendingRows(held.workspaceId) }).toEqual({
             analyzed,
@@ -2072,13 +2081,11 @@ describe("allowance writes take no workspace-wide lock (2022)", () => {
         }
         const { rows, read } = await shared.admin.begin(async (tx) => {
           await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${due.workspaceId}`}, 0))`;
+          const before = await queueReads(tx as unknown as typeof shared.admin);
           const [fold] = await tx`select fold_usage_allowance_pending(${due.accountId}::uuid,
             ${due.workspaceId}::uuid, 20000) as n`;
-          const [stats] =
-            await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
-            from pg_stat_xact_user_tables
-            where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
-          return { rows: fold!.n as number, read: stats!.read as number };
+          const foldRead = (await queueReads(tx as unknown as typeof shared.admin)) - before;
+          return { rows: fold!.n as number, read: foldRead };
         });
         expect({ analyzed, rows }).toEqual({ analyzed, rows: 0 });
         reads[analyzed ? "analyzed" : "unanalyzed"] = read;
@@ -2111,23 +2118,13 @@ describe("allowance writes take no workspace-wide lock (2022)", () => {
     const session = postgres(shared.adminUrl, { max: 1, onnotice: () => undefined });
     try {
       await session`set plan_cache_mode=force_generic_plan`;
-      // Reads of the queue table counted on this backend; they can include
-      // earlier transactions' counts not flushed yet, so a fold's reads are
-      // the difference across it.
-      const readSoFar = async (tx: typeof session) => {
-        const [stats] =
-          await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
-          from pg_stat_xact_user_tables
-          where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
-        return (stats?.read as number | undefined) ?? 0;
-      };
       const fold = async (scope: Scope, limit: number) =>
         await session.begin(async (tx) => {
           await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${scope.workspaceId}`}, 0))`;
-          const before = await readSoFar(tx as unknown as typeof session);
+          const before = await queueReads(tx as unknown as typeof shared.admin);
           const [row] = await tx`select fold_usage_allowance_pending(${scope.accountId}::uuid,
             ${scope.workspaceId}::uuid, ${limit}::int) as n`;
-          const read = (await readSoFar(tx as unknown as typeof session)) - before;
+          const read = (await queueReads(tx as unknown as typeof shared.admin)) - before;
           return { rows: row!.n as number, read };
         });
       for (let i = 0; i < 6; i += 1) {
@@ -2172,8 +2169,18 @@ describe("allowance writes take no workspace-wide lock (2022)", () => {
     const deadline = Date.now() + 10_000;
     while (!state.edited) {
       if (Date.now() > deadline) throw new Error("the edit neither polled nor finished in 10 s");
-      const [polling] = await shared.admin`select count(*)::int as n from pg_stat_activity
-        where wait_event='PgSleep' and query like '%usage_allowance_command%' and pid<>pg_backend_pid()`;
+      // The edit's own backend: in this database, holding this workspace's
+      // session-tenancy lock (which an allowance mutation takes before its
+      // command), and sleeping in the command's poll.
+      const [polling] = await shared.admin`with k as (
+          select hashtextextended(${`session-tenancy:${scope.workspaceId}`}, 0) as key)
+        select count(*)::int as n from pg_stat_activity a, k
+        where a.datname=current_database() and a.wait_event='PgSleep'
+          and a.query like '%usage_allowance_command%' and a.pid<>pg_backend_pid()
+          and exists (select 1 from pg_locks l where l.pid=a.pid and l.locktype='advisory'
+            and l.granted and l.database=(select oid from pg_database where datname=current_database())
+            and l.objsubid=1 and l.classid=((k.key>>32)&4294967295)::oid
+            and l.objid=(k.key&4294967295)::oid)`;
       if (polling!.n > 0) break;
       await Bun.sleep(5);
     }
