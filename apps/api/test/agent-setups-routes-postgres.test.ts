@@ -393,13 +393,11 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     );
     for (const result of turnedOn) {
       expect(result.status, JSON.stringify(result.json)).toBe(200);
-      // The view that creates the trigger sees it registered. A view that
-      // reads it while that registration is still in flight is told the
-      // truth: saved, its schedule still being set up.
-      if (result.json.triggerCreated) expect(result.json.triggerError).toBeNull();
-      else if (result.json.triggerError !== null) {
-        expect(result.json.triggerError.code).toBe("schedule_pending");
-      }
+      // Every view has the trigger. One that reads it while its registration
+      // is still in flight sees it as saved and pending, not as failed.
+      expect(result.json.triggerError).toBeNull();
+      expect(result.json.setup.triggerAdded).toBe(true);
+      if (result.json.triggerCreated) expect(result.json.setup.triggerPending).toBe(false);
     }
     expect(turnedOn.filter((result) => result.json.agentCreated)).toHaveLength(1);
     expect(turnedOn.filter((result) => result.json.triggerCreated)).toHaveLength(1);
@@ -538,7 +536,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const keptId = agentSetupTriggerTaskId(chat);
     expect(kept.json).toMatchObject({
       triggerCreated: true,
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
     });
     expect(kept.json.setup).toMatchObject({
       triggerAdded: true,
@@ -551,7 +549,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(retried.json).toMatchObject({
       triggerCreated: false,
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
     });
     expect(retried.json.setup).toMatchObject({ triggerAdded: true, triggerTaskId: keptId });
     const live = await shared.admin<{ id: string }[]>`
@@ -585,7 +583,9 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       via,
     );
     const taskId = turnedOn.json?.setup?.triggerTaskId;
-    if (options.runNow && turnedOn.status === 200 && !turnedOn.json.triggerError && taskId) {
+    // As the review does: the first run waits while the schedule is pending.
+    const ready = !turnedOn.json?.triggerError && !turnedOn.json?.setup?.triggerPending;
+    if (options.runNow && turnedOn.status === 200 && ready && taskId) {
       const run = await call(
         auth,
         "POST",
@@ -666,13 +666,13 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(first.json).toMatchObject({
       agentCreated: true,
       triggerCreated: true,
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
     });
     expect(second.status, JSON.stringify(second.json)).toBe(200);
     expect(second.json).toMatchObject({
       triggerCreated: false,
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
     });
     expect(await liveTasks(workspace)).toEqual([id]);
@@ -731,10 +731,10 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: okId, triggerPending: false },
     });
-    // The second read it while it was still registering, and said so.
+    // The second read it while it was still registering: saved, not failed.
     expect(okSecond.json).toMatchObject({
       triggerCreated: false,
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: okId },
     });
     expect(await pendingRegistrations(okId)).toBe(0);
@@ -768,7 +768,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       update sessions set metadata = metadata #- '{agentSetup,triggerClaim}' where id = ${chat}`;
     const second = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
     expect(second.json).toMatchObject({
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
     });
     // The first's registration then fails: the trigger the second reported stands.
@@ -776,7 +776,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const failedLate = await first;
     expect(failedLate.json).toMatchObject({
       triggerCreated: true,
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
     });
     expect(await liveTasks(workspace)).toEqual([id]);
@@ -810,7 +810,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       const kept = await turnOn(chat);
       expect(kept.json, outcome).toMatchObject({
         triggerCreated: true,
-        triggerError: { code: "schedule_pending" },
+        triggerError: null,
         setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
       });
       expect(await pendingRegistrations(id)).toBeGreaterThan(0);
@@ -825,7 +825,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       const noted = await turnOn(chat);
       expect(noted.json, outcome).toMatchObject({
         triggerCreated: false,
-        triggerError: { code: "schedule_pending" },
+        triggerError: null,
         setup: { triggerAdded: true, triggerTaskId: id, triggerPending: true },
       });
       expect(scheduleSyncs).toHaveLength(syncs);
@@ -938,12 +938,12 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(failed.status, JSON.stringify(failed.json)).toBe(200);
     expect(failed.json).toMatchObject({
       triggerCreated: true,
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: added },
     });
     expect(raced.json).toMatchObject({
       triggerCreated: false,
-      triggerError: { code: "schedule_pending" },
+      triggerError: null,
       setup: { triggerAdded: true, triggerTaskId: added },
     });
     expect(await liveTasks(workspace)).toEqual([added]);

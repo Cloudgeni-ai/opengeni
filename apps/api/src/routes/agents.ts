@@ -1196,18 +1196,12 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       // they also read it on focus).
       if (triggerCreated) await saveSetup(context, sessionId, {}).catch(() => false);
     }
+    // A trigger saved whose schedule is still registering isn't an error:
+    // the setup's triggerPending says so, and the scheduler finishes it.
     const view = await setupView(context, sessionId, record, {
       agent,
       ...(trigger !== undefined ? { trigger } : {}),
     });
-    if (!triggerError && view.triggerPending) {
-      // Saved, and kept, but not registered yet: not on until it is.
-      triggerError = {
-        message:
-          "Its trigger is saved, and its schedule is still being set up. That's retried automatically.",
-        code: "schedule_pending",
-      };
-    }
     return c.json(
       ActivateAgentSetupResponse.parse({
         setup: view,
