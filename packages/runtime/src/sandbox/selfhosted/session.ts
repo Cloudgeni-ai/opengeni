@@ -46,7 +46,8 @@ import {
 // Manifest (see the `state` field below); selfhosted exec routes over NATS and
 // does not use the manifest, but the SDK requires it present + well-formed.
 import { Manifest } from "@openai/agents/sandbox";
-import { formatExecResponse, truncateOutput } from "@openai/agents-core/sandbox/internal";
+import { formatExecResponse } from "@openai/agents-core/sandbox/internal";
+import { truncateOutput } from "../output-truncation";
 import type { ExposedPortEndpoint } from "../stream-port";
 import {
   BROWSER_CONTROL_HTTP_REPLY_GRACE_MS,
