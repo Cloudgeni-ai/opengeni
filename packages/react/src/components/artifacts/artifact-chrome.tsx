@@ -154,6 +154,8 @@ export type ArtifactLabels = Readonly<{
   liveUpdating: string;
   /** The Live label while new versions can't be checked for. */
   liveReconnecting: string;
+  /** The Live label while new versions can't be checked for because the device is offline. */
+  liveOffline: string;
   reloadSite: string;
   openFullScreen: string;
   editWithAgent: string;
@@ -197,6 +199,7 @@ export const DEFAULT_ARTIFACT_LABELS = (t: OpenGeniText): ArtifactLabels =>
     live: t("artifacts.artifactChrome.live"),
     liveUpdating: t("artifacts.artifactChrome.liveUpdating"),
     liveReconnecting: t("artifacts.artifactChrome.liveReconnecting"),
+    liveOffline: t("artifacts.artifactChrome.liveOffline"),
     reloadSite: t("artifacts.artifactChrome.reloadSite"),
     openFullScreen: t("artifacts.artifactChrome.openSiteFullScreen"),
     editWithAgent: t("artifacts.artifactChrome.editWithOpengeni"),
@@ -280,6 +283,21 @@ export function useArtifactLabels(): ArtifactLabels {
   const t = useOpenGeniText();
   const overrides = useContext(ArtifactLabelsContext);
   return useMemo(() => ({ ...DEFAULT_ARTIFACT_LABELS(t), ...overrides }), [t, overrides]);
+}
+
+/**
+ * The words for a Site's live state. Updating means a newer version of the
+ * Site is loading; a Site that can't check for versions says Offline when the
+ * device has no network, otherwise a neutral Reconnecting.
+ */
+export function siteLiveStateText(
+  labels: Pick<ArtifactLabels, "live" | "liveUpdating" | "liveReconnecting" | "liveOffline">,
+  state: "live" | "updating" | "reconnecting" | undefined,
+  online: boolean,
+): string {
+  if (state === "updating") return labels.liveUpdating;
+  if (state === "reconnecting") return online ? labels.liveReconnecting : labels.liveOffline;
+  return labels.live;
 }
 
 /**

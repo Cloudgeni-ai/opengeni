@@ -655,6 +655,7 @@ export function SessionRoute({
     jumpToLatest,
     jumpToSequence,
     error: streamError,
+    serviceUpdating: streamServiceUpdating,
   } = useSessionEvents(sessionId);
   // Consented funnel telemetry: a session this page started reached its first
   // completed turn. Only event types are inspected.
@@ -1955,6 +1956,7 @@ export function SessionRoute({
       onOpenAgentSettings={dockEnabled ? openAgentSettings : undefined}
       onOpenUsageLimit={dockEnabled ? openUsageLimit : undefined}
       connectionState={connectionState}
+      serviceUpdating={streamServiceUpdating === true}
     />
   );
 
@@ -2818,6 +2820,8 @@ function SessionChatPane(props: {
   /** The usage limit notice's Change limit: open the Settings tab at Usage limit. */
   onOpenUsageLimit: (() => void) | undefined;
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
+  /** The stream's reconnects are answered with the maintenance marker. */
+  serviceUpdating: boolean;
 }) {
   const chatPaneNavigate = useNavigate();
   const findEvents = useUiEventTarget("document");
@@ -3631,7 +3635,7 @@ function SessionChatPane(props: {
         : connectionAccounts.accessDenied
           ? "denied"
           : connectionAccounts.unavailable
-            ? "updating"
+            ? "reconnecting"
             : "failed",
   };
   const composerSendBlocker = () => sendGate.blocker(sendState);
@@ -3731,12 +3735,27 @@ function SessionChatPane(props: {
     reviseRefusedAccounts: (error, input) =>
       connectionAccounts.reviseRefusedAccounts(error, input.connectionAccounts),
   });
-  // A dropped event stream (an update or brief outage) reads as "updating" in
-  // the composer while it reconnects.
+  // A dropped event stream, or the chat's accounts read failing the same way,
+  // shows the composer's one connection line while it reconnects; it says
+  // "updating" only when Opengeni signals an update.
+  const accountsReconnecting = sendState.loadFailed === "reconnecting";
+  const accountsMaintenance = connectionAccounts.maintenance;
+  const composerWithAccounts = useMemo(
+    () =>
+      accountsReconnecting
+        ? {
+            ...composer,
+            reconnecting: true,
+            serviceMaintenance: composer.serviceMaintenance === true || accountsMaintenance,
+          }
+        : composer,
+    [accountsMaintenance, accountsReconnecting, composer],
+  );
   const composerView = useComposerWithStreamState(
-    composer,
+    composerWithAccounts,
     props.connectionState,
     props.initialLoading,
+    props.serviceUpdating,
   );
   const queuedRecall = useQueuedPromptRecall({
     queue: props.queue,

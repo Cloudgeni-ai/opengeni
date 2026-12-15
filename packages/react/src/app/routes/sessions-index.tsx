@@ -46,6 +46,7 @@ import {
   useRealtimeModelSelection,
 } from "../../realtime";
 import {
+  isMaintenanceError,
   OpenGeniApiError,
   type NewSessionDraft,
   type NewSessionSelectionHistory,
@@ -155,7 +156,7 @@ import {
   composerSubmissionErrorMessage,
   isConnectionAccountSubmissionError,
 } from "../../lib/format";
-import { isTransientServiceFailure, OPENGENI_UPDATING_NOTICE } from "../lib/transient-retry";
+import { isTransientServiceFailure } from "../lib/transient-retry";
 import { useConnectionAccounts } from "../components/capabilities/use-connection-accounts";
 import { StatusDot } from "../../ui/status-dot";
 import { useAppContext, useLatestCallback } from "../app-context";
@@ -1993,9 +1994,14 @@ function SessionsIndexRouteContent({
     resolveDraftConflict: newSessionDraft.resolveConflict,
     restoredResources: [],
     removeRestoredResource: () => {},
-    // A brief outage is explained once by the updating notice below the
-    // composer, never as a red error with a request reference.
+    // A brief outage is explained once by the composer's own connection line
+    // (offline, updating or reconnecting), never as a red error with a
+    // request reference.
     error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error,
+    reconnecting: newSessionDraft.unavailable || connectionAccounts.unavailable,
+    serviceMaintenance:
+      (newSessionDraft.unavailable && isMaintenanceError(newSessionDraft.error)) ||
+      connectionAccounts.maintenance,
     clearError: newSessionDraft.clearError,
     send: async () => await submitNewSession(null),
     steer: async () => {
@@ -2558,15 +2564,11 @@ function SessionsIndexRouteContent({
           {personalWorkspace ? <PrivateWorkspaceNote /> : null}
           {newSessionDraft.conflict ? <NewSessionDraftSyncNotice /> : null}
 
-          {/* A deploy or restart makes Opengeni unreachable for a few seconds.
-              Reads retry quietly first; if it lasts longer, this one calm line
-              replaces every error, the message stays in the composer, and the
-              hooks reconnect on their own so Send works again. */}
-          {newSessionDraft.unavailable || connectionAccounts.unavailable ? (
-            <div role="status" className="mt-3">
-              <Notice tone="info">{OPENGENI_UPDATING_NOTICE(t)}</Notice>
-            </div>
-          ) : null}
+          {/* A deploy, restart or lost network makes Opengeni unreachable.
+              Reads retry quietly first; if it lasts longer, the composer's
+              one connection line replaces every error (see `reconnecting`
+              above), the message stays in the composer, and the hooks
+              reconnect on their own so Send works again. */}
 
           {/* A refused start, until the person changes what they send. */}
           <NewSessionCreateFailureNotice

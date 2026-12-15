@@ -142,4 +142,17 @@ describe("bootstrap waiting", () => {
       bootstrapWaitingPresentation(offline, "workspace_access", BOOTSTRAP_CALM_WINDOW_MS + 1).title,
     ).toBe("Can't connect");
   });
+
+  test("an offline device reads as offline, never as an update or a named problem", () => {
+    const failure = new TypeError("Failed to fetch");
+    for (const error of [failure, parked()]) {
+      for (const elapsedMs of [0, BOOTSTRAP_CALM_WINDOW_MS * 10]) {
+        expect(bootstrapWaitingPresentation(error, "workspace_access", elapsedMs, false)).toEqual({
+          title: "You're offline",
+          description: "This page continues by itself when you're back online.",
+          recovering: true,
+        });
+      }
+    }
+  });
 });

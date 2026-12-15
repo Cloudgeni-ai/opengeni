@@ -1,5 +1,5 @@
 import { isMaintenanceError } from "@opengeni/sdk";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   isCalmServiceFailure,
   isTransientServiceFailure,
@@ -54,9 +54,9 @@ export const STREAM_RECONNECTING_NOTICE_DELAY_MS = 2_000;
 
 /**
  * True once the session's event stream has been reconnecting for a moment
- * after the first load: Opengeni is updating or briefly unreachable. A quick
- * reconnect never shows, and neither does a first connection that has not
- * reported "live" yet (a slow open, or a client that never reports its
+ * after the first load: Opengeni or the network is briefly unreachable. A
+ * quick reconnect never shows, and neither does a first connection that has
+ * not reported "live" yet (a slow open, or a client that never reports its
  * state): only a stream that was live and dropped is reconnecting.
  */
 export function useStreamReconnecting(
@@ -77,19 +77,73 @@ export function useStreamReconnecting(
 
 /**
  * The composer state with `reconnecting` set while the event stream is
- * reconnecting, so the composer shows the calm updating line.
+ * reconnecting, so the composer shows its one calm connection line, and
+ * `serviceMaintenance` set when the stream's reconnects are answered with the
+ * maintenance marker (`serviceUpdating` from useSessionEvents), so that line
+ * says Opengeni is updating only when it is.
  */
-export function useComposerWithStreamState<T extends { reconnecting?: boolean | undefined }>(
+export function useComposerWithStreamState<
+  T extends {
+    reconnecting?: boolean | undefined;
+    serviceMaintenance?: boolean | undefined;
+  },
+>(
   composer: T,
   connectionState: string | undefined,
   initialLoading: boolean,
+  serviceUpdating = false,
 ): T {
   const streamReconnecting = useStreamReconnecting(connectionState, initialLoading);
-  return useMemo(
-    () =>
-      streamReconnecting && composer.reconnecting !== true
-        ? { ...composer, reconnecting: true }
-        : composer,
-    [composer, streamReconnecting],
-  );
+  const maintenance = streamReconnecting && serviceUpdating;
+  return useMemo(() => {
+    if (!streamReconnecting) return composer;
+    if (composer.reconnecting === true && (!maintenance || composer.serviceMaintenance === true)) {
+      return composer;
+    }
+    return {
+      ...composer,
+      reconnecting: true,
+      ...(maintenance ? { serviceMaintenance: true } : {}),
+    };
+  }, [composer, maintenance, streamReconnecting]);
+}
+
+/**
+ * The device's last report of its own network. Browsers and the desktop shell
+ * keep `navigator.onLine` current; the phone app only dispatches `online` and
+ * `offline` on its window, so the last event counts there.
+ */
+let lastEvent: boolean | null = null;
+
+function subscribe(onChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    return () => undefined;
+  }
+  const online = () => {
+    lastEvent = true;
+    onChange();
+  };
+  const offline = () => {
+    lastEvent = false;
+    onChange();
+  };
+  window.addEventListener("online", online);
+  window.addEventListener("offline", offline);
+  return () => {
+    window.removeEventListener("online", online);
+    window.removeEventListener("offline", offline);
+  };
+}
+
+/** False only when the device says it has no network; unknown counts as online. */
+export function deviceOnline(): boolean {
+  if (typeof navigator !== "undefined" && typeof navigator.onLine === "boolean") {
+    return navigator.onLine;
+  }
+  return lastEvent !== false;
+}
+
+/** Whether the device reports a network connection, updated as that changes. */
+export function useDeviceOnline(): boolean {
+  return useSyncExternalStore(subscribe, deviceOnline, () => true);
 }

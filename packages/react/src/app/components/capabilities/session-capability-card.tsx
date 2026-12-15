@@ -51,10 +51,12 @@ import { useNobodyToShareWith } from "../../lib/workspace-sharing";
 import { SessionPluginCapabilityCard } from "./session-plugin-card";
 import { usePage } from "../../lib/navigation";
 import {
-  OPENGENI_UPDATING_NOTICE,
+  connectionNotice,
+  connectionNoticeCause,
   TRANSIENT_RECONNECT_INTERVAL_MS,
 } from "../../../lib/transient-retry";
-import { useCalmServiceFailure } from "../../../lib/use-calm-service-failure";
+import { useCalmServiceFailure, useDeviceOnline } from "../../../lib/use-calm-service-failure";
+import { isMaintenanceError } from "@opengeni/sdk";
 
 /** The built-in card for connecting a person's own computer to this chat. */
 export const CONNECTED_MACHINE_CAPABILITY_ID = "api:connected-machine";
@@ -559,9 +561,14 @@ function SessionCapabilitySetup({
     catalog.authorityKey,
     setBusy,
   ]);
-  // While Opengeni is updating, keep reloading the catalog until it answers;
-  // a failure that outlasts a normal update shows as the problem it is.
+  // While Opengeni can't be reached, keep reloading the catalog until it
+  // answers; a failure that outlasts a normal update shows as the problem it is.
   const catalogUpdating = useCalmServiceFailure(catalog.loadError);
+  const online = useDeviceOnline();
+  const catalogWaitCause = connectionNoticeCause({
+    online,
+    maintenance: isMaintenanceError(catalog.loadError),
+  });
   const refreshCatalogRef = useRef(catalog.refresh);
   refreshCatalogRef.current = catalog.refresh;
   useEffect(() => {
@@ -759,7 +766,7 @@ function SessionCapabilitySetup({
       ) : catalogUpdating && !item ? (
         <p role="status" className="flex items-center gap-2 text-sm text-fg-muted">
           <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
-          {OPENGENI_UPDATING_NOTICE(t)}
+          {connectionNotice(t, catalogWaitCause)}
         </p>
       ) : catalog.loadError || !item ? (
         <Notice
