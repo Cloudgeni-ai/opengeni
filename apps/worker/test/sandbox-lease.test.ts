@@ -105,6 +105,7 @@ import {
   recordTestRoleOwner,
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { startPgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   createSandboxLeaseActivities,
@@ -7976,4 +7977,115 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       });
     }, 180_000);
   }
+});
+
+describe("shell command durability round trips", () => {
+  async function runningCommandFixture() {
+    const ids = await freshWorkspace();
+    const attempt = await freshWarmSnapshotAttempt(ids);
+    ids.groupId = attempt.sandboxGroupId;
+    const leaseId = await insertLease(ids, {
+      liveness: "warm",
+      refcount: 1,
+      leaseEpoch: 9,
+      expiresInMs: 600_000,
+      instanceId: "box-round-trips",
+      backend: "modal",
+    });
+    await insertHolder(ids, leaseId, "turn", attempt.holderId, 0, attempt.sessionId);
+    const fence = {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      ...attempt,
+      sandboxGroupId: ids.groupId,
+      expectedEpoch: 9,
+      expectedInstanceId: "box-round-trips",
+    };
+    return { ids, attempt, fence };
+  }
+
+  test("admission and settlement of one command pay few serial database round trips", async () => {
+    if (!available) return;
+    const { fence } = await runningCommandFixture();
+    // One connection, so the counts include no connection setup after warm-up.
+    const proxy = await startPgWireProxy(shared!.appUrl);
+    const proxied = createDb(proxy.url, { max: 1 });
+    try {
+      const run = async () => {
+        proxy.reset();
+        const admission = await advanceWorkspaceGeneration(proxied.db, {
+          ...fence,
+          operation: "execCommand",
+        });
+        const admissionFlights = proxy.flights();
+        proxy.reset();
+        await verifyWorkspaceMutationSettlement(proxied.db, {
+          ...fence,
+          admission,
+          operation: "execCommand",
+          outcome: "resolved",
+        });
+        return { admissionFlights, settlementFlights: proxy.flights() };
+      };
+      await run();
+      const { admissionFlights, settlementFlights } = await run();
+      // Each flight is one wait for the database under network latency. They
+      // were 12 and 15: the control advisory lock, the cursor, turn and attempt
+      // locks and the open-interruption read each waited for the previous
+      // reply, and every settlement ran the exact quiescence query because its
+      // own unsettled admission made the running attempt a pending writer.
+      expect(admissionFlights).toBeLessThanOrEqual(9);
+      expect(settlementFlights).toBeLessThanOrEqual(11);
+    } finally {
+      await proxied.close();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  test("settling a command whose attempt closed meanwhile still wakes the session for its quiescence receipt", async () => {
+    if (!available) return;
+    const { ids, attempt, fence } = await runningCommandFixture();
+    const wakes = async () =>
+      (
+        await admin<{ n: number }[]>`
+          select count(*)::int as n from session_workflow_wake_outbox
+          where workspace_id = ${ids.workspaceId}
+            and session_id = ${attempt.sessionId}
+            and reason = 'workspace_mutation_settled_quiescence'`
+      )[0]!.n;
+
+    // While the attempt runs, settlement needs no wake.
+    const running = await advanceWorkspaceGeneration(db, { ...fence, operation: "execCommand" });
+    await verifyWorkspaceMutationSettlement(db, {
+      ...fence,
+      admission: running,
+      operation: "execCommand",
+      outcome: "resolved",
+    });
+    expect(await wakes()).toBe(0);
+
+    // The attempt closes while its command is still running: the command is
+    // its last physical writer, so settling it must wake the session.
+    const inFlight = await advanceWorkspaceGeneration(db, { ...fence, operation: "execCommand" });
+    await admin`
+      update session_turn_attempts set
+        state = 'closed', outcome = 'completed',
+        closed_at = now(), updated_at = now()
+      where id = ${attempt.attemptId}`;
+    const settled = await verifyWorkspaceMutationSettlement(db, {
+      ...fence,
+      admission: inFlight,
+      operation: "execCommand",
+      outcome: "resolved",
+    }).catch((error: unknown) => error);
+    // The output is rejected (the attempt is fenced), but the command is
+    // physically settled and the session is woken.
+    expect(settled).toBeInstanceOf(SandboxWorkspaceMutationOutputRejectedError);
+    const [row] = await admin<{ provider_outcome: string | null; settled_at: Date | null }[]>`
+      select provider_outcome, settled_at from sandbox_workspace_mutation_admissions
+      where id = ${inFlight.id}`;
+    expect(row?.provider_outcome).toBe("resolved");
+    expect(row?.settled_at).not.toBeNull();
+    expect(await wakes()).toBe(1);
+  }, 120_000);
 });
