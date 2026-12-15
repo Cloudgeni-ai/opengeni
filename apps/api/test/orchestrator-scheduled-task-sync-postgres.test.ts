@@ -655,6 +655,69 @@ describe("Postgres schedule synchronizer", () => {
     expect(await row(saved)).toMatchObject({ backend: "postgres", handover: null });
   });
 
+  test("a stale rejection never parks the entry of a corrected schedule saved meanwhile", async () => {
+    if (!client) return;
+    const mapped = createScheduledTaskSynchronizer({
+      engines: { primary: "postgres", temporal: false, postgres: true },
+      temporalSynchronizer: unusedTemporal,
+      db: client.db,
+      jobs: jobs!,
+      schedulerError: (error) =>
+        orchestratedScheduleWriteFailure(
+          error,
+          ScheduledTaskHandoverPendingError,
+          ScheduledTaskScheduleSpecInvalidError,
+        ),
+    });
+    const broken = { type: "calendar", timeZone: "Europe/Osol", hour: 9, minute: 0 } as const;
+    // Saved before the time zone check existed.
+    const saved = await task(broken);
+    const renamed = await updateScheduledTask(client.db, scope.workspaceId, saved.id, {
+      name: "Renamed review",
+    });
+    const entry = async () => {
+      const [found] = await shared!.admin<
+        { id: string; next_attempt_at: Date; rejected: boolean; due: boolean }[]
+      >`
+        select id::text, next_attempt_at, (rejected_entry_id is not distinct from id) as rejected,
+          next_attempt_at <= now() as due
+        from scheduled_task_schedule_outbox where task_id = ${saved.id}::uuid`;
+      return found ?? null;
+    };
+    let fixed: Awaited<ReturnType<typeof entry>> = null;
+    const synced = await syncUpdatedScheduledTask({
+      db: client.db,
+      workflowClient: {
+        syncScheduledTask: async ({ task: current, onFailure }) =>
+          mapped.sync(current, async (tx, error) => {
+            // The fix commits after the engine judged the rename's schedule,
+            // before the rename's result is recorded.
+            await updateScheduledTask(client!.db, scope.workspaceId, saved.id, {
+              schedule: { ...broken, timeZone: "Europe/Oslo" },
+            });
+            fixed = await entry();
+            return await onFailure!(tx, error);
+          }),
+      } as SessionWorkflowClient,
+      previous: { task: saved },
+      task: renamed,
+    });
+    expect(synced).toEqual({ schedule: "pending" });
+    expect(fixed).not.toBeNull();
+    expect(await entry()).toEqual(fixed);
+    expect(fixed!.rejected).toBe(false);
+    expect(fixed!.due).toBe(true);
+    // The pump registers the fix at once.
+    for (let pass = 0; pass < 3 && (await outboxEntries(saved.id)) > 0; pass += 1) {
+      await reconcileExhaustedScheduledTasks({
+        db: client.db,
+        sync: (pending) => mapped.sync(pending),
+      });
+    }
+    expect(await outboxEntries(saved.id)).toBe(0);
+    expect(await row(saved)).toMatchObject({ backend: "postgres", handover: null });
+  });
+
   test("a transitional create that Temporal refuses for a limit fails clearly and leaves nothing", async () => {
     if (!client) return;
     const { port } = fakeTemporalPort();

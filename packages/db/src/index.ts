@@ -84,10 +84,9 @@ export {
   enqueueScheduledTaskScheduleReconciliation,
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
-  pendingScheduledTaskScheduleReconciliationId,
   scheduledTaskScheduleRegistration,
   parkScheduledTaskScheduleReconciliation,
-  parkScheduledTaskScheduleReconciliationOfTask,
+  requeueScheduledTaskScheduleReconciliation,
   discardScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
@@ -23511,12 +23510,15 @@ export async function deleteScheduledTask(
               isNull(schema.scheduledTasks.deletedAt),
             ),
           );
-        // An entry waiting (parked as never accepted, or deferred) is due
-        // again, so the pump settles the deleted task and drops its entry.
+        // The delete is a write like any other: its entry gets a new id (a
+        // new generation), so a sync of the state before it can't settle,
+        // park or defer it, and it is due now, so the pump settles the
+        // deleted task and drops its entry. No entry is added when none is
+        // left: the cleanup claim below removes the external schedule.
         await tx.execute(
-          sql`update scheduled_task_schedule_outbox set next_attempt_at = now()
-            where workspace_id = ${workspaceId} and task_id = ${taskId}
-              and next_attempt_at > now()`,
+          sql`update scheduled_task_schedule_outbox
+            set id = gen_random_uuid(), created_at = now(), next_attempt_at = now()
+            where workspace_id = ${workspaceId} and task_id = ${taskId}`,
         );
       }
       const claimId = randomUUID();

@@ -62,10 +62,9 @@ import {
   deleteScheduledTask,
   acknowledgeScheduledTaskScheduleReconciliation,
   discardScheduledTaskScheduleReconciliation,
-  enqueueScheduledTaskScheduleReconciliation,
   parkScheduledTaskScheduleReconciliation,
-  parkScheduledTaskScheduleReconciliationOfTask,
-  pendingScheduledTaskScheduleReconciliationId,
+  getScheduledTaskForTemporalSync,
+  requeueScheduledTaskScheduleReconciliation,
   wakeScheduledTaskEventSubscriptions,
   getEnrollment,
   getLiveEnrollmentConnection,
@@ -3109,23 +3108,44 @@ export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" | "failed
  * A write that pauses the task is also kept when the scheduler refused it
  * for a limit (`keepRefused`): undoing it would set the task active again
  * and its schedule would keep firing while the scheduler throttles.
+ *
+ * Retries only the write's own entry (`registration`): a newer write has its
+ * own entry, already due, and one already settled needs nothing more.
  */
 async function deferUnavailableScheduleSync(
   db: Database,
   task: Pick<ScheduledTask, "id" | "workspaceId">,
+  registration: string | null,
   error: unknown,
   keepRefused = false,
   keepAny = false,
 ): Promise<boolean> {
   if (!keepAny && !keptOnScheduleFailure(error, keepRefused)) return false;
+  if (registration === null) return true;
   try {
     await db.transaction(async (tx) => {
-      await enqueueScheduledTaskScheduleReconciliation(tx, task.workspaceId, task.id);
+      await requeueScheduledTaskScheduleReconciliation(tx, task.workspaceId, registration);
     });
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * The reconciliation entry of this very save: read with the task in one
+ * statement, and only while the task is still exactly as this save left it.
+ * Every completion of the save's sync changes only this entry, so a result
+ * for this save can never touch a newer write's entry. Null when a newer
+ * write (or a delete) already landed, the entry is settled, or the read
+ * failed: then this save has nothing of its own left to settle or park.
+ */
+async function ownScheduleRegistration(db: Database, saved: ScheduledTask): Promise<string | null> {
+  const current = await getScheduledTaskForTemporalSync(db, saved.workspaceId, saved.id).catch(
+    () => null,
+  );
+  if (!current || current.deleted || !isDeepStrictEqual(current.task, saved)) return null;
+  return current.receiptId ?? null;
 }
 
 function keptOnScheduleFailure(error: unknown, keepRefused: boolean): boolean {
@@ -3193,18 +3213,14 @@ export async function syncCreatedScheduledTask(input: {
   keepOnFailure?: boolean | undefined;
 }): Promise<ScheduledTaskSyncResult> {
   let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
-  // The registration entry committed with the row. Read before the sync, so
-  // an entry queued again later (a new id) is never acknowledged here.
-  const registration = await pendingScheduledTaskScheduleReconciliationId(
-    input.db,
-    input.task.workspaceId,
-    input.task.id,
-  ).catch(() => null);
+  // The registration entry committed with the row, read before the sync, so
+  // an entry queued again later (a new id) is never settled or parked here.
+  const registration = await ownScheduleRegistration(input.db, input.task);
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
-        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+        if (await deferUnavailableScheduleSync(db, input.task, registration, error)) {
           schedule = "pending";
           return null;
         }
@@ -3224,11 +3240,10 @@ export async function syncCreatedScheduledTask(input: {
             schedule = parked ? "failed" : "pending";
             return null;
           }
-          // Never undone. Queuing its registration again gives the entry a
-          // new id, so the synchronizer's acknowledgement of the one it read
-          // before this write leaves it; should that fail, the sync fails
-          // without acknowledging, and the entry saved with the row stays.
-          if (await deferUnavailableScheduleSync(db, input.task, error, true, true)) {
+          // Never undone: its own entry is retried. A null result is never
+          // acknowledged by the synchronizer, so the entry saved with the row
+          // stays even when this retry can't be queued.
+          if (await deferUnavailableScheduleSync(db, input.task, registration, error, true, true)) {
             schedule = "pending";
             return null;
           }
@@ -3308,11 +3323,13 @@ export async function syncUpdatedScheduledTask(input: {
   const scheduleKept =
     isDeepStrictEqual(input.previous.task.schedule, input.task.schedule) &&
     input.previous.task.status === input.task.status;
+  // This save's own entry: every completion below changes only it.
+  const registration = await ownScheduleRegistration(input.db, input.task);
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
-        if (await deferUnavailableScheduleSync(db, input.task, error, pauses)) {
+        if (await deferUnavailableScheduleSync(db, input.task, registration, error, pauses)) {
           schedule = "pending";
           return null;
         }
@@ -3320,20 +3337,20 @@ export async function syncUpdatedScheduledTask(input: {
           error instanceof ScheduledTaskScheduleRejectedError &&
           (pauses || (scheduleKept && error.scheduleUnbuildable))
         ) {
+          // A newer write landed since this save (its own entry is due) or
+          // the entry is settled: this change stands, and the newer state
+          // is judged on its own.
+          if (registration === null) {
+            schedule = "pending";
+            return null;
+          }
           const parked = await db
             .transaction((tx) =>
-              parkScheduledTaskScheduleReconciliationOfTask(
-                tx,
-                input.task.workspaceId,
-                input.task.id,
-              ),
+              parkScheduledTaskScheduleReconciliation(tx, input.task.workspaceId, registration),
             )
-            .then(
-              () => true,
-              () => false,
-            );
-          if (parked) {
-            schedule = "failed";
+            .catch(() => null);
+          if (parked !== null) {
+            schedule = parked ? "failed" : "pending";
             return null;
           }
         }
