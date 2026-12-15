@@ -38,6 +38,7 @@ import type { Tool } from "@openai/agents";
 import { registerAgentToolDecorator } from "./agent-tool-view";
 import { MCP_ERROR_RESULT_MARKER } from "./mcp-result-custom-data";
 import { REPEATED_CALL_NOTICE } from "./repeated-tool-call-guard";
+import { splitNameAndArgumentText } from "./tool-call-markup";
 
 /**
  * Model responses in a row with a failed call of one tool, and no successful
@@ -214,7 +215,15 @@ export function isFailedToolResult(toolName: string, output: unknown): boolean {
   return false;
 }
 
-/** The tool a failed call is counted for: `tool_invoke` counts the tool it named. */
+/** A tool name, as opposed to model text in a name field (markup, argument JSON). */
+const COUNTED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
+
+/**
+ * The tool a failed call is counted for: `tool_invoke` counts the tool it
+ * named, without any arguments the model wrote into the name. A name that is
+ * not a tool name counts as `tool_invoke`, so raw model text never reaches the
+ * stop notice or diagnostics.
+ */
 function countedToolName(toolName: string, input: unknown): string {
   if (toolName !== TOOL_INVOKE_NAME) return toolName;
   let args: unknown = input;
@@ -225,7 +234,9 @@ function countedToolName(toolName: string, input: unknown): string {
       return toolName;
     }
   }
-  return isRecord(args) && typeof args.name === "string" && args.name ? args.name : toolName;
+  if (!isRecord(args) || typeof args.name !== "string") return toolName;
+  const named = (splitNameAndArgumentText(args.name)?.base ?? args.name).trim();
+  return COUNTED_TOOL_NAME.test(named) ? named : toolName;
 }
 
 /**
@@ -359,30 +370,114 @@ export function installToolFailureLoopGuard(
  */
 export function seedToolFailureLoopGuard(
   agent: object,
-  items: readonly Record<string, unknown>[],
+  items: readonly (Record<string, unknown> | ToolFailureHistoryEntry)[],
 ): void {
   const guard = agentGuards.get(agent);
   if (!guard || guard.seeded) return;
   guard.seeded = true;
-  const callArguments = new Map<string, unknown>();
+  const invokedNames = new Map<string, string | null>();
   let afterResult = true;
-  for (const item of items) {
-    const callId = typeof item.callId === "string" ? item.callId : null;
-    if (item.type === "function_call") {
+  for (const raw of items) {
+    const entry = isToolFailureHistoryEntry(raw) ? raw : toolFailureHistoryEntry(raw);
+    if (!entry) continue;
+    if (entry.kind === "call") {
       if (afterResult) beginToolStep(guard);
       afterResult = false;
-      if (callId) callArguments.set(callId, item.arguments);
+      if (entry.callId) invokedNames.set(entry.callId, entry.invokedName);
       continue;
     }
-    if (item.type !== "function_call_result" || typeof item.name !== "string") continue;
     afterResult = true;
-    recordToolResult(
-      guard,
-      countedToolName(item.name, callId ? callArguments.get(callId) : undefined),
-      isFailedToolResult(item.name, item.output),
-    );
+    const invoked =
+      entry.toolName === TOOL_INVOKE_NAME && entry.callId ? invokedNames.get(entry.callId) : null;
+    recordToolResult(guard, invoked ?? entry.toolName, entry.failed);
   }
   settleToolStep(guard);
+}
+
+/**
+ * One tool row of a turn's durable history, reduced to what the guard counts:
+ * a call's id (and the tool a `tool_invoke` named), or a result's tool and
+ * whether it failed. Replaying entries keeps no tool output or arguments.
+ */
+export type ToolFailureHistoryEntry =
+  | { kind: "call"; callId: string | null; invokedName: string | null }
+  | { kind: "result"; callId: string | null; toolName: string; failed: boolean };
+
+function isToolFailureHistoryEntry(
+  value: Record<string, unknown> | ToolFailureHistoryEntry,
+): value is ToolFailureHistoryEntry {
+  return value.kind === "call" || value.kind === "result";
+}
+
+/** The entry a `function_call` or `function_call_result` history item replays as. */
+export function toolFailureHistoryEntry(
+  item: Record<string, unknown>,
+): ToolFailureHistoryEntry | null {
+  const callId = typeof item.callId === "string" ? item.callId : null;
+  if (item.type === "function_call") {
+    const invokedName =
+      item.name === TOOL_INVOKE_NAME ? countedToolName(TOOL_INVOKE_NAME, item.arguments) : null;
+    return { kind: "call", callId, invokedName };
+  }
+  if (item.type !== "function_call_result" || typeof item.name !== "string") return null;
+  return {
+    kind: "result",
+    callId,
+    toolName: item.name,
+    failed: isFailedToolResult(item.name, item.output),
+  };
+}
+
+/** A durable history row: its position in the session and its item. */
+export type ToolFailureHistoryRow = { position: number; item: Record<string, unknown> };
+
+/**
+ * Read the turn's tool rows backwards, a page at a time, until they cover
+ * everything the guard could still count: back to the last successful call
+ * (which reset every count), or the last CONSECUTIVE_TOOL_FAILURE_LIMIT
+ * complete model responses, however many parallel calls each had. `readPage`
+ * returns up to `limit` of the turn's `function_call` and
+ * `function_call_result` rows before `beforePosition` (the newest when
+ * undefined), oldest first. Returns the entries to replay, oldest first.
+ */
+export async function readToolFailureHistory(
+  readPage: (
+    beforePosition: number | undefined,
+    limit: number,
+  ) => Promise<readonly ToolFailureHistoryRow[]>,
+  options: { pageSize?: number; maxRows?: number } = {},
+): Promise<ToolFailureHistoryEntry[]> {
+  const pageSize = options.pageSize ?? 2 * CONSECUTIVE_TOOL_FAILURE_LIMIT;
+  const maxRows = options.maxRows ?? 50 * CONSECUTIVE_TOOL_FAILURE_LIMIT;
+  // Newest first while reading.
+  const entries: ToolFailureHistoryEntry[] = [];
+  let responses = 0;
+  let previous: ToolFailureHistoryEntry["kind"] | null = null;
+  let before: number | undefined;
+  let read = 0;
+  while (read < maxRows) {
+    const page = await readPage(before, Math.min(pageSize, maxRows - read));
+    read += page.length;
+    for (let index = page.length - 1; index >= 0; index -= 1) {
+      const entry = toolFailureHistoryEntry(page[index]!.item);
+      if (!entry) continue;
+      if (entry.kind === "call" && previous !== "call") {
+        responses += 1;
+        if (responses > CONSECUTIVE_TOOL_FAILURE_LIMIT) {
+          // An older response's results without all its calls: leave it out.
+          while (entries.at(-1)?.kind === "result") entries.pop();
+          return entries.reverse();
+        }
+      }
+      previous = entry.kind;
+      entries.push(entry);
+      // A successful call reset every count: nothing older can count.
+      if (entry.kind === "result" && !entry.failed) return entries.reverse();
+    }
+    if (page.length < pageSize || page.length === 0) break;
+    before = page[0]!.position;
+  }
+  return entries.reverse();
 }
 
 /** A tool name in plain words: `opengeni__sandbox_file_publish` is "sandbox file publish". */

@@ -11,6 +11,7 @@ import {
 import {
   appendSessionHistoryItems,
   countLatestTurnsWithMessagePrefix,
+  getSessionTurnHistoryPage,
   getSessionTurnHistoryTail,
   sessionTurnFinalReplyFacts,
   sessionTurnHasFinalReplyNudge,
@@ -91,8 +92,8 @@ import {
   queueSandboxSetupNotice,
   softSetupFailureNotice,
   type SoftSetupFailure,
-  CONSECUTIVE_TOOL_FAILURE_LIMIT,
   TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
+  readToolFailureHistory,
   seedToolFailureLoopGuard,
   toolFailureStopMessage,
   withoutAppendedCommandCompletions,
@@ -858,18 +859,23 @@ export async function runTurnStreamAttempt(
       });
       runInput = prepared.input;
       // A retried or resumed attempt keeps the turn's failed tool calls
-      // (tool-failure-loop-guard.ts). Replayed once per attempt; optional:
+      // (tool-failure-loop-guard.ts), read back far enough to cover every
+      // response the guard still counts. Replayed once per attempt; optional:
       // a failed read, or its warning, only loses the earlier counts.
       await (async () =>
         seedToolFailureLoopGuard(
           agent,
-          await getSessionTurnHistoryTail(db, {
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turnId: activeTurnId,
-            limit: 2 * CONSECUTIVE_TOOL_FAILURE_LIMIT,
-            types: ["function_call", "function_call_result"],
-          }),
+          await readToolFailureHistory(
+            async (beforePosition, limit) =>
+              await getSessionTurnHistoryPage(db, {
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                turnId: activeTurnId,
+                limit,
+                types: ["function_call", "function_call_result"],
+                ...(beforePosition === undefined ? {} : { beforePosition }),
+              }),
+          ),
         ))().catch((error: unknown) => {
         try {
           observability.warn("tool failure history read failed", {

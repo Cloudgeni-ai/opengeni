@@ -1239,6 +1239,7 @@ export async function findGitHubAppRepositoryBranch(
     repositoryIds: [input.repositoryId],
     permissions: { contents: "read", metadata: "read" },
     timeoutMs: githubRepositoryBranchesTimeoutMs,
+    ...(input.signal ? { signal: input.signal } : {}),
   });
   const identity = await githubResponseJsonBounded(
     await githubRepositoryBranchesFetch(
@@ -1422,6 +1423,8 @@ export async function createGitHubAppInstallationTokenWithSigningSettings(
     repositoryIds: number[];
     permissions?: Record<string, "read" | "write">;
     timeoutMs?: number;
+    /** Stops the mint request (it also has its own timeout). */
+    signal?: AbortSignal;
   },
 ): Promise<GitHubAppInstallationToken> {
   const missing = githubAppTokenMissingSettings(settings);
@@ -1451,6 +1454,7 @@ export async function createGitHubAppInstallationTokenWithSigningSettings(
     repositoryIds,
     ...(input.permissions ? { permissions: input.permissions } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
   });
 }
 

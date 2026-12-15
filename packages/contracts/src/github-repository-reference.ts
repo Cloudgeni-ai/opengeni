@@ -86,8 +86,20 @@ export function parseGitHubRepositoryReference(value: string): GitHubRepositoryR
   return bare ? reference(bare[1]!, bare[2]!, null) : null;
 }
 
-// Not part of another host (`notgithub.com`, `gist.github.com`) or word.
-const LINK_IN_TEXT = /(?<![\w.@-])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s<>()[\]{}"'`|]+/giu;
+// Not part of another host (`notgithub.com`, `gist.github.com`), path or word.
+const LINK_IN_TEXT = /(?<![\w.@/-])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s<>()[\]{}"'`|]+/giu;
+// Any link with a scheme: one to another host names no repository, even when
+// its path or query holds `github.com/owner/name` or `owner/name`.
+const URL_IN_TEXT = /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s<>()[\]{}"'`|]+/gu;
+const GITHUB_HOST = /^(?:www\.)?github\.com$/iu;
+
+function linkHost(link: string): string | null {
+  try {
+    return new URL(link).hostname;
+  } catch {
+    return null;
+  }
+}
 // A Git SSH remote, as `git remote -v` prints it: git@github.com:owner/name.git.
 const SSH_IN_TEXT =
   /(?<![\w.-])(?:ssh:\/\/)?git@github\.com[:/]([A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[A-Za-z0-9_.-]{1,100})/giu;
@@ -121,14 +133,26 @@ export function githubRepositoryReferencesInText(
     else if (!existing.reference.tree && candidate.tree) existing.reference = candidate;
   };
   const links: Array<[number, number]> = [];
+  // Other hosts' links: nothing inside one names a repository.
+  const elsewhere: Array<[number, number]> = [];
+  for (const match of text.matchAll(URL_IN_TEXT)) {
+    const host = linkHost(match[0]);
+    if (host !== null && GITHUB_HOST.test(host)) continue;
+    const at = match.index ?? 0;
+    elsewhere.push([at, at + match[0].length]);
+  }
+  const inside = (spans: Array<[number, number]>, at: number) =>
+    spans.some(([start, end]) => at >= start && at < end);
   for (const match of text.matchAll(LINK_IN_TEXT)) {
     const at = match.index ?? 0;
+    if (inside(elsewhere, at)) continue;
     links.push([at, at + match[0].length]);
     // Trailing sentence punctuation is not part of the link.
     add(at, parseGitHubRepositoryReference(match[0].replace(/[.,;:!?]+$/u, "")));
   }
   for (const match of text.matchAll(SSH_IN_TEXT)) {
     const at = match.index ?? 0;
+    if (inside(elsewhere, at)) continue;
     links.push([at, at + match[0].length]);
     add(at, parseGitHubRepositoryReference(match[1]!.replace(/[.,;:!?]+$/u, "")));
   }
@@ -139,8 +163,7 @@ export function githubRepositoryReferencesInText(
   }
   for (const match of text.matchAll(BARE_IN_TEXT)) {
     const at = match.index ?? 0;
-    if (links.some(([start, end]) => at >= start && at < end)) continue;
-    if (quoted.some(([start, end]) => at >= start && at < end)) continue;
+    if (inside(links, at) || inside(quoted, at) || inside(elsewhere, at)) continue;
     add(at, parseGitHubRepositoryReference(match[1]!.replace(/[.,;:!?]+$/u, "")));
   }
   return [...found.values()]

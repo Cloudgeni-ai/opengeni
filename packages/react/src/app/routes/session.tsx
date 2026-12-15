@@ -40,6 +40,13 @@ import {
 import { turnRatingsFromFeedback } from "../../session-feedback-model";
 import { PersonalResourceAttachmentSurface } from "../components/personal-resource-attachment-surface";
 import { useReadSessionInbox } from "../lib/inbox";
+import {
+  NO_APPROVAL_TITLES,
+  approvalTitle,
+  needsYouApproval,
+  withApprovalTitle,
+  type ApprovalTitles,
+} from "../lib/needs-you-approval";
 import { appViewerKey } from "../lib/viewer-key";
 import { useWorkspaceMachines } from "../lib/use-workspace-machines";
 import {
@@ -3156,10 +3163,14 @@ function SessionChatPane(props: {
     origin?: string | undefined;
   } | null>(null);
   // The title each approval's card shows once its review loads, so the
-  // status row says what the card says (no second read).
-  const [reviewTitles, setReviewTitles] = useState<Record<string, string>>({});
+  // status row says what the card says (no second read). Scoped to the turn
+  // the review was read in: a later turn can reuse a call id.
+  const [reviewTitles, setReviewTitles] = useState<ApprovalTitles>(NO_APPROVAL_TITLES);
+  const activeTurnIdRef = useRef(props.session.activeTurnId);
+  activeTurnIdRef.current = props.session.activeTurnId;
   const loadToolReview = useCallback(
     async (approval: PendingApproval) => {
+      const readTurnId = activeTurnIdRef.current;
       const review = await context.client.getToolActionReview(
         props.session.workspaceId,
         props.session.id,
@@ -3168,7 +3179,7 @@ function SessionChatPane(props: {
       const title = review ? approvalReviewTitle(t, review) : null;
       if (title) {
         setReviewTitles((current) =>
-          current[approval.id] === title ? current : { ...current, [approval.id]: title },
+          withApprovalTitle(current, activeTurnIdRef.current, readTurnId, approval, title),
         );
       }
       return review;
@@ -3272,13 +3283,15 @@ function SessionChatPane(props: {
   const waitingApprovals = approvalsDecidable(props.session.status)
     ? props.approvals.filter((approval) => !approvalSettled[approvalDecisionKey(approval)])
     : [];
-  const firstWaitingApproval = waitingApprovals[0];
+  // The approval the card shows, so the row names what opening it focuses.
+  const firstWaitingApproval = needsYouApproval(waitingApprovals, selectedApprovalId);
   const firstQuestion =
     props.session.status === "requires_action"
       ? props.humanInput.requests[0]?.questions[0]
       : undefined;
   const needsYouTitle = firstWaitingApproval
-    ? (reviewTitles[firstWaitingApproval.id] ?? approvalCardTitle(t, firstWaitingApproval))
+    ? (approvalTitle(reviewTitles, props.session.activeTurnId, firstWaitingApproval) ??
+      approvalCardTitle(t, firstWaitingApproval))
     : firstQuestion
       ? (firstQuestion.label ?? firstQuestion.prompt)
       : null;
@@ -3334,6 +3347,7 @@ function SessionChatPane(props: {
       visibility.disconnect();
     };
   }, [needsYouCardSelector, timelineNode]);
+  const namedApprovalId = needsYouKind === "approval" ? (firstWaitingApproval?.id ?? null) : null;
   const needsYou = useMemo(
     () =>
       needsYouKind && needsYouCardSelector && needsYouTitle !== null && needsYouCardInView === false
@@ -3345,17 +3359,30 @@ function SessionChatPane(props: {
               const card =
                 timelineNodeRef.current?.querySelector<HTMLElement>(needsYouCardSelector);
               if (!card) return;
+              // Show the approval the row named, so focus lands on that card.
+              if (namedApprovalId !== null) setSelectedApprovalId(namedApprovalId);
               // Centered, so its buttons clear the composer below the list.
               card.scrollIntoView({ block: "center", behavior: "smooth" });
               // The card's title (an approval's h3, a question's h2), never
               // one of its buttons, so Enter can't decide or collapse it.
-              card.querySelector<HTMLElement>("h2[tabindex], h3[tabindex]")?.focus({
-                preventScroll: true,
-              });
+              const focusTitle = () =>
+                card.querySelector<HTMLElement>("h2[tabindex], h3[tabindex]")?.focus({
+                  preventScroll: true,
+                });
+              focusTitle();
+              // After the card re-renders for the selection.
+              if (namedApprovalId !== null) requestAnimationFrame(focusTitle);
             },
           }
         : null,
-    [needsYouKind, needsYouCardSelector, needsYouTitle, needsYouCount, needsYouCardInView],
+    [
+      needsYouKind,
+      needsYouCardSelector,
+      needsYouTitle,
+      needsYouCount,
+      needsYouCardInView,
+      namedApprovalId,
+    ],
   );
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.

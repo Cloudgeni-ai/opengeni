@@ -45,8 +45,11 @@ export {
   CONSECUTIVE_TOOL_FAILURE_LIMIT,
   SAME_TOOL_FAILURE_LIMIT,
   TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
+  readToolFailureHistory,
   seedToolFailureLoopGuard,
   toolFailureStopMessage,
+  type ToolFailureHistoryEntry,
+  type ToolFailureHistoryRow,
   type ToolFailureStop,
 } from "./tool-failure-loop-guard";
 import {

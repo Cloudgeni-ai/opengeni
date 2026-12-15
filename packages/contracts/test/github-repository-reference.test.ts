@@ -160,4 +160,19 @@ describe("githubRepositoryReferencesInText", () => {
       "acme/web",
     ]);
   });
+
+  test("names nothing inside another host's link, even where its path or query holds a repository", () => {
+    const text = [
+      "https://evil.example/github.com/acme/app",
+      "https://evil.example/r?to=github.com/acme/app2",
+      "https://evil.example/r?repo=acme/app3",
+      "https://evil.example/?r=git@github.com:acme/app4.git",
+      "evil.example/github.com/acme/app5",
+      "but https://github.com/acme/real and acme/also",
+    ].join("\n");
+    expect(githubRepositoryReferencesInText(text, 10).map((r) => r.key)).toEqual([
+      "acme/real",
+      "acme/also",
+    ]);
+  });
 });

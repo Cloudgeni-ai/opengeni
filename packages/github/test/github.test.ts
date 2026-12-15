@@ -1121,6 +1121,45 @@ describe("GitHub App installation repository lookup", () => {
     }
   });
 
+  // Regression (workspace review): a send that stopped waiting left the
+  // lookup's token mint running against GitHub.
+  test("the caller's signal stops the lookup's token mint too", async () => {
+    const originalFetch = globalThis.fetch;
+    const abort = new AbortController();
+    let mintSignal: AbortSignal | undefined;
+    let other = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.endsWith("/app/installations/123/access_tokens")) {
+        other += 1;
+        return Response.json({ message: "unexpected request" }, { status: 500 });
+      }
+      // A mint that only ends when its signal does, stopped while in flight.
+      const signal = init?.signal ?? undefined;
+      if (!signal) throw new Error("mint request without a signal");
+      mintSignal = signal;
+      queueMicrotask(() => abort.abort());
+      return await new Promise<Response>((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }) as typeof fetch;
+    try {
+      await expect(
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates: ["release"],
+          signal: abort.signal,
+        }),
+      ).rejects.toBeDefined();
+      expect(mintSignal?.aborted).toBe(true);
+      expect(other).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   // Regression (round-3 review): a `/tree/a/../../../../user` link resolved
   // to another GitHub API path, which received the installation token.
   test("a candidate git does not accept as a branch never reaches a request", async () => {

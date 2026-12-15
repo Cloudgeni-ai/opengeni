@@ -112,6 +112,17 @@ describe("repositories a message names", () => {
     // Regression (round-4 review): a one-part ref was attached unchecked.
     // A typo, a deleted branch, a tag or a commit attaches nothing.
     expect(await select("https://github.com/codefreezefi/registration/tree/dve")).toEqual([]);
+    // Regression (workspace review): a branch literally named `default` is
+    // that branch, not the repository's default branch.
+    expect(
+      (
+        await select(
+          "https://github.com/codefreezefi/registration/tree/default",
+          [],
+          deps(["main", "default"]),
+        )
+      ).map((r) => r.ref),
+    ).toEqual(["default"]);
     expect(
       (await select("https://github.com/codefreezefi/registration/tree/feature/signup/src")).map(
         (r) => r.ref,

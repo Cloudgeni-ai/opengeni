@@ -51496,9 +51496,29 @@ export async function getSessionTurnHistoryTail(
     types?: readonly string[];
   },
 ): Promise<Array<Record<string, unknown>>> {
+  return (await getSessionTurnHistoryPage(db, input)).map((row) => row.item);
+}
+
+/**
+ * Like `getSessionTurnHistoryTail`, with each item's position, and only items
+ * before `beforePosition` when set: page backwards through a turn's items by
+ * passing the oldest position of the previous page.
+ */
+export async function getSessionTurnHistoryPage(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    limit: number;
+    types?: readonly string[];
+    beforePosition?: number;
+  },
+): Promise<Array<{ position: number; item: Record<string, unknown> }>> {
   return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select({
+        position: schema.sessionHistoryItems.position,
         item: schema.sessionHistoryItems.item,
         itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
       })
@@ -51508,6 +51528,9 @@ export async function getSessionTurnHistoryTail(
           eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
           eq(schema.sessionHistoryItems.sessionId, input.sessionId),
           eq(schema.sessionHistoryItems.turnId, input.turnId),
+          ...(input.beforePosition === undefined
+            ? []
+            : [lt(schema.sessionHistoryItems.position, input.beforePosition)]),
           ...(input.types
             ? [
                 or(
@@ -51521,12 +51544,10 @@ export async function getSessionTurnHistoryTail(
       )
       .orderBy(desc(schema.sessionHistoryItems.position))
       .limit(Math.max(0, Math.floor(input.limit)));
-    return rows
-      .reverse()
-      .map(
-        (row) =>
-          fromPostgresLosslessJson(row.item, row.itemCodecVersion) as Record<string, unknown>,
-      );
+    return rows.reverse().map((row) => ({
+      position: Number(row.position),
+      item: fromPostgresLosslessJson(row.item, row.itemCodecVersion) as Record<string, unknown>,
+    }));
   });
 }
 

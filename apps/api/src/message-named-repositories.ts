@@ -28,17 +28,17 @@ const TREE_LINK_BRANCH_SEGMENTS = 10;
 /**
  * The branch a `/tree/<rest>` link names. A branch may hold `/`, so `rest`
  * can be a branch followed by a folder: the longest prefix that is one of the
- * repository's branches wins, each prefix checked by name. `default` means
- * the link names no branch; null means its branch couldn't be found (none of
- * the prefixes is a branch, GitHub failed, or the send stopped waiting).
+ * repository's branches wins, each prefix checked by name. Null means its
+ * branch couldn't be found (none of the prefixes is a branch, GitHub failed,
+ * or the send stopped waiting). Only called for a link that names a ref, so
+ * any branch name, including one called `default`, is looked up as given.
  */
 async function treeLinkRef(
   deps: ApiRouteDeps,
   repository: GitHubRepository,
-  tree: string | null,
+  tree: string,
   signal: AbortSignal | undefined,
-): Promise<string | "default" | null> {
-  if (!tree) return "default";
+): Promise<string | null> {
   if (signal?.aborted) return null;
   const segments = tree.split("/").slice(0, TREE_LINK_BRANCH_SEGMENTS);
   const candidates = segments.map((_, index) => segments.slice(0, index + 1).join("/"));
@@ -152,9 +152,10 @@ export async function selectMessageNamedRepositories(
   }
   const resolved = await Promise.all(
     selected.map(async ({ resource, repository, tree }) => {
+      // No `/tree/` ref: the repository's default branch, as the picker attaches it.
+      if (!tree) return resource;
       const ref = await treeLinkRef(deps, repository, tree, signal);
-      if (ref === null) return null;
-      return ref === "default" ? resource : { ...resource, ref };
+      return ref === null ? null : { ...resource, ref };
     }),
   );
   return resolved.filter((resource): resource is RepositoryResourceRef => resource !== null);

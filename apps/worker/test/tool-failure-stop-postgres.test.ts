@@ -367,6 +367,38 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
     expect(retried.goal?.status).toBe("active");
   }, 60_000);
 
+  test("a replacement attempt keeps responses with parallel failed calls", async () => {
+    const firstAttemptResponses = SAME_TOOL_FAILURE_LIMIT - 1;
+    // Three parallel failing publishes per response: more rows than responses.
+    const parallelStep = (round: number) => ({
+      output: [0, 1, 2].map((index) =>
+        functionCall(
+          "opengeni__sandbox_file_publish",
+          { path: `r${round}-${index}.md` },
+          `c${round}-${index}`,
+        ),
+      ),
+    });
+    const actual = await run(
+      [
+        ...Array.from({ length: firstAttemptResponses }, (_, round) => parallelStep(round)),
+        { error: Object.assign(new Error("Service unavailable"), { status: 503 }) },
+        parallelStep(firstAttemptResponses),
+        { error: new Error("a stopped turn must never request another model step") },
+      ],
+      failed,
+    );
+    expect(actual.result.status).toBe("recovering");
+    const retried = await actual.retry();
+    expect(retried.result.turnId).toBe(actual.result.turnId);
+    expect(retried.turn?.status).toBe("completed");
+    expect(retried.publishes).toBe(3 * SAME_TOOL_FAILURE_LIMIT);
+    expect(retried.model.calls).toBe(SAME_TOOL_FAILURE_LIMIT + 1);
+    expect(
+      retried.events.filter((event) => event.type === "turn.completed").map((e) => e.payload),
+    ).toEqual([{ output: NOTICE }]);
+  }, 60_000);
+
   test("polling and failures followed by a success run to the model's own answer", async () => {
     const actual = await run(
       [
