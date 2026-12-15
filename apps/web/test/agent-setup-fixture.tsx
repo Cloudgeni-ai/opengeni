@@ -102,10 +102,11 @@ const state = {
   agentAdded: false,
   taskId: null as string | null,
   failedOnce: false,
-  // `busy=1`: another window holds the trigger, as the API answers: the agent
-  // is added, then 409 `agent_setup_trigger_busy`. `busy=fail`: that window's
-  // trigger then fails, so Check again adds it.
-  busy: params.get("busy"),
+  // `pending=1`: Turn on saves its trigger, and the scheduler sets it up a
+  // moment later (`triggerPending`). `pending=fail`: the first trigger is
+  // refused before anything is saved, so Add its trigger adds it.
+  pending: params.get("pending"),
+  triggerPending: false,
   // `plan=`: the plan the setup chat saved; Turn on must name the same one.
   plan: params.get("plan"),
 };
@@ -120,6 +121,7 @@ const setupView = () => ({
   agentAdded: state.agentAdded,
   triggerAdded: state.taskId !== null,
   triggerTaskId: state.taskId,
+  triggerPending: state.triggerPending,
   plan: state.plan,
 });
 const fake = client as typeof client & Record<string, unknown>;
@@ -181,24 +183,23 @@ fake.activateAgentSetup = async (
   }
   const agentCreated = !state.agentAdded;
   state.agentAdded = true;
-  if (request.trigger && state.busy && state.taskId === null) {
-    const other = state.busy;
-    state.busy = null;
-    // The other window settles a moment later: its trigger stands, or failed.
-    if (other !== "fail") setTimeout(() => (state.taskId = "task-of-other-window"), 300);
-    throw new OpenGeniApiError(
-      409,
-      JSON.stringify({
-        error: {
-          code: "conflict",
-          message: "This agent is still being turned on in another window.",
-          retryable: true,
-          details: { code: "agent_setup_trigger_busy" },
-        },
-      }),
-    );
+  const pending = request.trigger && state.taskId === null ? state.pending : null;
+  state.pending = null;
+  if (pending === "fail") {
+    return {
+      setup: setupView(),
+      agent: makeAgent({ id: "agent-of-setup" as never, name: template.name }),
+      agentCreated,
+      trigger: null,
+      triggerCreated: false,
+      triggerError: { message: "The schedule limit was reached." },
+    };
   }
   if (request.trigger && state.taskId === null) state.taskId = "task-of-setup";
+  if (pending) {
+    state.triggerPending = true;
+    setTimeout(() => (state.triggerPending = false), 1_500);
+  }
   return {
     setup: setupView(),
     agent: makeAgent({ id: "agent-of-setup" as never, name: template.name }),

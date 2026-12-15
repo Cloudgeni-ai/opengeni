@@ -743,49 +743,39 @@ try {
   );
   await manual.context().close();
 
-  // Another window adding its schedule: one state, Check again, no second schedule, no run.
-  for (const [busy, settles] of [
-    ["1", "stands"],
-    ["fail", "failed"],
+  // A schedule saved but still being set up: on with a note, read again by itself, no run.
+  // A schedule refused before it was saved: Add its trigger adds it once.
+  for (const [pending, settles] of [
+    ["1", "set up"],
+    ["fail", "refused"],
   ] as const) {
     for (const width of [1280, 390]) {
-      const label = `busy (${settles}), ${width}px`;
-      const page = await open(`view=review&busy=${busy}`, width);
+      const label = `trigger ${settles}, ${width}px`;
+      const page = await open(`view=review&pending=${pending}`, width);
       await page.locator("[data-turn-on]").click();
       const done = page.locator("[data-agent-setup-done]");
       await done.waitFor();
       const text = (await done.textContent()) ?? "";
-      check(
-        text.includes("Its trigger is still being added in another window."),
-        `${label}: says another window is adding its trigger`,
-      );
-      check(
-        !text.includes("Add it on its page") && !text.includes("Add its trigger"),
-        `${label}: no manual add beside it`,
-      );
-      const checkAgain = page.locator("[data-agent-setup-check-trigger]");
-      check((await checkAgain.count()) === 1, `${label}: one Check again`);
-      await page.waitForTimeout(400);
-      await checkAgain.focus();
-      await page.keyboard.press("Enter");
-      if (settles === "failed") {
-        // Check again only reads: nothing stands, so it offers Add its trigger.
+      check(!text.includes("Add it on its page"), `${label}: no manual add on its page`);
+      if (settles === "set up") {
+        check(
+          text.includes("Optimizer is on.") && text.includes("Its schedule is still being set up"),
+          `${label}: on, with a note that its schedule is still being set up`,
+        );
+        check(!text.includes("Add its trigger"), `${label}: offers no retry`);
+        await page
+          .locator("[data-agent-setup-done]", { hasText: "still being set up" })
+          .waitFor({ state: "detached", timeout: 10_000 });
+      } else {
+        check(text.includes("Its trigger isn't on yet."), `${label}: says it isn't on yet`);
         const add = page.locator("[data-agent-setup-add-trigger]");
         await add.waitFor();
-        check(
-          (await calls(page, "activateAgentSetup")) === 1,
-          `${label}: Check again adds nothing`,
-        );
-        check(
-          !((await done.textContent()) ?? "").includes("Add it on its page"),
-          `${label}: then offers Add its trigger, not its page`,
-        );
         await add.dblclick();
       }
       await page.locator("[data-agent-setup-done]", { hasText: "Optimizer is on." }).waitFor();
       check(
-        (await calls(page, "activateAgentSetup")) === (settles === "failed" ? 2 : 1),
-        `${label}: ${settles === "failed" ? "Add its trigger adds it once through the setup" : "adds nothing more"}`,
+        (await calls(page, "activateAgentSetup")) === (settles === "refused" ? 2 : 1),
+        `${label}: ${settles === "refused" ? "Add its trigger adds it once through the setup" : "reading it again adds nothing"}`,
       );
       check((await calls(page, "triggerScheduledTask")) === 0, `${label}: starts no run`);
       await page.context().close();
@@ -1018,14 +1008,14 @@ try {
         fullPage: true,
       });
       await alertReview.context().close();
-      // Another window still adding its schedule: the card under the chat.
-      const busy = await open(`view=review&busy=fail&theme=${theme}`, width);
-      await busy.locator("[data-turn-on]").click();
-      await busy.locator("[data-agent-setup-check-trigger]").waitFor();
-      await busy.mouse.move(0, 0);
-      await busy.waitForTimeout(300);
-      await busy.screenshot({ path: `${output}/busy-${width}-${theme}.png`, fullPage: true });
-      await busy.context().close();
+      // A schedule saved and still being set up: the card under the chat.
+      const pending = await open(`view=review&pending=1&theme=${theme}`, width);
+      await pending.locator("[data-turn-on]").click();
+      await pending.locator("[data-agent-setup-done]", { hasText: "still being set up" }).waitFor();
+      await pending.mouse.move(0, 0);
+      await pending.waitForTimeout(300);
+      await pending.screenshot({ path: `${output}/pending-${width}-${theme}.png`, fullPage: true });
+      await pending.context().close();
       const planned = await open(
         `view=review&plan=${encodeURIComponent(PLAN)}&theme=${theme}`,
         width,

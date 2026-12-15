@@ -1001,11 +1001,10 @@ function withSetupServer(
     plan: null as string | null,
     /** Turn on refused (the agent route's own error); the choice stays open. */
     refuse: null as null | ((request: { name?: string }) => Error | null),
-    /**
-     * Another window holds the setup's trigger lock: as the API does, the
-     * agent is added, then the trigger is refused as busy (409, retryable).
-     */
-    triggerBusy: false,
+    /** Its trigger is saved but the scheduler hasn't set it up yet (it retries). */
+    triggerPending: false,
+    /** The scheduler can't set up a new trigger yet: saved, still pending. */
+    schedulerDown: false,
   };
   const view = () => ({
     sessionId: SESSION_ID,
@@ -1018,6 +1017,7 @@ function withSetupServer(
     agentAdded: state.agentAdded,
     triggerAdded: state.triggerAdded,
     triggerTaskId: state.triggerTaskId,
+    triggerPending: state.triggerPending,
     plan: state.plan,
   });
   const fake = client as typeof client & Record<string, unknown>;
@@ -1074,9 +1074,6 @@ function withSetupServer(
     // At most one trigger per setup, whichever call brings it.
     let trigger: { id: string } | null = null;
     let triggerError: { message: string } | null = null;
-    if (request.trigger && !state.triggerAdded && state.triggerBusy) {
-      throw setupError(409, "agent_setup_trigger_busy", "Still turning on in another window.");
-    }
     if (request.trigger && !state.triggerAdded) {
       try {
         trigger = (await client.createScheduledTask(workspaceId, request.trigger)) as {
@@ -1084,6 +1081,7 @@ function withSetupServer(
         };
         state.triggerTaskId = trigger.id;
         state.triggerAdded = true;
+        state.triggerPending = state.schedulerDown;
       } catch (error) {
         triggerError = { message: (error as Error).message };
       }
@@ -2343,10 +2341,16 @@ test("a Turn on the agent route refuses keeps the review open to change", async 
   expect(button(panel, "Change").disabled).toBe(false);
 });
 
-test("a schedule's Turn on while another window adds its trigger says so once, and Check again shows how that went", async () => {
+test("a trigger another view saved, still being set up, shows on with a note after a reload, read again until it is set up", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const server = withSetupServer(client, WEEKLY);
-  server.state.triggerBusy = true;
+  Object.assign(server.state, {
+    agentAdded: true,
+    active: true,
+    triggerAdded: true,
+    triggerTaskId: "task-from-other-view",
+    triggerPending: true,
+  });
   const container = await render(
     <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
@@ -2356,34 +2360,35 @@ test("a schedule's Turn on while another window adds its trigger says so once, a
       />
     </AgentsTestHost>,
   );
-  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
-  await act(async () => button(panel, "Turn on").click());
   await flush();
-  // As the API answers: the agent is added, its trigger is another window's.
-  expect(server.state.agentAdded).toBe(true);
-  expect(server.state.triggerAdded).toBe(false);
   const done = () => container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
-  expect(done().textContent).toContain("Optimizer is added.");
-  expect(done().textContent).toContain("Its trigger is still being added in another window.");
-  // One state: no manual add on its page, no second way to add a schedule.
-  expect(done().textContent).not.toContain("Add it on its page");
+  // On, with a note: no retry and no manual add.
+  expect(done().textContent).toContain("Optimizer is on.");
+  expect(done().textContent).toContain(
+    "Its schedule is still being set up; that's retried automatically.",
+  );
   expect(done().textContent).not.toContain("Add its trigger");
-  expect(button(done(), "Check again")).toBeTruthy();
-  // The other window's trigger stands: Check again shows it, adding nothing.
-  server.state.triggerBusy = false;
-  server.state.triggerAdded = true;
-  server.state.triggerTaskId = "task-from-other-window";
-  await act(async () => button(done(), "Check again").click());
+  expect(done().textContent).not.toContain("Add it on its page");
+  // The scheduler sets it up; the view reads it again by itself.
+  server.state.triggerPending = false;
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 3_200));
+  });
   await flush();
   expect(done().textContent).toContain("Optimizer is on.");
-  expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(0);
+  expect(done().textContent).not.toContain("still being set up");
+  expect(client.calls.some((call) => call[0] === "getAgentSetup")).toBe(true);
+  expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
+  expect(client.calls.some((call) => call[0] === "createScheduledTask")).toBe(false);
   expect(client.calls.some((call) => call[0] === "triggerScheduledTask")).toBe(false);
 });
 
-test("Check again only reads: a schedule another window failed to add then offers Add its trigger, which adds it once with no run", async () => {
-  const client = fakeAgentsClient([], { templates: [optimizer] });
+test("a trigger that stands wins over this view's failed one: once another view adds it, it shows as on", async () => {
+  const client = fakeAgentsClient([], {
+    templates: [optimizer],
+    createTaskError: new Error("The scheduler refused it."),
+  });
   const server = withSetupServer(client, WEEKLY);
-  server.state.triggerBusy = true;
   const container = await render(
     <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
@@ -2397,63 +2402,51 @@ test("Check again only reads: a schedule another window failed to add then offer
   await act(async () => button(panel, "Turn on").click());
   await flush();
   const done = () => container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
-  // The other window's registration failed: nothing stands.
-  server.state.triggerBusy = false;
-  await act(async () => button(done(), "Check again").click());
-  await flush();
-  // Checking adds nothing.
-  expect(client.calls.filter((call) => call[0] === "activateAgentSetup")).toHaveLength(1);
-  expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(0);
   expect(done().textContent).toContain("Its trigger isn't on yet.");
-  expect(done().textContent).not.toContain("Add it on its page");
-  // A focus or reload reads it again, and adds nothing either.
+  // Another view's trigger then stands; a later read shows it.
+  server.state.triggerAdded = true;
+  server.state.triggerTaskId = "task-from-other-view";
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
   });
   await flush();
+  expect(done().textContent).toContain("Optimizer is on.");
+  expect(done().textContent).not.toContain("Add its trigger");
   expect(client.calls.filter((call) => call[0] === "activateAgentSetup")).toHaveLength(1);
-  // Add its trigger, pressed twice: one trigger through the setup.
+});
+
+test("Add its trigger, pressed twice, adds one schedule through the setup at its revision, with no plan, name or run", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  server.state.agentAdded = true;
+  server.state.active = true;
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const done = () => container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
   await act(async () => {
     button(done(), "Add its trigger").click();
     button(done(), "Add its trigger").click();
   });
   await flush();
   const activations = client.calls.filter((call) => call[0] === "activateAgentSetup");
-  expect(activations).toHaveLength(2);
-  // Through the setup, at its revision, with no plan or name: it adds only the trigger.
-  const retry = activations[1]![3] as Record<string, unknown>;
+  expect(activations).toHaveLength(1);
+  const retry = activations[0]![3] as Record<string, unknown>;
   expect(retry.expectedRevision).toBe(server.state.revision);
   expect(retry.plan).toBeUndefined();
   expect(retry.name).toBeUndefined();
   expect(retry.trigger).toBeTruthy();
   expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
-  expect(client.calls.filter((call) => call[0] === "createAgentFromTemplate")).toHaveLength(1);
+  expect(client.calls.some((call) => call[0] === "createAgentFromTemplate")).toBe(false);
   expect(client.calls.some((call) => call[0] === "triggerScheduledTask")).toBe(false);
   expect(done().textContent).toContain("Optimizer is on.");
-});
-
-test("Add its trigger while another window still holds it returns to the busy state, not stuck", async () => {
-  const client = fakeAgentsClient([], { templates: [optimizer] });
-  const server = withSetupServer(client, WEEKLY);
-  server.state.agentAdded = true;
-  server.state.active = true;
-  server.state.triggerBusy = true;
-  const container = await render(
-    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
-      <AgentSetupReview
-        session={setupSession(WEEKLY)}
-        events={[{ type: "turn.completed" } as never]}
-        onSend={async () => null}
-      />
-    </AgentsTestHost>,
-  );
-  await flush();
-  const done = () => container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
-  await act(async () => button(done(), "Add its trigger").click());
-  await flush();
-  expect(done().textContent).toContain("Its trigger is still being added in another window.");
-  expect(button(done(), "Check again").disabled).toBe(false);
-  expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(0);
 });
 
 test("after a reload, a schedule whose trigger isn't on offers Add its trigger through the setup, not its page", async () => {
@@ -2480,23 +2473,25 @@ test("after a reload, a schedule whose trigger isn't on offers Add its trigger t
   expect(done().textContent).toContain("Optimizer is on.");
 });
 
-test("an event's Turn on while another window adds its trigger closes the step and says so", async () => {
+test("an event's Turn on whose trigger is still being set up closes the step and shows it on with a note", async () => {
   const { server, container, dialog, activations } = await eventReview();
-  server.state.triggerBusy = true;
+  server.state.schedulerDown = true;
   await act(async () => button(dialog, "Turn on").click());
   await flush();
   await flush();
   expect(activations()).toHaveLength(1);
-  expect(server.state.agentAdded).toBe(true);
+  expect(server.state.triggerAdded).toBe(true);
   expect(document.querySelector("[role='dialog']")).toBeNull();
-  const done = container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
-  expect(done.textContent).toContain("Its trigger is still being added in another window.");
-  expect(done.textContent).not.toContain("Add it on its page");
-  // That window failed: Check again offers its dialog again (Add its trigger).
-  server.state.triggerBusy = false;
-  await act(async () => button(done, "Check again").click());
+  const done = () => container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
+  expect(done().textContent).toContain("is on.");
+  expect(done().textContent).toContain("Its schedule is still being set up");
+  expect(done().textContent).not.toContain("Add its trigger");
+  server.state.triggerPending = false;
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
   await flush();
-  expect(button(done, "Add its trigger")).toBeTruthy();
+  expect(done().textContent).not.toContain("still being set up");
   expect(activations()).toHaveLength(1);
 });
 
@@ -2744,6 +2739,38 @@ test("a new schedule runs once now only when asked: Also run it now, then Turn o
   expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
     "Its first run has started.",
   );
+});
+
+test("a schedule saved while the scheduler can't set it up yet shows on with a note, and its asked-for first run starts once", async () => {
+  const { client, container, panel, runs, server } = await runNowReview(WEEKLY);
+  server.state.schedulerDown = true;
+  await act(async () => panel.querySelector<HTMLElement>("[data-turn-on-run-now]")!.click());
+  await act(async () => panel.querySelector<HTMLElement>("[data-turn-on]")!.click());
+  await flush();
+  expect(server.state.triggerAdded).toBe(true);
+  const done = () => container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
+  // Saved, not failed: on, no retry or manual add, and no run on a schedule not set up.
+  expect(done().textContent).toContain("Optimizer is on.");
+  expect(done().textContent).toContain(
+    "Its schedule is still being set up; that's retried automatically.",
+  );
+  expect(done().textContent).not.toContain("Add its trigger");
+  expect(done().textContent).not.toContain("Add it on its page");
+  // The asked-for run starts at the click, once, with its one id.
+  expect(runs()).toHaveLength(1);
+  expect(runs()[0]![2]).toBe(server.state.triggerTaskId);
+  expect(runs()[0]![3]).toEqual({ triggerId: `agent-setup-first-run:${SESSION_ID}` });
+  expect(done().textContent).toContain("Its first run has started.");
+  // The scheduler sets it up: the note goes, and nothing more runs.
+  server.state.triggerPending = false;
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flush();
+  expect(done().textContent).not.toContain("still being set up");
+  expect(runs()).toHaveLength(1);
+  expect(client.calls.filter((call) => call[0] === "activateAgentSetup")).toHaveLength(1);
+  expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
 });
 
 test("a first run that doesn't start leaves it on and says so, without claiming a run", async () => {

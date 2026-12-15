@@ -1158,10 +1158,10 @@ should do" box, then the Ready-made cards). Code:
   which opens the dialog again, as for an older setup whose agent was added
   before its trigger. For a schedule, **Add its trigger** adds it through
   the setup, which adds one trigger whichever window asks, and starts no run.
-  When another window of the same setup is still adding its trigger (409
-  `agent_setup_trigger_busy` after the agent is added), the card says so,
-  with **Check again**, which only reads the setup: it shows that trigger
-  once it stands, or **Add its trigger** if it didn't. With GitHub chosen and no repository picked,
+  When its trigger is saved but its schedule isn't set up yet (`triggerPending`
+  on the setup), the card shows it on with a note, offers no retry, and reads
+  the setup again, backing off, until it is set up (the scheduler retries); a
+  first run asked for at Turn on still starts at once. With GitHub chosen and no repository picked,
   the review says "None picked yet". After Turn on the choice is fixed: a later
   save gets 409 `agent_setup_already_on` and changes happen on the agent's
   page. If the agent can't be added (a repository the GitHub connection
