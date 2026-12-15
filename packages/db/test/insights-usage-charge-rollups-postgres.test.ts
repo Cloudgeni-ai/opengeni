@@ -302,7 +302,7 @@ test("charges and calls never wait for other writers of the workspace or the fol
 // field included, "data through" too: exactly the per-chat read's after
 // calls leave rows that keep their recording time (a call deleted, moved
 // or rescheduled, a chat deleted or hidden or shown, a root's project or
-// agent changed), as 2028 reads it.
+// agent changed), as 2032 reads it.
 // OPENGENI_SPEND_FUZZ_SEEDS runs more seeds (for example "1-40").
 test("Spend reads exactly as per chat through seeded random changes", async () => {
   const spec = process.env.OPENGENI_SPEND_FUZZ_SEEDS ?? "1,2";
@@ -608,7 +608,7 @@ async function spendFuzz(seed: number): Promise<number> {
       { groupBy: "schedule", provider: ["anthropic"] },
       { groupBy: "rootSession", person: [subjectId] },
       // Filtered reads of the month and day rollups of the kept attribute
-      // sets (2028): by project, person, agent or schedule, alone, together
+      // sets (2032): by project, person, agent or schedule, alone, together
       // and with provider and model filters, under every grouping they serve.
       { groupBy: "payer", projectId: [pick(projects)] },
       { groupBy: "project", projectId: ["unfiled", pick(projects)] },
@@ -624,13 +624,13 @@ async function spendFuzz(seed: number): Promise<number> {
         provider: ["openai"],
         payer: ["opengeni_credits"],
       },
-      // By root chat from the root spans (2028): filtered by projects,
+      // By root chat from the root spans (2032): filtered by projects,
       // agents or people (with a model, the day rollups).
       { groupBy: "rootSession", projectId: ["unfiled", pick(projects)] },
       { groupBy: "rootSession", agentId: [pick(agents)], person: [subjectId] },
       { groupBy: "rootSession", model: [`openai/m-${rand(3)}`], projectId: [pick(projects)] },
       // Filters that keep every attribute set (every project and
-      // "unfiled"), read from the axis rollups (2028), and every agent.
+      // "unfiled"), read from the axis rollups (2032), and every agent.
       { groupBy: "person", projectId: ["unfiled", ...projects] },
       { groupBy: "rootSession", projectId: ["unfiled", ...projects] },
       { groupBy: "project", projectId: ["unfiled", ...projects], person: [subjectId] },
@@ -1197,7 +1197,7 @@ test("a fold pass keeps a TRUNCATE of the ledger out until it commits", async ()
 // items. A move never lowers a row's recording time, so the rolled-up rows
 // alone can hold a time later than any call the viewer still sees once a
 // chat is made private, or a tree whose root was. The read finds the time
-// from the hourly rows of the chats it sees (2028) and must match the
+// from the hourly rows of the chats it sees (2032) and must match the
 // per-chat read exactly.
 test("data through matches the per-chat read once a chat is made private or its latest call deleted", async () => {
   await maintain();

@@ -11,22 +11,27 @@
 --   UTC month (per attribute set, provider, model, payer and schedule).
 --   An attribute set holds the project, the agent and the person, so a
 --   filter by them keeps a few sets' months. Written with the other levels
---   by the same functions from the same deltas.
+--   by the same functions from the same deltas, for closed months only: the
+--   open month (and any month not closed yet) is read from the day rollups,
+--   so a fold of current calls writes no month row; the first fold of a
+--   month closes the months before it from their day rollups.
 -- * insights_usage_root_spans: each root chat's all-time sums per attribute
 --   set, with their first and last day, so a long window ranks and counts
 --   its root chats from one row per root (most roots hold all their days
 --   inside a year) instead of every root's days.
 -- * insights_usage_month_builds: per workspace, the first day whose deltas
 --   its month rows and root spans hold, as this release's backfill built
---   them (every day once whole). Readers use them only when whole.
+--   them (every day once whole), and the first month its month rows do not
+--   hold (months_to). Readers use them only when whole, and the month rows
+--   only before months_to.
 --
 -- A filtered read (insights_usage_day_payloads_filtered) keeps the items
 -- its filters keep and returns, as the unfiltered reader does, one row per
 -- group for the window and per day the six largest groups and the rest:
 -- * a read without the chart (the prior period's totals): the month
 --   rollups of the attribute sets the filters keep for the window's whole
---   months, and their day rollups for the other days (or a partial month
---   less its days outside the window);
+--   closed months, and their day rollups for the other days (or a partial
+--   month less its days outside the window);
 -- * a read with the chart: those sets' day rollups of every window day
 --   (found by set, or by schedule, through two new indexes built online by
 --   the next migrations);
@@ -38,7 +43,8 @@
 -- filtered by projects, agents or people, the spans choose the largest root
 -- chats of the sets the filters keep (every set's when they keep every
 -- set). Unfiltered by root chat, the spans rank a window's root chats when
--- that costs less than the root ranks (insights_usage_spans_cheaper).
+-- that costs clearly less than the root ranks
+-- (insights_usage_spans_cheaper).
 --
 -- "Data through" is the latest recording time of the calls the viewer sees
 -- as items in the window, as the per-chat read gives it. Rows keep only an
@@ -60,7 +66,11 @@
 -- whole levels whose month rows this release has not built (none have, at
 -- first) and builds them on their own progress, the levels untouched, so
 -- Spend's reads stay on the levels meanwhile (filtered and root-chat reads
--- as on the previous release). Without the next migrations' indexes the
+-- as on the previous release). A workspace partway through a backfill when
+-- this lands finishes it first, then gets this build. The step that makes
+-- a workspace's month rows whole is the only one that runs ANALYZE (on the
+-- new tables, when they lack statistics or autovacuum would take them,
+-- NOWAIT). Without the next migrations' indexes the
 -- filtered reader is slower, never wrong. Locks: the new tables' foreign
 -- keys take SHARE ROW EXCLUSIVE on workspaces (writes wait) until this
 -- commits; nothing here reads or writes their rows.
@@ -107,7 +117,7 @@ CREATE INDEX insights_usage_root_spans_window_idx
   ON opengeni_private.insights_usage_root_spans (workspace_id, to_day)
   INCLUDE (account_id, from_day, root_session_id, class_id, priced, single, dim_id);
 COMMENT ON TABLE opengeni_private.insights_usage_root_spans IS
-  'All-time sums per root chat and attribute set, with their first and last day (2028). Read only for a ready scope.';
+  'All-time sums per root chat and attribute set, with their first and last day (2032). Read only for a ready scope.';
 REVOKE ALL ON TABLE opengeni_private.insights_usage_root_spans FROM PUBLIC;
 
 -- The day rollups' priced rows (the only ones a filter keeps: unpriced
@@ -152,7 +162,7 @@ CREATE INDEX insights_usage_month_rollups_schedule_idx
   ON opengeni_private.insights_usage_month_rollups (workspace_id, account_id, scheduled_task_id, month)
   WHERE scheduled_task_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.insights_usage_month_rollups IS
-  'Month sums of the day rollups'' priced rows per attribute set, provider, model, payer and schedule (2028). Read only for a ready scope.';
+  'Month sums of the day rollups'' priced rows per attribute set, provider, model, payer and schedule (2032). Read only for a ready scope.';
 REVOKE ALL ON TABLE opengeni_private.insights_usage_month_rollups FROM PUBLIC;
 
 -- Per workspace with levels, the month build's progress: the first day
@@ -162,15 +172,22 @@ REVOKE ALL ON TABLE opengeni_private.insights_usage_month_rollups FROM PUBLIC;
 -- latest days first, without touching the levels. A workspace without a
 -- row has none built (its previous rows are cleared first). Folds add to
 -- the days from built_from on; readers use the month rows and spans only
--- when whole.
+-- when whole. months_to (a UTC month start) is the first month the month
+-- rows do not hold: they hold the closed months before it, never the open
+-- one, so a fold adds month rows only for its deltas of the days before
+-- months_to; the first fold of a new month closes the months from
+-- months_to to it from their day rollups (whole by then) and moves
+-- months_to on. Readers take the days from months_to on from the day
+-- rollups.
 CREATE TABLE opengeni_private.insights_usage_month_builds (
     account_id uuid NOT NULL,
     workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     built_from timestamp with time zone NOT NULL,
+    months_to timestamp with time zone NOT NULL,
     CONSTRAINT insights_usage_month_builds_key PRIMARY KEY (workspace_id, account_id)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_month_builds IS
-  'The first day whose deltas a workspace''s month rollups and root spans hold, as this release built them (2028).';
+  'The first day whose deltas a workspace''s month rollups and root spans hold, as this release built them, and the first month its month rollups do not hold (2032).';
 REVOKE ALL ON TABLE opengeni_private.insights_usage_month_builds FROM PUBLIC;
 
 -- The routines, with 2002's fragments (@NAME(alias)@), expanded below.
@@ -658,19 +675,24 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_top(a uuid, w uui
 $create$::text);
 
   -- Whether ranking a window's root chats (unfiltered) from their spans
-  -- costs less than from the root ranks, in rank rows: the root ranks
-  -- read are the window's, counted on 7 of its days spread evenly; the
-  -- spans read are the rows ending in or after the window (each about 1.5
-  -- rank rows), and a root chat with days on both sides of its start or
-  -- end beyond its edge days (far, as insights_usage_root_top tells them)
-  -- is summed over the window: a small one from its chats (about 120 rank
-  -- rows a span), a large one (with root rollups) from its root rollups of
-  -- the window (about 4 rank rows each). The spans ending today (the most)
-  -- are counted, at most as many as the ranks could pay for; the others on
-  -- 14 days spread evenly; the large root chats' spans and root rollups by
-  -- their keys, at most as many as the ranks could still pay for.
-  -- (Measured on PG17 at 200k chats with many short, many resumed and few
-  -- long-lived large root chats.)
+  -- costs clearly less than from the root ranks, in rank rows: the root
+  -- ranks read are the window's, counted on 7 of its days spread evenly;
+  -- the spans must cost under three quarters of them (a choice near even
+  -- takes the ranks, as the previous release does). The spans read are the
+  -- rows ending in or after the window (each about 8 rank rows: a span row
+  -- is read from the table, a rank row from the index), and a root chat
+  -- with days on both sides of its start or end beyond its edge days (far,
+  -- as insights_usage_root_top tells them) is summed over the window: a
+  -- small one from its chats (about 120 rank rows a span), a large one
+  -- (with root rollups) from its root rollups of the window (about 4 rank
+  -- rows each). The spans ending today (the most) are counted first, at
+  -- most as many as the ranks could pay for (a workspace with many root
+  -- chats resumed today stops there); the others on 28 fixed days spread
+  -- evenly; the large root chats' spans and root rollups by their keys, at
+  -- most as many as the ranks could still pay for. The days counted depend
+  -- only on the window, so the same rows give the same choice. (Measured on
+  -- PG17 at 200k and 2M chats with many short, many spans, many resumed and
+  -- few long-lived large root chats.)
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_spans_cheaper(a uuid, w uuid, first_day timestamp with time zone,
     last_day timestamp with time zone) RETURNS boolean
@@ -679,10 +701,11 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_spans_cheaper(a uuid, 
     SET jit TO 'off'
     SET plan_cache_mode TO 'force_custom_plan'
     AS $fn$
-    DECLARE spans double precision;far_small double precision;far_trees uuid[];ranks double precision;
+    DECLARE spans double precision;far_small double precision;far_trees uuid[];ranks double precision;budget double precision;
       days double precision;before double precision;k integer;today timestamp with time zone;
-      left_over double precision;cap bigint;tree_rows bigint;s bigint;f bigint;
-      edge constant interval:=interval '192 hours';
+      left_over double precision;tree_rows bigint;s bigint;f bigint;
+      edge constant interval:=interval '192 hours';span_cost constant double precision:=8;
+      far_cost constant double precision:=120;margin constant double precision:=0.75;
     BEGIN
       @OWNER_CHECK@
       days:=extract(epoch FROM last_day-first_day)/86400;
@@ -692,7 +715,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_spans_cheaper(a uuid, 
       CROSS JOIN LATERAL(SELECT 1 FROM opengeni_private.insights_usage_root_ranks r
         WHERE r.workspace_id=w AND r.account_id=a
           AND r.day=first_day+floor(g.i*days/7)*interval '24 hours' OFFSET 0) r;
-      cap:=floor(ranks/1.5)::bigint+1;
+      budget:=ranks*margin;
+      IF budget<span_cost THEN RETURN false; END IF;
       -- The large root chats (their spans are counted from their keys).
       far_trees:=ARRAY(SELECT t.root_session_id FROM opengeni_private.insights_usage_root_trees t
         WHERE t.workspace_id=w AND t.account_id=a AND t.built);
@@ -701,11 +725,12 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_spans_cheaper(a uuid, 
       FROM(SELECT x.root_session_id,x.from_day<first_day AND x.to_day>=first_day+edge
           OR x.to_day>=last_day AND x.from_day<last_day-edge AS far
         FROM opengeni_private.insights_usage_root_spans x
-        WHERE x.workspace_id=w AND x.account_id=a AND x.to_day>=today AND x.from_day<last_day LIMIT cap) x;
-      IF s>=cap THEN RETURN false; END IF;
+        WHERE x.workspace_id=w AND x.account_id=a AND x.to_day>=today AND x.from_day<last_day
+        LIMIT floor(budget/span_cost)::bigint+1) x;
+      IF s*span_cost+f*far_cost>=budget THEN RETURN false; END IF;
       spans:=s;far_small:=f;
       before:=extract(epoch FROM today-first_day)/86400;
-      k:=least(before,14)::integer;
+      k:=least(floor(before),28)::integer;
       IF k>0 THEN
         SELECT count(*)*before/k,count(*) FILTER(WHERE x.far AND NOT x.root_session_id=ANY(far_trees))*before/k INTO s,f
         FROM generate_series(0,k-1) g(i)
@@ -716,7 +741,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_spans_cheaper(a uuid, 
             AND x.from_day<last_day OFFSET 0) x;
         spans:=spans+s;far_small:=far_small+f;
       END IF;
-      left_over:=ranks-spans*1.5-far_small*120;
+      left_over:=budget-spans*span_cost-far_small*far_cost;
       IF left_over<=0 THEN RETURN false; END IF;
       far_trees:=ARRAY(SELECT DISTINCT x.root_session_id FROM opengeni_private.insights_usage_root_spans x
         WHERE x.workspace_id=w AND x.account_id=a AND x.root_session_id=ANY(far_trees)
@@ -745,8 +770,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_built_from(a uuid, w u
     $fn$;
 $create$::text);
 
-  -- Whether a workspace's month rows and root spans are whole (readers use
-  -- them only then).
+  -- Whether a workspace's month rows and root spans are whole (the build
+  -- steps and the maintenance).
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_months_whole(a uuid, w uuid) RETURNS boolean
     LANGUAGE sql STABLE
@@ -757,13 +782,27 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_months_whole(a uuid, w
     $fn$;
 $create$::text);
 
+  -- The first month a workspace's month rows do not hold when they and its
+  -- root spans are whole, else null (readers use them only then, the month
+  -- rows before it only).
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_months_to(a uuid, w uuid) RETURNS timestamp with time zone
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $fn$
+      SELECT b.months_to FROM opengeni_private.insights_usage_month_builds b
+      WHERE b.workspace_id=w AND b.account_id=a AND b.built_from='-infinity'
+    $fn$;
+$create$::text);
+
   -- Adds day rollup deltas of one workspace (as root rollup rows) to its
-  -- month rollups: the priced rows of the days from built_from on, summed
-  -- per month; rows left empty are deleted. Folds and steps only, under
-  -- the scope's fold lock.
+  -- month rollups: the priced rows of the days from built_from on and
+  -- before months_to (the closed months), summed per month; rows left
+  -- empty are deleted. Folds and steps only, under the scope's fold lock.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_month_apply(a uuid, w uuid,
-    deltas opengeni_private.insights_usage_root_rollups[], built_from timestamp with time zone) RETURNS void
+    deltas opengeni_private.insights_usage_root_rollups[], built_from timestamp with time zone,
+    months_to timestamp with time zone) RETURNS void
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
@@ -771,12 +810,14 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_month_apply(a uuid, w 
     DECLARE emptied tid[];
     BEGIN
       @OWNER_CHECK@
-      IF deltas IS NULL OR cardinality(deltas)=0 OR built_from IS NULL THEN RETURN; END IF;
+      IF deltas IS NULL OR cardinality(deltas)=0 OR built_from IS NULL OR months_to IS NULL OR built_from>=months_to THEN
+        RETURN;
+      END IF;
       WITH delta AS(
           SELECT a AS account_id,w AS workspace_id,@MONTH(g.day)@ AS month,g.dim_id,g.provider,g.model,g.payer,g.scheduled_task_id,
             @MSUMAS(g)@,sum(g.charged_micros)::bigint AS charged_micros,sum(g.debits)::bigint AS debits
           FROM unnest(deltas) g
-          WHERE g.day>=built_from AND g.provider IS NOT NULL AND g.dim_id IS NOT NULL
+          WHERE g.day>=built_from AND g.day<months_to AND g.provider IS NOT NULL AND g.dim_id IS NOT NULL
           GROUP BY 3,4,5,6,7,8
           HAVING NOT(@MSUMZERO(g)@ AND sum(g.charged_micros)=0 AND sum(g.debits)=0)),
         applied AS(
@@ -809,7 +850,37 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_month_backfill(a uuid,
         SELECT ROW(a,w,NULL::uuid,r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,NULL::timestamptz,@MCOLS(r)@,
             r.charged_micros,r.debits)::opengeni_private.insights_usage_root_rollups
         FROM opengeni_private.insights_usage_day_rollups r
-        WHERE r.account_id=a AND r.workspace_id=w AND r.day>=lo AND r.day<hi AND r.provider IS NOT NULL),'-infinity');
+        WHERE r.account_id=a AND r.workspace_id=w AND r.day>=lo AND r.day<hi AND r.provider IS NOT NULL),'-infinity',
+        'infinity');
+    END
+    $fn$;
+$create$::text);
+
+  -- Closes a workspace's months before the open one (UTC) that its month
+  -- rows do not hold yet: their days' month rows from the day rollups (of
+  -- the days its build holds; whole by then, a fold's deltas included, as
+  -- 2002's fold writes the day rollups first), and moves months_to on.
+  -- Returns months_to as it was (a fold adds its deltas of the days before
+  -- it only, the closed days holding them already), null without a build.
+  -- A fold's first call of a month does it, under the scope's fold lock.
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_month_close(a uuid, w uuid) RETURNS timestamp with time zone
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
+    AS $fn$
+    DECLARE was timestamp with time zone;since timestamp with time zone;open_month timestamp with time zone:=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+    BEGIN
+      @OWNER_CHECK@
+      SELECT b.months_to,b.built_from INTO was,since FROM opengeni_private.insights_usage_month_builds b
+        WHERE b.workspace_id=w AND b.account_id=a;
+      IF NOT FOUND THEN RETURN NULL; END IF;
+      IF was<open_month THEN
+        PERFORM opengeni_insights_internal.insights_usage_month_backfill(a,w,greatest(was,since),open_month);
+        UPDATE opengeni_private.insights_usage_month_builds b SET months_to=open_month
+          WHERE b.workspace_id=w AND b.account_id=a;
+      END IF;
+      RETURN was;
     END
     $fn$;
 $create$::text);
@@ -1314,8 +1385,10 @@ $install$;
 
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_built_from(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_months_whole(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_months_to(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_close(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_spans_cheaper(uuid, uuid, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_apply(uuid, uuid, opengeni_private.insights_usage_root_rollups[], timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_apply(uuid, uuid, opengeni_private.insights_usage_root_rollups[], timestamp with time zone, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_backfill(uuid, uuid, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_through_in(uuid, uuid, timestamp with time zone, timestamp with time zone, timestamp with time zone, boolean, boolean, boolean, text, text, text[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_through(uuid, uuid, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, boolean, boolean, boolean, bigint[], timestamp with time zone[], timestamp with time zone[]) FROM PUBLIC;
@@ -1329,7 +1402,10 @@ REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_top(uuid, 
 
 -- The month rows and root spans are written with the other levels by a
 -- fold: its deltas of the days this release's month build holds
--- (insights_usage_built_from: all of them once whole). The build has its
+-- (insights_usage_built_from: all of them once whole), the month rows of
+-- the closed months only (before months_to; the fold's first call of a
+-- month closes the months before it first, insights_usage_month_close).
+-- The build has its
 -- own progress (insights_usage_month_builds), written only by this
 -- release's steps: once a workspace's levels are whole, a step that finds
 -- its month rows not whole builds them alone, the latest days first (its
@@ -1380,14 +1456,16 @@ $old$,
 $old$];
   replacements constant text[] := ARRAY[
     $new$      PERFORM opengeni_insights_internal.insights_usage_span_apply(a,w,deltas,x.built_from),
-        opengeni_insights_internal.insights_usage_month_apply(a,w,deltas,x.built_from)
-      FROM(SELECT opengeni_insights_internal.insights_usage_built_from(a,w) AS built_from) x;
+        opengeni_insights_internal.insights_usage_month_apply(a,w,deltas,x.built_from,x.months_to)
+      FROM(SELECT opengeni_insights_internal.insights_usage_built_from(a,w) AS built_from,
+          opengeni_insights_internal.insights_usage_month_close(a,w) AS months_to OFFSET 0) x;
       PERFORM opengeni_insights_internal.insights_usage_root_apply(a,w,deltas);
 $new$,
     $new$      levels_done_from timestamp with time zone;
       levels_whole boolean;
       months_only boolean;
       built timestamp with time zone;
+      months_end timestamp with time zone;
       cleared bigint;
 $new$,
     $new$      SELECT s.ready,s.backfilled_from,s.levels_from,s.levels_ready
@@ -1403,7 +1481,7 @@ $new$,
       -- any are left.
       months_only:=only_levels AND levels_whole;
       IF months_only THEN
-        SELECT b.built_from INTO built FROM opengeni_private.insights_usage_month_builds b
+        SELECT b.built_from,b.months_to INTO built,months_end FROM opengeni_private.insights_usage_month_builds b
           WHERE b.workspace_id=w AND b.account_id=a;
         IF NOT FOUND THEN
           DELETE FROM opengeni_private.insights_usage_root_spans s WHERE s.ctid=ANY(ARRAY(
@@ -1417,7 +1495,10 @@ $new$,
             GET DIAGNOSTICS cleared=ROW_COUNT;
           END IF;
           IF cleared>0 THEN RETURN 'infinity'::timestamptz; END IF;
-          INSERT INTO opengeni_private.insights_usage_month_builds(account_id,workspace_id,built_from) VALUES(a,w,'infinity');
+          -- Its month rows hold the months before the open one (UTC).
+          months_end:=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+          INSERT INTO opengeni_private.insights_usage_month_builds(account_id,workspace_id,built_from,months_to)
+            VALUES(a,w,'infinity',months_end);
           built:='infinity';
         END IF;
         levels_done_from:=built;
@@ -1429,9 +1510,9 @@ $new$,
       END IF;
 $new$,
     $new$      IF months_only THEN
-        -- The root spans and month rows of [lo,hi).
+        -- The root spans of [lo,hi), and its month rows before months_to.
         PERFORM opengeni_insights_internal.insights_usage_span_apply(a,w,target,'-infinity');
-        PERFORM opengeni_insights_internal.insights_usage_month_backfill(a,w,lo,hi);
+        PERFORM opengeni_insights_internal.insights_usage_month_backfill(a,w,lo,least(hi,months_end));
       ELSIF w IS NOT NULL AND lv THEN
         PERFORM opengeni_insights_internal.insights_usage_axis_apply(a,w,ARRAY(
 $new$,
@@ -1481,7 +1562,9 @@ END
 $levels$;
 
 -- Spend's single-pass reader hands a filtered read the filtered readers
--- serve to them, with its window's days and months; ranks a window's root
+-- serve to them, with its window's days and months (the closed months the
+-- month rows hold: the months from months_to on are read from day rows);
+-- ranks a window's root
 -- chats from their spans when that costs less than from the root ranks
 -- (insights_usage_spans_cheaper; a payer filter still ranks them from the
 -- root ranks); and reads "data through" exactly
@@ -1514,21 +1597,33 @@ $old$,
   replacements constant text[] := ARRAY[
     $new$      span jsonb;
       months_whole boolean;
+      months_to timestamp with time zone;
+      fx_lo timestamp with time zone;
+      fx_hi timestamp with time zone;
       use_spans boolean:=false;
     BEGIN
 $new$,
     $new$      span:=CASE WHEN want_series THEN '{"span":"window"}'::jsonb ELSE '{}'::jsonb END;
       -- The month rows and root spans serve only once this release built
       -- them whole; until then the reads below are as before.
-      months_whole:=roots IS NULL AND NOT org AND opengeni_insights_internal.insights_usage_months_whole(a,w);
+      months_to:=CASE WHEN roots IS NULL AND NOT org THEN opengeni_insights_internal.insights_usage_months_to(a,w) END;
+      months_whole:=months_to IS NOT NULL;
+      -- The filtered readers' months: those of mx_lo to mx_hi the month rows
+      -- hold (before months_to); the days after them, to the window's end,
+      -- from day rows. None left: every window day from day rows (a point
+      -- inside the window as both bounds).
+      fx_lo:=mx_lo;fx_hi:=least(mx_hi,months_to);
+      IF fx_hi<=fx_lo THEN
+        fx_lo:=greatest(first_day,least(months_to,last_day));fx_hi:=fx_lo;
+      END IF;
       IF months_whole AND opengeni_insights_internal.insights_usage_filter_route(q) THEN
         RETURN QUERY SELECT x.payload FROM opengeni_insights_internal.insights_usage_day_payloads_filtered(a,w,wname,lo,hi,
-          personal,owner_key,personal_owner,detail_allowed,shared,first_day,last_day,m_lo,m_hi,mx_lo,mx_hi,in_lo,in_hi,in_mlo,
+          personal,owner_key,personal_owner,detail_allowed,shared,first_day,last_day,m_lo,m_hi,fx_lo,fx_hi,in_lo,in_hi,in_mlo,
           in_mhi) x;
         RETURN;
       ELSIF months_whole AND payers IS NULL AND opengeni_insights_internal.insights_usage_root_route(q) THEN
         RETURN QUERY SELECT x.payload FROM opengeni_insights_internal.insights_usage_day_payloads_rooted(a,w,wname,lo,hi,
-          personal,owner_key,personal_owner,detail_allowed,shared,first_day,last_day,m_lo,m_hi,mx_lo,mx_hi,in_lo,in_hi,in_mlo,
+          personal,owner_key,personal_owner,detail_allowed,shared,first_day,last_day,m_lo,m_hi,fx_lo,fx_hi,in_lo,in_hi,in_mlo,
           in_mhi) x;
         RETURN;
       END IF;
