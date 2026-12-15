@@ -112,14 +112,14 @@ beforeAll(async () => {
   // database first decided the test. Vacuum and analyze both tables once no
   // snapshot from before the last insert remains (autovacuum analyzes
   // session_events while the inserts run), so every dead version goes.
-  const [{ marker }] = await shared.admin<{ marker: string }[]>`
+  const [current] = await shared.admin<{ marker: string }[]>`
     select xid(pg_current_xact_id())::text as marker`;
   for (let attempt = 0; ; attempt += 1) {
-    const [{ older }] = await shared.admin<{ older: number }[]>`
+    const [activity] = await shared.admin<{ older: number }[]>`
       select count(*)::int as older from pg_stat_activity
       where datname = current_database() and pid <> pg_backend_pid()
-        and age(backend_xmin) > age(${marker}::xid)`;
-    if (older === 0) break;
+        and age(backend_xmin) > age(${current!.marker}::xid)`;
+    if (activity!.older === 0) break;
     if (attempt === 600) throw new Error("A snapshot from the inserts was never released");
     await Bun.sleep(100);
   }
