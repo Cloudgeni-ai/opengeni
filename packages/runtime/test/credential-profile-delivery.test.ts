@@ -27,6 +27,9 @@ import {
   wrapCapabilityToolsForTurnCancellation,
 } from "../src/sandbox/turn-tool-cancellation";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { withCodemodeTokenSession } from "../src/sandbox/codemode-token";
+import { gitSessionKey, withGitSessionSession } from "../src/sandbox/git-session";
+import { withRunCredentialsSession } from "../src/sandbox/run-credentials";
 import { parseExecResponseBanner } from "../src/sandbox/exec-banner";
 import { secretArgumentMode } from "../src/secret-argument-resolution";
 import {
@@ -494,6 +497,96 @@ describe("credential profiles on a Connected Machine (exec_command wrapper)", ()
       output: `ok\n${note}`,
       exitCode: 0,
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Managed sandbox without a cancellable wrapper (compute): the command keeps
+// its text, and the per-command prefixes of a managed sandbox are added to it
+// before it reaches the routing session.
+// ---------------------------------------------------------------------------
+
+describe("credential profiles on a managed sandbox with prefixed commands (compute)", () => {
+  const SESSION_ID = "11111111-1111-4111-8111-111111111111";
+
+  async function computeHarness(value: EffectiveCredentialProfile) {
+    const provider: string[] = [];
+    const files = new Map<string, string>();
+    const backend = {
+      execCommand: async (args: { cmd: string }) => {
+        provider.push(args.cmd);
+        return exitedOutput("ok\n");
+      },
+      writePlacementPrivate: async (input: { path: string; content: Uint8Array }) => {
+        files.set(input.path, new TextDecoder().decode(input.content));
+      },
+      commandCancellationTransport: async () => "remote_operation" as const,
+      cancelExecCommand: async () => true,
+      supportsPty: () => false,
+    };
+    const routing = new RoutingSandboxSession({
+      readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
+      resolveActiveBackend: async () => ({
+        session: backend as never,
+        sandboxId: null,
+        kind: "compute",
+        leaseEpoch: 1,
+        providerInstanceId: "instance",
+        activeEpoch: 0,
+      }),
+      beforeMutation: async () => ({}),
+      afterMutation: async () => undefined,
+      adoptProcessAsBackgroundCommand: async () => undefined,
+    });
+    await routing.prime();
+    // The same decorators, in the same order, as an agent's managed session.
+    const session = withCodemodeTokenSession(
+      withGitSessionSession(
+        withRunCredentialsSession(routing, SESSION_ID),
+        gitSessionKey(SESSION_ID),
+      ),
+      "/tmp/opengeni-codemode-token",
+      "https://opengeni.invalid/codemode",
+    );
+    const resolver = createStaticSecretResolver(VALUES);
+    const { credentials } = environmentFor(value, resolver);
+    const controller = createTurnToolCancellationController(undefined, {
+      secretResolver: resolver,
+      credentials,
+    });
+    const capability = shell();
+    wrapCapabilityToolsForTurnCancellation(capability as never, controller);
+    const tools = capability
+      .clone()
+      .bind(session as never)
+      .tools() as Tool<unknown>[];
+    const exec = tools.find(
+      (tool): tool is Extract<Tool<unknown>, { type: "function" }> =>
+        tool.type === "function" && tool.name === "exec_command",
+    )!;
+    const run = async (cmd: string) =>
+      (await exec.invoke({} as never, JSON.stringify({ cmd, tty: false }), {
+        toolCall: { callId: `call_${crypto.randomUUID()}` },
+      } as never)) as string;
+    return { run, provider, files };
+  }
+
+  test("a command without a reference still receives the variables", async () => {
+    const token = VALUES["cloud-auth/GITHUB_TOKEN/value"];
+    const h = await computeHarness(profile([["GH_TOKEN", ref("cloud-auth/GITHUB_TOKEN/value")]]));
+    const output = await h.run("gh pr list");
+    expect(output).toContain("ok");
+    expect(output).not.toContain("[Note:");
+    // One env file with the variable, sourced by exactly the agent's command.
+    expect([...h.files.values()]).toEqual([
+      `export GH_TOKEN='${token}'\nexport OPENGENI_CREDENTIAL_PROFILE_VARS='GH_TOKEN'\n`,
+    ]);
+    const [envFile] = [...h.files.keys()];
+    const main = h.provider.filter((cmd) => cmd.endsWith("\ngh pr list"));
+    expect(main).toHaveLength(1);
+    expect(main[0]).toContain(`if . '${envFile}'; then`);
+    expect(h.provider.filter((cmd) => cmd.includes(envFile!))).toHaveLength(1);
+    for (const cmd of h.provider) expect(cmd).not.toContain(token);
   });
 });
 
