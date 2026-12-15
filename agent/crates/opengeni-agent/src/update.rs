@@ -218,16 +218,19 @@ fn persist_completed_update_receipt_at(
 ///
 /// Returns a human-facing error string on any fetch/verify/apply failure.
 pub fn run(args: &UpdateArgs) -> Result<(), String> {
-    let install_path = installed_executable()?;
     if app_manages_update() {
-        let reason =
-            "This agent updates with the Windows app that includes it. Check that app for updates.";
+        let reason = "This agent is part of a Windows app. Update the app to update the agent.";
         if args.check {
             println!("{reason}");
             return Ok(());
         }
         return Err(reason.to_string());
     }
+    run_standalone_update(args)
+}
+
+fn run_standalone_update(args: &UpdateArgs) -> Result<(), String> {
+    let install_path = installed_executable()?;
     let connections =
         config::load_connections().map_err(|e| format!("could not load connections: {e}"))?;
 

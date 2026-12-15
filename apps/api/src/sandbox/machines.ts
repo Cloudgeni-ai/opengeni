@@ -100,7 +100,7 @@ export function machineUpdateBlockedReason({
   agentCapabilities,
 }: Pick<EnrollmentRecord, "os" | "agentVersion" | "agentCapabilities">): string | null {
   if (os === "windows" && agentCapabilities.appManagedUpdate === true) {
-    return "This agent updates with the Windows app that includes it. Check that app for updates.";
+    return "This agent is part of a Windows app. Update the app to update the agent.";
   }
   // Older Mac updaters replace a single file inside a sealed app.
   if (os !== "macos") return null;
