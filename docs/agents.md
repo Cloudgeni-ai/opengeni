@@ -1283,7 +1283,8 @@ routes in `apps/api/src/routes/agents.ts`.
   doesn't know is refused before anything is saved, with the scheduler's
   own check: a choice whose schedule names one gets 422
   `validation_failed`, and creating or editing any scheduled task with one
-  gets 422.
+  gets 422. A known name in other letter case (`europe/oslo`) is accepted
+  and saved as the scheduler reads it (`Europe/Oslo`).
   `triggerError` means nothing was saved (permission, consent, a limit, an
   invalid trigger), and calling again retries it. If
   the agent can't be added (for example a repository the person can't

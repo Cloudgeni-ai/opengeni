@@ -59,21 +59,32 @@ function wallClockFormat(timeZone: string): Intl.DateTimeFormat {
 /**
  * Why a calendar schedule can't run in `timeZone`, in plain words, or null
  * when it can. Read with the same formatter the schedule is built with, which
- * throws for a name this runtime's zone data doesn't know. Temporal reads
- * zone names exactly as written, so a known name in other letter case is
- * refused too.
+ * throws for a name this runtime's zone data doesn't know. A known name in
+ * other letter case can run: it is saved as scheduledTaskTimeZoneName writes it.
  */
 export function scheduledTaskTimeZoneProblem(timeZone: string): string | null {
+  try {
+    wallClockFormat(timeZone);
+  } catch {
+    return `"${timeZone}" isn't a time zone the scheduler knows. Use a name such as Europe/Oslo.`;
+  }
+  return null;
+}
+
+/**
+ * The name a calendar schedule's time zone is saved with: a known name in
+ * other letter case ("europe/oslo") as the zone data writes it
+ * ("Europe/Oslo"), since Temporal reads zone names exactly as written. Any
+ * other name (an alias, or one the check refuses) is kept as given.
+ */
+export function scheduledTaskTimeZoneName(timeZone: string): string {
   let known: string;
   try {
     known = wallClockFormat(timeZone).resolvedOptions().timeZone;
   } catch {
-    return `"${timeZone}" isn't a time zone the scheduler knows. Use a name such as Europe/Oslo.`;
+    return timeZone;
   }
-  if (known !== timeZone && known.toLowerCase() === timeZone.toLowerCase()) {
-    return `"${timeZone}" isn't a time zone the scheduler knows. Use ${known}.`;
-  }
-  return null;
+  return known.toLowerCase() === timeZone.toLowerCase() ? known : timeZone;
 }
 
 /**

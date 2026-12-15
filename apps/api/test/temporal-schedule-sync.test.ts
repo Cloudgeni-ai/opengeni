@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { CreateScheduledTaskRequest, type ScheduledTask } from "@opengeni/contracts";
 import {
   createValidatedScheduledTask,
+  scheduledTaskTimeZoneName,
   scheduledTaskTimeZoneProblem,
   ScheduledTaskScheduleUnavailableError,
   ScheduledTaskScheduleRefusedError,
@@ -1192,12 +1193,18 @@ test("the time zone check refuses every name the schedule can't be built with", 
       expect(built, timeZone).toBeInstanceOf(ScheduledTaskScheduleRejectedError);
       expect(temporalScheduleWriteFailure(built), timeZone).toBe(built);
     }
-    // Temporal reads zone names exactly as written: other letter case is refused too.
-    if (timeZone.toLowerCase() === "europe/oslo" && timeZone !== "Europe/Oslo")
-      expect(problem, timeZone).toContain("Use Europe/Oslo.");
+    // Temporal reads zone names exactly as written: other letter case is
+    // accepted and saved as the zone data writes it.
+    if (timeZone.toLowerCase() === "europe/oslo") {
+      expect(problem, timeZone).toBeNull();
+      expect(scheduledTaskTimeZoneName(timeZone), timeZone).toBe("Europe/Oslo");
+    }
   }
   for (const known of ["Europe/Oslo", "UTC", "Etc/UTC", "America/New_York", "Etc/GMT+5"])
     expect(scheduledTaskTimeZoneProblem(known), known).toBeNull();
+  // Aliases and refused names are kept as given.
+  expect(scheduledTaskTimeZoneName("Asia/Calcutta")).toBe("Asia/Calcutta");
+  expect(scheduledTaskTimeZoneName("Europe/Osol")).toBe("Europe/Osol");
 });
 
 test("a calendar schedule in a time zone the scheduler doesn't know isn't saved", async () => {

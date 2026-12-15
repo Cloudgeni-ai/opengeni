@@ -5,10 +5,11 @@ import { rawRows, withWorkspaceRls, type Database } from "./database";
  * An entry the scheduler rejected is parked: tried again after a day, then
  * after about as long again as it has waited (up to a week), so a schedule
  * that only failed through a fault on our side (fixed by a release) recovers
- * on its own without retrying every minute. Its own deferral is a minute, so
- * an entry due more than this far ahead is a parked one.
+ * on its own without retrying every minute. A parked entry is due at least a
+ * day after it was queued, right up to its retry; one deferred (a minute at a
+ * time) reaches that only once its scheduler has been out for a day.
  */
-export const scheduleReconciliationParkedAfter = sql`now() + interval '1 hour'`;
+export const scheduleReconciliationParked = sql`(next_attempt_at >= created_at + interval '1 day')`;
 const scheduleReconciliationParkedUntil = sql`now() + least(
   greatest(now() - created_at, interval '1 day'), interval '7 days')`;
 
@@ -144,7 +145,7 @@ export async function scheduledTaskScheduleRegistration(
   const [row] = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
     rawRows<{ parked: boolean }>(
       scopedDb,
-      sql`select next_attempt_at > ${scheduleReconciliationParkedAfter} as parked
+      sql`select ${scheduleReconciliationParked} as parked
         from scheduled_task_schedule_outbox
         where workspace_id = ${workspaceId} and task_id = ${taskId}`,
     ),
@@ -175,6 +176,30 @@ export async function parkScheduledTaskScheduleReconciliation(
     ),
   );
   return rows.length === 1;
+}
+
+/**
+ * Park a task's entry, adding one if none is left: for a change the
+ * scheduler rejected only because of a schedule saved before it (a pause or a
+ * rename of a task whose schedule it already rejected). An entry it already
+ * had keeps its age, so its back-off goes on.
+ */
+export async function parkScheduledTaskScheduleReconciliationOfTask(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<void> {
+  await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    await scopedDb.execute(sql`
+      insert into scheduled_task_schedule_outbox(account_id, workspace_id, temporal_schedule_id, task_id)
+      select account_id, workspace_id, temporal_schedule_id, id from scheduled_tasks
+      where workspace_id = ${workspaceId} and id = ${taskId}
+      on conflict (task_id) do nothing`);
+    await scopedDb.execute(sql`
+      update scheduled_task_schedule_outbox
+      set next_attempt_at = ${scheduleReconciliationParkedUntil}
+      where workspace_id = ${workspaceId} and task_id = ${taskId}`);
+  });
 }
 
 /** Drop every reconciliation entry of a task whose creation was undone. */
