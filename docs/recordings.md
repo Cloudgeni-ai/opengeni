@@ -602,6 +602,11 @@ Opengeni, and the workspace's provider key never reaches the device:
    `expiresAt`. Only the person recording can ask, and only while the
    recording is `capturing`. It answers 409 `credential_unavailable` when the
    workspace has no key for the model; a deployment's own account needs none.
+   The optional `?protocols=` query lists the protocols the client speaks,
+   comma-separated (`@opengeni/sdk` sends all three). Without it the server
+   assumes `elevenlabs.scribe_realtime,openai.realtime`. When the live
+   model's protocol isn't listed it answers 409 `not_supported`, not
+   retryable, asking for an app update.
    - `elevenlabs.scribe_realtime`: `url` holds a single-use token.
    - `openai.realtime`: a transcription session already set up, with `token`,
      a client secret sent as `Authorization: Bearer`. A browser posts its
