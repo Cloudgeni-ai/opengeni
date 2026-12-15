@@ -120,7 +120,6 @@ describe("worker starts routed by workspace", () => {
       (workspaceId) => workspaceId === listed,
     );
     const refusals = [
-      starts.startBackgroundCommandCredentialRenewal!(renewal(listed)),
       starts.startSessionTitleWorkflow!({
         accountId: crypto.randomUUID(),
         workspaceId: listed,
@@ -139,9 +138,48 @@ describe("worker starts routed by workspace", () => {
     }
     expect(temporal.started).toEqual([]);
     // Other workspaces start on Temporal as before.
-    expect(await starts.startBackgroundCommandCredentialRenewal!(renewal(other))).toBe("started");
-    expect(temporal.started.map((start) => start.type)).toEqual([
+    expect(
+      await starts.startSessionTitleWorkflow!({
+        accountId: crypto.randomUUID(),
+        workspaceId: other,
+        operationId: crypto.randomUUID(),
+      }),
+    ).toBe("started");
+    expect(temporal.started.map((start) => start.type)).toEqual(["sessionTitleWorkflow"]);
+  });
+
+  // P3 follow-up of PR #8574: a renewal refused while the workspace's starts
+  // were not routed here was retried for at most 4 minutes, then its files
+  // were withdrawn under a still-running background command. Its id belongs
+  // to one turn attempt, so nothing else can start it on the other engine:
+  // it starts at once, on Temporal while the starts are not routed here.
+  test("a held workspace's credential renewal starts at once, never refused", async () => {
+    const temporal = engine();
+    const postgres = engine();
+    const held = crypto.randomUUID();
+    let routed: ReturnType<typeof createWorkerWorkflowStarts> | undefined;
+    const starts = workspaceRoutedWorkerStarts(
+      createWorkerWorkflowStarts({ temporalTaskQueue: "opengeni" }, temporal.starter as never),
+      () => routed,
+      (workspaceId) => workspaceId === held,
+    );
+    const state = renewal(held);
+    expect(await starts.startBackgroundCommandCredentialRenewal!(state)).toBe("started");
+    expect(temporal.started).toEqual([
+      {
+        type: "backgroundCommandCredentialsWorkflow",
+        workflowId: `background-command-credentials:${state.target.sessionId}:${state.target.attemptId}`,
+      },
+    ]);
+    // Once routed here, it goes by its workspace as before.
+    routed = createWorkerWorkflowStarts(
+      { temporalTaskQueue: "opengeni" },
+      postgres.starter as never,
+    );
+    expect(await starts.startBackgroundCommandCredentialRenewal!(renewal(held))).toBe("started");
+    expect(postgres.started.map((start) => start.type)).toEqual([
       "backgroundCommandCredentialsWorkflow",
     ]);
+    expect(temporal.started).toHaveLength(1);
   });
 });

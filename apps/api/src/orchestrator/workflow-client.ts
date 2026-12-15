@@ -166,11 +166,10 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
   // Postgres, acknowledged to switch there, or moving back) are refused, not
   // sent to Temporal unrouted. A move still waiting for acknowledgement
   // starts on Temporal, tracked.
-  if (mode === "marker") {
-    temporalBundle.holdWorkspaceStarts?.(
-      (workspaceId) => !activation.active && activation.held().has(workspaceId),
-    );
-  }
+  // DRAIN=false never starts the engine, so it keeps refusing them.
+  temporalBundle.holdWorkspaceStarts?.(
+    (workspaceId) => !activation.active && activation.held().has(workspaceId),
+  );
   const delegate = <T extends object>(pick: (bundle: B) => T): T =>
     Object.fromEntries(
       Object.entries(pick(temporalBundle) as Record<string, unknown>).map(([key, value]) => [

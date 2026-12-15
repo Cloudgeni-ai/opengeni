@@ -9,6 +9,7 @@ import {
   createOrchestratorStartsInFlight,
   createOrchestratorWorkspaceRouting,
   listOrchestratorWorkspaceEngines,
+  OrchestratorStartDeadlineError,
   orchestratorStartFence,
   requestOrchestratorWorkspaceEngine,
   workspaceRoutedWorkflowStart,
@@ -462,5 +463,109 @@ describe("workspace-routed starts across a switch", () => {
       release();
       routing.close();
     }
+  }, 30_000);
+
+  // P3 follow-up of PR #8574: a start in flight whose Temporal request hung
+  // held the process's acknowledgement of every new move until it ended,
+  // which a Temporal request without a deadline may never do.
+  test("a hung start holds a move's acknowledgement only until its deadline", async () => {
+    if (!client || !operator) return;
+    const db = client.db;
+    await shared!.admin.unsafe(
+      `delete from ${SCHEMA}.orchestrator_workspace_engines; delete from ${SCHEMA}.orchestrator_processes`,
+    );
+    const workspaceId = crypto.randomUUID();
+    const inFlight = createOrchestratorStartsInFlight(400);
+    const routing = await createOrchestratorWorkspaceRouting({
+      db,
+      primary: "temporal",
+      process: { processId: crypto.randomUUID(), role: "api", release: "test", drain: "auto" },
+      refreshMs: 60_000,
+      startsInFlight: inFlight,
+      startsWaitMs: 50,
+    });
+    try {
+      const effectiveAtMs = async () =>
+        (await listOrchestratorWorkspaceEngines(db)).rows.find(
+          (row) => row.workspaceId === workspaceId,
+        )?.effectiveAtMs;
+      // A start whose call never returns.
+      void inFlight.track(() => new Promise<never>(() => undefined));
+      await requestOrchestratorWorkspaceEngine(operator.db, { workspaceId, engine: "postgres" });
+      await routing.refresh();
+      expect(await effectiveAtMs()).toBe(Infinity);
+      // Past its deadline it can no longer land: the move is acknowledged.
+      await Bun.sleep(450);
+      await routing.refresh();
+      expect(await effectiveAtMs()).toBeLessThan(Infinity);
+      expect(inFlight.count()).toBe(1);
+    } finally {
+      routing.close();
+    }
+  }, 30_000);
+
+  test("a start's Temporal requests carry its deadline, and a start not sent by then is refused", async () => {
+    if (!client) return;
+    const db = client.db;
+    const listed = crypto.randomUUID();
+    // Temporal's client: a request that never answers fails at its deadline.
+    const deadlines: number[] = [];
+    let sent = 0;
+    const temporal: OrchestratorRoutedStarter = {
+      start: async () => {
+        sent += 1;
+        return await new Promise<never>(() => undefined);
+      },
+      getHandle: (workflowId) => ({
+        describe: async () => {
+          throw new WorkflowNotFoundError("not found", workflowId, undefined);
+        },
+      }),
+      withDeadline: async (deadline, fn) => {
+        deadlines.push(deadline);
+        return await Promise.race([
+          fn(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("DEADLINE_EXCEEDED")), deadline - Date.now()),
+          ),
+        ]);
+      },
+    };
+    const postgres = engine();
+    const start = workspaceRoutedWorkflowStart({
+      primaryFor: () => "temporal",
+      temporal,
+      postgres: postgres.starter,
+      fence: stubFence(db, (workspaceId) => workspaceId === listed, postgres.starter),
+      inFlight: createOrchestratorStartsInFlight(300),
+      startDeadlineMs: 300,
+    });
+    const options = (workspaceId: string) => ({
+      workflowId: `deadline-${crypto.randomUUID()}`,
+      args: [{ workspaceId }],
+    });
+    // Unfenced (tracked) and fenced: cut off at the deadline, which for a
+    // fenced start is well before its lock could be cut.
+    for (const workspaceId of [crypto.randomUUID(), listed]) {
+      const enteredAtMs = Date.now();
+      const error = await within(
+        5_000,
+        "the hung start",
+        start("rigVerificationWorkflow", options(workspaceId)).catch((caught: unknown) => caught),
+      );
+      expect((error as Error).message).toBe("DEADLINE_EXCEEDED");
+      expect(deadlines.at(-1)!).toBeGreaterThanOrEqual(enteredAtMs + 300);
+      expect(deadlines.at(-1)!).toBeLessThan(enteredAtMs + 1_000);
+    }
+    expect(sent).toBe(2);
+    // The other engine's lookup outlasts the deadline: the start is never sent.
+    const release = postgres.hold();
+    const late = start("rigVerificationWorkflow", options(crypto.randomUUID()));
+    await Bun.sleep(350);
+    release();
+    expect(await late.catch((caught: unknown) => caught)).toBeInstanceOf(
+      OrchestratorStartDeadlineError,
+    );
+    expect(sent).toBe(2);
   }, 30_000);
 });

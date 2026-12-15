@@ -47,11 +47,7 @@ import { wakeSubscriptionCoreCodexWaitersAndDeliver } from "../subscription-core
 import { finalizeCoreClaudeTurn } from "./claude-core";
 import { drainPhysicalSandboxResumes } from "./sandbox-provision";
 import { isWorkerShutdownCancellation, safeErrorDiagnostic, safeErrorForTelemetry } from "./errors";
-import {
-  handOffCloudIdentitiesToBackgroundCommands,
-  type DeferredBackgroundCredentialRenewal,
-} from "./background-credential-handoff";
-import { withdrawBackgroundCommandCredentials } from "../background-command-credentials";
+import { handOffCloudIdentitiesToBackgroundCommands } from "./background-credential-handoff";
 import { CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS } from "../run-credentials";
 import {
   assertPhysicalToolQuiescenceForCancellation,
@@ -208,10 +204,6 @@ async function finalizeTurnAttemptSteps(
   let finalizationError: unknown;
   let physicalToolQuiescenceConfirmed = !control.acknowledgeQuiescence;
   let quiescenceReceiptOrProofDurable = !control.acknowledgeQuiescence;
-  // A background-credential renewal whose start was refused until this
-  // process routes the workspace's starts: finished last, so neither the
-  // quiescence receipt nor any other cleanup waits for routing.
-  let deferredCredentialRenewal: DeferredBackgroundCredentialRenewal | null = null;
   const finalizerSignal = turnFinalizerCancellationSignal(
     cancellationSignal,
     control.activityStatus,
@@ -350,12 +342,6 @@ async function finalizeTurnAttemptSteps(
             onSettledAttemptFence: () => undefined,
           });
         },
-        // The files stay on the box; the start is retried at the very end.
-        deferRefusedStart: (finish) => {
-          deferredCredentialRenewal = finish;
-        },
-        withdraw: async (state) =>
-          await withdrawBackgroundCommandCredentials({ db, settings }, state),
         onFailure: (stage, error) => {
           observability.warn("run credentials could not be kept for background commands", {
             "opengeni.session_id": input.sessionId,
@@ -891,20 +877,6 @@ async function finalizeTurnAttemptSteps(
       );
     }
     cancellationSignal?.removeEventListener("abort", noteCancellationRequested);
-    if (deferredCredentialRenewal) {
-      // Last, after the receipt and every other cleanup: the retries get a
-      // stage (and watchdog) of their own, and so does the removal when the
-      // renewal never starts.
-      monitor.enter("credential_handoff");
-      await (deferredCredentialRenewal as DeferredBackgroundCredentialRenewal)({
-        onGiveUp: () => monitor.enter("credential_cleanup"),
-      }).catch((error: unknown) => {
-        console.error(
-          "background credential renewal handoff failed (turn outcome unaffected)",
-          safeErrorDiagnostic(error),
-        );
-      });
-    }
     const completedAt = performance.now();
     const durationSeconds = (completedAt - activityStarted) / 1000;
     const finalizationDurationSeconds = (completedAt - finalizationStarted) / 1000;

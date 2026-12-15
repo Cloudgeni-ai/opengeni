@@ -11,6 +11,12 @@ export type OrchestratorRoutedStarter = {
     options: { workflowId: string; args?: unknown[]; workflowIdReusePolicy?: string },
   ): Promise<unknown>;
   getHandle(workflowId: string): { describe(): Promise<{ status: { name: string } }> };
+  /**
+   * Runs `fn` with this deadline (milliseconds since the epoch) on its
+   * requests: Temporal's client has it (BaseClient.withDeadline); the job
+   * engine's starter, whose statements end with their transaction, does not.
+   */
+  withDeadline?<R>(deadline: number, fn: () => Promise<R>): Promise<R>;
 };
 
 /**
@@ -56,10 +62,42 @@ export type OrchestratorStartFence = {
 export const ORCHESTRATOR_START_LOCK_TIMEOUT_MS = 10_000;
 /** A start holding the lock this long without a statement is cut off, releasing the lock. */
 export const ORCHESTRATOR_START_LOCK_IDLE_MS = 60_000;
+/**
+ * How long a routed or tracked start has, from its route decision, to reach
+ * the engine: its Temporal requests run with this deadline (a Temporal
+ * request has none of its own and can hang), and a start not sent by then
+ * fails, retryably (OrchestratorStartDeadlineError). Well below
+ * ORCHESTRATOR_START_LOCK_IDLE_MS, so a fenced start can no longer land once
+ * its lock could be cut; a move's acknowledgement waits for a tracked start
+ * at most this long (OrchestratorStartsInFlight).
+ */
+export const ORCHESTRATOR_START_DEADLINE_MS = 30_000;
 /** Fenced starts in flight per process, each holding one pool connection. */
 export const ORCHESTRATOR_START_FENCE_CONCURRENCY = 4;
 /** A fenced start waiting longer than this for a slot or a pool connection fails, retryably. */
 export const ORCHESTRATOR_START_FENCE_WAIT_MS = 10_000;
+
+/** A start that did not reach its engine by its deadline (ORCHESTRATOR_START_DEADLINE_MS); its caller retries it. */
+export class OrchestratorStartDeadlineError extends Error {
+  constructor(workflowId: string) {
+    super(`Workflow start ${workflowId} passed its deadline before it was sent; retry it`);
+    this.name = "OrchestratorStartDeadlineError";
+  }
+}
+
+/**
+ * `call` (a request of `engine`'s) with the start's deadline: refused once
+ * it has passed, and cut off at it where the engine's client takes one.
+ */
+async function beforeDeadline<T>(
+  engine: Pick<OrchestratorRoutedStarter, "withDeadline">,
+  deadlineAtMs: number,
+  workflowId: string,
+  call: () => Promise<T>,
+): Promise<T> {
+  if (Date.now() >= deadlineAtMs) throw new OrchestratorStartDeadlineError(workflowId);
+  return engine.withDeadline ? await engine.withDeadline(deadlineAtMs, call) : await call();
+}
 
 /** A fenced start that found no slot or pool connection in time; its caller retries it. */
 export class OrchestratorStartFenceBusyError extends Error {
@@ -178,40 +216,63 @@ export function orchestratorStartFence(input: {
  * Before the process acknowledges a move, its routing waits for those in
  * flight then (createOrchestratorWorkspaceRouting): a start that passed the
  * unlisted check before the move would otherwise land after the switch,
- * beside a start routed to the new engine.
+ * beside a start routed to the new engine. Each start has a deadline
+ * (ORCHESTRATOR_START_DEADLINE_MS from when it is tracked), which its
+ * requests carry: past it, the start can no longer land, so the wait ends
+ * there even if the call has not returned. A move switches
+ * ORCHESTRATOR_MOVE_SWITCH_DELAY_MS after its acknowledgement, which covers
+ * a request the server was still finishing as its deadline passed.
  */
 export type OrchestratorStartsInFlight = {
-  track<T>(start: () => Promise<T>): Promise<T>;
-  /** True once every start in flight now has finished; false if one is still going after `timeoutMs`. */
+  /** Runs `start` with its deadline (milliseconds since the epoch), counted until it ends. */
+  track<T>(start: (deadlineAtMs: number) => Promise<T>): Promise<T>;
+  /**
+   * True once every start in flight now has ended or passed its deadline;
+   * false if one is still going after `timeoutMs`.
+   */
   settled(timeoutMs: number): Promise<boolean>;
   /** How many are in flight. */
   count(): number;
 };
 
-export function createOrchestratorStartsInFlight(): OrchestratorStartsInFlight {
-  const inFlight = new Set<Promise<unknown>>();
+export function createOrchestratorStartsInFlight(
+  deadlineMs: number = ORCHESTRATOR_START_DEADLINE_MS,
+): OrchestratorStartsInFlight {
+  const inFlight = new Set<{ ended: Promise<void>; deadlineAtMs: number }>();
   return {
     track: (start) => {
-      const running = start();
-      const settled = running.then(
-        () => undefined,
-        () => undefined,
-      );
-      inFlight.add(settled);
-      void settled.then(() => inFlight.delete(settled));
+      const deadlineAtMs = Date.now() + deadlineMs;
+      const running = start(deadlineAtMs);
+      const entry = {
+        ended: running.then(
+          () => undefined,
+          () => undefined,
+        ),
+        deadlineAtMs,
+      };
+      inFlight.add(entry);
+      void entry.ended.then(() => inFlight.delete(entry));
       return running;
     },
     settled: async (timeoutMs) => {
-      if (inFlight.size === 0) return true;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const all = Promise.all([...inFlight]).then(() => true);
+      const nowMs = Date.now();
+      const going = [...inFlight].filter((entry) => entry.deadlineAtMs > nowMs);
+      if (going.length === 0) return true;
+      const timers: Array<ReturnType<typeof setTimeout>> = [];
+      const over = (entry: (typeof going)[number]) =>
+        Promise.race([
+          entry.ended,
+          new Promise<void>((resolve) => {
+            timers.push(setTimeout(resolve, entry.deadlineAtMs - nowMs));
+          }),
+        ]);
       const late = new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), timeoutMs);
+        timers.push(setTimeout(() => resolve(false), timeoutMs));
       });
       try {
-        return await Promise.race([all, late]);
+        return await Promise.race([Promise.all(going.map(over)).then(() => true), late]);
       } finally {
-        clearTimeout(timer);
+        for (const timer of timers) clearTimeout(timer);
       }
     },
     count: () => inFlight.size,
@@ -242,12 +303,14 @@ export class OrchestratorWorkspaceStartsNotReadyError extends Error {
  * A start whose workspace (orchestratorStartWorkspaceId of its first
  * argument) `held` names is refused with OrchestratorWorkspaceStartsNotReadyError.
  *
- * With `retained`, a workspace's start under REJECT_DUPLICATE first looks
- * its id up in the Postgres engine's retained history, as a routed start
- * does, and is refused as a duplicate (WorkflowExecutionAlreadyStartedError)
- * when a run is on record there: a workspace that moved back to Temporal and
- * settled is not listed any more, and Temporal alone would start that id
- * again (a once-a-day rig image refresh, a second time that day).
+ * With `retained`, a start under REJECT_DUPLICATE first looks its id up in
+ * the Postgres engine's retained history, as a routed start does, and is
+ * refused as a duplicate (WorkflowExecutionAlreadyStartedError) when a run is
+ * on record there: a workspace that moved back to Temporal and settled is not
+ * listed any more, and a deployment rolled back from a Postgres primary has
+ * cleared its marker, so Temporal alone would start that id again (a
+ * once-a-day rig image refresh a second time that day, or a retried agent
+ * publish move, which names no workspace).
  */
 export function trackedOrchestratorStarter<W extends { start(...args: never[]): Promise<unknown> }>(
   workflow: W,
@@ -272,10 +335,9 @@ export function trackedOrchestratorStarter<W extends { start(...args: never[]): 
           const workflowId = options?.workflowId;
           const checked =
             retained &&
-            workspaceId &&
             workflowId &&
             reusePolicyName(options?.workflowIdReusePolicy) === "REJECT_DUPLICATE";
-          return inFlight.track(async () => {
+          return inFlight.track(async (deadlineAtMs) => {
             if (checked) {
               const status = await retained(workflowId);
               if (status !== null) {
@@ -286,7 +348,12 @@ export function trackedOrchestratorStarter<W extends { start(...args: never[]): 
                 );
               }
             }
-            return await (value as (...a: never[]) => Promise<unknown>).apply(target, args);
+            return await beforeDeadline(
+              target as Pick<OrchestratorRoutedStarter, "withDeadline">,
+              deadlineAtMs,
+              workflowId ?? type,
+              () => (value as (...a: never[]) => Promise<unknown>).apply(target, args),
+            );
           });
         };
       }
@@ -375,14 +442,21 @@ export function workspaceRoutedWorkflowStart(input: {
   postgres: OrchestratorRoutedStarter;
   fence?: OrchestratorStartFence;
   inFlight?: OrchestratorStartsInFlight;
+  /** A fenced start's deadline (ORCHESTRATOR_START_DEADLINE_MS; tests). */
+  startDeadlineMs?: number;
 }): OrchestratorRoutedStarter["start"] {
   const inFlight = input.inFlight ?? orchestratorStartsInFlight;
+  const startDeadlineMs = input.startDeadlineMs ?? ORCHESTRATOR_START_DEADLINE_MS;
   return async (workflowType, options) => {
     const workspaceId = orchestratorStartWorkspaceId(options.args?.[0]);
-    const routed = async (postgres: OrchestratorRoutedStarter) => {
+    // Its deadline runs from the route decision (for a fenced start, once it
+    // holds the lock).
+    const routed = async (postgres: OrchestratorRoutedStarter, deadlineAtMs: number) => {
       const onPostgres = input.primaryFor(workspaceId) === "postgres";
       const [engine, other] = onPostgres ? [postgres, input.temporal] : [input.temporal, postgres];
-      const status = await statusOn(other, options.workflowId);
+      const status = await beforeDeadline(other, deadlineAtMs, options.workflowId, () =>
+        statusOn(other, options.workflowId),
+      );
       if (status !== null && refusedBy(options.workflowIdReusePolicy, status)) {
         throw new WorkflowExecutionAlreadyStartedError(
           `Workflow execution already started on the ${onPostgres ? "Temporal" : "Postgres"} engine (${status})`,
@@ -390,12 +464,16 @@ export function workspaceRoutedWorkflowStart(input: {
           workflowType,
         );
       }
-      return await engine.start(workflowType, options);
+      return await beforeDeadline(engine, deadlineAtMs, options.workflowId, () =>
+        engine.start(workflowType, options),
+      );
     };
     const fence = input.fence;
     return workspaceId !== null && fence?.listed(workspaceId)
-      ? await fence.hold(options.workflowId, routed)
-      : await inFlight.track(() => routed(input.postgres));
+      ? await fence.hold(options.workflowId, (postgres) =>
+          routed(postgres, Date.now() + startDeadlineMs),
+        )
+      : await inFlight.track((deadlineAtMs) => routed(input.postgres, deadlineAtMs));
   };
 }
 

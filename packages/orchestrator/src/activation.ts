@@ -9,11 +9,7 @@ import {
   type OrchestratorPostgresOwnedWork,
 } from "./sql/sessions";
 import { ORCHESTRATOR_LIST_STALE_MS } from "./sessions/workspaces";
-import {
-  orchestratorEngineActivation,
-  registerOrchestratorProcess,
-  type OrchestratorProcess,
-} from "./sql/workspaces";
+import { orchestratorEngineActivation, type OrchestratorProcess } from "./sql/workspaces";
 
 /**
  * Process wiring the worker and the API share (docs/postgres-orchestrator.md
@@ -82,8 +78,12 @@ export type OrchestratorActivation<R> = {
  * running), so moves to Postgres wait until its engine runs.
  * It stops again once the marker is gone (marker clear, §3), the list is
  * empty and Postgres owns nothing. Mode `drain_disabled`
- * (OPENGENI_ORCHESTRATOR_DRAIN=false) never starts it and logs an error
- * while Postgres still owns open work.
+ * (OPENGENI_ORCHESTRATOR_DRAIN=false) makes the same check (and reads the
+ * work Postgres owns) but never starts the engine: its `held` and `fences`
+ * follow the list as in mode `marker` while the engine is not running, so
+ * the process refuses a held workspace's new work and fences its sessions'
+ * Temporal peeks. It logs an error while Postgres owns open work, the marker
+ * exists or a workspace is listed.
  */
 export async function startOrchestratorActivation<R extends { close(): Promise<void> }>(input: {
   db: Database;
@@ -225,29 +225,35 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     if (active) return await recheckActive();
     let activation = { marker: false, workspaceIds: [] as string[] };
     try {
-      if (input.mode === "marker") {
-        const read = await orchestratorEngineActivation(db, {
-          ...(input.process ? { process: input.process } : {}),
-          warn,
-        });
-        activation = read;
-        listed = new Set(activation.workspaceIds);
-        held = new Set(read.heldWorkspaceIds);
-        markerSeen = activation.marker;
-        checkedAtMs = performance.now();
-      } else {
-        if (input.process) {
-          await registerOrchestratorProcess(db, input.process, {
-            engineRunning: false,
-            listReadAtMs: null,
-          });
-        }
+      const read = await orchestratorEngineActivation(db, {
+        ...(input.process ? { process: input.process } : {}),
+        warn,
+      });
+      activation = read;
+      listed = new Set(activation.workspaceIds);
+      held = new Set(read.heldWorkspaceIds);
+      markerSeen = activation.marker;
+      checkedAtMs = performance.now();
+      if (input.mode === "drain_disabled") {
         const owned = await orchestratorPostgresOwnedWork(db);
         input.ownedWork?.(owned);
-        if (orchestratorPostgresOwnedTotal(owned) > 0) {
+        const problems = [
+          ...(orchestratorPostgresOwnedTotal(owned) > 0
+            ? [
+                `the Postgres orchestrator still owns open work (${orchestratorOwnedWorkText(owned)})`,
+              ]
+            : []),
+          ...(markerSeen ? ["the cutover marker exists"] : []),
+          ...(listed.size > 0
+            ? [
+                `workspaces are listed to run on it (${[...listed].sort().join(", ")}): their new work is refused here and their sessions' Temporal turns are fenced`,
+              ]
+            : []),
+        ];
+        if (problems.length > 0) {
           (observability?.error ?? observability?.warn)?.call(
             observability,
-            `OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator still owns open work (${orchestratorOwnedWorkText(owned)}); it will not run until a process drains it (set OPENGENI_ORCHESTRATOR_DRAIN=auto)`,
+            `OPENGENI_ORCHESTRATOR_DRAIN=false but ${problems.join("; ")}; this process never runs the Postgres engine (set OPENGENI_ORCHESTRATOR_DRAIN=auto)`,
             { surface: SURFACE },
           );
         }
@@ -255,9 +261,13 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       reportSuccess();
     } catch (error) {
       reportFailure(
-        input.mode === "marker" ? "cutover marker check" : "Postgres-owned work check",
+        input.mode === "marker" ? "cutover marker check" : "Postgres orchestrator check",
         error,
       );
+      return;
+    }
+    if (input.mode === "drain_disabled") {
+      reportNotRunning();
       return;
     }
     if (activation.marker) await activate("marker");

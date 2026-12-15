@@ -1,5 +1,6 @@
 import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { Context } from "@temporalio/activity";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
 import {
   ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
@@ -511,6 +512,115 @@ describe("Postgres orchestrator rollout visibility", () => {
       release();
       await runtime!.close();
       await operator.close();
+      await shared.admin.unsafe(`delete from ${SCHEMA}.orchestrator_workspace_engines`);
+    }
+  }, 60_000);
+
+  // P3 follow-up of PR #8574: a worker with OPENGENI_ORCHESTRATOR_DRAIN=false
+  // that started after a move took effect sent the workspace's new work to
+  // Temporal unrouted and ran its sessions' Temporal turns unfenced, next to
+  // the Postgres engine's.
+  test("a DRAIN=false worker refuses a workspace on Postgres's starts, fences its sessions' Temporal peeks and names it", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const operator = createDb(shared.adminUrl, { max: 1, searchPath: SCHEMA });
+    await shared.admin.unsafe(
+      `delete from ${SCHEMA}.orchestrator_cutover_marker; delete from ${SCHEMA}.orchestrator_workspace_engines`,
+    );
+    const onPostgres = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    await requestOrchestratorWorkspaceEngine(operator.db, {
+      workspaceId: onPostgres,
+      engine: "postgres",
+    });
+    await shared.admin.unsafe(
+      `update ${SCHEMA}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = $1::uuid`,
+      [onPostgres],
+    );
+    const sessionId = crypto.randomUUID();
+    await shared.admin.unsafe(
+      `insert into ${SCHEMA}.orchestrator_sessions
+         (session_id, account_id, workspace_id, workflow_id, task_queue, backend)
+       values ($1, $2, $3, $4, 'opengeni-runs-ts', 'postgres')`,
+      [sessionId, crypto.randomUUID(), onPostgres, `session-${sessionId}`],
+    );
+    const seen = capture();
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "turn",
+      settings: testSettings({
+        dbSchema: SCHEMA,
+        orchestrator: "temporal",
+        orchestratorDrain: "false",
+      }),
+      db,
+      markerRecheckMs: 50,
+      observability: seen.observability,
+    });
+    const started: string[] = [];
+    const starts = workspaceRoutedWorkerStarts(
+      createWorkerWorkflowStarts({ temporalTaskQueue: "opengeni" }, {
+        start: async (_type: string, options: { workflowId: string }) =>
+          void started.push(options.workflowId),
+      } as never),
+      () => undefined,
+      (workspaceId) => runtime!.startsHeld!(workspaceId),
+    );
+    const title = (workspaceId: string) =>
+      starts.startSessionTitleWorkflow!({
+        accountId: crypto.randomUUID(),
+        workspaceId,
+        operationId: crypto.randomUUID(),
+      });
+    let peeked = 0;
+    const activities = runtime!.worker.fenceTemporalActivities({
+      peekSessionWork: async () => {
+        peeked += 1;
+        return { kind: "work" };
+      },
+    });
+    const context = spyOn(Context, "current").mockImplementation(
+      () =>
+        ({
+          info: {
+            workflowExecution: { workflowId: `session-${sessionId}`, runId: crypto.randomUUID() },
+          },
+        }) as never,
+    );
+    try {
+      expect(runtime!.engines.postgres).toBe(false);
+      expect(await title(onPostgres).catch((error: unknown) => error)).toBeInstanceOf(
+        OrchestratorWorkspaceStartsNotReadyError,
+      );
+      expect(started).toEqual([]);
+      expect(await title(other)).toBe("started");
+      expect(started).toHaveLength(1);
+      // The Temporal turn of a session the Postgres engine owns never runs here.
+      expect(
+        await activities.peekSessionWork({ sessionId, workspaceId: onPostgres } as never),
+      ).toEqual({ kind: "unavailable" });
+      expect(peeked).toBe(0);
+      expect(
+        seen.lines.some(
+          (line) =>
+            line.level === "error" &&
+            line.message.includes("OPENGENI_ORCHESTRATOR_DRAIN=false") &&
+            line.message.includes(onPostgres),
+        ),
+      ).toBe(true);
+      // The engine never starts here.
+      await Bun.sleep(200);
+      expect(runtime!.engines.postgres).toBe(false);
+      expect(seen.lines.some((line) => line.message.includes("started the Postgres engine"))).toBe(
+        false,
+      );
+    } finally {
+      context.mockRestore();
+      await runtime!.close();
+      await operator.close();
+      await shared.admin.unsafe(
+        `delete from ${SCHEMA}.orchestrator_sessions where session_id = $1::uuid`,
+        [sessionId],
+      );
       await shared.admin.unsafe(`delete from ${SCHEMA}.orchestrator_workspace_engines`);
     }
   }, 60_000);

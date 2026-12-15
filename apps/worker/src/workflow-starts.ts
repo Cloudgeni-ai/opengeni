@@ -51,13 +51,28 @@ type WorkspaceScopedWorkerStarts = Pick<
 >;
 
 /**
+ * Workspace-scoped starts whose workflow id belongs to one turn attempt
+ * (`background-command-credentials:<session>:<attempt>`): no other start of
+ * that id comes from another process or a later turn, so none can land on
+ * the other engine beside it, and a start of it is never held. While this
+ * process does not route the workspace's starts yet, it starts on Temporal,
+ * tracked like any unrouted start. A second start of the same attempt (an
+ * activity retry) renews the same box generation, whose every write is a
+ * compare-and-set (background-command-credentials.ts).
+ */
+export const ATTEMPT_SCOPED_WORKER_STARTS: ReadonlySet<keyof WorkspaceScopedWorkerStarts> = new Set(
+  ["startBackgroundCommandCredentialRenewal"],
+);
+
+/**
  * With a Temporal primary (docs/postgres-orchestrator.md §3.1): each
  * workspace-scoped start goes through `workspaceStarts()` (the starts routed
  * by workspace) while the Postgres engine runs, else through `temporal`. A
  * start Temporal lacks stays absent. While `workspaceStarts()` is not set
  * yet, a start whose workspace `pending` names fails with
  * OrchestratorWorkspaceStartsNotReadyError instead of going to `temporal`
- * (the engine is not running, or its job starts are still opening in place).
+ * (the engine is not running, or its job starts are still opening in place),
+ * except the ATTEMPT_SCOPED_WORKER_STARTS.
  */
 export function workspaceRoutedWorkerStarts(
   temporal: Partial<WorkspaceScopedWorkerStarts>,
@@ -72,7 +87,7 @@ export function workspaceRoutedWorkerStarts(
       const starts = workspaceStarts();
       if (starts) return await (starts[name] as (input: unknown) => Promise<unknown>)(input);
       const workspaceId = orchestratorStartWorkspaceId(input);
-      if (workspaceId && pending?.(workspaceId)) {
+      if (workspaceId && !ATTEMPT_SCOPED_WORKER_STARTS.has(name) && pending?.(workspaceId)) {
         throw new OrchestratorWorkspaceStartsNotReadyError(name, workspaceId);
       }
       return await temporalStart(input);
