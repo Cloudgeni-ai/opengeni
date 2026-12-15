@@ -4445,11 +4445,14 @@ describe("Gmail event sources", () => {
         status: "blocked",
         statusReasonCode: "account_changed",
       });
-      // Once it is the mailbox, it reads; the check isn't repeated every read.
+      // A mismatch isn't remembered: the next read checks again. Once it is
+      // the mailbox, it reads, and the check isn't repeated every read.
       f.gmail.nangoSignsInAs(null);
       const profiles = () => f.gmail.requests.filter((path) => path === "/profile").length;
+      const unchecked = profiles();
       await f.pump();
       const checked = profiles();
+      expect(checked).toBe(unchecked + 1);
       await f.pump();
       expect(profiles()).toBe(checked);
       expect(await trigger()).toMatchObject({ status: "active", statusReason: null });
