@@ -295,9 +295,12 @@ export function requireMatchingCodemodeCatalog(
  * longer waits for them), so its first `ogtool` call can arrive before the
  * worker has stored the catalog. It waits here, while its attempt is still the
  * active one, instead of failing.
+ * The wait stays under the 30 s request timeout of both Codemode clients
+ * (TypeScript and the Connected Machine agent), so a slow catalog still gets
+ * the retryable not-ready answer rather than a client timeout.
  */
 export const CODEMODE_CATALOG_WAIT = {
-  timeoutMs: 30_000,
+  timeoutMs: 25_000,
   firstPollMs: 150,
   maxPollMs: 500,
 };
@@ -342,7 +345,11 @@ export async function requireActiveCodemodeCatalog(
     });
     // Still not stored at the deadline: the same retryable not-ready answer as before.
     if (stored || Date.now() + pollMs > deadline) {
-      return { authority, catalog: requireMatchingCodemodeCatalog(authority, stored), turn: active };
+      return {
+        authority,
+        catalog: requireMatchingCodemodeCatalog(authority, stored),
+        turn: active,
+      };
     }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
     pollMs = Math.min(wait.maxPollMs, pollMs * 2);

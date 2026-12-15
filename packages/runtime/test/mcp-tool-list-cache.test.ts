@@ -65,12 +65,24 @@ describe("mcpRequestCredentialDigest", () => {
         "mcp-session-id": "s-1",
         "mcp-protocol-version": "2025-06-18",
         traceparent: "00-abc-def-01",
+        // Protocol 2026-07-28 mirrors the request body into these.
+        "Mcp-Method": "tools/list",
+        "Mcp-Name": "search",
+        "Mcp-Param-Region": "eu",
       }),
     ).toBe(digest);
     expect(mcpRequestCredentialDigest({ authorization: "Bearer a", "x-api-key": "j" })).not.toBe(
       digest,
     );
     expect(mcpRequestCredentialDigest({ authorization: "Bearer a" })).not.toBe(digest);
+    // A credential header that merely starts with "mcp-" still counts.
+    expect(
+      mcpRequestCredentialDigest({
+        authorization: "Bearer a",
+        "x-api-key": "k",
+        "mcp-api-key": "z",
+      }),
+    ).not.toBe(digest);
   });
 });
 

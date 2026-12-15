@@ -7535,7 +7535,8 @@ export async function prepareAgentTools(
           await options.authorizeProviderRequest?.();
           options.requestSignal?.throwIfAborted();
           const credentialed = options.runMcpCredentials?.requestInit(config, input, init) ?? init;
-          if (toolListRecorder) await recordMcpSetupCredential(toolListRecorder, input, credentialed);
+          if (toolListRecorder)
+            await recordMcpSetupCredential(toolListRecorder, input, credentialed);
           // Opengeni's own endpoints added as a remote server learn which
           // workspace is calling, so EU-only content stays out of non-EU ones.
           const initial = firstParty
@@ -9210,7 +9211,11 @@ function mcpToolListCacheBinding(
   };
 }
 
-const MCP_TOOL_LIST_CACHE_METHODS: readonly string[] = ["initialize", "server/discover", "tools/list"];
+const MCP_TOOL_LIST_CACHE_METHODS: readonly string[] = [
+  "initialize",
+  "server/discover",
+  "tools/list",
+];
 
 /** Record the credential a setup or tools/list request carries, for the tool list cache. */
 async function recordMcpSetupCredential(
@@ -12147,8 +12152,9 @@ export class PrefixedMcpServer implements MCPServer {
   }
 
   /**
-   * A call to a tool from a cached list failed at the transport: the server
-   * may no longer list it, so the next turn lists live.
+   * A call to a tool from a cached list failed, either thrown or as an error
+   * result (how standard SDK servers answer a removed tool): the server may no
+   * longer list it, so the next turn lists live.
    */
   private evictCachedToolList(): void {
     if (this.toolListCacheKey === null) return;
@@ -12791,6 +12797,7 @@ export class PrefixedMcpServer implements MCPServer {
         },
       });
       const parsed = AttemptToolResult.parse(output);
+      if (parsed.isError === true) this.evictCachedToolList();
       const result = this.firstPartyCatalog ? stripFirstPartyArgumentRejection(parsed) : parsed;
       assertMcpPayloadWithinBytes(
         result,

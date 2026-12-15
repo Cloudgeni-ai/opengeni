@@ -143,16 +143,27 @@ export const processMcpToolListCache = new McpToolListCache();
  * Request headers that change per request or per MCP session, not per
  * credential. The protocol version is sent only after initialize, so the
  * setup request and the listing it keys must both leave it out.
+ * `mcp-method`, `mcp-name` and `mcp-param-*` (protocol 2026-07-28) mirror the
+ * request body, so they differ between initialize and tools/list.
  */
 const VOLATILE_HEADERS = new Set([
   "mcp-session-id",
   "mcp-protocol-version",
+  "mcp-method",
+  "mcp-name",
   "last-event-id",
   "content-length",
   "traceparent",
   "tracestate",
   "baggage",
 ]);
+const VOLATILE_HEADER_PREFIXES = ["mcp-param-"];
+
+function isVolatileHeader(name: string): boolean {
+  return (
+    VOLATILE_HEADERS.has(name) || VOLATILE_HEADER_PREFIXES.some((prefix) => name.startsWith(prefix))
+  );
+}
 
 /**
  * One digest of every header a request carried, credentials included, except
@@ -161,7 +172,7 @@ const VOLATILE_HEADERS = new Set([
  */
 export function mcpRequestCredentialDigest(headers: HeadersInit | undefined): string {
   const normalized = [...new Headers(headers ?? {}).entries()]
-    .filter(([name]) => !VOLATILE_HEADERS.has(name))
+    .filter(([name]) => !isVolatileHeader(name))
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
 }
@@ -212,8 +223,7 @@ export class McpToolListCredentialRecorder {
   record(method: string | undefined, credentialDigest: string): void {
     if (method === "initialize" || method === "server/discover") {
       this.setupCredentialDigest = credentialDigest;
-    }
-    else if (method === "tools/list" && this.listing > 0)
+    } else if (method === "tools/list" && this.listing > 0)
       this.listCredentialDigests.add(credentialDigest);
   }
 

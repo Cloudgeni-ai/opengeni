@@ -6491,19 +6491,21 @@ phases. Required and best-effort connections can also run concurrently.
 A model call to one of the attempt's own sandbox tools (`exec_command`,
 `write_stdin`, `apply_patch`, `view_image`) dispatches without waiting for that
 background work; every other function call, and tool search, still joins it.
-A Codemode request from such a command waits at the API (up to 30 seconds, while
-its attempt is still active) for the attempt catalog instead of answering
-not-ready, and the client asks again on a not-ready answer within the same 30
-seconds; a background preparation that failed meanwhile fails the turn with its
-error at the next model request. Each worker also keeps remote MCP
+A Codemode request from such a command waits at the API (up to 25 seconds, while
+its attempt is still active, under both clients' 30-second request timeout) for
+the attempt catalog instead of answering not-ready, and the TypeScript client
+asks again on a not-ready answer within 30 seconds in all; a background
+preparation that failed meanwhile fails the turn with its error at the next
+model request. Each worker also keeps remote MCP
 servers' tool lists across turns, keyed by workspace, credential subject, server
 configuration and URL, resolved connection and a digest of the exact request
 headers the live setup sent; every turn still connects live, so a revoked or
 changed credential never reaches a cached list. An entry is refreshed in the
 background after a minute and dropped after ten, or at once when a call to one
-of its tools fails. `opengeni_mcp_tool_list_cache_lookups_total{outcome}` counts
-hits and misses; `OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` lists every server
-live on every turn.
+of its tools fails (thrown or as an error result).
+`opengeni_mcp_tool_list_cache_lookups_total{outcome}` counts hits and misses;
+`OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` lists every server live on every
+turn.
 The database returns a milestone receipt only when the current transaction
 inserted the first canonical current-association checkpoint, so ordinary
 attempt recovery and callback replay cannot deterministically double-count it.

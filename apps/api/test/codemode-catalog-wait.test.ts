@@ -1,7 +1,13 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { signDelegatedAccessToken, type AttemptToolCatalog } from "@opengeni/contracts";
 import { digestAttemptToolCatalog } from "@opengeni/codemode";
-import { bootstrapWorkspace, createDb, createSession, persistAttemptToolCatalog, type DbClient } from "@opengeni/db";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createSession,
+  persistAttemptToolCatalog,
+  type DbClient,
+} from "@opengeni/db";
 import type { SessionWorkflowClient } from "@opengeni/core";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -125,7 +131,8 @@ async function storeCatalog(attempt: Attempt): Promise<string> {
   return digest;
 }
 
-async function catalogRequest(attempt: Attempt): Promise<Response> {
+/** Builds the app and token first, so only the request itself is timed by callers. */
+async function prepareCatalogRequest(attempt: Attempt): Promise<() => Promise<Response>> {
   const authorization = `Bearer ${await signDelegatedAccessToken(SECRET, {
     accountId: attempt.accountId,
     workspaceId: attempt.workspaceId,
@@ -149,9 +156,16 @@ async function catalogRequest(attempt: Attempt): Promise<Response> {
     bus: new MemoryEventBus(),
     workflowClient: {} as SessionWorkflowClient,
   });
-  return await app.request(`/v1/workspaces/${attempt.workspaceId}/codemode/catalog`, {
-    headers: { authorization },
-  });
+  return async () =>
+    await app.request(`/v1/workspaces/${attempt.workspaceId}/codemode/catalog`, {
+      headers: { authorization },
+    });
+}
+
+async function catalogRequest(attempt: Attempt): Promise<Response> {
+  return await (
+    await prepareCatalogRequest(attempt)
+  )();
 }
 
 async function withWait<T>(timeoutMs: number, run: () => Promise<T>): Promise<T> {
@@ -191,8 +205,11 @@ describe("a Codemode request before the attempt catalog is stored (real PostgreS
   test("stops waiting with the inactive-attempt refusal when the attempt ends", async () => {
     if (!available) return;
     const { attempt } = await runningAttempt();
-    const response = catalogRequest(attempt);
-    await Bun.sleep(300);
+    const send = await prepareCatalogRequest(attempt);
+    const response = send();
+    // Long enough for the request to pass authorization and enter the wait;
+    // an attempt that ends before that is refused earlier, as it is today.
+    await Bun.sleep(1_500);
     await shared!.admin`UPDATE session_turns SET status = 'completed' WHERE id = ${attempt.turnId}`;
     const started = Date.now();
     const answered = await response;

@@ -96,7 +96,10 @@ function agentFor(
   return agent.clone({ model, tools: [...agent.tools, shell] });
 }
 
-async function drain(agent: ReturnType<typeof agentFor>, settings: ReturnType<typeof testSettings>) {
+async function drain(
+  agent: ReturnType<typeof agentFor>,
+  settings: ReturnType<typeof testSettings>,
+) {
   const stream = await runAgentStream(agent, "List the files", settings);
   for await (const _event of stream.toStream()) {
     /* drain */
