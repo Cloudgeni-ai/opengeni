@@ -610,10 +610,17 @@ describe("targeted tool fence on PostgreSQL", () => {
       }
       // Unrelated accounts, connectors and integrations cost nothing per
       // boundary, however many there are. A workspace with no API integration
-      // at all skips the integration lookup after one probe, so it may cost less.
+      // at all skips the integration join after one probe; that join is the
+      // only difference.
       const [none, ...withUnrelated] = profiles.map((profile) => profile.afterFirstRequest);
+      const facetJoins = (profile: (typeof profiles)[number]) =>
+        profile.statements
+          .slice(profile.beforeFirstRequest)
+          .filter((query) => query.includes('"capability_api_facets"')).length;
       expect(withUnrelated).toEqual(withUnrelated.map(() => withUnrelated[0]));
-      expect(none).toBeLessThanOrEqual(withUnrelated[0]!);
+      expect(facetJoins(profiles[0]!)).toBe(0);
+      expect(facetJoins(profiles[1]!)).toBeGreaterThan(0);
+      expect(withUnrelated[0]! - none!).toBe(facetJoins(profiles[1]!));
       expect(profiles.map((profile) => profile.transactions - profiles[0]!.transactions)).toEqual([
         0, 0, 0,
       ]);
