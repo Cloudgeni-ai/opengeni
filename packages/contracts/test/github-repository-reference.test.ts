@@ -189,6 +189,13 @@ describe("githubRepositoryReferencesInText", () => {
       "https://evil.example/a'github.com/acme/x3",
     ].join("\n");
     expect(githubRepositoryReferencesInText(foreign, 10)).toEqual([]);
+    // Links joined by a comma are read one by one.
+    expect(
+      githubRepositoryReferencesInText(
+        "https://github.com/acme/app,https://evil.example/acme/other",
+        10,
+      ).map((r) => r.key),
+    ).toEqual(["acme/app"]);
     // A branch link keeps its ref.
     expect(
       githubRepositoryReferencesInText("https://github.com/acme/app/tree/release/2026", 10).map(

@@ -92,7 +92,9 @@ const LINK_IN_TEXT = /(?<![\w.@/-])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s<>
 // Any link with a scheme, up to the next whitespace. A link to github.com
 // (with any port or user) names its repository; one to another host names
 // nothing, even where its path or query holds `github.com/owner/name`.
-const URL_IN_TEXT = /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+/gu;
+// Two links joined by a comma or semicolon are two links.
+const URL_IN_TEXT =
+  /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:(?![,;][A-Za-z][A-Za-z0-9+.-]*:\/\/)\S)+/gu;
 // Where a link in prose ends: brackets, quotes and the like.
 const LINK_END = /[<>()[\]{}"'`|]/u;
 // A fully qualified host may end in a dot (`github.com.`).
