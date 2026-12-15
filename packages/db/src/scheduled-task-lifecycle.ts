@@ -5,11 +5,12 @@ import { rawRows, withWorkspaceRls, type Database } from "./database";
  * An entry the scheduler rejected is parked: tried again after a day, then
  * after about as long again as it has waited (up to a week), so a schedule
  * that only failed through a fault on our side (fixed by a release) recovers
- * on its own without retrying every minute. A parked entry is due at least a
- * day after it was queued, right up to its retry; one deferred (a minute at a
- * time) reaches that only once its scheduler has been out for a day.
+ * on its own without retrying every minute. The rejection itself is recorded
+ * apart from the deadline (rejected_entry_id = id), so an entry deferred a
+ * minute at a time through a long outage never reads as rejected, and a
+ * newer write (a new id) clears it.
  */
-export const scheduleReconciliationParked = sql`(next_attempt_at >= created_at + interval '1 day')`;
+const scheduleReconciliationRejected = sql`(rejected_entry_id is not distinct from id)`;
 const scheduleReconciliationParkedUntil = sql`now() + least(
   greatest(now() - created_at, interval '1 day'), interval '7 days')`;
 
@@ -145,7 +146,7 @@ export async function scheduledTaskScheduleRegistration(
   const [row] = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
     rawRows<{ parked: boolean }>(
       scopedDb,
-      sql`select ${scheduleReconciliationParked} as parked
+      sql`select ${scheduleReconciliationRejected} as parked
         from scheduled_task_schedule_outbox
         where workspace_id = ${workspaceId} and task_id = ${taskId}`,
     ),
@@ -170,7 +171,7 @@ export async function parkScheduledTaskScheduleReconciliation(
     rawRows<{ id: string }>(
       scopedDb,
       sql`update scheduled_task_schedule_outbox
-        set next_attempt_at = ${scheduleReconciliationParkedUntil}
+        set next_attempt_at = ${scheduleReconciliationParkedUntil}, rejected_entry_id = id
         where workspace_id = ${workspaceId} and id = ${id}
         returning id::text`,
     ),
@@ -197,7 +198,7 @@ export async function parkScheduledTaskScheduleReconciliationOfTask(
       on conflict (task_id) do nothing`);
     await scopedDb.execute(sql`
       update scheduled_task_schedule_outbox
-      set next_attempt_at = ${scheduleReconciliationParkedUntil}
+      set next_attempt_at = ${scheduleReconciliationParkedUntil}, rejected_entry_id = id
       where workspace_id = ${workspaceId} and task_id = ${taskId}`);
   });
 }

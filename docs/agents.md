@@ -1282,9 +1282,11 @@ routes in `apps/api/src/routes/agents.ts`.
   (Temporal answers it's invalid, or it can't be built), the setup's
   `triggerFailed` is true instead: the trigger is saved but won't run.
   It's retried after a day, then less often (up to a week apart), and at
-  once when its schedule or status changes on its page. A calendar time zone the scheduler
-  doesn't know is refused before anything is saved, with the scheduler's
-  own check: a choice whose schedule names one gets 422
+  once when its schedule or status changes on its page. A scheduler that's
+  only unreachable, however long, leaves it pending. A calendar time zone the
+  scheduler doesn't know, or a fixed offset such as `+01:00`, is refused
+  before anything is saved, with the scheduler's own check: a choice whose
+  schedule names one gets 422
   `validation_failed`, and creating or editing any scheduled task with one
   gets 422. A known name in other letter case (`europe/oslo`) is accepted
   and saved as the scheduler reads it (`Europe/Oslo`).
