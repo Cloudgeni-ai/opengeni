@@ -10,6 +10,7 @@ import {
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { apiErrorFacts } from "../../ui/api-error";
+import type { PageHost } from "./navigation";
 
 // Card verification (docs/signup-abuse-protection.md, "Card verification"):
 // a Free organization's owner adds a card through Stripe Checkout (no
@@ -85,14 +86,23 @@ let latestCardSetup: string | null = null;
  * checkout returns verified. Any other start forgets an earlier chat's wish,
  * so only the latest press can continue one, and only the latest press opens
  * its checkout: resolves false, opening nothing, for a press a later one took
- * over while it waited.
+ * over while it waited. Resolves true when this tab is leaving for checkout.
  */
 export async function startCardVerification(
   client: CardVerificationClient,
   accountId: string,
-  options: { continues?: CardContinueTarget | undefined } = {},
+  options: {
+    continues?: CardContinueTarget | undefined;
+    /**
+     * The page the press was made on, as its part of the screen sees it: a
+     * chat open beside another returns to its own address, and is told
+     * before the tab leaves. The browser window when left out.
+     */
+    page?: Pick<PageHost, "href" | "assign" | "opensBeside"> | undefined;
+  } = {},
 ): Promise<boolean> {
-  const href = window.location.href;
+  const page = options.page;
+  const href = page ? page.href() : window.location.href;
   const attempt = crypto.randomUUID();
   latestCardSetup = attempt;
   const continues = options.continues;
@@ -119,8 +129,13 @@ export async function startCardVerification(
     // A later press took over while this one waited: its checkout is the one
     // the tab opens, and the one whose return continues anything.
     if (latestCardSetup !== attempt) return false;
-    window.location.assign(url);
-    return true;
+    if (!page) {
+      window.location.assign(url);
+      return true;
+    }
+    page.assign(url);
+    // An embed opens checkout beside the page, which stays.
+    return !page.opensBeside;
   } catch (error) {
     if (latestCardSetup !== attempt) return false;
     // Nothing was started, so nothing continues.

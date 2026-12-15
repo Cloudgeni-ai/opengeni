@@ -12,6 +12,7 @@ import {
   settleCardContinue,
   startCardVerification,
 } from "../../lib/card-verification";
+import { browserPage, pageBesideAt, ScopedPage } from "../../lib/navigation";
 import type { ChatSendContext } from "../capabilities/session-github-repositories";
 
 GlobalRegistrator.register({ url: "https://app.opengeni.test/workspaces/w/sessions/s" });
@@ -555,6 +556,37 @@ test("a press taken over by Billing's own opens nothing, and its button is ready
     answers[1]!("https://checkout.stripe.test/c/billing");
     expect(await billing).toBe(true);
     expect(opened.mock.calls).toEqual([["https://checkout.stripe.test/c/billing"]]);
+    await act(async () => root.unmount());
+  } finally {
+    opened.mockRestore();
+  }
+});
+
+test("Add a card in a chat open beside another returns to that chat, and tells its pane", async () => {
+  const opened = spyOn(window.location, "assign").mockImplementation(() => {});
+  try {
+    // The address is the main chat's; this chat is open beside it.
+    const beside = `/workspaces/${workspaceId}/sessions/${sessionId}`;
+    let left = 0;
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ScopedPage page={pageBesideAt(browserPage, beside, () => (left += 1))}>
+          <SessionCardRequiredRow client={client} accountId={accountId} sessionId={sessionId} />
+        </ScopedPage>,
+      );
+    });
+    await act(async () => host.querySelector("button")?.click());
+    const [request] = createBillingCardVerificationSession.mock.calls[0]!;
+    for (const url of [request.successUrl, request.cancelUrl]) {
+      expect(new URL(url).pathname).toBe(beside);
+      expect(url).toContain(`cardAttempt=${request.idempotencyKey}`);
+    }
+    expect(window.location.pathname).not.toBe(beside);
+    // The pane hears the tab is leaving, then the tab leaves for checkout.
+    expect(left).toBe(1);
+    expect(opened.mock.calls).toEqual([["https://checkout.stripe.test/c/pay"]]);
     await act(async () => root.unmount());
   } finally {
     opened.mockRestore();

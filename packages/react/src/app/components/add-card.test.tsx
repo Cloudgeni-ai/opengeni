@@ -34,6 +34,9 @@ let address = new URLSearchParams();
 const replaced: string[] = [];
 mock.module("../lib/navigation", () => ({
   usePage: () => ({
+    href: () => window.location.href,
+    assign: (url: string) => window.location.assign(url),
+    opensBeside: false,
     readQuery: () => new URLSearchParams(address),
     replaceQuery: (query: URLSearchParams) => {
       address = new URLSearchParams(query);

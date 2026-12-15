@@ -9,6 +9,7 @@ import {
   type CardContinueTarget,
   type CardVerificationClient,
 } from "../lib/card-verification";
+import { usePage } from "../lib/navigation";
 import { toast } from "../lib/toast";
 
 /** The one action for a missing card: Stripe Checkout in setup mode, no
@@ -21,6 +22,9 @@ export function AddCardButton(props: {
   continues?: CardContinueTarget | undefined;
 }) {
   const client = props.client;
+  // The page as this part of the screen sees it: a chat open beside another
+  // returns from checkout to its own address.
+  const page = usePage();
   const [busy, setBusy] = useState(false);
   // Shared with everything else on the page that shows this organization's
   // card status. Refused for permission (a member without billing access):
@@ -46,9 +50,11 @@ export function AddCardButton(props: {
         setBusy(true);
         startCardVerification(client, accountId, {
           continues: props.continues,
+          page,
         }).then(
           (opening) => {
-            // A later press took over: this button is ready again.
+            // A later press took over, or checkout opened beside the page:
+            // this button is ready again.
             if (!opening) setBusy(false);
           },
           (error: unknown) => {

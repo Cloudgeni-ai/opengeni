@@ -12,7 +12,13 @@ import {
 
 mock.module("../../lib/navigation", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="#fixture">{children}</a>,
-  usePage: () => ({ readQuery: () => new URLSearchParams(), replaceQuery: () => {} }),
+  usePage: () => ({
+    href: () => window.location.href,
+    assign: (url: string) => window.location.assign(url),
+    opensBeside: false,
+    readQuery: () => new URLSearchParams(),
+    replaceQuery: () => {},
+  }),
 }));
 const { FailedSessionBanner } = await import("./failed-session-banner");
 beforeAll(() => {
