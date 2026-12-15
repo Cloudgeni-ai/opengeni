@@ -515,7 +515,71 @@ describe("Knowledge discovery model projection", () => {
     const passage = entry.excerpts.find((excerpt: Json) => excerpt.field === "content");
     expect(passage.start).toBe(1_040);
     expect(compact.entries[0].snippet).toBe(passage.text.slice(0, 200).trimEnd());
+    // Where the passage starts, so knowledge_get can open the entry there.
+    expect(compact.entries[0].at).toBe(1_040);
+    expect(compact.entries[0]).not.toHaveProperty("more");
     expect(compact.readWith).toBe("knowledge_get");
+  });
+
+  test("a snippet from the start of the entry or from the preview carries no offset", () => {
+    const first = entrySummary({
+      label: "first-chunk",
+      title: "First chunk note",
+      contentLength: 3_000,
+      view: "published",
+      chunk: 0,
+    });
+    const unindexed = entrySummary({
+      label: "no-chunk",
+      title: "Unindexed long note",
+      contentLength: 3_000,
+      view: "published",
+      chunk: null,
+    });
+    const compact = compactOf(SEARCH, { entries: [first, unindexed], nextCursor: null });
+    expect(first.excerpts.find((excerpt: Json) => excerpt.field === "content").start).toBe(0);
+    for (const card of compact.entries) {
+      expect(card.snippet).toBeTruthy();
+      expect(card).not.toHaveProperty("at");
+      expect(card).not.toHaveProperty("more");
+    }
+  });
+
+  test("further passages of a long source are listed with their offsets", () => {
+    const entry = entrySummary({
+      label: "many-passages",
+      title: "Supplier agreement",
+      contentLength: 60_000,
+      view: "published",
+      chunk: 2,
+      kind: "source",
+      sourceKind: "file",
+    });
+    const best = entry.excerpts.find((excerpt: Json) => excerpt.field === "content");
+    const passage = (start: number, seed: number): Json => ({
+      field: "content",
+      start,
+      end: start + 1_200,
+      text: prose(seed, 1_200),
+    });
+    // The second overlaps the best passage (a neighbouring index chunk), the
+    // title match is not a passage, and the fifth is past the card's limit.
+    entry.excerpts = [
+      best,
+      passage(best.end - 160, 11),
+      { field: "title", start: 0, end: 8, text: "Supplier" },
+      passage(31_200, 12),
+      passage(0, 13),
+      passage(48_000, 14),
+    ];
+    KnowledgeEntryListResponse.parse({ entries: [entry], nextCursor: null });
+    const card = compactOf(SEARCH, { entries: [entry], nextCursor: null }).entries[0];
+    expect(card.at).toBe(best.start);
+    expect(card.more).toEqual([
+      { at: 31_200, snippet: prose(12, 1_200).slice(0, 120).trimEnd() },
+      { at: 0, snippet: prose(13, 1_200).slice(0, 120).trimEnd() },
+    ]);
+    expect(card).not.toHaveProperty("excerpts");
   });
 
   test("state that differs from the defaults is kept", () => {

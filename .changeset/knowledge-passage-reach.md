@@ -1,0 +1,11 @@
+---
+"@opengeni/core": minor
+"@opengeni/db": minor
+"@opengeni/runtime": patch
+"@opengeni/api-router": patch
+"@opengeni/worker-bundle": patch
+---
+
+Agents can reach the right passage of a long Knowledge source. A `knowledge_search` card now says where its passage starts (`at`, the character offset `knowledge_get` accepts) and lists up to two further matching passages of the same entry in `more`. `knowledge_get` takes `find`, a phrase or a few words, and returns where they occur in the entry and a page that starts at the first match; it reads the stored text, so it also works while the vector index is pending or search has fallen back to keywords. Reads without `find` return what they returned before.
+
+Both agent search tools ask for up to three matching passages per entry (migration 2025, rolling). HTTP and SDK lists and `knowledge_prepare_save` still return one excerpt per entry. `@opengeni/db` exports `KNOWLEDGE_SEARCH_MAX_PASSAGES` and the `passages` option of `listKnowledgeEntries`; `@opengeni/core` exports `readKnowledgeContent` and `findKnowledgePassages`.

@@ -185,6 +185,43 @@ test("the delegated docs gateway exposes canonical Knowledge without private or 
       arguments: { entryId: saved[0]!.entryId },
     });
     expect(JSON.stringify(retained)).toContain("1 December 2026");
+    const read = async (args: Record<string, unknown>) => {
+      const result = await client.callTool({
+        name: "knowledge_get",
+        arguments: { entryId: saved[0]!.entryId, ...args },
+      });
+      expect(result.isError).not.toBe(true);
+      return JSON.parse(
+        (result.content as Array<{ type: string; text?: string }>).find(
+          (item) => item.type === "text",
+        )!.text!,
+      );
+    };
+    const content = "Acme workspace terms. Renewal date: 1 December 2026.";
+    // An ordinary read is unchanged: the whole short text, no find block.
+    const plain = await read({});
+    expect(plain.revision.entry.content).toBe(content);
+    expect(plain.contentRange).toEqual({
+      start: 0,
+      end: content.length,
+      total: content.length,
+      nextOffset: null,
+    });
+    expect(plain).not.toHaveProperty("find");
+    // find reports where the words are and reads from there.
+    const located = await read({ find: "renewal date", maxChars: 20 });
+    expect(located.find).toEqual({
+      mode: "phrase",
+      matches: [{ at: content.indexOf("Renewal date"), snippet: content }],
+      more: false,
+    });
+    expect(located.contentRange.start).toBe(0);
+    expect(located.revision.entry.content).toBe(content.slice(0, 20));
+    const offset = content.indexOf("Renewal date");
+    expect((await read({ offset, maxChars: 12 })).revision.entry.content).toBe("Renewal date");
+    const missing = await read({ find: "indemnification" });
+    expect(missing.revision.entry.content).toBe("");
+    expect(missing.find).toEqual({ mode: "none", matches: [], more: false });
     const hidden = await client.callTool({
       name: "knowledge_get",
       arguments: { entryId: saved[1]!.entryId },

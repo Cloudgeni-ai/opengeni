@@ -275,6 +275,17 @@ export {
 
 export { prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
+export {
+  KNOWLEDGE_FIND_MAX_CHARS,
+  KNOWLEDGE_READ_DEFAULT_CHARS,
+  KNOWLEDGE_READ_MAX_CHARS,
+  findKnowledgePassages,
+  readKnowledgeContent,
+  type KnowledgeContentRead,
+  type KnowledgeContentReadInput,
+  type KnowledgeFindResult,
+  type KnowledgePassageMatch,
+} from "./domain/knowledge-passages";
 
 export { retainKnowledgeMessage } from "./domain/knowledge-messages";
 

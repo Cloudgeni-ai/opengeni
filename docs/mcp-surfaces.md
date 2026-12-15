@@ -1081,8 +1081,10 @@ First-party Opengeni MCP Knowledge tools:
 Search published and pending entries before saving; reuse entry IDs and versions
 for corrections and collections across sources. See [Knowledge](knowledge.md).
 A model call to `knowledge_search` receives small discovery cards (identity,
-title, kind, scope, outcome and a short snippet); `knowledge_get` supplies full
-text and citation/update identifiers. MCP search defaults to five results.
+title, kind, scope, outcome, a short snippet and the character offset of its
+passage, with up to two further passages); `knowledge_get` supplies full
+text and citation/update identifiers, opens a long source at an `offset`, and
+searches inside it with `find`. MCP search defaults to five results.
 `knowledge_prepare_save` keeps its lossless projection. Codemode and other
 programmatic callers receive the complete result shape. See
 [model-visible discovery results](knowledge.md#model-visible-discovery-results).
