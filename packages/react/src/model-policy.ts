@@ -626,7 +626,12 @@ export function findPickerRow<TCatalog extends ClientModel>(
   rows: PickerModelRow<TCatalog>[],
   modelId: string,
 ): PickerModelRow<TCatalog> | null {
-  return rows.find((row) => row.id === modelId) ?? null;
+  return (
+    rows.find((row) => row.id === modelId) ??
+    // A redirected id (a catalog alias) shows as the model it now runs on.
+    rows.find((row) => row.catalog.aliases?.includes(modelId)) ??
+    null
+  );
 }
 
 export type GroupPickerRowsOptions = {
