@@ -66,7 +66,12 @@ import {
   isActionFailure,
   type ConnectionNoticeCause,
 } from "../lib/transient-retry";
-import { useCalmServiceFailure, useDeviceOnline } from "../lib/use-calm-service-failure";
+import {
+  STREAM_RECONNECTING_NOTICE_DELAY_MS,
+  useCalmServiceFailure,
+  useDelayedFlag,
+  useDeviceOnline,
+} from "../lib/use-calm-service-failure";
 import { defaultChatComposerMessages, type ChatComposerMessages } from "../composer-messages";
 import { singleSendText } from "../messages/single-send";
 import type { PickerModelRow } from "../model-policy";
@@ -1099,6 +1104,10 @@ export function useChatComposerController({
   // update. An explicit action (Stop, Resume, Steer) is not retried for the
   // person, so it says calmly that it did not go through.
   const online = useDeviceOnline();
+  // Switching networks reports offline for a moment; like a dropped stream,
+  // going offline shows only once it lasts. A line already showing for
+  // another reason names the offline cause at once.
+  const lastingOffline = useDelayedFlag(!online, STREAM_RECONNECTING_NOTICE_DELAY_MS);
   const calmServiceFailure = useCalmServiceFailure(delivery.error);
   const calmActionFailure = calmServiceFailure && isActionFailure(delivery.error);
   const connectionCause = connectionNoticeCause({
@@ -1108,7 +1117,7 @@ export function useChatComposerController({
       (calmServiceFailure && isMaintenanceError(delivery.error)),
   });
   const connectionNotice: { cause: ConnectionNoticeCause; message: string } | null =
-    !online || (calmServiceFailure && !calmActionFailure) || delivery.reconnecting === true
+    lastingOffline || (calmServiceFailure && !calmActionFailure) || delivery.reconnecting === true
       ? { cause: connectionCause, message: connectionNoticeText(t, connectionCause) }
       : null;
   const activeNotice =

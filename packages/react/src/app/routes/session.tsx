@@ -62,7 +62,7 @@ import {
   type FailedSessionRetryInput,
 } from "../lib/failed-session-retry";
 import { useSessionStartupTimeline } from "../../lib/session-startup-timeline";
-import { useComposerWithStreamState } from "../../lib/use-calm-service-failure";
+import { useComposerWithStreamState, withConnectionWait } from "../../lib/use-calm-service-failure";
 import {
   chatComposerPlaceholder,
   detailBeyondHeadline,
@@ -3742,13 +3742,9 @@ function SessionChatPane(props: {
   const accountsMaintenance = connectionAccounts.maintenance;
   const composerWithAccounts = useMemo(
     () =>
-      accountsReconnecting
-        ? {
-            ...composer,
-            reconnecting: true,
-            serviceMaintenance: composer.serviceMaintenance === true || accountsMaintenance,
-          }
-        : composer,
+      withConnectionWait(composer, [
+        { unavailable: accountsReconnecting, maintenance: accountsMaintenance },
+      ]),
     [accountsMaintenance, accountsReconnecting, composer],
   );
   const composerView = useComposerWithStreamState(

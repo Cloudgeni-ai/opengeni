@@ -109,38 +109,68 @@ export function useComposerWithStreamState<
 }
 
 /**
- * The device's last report of its own network. Browsers and the desktop shell
- * keep `navigator.onLine` current; the phone app only dispatches `online` and
- * `offline` on its window, so the last event counts there.
+ * A read behind the composer (the new chat's draft, the chat's connected
+ * accounts) that Opengeni briefly couldn't answer, and whether that answer
+ * was the maintenance marker.
  */
-let lastEvent: boolean | null = null;
+export type ConnectionWaitRead = { unavailable: boolean; maintenance: boolean };
 
+/**
+ * The composer fields for reads that are waiting on Opengeni: `reconnecting`
+ * while any of them is, and `serviceMaintenance` only when a waiting read was
+ * answered with the maintenance marker. One line under the composer explains
+ * them, never a banner of their own.
+ */
+export function connectionWaitState(reads: readonly ConnectionWaitRead[]): {
+  reconnecting: boolean;
+  serviceMaintenance: boolean;
+} {
+  const waiting = reads.filter((read) => read.unavailable);
+  return {
+    reconnecting: waiting.length > 0,
+    serviceMaintenance: waiting.some((read) => read.maintenance),
+  };
+}
+
+/** `composer`, also reconnecting while one of `reads` waits on Opengeni. */
+export function withConnectionWait<
+  T extends {
+    reconnecting?: boolean | undefined;
+    serviceMaintenance?: boolean | undefined;
+  },
+>(composer: T, reads: readonly ConnectionWaitRead[]): T {
+  const wait = connectionWaitState(reads);
+  if (!wait.reconnecting) return composer;
+  return {
+    ...composer,
+    reconnecting: true,
+    serviceMaintenance: composer.serviceMaintenance === true || wait.serviceMaintenance,
+  };
+}
+
+/**
+ * Re-read the device's network when it reports a change. Browsers and the
+ * desktop shell keep `navigator.onLine` current and fire `online`/`offline`.
+ */
 function subscribe(onChange: () => void): () => void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return () => undefined;
   }
-  const online = () => {
-    lastEvent = true;
-    onChange();
-  };
-  const offline = () => {
-    lastEvent = false;
-    onChange();
-  };
-  window.addEventListener("online", online);
-  window.addEventListener("offline", offline);
+  window.addEventListener("online", onChange);
+  window.addEventListener("offline", onChange);
   return () => {
-    window.removeEventListener("online", online);
-    window.removeEventListener("offline", offline);
+    window.removeEventListener("online", onChange);
+    window.removeEventListener("offline", onChange);
   };
 }
 
-/** False only when the device says it has no network; unknown counts as online. */
+/**
+ * False only when the device says it has no network. Where it can't say (no
+ * `navigator.onLine`, as in React Native), the network is unknown and counts
+ * as online.
+ */
 export function deviceOnline(): boolean {
-  if (typeof navigator !== "undefined" && typeof navigator.onLine === "boolean") {
-    return navigator.onLine;
-  }
-  return lastEvent !== false;
+  return typeof navigator === "undefined" || navigator.onLine !== false;
 }
 
 /** Whether the device reports a network connection, updated as that changes. */

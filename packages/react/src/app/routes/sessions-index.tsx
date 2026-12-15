@@ -157,6 +157,7 @@ import {
   isConnectionAccountSubmissionError,
 } from "../../lib/format";
 import { isTransientServiceFailure } from "../lib/transient-retry";
+import { connectionWaitState } from "../../lib/use-calm-service-failure";
 import { useConnectionAccounts } from "../components/capabilities/use-connection-accounts";
 import { StatusDot } from "../../ui/status-dot";
 import { useAppContext, useLatestCallback } from "../app-context";
@@ -1998,10 +1999,13 @@ function SessionsIndexRouteContent({
     // (offline, updating or reconnecting), never as a red error with a
     // request reference.
     error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error,
-    reconnecting: newSessionDraft.unavailable || connectionAccounts.unavailable,
-    serviceMaintenance:
-      (newSessionDraft.unavailable && isMaintenanceError(newSessionDraft.error)) ||
-      connectionAccounts.maintenance,
+    ...connectionWaitState([
+      {
+        unavailable: newSessionDraft.unavailable,
+        maintenance: isMaintenanceError(newSessionDraft.error),
+      },
+      { unavailable: connectionAccounts.unavailable, maintenance: connectionAccounts.maintenance },
+    ]),
     clearError: newSessionDraft.clearError,
     send: async () => await submitNewSession(null),
     steer: async () => {

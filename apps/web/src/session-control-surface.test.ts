@@ -50,8 +50,11 @@ describe("session control surface architecture", () => {
     const route = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
     // One notice, in the composer: no second "updating" box below it.
     expect(route).not.toContain("OPENGENI_UPDATING_NOTICE");
+    // The draft and accounts reads both feed that line (connectionWaitState).
+    expect(route).toContain("...connectionWaitState([");
+    expect(route).toContain("unavailable: newSessionDraft.unavailable,");
     expect(route).toContain(
-      "reconnecting: newSessionDraft.unavailable || connectionAccounts.unavailable",
+      "{ unavailable: connectionAccounts.unavailable, maintenance: connectionAccounts.maintenance }",
     );
     expect(route).toContain(
       "error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error",

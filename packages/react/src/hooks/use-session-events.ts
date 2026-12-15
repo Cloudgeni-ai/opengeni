@@ -2164,7 +2164,10 @@ export function useSessionEvents(
         : null,
     sessionStatusSequence: identityMatches ? sessionStatusRef.current.sequence : 0,
     connectionState: identityMatches ? connectionState : "idle",
-    serviceUpdating: identityMatches && streamMaintenance && connectionState !== "live",
+    serviceUpdating:
+      identityMatches &&
+      streamMaintenance &&
+      (connectionState === "reconnecting" || connectionState === "connecting"),
     lastSequence: identityMatches ? lastSequenceRef.current : after,
     windowBytes: identityMatches ? eventWindow.bytes : 2,
     windowTruncated: identityMatches ? eventWindow.truncated : false,

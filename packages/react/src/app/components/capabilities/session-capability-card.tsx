@@ -15,7 +15,7 @@ import { integrationDefinitionIdFromCapabilityId } from "@opengeni/contracts";
 import { SessionIntegrationCapabilityCard } from "../../../components/session-integration-capability-card";
 import "../../../../styles/connect.css";
 import type { AuthNeededItem } from "../../../timeline";
-import { CheckIcon, Loader2Icon, PlugIcon } from "lucide-react";
+import { CheckIcon, Loader2Icon, PlugIcon, WifiOffIcon } from "lucide-react";
 import { useAppContext } from "../../app-context";
 import { CodexSubscriptionsSurface } from "../../lib/app-surfaces";
 import { Button } from "../../../ui/button";
@@ -765,7 +765,15 @@ function SessionCapabilitySetup({
         </p>
       ) : catalogUpdating && !item ? (
         <p role="status" className="flex items-center gap-2 text-sm text-fg-muted">
-          <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
+          {/* Offline waits on the device, so nothing spins. */}
+          {catalogWaitCause === "offline" ? (
+            <WifiOffIcon aria-hidden="true" className="size-4 shrink-0" />
+          ) : (
+            <Loader2Icon
+              aria-hidden="true"
+              className="size-4 animate-spin motion-reduce:animate-none"
+            />
+          )}
           {connectionNotice(t, catalogWaitCause)}
         </p>
       ) : catalog.loadError || !item ? (
