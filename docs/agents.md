@@ -1054,8 +1054,10 @@ should do" box, then the Ready-made cards). Code:
 - **Continue** starts an ordinary chat (`context.startSession`, on the model a
   new chat would use, shown with its payment source: the credits model an
   onboarding checkout returned with (`?model=&effort=`), else the person's own
-  choice in their new-chat draft, else the workspace's; each only while the
-  workspace can run it) whose first message is the
+  choice in their new-chat draft, else the server's default for new chats there
+  (an inherited organization default, say), else the app's; each only while the
+  workspace can run it, and Connect's return to the setup keeps the checkout's
+  model) whose first message is the
   choices in words, with session `instructions` that say what to do with them
   and `metadata.agentSetup` (`{v: 1, templateKey | describe, choice}`). The
   server keeps that choice with the chat: `GET`/`PUT
@@ -1203,7 +1205,9 @@ Personal workspace, where its chat takes the read-only first look and
 proposes a plan; a credit or plan checkout started on the model step returns
 there too (the app confirms the purchase from the same return keys on any
 page, and the setup chat starts on the credits model New session would; a
-cancelled checkout returns to onboarding, which asks the job again). A model
+cancelled checkout returns to the same setup as Skip for now, with no return
+keys or model, since onboarding doesn't show again once the organization
+exists). A model
 connected on the model step is saved as the person's new-chat choice, which
 the setup chat uses.
 **Skip** goes on to the model step and finishes on New session. Nothing is

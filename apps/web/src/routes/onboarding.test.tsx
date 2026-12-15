@@ -3437,7 +3437,11 @@ describe("onboarding leads with Pro where plans are sold", () => {
       expect(success.searchParams.get("checkoutReturn")).toBe("success");
       expect(success.searchParams.get("checkoutAccount")).toBe("organization-a");
       expect(success.searchParams.get("checkoutPlan")).toBe("pro");
-      expect(String(first.cancelUrl)).toBe("https://app.example.test/onboarding");
+      // Cancelled: the same setup, as Skip for now opens it (onboarding won't show
+      // again once the organization exists), with no return keys or model.
+      expect(String(first.cancelUrl)).toBe(
+        "https://app.example.test/workspaces/personal-workspace/agents/setup?template=optimizer",
+      );
       // The setup chat starts on the credits model the plan pays for, as New session would.
       expect(success.searchParams.get("model")).toBe("gpt-6-luna");
       expect(success.searchParams.get("effort")).toBe("xhigh");
@@ -3448,6 +3452,7 @@ describe("onboarding leads with Pro where plans are sold", () => {
       await flush();
       const second = createSubscriptionCheckout.mock.calls[1]![0];
       expect(new URL(String(second.successUrl)).searchParams.get("template")).toBe("pr-reviewer");
+      expect(new URL(String(second.cancelUrl)).searchParams.get("template")).toBe("pr-reviewer");
       expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
       // Skipped: New session, as before.
       await rerender(undefined);
@@ -3457,6 +3462,7 @@ describe("onboarding leads with Pro where plans are sold", () => {
       expect(new URL(String(skipped.successUrl)).pathname).toBe(
         "/workspaces/personal-workspace/sessions",
       );
+      expect(String(skipped.cancelUrl)).toBe("https://app.example.test/onboarding");
       expect(skipped.idempotencyKey).not.toBe(first.idempotencyKey);
     } finally {
       await unmount();
@@ -3498,13 +3504,18 @@ describe("onboarding leads with Pro where plans are sold", () => {
       expect(new URL(success).searchParams.has("model")).toBe(false);
       // Stripe fills in the session; the app confirms the credits from it.
       expect(success).toEndWith("&checkoutSession={CHECKOUT_SESSION_ID}");
-      expect(String(request.cancelUrl)).toBe("https://app.example.test/onboarding");
+      expect(String(request.cancelUrl)).toBe(
+        "https://app.example.test/workspaces/personal-workspace/agents/setup?template=incident-responder",
+      );
       // Skipped: New session with the credits model, as before.
       await rerender(undefined);
       await buy();
       await flush();
       expect(String(createBillingCheckout.mock.calls[1]![0].successUrl)).toStartWith(
         "https://app.example.test/workspaces/personal-workspace/sessions",
+      );
+      expect(String(createBillingCheckout.mock.calls[1]![0].cancelUrl)).toBe(
+        "https://app.example.test/onboarding",
       );
     } finally {
       await unmount();

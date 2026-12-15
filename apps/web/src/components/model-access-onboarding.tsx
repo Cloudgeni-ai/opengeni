@@ -526,7 +526,7 @@ export function ModelAccessOnboardingPanel({
               await creditsModelForCheckout(client, workspaceId),
               organizationId,
             ),
-        cancelUrl: window.location.href,
+        cancelUrl: checkoutCancelUrl(checkoutReturnPath),
       });
       onboardingJourney().completed("model_access", "checkout");
       window.location.assign(session.url);
@@ -570,7 +570,7 @@ export function ModelAccessOnboardingPanel({
             organizationId,
             plan.key,
           ),
-          cancelUrl: window.location.href,
+          cancelUrl: checkoutCancelUrl(checkoutReturnPath),
         };
         planCheckouts.current.set(requestKey, request);
       }
@@ -1087,6 +1087,15 @@ async function checkoutReturnWithModel(
     url.searchParams.set("effort", model.effort);
   }
   return url.toString();
+}
+
+/**
+ * A cancelled checkout: the picked agent's setup as it is, the same place
+ * Skip for now goes (the organization exists by now, so onboarding won't
+ * show again), with no return keys or model; otherwise back where it began.
+ */
+function checkoutCancelUrl(path: string | undefined): string {
+  return path ? new URL(path, window.location.origin).toString() : window.location.href;
 }
 
 /** The plan the organization needs before a connected subscription runs, or null. */

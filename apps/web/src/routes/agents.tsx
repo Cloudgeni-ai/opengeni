@@ -20,7 +20,6 @@ import { AgentSlackIntroPage } from "@/components/agents/agent-slack-intro-page"
 import { AgentSlackSection } from "@/components/agents/agent-slack-section";
 import { ManagedInConsoleAgents } from "@/components/agents/managed-in-console-agents";
 import { useEffect, useMemo, useState } from "react";
-import type { ReasoningEffort } from "@opengeni/sdk";
 import {
   AgentSetupPage,
   agentSetupHref,
@@ -33,6 +32,7 @@ import {
   resolveFirstRunnableModel,
   type AgentBrainPromptModelPreference,
 } from "@/lib/agent-brain-prompt-model";
+import { agentSetupModelPreferences, agentSetupReturnHref } from "@/lib/agent-setup-model";
 import { useAgentBrainPromptCatalog } from "@/routes/agent-brain-prompt";
 
 /** Detail pages draw their own 960px frame, back link and padding. */
@@ -54,8 +54,9 @@ export function AgentsRoute({ workspaceId }: { workspaceId: string }) {
  * model a new chat would use and starts the way Create with chat always did:
  * context.startSession, then the new chat. That model is, in order, the one an
  * onboarding checkout paid for (`launchModel`), the person's own choice in
- * their new-chat draft (onboarding's model step saves it there), then the
- * workspace's; each only while the workspace can run it.
+ * their new-chat draft (onboarding's model step saves it there), the server's
+ * default for new chats here, then the app's; each only while the workspace
+ * can run it (agent-setup-model.ts).
  */
 export function AgentSetupRoute({
   workspaceId,
@@ -105,9 +106,12 @@ export function AgentSetupRoute({
   // Connect on the setup card: the usual sign-in, then back to this setup.
   const connect = useSetupConnect(
     workspaceId,
-    agentSetupHref(
-      workspaceId,
-      templateKey ? { template: templateKey } : { describe: describe ?? "" },
+    agentSetupReturnHref(
+      agentSetupHref(
+        workspaceId,
+        templateKey ? { template: templateKey } : { describe: describe ?? "" },
+      ),
+      { model: launchModel, effort: launchEffort },
     ),
     "Agent setup",
     () => window.location.reload(),
@@ -116,17 +120,11 @@ export function AgentSetupRoute({
     if (catalog.loading || catalog.error || chosenModelLoading) return null;
     return resolveFirstRunnableModel(
       catalog.models,
-      [
-        launchModel
-          ? {
-              model: launchModel,
-              // An effort the model doesn't offer falls back to its default.
-              reasoningEffort: (launchEffort ?? "") as ReasoningEffort,
-              latencyMode: "standard",
-            }
-          : null,
-        chosenModel?.preference,
-      ],
+      agentSetupModelPreferences({
+        launch: { model: launchModel, effort: launchEffort },
+        chosen: chosenModel?.preference,
+        defaultSelection: catalog.defaultSelection,
+      }),
       {
         model: context.model,
         reasoningEffort: context.reasoningEffort,
@@ -137,6 +135,7 @@ export function AgentSetupRoute({
     catalog.loading,
     catalog.error,
     catalog.models,
+    catalog.defaultSelection,
     chosenModelLoading,
     chosenModel,
     launchModel,
