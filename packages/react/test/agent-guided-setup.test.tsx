@@ -1005,6 +1005,9 @@ function withSetupServer(
     triggerPending: false,
     /** The scheduler can't set up a new trigger yet: saved, still pending. */
     schedulerDown: false,
+    /** The scheduler can never accept its schedule: saved, failed until changed. */
+    triggerFailed: false,
+    scheduleRefused: false,
   };
   const view = () => ({
     sessionId: SESSION_ID,
@@ -1018,6 +1021,7 @@ function withSetupServer(
     triggerAdded: state.triggerAdded,
     triggerTaskId: state.triggerTaskId,
     triggerPending: state.triggerPending,
+    triggerFailed: state.triggerFailed,
     plan: state.plan,
   });
   const fake = client as typeof client & Record<string, unknown>;
@@ -1082,6 +1086,7 @@ function withSetupServer(
         state.triggerTaskId = trigger.id;
         state.triggerAdded = true;
         state.triggerPending = state.schedulerDown;
+        state.triggerFailed = state.scheduleRefused;
       } catch (error) {
         triggerError = { message: (error as Error).message };
       }
@@ -2802,6 +2807,23 @@ test("a schedule saved while the scheduler can't set it up yet shows on with a n
   expect(runs()).toHaveLength(1);
   expect(client.calls.filter((call) => call[0] === "activateAgentSetup")).toHaveLength(1);
   expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
+});
+
+test("a schedule the scheduler can't accept says so with its fix, starts no run, and isn't read again", async () => {
+  const { client, container, panel, runs, server } = await runNowReview(WEEKLY);
+  server.state.scheduleRefused = true;
+  await act(async () => panel.querySelector<HTMLElement>("[data-turn-on-run-now]")!.click());
+  await act(async () => panel.querySelector<HTMLElement>("[data-turn-on]")!.click());
+  await flush();
+  expect(server.state.triggerAdded).toBe(true);
+  const done = container.querySelector("[data-agent-setup-done]")?.textContent ?? "";
+  expect(done).toContain("Optimizer is added.");
+  expect(done).toContain("Its schedule couldn't be set up. Change it on its page.");
+  expect(done).not.toContain("is on.");
+  expect(done).not.toContain("still being set up");
+  expect(done).not.toContain("Add its trigger");
+  expect(runs()).toHaveLength(0);
+  expect(client.calls.filter((call) => call[0] === "activateAgentSetup")).toHaveLength(1);
 });
 
 test("a first run that doesn't start leaves it on and says so, without claiming a run", async () => {

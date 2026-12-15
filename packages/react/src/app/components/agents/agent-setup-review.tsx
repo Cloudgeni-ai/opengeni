@@ -868,11 +868,13 @@ function AgentSetupReviewBody({
     const own = setup?.triggerAdded ? null : outcome;
     const shownOutcome =
       own ??
-      (choice.when.kind === "manual" || setup?.triggerTaskId
-        ? "on"
-        : setup?.triggerAdded
-          ? null
-          : "no_trigger");
+      (setup?.triggerTaskId && setup.triggerFailed
+        ? "schedule_failed"
+        : choice.when.kind === "manual" || setup?.triggerTaskId
+          ? "on"
+          : setup?.triggerAdded
+            ? null
+            : "no_trigger");
     const title =
       shownOutcome === "on"
         ? choice.when.kind === "manual"
@@ -901,7 +903,9 @@ function AgentSetupReviewBody({
           ? addTrigger
             ? "Its trigger isn't on yet."
             : "Its trigger isn't on yet. Add it on its page."
-          : "Its page shows when it runs and what it can use.";
+          : shownOutcome === "schedule_failed"
+            ? "Its schedule couldn't be set up. Change it on its page."
+            : "Its page shows when it runs and what it can use.";
     return (
       <section
         aria-label={title}
@@ -1190,7 +1194,8 @@ function AgentSetupReviewBody({
       }
       onSetup(activated.setup);
       const taskId = activated.setup.triggerTaskId;
-      if (when.kind === "schedule" && runNow && canRunNow) {
+      // A schedule the scheduler can't accept isn't run: it's changed on its page first.
+      if (when.kind === "schedule" && runNow && canRunNow && !activated.setup.triggerFailed) {
         // Asked for: one run now, even while its schedule is still being set up.
         await startFirstRun(taskId);
       }

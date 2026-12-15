@@ -1161,7 +1161,10 @@ should do" box, then the Ready-made cards). Code:
   When its trigger is saved but its schedule isn't set up yet (`triggerPending`
   on the setup), the card shows it on with a note, offers no retry, and reads
   the setup again, backing off, until it is set up (the scheduler retries); a
-  first run asked for at Turn on still starts at once. With GitHub chosen and no repository picked,
+  first run asked for at Turn on still starts at once. A schedule the
+  scheduler can never accept as written (`triggerFailed`) shows as added, not
+  on, with "Its schedule couldn't be set up. Change it on its page.", and no
+  first run starts. With GitHub chosen and no repository picked,
   the review says "None picked yet". After Turn on the choice is fixed: a later
   save gets 409 `agent_setup_already_on` and changes happen on the agent's
   page. If the agent can't be added (a repository the GitHub connection
