@@ -2037,6 +2037,64 @@ describe("allowance writes take no workspace-wide lock (2022)", () => {
     }).toMatchObject({ unanalyzed: true, analyzed: true });
   });
 
+  // Round 18: the pre-check filtered on the data schema in the scan, so a
+  // workspace with nothing queued walked every later row of another data
+  // schema sharing the database (maintenance folds due workspaces at a
+  // grant expiry or period end, which usually have nothing queued).
+  test("a fold at a boundary with nothing queued reads no other data schema's rows, with or without statistics", async () => {
+    const otherSchema = `lockfree_other_${crypto.randomUUID().slice(0, 8)}`;
+    // Queued rows of another data schema at the end of the (workspace_id, id) order.
+    await shared.admin`insert into opengeni_private.usage_allowance_pending
+      (data_schema,account_id,workspace_id,kind,amount,settled_at,transaction_at)
+      select ${otherSchema},gen_random_uuid(),'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid,'debit',1,now(),now()
+      from generate_series(1, 10000)`;
+    await shared.admin`alter table opengeni_private.usage_allowance_pending set (autovacuum_enabled=false)`;
+    const reads: Record<string, number> = {};
+    try {
+      for (const analyzed of [false, true]) {
+        const due = await fixture(1);
+        const expiresAt = new Date(Date.now() + 1_500);
+        await grantWorkspaceCredits(app.db, {
+          ...due,
+          operationId: "expiring",
+          credits: 100,
+          expiresAt: expiresAt.toISOString(),
+        });
+        await until(expiresAt);
+        expect(await pendingRows(due.workspaceId)).toBe(0);
+        if (analyzed) {
+          await shared.admin`analyze opengeni_private.usage_allowance_pending`;
+        } else {
+          await shared.admin`delete from pg_statistic
+            where starelid='opengeni_private.usage_allowance_pending'::regclass`;
+          await shared.admin`update pg_class set reltuples=-1,relpages=0,relallvisible=0
+            where oid='opengeni_private.usage_allowance_pending'::regclass`;
+        }
+        const { rows, read } = await shared.admin.begin(async (tx) => {
+          await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${due.workspaceId}`}, 0))`;
+          const [fold] = await tx`select fold_usage_allowance_pending(${due.accountId}::uuid,
+            ${due.workspaceId}::uuid, 20000) as n`;
+          const [stats] =
+            await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
+            from pg_stat_xact_user_tables
+            where schemaname='opengeni_private' and relname='usage_allowance_pending'`;
+          return { rows: fold!.n as number, read: stats!.read as number };
+        });
+        expect({ analyzed, rows }).toEqual({ analyzed, rows: 0 });
+        reads[analyzed ? "analyzed" : "unanalyzed"] = read;
+      }
+    } finally {
+      await shared.admin`alter table opengeni_private.usage_allowance_pending reset (autovacuum_enabled)`;
+      await shared.admin`delete from opengeni_private.usage_allowance_pending where data_schema=${otherSchema}`;
+    }
+    // On round 17, the 10,000 rows of the other data schema.
+    expect({
+      unanalyzed: reads.unanalyzed! < 10,
+      analyzed: reads.analyzed! < 10,
+      reads,
+    }).toMatchObject({ unanalyzed: true, analyzed: true });
+  });
+
   test("an edit waits for a settlement already open, so it counts before the edit", async () => {
     const scope = await fixture(1);
     const expiresAt = new Date(Date.now() + 1_500);

@@ -699,12 +699,17 @@ DECLARE
   -- workspace's first row and stops there, with or without statistics. An
   -- equality on workspace_id, or a LIMIT 1, can be planned as a bitmap scan
   -- and sort over every queued row of the workspace, or a walk of the
-  -- primary key over every older queued row of the table.
-  first_pending CURSOR FOR SELECT q.workspace_id,q.settled_at,q.edit_xid
+  -- primary key over every older queued row of the table. The data schema
+  -- is checked on the row fetched, not filtered in the scan: a filter would
+  -- walk past every later row of other data schemas sharing the database
+  -- when this workspace has none queued. A row of another workspace or
+  -- data schema decides nothing; the fold goes on to its batch.
+  first_pending CURSOR FOR SELECT q.workspace_id,q.data_schema,q.settled_at,q.edit_xid
     FROM opengeni_private.usage_allowance_pending q
-    WHERE (q.workspace_id,q.id)>(p_workspace,-9223372036854775808) AND q.data_schema=v_data_schema
+    WHERE (q.workspace_id,q.id)>(p_workspace,-9223372036854775808)
     ORDER BY q.workspace_id,q.id;
-  first_workspace uuid; first_settled timestamptz; first_edit xid8; first_found boolean;
+  first_workspace uuid; first_schema text; first_settled timestamptz; first_edit xid8;
+  first_found boolean;
 BEGIN
   PERFORM 1 FROM workspaces WHERE id=p_workspace AND account_id=p_account FOR KEY SHARE;
   IF NOT FOUND THEN
@@ -762,8 +767,8 @@ BEGIN
       SELECT watermark,edit_xid,edit_committed_at INTO wm,f_edit,f_seen
         FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
       OPEN first_pending;
-      FETCH first_pending INTO first_workspace,first_settled,first_edit;
-      first_found := FOUND AND first_workspace=p_workspace;
+      FETCH first_pending INTO first_workspace,first_schema,first_settled,first_edit;
+      first_found := FOUND AND first_workspace=p_workspace AND first_schema=v_data_schema;
       CLOSE first_pending;
       eff := NULL;
       -- With an own edit, the batch starts at the first row only if that row
