@@ -211,6 +211,12 @@ export type AgentSetupRecord = {
   accessRemovedAt: number | null;
 };
 
+/** What of a choice gives the agent access: all `agentSetupRemovesAccess` reads. */
+export type AgentSetupAccessChoice = Pick<
+  AgentSetupChoice,
+  "tools" | "updates" | "repositories" | "approvals"
+>;
+
 /**
  * Whether a change takes away something a plan written before it may count
  * on: a tool, the Slack updates channel, a repository (while GitHub is
@@ -220,17 +226,20 @@ export type AgentSetupRecord = {
  * counts). Adding never does. The setup clears such a plan (the review) and
  * refuses one written before it (the setup chat's plan save) by this rule.
  */
-export function agentSetupRemovesAccess(before: AgentSetupChoice, after: AgentSetupChoice) {
+export function agentSetupRemovesAccess(
+  before: AgentSetupAccessChoice,
+  after: AgentSetupAccessChoice,
+): boolean {
   if (before.tools.some((key) => !after.tools.includes(key))) return true;
   if (before.updates && before.updates.channel !== after.updates?.channel) return true;
-  const repositories = (choice: AgentSetupChoice) =>
+  const repositories = (choice: AgentSetupAccessChoice) =>
     choice.tools.includes("github.com") ? choice.repositories : [];
   const kept = new Set(repositories(after).map((repository) => repository.githubRepositoryId));
   if (repositories(before).some((repository) => !kept.has(repository.githubRepositoryId))) {
     return true;
   }
   // Keyed as the agent's Can use rules are: the connector in any case.
-  const approvals = (choice: AgentSetupChoice) =>
+  const approvals = (choice: AgentSetupAccessChoice) =>
     new Map(
       choice.approvals.map((rule) => [
         JSON.stringify([rule.connector.trim().toLowerCase(), rule.tool.trim()]),
