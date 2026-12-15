@@ -782,6 +782,28 @@ try {
     }
   }
 
+  // A schedule the scheduler can't accept: added, not on, with its fix; no run.
+  for (const width of [1280, 390]) {
+    const label = `schedule rejected, ${width}px`;
+    const page = await open("view=review&pending=rejected", width);
+    await page.locator("[data-turn-on-run-now]").click();
+    await page.locator("[data-turn-on]").click();
+    const done = page.locator("[data-agent-setup-done]");
+    await done.waitFor();
+    const text = (await done.textContent()) ?? "";
+    check(
+      text.includes("Optimizer is added.") &&
+        text.includes("Its schedule couldn't be set up. Change it on its page."),
+      `${label}: added, with how to fix its schedule`,
+    );
+    check(
+      !text.includes("is on.") && !text.includes("Add its trigger"),
+      `${label}: not on, no retry`,
+    );
+    check((await calls(page, "triggerScheduledTask")) === 0, `${label}: starts no run`);
+    await page.context().close();
+  }
+
   // Cloud lines: the same 24px tile as GitHub's row, in line with it.
   for (const clouds of ["aws", "aws,gcp", "none"]) {
     const page = await open(`view=card&template=optimizer&clouds=${clouds}`, 1280);
@@ -1016,6 +1038,18 @@ try {
       await pending.waitForTimeout(300);
       await pending.screenshot({ path: `${output}/pending-${width}-${theme}.png`, fullPage: true });
       await pending.context().close();
+      const rejected = await open(`view=review&pending=rejected&theme=${theme}`, width);
+      await rejected.locator("[data-turn-on]").click();
+      await rejected
+        .locator("[data-agent-setup-done]", { hasText: "couldn't be set up" })
+        .waitFor();
+      await rejected.mouse.move(0, 0);
+      await rejected.waitForTimeout(300);
+      await rejected.screenshot({
+        path: `${output}/rejected-${width}-${theme}.png`,
+        fullPage: true,
+      });
+      await rejected.context().close();
       const planned = await open(
         `view=review&plan=${encodeURIComponent(PLAN)}&theme=${theme}`,
         width,

@@ -105,8 +105,10 @@ const state = {
   // `pending=1`: Turn on saves its trigger, and the scheduler sets it up a
   // moment later (`triggerPending`). `pending=fail`: the first trigger is
   // refused before anything is saved, so Add its trigger adds it.
+  // `pending=rejected`: saved, but the scheduler can't accept its schedule.
   pending: params.get("pending"),
   triggerPending: false,
+  triggerFailed: false,
   // `plan=`: the plan the setup chat saved; Turn on must name the same one.
   plan: params.get("plan"),
 };
@@ -122,6 +124,7 @@ const setupView = () => ({
   triggerAdded: state.taskId !== null,
   triggerTaskId: state.taskId,
   triggerPending: state.triggerPending,
+  triggerFailed: state.triggerFailed,
   plan: state.plan,
 });
 const fake = client as typeof client & Record<string, unknown>;
@@ -196,7 +199,9 @@ fake.activateAgentSetup = async (
     };
   }
   if (request.trigger && state.taskId === null) state.taskId = "task-of-setup";
-  if (pending) {
+  if (pending === "rejected") {
+    state.triggerFailed = true;
+  } else if (pending) {
     state.triggerPending = true;
     setTimeout(() => (state.triggerPending = false), 1_500);
   }
