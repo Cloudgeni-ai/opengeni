@@ -29,7 +29,7 @@ object_storage = {
   # Browsers upload to signed Blob URLs, and remote sandboxes (Modal and
   # others) and Connected Machines download through them. With the storage
   # public endpoint disabled below, all of those need a private route and
-  # private DNS too: use OpenSandbox in the same cluster.
+  # private DNS too.
   cors_allowed_origins = ["https://opengeni.example.com"]
 }
 

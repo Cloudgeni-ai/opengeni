@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SandboxBackend } from "@opengeni/contracts";
+import { isRetiredSandboxBackend, SandboxBackend } from "@opengeni/contracts";
 import {
   deploymentSandboxBackend,
   getSettings,
@@ -22,8 +22,10 @@ describe("host sandbox backends", () => {
   });
 
   test("every credential-free backend is classified: host, none or a Connected Machine", () => {
+    // A retired backend needs no credentials because it is never selected.
     const credentialFree = SandboxBackend.options.filter(
-      (backend) => requiredSandboxEnvForBackend(backend).length === 0,
+      (backend) =>
+        !isRetiredSandboxBackend(backend) && requiredSandboxEnvForBackend(backend).length === 0,
     );
     for (const backend of credentialFree) {
       expect(isHostSandboxBackend(backend) || backend === "none" || backend === "selfhosted").toBe(

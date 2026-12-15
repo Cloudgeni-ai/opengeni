@@ -304,14 +304,10 @@ export {
   type NativeFreshCreateCompilation,
 } from "./providers/modal-native-create-preparation";
 export {
-  OpenSandboxClient,
-  OpenSandboxSession,
-  setOpenSandboxApplyDiff,
-  type OpenSandboxApplyDiff,
-  type OpenSandboxClientOptions,
-  type OpenSandboxEditor,
-  type OpenSandboxSessionState,
-} from "./providers/opensandbox-adapter";
+  isRetiredSandboxBackendError,
+  RetiredSandboxBackendError,
+  RetiredSandboxClient,
+} from "./providers/retired";
 export {
   selectBackend,
   sdkBackendIdForSandboxBackend,
@@ -574,17 +570,11 @@ export {
   buildStreamUrl,
   exposedPortAllowsHostFetch,
   exposedPortEndpointFromUrl,
-  isOpenSandboxLifecycleProxyPath,
   joinExposedPortPath,
-  parseOpenSandboxSignedUriPath,
-  redactOpenSandboxSignedUriPath,
-  signedEndpointExpiresAtMs,
-  signedEndpointNeedsRefresh,
   StreamPortUnavailableError,
   type ExposedPortEndpoint,
   type ExposeStreamPortInput,
   type ExposeStreamPortResult,
-  type OpenSandboxSignedUriPath,
 } from "./stream-port";
 
 // P4.3 recording loop — plain functions over a live session handle (no agent
@@ -1720,7 +1710,7 @@ export async function verifySandboxExecReadiness(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  if (established.backendId !== "modal" && established.backendId !== "opensandbox") return;
+  if (established.backendId !== "modal") return;
   const session = established.session as {
     verifyExecReadiness?: (signal: AbortSignal) => Promise<number>;
     exec?: (args: {

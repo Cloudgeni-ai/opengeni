@@ -2238,6 +2238,44 @@ describe("embedding host session authorization routes", () => {
     );
     expect(response.status).toBe(200);
   });
+
+  test("the Steer route asks Steer authority to steer and only Send's to add", async () => {
+    if (!available) return;
+    const value = await fixture();
+    const asked: string[] = [];
+    // The host lets this caller send but never steer.
+    const app = appWith({
+      authorizeSession: async ({ operation }) => {
+        asked.push(operation);
+        return operation === "session.steer"
+          ? { allowed: false, reason: "not_found" }
+          : { allowed: true };
+      },
+      resolveListScope: async () => ({ kind: "all" }),
+    });
+    const steer = (delivery: "steer" | "steer_or_send" | "add_or_send" | undefined) =>
+      app.request(`/v1/workspaces/${value.grant.workspaceId}/sessions/${value.root.id}/steer`, {
+        method: "POST",
+        headers: { authorization: value.authorization, "content-type": "application/json" },
+        body: JSON.stringify({
+          text: `message (${delivery ?? "steer"})`,
+          clientEventId: crypto.randomUUID(),
+          ...(delivery ? { delivery } : {}),
+        }),
+      });
+    for (const delivery of [undefined, "steer", "steer_or_send"] as const) {
+      expect((await steer(delivery)).status).toBe(404);
+    }
+    expect(asked).toContain("session.steer");
+    asked.length = 0;
+    const added = await steer("add_or_send");
+    // Authorization lets the add through; this fixture's model is not
+    // configured, so admission then refuses it with 422, never 404.
+    expect(added.status).toBe(422);
+    expect(await added.text()).toContain("model is not available");
+    expect(asked).not.toContain("session.steer");
+    expect(asked).toContain("session.append");
+  });
 });
 
 test("session schedule projections follow current targets and schedule permissions", async () => {

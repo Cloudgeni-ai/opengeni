@@ -9,7 +9,6 @@ import {
   parseConfinedFileRead,
 } from "../src/sandbox/confined-file-read";
 import { SandboxChannelAService } from "../src/sandbox/channel-a";
-import { OpenSandboxSession } from "../src/sandbox/providers/opensandbox-adapter";
 
 const root = mkdtempSync(join(tmpdir(), "opengeni-confined-read-"));
 const outside = mkdtempSync(join(tmpdir(), "opengeni-outside-read-"));
@@ -142,37 +141,5 @@ describe("race-safe confined file reads", () => {
       await expect(service.fsRead({ ...request, path })).rejects.toThrow();
     }
     expect(nativeReads).toBe(0);
-  });
-
-  test("OpenSandbox adapter uses confined descriptors, never line-limit file downloads", async () => {
-    const session = new OpenSandboxSession({
-      state: { sandboxId: "test" } as never,
-      options: {} as never,
-    });
-    const commands: string[] = [];
-    session.exec = async ({ cmd }) => {
-      commands.push(cmd);
-      // Simulate the provider's /workspace mount with an actual local filesystem.
-      const mapped = cmd.replace('root = "/workspace"', `root = ${JSON.stringify(root)}`);
-      const result = spawnSync("bash", ["--noprofile", "--norc", "-c", mapped], {
-        encoding: "utf8",
-      });
-      return {
-        stdout: result.stdout,
-        stderr: result.stderr,
-        exitCode: result.status,
-        wallTimeSeconds: 0,
-      };
-    };
-    expect(await session.readFile({ path: "large.bin", maxBytes: 4 })).toEqual(
-      new Uint8Array([0, 1, 255, 254]),
-    );
-    for (const path of ["escape", "escape-dir/secret", "internal"]) {
-      await expect(session.readFile({ path, maxBytes: 64 })).rejects.toThrow(/symlink/);
-    }
-    await expect(session.readFile({ path: "missing", maxBytes: 64 })).rejects.toMatchObject({
-      name: "SandboxWorkspaceReadNotFoundError",
-    });
-    expect(commands.every((cmd) => cmd.includes("python3 -I -S -c"))).toBe(true);
   });
 });

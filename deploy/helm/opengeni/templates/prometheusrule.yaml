@@ -23,7 +23,6 @@
 {{- $scrapeInterval := ((.Values.observability).serviceMonitor).interval | default "30s" }}
 {{- $reaperPeriodMs := int (default "30000" (index .Values.config "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS")) }}
 {{- $fullName := include "opengeni.fullname" . }}
-{{- $opensandboxEnabled := eq (default "none" (index .Values.config "OPENGENI_SANDBOX_BACKEND")) "opensandbox" }}
 {{- $modalEnabled := eq (default "none" (index .Values.config "OPENGENI_SANDBOX_BACKEND")) "modal" }}
 {{- if le $inventoryFreshnessSeconds 0 }}
 {{- fail "observability.prometheusRule.inventoryFreshnessSeconds must be positive" }}
@@ -241,36 +240,6 @@ spec:
               opengeni_modal_sandbox_inventory{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
               and on (job, instance)
               (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="modal_provider"} < {{ $inventoryFreshnessSeconds }})
-            )
-        {{- end }}
-        {{- if $opensandboxEnabled }}
-        - record: opengeni:opensandbox_batchsandboxes:fresh_max
-          expr: |
-            max by (phase) (
-              opengeni_opensandbox_batchsandboxes{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-              and on (job, instance)
-              (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"} < {{ $inventoryFreshnessSeconds }})
-            )
-        - record: opengeni:opensandbox_workload_pods:fresh_max
-          expr: |
-            max by (condition) (
-              opengeni_opensandbox_workload_pods{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-              and on (job, instance)
-              (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"} < {{ $inventoryFreshnessSeconds }})
-            )
-        - record: opengeni:opensandbox_cleanup_stuck:fresh_max
-          expr: |
-            max(
-              opengeni_opensandbox_cleanup_stuck{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-              and on (job, instance)
-              (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"} < {{ $inventoryFreshnessSeconds }})
-            )
-        - record: opengeni:opensandbox_expiration_overdue:fresh_max
-          expr: |
-            max(
-              opengeni_opensandbox_expiration_overdue{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-              and on (job, instance)
-              (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"} < {{ $inventoryFreshnessSeconds }})
             )
         {{- end }}
         # Node-relative protection cannot rely on a container memory limit: the
@@ -1385,156 +1354,6 @@ spec:
             user_impact: 'New Free and plan-less users may be refused a sandbox until the warm count falls; paid organizations are unaffected.'
             next_step: 'Check which accounts hold the warm boxes (opengeni_sandbox_fleet_warm_boxes); pressure releases on its own below pressureReleaseWarmBoxes.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#unpaid-fleet-limits
-        {{- if $opensandboxEnabled }}
-        - alert: OpenGeniOpenSandboxApiThrottled
-          expr: |
-            sum(increase(opengeni_sandbox_provider_api_throttles_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},backend="opensandbox"}[10m])) > 0
-            or
-            sum(increase(rest_client_requests_total{namespace="opensandbox-system",code="429"}[10m])) > 0
-          for: 1m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'OpenSandbox API requests are being rate-limited (HTTP 429).'
-            headline: 'OpenSandbox API rate-limiting us'
-            value: '{{ "{{ printf `%.0f` $value }}" }} throttled request(s) (10 min)'
-            user_impact: 'Sandbox starts may be slower while requests are throttled.'
-            next_step: 'Check OpenSandbox server and Kubernetes API capacity before load increases.'
-            description: Opengeni received an HTTP 429 while creating or renewing an OpenSandbox sandbox. Inspect server and Kubernetes API capacity before retry pressure grows.
-        - alert: OpenGeniOpenSandboxTtlRenewalFailed
-          expr: sum(increase(opengeni_sandbox_ttl_renewals_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},backend="opensandbox",outcome="failed"}[10m])) > 0
-          for: 1m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'A running OpenSandbox sandbox could not extend its lifetime.'
-            headline: 'OpenSandbox sandbox lifetime renewal failed'
-            value: '{{ "{{ printf `%.0f` $value }}" }} failed renewal(s) (10 min)'
-            user_impact: 'A running sandbox may be shut down early by the provider, interrupting that user''s work.'
-            next_step: 'Find the sandbox in the worker logs and check OpenSandbox health before its expiry passes.'
-            description: An exact live OpenSandbox instance could not refresh its provider expiry. Correlate the worker log by workspace, sandbox group, lease epoch, attempt, and opaque sandbox ID before the provider TTL elapses.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxPoolDepleted
-          expr: |
-            (
-              opensandbox_pool_status_available{namespace="opensandbox"}
-              < opensandbox_pool_spec_buffer_min{namespace="opensandbox"}
-            )
-            or
-            (
-              opensandbox_pool_status_available{namespace="opensandbox"} == 0
-              and opensandbox_pool_status_allocated{namespace="opensandbox"} >= opensandbox_pool_spec_pool_max{namespace="opensandbox"}
-              and opensandbox_pool_spec_pool_max{namespace="opensandbox"} > 0
-            )
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'An OpenSandbox pool has no spare warm sandboxes left.'
-            headline: 'OpenSandbox warm pool empty'
-            value: '{{ "{{ printf `%.0f` $value }}" }} warm sandbox(es) available'
-            user_impact: 'New sandboxes start slower because no pre-warmed ones are ready.'
-            next_step: 'Check node capacity and the pool''s limits; raise the pool size if the demand is real.'
-            description: Available Pool Pods are below the configured warm buffer or the Pool is fully allocated at PoolMax.
-        - alert: OpenGeniOpenSandboxInventoryStale
-          expr: |
-            min(
-              time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"}
-            ) > {{ $inventoryFreshnessSeconds }}
-            or absent(opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"})
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'OpenSandbox workload inventory has stopped updating.'
-            headline: 'OpenSandbox inventory not updating'
-            user_impact: 'No direct user impact, but OpenSandbox health alerts are blind until it recovers.'
-            next_step: 'Check worker-control health and its access to the Kubernetes API.'
-            description: No control replica has completed a fresh bounded Kubernetes projection. Workload threshold alerts intentionally fail closed until the list-only inventory refresh recovers.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxPodPending
-          expr: opengeni:opensandbox_workload_pods:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},condition="pending"} > 0
-          for: 10m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'An OpenSandbox sandbox pod has been waiting to be scheduled for 10 minutes.'
-            headline: 'OpenSandbox sandbox stuck waiting to start'
-            value: '{{ "{{ printf `%.0f` $value }}" }} pod(s) pending'
-            user_impact: 'Some users'' sandboxes are not starting, so their agents wait.'
-            next_step: 'Check the pod''s scheduling events, node capacity and image pulls.'
-            description: Inspect the matching BatchSandbox, scheduler reason, image state, node-pool capacity, Pod/IP limits, and resource requests.
-        - alert: OpenGeniOpenSandboxImagePullFailed
-          expr: opengeni:opensandbox_workload_pods:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},condition="image_pull"} > 0
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'An OpenSandbox sandbox cannot download its container image.'
-            headline: 'OpenSandbox cannot download its sandbox image'
-            value: '{{ "{{ printf `%.0f` $value }}" }} pod(s) failing to pull'
-            user_impact: 'New sandboxes fail to start.'
-            next_step: 'Check registry access, that the pinned image digest exists, and pull credentials.'
-            description: Inspect registry reachability, digest existence, pull credentials, and node cache state without logging credential material.
-        - alert: OpenGeniOpenSandboxControllerError
-          expr: |
-            sum(increase(controller_runtime_reconcile_errors_total{namespace="opensandbox-system"}[10m])) > 0
-            or
-            absent(kube_pod_status_ready{namespace="opensandbox-system",pod=~"opensandbox-controller-manager-.*",condition="true"}) == 1
-            or
-            sum(kube_pod_status_ready{namespace="opensandbox-system",pod=~"opensandbox-controller-manager-.*",condition="true"} == 1) < 1
-            or
-            sum(increase(kube_pod_container_status_restarts_total{namespace="opensandbox-system",pod=~"opensandbox-controller-manager-.*",container="manager"}[10m])) > 0
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'The OpenSandbox controller is unavailable or repeatedly failing.'
-            headline: 'OpenSandbox controller failing'
-            user_impact: 'Sandboxes may not be created or cleaned up.'
-            next_step: 'Check the controller pod''s readiness, restarts and logs in opensandbox-system.'
-            description: The pinned controller metrics endpoint reports reconcile errors; Kubernetes readiness and restart truth remain independent backstops.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxCapacityExhausted
-          expr: opengeni:opensandbox_workload_pods:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},condition="unschedulable"} > 0
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'OpenSandbox sandboxes cannot be scheduled because the cluster is out of capacity.'
-            headline: 'Cluster out of room for sandboxes'
-            value: '{{ "{{ printf `%.0f` $value }}" }} pod(s) unschedulable'
-            user_impact: 'New sandboxes cannot start, so agents that need one are stuck.'
-            next_step: 'Add node capacity or check quotas, taints and node-pool maximums.'
-            description: Inspect node-pool maximums, Pod/IP ceilings, quota, CPU, memory, ephemeral storage, taints, and selectors before increasing create concurrency.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxCleanupStuck
-          expr: opengeni:opensandbox_cleanup_stuck:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} > 0
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'An OpenSandbox sandbox is stuck deleting.'
-            headline: 'OpenSandbox sandbox stuck deleting'
-            value: '{{ "{{ printf `%.0f` $value }}" }} stuck'
-            user_impact: 'No user impact; leftover resources keep costing money.'
-            next_step: 'Identify the exact resource in Kubernetes before touching any finalizer.'
-            description: At least one BatchSandbox has remained deleting with finalizers past the cleanup threshold. Use Kubernetes inventory to identify the exact resource before any manual finalizer action.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxExpirationOverdue
-          expr: opengeni:opensandbox_expiration_overdue:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} > 0
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'An OpenSandbox sandbox is still present after its provider expiry.'
-            headline: 'OpenSandbox sandbox outlived its expiry'
-            value: '{{ "{{ printf `%.0f` $value }}" }} overdue'
-            user_impact: 'No user impact; it keeps consuming capacity and money.'
-            next_step: 'Check controller health and the resource''s finalizers and owner.'
-            description: The bounded inventory reports at least one BatchSandbox beyond the 180-second provider TTL cleanup bound. Verify controller health, finalizers, and exact resource ownership in Kubernetes.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        {{- end }}
         - alert: OpenGeniAccountDeletionBlocked
           expr: |
             max by (state) (opengeni_account_deletion_requests{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state=~"terminal|overdue|stalled"}) > 0
@@ -1868,7 +1687,7 @@ spec:
         - alert: OpenGeniSandboxInventoryProjectionStale
           expr: |
             min by (domain) (
-              time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain!~"opensandbox_kubernetes|modal_provider|interaction_idle"}
+              time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain!~"modal_provider|interaction_idle"}
             ) > {{ $inventoryFreshnessSeconds }}
             or absent(opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="leases"})
             or absent(opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="checkpoint_artifacts"})

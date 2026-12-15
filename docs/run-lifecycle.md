@@ -2581,6 +2581,15 @@ Steer cooperatively settles the ordinary turn as `superseded` before another
 model request. A claimed standalone compaction instead completes its maintenance
 turn, then the waiting Steer is first to claim. Pause and Cancel remain immediate
 interruption fences.
+A message sent with `delivery: "add_or_send"` and marked for the running turn
+(architecture.md) never interrupts: at the next model-call admission the
+stream ends at the step boundary, the message is appended to the history and
+its own queued turn settles `superseded` with `targetTurnId` naming the running
+turn, which continues in the same attempt. A pending Steer wins at that
+boundary. If the running turn settles first (completed, failed or replaced by
+a Steer), the message's turn is still queued and runs next as an ordinary
+turn, so it is read exactly once; a Stop withdraws it with the rest of the
+queue, as it does a Send.
 A compaction cut short by its own attempt's cancellation (graceful worker
 shutdown during a deploy, or any other Temporal activity cancellation) is not a
 summarization failure. The worker classifies it structurally, from the attempt's
@@ -3481,8 +3490,7 @@ so a quick command started while a Steer waits still returns its result
 inline. Lifecycle commands and commands without background adoption keep their
 wait; Pause and turn cancellation still cancel the operation at once. Connected
 Machine commands receive an empty, closed stdin, so an input prompt reads
-end-of-file instead of waiting out the window. OpenSandbox remote
-operations have no early yield yet.
+end-of-file instead of waiting out the window.
 Live output still streams to the command card while the call
 waits, and Pause/Steer cancellation is still checked between slices. The
 model-facing `exec_command` schema is non-strict and requires only `cmd` and
@@ -3546,15 +3554,6 @@ After durable output capture and settlement, routing awaits native namespace
 cleanup before releasing the route. Cleanup failure remains retryable; deletion
 or a missing session never substitutes for exit/EOF proof. Ordinary shell and PTY
 execution stay outside this collection scope.
-
-OpenSandbox validates original SSE/NDJSON framing, UTF-8, error data and execution
-identity in `sandbox/providers/opensandbox-command-stream.ts` before the SDK can
-project or discard events. The adapter retains the first execution ID and launch
-transport. Its control-only observer accepts matching terminal status and caches
-that physical proof across native alias retirement, without consuming output,
-advancing cursors, acknowledging pages or releasing routed output custody.
-Malformed output can therefore reject filesystem completion while independent
-physical cleanup still reconciles the exact command.
 
 An attempted command transport that loses its first execution ID remains
 outcome-unknown, including response-header loss and ambiguous HTTP failures.
@@ -4413,8 +4412,7 @@ instance (`findRunningSessionBackgroundProcess`) and bind it to the routing
 session; it stays session-owned and that turn neither adopts nor finalizes it.
 Only handles nothing outside one worker can reach stay turn-scoped: the SDK's
 own small in-memory Local and Docker handles (a `runAs` user, a terminal without
-util-linux `script`, or a box without `mkfifo` and fractional `sleep`) and
-OpenSandbox handles. After the bounded foreground wait those return an
+util-linux `script`, or a box without `mkfifo` and fractional `sleep`). After the bounded foreground wait those return an
 explicitly turn-scoped handle, stay registered with the exact turn cancellation
 fence, and are stopped and settled by ordinary completion, Pause, Steer and
 cancellation before workspace capture. A supervised Docker or local command is
@@ -5189,12 +5187,12 @@ proportional to retained command output, not bounded by the API output-page size
 
 Connected Machine capture preserves stream identity. SDK native readers can
 return merged output; those retained chunks explicitly report merged stream
-fidelity rather than reconstructing stdout/stderr. Local, Docker, and
-OpenSandbox numeric process handles remain owning-context only: their process
+fidelity rather than reconstructing stdout/stderr. Local and Docker numeric
+process handles remain owning-context only: their process
 maps are not durable recovery locators. Recoverable managed handles and
 Connected Machine operations support background capture; missing or
 provider-truncated bytes remain unrecoverable. Connected Machine has no stdin
-transport, and OpenSandbox does not support arbitrary stdin.
+transport.
 The native `command_input` tool accepts the owning context's numeric
 `session_id` and nonempty `chars`; it uses the existing fenced stdin mutation
 path. It does not accept a durable command UUID or use history as input authority.

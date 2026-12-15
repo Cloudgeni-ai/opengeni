@@ -1,0 +1,4 @@
+{{- /* OpenSandbox was removed. An upgrade that still enables its monitoring stops before anything changes. */ -}}
+{{- if (((.Values.opengeni).opensandbox).enabled) -}}
+{{- fail "opengeni.opensandbox.enabled is true: OpenSandbox was removed from Opengeni, so this release was not changed. Drop --opensandbox and values.opensandbox.yaml (or set opengeni.opensandbox.enabled=false), then upgrade again. See the release notes for removing the leftover OpenSandbox components." -}}
+{{- end -}}

@@ -436,9 +436,9 @@ export {
 // `packages/sdk/test/contract-parity.test.ts`. Every member is ADDITIVE AT THE
 // END (the parity test pins positions): the original four, then the six cloud
 // backends, then `selfhosted` (bring-your-own-compute — a user's own machine
-// enrolled as a first-class sandbox), then `opensandbox` (an optional
-// Kubernetes-native provisioned sandbox provider), then `compute` (Opengeni's
-// own microVM sandboxes; every box runs the Connected Machine agent).
+// enrolled as a first-class sandbox), then `opensandbox` (RETIRED: see
+// RETIRED_SANDBOX_BACKENDS), then `compute` (Opengeni's own microVM sandboxes;
+// every box runs the Connected Machine agent).
 export const SandboxBackend = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "docker",
@@ -457,6 +457,24 @@ export const SandboxBackend = /* @__PURE__ */ defineSchema(() =>
   ]),
 );
 export type SandboxBackend = z.infer<typeof SandboxBackend>;
+
+/**
+ * Backends Opengeni no longer runs. The value stays in `SandboxBackend` only so
+ * stored sessions, turns, schedules and sandbox leases that name it still
+ * parse and list. Nothing creates a box on a retired backend: a deployment may
+ * not select one, a create request may not choose one, and every stored route
+ * that names one continues on the deployment's current backend. A box such a
+ * route left behind is unreachable, so it is treated as lost and the chat's
+ * saved /workspace is restored through the ordinary sandbox recovery path.
+ */
+export const RETIRED_SANDBOX_BACKENDS = ["opensandbox"] as const;
+export type RetiredSandboxBackend = (typeof RETIRED_SANDBOX_BACKENDS)[number];
+/** A backend a deployment can still run. */
+export type ActiveSandboxBackend = Exclude<SandboxBackend, RetiredSandboxBackend>;
+
+export function isRetiredSandboxBackend(backend: unknown): backend is RetiredSandboxBackend {
+  return (RETIRED_SANDBOX_BACKENDS as readonly unknown[]).includes(backend);
+}
 
 // Opengeni-owned identity carried beside the provider's opaque SDK envelope.
 // Provider serializers intentionally use different keys (`sandboxId`,
@@ -900,11 +918,10 @@ export const CAPABILITY_DESCRIPTORS: Record<SandboxBackend, CapabilityDescriptor
     persistable: false,
     supportsRunAs: false,
   },
-  // Optional Kubernetes-native provisioned sandbox through OpenSandbox.
-  // Desktop-class when the box image includes ttyd/browserd/Xvfb: PTY over ttyd,
-  // noVNC and browserd over signed URI-mode ingress. Opengeni owns persistence
-  // through its portable tar checkpoint path in object storage; native
-  // OpenSandbox pause/resume and snapshots are deliberately not used.
+  // RETIRED (see RETIRED_SANDBOX_BACKENDS). Kept only to describe stored rows
+  // that still name it: its boxes were desktop-class and persisted /workspace
+  // as portable tar archives in object storage, which any current backend
+  // restores. No deployment runs it.
   opensandbox: {
     backend: "opensandbox",
     backendId: "opensandbox",
@@ -4650,7 +4667,8 @@ export const TurnInitiatorContext = /* @__PURE__ */ defineSchema(() =>
 );
 export type TurnInitiatorContext = z.infer<typeof TurnInitiatorContext>;
 
-const reservedServiceTurnInitiatorContextKeys = new Set([
+/** Initiator context keys only Opengeni writes; they carry provenance and authority. */
+export const reservedServiceTurnInitiatorContextKeys: ReadonlySet<string> = new Set([
   "backfill",
   "credentialRestriction",
   "label",
@@ -12012,6 +12030,26 @@ export const SessionPromptDelivery = /* @__PURE__ */ defineSchema(() =>
   z.enum(["send", "steer", "steer_or_send"]),
 );
 export type SessionPromptDelivery = z.infer<typeof SessionPromptDelivery>;
+
+/**
+ * Deliveries the Steer route accepts. Besides Steer's own two, `add_or_send`
+ * adds the message to the running turn without replacing it: the message is
+ * accepted as an ordinary queued Send (same permission, same receipt action)
+ * that the running turn reads at its next model step, after the step in
+ * flight finishes. The running turn keeps going, with its pending approvals
+ * and questions untouched. The response's `turn` is the message's own turn:
+ * when the running turn reads it, that turn ends `superseded` with
+ * `targetTurnId` naming the running turn (and `metadata.delivery: "add"`,
+ * `metadata.addToTurnId`); when the running turn ends first, the message runs
+ * as its own next turn, exactly like a Send. With no running turn, or when
+ * the running turn was started by someone else or with other settings,
+ * resources or authority, it is an ordinary Send. It never steers, resumes a
+ * paused chat or takes over a wait.
+ */
+export const SteerSessionMessageDelivery = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["steer", "steer_or_send", "add_or_send"]),
+);
+export type SteerSessionMessageDelivery = z.infer<typeof SteerSessionMessageDelivery>;
 
 /**
  * Submit one exact established-session draft. Content is repeated only as an
@@ -23331,9 +23369,11 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
       /**
        * `steer` (absent) always steers. `steer_or_send` steers only while a
        * turn runs or is about to start, and otherwise sends; see
-       * `SessionPromptDelivery`.
+       * `SessionPromptDelivery`. `add_or_send` adds the message to the
+       * running turn without replacing it, and otherwise sends; see
+       * `SteerSessionMessageDelivery`.
        */
-      delivery: z.enum(["steer", "steer_or_send"]).optional(),
+      delivery: SteerSessionMessageDelivery.optional(),
     })
     .strict()
     .superRefine(requireMessageTextOrAnnotations)

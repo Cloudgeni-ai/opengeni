@@ -73,7 +73,7 @@ as_user "cd /srv/e2e/compute/compute && ~/.cargo/bin/rustup target add x86_64-un
 bun_version=$(cat /srv/e2e/opengeni/.bun-version)
 as_user "[ \"\$(~/.bun/bin/bun --version 2>/dev/null)\" = $bun_version ] || curl -fsSL https://bun.sh/install | bash -s bun-v$bun_version >/dev/null"
 
-log "k3s (scripts/operator/bootstrap-opensandbox-k3s.sh)"
+log "k3s (scripts/operator/bootstrap-opensandbox-k3s.sh, the pinned k3s)"
 if ! /usr/local/bin/k3s kubectl get --raw=/readyz >/dev/null 2>&1; then
   bash /srv/e2e/compute/scripts/operator/bootstrap-opensandbox-k3s.sh
 fi

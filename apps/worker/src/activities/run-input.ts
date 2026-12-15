@@ -1490,7 +1490,11 @@ async function messageInput(
       async () =>
         materializeModelHistory
           ? await materializeModelHistory(referencedHistory, {
-              historyImagesToOmit: historyImagesToOmitForTurn(rows),
+              historyImagesToOmit: historyImagesToOmitForTurn(
+                rows,
+                undefined,
+                preparationOptions.turnId,
+              ),
             })
           : referencedHistory,
     );

@@ -27,6 +27,7 @@ import {
   largeSandboxRequest,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
+  withCurrentSandboxBackend,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -1008,6 +1009,12 @@ async function withChannelAOperation<T>(
     ? sandboxCaptureWaitMetricObserver(services.observability)
     : undefined;
   const { accountId, workspaceId, session } = ctx;
+  // A session stored on a removed backend (OpenSandbox) is served on this
+  // deployment's backend, where its saved /workspace is restored.
+  const currentSession = withCurrentSandboxBackend(settings, session);
+  if (currentSession !== session) {
+    return await withChannelAOperation(services, { ...ctx, session: currentSession }, readOnly, fn);
+  }
 
   const sandboxGroupId = session.sandboxGroupId;
   const requestId = crypto.randomUUID();

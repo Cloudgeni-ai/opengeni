@@ -328,8 +328,8 @@ type WorkspaceSession = {
    * explicit provider policy to bypass replacing/unledgered native capture. */
   persistWorkspaceTar?: () => Promise<Uint8Array | undefined>;
   /** Top-level globs the session's own archive leaves out beyond the
-   * manifest's ephemeral paths (compute and OpenSandbox: their restore
-   * staging and backup folders). */
+   * manifest's ephemeral paths (compute: its restore staging and backup
+   * folders). */
   workspaceArchiveExcludedGlobs?: () => readonly unknown[];
   state?: {
     workspacePersistence?: unknown;

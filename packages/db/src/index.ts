@@ -443,6 +443,7 @@ import {
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
+import { isRetiredSandboxBackend } from "@opengeni/contracts";
 import {
   SessionLinkList as SessionLinkListSchema,
   SessionLink as SessionLinkSchema,
@@ -1620,6 +1621,16 @@ export * from "./capacity-wait-attention";
 export * from "./capacity-wait-release";
 export * from "./session-queue-commands";
 export { WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT } from "./machine-owner-wait";
+export {
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_MODEL_CONTEXT,
+  TURN_ADDITION_TARGET_METADATA_KEY,
+} from "./turn-additions";
+import {
+  pendingTurnAdditions,
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_MODEL_CONTEXT,
+} from "./turn-additions";
 export * from "./session-realtime";
 export * from "./session-realtime-context";
 export * from "./session-realtime-ledger";
@@ -51254,6 +51265,180 @@ export async function hasPendingSteerForTurn(
   );
 }
 
+/**
+ * Whether a message sent with `add_or_send` waits for this running turn's
+ * next model step (`turn-additions.ts`). Separate from the Steer read: a
+ * pending addition never cuts a model request short or replaces the turn.
+ * This unlocked read uses the same predicate as `absorbPendingTurnAdditions`,
+ * so a turn that finds one can take it in.
+ */
+export async function hasPendingTurnAdditionForTurn(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+): Promise<boolean> {
+  return await withSessionActivityRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => (await pendingTurnAdditions(scopedDb, input)).length > 0,
+  );
+}
+
+/**
+ * Take the messages waiting to be added to this running turn into its
+ * history, at a model-step boundary, under the exact attempt's write fence.
+ * Each message is appended after everything the turn already recorded (so
+ * the cached prompt prefix is unchanged) with `TURN_ADDITION_MODEL_CONTEXT`,
+ * and its own queued turn ends `superseded` with `targetTurnId` naming this
+ * turn: the same history rows and receipt a message merged into a turn at
+ * claim gets. The running turn is not touched. Returns how many were taken
+ * (0 when none waits any more or the attempt lost its fence) and the ids of
+ * the events written, for the caller to publish after the commit.
+ */
+export async function absorbPendingTurnAdditions(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    executionGeneration: number;
+    attemptId: string;
+  },
+): Promise<{ absorbed: number; fenced: boolean; eventIds: string[] }> {
+  return await retryRlsPersistence(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    { stage: "turn_addition_absorb", correlationId: input.attemptId },
+    async (tx) => {
+      const allowed = await lockTurnAttemptWriteFenceTx(tx, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        executionGeneration: input.executionGeneration,
+        attemptId: input.attemptId,
+      });
+      if (!allowed.allowed) return { absorbed: 0, fenced: true, eventIds: [] };
+      if (allowed.turn.status !== "running") return { absorbed: 0, fenced: false, eventIds: [] };
+      const session = allowed.session;
+      const carriers = await pendingTurnAdditions(tx, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        lock: true,
+      });
+      if (carriers.length === 0) return { absorbed: 0, fenced: false, eventIds: [] };
+      const [historyEnd] = await tx
+        .select({
+          maxPosition: sql<number | null>`max(${schema.sessionHistoryItems.position})`,
+        })
+        .from(schema.sessionHistoryItems)
+        .where(
+          and(
+            eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+            eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          ),
+        );
+      const firstPosition =
+        historyEnd?.maxPosition === null || historyEnd?.maxPosition === undefined
+          ? 0
+          : Math.floor(Number(historyEnd.maxPosition)) + 1;
+      const now = new Date();
+      await tx.insert(schema.sessionHistoryItems).values(
+        carriers.map((carrier, index) =>
+          withLosslessContentWriteVersion(
+            {
+              accountId: session.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              // The message's own turn owns its row, as for a message merged
+              // at claim, so forking at that message keeps working.
+              turnId: carrier.id,
+              position: firstPosition + index,
+              item: omitOutputOnlyHistoryItemFields(
+                durableUserHistoryItem(
+                  fromPostgresLosslessText(carrier.prompt, carrier.promptCodecVersion),
+                  [],
+                  TimelineAnnotations.parse(carrier.annotations),
+                  [TURN_ADDITION_MODEL_CONTEXT, carrier.modelContext?.trim()]
+                    .filter(Boolean)
+                    .join("\n\n"),
+                  // The running turn already carries the goal; repeating it
+                  // per message would only add tokens.
+                  undefined,
+                  // Acceptance time: the message keeps the moment it was sent.
+                  carrier.createdAt,
+                  humanTurnSenderLabel(carrier),
+                  messageTimeZoneFromTurnMetadata(carrier.metadata),
+                ),
+              ),
+            },
+            "item",
+            "itemCodecVersion",
+          ),
+        ),
+      );
+      await tx
+        .update(schema.sessionTurns)
+        .set({
+          status: "superseded",
+          version: sql`${schema.sessionTurns.version} + 1`,
+          finishedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessionTurns.workspaceId, input.workspaceId),
+            eq(schema.sessionTurns.sessionId, input.sessionId),
+            inArray(
+              schema.sessionTurns.id,
+              carriers.map((carrier) => carrier.id),
+            ),
+          ),
+        );
+      // The receipt of a message merged into another turn before it started
+      // (as at claim), so existing readers already show it in place.
+      const events: SessionEventInsertWithPayload[] = carriers.map((carrier, index) => ({
+        accountId: session.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: carrier.id,
+        sequence: session.lastSequence + index + 1,
+        type: "turn.superseded",
+        payload: {
+          reason: "steer",
+          targetTurnId: input.turnId,
+          beforeAttempt: true,
+          delivery: TURN_ADDITION_DELIVERY,
+        },
+        occurredAt: now,
+      }));
+      const inserted = await tx
+        .insert(schema.sessionEvents)
+        .values(withLosslessContentWriteVersion(events, "payload", "payloadCodecVersion"))
+        .returning({ id: schema.sessionEvents.id });
+      await tx
+        .update(schema.sessions)
+        .set({
+          queueVersion: session.queueVersion + 1,
+          lastSequence: session.lastSequence + events.length,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessions.workspaceId, input.workspaceId),
+            eq(schema.sessions.id, input.sessionId),
+          ),
+        );
+      return {
+        absorbed: carriers.length,
+        fenced: false,
+        eventIds: inserted.map((row) => row.id),
+      };
+    },
+  );
+}
+
 /** The single predicate for a Steer waiting for a running turn's next model step. */
 async function pendingSteerExists(
   db: Database,
@@ -56311,6 +56496,31 @@ async function acquireLeaseOnce(
           };
         }
         const existingSnapshot = warmBillingSnapshot(row);
+        // A live box on a removed backend (OpenSandbox) can no longer be
+        // reached by this deployment. Hand it over like an image rotation:
+        // fence this arrival and expire the lease so the reaper settles it
+        // (its provider is missing) and the next arrival restores the saved
+        // /workspace on the current backend.
+        if (
+          row.backend !== backend &&
+          liveness !== "cold" &&
+          isRetiredSandboxBackend(row.backend)
+        ) {
+          const rotating = await tx.execute<LeaseRow>(sql`
+          update sandbox_leases set
+            rotation_requested_at = coalesce(rotation_requested_at, now()),
+            rotation_reason = coalesce(rotation_reason, 'operator'),
+            expires_at = least(expires_at, now()),
+            updated_at = now()
+          where id = ${row.id}
+          returning *
+        `);
+          return {
+            role: "fenced" as const,
+            reason: "rotation_in_progress" as const,
+            lease: mapLeaseRow(rotating[0] ?? row),
+          };
+        }
         // The accepted session route selects a replacement backend, not the
         // backend label of a box that was drained before a deployment move.
         // Never retarget an existing instance or an outcome-unknown create.
@@ -69046,6 +69256,42 @@ async function sessionMayAwaitQuiescence(
   return row?.possible === true;
 }
 
+/**
+ * False when the session has no closed, unquiesced attempt among its
+ * quiescence candidates, or when `sessionMayAwaitQuiescenceSql` is false.
+ * `nextSessionAttemptAwaitingQuiescence` can only return a closed, unquiesced
+ * candidate that awaits its receipt, and each test is necessary for that, so a
+ * false answer gives the same result without its exact query.
+ *
+ * The closed-attempt test is added there because a workspace mutation is
+ * settled while its own admission is still unsettled: that admission makes the
+ * session's running attempt a pending writer, so the writer test alone was true
+ * on every settlement and every shell command paid the exact query's planning
+ * cost (tens of milliseconds under row security). A running attempt is not
+ * closed, so it no longer passes. Closed attempts without writers,
+ * interruptions or recovery debt still skip the exact query, as before.
+ */
+export async function sessionMayHaveClosedAttemptAwaitingQuiescence(
+  db: Database,
+  scope: { workspaceId: string; sessionId: string },
+): Promise<boolean> {
+  const [row] = await db.execute<{ possible: boolean }>(sql`
+    select case
+      when exists (
+        select 1
+        from ${sessionQuiescenceCandidateAttemptIdsSql(scope)} as candidate(id)
+        join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
+        where closed_attempt.workspace_id = ${scope.workspaceId}
+          and closed_attempt.session_id = ${scope.sessionId}
+          and closed_attempt.state = 'closed'
+          and closed_attempt.quiesced_at is null
+      ) then ${sessionMayAwaitQuiescenceSql(scope)}
+      else false
+    end as possible
+  `);
+  return row?.possible === true;
+}
+
 /** True while an exact closed attempt still owns the physical-quiescence gate.
  * Both user control interruptions and activity-owned recoverable shutdowns use
  * this predicate so wake delivery cannot turn an unfinished writer drain into
@@ -72201,6 +72447,91 @@ export type WorkspaceArchiveCaptureClaim = {
    * or release/re-arm. */
   publishedAt: Date | null;
 };
+
+/**
+ * Whether a box on a removed sandbox backend (OpenSandbox) may still be running
+ * work whose outcome is not settled. Opengeni can no longer reach such a box,
+ * so being unable to find it proves nothing: an older worker kept renewing its
+ * TTL while a holder of the lease heartbeated, and the box can outlive the
+ * last renewal by up to `maxLifetimeMs`. Until that bound passes on the
+ * database clock, its open requests, supervised commands and terminals must
+ * stay unsettled. A lease with none of them has nothing that could be settled
+ * wrongly. The bound is measured from the latest holder change or heartbeat,
+ * which is never earlier than the last renewal, plus a grace for a renewal
+ * still in flight.
+ */
+export async function retiredSandboxBoxMayStillRunWriters(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    expectedEpoch: number;
+    expectedInstanceId: string;
+    maxLifetimeMs: number;
+  },
+): Promise<{ mayStillRun: boolean; writers: boolean; mayRunUntil: Date | null }> {
+  const boundMs = Math.max(0, Math.trunc(input.maxLifetimeMs)) + PROVIDER_CREATE_DEADLINE_GRACE_MS;
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const rows = await scopedDb.execute<{
+        writers: boolean;
+        may_run_until: Date | string | null;
+        may_still_run: boolean | null;
+      }>(sql`
+        with lease as (
+          select l.*,
+            greatest(
+              l.holders_changed_at,
+              l.provider_created_at,
+              (select max(h.last_heartbeat_at) from sandbox_lease_holders h where h.lease_id = l.id)
+            ) + (${boundMs}::bigint * interval '1 millisecond') as may_run_until
+          from sandbox_leases l
+          where l.account_id = ${input.accountId}
+            and l.workspace_id = ${input.workspaceId}
+            and l.sandbox_group_id = ${input.sandboxGroupId}
+            and l.lease_epoch = ${input.expectedEpoch}
+            and l.instance_id = ${input.expectedInstanceId}
+        )
+        select
+          (
+            coalesce(cardinality(lease.unobservable_command_drain_ids), 0) > 0
+            or lease.untracked_writer_since is not null
+            or exists (
+              select 1 from sandbox_retained_processes p
+              where p.lease_id = lease.id and p.lease_epoch = lease.lease_epoch
+                and p.provider_instance_id = lease.instance_id and p.state = 'active'
+            )
+            or exists (
+              select 1 from sandbox_workspace_mutation_admissions a
+              where a.lease_id = lease.id and a.lease_epoch = lease.lease_epoch
+                and a.provider_instance_id = lease.instance_id and a.settled_at is null
+            )
+            or exists (
+              select 1 from sandbox_pty_sessions t
+              where t.lease_id = lease.id and t.lease_epoch = lease.lease_epoch
+                and t.provider_instance_id = lease.instance_id and t.status = 'open'
+            )
+          ) as writers,
+          lease.may_run_until,
+          coalesce(lease.may_run_until > now(), true) as may_still_run
+        from lease
+      `);
+      const row = rows[0];
+      // A changed lease is decided by the caller's own fenced commit.
+      if (!row) return { mayStillRun: false, writers: false, mayRunUntil: null };
+      return {
+        writers: row.writers === true,
+        mayStillRun: row.writers === true && row.may_still_run !== false,
+        mayRunUntil: timestampIso(row.may_run_until)
+          ? new Date(timestampIso(row.may_run_until)!)
+          : null,
+      };
+    },
+  );
+}
 
 /** Read the authoritative takeover clock for one exact unpublished capture.
  * Provider recovery must never compare a Postgres deadline with an application
@@ -92303,7 +92634,9 @@ async function nextSessionAttemptAwaitingQuiescence(
 ): Promise<{
   attemptId: string;
 } | null> {
-  if (!(await sessionMayAwaitQuiescence(db, { workspaceId, sessionId }))) return null;
+  if (!(await sessionMayHaveClosedAttemptAwaitingQuiescence(db, { workspaceId, sessionId }))) {
+    return null;
+  }
   const [row] = await db
     .select({
       attemptId: schema.sessionTurnAttempts.id,

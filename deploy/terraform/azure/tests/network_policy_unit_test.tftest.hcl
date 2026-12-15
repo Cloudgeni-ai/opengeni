@@ -1,7 +1,7 @@
 # The network policy engine is opt-in. Unset must stay out of the cluster's
 # network profile so an existing cluster is never reimaged or replaced by a
-# default; set, it must reach AKS, because without an engine the sandbox
-# egress NetworkPolicy is not enforced.
+# default; set, it must reach AKS, because without an engine no Kubernetes
+# NetworkPolicy is enforced.
 mock_provider "azurerm" {
   override_during = plan
 
