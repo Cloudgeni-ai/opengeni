@@ -35,6 +35,11 @@ export function fastTruncateOutput(
     return { text: output };
   }
   const maxBytes = Math.max(0, maxOutputTokens) * APPROX_BYTES_PER_TOKEN;
+  // Tool schemas only allow whole token counts; anything else (NaN) keeps the
+  // SDK's exact behavior rather than this byte arithmetic.
+  if (!Number.isFinite(maxBytes)) {
+    return sdkTruncateOutput(output, maxOutputTokens);
+  }
   // Cheap exits: UTF-8 is at most 3 bytes per UTF-16 code unit.
   if (output.length * 3 <= maxBytes) {
     return { text: output };
