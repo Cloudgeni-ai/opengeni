@@ -78,14 +78,16 @@ test("a failed attempt at a release newer than the target no longer reads as a f
 });
 
 test("whole-app update bootstrap gate admits fixed Mac builds and preserves other platforms", () => {
+  const blocked = (os: "macos" | "windows" | "linux", agentVersion: string | null) =>
+    machineUpdateBlockedReason({ os, agentVersion, agentCapabilities: {} });
   for (const version of [null, "development", "0.1.27", "0.1.28", "0.1.29-beta.1"]) {
-    expect(machineUpdateBlockedReason("macos", version)).toContain("official Mac installer");
+    expect(blocked("macos", version)).toContain("official Mac installer");
   }
   for (const version of ["0.1.29", "0.1.30", "0.2.0", "1.0.0"]) {
-    expect(machineUpdateBlockedReason("macos", version)).toBeNull();
+    expect(blocked("macos", version)).toBeNull();
   }
-  expect(machineUpdateBlockedReason("linux", "0.1.27")).toBeNull();
-  expect(machineUpdateBlockedReason("windows", "0.1.27")).toBeNull();
+  expect(blocked("linux", "0.1.27")).toBeNull();
+  expect(blocked("windows", "0.1.27")).toBeNull();
 });
 
 // Track started ingestion consumers so afterEach can unsubscribe them (each test
