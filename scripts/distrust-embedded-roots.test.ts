@@ -177,7 +177,8 @@ test("every published server image trusts the current Debian store, not its base
   }
   expect(stages.get("trust-store")?.body).toContain(
     "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store\n" +
-      "RUN apt-get update \\\n" +
+      "RUN --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \\\n" +
+      "  sh /run/opengeni-debian-archives/apt-update-current.sh /var/lib/apt/lists /run/opengeni-debian-archives -- apt-get update \\\n" +
       "  && apt-get install -y --no-install-recommends ca-certificates \\\n",
   );
   const trustStore =
