@@ -159,7 +159,10 @@ const CALENDAR_CADENCE_FREQUENCIES: ReadonlySet<string> = new Set(["daily", "wee
 const MONTHLY_SCHEDULE_UNSUPPORTED =
   "A monthly schedule can't be set up yet. Choose a weekly or daily one.";
 
-function hasDaysOfMonth(trigger: Record<string, unknown>): boolean {
+/** A monthly setup: its saved choice, or the trigger sent with a day of month. */
+function monthlySetupTrigger(choice: AgentSetupChoice, trigger: Record<string, unknown>): boolean {
+  const cadence = choice.when.kind === "schedule" ? choice.when.cadence : null;
+  if ((cadence?.rule as { frequency?: unknown } | undefined)?.frequency === "monthly") return true;
   const schedule = trigger.schedule;
   return (
     typeof schedule === "object" &&
@@ -1231,7 +1234,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     let triggerError: { message: string; code?: string } | null = null;
     let trigger: SetupTrigger | null | undefined;
     const triggerRequest = choice.when.kind !== "manual" ? request.trigger : null;
-    if (triggerRequest && hasDaysOfMonth(triggerRequest)) {
+    if (triggerRequest && monthlySetupTrigger(choice, triggerRequest)) {
       // Nothing is saved: it would run every day.
       triggerError = { message: MONTHLY_SCHEDULE_UNSUPPORTED, code: "validation_failed" };
     } else if (triggerRequest) {
