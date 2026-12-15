@@ -244,7 +244,11 @@ describe("Git without access to a github.com repository", () => {
     }
     // Git matches a repository- or owner-scoped helper against the remote's
     // whole URL, but sends no path by default (credential.useHttpPath off).
-    for (const context of ["https://github.com/acme/private.git", "https://github.com/acme"]) {
+    for (const context of [
+      "https://github.com/acme/private.git",
+      "https://github.com/acme",
+      "https://github.com./",
+    ]) {
       const matching = join(scoped.root, "path.gitconfig");
       writeFileSync(
         matching,
