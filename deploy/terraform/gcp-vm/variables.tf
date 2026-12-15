@@ -183,6 +183,22 @@ variable "huge_pages_percent" {
   default     = 85
 }
 
+variable "host_args" {
+  description = "Further compute-host serve flags for every host, including the stack machine's own with opengeni_vm_runs_sandboxes, space separated: --reach, --offer, --block and --dns, such as --reach api.internal.example.com:443 for each private destination sandboxes may open, like a Private Service Connect endpoint or an internal load balancer (compute/docs/operations.md, Network). A host resolves a --reach name with its own resolver when its agent starts, so Cloud DNS private zones visible to the VPC work. Flags the install already sets (--memory-profile, --network, --root, --store, --fleet-*, ...) are refused, since a repeated one stops the agent."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9 ._:,=/@+-]*$", var.host_args))
+    error_message = "host_args may only contain letters, digits, spaces and ._:,=/@+- (no quotes or shell characters)."
+  }
+
+  validation {
+    condition     = !can(regex("(^|\\s)--(socket|root|firecracker|jailer|kernel|base-image|guest|store|restore-notice-port|template-ready-port|network|memory-profile|fleet-[a-z-]+)(\\s|=|$)", var.host_args))
+    error_message = "host_args may not repeat a flag the install already sets (--memory-profile, --network, --root, --store, --fleet-* and the like); the agent would not start."
+  }
+}
+
 variable "host_bundle" {
   description = "The compute host bundle (compute-host-<version>-x86_64-linux.tar.gz from the compute release workflow): a local file uploaded to the bucket, and its SHA-256."
   type = object({

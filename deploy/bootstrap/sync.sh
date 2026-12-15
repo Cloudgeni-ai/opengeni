@@ -89,6 +89,10 @@ for role in "${roles[@]}"; do
     printf '[sync %s] applying %s %s\n' "$(date -u +%T)" "$script_key" "${sum:0:12}"
     { echo '#!/bin/bash'; cat "$d/env.new" "$d/script.new"; } >"$d/run.sh.new"
     mv "$d/run.sh.new" "$d/run.sh"
+    # Nothing counts as applied until this install succeeds: one that fails
+    # may already have written its settings, so going back to the earlier
+    # ones has to install them again, not refresh.
+    rm -f "$d/applied"
     if bash "$d/run.sh"; then
       echo "$sum" >"$d/applied"
       printf '[sync %s] applied %s %s\n' "$(date -u +%T)" "$script_key" "${sum:0:12}"
