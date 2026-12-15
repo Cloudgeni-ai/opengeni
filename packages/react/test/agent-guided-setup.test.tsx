@@ -3590,6 +3590,60 @@ test("a review edit made while the chat saved only its plan is kept, once, and s
   expect(sent).toEqual([]);
 });
 
+test("an approval set back to Block clears a plan that may count on it; loosening one keeps it", async () => {
+  const MERGE = "[data-review-rule='github.com:merge_pull_request,pull_request_merge']";
+  const ASK = {
+    ...WEEKLY,
+    approvals: [
+      { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+      { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
+    ],
+  };
+  // Tightened: Ask first back to its own Block takes access away.
+  {
+    const { container, server, sent, updates } = await reviewWithPlan(ASK, "Merge when green");
+    await choose(container.querySelector<HTMLElement>(MERGE)!, "Ask first", "Block");
+    await flush();
+    expect(updates()).toEqual([expect.objectContaining({ expectedRevision: 1, plan: null })]);
+    expect((server.state.choice as { approvals: unknown[] }).approvals).toEqual([]);
+    expect(server.state.plan).toBeNull();
+    expect(container.querySelector("[data-review-plan]")).toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/^Changed: .*Update its plan to fit\.$/u);
+    container.remove();
+  }
+  // Loosened: Block to Ask first takes nothing away. The plan stays and the
+  // chat isn't asked for another.
+  {
+    const { container, server, sent, updates } = await reviewWithPlan(WEEKLY, "Merge when green");
+    await choose(container.querySelector<HTMLElement>(MERGE)!, "Block", "Ask first");
+    await flush();
+    expect(updates()).toHaveLength(1);
+    expect("plan" in updates()[0]!).toBe(false);
+    expect(server.state.plan).toBe("Merge when green");
+    expect(sent).toEqual([]);
+    container.remove();
+  }
+  // Tightened while the chat saved its first plan: that plan goes too, and
+  // the chat is asked for one that fits.
+  {
+    const { container, server, sent, updates } = await reviewWithPlan(ASK, null);
+    server.state.plan = "Merge when green";
+    server.state.revision = 2;
+    await choose(container.querySelector<HTMLElement>(MERGE)!, "Ask first", "Block");
+    await flush();
+    expect(updates().map((update) => [update.expectedRevision, update.plan])).toEqual([
+      [1, null],
+      [2, null],
+    ]);
+    expect(server.state.plan).toBeNull();
+    expect((server.state.choice as { approvals: unknown[] }).approvals).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/^Changed: .*Update its plan to fit\.$/u);
+    container.remove();
+  }
+});
+
 test("a review edit made while another view changed the choice isn't retried", async () => {
   const { container, server, updates } = await reviewWithPlan();
   // Another view changed the choice itself (the plan too, or not).

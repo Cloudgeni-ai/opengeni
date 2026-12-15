@@ -1059,18 +1059,20 @@ function AgentSetupReviewBody({
     return saveAndTell(next, "the change", { onSaved: () => setEditing(false) });
   }
 
-  const save = (next: AgentSetupChoice, what: string) =>
+  // A change made in the review (a repository, an approval) just saves.
+  // One that takes access away clears a plan that may count on it and asks
+  // the chat for one that fits.
+  const save = (next: AgentSetupChoice, what: string) => {
+    if (agentSetupRemovesAccess(choice, next)) {
+      void saveAndTell(next, what, { onlyIfPlanCleared: true });
+      return;
+    }
     void saveChoice(next).catch((failure) =>
       toast.error(`Couldn't save ${what}`, { description: userErrorText(failure) }),
     );
-  // Adding a repository just saves. Taking one away from a plan that may
-  // name it clears that plan and asks the chat for one that fits.
-  const saveRepositories = (next: AgentRepository[]) => {
-    const changed = { ...choice, repositories: next };
-    if (agentSetupRemovesAccess(choice, changed))
-      void saveAndTell(changed, "the repositories", { onlyIfPlanCleared: true });
-    else save(changed, "the repositories");
   };
+  const saveRepositories = (next: AgentRepository[]) =>
+    save({ ...choice, repositories: next }, "the repositories");
 
   /**
    * A Turn on the server refused before adding anything: a change from

@@ -91,7 +91,14 @@ const choice = {
   repositories: [],
   // `scope=`: what an older setup saved to look at.
   scope: params.get("scope"),
-  approvals: [],
+  // `approvals=ask`: both GitHub merge tools loosened to Ask first.
+  approvals:
+    params.get("approvals") === "ask"
+      ? [
+          { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+          { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
+        ]
+      : [],
   posts: null,
 };
 

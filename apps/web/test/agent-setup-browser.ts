@@ -188,6 +188,94 @@ try {
     await page.context().close();
   }
 
+  // An approval set back to Block with the real selector clears a plan that
+  // may count on it in the same save and asks the chat for one that fits.
+  const MERGE_RULE = "[data-review-rule='github.com:merge_pull_request,pull_request_merge']";
+  const approvalSaves = (page: Page) =>
+    page.evaluate(() =>
+      (window as unknown as { __setupCalls: unknown[][] }).__setupCalls
+        .filter((call) => call[0] === "updateAgentSetup")
+        .map((call) => {
+          const request = call[1] as { plan?: unknown; choice?: { approvals: unknown[] } };
+          return `${"plan" in request ? String(request.plan) : "-"}:${request.choice?.approvals.length ?? "-"}`;
+        }),
+    );
+  const pick = async (page: Page, option: RegExp) => {
+    await page.locator(MERGE_RULE).locator("[role='combobox']").click();
+    await page.locator("[role='option']").filter({ hasText: option }).first().click();
+  };
+  for (const [theme, width] of [
+    ["light", 1280],
+    ["light", 390],
+    ["dark", 1280],
+    ["dark", 390],
+  ] as const) {
+    const label = `approval ${width} ${theme}`;
+    const page = await open(
+      `view=review&approvals=ask&plan=${encodeURIComponent(PLAN)}&theme=${theme}`,
+      width,
+    );
+    await page.locator("[data-review-plan]").waitFor();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await page.screenshot({
+      path: `${output}/approval-block-before-${width}-${theme}.png`,
+      fullPage: true,
+    });
+    await pick(page, /^Block/);
+    await page
+      .locator("[data-review-plan]")
+      .waitFor({ state: "detached", timeout: 5000 })
+      .catch(() => undefined);
+    check(
+      (await approvalSaves(page)).join(",") === "null:0",
+      `${label}: Block saves the choice and clears the plan in one save`,
+    );
+    check(
+      (await page.locator("[data-review-plan]").count()) === 0,
+      `${label}: the plan no longer shows`,
+    );
+    const told = await page.evaluate(() => (window as unknown as { __sent: string[] }).__sent);
+    check(
+      told.length === 1 &&
+        told[0]!.startsWith("Changed: ") &&
+        told[0]!.endsWith("Update its plan to fit."),
+      `${label}: the chat is asked for a plan that fits`,
+    );
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await page.screenshot({
+      path: `${output}/approval-block-after-${width}-${theme}.png`,
+      fullPage: true,
+    });
+    await page.context().close();
+  }
+  // Loosening one takes nothing away: the plan stays and the chat hears nothing.
+  {
+    const page = await open(`view=review&plan=${encodeURIComponent(PLAN)}`, 1280);
+    await page.locator("[data-review-plan]").waitFor();
+    await pick(page, /^Ask first/);
+    await page
+      .waitForFunction(
+        () =>
+          (window as unknown as { __setupCalls: unknown[][] }).__setupCalls.some(
+            (call) => call[0] === "updateAgentSetup",
+          ),
+        undefined,
+        { timeout: 5000 },
+      )
+      .catch(() => undefined);
+    await page.waitForTimeout(300);
+    const told = await page.evaluate(() => (window as unknown as { __sent: string[] }).__sent);
+    check(
+      (await approvalSaves(page)).join(",") === "-:2" &&
+        (await page.locator("[data-review-plan]").count()) === 1 &&
+        told.length === 0,
+      "approval loosened: saved, the plan stays and the chat isn't asked for another",
+    );
+    await page.context().close();
+  }
+
   // An older setup's scope shows with the plan, and Remove takes it out before Turn on.
   for (const width of [900, 390]) {
     const page = await open(
