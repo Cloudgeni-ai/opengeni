@@ -181,8 +181,8 @@ export async function parkScheduledTaskScheduleReconciliation(
 /**
  * Park a task's entry, adding one if none is left: for a change the
  * scheduler rejected only because of a schedule saved before it (a pause or a
- * rename of a task whose schedule it already rejected). An entry it already
- * had keeps its age, so its back-off goes on.
+ * rename of a task whose schedule it already rejected). The save itself
+ * queued the entry again, so its back-off starts again at a day.
  */
 export async function parkScheduledTaskScheduleReconciliationOfTask(
   db: Database,

@@ -150,12 +150,24 @@ import { postSlackAgentIntro, slackAgentChannelList } from "./slack-agents";
 type Home = { accountId: string; workspaceId: string };
 
 /** A setup cadence's rules the review writes as a calendar schedule, in its time zone. */
-const CALENDAR_CADENCE_FREQUENCIES: ReadonlySet<string> = new Set([
-  "daily",
-  "weekdays",
-  "weekly",
-  "monthly",
-]);
+const CALENDAR_CADENCE_FREQUENCIES: ReadonlySet<string> = new Set(["daily", "weekdays", "weekly"]);
+
+/**
+ * A scheduled task's calendar schedule has no day of month yet, so a monthly
+ * cadence would be saved without its day and run every day: refused instead.
+ */
+const MONTHLY_SCHEDULE_UNSUPPORTED =
+  "A monthly schedule can't be set up yet. Choose a weekly or daily one.";
+
+function hasDaysOfMonth(trigger: Record<string, unknown>): boolean {
+  const schedule = trigger.schedule;
+  return (
+    typeof schedule === "object" &&
+    schedule !== null &&
+    (schedule as Record<string, unknown>).type === "calendar" &&
+    (schedule as Record<string, unknown>).daysOfMonth !== undefined
+  );
+}
 
 type RequestContext = {
   access: AccessGrantAuthorization;
@@ -1039,6 +1051,13 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     // scheduler reads no time zone for the others.
     const cadence = choice.when.kind === "schedule" ? choice.when.cadence : null;
     const rule = cadence?.rule as { frequency?: unknown } | null | undefined;
+    if (request.choice && cadence && rule?.frequency === "monthly") {
+      throw new ApiHttpError(422, {
+        code: "validation_failed",
+        message: MONTHLY_SCHEDULE_UNSUPPORTED,
+        retryable: false,
+      });
+    }
     if (request.choice && cadence && CALENDAR_CADENCE_FREQUENCIES.has(rule?.frequency as string)) {
       const timeZone = cadence.timeZone;
       const problem = typeof timeZone === "string" ? scheduledTaskTimeZoneProblem(timeZone) : null;
@@ -1212,7 +1231,10 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     let triggerError: { message: string; code?: string } | null = null;
     let trigger: SetupTrigger | null | undefined;
     const triggerRequest = choice.when.kind !== "manual" ? request.trigger : null;
-    if (triggerRequest) {
+    if (triggerRequest && hasDaysOfMonth(triggerRequest)) {
+      // Nothing is saved: it would run every day.
+      triggerError = { message: MONTHLY_SCHEDULE_UNSUPPORTED, code: "validation_failed" };
+    } else if (triggerRequest) {
       ({ trigger, triggerCreated, triggerError } = await addSetupTrigger(c, context, {
         taskId: agentSetupTriggerTaskId(sessionId, record.triggerAttempt),
         request: agentSetupTriggerRequest(triggerRequest, { agent, sessionId, choice }),
