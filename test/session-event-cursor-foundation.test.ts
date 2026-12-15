@@ -39,16 +39,22 @@ describe("session event cursor foundation", () => {
     // session re-read, then the turn and attempt locks.
     const cursorBatchFrom = helper.indexOf("const lockCursors = () =>");
     expect(cursorBatchFrom).toBeGreaterThan(sessionLock);
-    const [cursors, reread, turns, attempts] = batchOrder(helper, cursorBatchFrom, [
+    // The open-interruption probe must follow the attempt lock: Steer and Pause
+    // insert their interruption while holding the turn and attempt locks, so
+    // only a probe sent after the attempt lock sees one that just committed.
+    expect(helperTable(helper, "readPendingInterruption")).toBe("sessionAttemptInterruptions");
+    const [cursors, reread, turns, attempts, probe] = batchOrder(helper, cursorBatchFrom, [
       "lockCursors",
       "rereadSessions",
       "lockTurns",
       "lockAttempts",
+      "readPendingInterruption",
     ]);
     expect(cursors).toBeGreaterThanOrEqual(0);
     expect(reread).toBeGreaterThan(cursors!);
     expect(turns).toBeGreaterThan(reread!);
     expect(attempts).toBeGreaterThan(turns!);
+    expect(probe).toBeGreaterThan(attempts!);
     expect(helper).toContain("cursor.lastSequence < session.lastSequence");
     expect(helper).toContain("lastSequence: cursor.lastSequence");
     expect(helper).toContain("Session event cursor is behind session projection");
@@ -61,12 +67,14 @@ describe("session event cursor foundation", () => {
     const admission = helper.slice(admissionStart, cursorBatchFrom);
     expect(admission).not.toContain("sessionEventCursors");
     expect(admission).not.toContain("lockCursors");
-    const [admissionTurns, admissionAttempts] = batchOrder(helper, admissionStart, [
+    const [admissionTurns, admissionAttempts, admissionProbe] = batchOrder(helper, admissionStart, [
       "lockTurns",
       "lockAttempts",
+      "readPendingInterruption",
     ]);
     expect(admissionTurns).toBeGreaterThanOrEqual(0);
     expect(admissionAttempts).toBeGreaterThan(admissionTurns!);
+    expect(admissionProbe).toBeGreaterThan(admissionAttempts!);
     expect(admission).toContain("cursors: []");
   });
 });
