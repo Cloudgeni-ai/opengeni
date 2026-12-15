@@ -684,6 +684,7 @@ test("walk and rank statements choose their candidates once, however many chats 
   const statements = [
     {
       name: "search_walk_plan",
+      cte: "CTE chosen",
       query: dialect.sqlToQuery(
         walkChunkSql(planWorkspaceId, {
           ranges: [{ sessionId: long, lo: 1, hi: 2_147_483_647 }],
@@ -694,6 +695,7 @@ test("walk and rank statements choose their candidates once, however many chats 
     },
     {
       name: "search_rank_plan",
+      cte: "CTE ranked",
       query: dialect.sqlToQuery(
         rankCandidatesSql(planWorkspaceId, [], {
           candidates: { sessionIds: [long], sequences: [1], encoded: [false] },
@@ -709,7 +711,7 @@ test("walk and rank statements choose their candidates once, however many chats 
   const literal = (value: unknown) =>
     typeof value === "number" ? String(value) : `'${String(value).replaceAll("'", "''")}'`;
   for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
-    for (const { name, query } of statements) {
+    for (const { name, cte, query } of statements) {
       await withWorkspaceSubjectRls(client.db, planWorkspaceId, planSubjectId, async (tx) => {
         await tx.execute(sql`select pg_catalog.set_config('opengeni.session_message_search_pattern',
           ${sessionMessagePostgresPattern("never-present-token")}, true)`);
@@ -726,31 +728,41 @@ test("walk and rank statements choose their candidates once, however many chats 
           );
           plan = rows[0]?.["QUERY PLAN"];
           // Every read of the candidate list or of the search texts runs once:
-          // the statement names one candidate (one chunk range).
-          const reads: Record<string, unknown>[] = [];
-          const walk = (value: unknown): void => {
+          // the statement names one candidate (one chunk range). Each read
+          // sits inside the materialized CTE, so no later rescan repeats it.
+          const reads: { node: Record<string, unknown>; inCte: boolean }[] = [];
+          const walk = (value: unknown, inCte: boolean): void => {
             if (Array.isArray(value)) {
-              value.forEach(walk);
+              for (const item of value) walk(item, inCte);
               return;
             }
             if (!value || typeof value !== "object") return;
             const node = value as Record<string, unknown>;
+            const within = inCte || node["Subplan Name"] === cte;
             if (
               (node["Node Type"] === "Function Scan" &&
                 (node["Alias"] === "chunk" || node["Alias"] === "candidate")) ||
               node["Relation Name"] === "session_message_search_texts"
             )
-              reads.push(node);
-            Object.values(node).forEach(walk);
+              reads.push({ node, inCte: within });
+            for (const child of Object.values(node)) walk(child, within);
           };
-          walk(plan);
+          walk(plan, false);
           expect(reads.length).toBeGreaterThan(0);
-          for (const node of reads) expect(node["Actual Loops"]).toBe(1);
+          for (const read of reads) {
+            expect(read.inCte).toBe(true);
+            expect(read.node["Actual Loops"]).toBe(1);
+          }
         } catch (error) {
-          console.error("session-search plan failure", JSON.stringify({ mode, name, plan }));
+          console.error(
+            "session-search plan failure",
+            JSON.stringify({ mode, name, error: String(error), plan }),
+          );
           throw error;
         } finally {
-          await tx.execute(sql.raw(`deallocate ${name}`));
+          // Best effort: after a failed statement the transaction is aborted,
+          // and the deallocate error must not hide the real one.
+          await tx.execute(sql.raw(`deallocate ${name}`)).catch(() => undefined);
         }
       });
     }
