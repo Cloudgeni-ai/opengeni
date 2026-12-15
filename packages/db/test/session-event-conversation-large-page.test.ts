@@ -147,7 +147,8 @@ const planBlocks = (plan: Plan): number => plan["Shared Hit Blocks"] + plan["Sha
 
 /** Every node that touched a block, indented by depth, with its own and total blocks. */
 function planBreakdown(plan: Plan, depth = 0): string[] {
-  const own = planBlocks(plan) - (plan.Plans ?? []).reduce((sum, child) => sum + planBlocks(child), 0);
+  const own =
+    planBlocks(plan) - (plan.Plans ?? []).reduce((sum, child) => sum + planBlocks(child), 0);
   const name = [
     plan["Node Type"],
     plan["Relation Name"] && `on ${plan["Relation Name"]}`,
@@ -276,7 +277,8 @@ test("a backward conversation page costs the rows it returns, not the steps it s
           const root = plan.Plan as Plan;
           const blocks = planBlocks(root);
           // Choosing the rows costs about 2.5 blocks per returned row and
-          // assembling the page about 10 more (measured ~3,200 in total).
+          // assembling the page about 10 more (measured 3,200 to 4,000 in
+          // total, depending on how the planner reads sessions).
           // Walking the sequence index past the skipped steps cost over 70
           // blocks per returned row.
           const budget = 24 * PAGE;
