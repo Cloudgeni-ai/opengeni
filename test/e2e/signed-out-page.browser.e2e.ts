@@ -121,6 +121,18 @@ describe("signed-out homepage on the real app route", () => {
     );
   }
 
+  async function expectCenteredColumns(page: Page) {
+    await page.evaluate(() => document.fonts.ready);
+    const content = page.locator("div[data-signed-out-column]").first();
+    const bounds = (await content.boundingBox())!;
+    const columns = content.locator(":scope > div > *");
+    expect(await columns.count()).toBe(2);
+    for (const column of await columns.all()) {
+      const box = (await column.boundingBox())!;
+      expect(box.y + box.height / 2).toBeCloseTo(bounds.y + bounds.height / 2, 0);
+    }
+  }
+
   // Where the pitch sits; it must not move when the form changes.
   async function pitchBox(page: Page) {
     const heading = (await signedOutHeading(page).boundingBox())!;
@@ -159,6 +171,7 @@ describe("signed-out homepage on the real app route", () => {
       expect(await page.getByText("One workspace").count()).toBe(0);
       // Switching tabs, by mouse or keyboard, changes only the form.
       await page.setViewportSize({ width: 1440, height: 900 });
+      await expectCenteredColumns(page);
       const signInPitch = await pitchBox(page);
       const tabs = page.locator("main div.grid.grid-cols-2 > button");
       await tabs.filter({ hasText: /^Sign up$/ }).click();
@@ -318,6 +331,7 @@ describe("signed-out homepage on the real app route", () => {
       await page.getByRole("button", { name: "Continue with email", exact: true }).waitFor();
       expect(await page.locator("h1").count()).toBe(1);
       expect(await page.locator("main ul li").count()).toBe(3);
+      await expectCenteredColumns(page);
       const signInPitch = await pitchBox(page);
       await page.getByRole("button", { name: "Create an account", exact: true }).click();
       await page.getByLabel("Name", { exact: true }).waitFor();

@@ -136,7 +136,7 @@ export function SignedOutPage({
         <header
           data-signed-out-column
           data-window-drag
-          className="mx-auto flex w-full max-w-[1040px] items-center justify-between gap-4 px-4 py-6 min-[721px]:px-10"
+          className="mx-auto flex w-full max-w-[1040px] items-center justify-between gap-4 px-4 py-6 min-[721px]:h-20 min-[721px]:px-10"
         >
           <div className="flex items-center gap-2.5 text-fg">
             <WordmarkMark className="w-[31px]" tileClassName="size-8" />
@@ -148,10 +148,15 @@ export function SignedOutPage({
         </header>
         <div
           data-signed-out-column
-          className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col px-4 py-8 min-[721px]:px-10 min-[721px]:py-14"
+          className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col px-4 py-8 min-[721px]:px-10"
         >
-          <div className="grid items-start gap-10 min-[721px]:grid-cols-[minmax(0,1fr)_minmax(0,390px)] min-[721px]:gap-16">
-            <section aria-labelledby="signed-out-heading" className="min-w-0">
+          <div className="grid items-center gap-10 min-[721px]:flex-auto min-[721px]:grid-cols-[minmax(0,1fr)_minmax(0,390px)] min-[721px]:gap-16">
+            {/* Keep the pitch in the first screen when a taller form needs to scroll.
+                Reserve the header and the two 2rem content insets. */}
+            <section
+              aria-labelledby="signed-out-heading"
+              className="min-w-0 min-[721px]:flex min-[721px]:h-full min-[721px]:max-h-[calc(100dvh-9rem)] min-[721px]:min-h-min min-[721px]:flex-col min-[721px]:justify-center min-[721px]:self-start"
+            >
               <h1
                 id="signed-out-heading"
                 className={cn(
