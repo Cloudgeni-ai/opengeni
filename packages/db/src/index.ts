@@ -92299,6 +92299,7 @@ async function nextSessionAttemptAwaitingQuiescence(
   workspaceId: string,
   sessionId: string,
   writerMode: "physical" | "inference" = "physical",
+  excludeAttemptId?: string,
 ): Promise<{
   attemptId: string;
 } | null> {
@@ -92314,6 +92315,7 @@ async function nextSessionAttemptAwaitingQuiescence(
         eq(schema.sessionTurnAttempts.sessionId, sessionId),
         eq(schema.sessionTurnAttempts.state, "closed"),
         isNull(schema.sessionTurnAttempts.quiescedAt),
+        excludeAttemptId ? ne(schema.sessionTurnAttempts.id, excludeAttemptId) : undefined,
         // Only rows that can satisfy the predicate below; without this every
         // closed attempt in the session's history runs its subqueries.
         sql`${schema.sessionTurnAttempts.id} in ${sessionQuiescenceCandidateAttemptIdsSql({
@@ -92639,6 +92641,142 @@ async function pendingSystemUpdateWakeClassesTx(
     else immediate = true;
   }
   return { immediate, deferred, command };
+}
+
+/**
+ * Whether a session workflow acting on this peek starts a turn: runnable work,
+ * an answered approval, an input wait whose deadline passed (its timeout is
+ * the next turn), or a deadline-bound approval wait whose deadline passed (the
+ * workflow expires it, and the expiry answer resumes the turn). A held wait,
+ * an approval or capacity wait before its deadline, a pause or an admission
+ * block starts nothing.
+ */
+export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek, nowMs = Date.now()): boolean {
+  if (peek.kind === "approval-wait") {
+    // The workflows' own condition for timing this wait out.
+    return Boolean(
+      (peek.humanInputRequestId || peek.interactionInterventionId || peek.scheduledRunTimeout) &&
+      peek.expiresAt &&
+      Date.parse(peek.expiresAt) <= nowMs,
+    );
+  }
+  return (
+    peek.kind === "runnable" ||
+    peek.kind === "approval-pending" ||
+    (peek.kind === "input-wait" && peek.disposition === "timeout")
+  );
+}
+
+/**
+ * What may start this session's next turn besides `turnId`, as a fingerprint
+ * that changes when it does: other unfinished turns, pending machine input,
+ * a turn still open (waiting on a person or recovering), a passed wait
+ * deadline or a compaction request. The event cursor joins the fingerprint so
+ * an answer to the open turn is seen at once. Null when none of these holds.
+ * One statement over the session row, the queue and pending-update indexes.
+ */
+async function sessionInputWaitingBesideTurn(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<string | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb.execute<{
+      turns: number | string;
+      updates: number | string;
+      newest: string | Date | null;
+      open_turn: boolean;
+      wait_due: boolean;
+      compact: boolean;
+      sequence: number | string | null;
+    }>(sql`select
+      (select count(*) from ${schema.sessionTurns}
+        where ${schema.sessionTurns.workspaceId} = ${workspaceId}
+          and ${schema.sessionTurns.sessionId} = ${sessionId}
+          and ${schema.sessionTurns.status} in ('queued', 'running', 'requires_action')
+          and ${schema.sessionTurns.id} <> ${turnId}) as turns,
+      pending.updates,
+      pending.newest,
+      ${schema.sessions.activeTurnId} is not null as open_turn,
+      coalesce(${schema.sessions.inputWaitTurnId} is not null
+        and ${schema.sessions.inputWaitUntil} <= now(), false) as wait_due,
+      ${schema.sessions.compactRequested} as compact,
+      (select ${schema.sessionEventCursors.lastSequence} from ${schema.sessionEventCursors}
+        where ${schema.sessionEventCursors.accountId} = ${schema.sessions.accountId}
+          and ${schema.sessionEventCursors.workspaceId} = ${workspaceId}
+          and ${schema.sessionEventCursors.sessionId} = ${sessionId}) as sequence
+      from ${schema.sessions}
+      cross join (select count(*) as updates, max(${schema.sessionSystemUpdates.createdAt}) as newest
+        from ${schema.sessionSystemUpdates}
+        where ${schema.sessionSystemUpdates.workspaceId} = ${workspaceId}
+          and ${schema.sessionSystemUpdates.sessionId} = ${sessionId}
+          and ${schema.sessionSystemUpdates.state} = 'pending') pending
+      where ${schema.sessions.workspaceId} = ${workspaceId}
+        and ${schema.sessions.id} = ${sessionId}`);
+    if (!row) return null;
+    const turns = Number(row.turns);
+    const updates = Number(row.updates);
+    if (turns === 0 && updates === 0 && !row.open_turn && !row.wait_due && !row.compact) {
+      return null;
+    }
+    const newest = row.newest instanceof Date ? row.newest.toISOString() : String(row.newest);
+    return [turns, updates, newest, row.open_turn, row.wait_due, row.compact, row.sequence].join(
+      ":",
+    );
+  });
+}
+
+/**
+ * A probe for the turn-end review work (the workspace capture) of
+ * `settling.attemptId`:
+ * true when the session peek would start the next turn (`peekSessionWork`,
+ * `sessionWorkPeekStartsTurn`), so the review does not delay ready work and
+ * does not give way to input that will only wait. The settling attempt's own
+ * pending quiescence receipt is ignored: finalization commits it after the
+ * review. A goal continuation is armed at settlement but materialized (and
+ * possibly paced) only after the turn activity returns, so the probe does not
+ * yield to it yet. The probe is polled while the review runs: one
+ * indexed statement reads what may start a turn, and only then does the full
+ * peek run, again when that changes or after `recheckMs` (the peek also
+ * follows the clock: holds, retry backoff). A remembered approval wait is
+ * judged against the clock on every poll, so its deadline is seen at once.
+ */
+export function createTurnEndNextTurnProbe(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  settling: { turnId: string; attemptId: string },
+  options: { recheckMs?: number } = {},
+): () => Promise<boolean> {
+  const recheckMs = options.recheckMs ?? 2_000;
+  let last: { waiting: string; at: number; peek: SessionWorkPeek } | null = null;
+  return async () => {
+    const waiting = await sessionInputWaitingBesideTurn(
+      db,
+      workspaceId,
+      sessionId,
+      settling.turnId,
+    );
+    if (waiting === null) {
+      last = null;
+      return false;
+    }
+    const at = Date.now();
+    if (last && last.waiting === waiting && at - last.at < recheckMs) {
+      return sessionWorkPeekStartsTurn(last.peek, at);
+    }
+    const peek = await peekSessionWork(
+      db,
+      workspaceId,
+      sessionId,
+      false,
+      undefined,
+      settling.attemptId,
+    );
+    last = { waiting, at, peek };
+    return sessionWorkPeekStartsTurn(peek, Date.now());
+  };
 }
 
 /**
@@ -93052,6 +93190,15 @@ export async function peekSessionWork(
   sessionId: string,
   includeAdmissionFence = false,
   observerAccountId?: string,
+  /**
+   * The attempt whose turn just settled and whose finalization is still
+   * running (turn-end review work). Peek as the session workflow will once
+   * that work is done: the attempt's quiescence receipt is committed only
+   * after it, so the attempt does not count as awaiting quiescence, and a
+   * wait a later turn superseded counts as cleared, as the workflow settles
+   * it before it peeks again.
+   */
+  settlingAttemptId?: string,
 ): Promise<SessionWorkPeek> {
   const observe = async (scopedDb: Database): Promise<SessionWorkPeek> => {
     // An observer cannot distinguish absent rows from rows hidden by RLS.
@@ -93189,6 +93336,7 @@ export async function peekSessionWork(
       workspaceId,
       sessionId,
       "inference",
+      settlingAttemptId,
     );
     if (awaitingQuiescence) {
       return {
@@ -93507,7 +93655,11 @@ export async function peekSessionWork(
       sources: ["user", "api"],
     });
     if (queued || session.compactRequested) return runnable;
-    const waitState = await sessionInputWaitStateTx(scopedDb, workspaceId, sessionId, session);
+    const observedWait = await sessionInputWaitStateTx(scopedDb, workspaceId, sessionId, session);
+    const waitState =
+      settlingAttemptId && observedWait.disposition === "superseded"
+        ? ({ disposition: "none" } as const)
+        : observedWait;
     const inputWaitPeek =
       session.inputWaitTurnId && session.inputWaitUntil && waitState.disposition !== "none"
         ? ({
