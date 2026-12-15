@@ -824,5 +824,32 @@ describe("older images in the model history", () => {
       // Rows without timestamps never start a cold turn.
       expect(historyImagesToOmitForTurn(rows.map(({ createdAt: _, ...row }) => row))).toBe(0);
     });
+
+    test("a message added to a running turn starts no turn, so its prefix stays", () => {
+      // Turn b is running with 21 inline images when a message sent with
+      // `add_or_send` is stored under its own turn, then b goes on.
+      const before = [...turn("a", 0, 10, 0), ...turn("b", 1, 11, 10)];
+      const added = {
+        turnId: "added",
+        createdAt: new Date(t0 + 2 * minute),
+        item: { role: "user", content: "added" } as Record<string, unknown>,
+      };
+      const after = [
+        ...before,
+        added,
+        ...turn("b", 3, 2, 21)
+          .slice(1)
+          .map((row) => ({ ...row, turnId: "b" })),
+      ];
+      const atStart = historyImagesToOmitForTurn(before, undefined, "b");
+      expect(atStart).toBe(0);
+      // b's next request keeps exactly the omission it started with.
+      expect(historyImagesToOmitForTurn([...before, added], undefined, "b")).toBe(atStart);
+      expect(historyImagesToOmitForTurn(after, undefined, "b")).toBe(atStart);
+      // Read later, the message sits inside b's rows and starts nothing.
+      expect(historyImagesToOmitForTurn(after)).toBe(atStart);
+      // The next turn decides again, as before.
+      expect(historyImagesToOmitForTurn([...after, ...turn("c", 4, 1, 23)])).toBe(20);
+    });
   });
 });

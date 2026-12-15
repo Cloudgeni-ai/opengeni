@@ -403,7 +403,7 @@ export async function maybeCompactContext(
     }
   }
   // Computed once: projection runs again for every retained message and fit.
-  const historyImagesToOmit = historyImagesToOmitForTurn(active);
+  const historyImagesToOmit = historyImagesToOmitForTurn(active, undefined, scope.turnId);
   const projectForWire = async (canonical: CompactionItem[]): Promise<CompactionItem[]> => {
     const input = options.projectModelInput
       ? canonical.map((item) => {

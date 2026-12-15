@@ -1709,6 +1709,23 @@ recorded on the event, turn and routing; the request hash keeps `steer_or_send`,
 so an exact retry replays the first decision and the same key with another
 delivery is refused.
 
+`delivery: "add_or_send"` (Steer route only, Send's permission, receipt action
+and limits) adds a message to the running turn without replacing it. It is
+admitted as a queued Send that never steers or takes over a wait; under the
+same locks, `turnAdditionTargetInTransaction` (`packages/db/src/turn-additions.ts`)
+marks the carrier turn `delivery: "add"` with `addToTurnId` when the running
+turn may read it as its own sender's input: same initiator, reserved context,
+billing origin, connections, effective execution policy and grants, no
+resources of its own, and nothing runnable queued ahead of it. Model-call
+admission reads pending additions next to a pending Steer (a Steer wins) and
+ends the stream at the step boundary; the worker makes the step durable,
+`absorbPendingTurnAdditions` appends the messages after the history under the
+attempt's write fence and settles each carrier `turn.superseded`
+`{reason: "steer", targetTurnId, beforeAttempt: true, delivery: "add"}`, and the
+same turn continues. Nothing is interrupted and no approval or question is
+closed; while a question is open, additions wait. A carrier the turn never
+reads (it ended first, or an older worker runs it) runs as its own next turn.
+
 Active compaction is the other exception: while a claimed standalone
 compaction is running, or an ordinary attempt's latest compaction landmark is
 `session.context.compaction.started`, Steer is accepted without inserting the

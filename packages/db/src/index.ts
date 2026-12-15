@@ -1621,6 +1621,16 @@ export * from "./capacity-wait-attention";
 export * from "./capacity-wait-release";
 export * from "./session-queue-commands";
 export { WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT } from "./machine-owner-wait";
+export {
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_MODEL_CONTEXT,
+  TURN_ADDITION_TARGET_METADATA_KEY,
+} from "./turn-additions";
+import {
+  pendingTurnAdditions,
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_MODEL_CONTEXT,
+} from "./turn-additions";
 export * from "./session-realtime";
 export * from "./session-realtime-context";
 export * from "./session-realtime-ledger";
@@ -51252,6 +51262,180 @@ export async function hasPendingSteerForTurn(
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await pendingSteerExists(scopedDb, input.workspaceId, input.sessionId, input.turnId),
+  );
+}
+
+/**
+ * Whether a message sent with `add_or_send` waits for this running turn's
+ * next model step (`turn-additions.ts`). Separate from the Steer read: a
+ * pending addition never cuts a model request short or replaces the turn.
+ * This unlocked read uses the same predicate as `absorbPendingTurnAdditions`,
+ * so a turn that finds one can take it in.
+ */
+export async function hasPendingTurnAdditionForTurn(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+): Promise<boolean> {
+  return await withSessionActivityRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => (await pendingTurnAdditions(scopedDb, input)).length > 0,
+  );
+}
+
+/**
+ * Take the messages waiting to be added to this running turn into its
+ * history, at a model-step boundary, under the exact attempt's write fence.
+ * Each message is appended after everything the turn already recorded (so
+ * the cached prompt prefix is unchanged) with `TURN_ADDITION_MODEL_CONTEXT`,
+ * and its own queued turn ends `superseded` with `targetTurnId` naming this
+ * turn: the same history rows and receipt a message merged into a turn at
+ * claim gets. The running turn is not touched. Returns how many were taken
+ * (0 when none waits any more or the attempt lost its fence) and the ids of
+ * the events written, for the caller to publish after the commit.
+ */
+export async function absorbPendingTurnAdditions(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    executionGeneration: number;
+    attemptId: string;
+  },
+): Promise<{ absorbed: number; fenced: boolean; eventIds: string[] }> {
+  return await retryRlsPersistence(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    { stage: "turn_addition_absorb", correlationId: input.attemptId },
+    async (tx) => {
+      const allowed = await lockTurnAttemptWriteFenceTx(tx, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        executionGeneration: input.executionGeneration,
+        attemptId: input.attemptId,
+      });
+      if (!allowed.allowed) return { absorbed: 0, fenced: true, eventIds: [] };
+      if (allowed.turn.status !== "running") return { absorbed: 0, fenced: false, eventIds: [] };
+      const session = allowed.session;
+      const carriers = await pendingTurnAdditions(tx, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        lock: true,
+      });
+      if (carriers.length === 0) return { absorbed: 0, fenced: false, eventIds: [] };
+      const [historyEnd] = await tx
+        .select({
+          maxPosition: sql<number | null>`max(${schema.sessionHistoryItems.position})`,
+        })
+        .from(schema.sessionHistoryItems)
+        .where(
+          and(
+            eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+            eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          ),
+        );
+      const firstPosition =
+        historyEnd?.maxPosition === null || historyEnd?.maxPosition === undefined
+          ? 0
+          : Math.floor(Number(historyEnd.maxPosition)) + 1;
+      const now = new Date();
+      await tx.insert(schema.sessionHistoryItems).values(
+        carriers.map((carrier, index) =>
+          withLosslessContentWriteVersion(
+            {
+              accountId: session.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              // The message's own turn owns its row, as for a message merged
+              // at claim, so forking at that message keeps working.
+              turnId: carrier.id,
+              position: firstPosition + index,
+              item: omitOutputOnlyHistoryItemFields(
+                durableUserHistoryItem(
+                  fromPostgresLosslessText(carrier.prompt, carrier.promptCodecVersion),
+                  [],
+                  TimelineAnnotations.parse(carrier.annotations),
+                  [TURN_ADDITION_MODEL_CONTEXT, carrier.modelContext?.trim()]
+                    .filter(Boolean)
+                    .join("\n\n"),
+                  // The running turn already carries the goal; repeating it
+                  // per message would only add tokens.
+                  undefined,
+                  // Acceptance time: the message keeps the moment it was sent.
+                  carrier.createdAt,
+                  humanTurnSenderLabel(carrier),
+                  messageTimeZoneFromTurnMetadata(carrier.metadata),
+                ),
+              ),
+            },
+            "item",
+            "itemCodecVersion",
+          ),
+        ),
+      );
+      await tx
+        .update(schema.sessionTurns)
+        .set({
+          status: "superseded",
+          version: sql`${schema.sessionTurns.version} + 1`,
+          finishedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessionTurns.workspaceId, input.workspaceId),
+            eq(schema.sessionTurns.sessionId, input.sessionId),
+            inArray(
+              schema.sessionTurns.id,
+              carriers.map((carrier) => carrier.id),
+            ),
+          ),
+        );
+      // The receipt of a message merged into another turn before it started
+      // (as at claim), so existing readers already show it in place.
+      const events: SessionEventInsertWithPayload[] = carriers.map((carrier, index) => ({
+        accountId: session.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: carrier.id,
+        sequence: session.lastSequence + index + 1,
+        type: "turn.superseded",
+        payload: {
+          reason: "steer",
+          targetTurnId: input.turnId,
+          beforeAttempt: true,
+          delivery: TURN_ADDITION_DELIVERY,
+        },
+        occurredAt: now,
+      }));
+      const inserted = await tx
+        .insert(schema.sessionEvents)
+        .values(withLosslessContentWriteVersion(events, "payload", "payloadCodecVersion"))
+        .returning({ id: schema.sessionEvents.id });
+      await tx
+        .update(schema.sessions)
+        .set({
+          queueVersion: session.queueVersion + 1,
+          lastSequence: session.lastSequence + events.length,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessions.workspaceId, input.workspaceId),
+            eq(schema.sessions.id, input.sessionId),
+          ),
+        );
+      return {
+        absorbed: carriers.length,
+        fenced: false,
+        eventIds: inserted.map((row) => row.id),
+      };
+    },
   );
 }
 
