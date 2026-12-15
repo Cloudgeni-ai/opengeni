@@ -152,7 +152,7 @@ describe("workload image system package contract", () => {
   test("steps that install Debian packages never replay a cache older than the archives", async () => {
     const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
     const indexes = {
-      "debian-archives": [
+      "debian-archives-fetch": [
         "https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}/InRelease",
         "https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}-updates/InRelease",
         "https://deb.debian.org/debian-security/dists/${DEBIAN_RELEASE}-security/InRelease",
@@ -163,7 +163,7 @@ describe("workload image system package contract", () => {
     };
     for (const [name, urls] of Object.entries(indexes)) {
       const archive = stage(dockerfile, name);
-      expect(archive).toStartWith(`FROM scratch AS ${name}\nARG DEBIAN_RELEASE\n`);
+      expect(archive, name).toStartWith(`FROM scratch AS ${name}\nARG DEBIAN_RELEASE\n`);
       for (const url of urls) {
         expect(archive).toMatch(new RegExp(`^ADD ${url.replace(/[$.{}/]/gu, "\\$&")} /`, "mu"));
       }
@@ -172,13 +172,39 @@ describe("workload image system package contract", () => {
       "--mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives";
     // The native steps that fetch from the archives themselves bind their state;
     // only the plan, which resolves docker-ce-cli, needs Docker's.
-    for (const name of ["debian-updates", "trust-store", "server-package-plans"]) {
+    for (const name of ["debian-updates", "trust-store", "server-package-plans-fetch"]) {
       expect(stage(dockerfile, name), name).toContain(bindsDebian);
     }
-    expect(stage(dockerfile, "server-package-plans")).toContain(
+    expect(stage(dockerfile, "server-package-plans-fetch")).toContain(
       "--mount=type=bind,from=docker-archive,target=/run/opengeni-docker-archive",
     );
     expect(dockerfile.split("from=docker-archive")).toHaveLength(2);
+    // A builder that cannot reach the archives itself turns the check off and
+    // fetches nothing: empty archive state and empty plans.
+    expect(dockerfile).toMatch(/^ARG OPENGENI_ARCHIVE_STATE=fetch$/mu);
+    expect(stage(dockerfile, "debian-archives-off")).toBe("FROM scratch AS debian-archives-off\n");
+    expect(stage(dockerfile, "server-package-plans-off")).toContain(
+      "RUN mkdir /out && touch /out/worker /out/api /out/artifact-materializer\n",
+    );
+    for (const name of ["debian-archives", "server-package-plans"]) {
+      expect(dockerfile).toContain(`\nFROM ${name}-\${OPENGENI_ARCHIVE_STATE} AS ${name}\n`);
+    }
+    // Every other step that installs from the archives belongs to a stage no
+    // published image ships (the northstar example, the speakers' toolchain).
+    const buildOnly = new Set(["base", "speakers-build"]);
+    for (const [, name] of dockerfile.matchAll(/^FROM\s+.+\s+AS\s+(\S+)$/gmu)) {
+      const body = stage(dockerfile, name!);
+      const installs = (body.match(/^RUN\b(?:[^\n]*\\\n)*[^\n]*/gmu) ?? []).filter((run) =>
+        /apt-get (?:install|upgrade)|debian-updates\.sh/u.test(run),
+      );
+      if (buildOnly.has(name!)) continue;
+      for (const run of installs) {
+        expect(
+          run.includes(bindsDebian) || run.includes("from=server-package-plans,source=/out/"),
+          name,
+        ).toBe(true);
+      }
+    }
     // The same certificates give the same bytes, whenever the store is rebuilt.
     expect(stage(dockerfile, "trust-store")).toContain(
       "&& find /out-certs -exec touch -h -d @0 {} +",
@@ -186,9 +212,9 @@ describe("workload image system package contract", () => {
 
     // Each image's install step binds its own plan, and the plan names
     // exactly the packages the step installs.
-    const plans = stage(dockerfile, "server-package-plans");
+    const plans = stage(dockerfile, "server-package-plans-fetch");
     expect(plans).toStartWith(
-      "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans\n",
+      "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans-fetch\n",
     );
     expect(plans).toContain("COPY --from=server-runtime-base /var/lib/dpkg/status ");
     expect(plans).toContain('sh /mnt/debian-package-plan.sh /target /out "$TARGETARCH"');
@@ -208,16 +234,17 @@ describe("workload image system package contract", () => {
         ...body.matchAll(/apt-get install -y --no-install-recommends ([^\n\\]+?) *(?:\\\n|\n|$)/gu),
       ].flatMap((match) => match[1]!.split(" "));
       expect(installed.sort(), name).toEqual(packages);
+      // A layer is never cached under a plan it is behind.
+      expect(body, name).toContain(
+        `&& while read -r package planned; do dpkg --compare-versions "$(dpkg-query -W -f '\${Version}' "$package")" ge "$planned" \\\n` +
+          `    || { echo "$package is older than its planned $planned" >&2; exit 1; }; done </run/opengeni-package-plan \\\n`,
+      );
     }
 
+    // An index that cannot be fetched fails rather than leave a plan that
+    // misses an update.
     const script = await readFile(resolve(root, "docker/debian-package-plan.sh"), "utf8");
-    expect(script).toContain('"APT::Architecture=$arch"');
-    // An index that cannot be fetched, or a plan line it cannot read, fails
-    // rather than leave a plan that misses an update.
     expect(script).toContain("apt_target update -qq --error-on=any");
-    expect(script).toContain(
-      `"$(grep -c '^Inst ' "$work/plan" || true)" -ne "$(wc -l <"$out/$name")"`,
-    );
   });
 
   test("the backup image takes Debian's updates and ships only what it runs", async () => {

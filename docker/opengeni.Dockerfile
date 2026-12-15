@@ -10,6 +10,13 @@ ARG DEBIAN_RELEASE=trixie
 # use them. `baked` builds them in, preferred over any fetched copy: for
 # clusters that can't reach the registry, and the one-line rollback.
 ARG OPENGENI_WORKER_SPEAKER_MODELS=fetched
+# Whether a build checks the current state of the Debian and Docker archives
+# (debian-archives), so a build cache never replays a package step older than
+# them. `off` is for a builder whose daemon cannot reach deb.debian.org and
+# download.docker.com itself (offline, or a proxy only RUN steps use): its
+# cached package steps are then reused until something else they depend on
+# changes, as they were before this check.
+ARG OPENGENI_ARCHIVE_STATE=fetch
 # Share the frozen-install inputs without tying them to a CPU architecture.
 FROM scratch AS workspace-manifests
 
@@ -130,9 +137,10 @@ COPY docker/normalize-system-layer.sh /normalize-system-layer.sh
 # CI's registry cache, a developer's builder) replayed the steps that apply
 # Debian's updates and install the system packages until something else they
 # depend on changed, so canary images kept packages Debian had already fixed.
-# Docker's archive is its own stage, so only the steps that install
-# docker-ce-cli need to reach it.
-FROM scratch AS debian-archives
+# Docker's archive is its own stage, so only the package plans
+# (server-package-plans) need to reach it. OPENGENI_ARCHIVE_STATE=off selects
+# the empty variants, which fetch nothing.
+FROM scratch AS debian-archives-fetch
 ARG DEBIAN_RELEASE
 ADD https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}/InRelease /debian/InRelease
 ADD https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}-updates/InRelease /debian-updates/InRelease
@@ -141,6 +149,8 @@ FROM scratch AS docker-archive
 ARG DEBIAN_RELEASE
 ADD https://download.docker.com/linux/debian/dists/${DEBIAN_RELEASE}/InRelease /InRelease
 ADD --chmod=0644 https://download.docker.com/linux/debian/gpg /docker.asc
+FROM scratch AS debian-archives-off
+FROM debian-archives-${OPENGENI_ARCHIVE_STATE} AS debian-archives
 
 # Debian's published stable and security updates for the slim base image, as
 # one byte-reproducible layer. Debian rebuilds its base images only every few
@@ -149,11 +159,12 @@ ADD --chmod=0644 https://download.docker.com/linux/debian/gpg /docker.asc
 # the target's base natively on the build machine, without a
 # target-architecture step, so web and the sidecars still build for every
 # architecture without emulation. Every build applies the updates Debian has
-# published when it runs, because the step binds debian-archives; the same
-# package versions give the same layer digest. A build the script refuses (an
-# update that would remove a package or delete a file) can pass
-# OPENGENI_DEBIAN_UPDATES=skip to ship the base image's packages as they are;
-# CI and release builds take it from the repository variable of that name.
+# published when it runs, because the step binds debian-archives (unless
+# OPENGENI_ARCHIVE_STATE=off); the same package versions give the same layer
+# digest. A build the script refuses (an update that would remove a package or
+# delete a file) can pass OPENGENI_DEBIAN_UPDATES=skip to ship the base image's
+# packages as they are; CI and release builds take it from the repository
+# variable of that name.
 FROM debian:${DEBIAN_RELEASE}-slim AS debian-target
 FROM scratch AS debian-updates-script
 COPY docker/debian-updates.sh /debian-updates.sh
@@ -205,9 +216,10 @@ RUN --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives 
 # its step installs, docker-ce-cli included
 # (scripts/workload-image-system-packages-contract.test.ts checks this). Docker's
 # archive is HTTPS-only, so the step borrows trust-store's current CA store.
+# With OPENGENI_ARCHIVE_STATE=off every list is empty.
 FROM scratch AS debian-package-plan-script
 COPY docker/debian-package-plan.sh /debian-package-plan.sh
-FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans-fetch
 ARG DEBIAN_RELEASE
 ARG TARGETARCH
 COPY --from=server-runtime-base /etc/apt/ /target/etc/apt/
@@ -224,6 +236,9 @@ RUN --mount=type=bind,from=debian-package-plan-script,target=/mnt \
     "worker=ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini docker-ce-cli" \
     "api=ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client docker-ce-cli" \
     "artifact-materializer=bubblewrap ca-certificates util-linux"
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans-off
+RUN mkdir /out && touch /out/worker /out/api /out/artifact-materializer
+FROM server-package-plans-${OPENGENI_ARCHIVE_STATE} AS server-package-plans
 
 FROM oven/bun:${BUN_VERSION} AS source-base
 COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
@@ -417,7 +432,9 @@ ENV NODE_ENV=production
 # The base packages are already at Debian's current updates (server-runtime-base),
 # and apt-get install takes the current build of every package it adds.
 # The step binds the worker's package plan (server-package-plans), so the build
-# cache keeps this layer only while every version it installs is still current.
+# cache keeps this layer only while every version it installs is still current,
+# and fails if it installed any package older than planned (a mirror that has
+# not caught up yet), so a layer is never cached under a plan it is behind.
 # Per-release values (OPENGENI_SERVER_VERSION) are set only after these
 # system packages and the speaker models, so a cached build of a new release
 # reuses both layers. A build that re-runs apt (an uncached release build, or
@@ -442,6 +459,8 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
+  && while read -r package planned; do dpkg --compare-versions "$(dpkg-query -W -f '${Version}' "$package")" ge "$planned" \
+    || { echo "$package is older than its planned $planned" >&2; exit 1; }; done </run/opengeni-package-plan \
   && /usr/bin/python3 -c 'import pty' \
   && flagged="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd /dev/null {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u)" \
   && if ! printf '%s\n' "$flagged" | grep -qE '/libGLX_mesa\.so\.0[.0-9]*$'; then echo "the ldd scan did not flag libGLX_mesa, so it did not run or the driver exclude did not apply" >&2; exit 1; fi \
@@ -544,7 +563,7 @@ ENV NODE_ENV=production
 # and the same removal of the exclude file.
 # As in the worker image, OPENGENI_SERVER_VERSION is set after these packages,
 # the package layer is byte-reproducible, and it is rebuilt when its package
-# plan changes.
+# plan changes and must not install anything older than that plan.
 USER root
 RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   --mount=type=bind,from=server-package-plans,source=/out/api,target=/run/opengeni-package-plan \
@@ -559,6 +578,8 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
+  && while read -r package planned; do dpkg --compare-versions "$(dpkg-query -W -f '${Version}' "$package")" ge "$planned" \
+    || { echo "$package is older than its planned $planned" >&2; exit 1; }; done </run/opengeni-package-plan \
   && docker --version \
   && flagged="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd /dev/null {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u)" \
   && if ! printf '%s\n' "$flagged" | grep -qE '/libGLX_mesa\.so\.0[.0-9]*$'; then echo "the ldd scan did not flag libGLX_mesa, so it did not run or the driver exclude did not apply" >&2; exit 1; fi \
@@ -658,6 +679,8 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   started="$(date +%s)" \
   && apt-get update \
   && apt-get install -y --no-install-recommends bubblewrap ca-certificates util-linux \
+  && while read -r package planned; do dpkg --compare-versions "$(dpkg-query -W -f '${Version}' "$package")" ge "$planned" \
+    || { echo "$package is older than its planned $planned" >&2; exit 1; }; done </run/opengeni-package-plan \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace \
   && sh /mnt/normalize-system-layer.sh "$started"
