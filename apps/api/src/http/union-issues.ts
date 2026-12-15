@@ -27,3 +27,14 @@ export function withSharedUnionIssues(issues: readonly Issue[]): Issue[] {
     );
   });
 }
+
+/** The first few issues as one plain line, `path: message; …`. */
+export function issueSummary(issues: readonly Issue[], limit = 3): string {
+  return issues
+    .slice(0, limit)
+    .map((issue) => {
+      const path = issue.path.map(String).join(".");
+      return path ? `${path}: ${issue.message}` : issue.message;
+    })
+    .join("; ");
+}

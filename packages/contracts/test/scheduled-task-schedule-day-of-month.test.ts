@@ -51,8 +51,24 @@ describe("schedule day of month", () => {
     }
   });
 
-  test("no day restriction (absent, null or empty) keeps the schedule as before", () => {
-    for (const extra of [{}, { daysOfMonth: [] }, { daysOfMonth: null }, { dayOfMonth: null }]) {
+  test("no day restriction (absent, null, empty or every day) keeps the schedule as before", () => {
+    const everyDay = Array.from({ length: 31 }, (_, index) => index + 1);
+    for (const extra of [
+      {},
+      { daysOfMonth: [] },
+      { daysOfMonth: null },
+      { dayOfMonth: null },
+      // Every day of the month is what the schedule does anyway.
+      { daysOfMonth: everyDay },
+      { dayOfMonth: "*" },
+      { dayOfMonth: [{ start: 1, end: 31 }] },
+      {
+        dayOfMonth: [
+          { start: 1, end: 15 },
+          { start: 16, end: 31, step: 1 },
+        ],
+      },
+    ]) {
       expect(ScheduledTaskScheduleSpec.parse({ ...calendar, ...extra })).toEqual(calendar);
     }
     expect(
@@ -62,6 +78,21 @@ describe("schedule day of month", () => {
     expect(ScheduledTaskScheduleSpec.parse({ ...calendar, note: "kept as before" })).toEqual(
       calendar,
     );
+  });
+
+  test("a value that leaves out any day, or can't be read, is refused", () => {
+    for (const days of [
+      Array.from({ length: 30 }, (_, index) => index + 1),
+      [{ start: 1, end: 31, step: 2 }],
+      [{ start: 0, end: 31 }],
+      [{ start: -1_000_000_000, end: 31 }],
+      ["1"],
+      "monthly",
+      15,
+    ]) {
+      const result = ScheduledTaskScheduleSpec.safeParse({ ...calendar, daysOfMonth: days });
+      expect(issuesOf(result)[0]?.path, JSON.stringify(days)).toEqual(["daysOfMonth"]);
+    }
   });
 
   test("every request that carries a schedule refuses it at schedule.daysOfMonth", () => {
