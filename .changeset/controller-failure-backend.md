@@ -2,4 +2,4 @@
 "@opengeni/api-router": patch
 ---
 
-Attribute browser and computer controller failures on Connected Machines to the machine backend in API logs and metrics, even when the chat has a cloud sandbox.
+Attribute failed browser and computer controller requests on Connected Machines to the machine backend, even for chats with a cloud sandbox or no sandbox of their own. Count managed group failures once, including failures during runtime resolution.

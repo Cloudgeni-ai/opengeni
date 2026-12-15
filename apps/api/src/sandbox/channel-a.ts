@@ -1073,6 +1073,18 @@ async function withChannelAOperation<T>(
   }
 
   const machineControllerFailures = new WeakSet<Error>();
+  const observeFailure = (error: unknown): void => {
+    observeChannelAOperationFailure(services, {
+      workspaceId,
+      sandboxGroupId,
+      backend: effectiveBackend,
+      machineControllerFailures,
+      operation,
+      durationMs: performance.now() - operationStartedAt,
+      error,
+      waitSignal: ctx.waitSignal,
+    });
+  };
   const runEstablished = async (
     budget: DirectSandboxOperationBudget,
     routed: EstablishedSandboxSession,
@@ -1189,7 +1201,7 @@ async function withChannelAOperation<T>(
         workspaceId,
         sessionId: session.id,
         sandboxGroupId,
-        backend: session.sandboxBackend,
+        backend: effectiveBackend,
         operation,
         holderId,
       }));
@@ -1337,18 +1349,8 @@ async function withChannelAOperation<T>(
         );
       });
     } catch (error) {
-      // The managed group's own operation already recorded its failure.
-      if (!delegatedToGroup) {
-        observeChannelAOperationFailure(services, {
-          workspaceId,
-          sandboxGroupId,
-          backend: effectiveBackend,
-          operation,
-          durationMs: performance.now() - operationStartedAt,
-          error,
-          waitSignal: ctx.waitSignal,
-        });
-      }
+      // The managed group owns its own diagnostics from runtime resolution on.
+      if (!delegatedToGroup) observeFailure(error);
       throw error instanceof SandboxDirectOperationAbandonedError
         ? directOperationAbandonedHttpError(error, startsNothing)
         : mapChannelAError(error, ctx.waitSignal);
@@ -1358,16 +1360,17 @@ async function withChannelAOperation<T>(
     }
   }
 
-  // One session has one logical runtime across turns and every API-direct
-  // surface. Without this, Terminal/Files/Browser/Computer/viewers could rearm
-
-  // deployment image for the same durable sandbox group.
+  // Resolve the group's runtime before touching its lease. A refusal here is
+  // already a group failure, but needs neither lease recovery nor error mapping.
   const sandboxRuntime = await resolveSessionSandboxRuntime(
     db,
     settings,
     session,
     ctx.grant ? { grant: ctx.grant } : { subjectId: ctx.subjectId },
-  );
+  ).catch((error: unknown) => {
+    observeFailure(error);
+    throw error;
+  });
 
   const release = async (): Promise<void> => {
     await releaseLeaseHolder(db, {
@@ -1497,15 +1500,7 @@ async function withChannelAOperation<T>(
     // must not overwrite the original structural error (holder TTL is the final
     // cleanup fence).
     if (acquisitionMayHaveCommitted) await release().catch(() => undefined);
-    observeChannelAOperationFailure(services, {
-      workspaceId,
-      sandboxGroupId,
-      backend: session.sandboxBackend,
-      operation,
-      durationMs: performance.now() - operationStartedAt,
-      error: mappedError,
-      waitSignal: ctx.waitSignal,
-    });
+    observeFailure(mappedError);
     throw mapChannelAError(mappedError, ctx.waitSignal);
   }
 
@@ -1895,16 +1890,7 @@ async function withChannelAOperation<T>(
     if (establishedCacheKey && shouldEvictChannelAHandleAfterError(error, establishedCacheKind)) {
       evictEstablishedHandle(establishedCacheKey, establishedCacheKind);
     }
-    observeChannelAOperationFailure(services, {
-      workspaceId,
-      sandboxGroupId,
-      backend: session.sandboxBackend,
-      machineControllerFailures,
-      operation,
-      durationMs: performance.now() - operationStartedAt,
-      error,
-      waitSignal: ctx.waitSignal,
-    });
+    observeFailure(error);
     throw error instanceof SandboxDirectOperationAbandonedError
       ? directOperationAbandonedHttpError(error, startsNothing)
       : mapChannelAError(error, ctx.waitSignal);

@@ -729,6 +729,8 @@ async function automaticBrowserRecoveryFixture() {
           },
         );
         const body = (await response.json()) as Record<string, unknown>;
+        if (opens && machineDispatches < opens) throw new Error("untracked machine open");
+        machineDispatches = 0;
         results.push({
           scenario,
           status: response.status,
@@ -771,7 +773,9 @@ async function automaticBrowserRecoveryFixture() {
         `https://api.example.test/v1/workspaces/${workspaceId}/browser-sessions/${browserSessionId}/targets`,
       );
       const intent = state.creates[0]?.recoverExistingWorkingDirectory ?? null;
-      if (state.reads && !machineDispatches) throw new Error("untracked machine read");
+      if (machineDispatches < state.reads + state.creates.length) {
+        throw new Error("untracked machine controller request");
+      }
       machineDispatches = 0;
       results.push({
         scenario,

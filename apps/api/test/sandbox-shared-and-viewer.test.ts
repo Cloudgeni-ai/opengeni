@@ -2142,6 +2142,7 @@ describe("API-direct operations always end and release their holder", () => {
       incrementCounter: (input: Counter) => counters.push(input),
       observeHistogram: () => {},
       setGauge: () => {},
+      debug: () => {},
       info: () => {},
       warn: (message: string, attributes: Record<string, unknown>) =>
         warnings.push({ message, attributes }),
@@ -2199,6 +2200,39 @@ describe("API-direct operations always end and release their holder", () => {
     expect(failures.map((c) => c.labels?.backend)).toEqual(["selfhosted", "local"]);
     const logs = warnings.filter((w) => w.message === "Channel-A operation failed");
     expect(logs.map((w) => w.attributes.backend)).toEqual(["selfhosted", "local"]);
+  }, 60_000);
+
+  test("a managed group refusal before lease acquisition is counted once even on handoff", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sessionId, sandboxGroupId } = await seedWarmBox(accountId, workspaceId);
+    const session = (await getSession(db, workspaceId, sessionId))!;
+    for (const sandboxBackend of ["selfhosted", "local"] as const) {
+      const { counters, observability } = recordingObservability();
+      await expect(
+        withChannelARead(
+          { db, settings: localDeploymentSettings, bus: new MemoryEventBus(), observability },
+          {
+            accountId,
+            workspaceId,
+            session: { ...session, sandboxBackend, rigId: null, rigVersionId: crypto.randomUUID() },
+            subjectId: "desktop",
+            operation: "computer.read",
+            managedHome: true,
+          },
+          async () => {
+            throw new Error("must not reach the controller");
+          },
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+      const failures = counters.filter(
+        (c) => c.name === "opengeni_channel_a_operation_failures_total",
+      );
+      expect(failures.map((c) => c.labels)).toEqual([
+        { backend: "local", op: "computer.read", reason: "request_rejected", status: "403" },
+      ]);
+      expect(await directHolders(workspaceId, sandboxGroupId)).toHaveLength(0);
+    }
   }, 60_000);
 
   test("an operation whose provider keeps failing stops, answers 503 and releases its holder", async () => {

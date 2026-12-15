@@ -6,6 +6,7 @@ import {
 } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { ComputerSessionControlRecord } from "@opengeni/db";
+import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
@@ -383,7 +384,11 @@ describe("registered canonical ComputerSession attachment and action authority",
             ),
           });
         } catch (error) {
-          attributed = error instanceof Error && failures.has(error);
+          attributed =
+            error instanceof BrowserControlRequestError &&
+            error.status === 503 &&
+            error.error.code === "resource_unavailable" &&
+            failures.has(error);
           throw error;
         }
       },
