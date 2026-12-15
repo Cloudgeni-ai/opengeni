@@ -581,8 +581,9 @@ refused; a card added there tells the person to go back to their chat and
 send a message. Nothing continues by itself in the embed (the prompt says so
 up front). It rechecks the card status instead, whatever the age of its last
 answer: at once when the person comes back to it, and meanwhile every 3
-seconds slowing to every 15, until no Add a card button on the page asks for a
-card any more, or half an hour has passed. Back from Stripe the card is confirmed without another
+seconds slowing to every 15, until a shown status says the card is there or half
+an hour has passed. While another chat is open and nothing shows that status
+nothing is read, and the watch goes on when the prompt is shown again. Back from Stripe the card is confirmed without another
 step, and the chat the person added it from continues by itself (it sends
 "I added a card. Please continue." once; a chat waiting on the person's own
 answer offers Continue instead). Each Add a card press names itself in its
@@ -614,7 +615,10 @@ live owner role is checked exactly as for the browser. A caller that names no
 return page is returned to `/billing` with the query the console confirms the
 card from; the console then opens the Billing page of the organization that
 query names, not the person's default one (on a Console host, that
-organization's Usage page). The confirm route answers 409 only for a
+organization's Usage page). A Console browser that is signed out when that
+return arrives signs in and comes back to that Usage page with the return's
+query (`consoleSignInReturnFor`), so the card is still confirmed and its
+result shown. The confirm route answers 409 only for a
 card Stripe does not confirm or that is not accepted; a Stripe or database
 failure is a server error. A confirmation that gets no definite answer (the
 request never arrived, a timeout, a rate limit, or a server error) keeps the

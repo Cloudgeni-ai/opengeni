@@ -671,6 +671,67 @@ test("an embed opens the card page beside it, watches for the card, and continue
   }
 });
 
+test("an embed keeps watching for the card while another chat is open", async () => {
+  jest.useFakeTimers();
+  try {
+    const embed = { ...browserPage, assign: () => {}, opensBeside: true };
+    const show = async () => {
+      const host = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(
+          <ScopedPage page={embed}>
+            <SessionCardRequiredRow
+              client={client}
+              accountId={accountId}
+              sessionId={sessionId}
+              opensBeside
+            />
+          </ScopedPage>,
+        );
+      });
+      return { host, root };
+    };
+    const first = await show();
+    await act(async () => first.host.querySelector("button")?.click());
+    // The person opens a chat with no card prompt while Stripe is open:
+    // nothing shows the status, so nothing is read.
+    await act(async () => first.root.unmount());
+    getBillingCardVerification.mockClear();
+    for (let passed = 0; passed < 20_000; passed += 1_000) {
+      await act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+    }
+    expect(getBillingCardVerification).not.toHaveBeenCalled();
+    // Back at the chat before the card is recorded: it still asks for one.
+    const again = await show();
+    expect(getBillingCardVerification).toHaveBeenCalledTimes(1);
+    expect(again.host.querySelector("[data-og-card-required='needed']")).not.toBeNull();
+    // The card is recorded a moment later: the watch, still on, finds it.
+    status = { ...status, verified: true };
+    for (let passed = 0; passed < 15_000; passed += 1_000) {
+      await act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+    }
+    expect(again.host.querySelector("[data-og-card-required='done']")?.textContent).toContain(
+      "Card added",
+    );
+    // And is over once the card is there.
+    const read = getBillingCardVerification.mock.calls.length;
+    for (let passed = 0; passed < 60_000; passed += 1_000) {
+      await act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+    }
+    expect(getBillingCardVerification.mock.calls.length).toBe(read);
+    await act(async () => again.root.unmount());
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("an embed stops watching for a card that never comes", async () => {
   jest.useFakeTimers();
   try {

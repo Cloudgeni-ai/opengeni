@@ -1,10 +1,11 @@
 import { CreditCardIcon, Loader2Icon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "../../ui/button";
 import { isPermissionDenied, userErrorText } from "../../ui/api-error";
 import {
-  recheckCardStatuses,
+  readCardStatus,
+  shownCardStatusQueries,
   startCardVerification,
   useCardVerificationStatus,
   type CardContinueTarget,
@@ -17,44 +18,67 @@ import { toast } from "../lib/toast";
 // never sees it return: the card page opens in the person's browser, names no
 // return page, and so ends on the console's Billing page, which confirms the
 // card and says how it went. Nothing is kept that would continue a chat. The
-// page rechecks the card status instead, at once when the person comes back
-// to it and at a slowing pace meanwhile, until no Add a card button asks for
-// a card any more or the wait has lasted BESIDE_CHECKOUT_WAIT_MS.
+// page watches that organization's card status instead: it reads it again at
+// once when the person comes back and at a slowing pace meanwhile, until a
+// shown status says the card is there or BESIDE_CHECKOUT_WAIT_MS has passed.
+// While nothing shows that status (another chat is open) nothing is read, and
+// the watch goes on when its prompt is shown again.
 export const BESIDE_CHECKOUT_WAIT_MS = 30 * 60_000;
 const BESIDE_RECHECK_FIRST_MS = 3_000;
 const BESIDE_RECHECK_SLOWEST_MS = 15_000;
-let besideCheckout: { until: number; delay: number; timer: number } | null = null;
+/** Until when each organization's checkout opened beside the page is watched. */
+const besideCheckouts = new Map<string, number>();
+let besideRecheck: { delay: number; timer: number } | null = null;
 // The latest press that opens checkout beside the page: only its checkout opens.
 let latestBesidePress: string | null = null;
-// Add a card buttons on the page whose organization still asks for a card.
-let askingButtons = 0;
 
-function recheckBesideCheckout(): void {
-  const waiting = besideCheckout;
+/**
+ * Reads an organization's shown status again, whatever its age, unless a
+ * read is on its way. True once a shown status says no card is needed any
+ * more; nothing is read while nothing shows it.
+ */
+function recheckCardStatus(accountId: string): boolean {
+  let settled = false;
+  for (const query of [...shownCardStatusQueries]) {
+    if (query.accountId !== accountId) continue;
+    const status = query.read.status;
+    if (status && (status.verified || !status.required)) settled = true;
+    else if (!query.reading) readCardStatus(query);
+  }
+  return settled;
+}
+
+function recheckBesideCheckouts(): void {
+  const waiting = besideRecheck;
   if (!waiting) return;
   window.clearTimeout(waiting.timer);
-  if (askingButtons === 0 || Date.now() >= waiting.until) {
-    besideCheckout = null;
-    window.removeEventListener("focus", recheckBesideCheckout);
-    document.removeEventListener("visibilitychange", recheckBesideCheckout);
+  // A hidden page waits for the person to come back to it.
+  const look = document.visibilityState !== "hidden";
+  for (const [accountId, until] of [...besideCheckouts]) {
+    if (Date.now() >= until || (look && recheckCardStatus(accountId))) {
+      besideCheckouts.delete(accountId);
+    }
+  }
+  if (besideCheckouts.size === 0) {
+    besideRecheck = null;
+    window.removeEventListener("focus", recheckBesideCheckouts);
+    document.removeEventListener("visibilitychange", recheckBesideCheckouts);
     return;
   }
-  // A hidden page waits for the person to come back to it.
-  if (document.visibilityState !== "hidden") recheckCardStatuses();
-  waiting.timer = window.setTimeout(recheckBesideCheckout, waiting.delay);
+  waiting.timer = window.setTimeout(recheckBesideCheckouts, waiting.delay);
   waiting.delay = Math.min(BESIDE_RECHECK_SLOWEST_MS, waiting.delay * 1.5);
 }
 
-function awaitBesideCheckout(): void {
-  if (besideCheckout) window.clearTimeout(besideCheckout.timer);
+function awaitBesideCheckout(accountId: string): void {
+  besideCheckouts.set(accountId, Date.now() + BESIDE_CHECKOUT_WAIT_MS);
+  if (besideRecheck) window.clearTimeout(besideRecheck.timer);
   else {
-    window.addEventListener("focus", recheckBesideCheckout);
-    document.addEventListener("visibilitychange", recheckBesideCheckout);
+    window.addEventListener("focus", recheckBesideCheckouts);
+    document.addEventListener("visibilitychange", recheckBesideCheckouts);
   }
-  besideCheckout = {
-    until: Date.now() + BESIDE_CHECKOUT_WAIT_MS,
+  besideRecheck = {
     delay: BESIDE_RECHECK_FIRST_MS,
-    timer: window.setTimeout(recheckBesideCheckout, BESIDE_RECHECK_FIRST_MS),
+    timer: window.setTimeout(recheckBesideCheckouts, BESIDE_RECHECK_FIRST_MS),
   };
 }
 
@@ -72,7 +96,7 @@ async function openCardCheckoutBeside(
     });
     if (latestBesidePress !== press) return;
     page.assign(url);
-    awaitBesideCheckout();
+    awaitBesideCheckout(accountId);
   } catch (error) {
     // A press a later one took over reports nothing.
     if (latestBesidePress === press) throw error;
@@ -103,16 +127,6 @@ export function AddCardButton(props: {
     settled: known,
   } = useCardVerificationStatus(client, props.accountId);
   const canVerify = status ? status.canVerify : !isPermissionDenied(unread);
-  // While this button's organization asks for a card, a checkout opened
-  // beside the page keeps being looked for.
-  const asks = !(status && (status.verified || !status.required));
-  useEffect(() => {
-    if (!asks) return;
-    askingButtons += 1;
-    return () => {
-      askingButtons -= 1;
-    };
-  }, [asks]);
   if (!client || !props.accountId || (known && !canVerify)) {
     return <span className="text-sm text-fg-muted">Ask the organization owner to add a card.</span>;
   }

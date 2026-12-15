@@ -466,7 +466,7 @@ const UNREAD_CARD_STATUS: CardVerificationStatusRead = {
   settled: false,
 };
 
-type CardStatusQuery = {
+export type CardStatusQuery = {
   client: Pick<CardVerificationClient, "getBillingCardVerification">;
   accountId: string;
   read: CardVerificationStatusRead;
@@ -489,9 +489,15 @@ export const CARD_STATUS_FRESH_MS = 10_000;
 // fresh is read again, once, when something new shows it or the person comes
 // back to the page. Kept only while something shows it.
 const cardStatusQueries = new WeakMap<object, Map<string, CardStatusQuery>>();
-const shownCardStatusQueries = new Set<CardStatusQuery>();
+/**
+ * The status queries something on the page shows. Exported, with
+ * `readCardStatus`, for the one page that watches a status on its own: an
+ * embed waiting on a checkout it cannot see return (`AddCardButton`).
+ */
+export const shownCardStatusQueries = new Set<CardStatusQuery>();
 
-function readCardStatus(query: CardStatusQuery): void {
+/** Reads a query's status now, whatever the age of its answer. */
+export function readCardStatus(query: CardStatusQuery): void {
   // Only the newest read counts: one started before the card was confirmed
   // may answer after the one started by the confirmation.
   const read = ++query.newest;
@@ -511,14 +517,6 @@ function readCardStatus(query: CardStatusQuery): void {
 
 function readShownCardStatuses(): void {
   for (const query of [...shownCardStatusQueries]) readCardStatus(query);
-}
-
-/**
- * Reads every shown status again, whatever its age, unless a read is on its
- * way: for a page waiting on a checkout it cannot see return (an embed).
- */
-export function recheckCardStatuses(): void {
-  for (const query of [...shownCardStatusQueries]) if (!query.reading) readCardStatus(query);
 }
 
 /** Reads again an answer that is no longer fresh, unless a read is on its way. */
