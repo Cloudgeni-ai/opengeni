@@ -64,6 +64,7 @@ import {
   discardScheduledTaskScheduleReconciliation,
   enqueueScheduledTaskScheduleReconciliation,
   parkScheduledTaskScheduleReconciliation,
+  parkScheduledTaskScheduleReconciliationOfTask,
   pendingScheduledTaskScheduleReconciliationId,
   wakeScheduledTaskEventSubscriptions,
   getEnrollment,
@@ -116,7 +117,7 @@ import {
 import { knowledgeContextForAccess } from "./knowledge";
 import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owner";
 import { isDeepStrictEqual } from "node:util";
-import { scheduledTaskTimeZoneProblem } from "./scheduled-task-clock";
+import { scheduledTaskTimeZoneName, scheduledTaskTimeZoneProblem } from "./scheduled-task-clock";
 import {
   hasPermission,
   requireAgentOrganizationPermissionsHeld,
@@ -571,7 +572,7 @@ export async function createValidatedScheduledTask(input: {
     verifySlackChannel: input.verifySlackChannel,
   });
   const id = input.id ?? crypto.randomUUID();
-  validateScheduledTaskSchedule(input.payload.schedule);
+  const schedule = scheduledTaskScheduleAsSaved(input.payload.schedule);
   const target = await validateScheduledTaskTarget({
     db: input.db,
     sessionAuthorization: input.sessionAuthorization,
@@ -787,7 +788,7 @@ export async function createValidatedScheduledTask(input: {
         workspaceId: input.grant.workspaceId,
         ownerSubjectId,
         actorSubjectId: input.grant.subjectId,
-        schedule: input.payload.schedule,
+        schedule,
         action,
         events: requestedEvents,
         ...(input.eventSourceFetch ? { fetch: input.eventSourceFetch } : {}),
@@ -823,7 +824,7 @@ export async function createValidatedScheduledTask(input: {
               input.grant.workspaceId,
               {
                 runMode: input.payload.runMode,
-                schedule: input.payload.schedule,
+                schedule,
                 agentConfig,
                 events: "events" in input.payload ? input.payload.events : undefined,
               },
@@ -853,7 +854,7 @@ export async function createValidatedScheduledTask(input: {
         name: trimmedScheduledTaskName(input.payload.name),
         status: input.payload.status,
         visibility,
-        schedule: input.payload.schedule,
+        schedule,
         temporalScheduleId: scheduledTaskTemporalScheduleId(id),
         runMode: input.payload.runMode,
         overlapPolicy: input.payload.overlapPolicy,
@@ -2440,8 +2441,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     update.status = input.payload.status;
   }
   if (input.payload.schedule !== undefined) {
-    validateScheduledTaskSchedule(input.payload.schedule);
-    update.schedule = input.payload.schedule;
+    update.schedule = scheduledTaskScheduleAsSaved(input.payload.schedule);
   }
   if (input.payload.runMode !== undefined) {
     update.runMode = input.payload.runMode;
@@ -3298,6 +3298,13 @@ export async function syncUpdatedScheduledTask(input: {
   // an admin or an agent turned off. Anything that starts or widens runs is
   // still undone on a refusal.
   const pauses = input.previous.task.status !== "paused" && input.task.status === "paused";
+  // A change that leaves the schedule and status as they were (a rename, a
+  // new prompt) didn't cause a rejection of the schedule, which the
+  // scheduler already rejected before it: the change stands, and the
+  // schedule stays parked as failed until it's fixed.
+  const scheduleKept =
+    isDeepStrictEqual(input.previous.task.schedule, input.task.schedule) &&
+    input.previous.task.status === input.task.status;
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
@@ -3306,10 +3313,32 @@ export async function syncUpdatedScheduledTask(input: {
           schedule = "pending";
           return null;
         }
+        if (error instanceof ScheduledTaskScheduleRejectedError && (pauses || scheduleKept)) {
+          const parked = await db
+            .transaction((tx) =>
+              parkScheduledTaskScheduleReconciliationOfTask(
+                tx,
+                input.task.workspaceId,
+                input.task.id,
+              ),
+            )
+            .then(
+              () => true,
+              () => false,
+            );
+          if (parked) {
+            schedule = "failed";
+            return null;
+          }
+        }
         // The retry could not be queued, but the saved pause already stops
         // runs: answer the pause as done, with the scheduler still behind it,
         // rather than as a failure the caller would show as not paused.
-        if (pauses && keptOnScheduleFailure(error, true)) {
+        if (
+          pauses &&
+          (keptOnScheduleFailure(error, true) ||
+            error instanceof ScheduledTaskScheduleRejectedError)
+        ) {
           schedule = "pending";
           return null;
         }
@@ -3751,19 +3780,25 @@ export function validateIncidentTelemetryPreflightSelection(
   }
 }
 
-function validateScheduledTaskSchedule(schedule: ScheduledTask["schedule"]): void {
+/** The schedule as it is saved, or a 422 for one the scheduler would refuse. */
+function scheduledTaskScheduleAsSaved(
+  schedule: ScheduledTask["schedule"],
+): ScheduledTask["schedule"] {
   if (schedule.type === "calendar") {
     // Refused here, with the scheduler's own check, rather than saved and
     // then never registered.
     const problem = scheduledTaskTimeZoneProblem(schedule.timeZone);
     if (problem) throw new HTTPException(422, { message: problem });
+    const timeZone = scheduledTaskTimeZoneName(schedule.timeZone);
+    return timeZone === schedule.timeZone ? schedule : { ...schedule, timeZone };
   }
   if (schedule.type !== "interval" || !schedule.startAt || !schedule.endAt) {
-    return;
+    return schedule;
   }
   if (new Date(schedule.startAt).getTime() >= new Date(schedule.endAt).getTime()) {
     throw new HTTPException(422, { message: "interval schedule endAt must be after startAt" });
   }
+  return schedule;
 }
 
 function trimmedScheduledTaskName(name: string): string {

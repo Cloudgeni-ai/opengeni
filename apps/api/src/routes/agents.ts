@@ -149,6 +149,14 @@ import { postSlackAgentIntro, slackAgentChannelList } from "./slack-agents";
 
 type Home = { accountId: string; workspaceId: string };
 
+/** A setup cadence's rules the review writes as a calendar schedule, in its time zone. */
+const CALENDAR_CADENCE_FREQUENCIES: ReadonlySet<string> = new Set([
+  "daily",
+  "weekdays",
+  "weekly",
+  "monthly",
+]);
+
 type RequestContext = {
   access: AccessGrantAuthorization;
   grant: AccessGrant;
@@ -1026,9 +1034,13 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     if (template) setupAgentRules(template, choice);
     // A schedule whose time zone the scheduler can't use is refused here,
-    // with the scheduler's own check, rather than at Turn on.
-    if (request.choice && choice.when.kind === "schedule") {
-      const timeZone = choice.when.cadence.timeZone;
+    // with the scheduler's own check, rather than at Turn on. Only for the
+    // rules the review writes as a calendar schedule (toScheduleSpec): the
+    // scheduler reads no time zone for the others.
+    const cadence = choice.when.kind === "schedule" ? choice.when.cadence : null;
+    const rule = cadence?.rule as { frequency?: unknown } | null | undefined;
+    if (request.choice && cadence && CALENDAR_CADENCE_FREQUENCIES.has(rule?.frequency as string)) {
+      const timeZone = cadence.timeZone;
       const problem = typeof timeZone === "string" ? scheduledTaskTimeZoneProblem(timeZone) : null;
       if (problem) {
         throw new ApiHttpError(422, {

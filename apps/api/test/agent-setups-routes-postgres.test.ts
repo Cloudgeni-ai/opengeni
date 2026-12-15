@@ -974,20 +974,38 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
 
     // Chosen in the setup: refused with the reason, and nothing changes.
-    for (const [timeZone, named] of [
-      ["Europe/Osol", "Europe/Oslo"],
-      ["europe/oslo", "Use Europe/Oslo."],
-    ] as const) {
-      const refused = await call(alice, "PUT", path, {
-        expectedRevision: 0,
-        choice: misspelt(timeZone),
-      });
-      expect(refused.status, JSON.stringify(refused.json)).toBe(422);
-      expect(refused.json.error).toMatchObject({ code: "validation_failed", retryable: false });
-      expect(JSON.stringify(refused.json)).toContain(timeZone);
-      expect(JSON.stringify(refused.json)).toContain(named);
-    }
+    const refusedChoice = await call(alice, "PUT", path, {
+      expectedRevision: 0,
+      choice: misspelt("Europe/Osol"),
+    });
+    expect(refusedChoice.status, JSON.stringify(refusedChoice.json)).toBe(422);
+    expect(refusedChoice.json.error).toMatchObject({
+      code: "validation_failed",
+      retryable: false,
+    });
+    expect(JSON.stringify(refusedChoice.json)).toContain("Europe/Osol");
+    expect(JSON.stringify(refusedChoice.json)).toContain("Europe/Oslo");
     expect((await call(alice, "GET", path)).json.setup.revision).toBe(0);
+    // Only where the scheduler reads the zone: an hourly rule runs on an
+    // interval, so its zone isn't checked.
+    const hourly = await call(alice, "PUT", path, {
+      expectedRevision: 0,
+      choice: {
+        when: {
+          kind: "schedule",
+          cadence: { rule: { frequency: "hourly" }, timeZone: "Europe/Osol" },
+        },
+        tools: ["linear.app"],
+      },
+    });
+    expect(hourly.status, JSON.stringify(hourly.json)).toBe(200);
+    // A known name in other letter case is accepted.
+    const lowerCase = await call(alice, "PUT", path, {
+      expectedRevision: hourly.json.setup.revision,
+      choice: misspelt("europe/oslo"),
+    });
+    expect(lowerCase.status, JSON.stringify(lowerCase.json)).toBe(200);
+    const revision = lowerCase.json.setup.revision as number;
 
     // A trigger built with it: not saved (nothing to register forever), and
     // the Turn on says why.
@@ -997,7 +1015,7 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       workspace,
       alice,
       chat,
-      { expectedRevision: 0, trigger: { ...trigger, schedule: calendar } },
+      { expectedRevision: revision, trigger: { ...trigger, schedule: calendar } },
       { runNow: true },
     );
     expect(refused.status, JSON.stringify(refused.json)).toBe(200);
@@ -1017,8 +1035,8 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       alice,
       chat,
       {
-        expectedRevision: 0,
-        trigger: { ...trigger, schedule: { ...calendar, timeZone: "Europe/Oslo" } },
+        expectedRevision: revision,
+        trigger: { ...trigger, schedule: { ...calendar, timeZone: "europe/oslo" } },
       },
       { runNow: true },
     );
@@ -1028,6 +1046,8 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       setup: { triggerAdded: true, triggerTaskId: id, triggerPending: false, triggerFailed: false },
     });
     expect(runStarts.map((run) => run.taskId)).toEqual([id]);
+    // Saved as the scheduler reads it.
+    expect(await savedTask(id)).toMatchObject({ schedule: { timeZone: "Europe/Oslo" } });
   });
 
   test("a schedule the scheduler can never accept reads as failed, isn't retried, and recovers once changed", async () => {
@@ -1069,6 +1089,15 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     // Not retried every minute: the pump leaves it, and Turn on again
     // neither saves nor registers it again.
     expect((await pumpScheduler(id, "invalid")).synced).toBe(0);
+    // Still failed right up to its rare retry, not pending in the hour before.
+    await shared.admin`
+      update scheduled_task_schedule_outbox
+      set created_at = now() - interval '23 hours 50 minutes', next_attempt_at = now() + interval '10 minutes'
+      where task_id = ${id}`;
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerPending: false,
+      triggerFailed: true,
+    });
     const syncs = scheduleSyncs.length;
     expect((await turnOn()).json).toMatchObject({
       triggerCreated: false,
@@ -1086,12 +1115,28 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(await parkedRegistration(id)).toBe(true);
     expect((await pumpScheduler(id, "invalid")).synced).toBe(0);
 
+    // Renamed and paused on its page while failed: neither caused the
+    // rejection, so both stand, and it stays failed (not retried).
+    const taskPath = `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${id}`;
+    scheduleSyncPlan.push(() => "invalid");
+    const renamed = await call(alice, "PATCH", taskPath, { name: "Renamed while failed" });
+    expect(renamed.status, JSON.stringify(renamed.json)).toBe(200);
+    expect(await savedTask(id)).toMatchObject({ name: "Renamed while failed" });
+    expect(await parkedRegistration(id)).toBe(true);
+    scheduleSyncPlan.push(() => "invalid");
+    const paused = await call(alice, "PATCH", taskPath, { status: "paused" });
+    expect(paused.status, JSON.stringify(paused.json)).toBe(200);
+    expect(await savedTask(id)).toMatchObject({ status: "paused" });
+    expect(await parkedRegistration(id)).toBe(true);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({ triggerFailed: true });
+    expect((await pumpScheduler(id, "invalid")).synced).toBe(0);
+
     // Fixed on its page: its schedule changes, so it's tried again at once.
     const changed = await call(
       alice,
       "PATCH",
       `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${id}`,
-      { schedule: { type: "interval", everySeconds: 43_200 } },
+      { schedule: { type: "interval", everySeconds: 43_200 }, status: "active" },
     );
     expect(changed.status, JSON.stringify(changed.json)).toBe(200);
     expect((await call(alice, "GET", path)).json.setup).toMatchObject({
