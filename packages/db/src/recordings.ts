@@ -2,6 +2,7 @@ import {
   defaultRecordingSpeakerName,
   RECORDING_IMPORT_MODEL,
   RECORDING_IMPORT_PROVIDER_ID,
+  RECORDING_NOTE_MAX_BYTES,
   recordingMicrophoneIsOwner,
   recordingImportedSpeakerLabel,
   recordingTranscriptImported,
@@ -4639,56 +4640,130 @@ export async function saveRecordingNote(
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
     // The recording's row lock also orders saves of its notes.
     const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
-    const where = and(
-      eq(schema.recordingNotes.workspaceId, input.workspaceId),
-      eq(schema.recordingNotes.recordingId, input.recordingId),
-      eq(schema.recordingNotes.kind, input.kind),
-    );
-    const [existing] = await tx.select().from(schema.recordingNotes).where(where);
-    if (
-      input.expectedRevision !== undefined &&
-      (existing?.revision ?? 0) !== input.expectedRevision
-    ) {
+    const existing = await currentNote(tx, input, input.expectedRevision);
+    return await writeNote(tx, recording, existing, input, input.body);
+  });
+}
+
+/** One exact change to a note: `oldText` occurs exactly once and becomes `newText`. */
+export type RecordingNoteEdit = { oldText: string; newText: string };
+
+/**
+ * Change parts of a note in place, so text the editor never saw (such as the
+ * end of long notes) stays as it is. Each edit's `oldText` must occur exactly
+ * once in the note as the edits before it left it; otherwise nothing is
+ * saved. Refused, like a save, when someone saved since `expectedRevision`.
+ */
+export async function editRecordingNote(
+  db: Database,
+  input: Omit<SaveRecordingNoteInput, "body" | "expectedRevision"> & {
+    edits: readonly RecordingNoteEdit[];
+    expectedRevision: number;
+  },
+): Promise<RecordingNote> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const existing = await currentNote(tx, input, input.expectedRevision);
+    if (!existing) {
+      throw new RecordingConflictError("These notes are empty; nothing to edit", "edit_not_found");
+    }
+    const body = applyNoteEdits(existing.body, input.edits);
+    if (new TextEncoder().encode(body).length > RECORDING_NOTE_MAX_BYTES) {
       throw new RecordingConflictError(
-        "Someone saved newer notes. Load them and try again",
-        "notes_changed",
+        `Notes can be at most ${RECORDING_NOTE_MAX_BYTES} bytes`,
+        "notes_too_long",
       );
     }
-    if (existing && existing.body === input.body) return noteView(existing);
-    const sessionId = input.sessionId ?? null;
-    const [saved] = existing
-      ? await tx
-          .update(schema.recordingNotes)
-          .set({
-            body: input.body,
-            revision: existing.revision + 1,
-            updatedBySubjectId: input.subjectId,
-            updatedBySessionId: sessionId,
-            updatedAt: sql`clock_timestamp()`,
-          })
-          .where(where)
-          .returning()
-      : await tx
-          .insert(schema.recordingNotes)
-          .values({
-            accountId: recording.accountId,
-            workspaceId: input.workspaceId,
-            recordingId: input.recordingId,
-            kind: input.kind,
-            body: input.body,
-            updatedBySubjectId: input.subjectId,
-            updatedBySessionId: sessionId,
-          })
-          .returning();
-    if (input.kind === "notes") {
-      await insertEvent(tx, recording, "recording.notes.updated", {
-        noteKind: input.kind,
-        noteRevision: saved!.revision,
-        sessionId,
-      });
-    }
-    return noteView(saved!);
+    return await writeNote(tx, recording, existing, input, body);
   });
+}
+
+/** A note's text after `edits`, or a conflict naming the first edit that doesn't fit. */
+export function applyNoteEdits(body: string, edits: readonly RecordingNoteEdit[]): string {
+  let text = body;
+  edits.forEach((edit, index) => {
+    const at = edit.oldText ? text.indexOf(edit.oldText) : -1;
+    if (at < 0) {
+      throw new RecordingConflictError(
+        `Edit ${index + 1}: its oldText isn't in the notes`,
+        "edit_not_found",
+      );
+    }
+    if (text.indexOf(edit.oldText, at + 1) >= 0) {
+      throw new RecordingConflictError(
+        `Edit ${index + 1}: its oldText occurs more than once in the notes`,
+        "edit_ambiguous",
+      );
+    }
+    text = text.slice(0, at) + edit.newText + text.slice(at + edit.oldText.length);
+  });
+  return text;
+}
+
+async function currentNote(
+  tx: Database,
+  input: RecordingActor & { recordingId: string; kind: RecordingNoteKind },
+  expectedRevision: number | undefined,
+): Promise<NoteRow | undefined> {
+  const [existing] = await tx.select().from(schema.recordingNotes).where(noteWhere(input));
+  if (expectedRevision !== undefined && (existing?.revision ?? 0) !== expectedRevision) {
+    throw new RecordingConflictError(
+      "Someone saved newer notes. Load them and try again",
+      "notes_changed",
+    );
+  }
+  return existing;
+}
+
+function noteWhere(input: { workspaceId: string; recordingId: string; kind: RecordingNoteKind }) {
+  return and(
+    eq(schema.recordingNotes.workspaceId, input.workspaceId),
+    eq(schema.recordingNotes.recordingId, input.recordingId),
+    eq(schema.recordingNotes.kind, input.kind),
+  );
+}
+
+async function writeNote(
+  tx: Database,
+  recording: RecordingRow,
+  existing: NoteRow | undefined,
+  input: Omit<SaveRecordingNoteInput, "body">,
+  body: string,
+): Promise<RecordingNote> {
+  if (existing && existing.body === body) return noteView(existing);
+  const sessionId = input.sessionId ?? null;
+  const [saved] = existing
+    ? await tx
+        .update(schema.recordingNotes)
+        .set({
+          body,
+          revision: existing.revision + 1,
+          updatedBySubjectId: input.subjectId,
+          updatedBySessionId: sessionId,
+          updatedAt: sql`clock_timestamp()`,
+        })
+        .where(noteWhere(input))
+        .returning()
+    : await tx
+        .insert(schema.recordingNotes)
+        .values({
+          accountId: recording.accountId,
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          kind: input.kind,
+          body,
+          updatedBySubjectId: input.subjectId,
+          updatedBySessionId: sessionId,
+        })
+        .returning();
+  if (input.kind === "notes") {
+    await insertEvent(tx, recording, "recording.notes.updated", {
+      noteKind: input.kind,
+      noteRevision: saved!.revision,
+      sessionId,
+    });
+  }
+  return noteView(saved!);
 }
 
 export async function listRecordingPeople(

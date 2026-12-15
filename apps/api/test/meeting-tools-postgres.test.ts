@@ -739,6 +739,145 @@ describe("meeting tools", () => {
     ).toMatchObject({ found: false });
   });
 
+  test("edits change only part of long notes: the end nobody read survives, and a newer save still wins", async () => {
+    if (!client) return;
+    const scope = await fixture();
+    const recordingId = await scope.meeting({ title: "Minutes", visibility: "workspace" });
+    const filler = Array.from(
+      { length: 500 },
+      (_, index) => `- Item ${index + 1}: discussed and noted for the record.`,
+    ).join("\n");
+    const amendment = "## Amendment\n\n- Kari: the budget figure is NOK 40,000, not 4,000.";
+    const minutes = `## Decisions\n\n- Ship in March.\n\n## Discussion\n\n${filler}\n\n${amendment}`;
+    expect(minutes.length).toBeGreaterThan(20_000);
+    await saveRecordingNote(client.db, {
+      ...scope.actor,
+      recordingId,
+      kind: "notes",
+      body: minutes,
+    });
+    await saveRecordingNote(client.db, {
+      ...scope.actor,
+      recordingId,
+      kind: "notepad",
+      body: "- budget?",
+    });
+    const tools = toolsFor(scope.grantFor(scope.owner), crypto.randomUUID());
+
+    // The first read is cut and says how to read on; reading on reaches the end.
+    const read = await tools("meeting_read", { meetingId: recordingId });
+    expect(read.meeting.notes.revision).toBe(1);
+    expect(read.meeting.notes.text).not.toContain("Amendment");
+    expect(read.meeting.notes.text).toMatch(
+      /more characters not shown; pass notesFrom 20000 to read on\]$/,
+    );
+    const rest = await tools("meeting_read", { meetingId: recordingId, notesFrom: 20_000 });
+    expect(rest).toEqual({
+      notes: { revision: 1, text: minutes.slice(20_000) },
+      isError: false,
+    });
+    expect(read.meeting.notes.text.slice(0, 20_000) + rest.notes.text).toBe(minutes);
+    expect(await tools("meeting_read", { meetingId: recordingId, notepadFrom: 2 })).toEqual({
+      notepad: "budget?",
+      isError: false,
+    });
+
+    // One decision is added near the top without ever reading the end: the
+    // colleague's amendment at the end is kept as it was.
+    const added = await tools("meeting_notes_save", {
+      meetingId: recordingId,
+      edits: [
+        { oldText: "- Ship in March.", newText: "- Ship in March.\n- Hire a second installer." },
+      ],
+      expectedRevision: 1,
+    });
+    expect(added).toEqual({ saved: true, revision: 2, isError: false });
+    const notes = async () =>
+      (await listRecordingNotes(client!.db, { ...scope.actor, recordingId })).find(
+        (note) => note.kind === "notes",
+      )!;
+    expect((await notes()).body).toBe(
+      minutes.replace("- Ship in March.", "- Ship in March.\n- Hire a second installer."),
+    );
+    expect((await notes()).body.endsWith(amendment)).toBe(true);
+
+    // A last-line addition works the same way.
+    const appended = await tools("meeting_notes_save", {
+      meetingId: recordingId,
+      edits: [{ oldText: "not 4,000.", newText: "not 4,000.\n- Agreed by everyone." }],
+      expectedRevision: 2,
+    });
+    expect(appended).toMatchObject({ saved: true, revision: 3 });
+    expect((await notes()).body.endsWith(`${amendment}\n- Agreed by everyone.`)).toBe(true);
+
+    // Someone else's save in between still wins: an edit against an older
+    // revision is refused and changes nothing.
+    await saveRecordingNote(client.db, {
+      ...scope.actor,
+      recordingId,
+      kind: "notes",
+      body: `${(await notes()).body}\n- Late addition by Ola.`,
+      expectedRevision: 3,
+    });
+    const late = await tools("meeting_notes_save", {
+      meetingId: recordingId,
+      edits: [{ oldText: "- Ship in March.", newText: "- Ship in April." }],
+      expectedRevision: 3,
+    });
+    expect(late).toMatchObject({ isError: true, error: { code: "notes_changed" } });
+    expect(late.error.message).toContain("revision 4");
+    expect((await notes()).body).toContain("- Ship in March.");
+    expect((await notes()).body.endsWith("- Late addition by Ola.")).toBe(true);
+
+    // Text that isn't there, or occurs more than once, saves nothing, not
+    // even the edits before it.
+    const missing = await tools("meeting_notes_save", {
+      meetingId: recordingId,
+      edits: [
+        { oldText: "- Ship in March.", newText: "- Ship in April." },
+        { oldText: "- Ship in May.", newText: "x" },
+      ],
+      expectedRevision: 4,
+    });
+    expect(missing).toMatchObject({ isError: true, error: { code: "edit_not_found" } });
+    expect(missing.error.message).toStartWith("Edit 2:");
+    const ambiguous = await tools("meeting_notes_save", {
+      meetingId: recordingId,
+      edits: [{ oldText: "discussed and noted", newText: "noted" }],
+      expectedRevision: 4,
+    });
+    expect(ambiguous).toMatchObject({ isError: true, error: { code: "edit_ambiguous" } });
+    expect((await notes()).revision).toBe(4);
+    expect((await notes()).body).toContain("- Ship in March.");
+
+    // Notes or edits, not both or neither; the notepad is never changed.
+    expect(
+      await tools("meeting_notes_save", {
+        meetingId: recordingId,
+        notes: "x",
+        edits: [{ oldText: "a", newText: "b" }],
+        expectedRevision: 4,
+      }),
+    ).toMatchObject({ isError: true, error: { code: "notes_or_edits" } });
+    expect(
+      await tools("meeting_notes_save", { meetingId: recordingId, expectedRevision: 4 }),
+    ).toMatchObject({ isError: true, error: { code: "notes_or_edits" } });
+    const notepad = (await listRecordingNotes(client.db, { ...scope.actor, recordingId })).find(
+      (note) => note.kind === "notepad",
+    )!;
+    expect(notepad).toMatchObject({ body: "- budget?", revision: 1 });
+
+    // Editing notes nobody wrote has nothing to change.
+    const empty = await scope.meeting({ visibility: "workspace" });
+    expect(
+      await tools("meeting_notes_save", {
+        meetingId: empty,
+        edits: [{ oldText: "a", newText: "b" }],
+        expectedRevision: 0,
+      }),
+    ).toMatchObject({ isError: true, error: { code: "edit_not_found" } });
+  });
+
   test("saving notes with a name names a meeting nobody named, never one a person named", async () => {
     if (!client) return;
     const scope = await fixture();
