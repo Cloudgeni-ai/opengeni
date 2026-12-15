@@ -131,7 +131,7 @@ pub(crate) fn packaged_host_target(
 
 /// `binary` relative to `package_root`, with backslashes, compared without
 /// regard to case as Windows paths are; `None` outside the package.
-fn package_relative(package_root: &Path, binary: &Path) -> Option<String> {
+pub(crate) fn package_relative(package_root: &Path, binary: &Path) -> Option<String> {
     let root = windows_path_text(package_root);
     let root = root.trim_end_matches('\\');
     let binary = windows_path_text(binary);

@@ -57,7 +57,7 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
   };
   const modelRow = (row: ClientPickerModelRow) => {
     const hint = row.unavailableReason ?? row.fundingHint;
-    const checked = !inheriting && row.id === props.model;
+    const checked = !inheriting && row.id === (selected?.id ?? props.model);
     return (
       <PickerNavRow
         key={row.id}

@@ -966,6 +966,11 @@ const SettingsSchema = z.object({
   // search answers with no results and the API never contacts the registry;
   // the stored catalog and configured connections are unaffected.
   mcpRegistryDiscoveryEnabled: EnvBoolean.default(true),
+  // Keep remote MCP servers' tool lists across turns in each worker, keyed by
+  // workspace, person, server configuration and the exact credential used, for
+  // at most ten minutes (refreshed in the background after one). Off, every
+  // turn lists every remote server live, as before.
+  mcpToolListCacheEnabled: EnvBoolean.default(true),
   // Optional independent beta-channel pointer. When unset, the beta update
   // manifest route is unavailable rather than silently serving stable.
   agentBetaVersion: z
@@ -7433,6 +7438,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     desktopStableVersion: optional("OPENGENI_DESKTOP_STABLE_VERSION"),
     desktopReleaseLookupEnabled: optional("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED"),
     mcpRegistryDiscoveryEnabled: optional("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED"),
+    mcpToolListCacheEnabled: optional("OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED"),
     agentAutoUpdate: optional("OPENGENI_AGENT_AUTO_UPDATE"),
     productAccessMode: optional("OPENGENI_PRODUCT_ACCESS_MODE"),
     billingMode: optional("OPENGENI_BILLING_MODE"),
@@ -12718,7 +12724,11 @@ export function isModelAvailableForNewSelection(settings: Settings, modelId: str
   const models = z
     .array(CodexCatalogModelSchema)
     .parse(JSON.parse(settings.resolvedCodexModelsJson));
-  return models.some((model) => model.id === modelId && !model.retired);
+  // A redirected id is an alias of its successor, so it follows that model.
+  const model =
+    models.find((candidate) => candidate.id === modelId) ??
+    models.find((candidate) => candidate.aliases?.includes(modelId));
+  return model !== undefined && !model.retired;
 }
 
 /** Called only with the durable policy installed for a claimed accepted attempt. */

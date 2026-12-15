@@ -1342,6 +1342,8 @@ that legitimately run for a very long time. Budget/admission policy and
 explicit goal completion or pause bound execution; Opengeni does not infer
 "no progress" from tool/event shape. Do not reintroduce default count- or
 duration-based caps on legitimate run length; fix the pathology instead.
+A turn whose tool calls all fail is such a pathology; see "Failing tool-call
+loops" below. Any successful call resets that stop, so it never caps a working run.
 
 Recoverable conditions preserve context instead of failing the session, so a
 long run survives them. Retryable provider connectivity, 5xx failures, and typed
@@ -5760,6 +5762,59 @@ are never affected; polling slower than 30 seconds always runs. The notice is
 the call's ordinary tool result, so it is recorded with the turn's other
 results; there is no separate event.
 
+### Failing tool-call loops
+
+A model can also keep calling a tool that fails every time, for example when a
+provider rewrites its tool calls into arguments written for another schema (one
+production turn made 371 failing calls to one tool before ending). The model
+does not recover on its own and every call resends the conversation.
+`installToolFailureLoopGuard` (`packages/runtime/src/tool-failure-loop-guard.ts`)
+wraps the same tools right outside the repeat guard and counts model responses
+with failed calls since the last successful call. A count grows at most once
+per model response (the SDK lists the agent's tools once per model step), so a
+response of many parallel failing calls counts once and the model sees their
+results. A failure is structural only: an error result (`isError`, an MCP error
+result, the SDK's thrown-tool error, rejected arguments, including an input
+guardrail's schema rejection such as `request_human_input`'s), the repeat guard's notice, a `tool_invoke` that ran nothing
+(counted for the tool it named), or a call to a tool that does not exist. A
+shell command that exits non-zero, a read of a failed command and an approval
+refusal are results, not failures. A polling tool's failure (`command_read`,
+`command_wait`, `session_wait`, `wait_for_input`, `write_stdin`: a timeout or
+"still running") never counts. Any successful call resets every count, so
+retries that succeed, polling and exploration never reach a limit. The counts
+belong to the turn, not the attempt: before its first model request an attempt
+replays the turn's newest durable tool calls and results
+(`seedToolFailureLoopGuard`, read with `getSessionTurnHistoryTail`; a call after
+a result starts a new response), so a
+retried or resumed attempt keeps them. A failed read of that history only
+loses the earlier counts; it never fails the turn.
+
+A response is counted once all its calls settled (when the gate finishes
+the response's tools, or at the latest when the next model step lists its
+tools): any successful call in it resets every count, whichever call finished
+first. At 10 responses in a row with a failed call of one tool, or 20 responses in a
+row with only failed calls across tools, the
+guard ends the turn through the attempt's input-wait gate
+(`InputWaitYield.stopTurn`): the turn ends at that tool boundary and the model
+gets no further request, so it cannot answer over the notice. The limits sit
+above the repeat guard's 8, so an identical call gets that notice first. The
+worker settles the turn as completed with the harness's notice as its final
+answer (`agent.message.completed` with message id `tool_failure_stop:<attemptId>`,
+phase `final_answer`, and the same `turn.completed` output), for example "Opengeni
+stopped this turn because the model kept calling the sandbox file publish tool
+and it failed 10 times in a row.". On a model the workspace brings itself (its own key
+or provider) the notice adds "Try another model for this chat.". An active goal
+keeps running: its next continuation is paced like any no-input continuation
+(`OPENGENI_GOAL_IDLE_BACKOFF_MS`), so a short outage of one tool does not stop
+a long-running goal. Only the third stopped turn in a row
+(`TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS`, counted from the newest finished turns'
+`tool_failure_stop:` messages) pauses it in the same commit, with reason
+`continuation_failed` and the notice as rationale; directed input resumes it as
+for a failed continuation, and a prompt already waiting skips the pause. Before settling, the worker appends the notice to the turn's history as
+an assistant message, once, so the next turn's model sees how this one ended.
+Tools, `tool_choice`, the system prompt and every earlier request byte stay
+unchanged. No event type, field or migration is added.
+
 ## Goals — what makes long runs continue
 
 Agents stop prematurely. A **goal** flips the default so terminal settlement of
@@ -6488,6 +6543,25 @@ entry, not provider network dispatch. Background MCP connection/catalog work
 starts immediately but does not gate the first request; its measurements use
 `opengeni_tool_background_preparation_duration_seconds` instead of startup
 phases. Required and best-effort connections can also run concurrently.
+A model call to one of the attempt's own sandbox tools (`exec_command`,
+`write_stdin`, `apply_patch`, `view_image`) dispatches without waiting for that
+background work; every other function call, and tool search, still joins it.
+A Codemode request from such a command waits at the API (up to 25 seconds, while
+its attempt is still active, under both clients' 30-second request timeout) for
+the attempt catalog instead of answering not-ready, and the TypeScript client
+asks again on a not-ready answer within 30 seconds in all (not after a request
+the API already held for its wait); a background
+preparation that failed meanwhile fails the turn with its error at the next
+model request. Each worker also keeps remote MCP
+servers' tool lists across turns, keyed by workspace, credential subject, server
+configuration and URL, resolved connection and a digest of the exact request
+headers the live setup sent; every turn still connects live, so a revoked or
+changed credential never reaches a cached list. An entry is refreshed in the
+background after a minute and dropped after ten, or at once when a call to one
+of its tools fails (thrown or as an error result).
+`opengeni_mcp_tool_list_cache_lookups_total{outcome}` counts hits and misses;
+`OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` lists every server live on every
+turn.
 The database returns a milestone receipt only when the current transaction
 inserted the first canonical current-association checkpoint, so ordinary
 attempt recovery and callback replay cannot deterministically double-count it.

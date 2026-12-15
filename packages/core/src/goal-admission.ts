@@ -1,4 +1,5 @@
 import {
+  canonicalizeConfiguredModelId,
   isModelAvailableForNewSelection,
   policyChargesCreditsForModel,
   policyPredecessorIdsForModel,
@@ -46,14 +47,17 @@ export function goalContinuationModelDecision(input: {
       ? withCodexCatalogProvider(input.settings)
       : input.settings;
   const model = input.inheritedModel;
-  if (!resolveModelProvider(catalogSettings, model)) {
+  // A redirected (alias) id is checked as the model it now runs on, as turn
+  // execution resolves it; the saved id is returned unchanged.
+  const productModelId = canonicalizeConfiguredModelId(catalogSettings, model);
+  if (!resolveModelProvider(catalogSettings, productModelId)) {
     return {
       model,
       blocked: "The selected model is unavailable. Choose an available model before resuming.",
       pausedReason: "model_unavailable",
     };
   }
-  if (!isModelAvailableForNewSelection(catalogSettings, model)) {
+  if (!isModelAvailableForNewSelection(catalogSettings, productModelId)) {
     return {
       model,
       blocked: "The selected model has been retired. Choose an available model before resuming.",
@@ -64,10 +68,10 @@ export function goalContinuationModelDecision(input: {
     input.workspaceModelPolicy === null
       ? null
       : evaluateWorkspaceModelPolicy(input.workspaceModelPolicy, {
-          providerId: policyProviderIdForModel(catalogSettings, model),
-          modelId: model,
-          chargesCredits: policyChargesCreditsForModel(catalogSettings, model),
-          predecessorModelIds: () => policyPredecessorIdsForModel(catalogSettings, model),
+          providerId: policyProviderIdForModel(catalogSettings, productModelId),
+          modelId: productModelId,
+          chargesCredits: policyChargesCreditsForModel(catalogSettings, productModelId),
+          predecessorModelIds: () => policyPredecessorIdsForModel(catalogSettings, productModelId),
         });
   if (policyVerdict && !policyVerdict.allowed) {
     return {
@@ -80,7 +84,9 @@ export function goalContinuationModelDecision(input: {
     };
   }
   if (
-    !runnableLatencyModesForModel(catalogSettings, model).includes(input.latencyMode ?? "standard")
+    !runnableLatencyModesForModel(catalogSettings, productModelId).includes(
+      input.latencyMode ?? "standard",
+    )
   ) {
     return {
       model,

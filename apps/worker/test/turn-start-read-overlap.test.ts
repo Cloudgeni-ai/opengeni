@@ -44,17 +44,18 @@ function governanceStage(ports: Record<string, (...args: unknown[]) => unknown>)
     "ports",
     `const { resolveCompanyBrainContextSelection, settingsWithWorkspaceSandboxImage,
       resolveRigProviderImageForRun, measureTurnStartupPhase, settingsWithSessionMcpServersForRun,
-      loadTurnSearchRecords, listSessionSystemUpdatesForTurn } = ports;
+      loadTurnSearchRecords, listSessionSystemUpdatesForTurn,
+      readPersonalInstructionsForPrompt } = ports;
     ${transpiler.transformSync(startedEarly!)}
     const db = {}, observability = {}, governanceClaims = {}, rigVersion = null;
     const capabilitySettings = {}, workspace = { settings: {} };
     const input = { workspaceId: "workspace", sessionId: "session", attemptId: "attempt" };
-    const turn = { id: "turn", sandboxBackend: "none" };
+    const turn = { id: "turn", sandboxBackend: "none", initiatingHumanSubjectId: "user:person" };
     const turnExecutionPolicy = { providerId: "azure", productModelId: "m", reasoningEffort: "low" };
     const baseRunSettingsFor = (settings) => ({ ...settings, base: true });
     ${transpiler.transformSync(governance.block)}
     return { contextSelectionRead, providerImageSelectionRead, runSettingsRead,
-      searchRecordsRead, systemUpdatesRead };`,
+      searchRecordsRead, systemUpdatesRead, personalInstructionsRead };`,
   )(ports) as Record<string, Promise<unknown>>;
 }
 
@@ -64,6 +65,7 @@ test("runtime preparation starts its independent reads together", async () => {
     "resolveRigProviderImageForRun",
     "loadTurnSearchRecords",
     "listSessionSystemUpdatesForTurn",
+    "readPersonalInstructionsForPrompt",
   ];
   const reads = names.map(() => deferred());
   const mcp = deferred();
@@ -95,6 +97,7 @@ test("runtime preparation starts its independent reads together", async () => {
   expect(await started.runSettingsRead).toBe("settings");
   expect(await started.searchRecordsRead).toBe(names[2]);
   expect(await started.systemUpdatesRead).toBe(names[3]);
+  expect(await started.personalInstructionsRead).toBe(names[4]);
 });
 
 test("an early read that fails before it is joined is not an unhandled rejection", async () => {
@@ -109,6 +112,7 @@ test("an early read that fails before it is joined is not an unhandled rejection
       throw failure;
     },
     listSessionSystemUpdatesForTurn: async () => [],
+    readPersonalInstructionsForPrompt: async () => null,
   };
   const unhandled: unknown[] = [];
   const onUnhandled = (error: unknown) => unhandled.push(error);
@@ -128,6 +132,7 @@ test("an early read that fails before it is joined is not an unhandled rejection
 test("runtime preparation joins each read where it was awaited before", () => {
   const order = [
     "await contextSelectionRead",
+    "await personalInstructionsRead",
     "await providerImageSelectionRead",
     "await runSettingsRead",
     "await searchRecordsRead",

@@ -8,8 +8,10 @@ import {
   createSessionGoal,
   getSessionGoal,
   initializeSessionStartAtomically,
+  submitHumanPromptInTransaction,
   type ApplySessionTurnSettlementInput,
   withWorkspaceRls,
+  withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
 import { fromPostgresLosslessJson } from "../src/lossless-json";
 import * as schema from "../src/schema";
@@ -274,5 +276,74 @@ describe("atomic turn settlement retained-output evidence", () => {
       value.turn.id,
     );
     expect(payload).toEqual({ output: largeOutput, usage: ZERO_TURN_USAGE });
+  });
+
+  test("a turn stopped for failing tool calls pauses the goal unless a prompt is already waiting", async () => {
+    const notice =
+      "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and it failed 10 times in a row.";
+    const settle = async (value: Awaited<ReturnType<typeof fixture>>) =>
+      await applySessionTurnSettlement(client.db, value.grant.workspaceId!, {
+        ...settlementInput(value, { type: "turn.completed", payload: { output: notice } }),
+        allowanceGoalPause: { reason: "continuation_failed", rationale: notice },
+      });
+    const goalOf = async (value: Awaited<ReturnType<typeof fixture>>) => {
+      await createSessionGoal(client.db, {
+        accountId: value.grant.accountId,
+        workspaceId: value.grant.workspaceId!,
+        sessionId: value.session.id,
+        text: "Publish the report",
+        createdBy: "api",
+      });
+    };
+
+    const stopped = await fixture();
+    await goalOf(stopped);
+    const settled = await settle(stopped);
+    expect(settled.action).toBe("settled");
+    if (settled.action !== "settled") throw new Error("settlement failed");
+    expect(settled.events.find((event) => event.type === "goal.paused")?.payload).toMatchObject({
+      actor: "system",
+      reason: "continuation_failed",
+      rationale: notice,
+    });
+    expect(
+      await getSessionGoal(client.db, stopped.grant.workspaceId!, stopped.session.id),
+    ).toMatchObject({ status: "paused", pausedReason: "continuation_failed" });
+
+    // A prompt sent during the turn would have resumed the pause; the goal
+    // continues under it instead.
+    const prompted = await fixture();
+    await goalOf(prompted);
+    const grant = {
+      accountId: prompted.grant.accountId,
+      workspaceId: prompted.grant.workspaceId!,
+      subjectId: prompted.grant.subjectId,
+    };
+    await withWorkspaceSubjectSessionActivityRls(
+      client.db,
+      grant.workspaceId,
+      grant.subjectId,
+      (db) =>
+        db.transaction((tx) =>
+          submitHumanPromptInTransaction(tx as unknown as typeof db, {
+            ...grant,
+            sessionId: prompted.session.id,
+            actor: { type: "human", subjectId: grant.subjectId },
+            operationKey: crypto.randomUUID(),
+            delivery: "send",
+            text: "Try a different file.",
+            resources: [],
+            reasoningEffortFallback: "low",
+            source: "user",
+          }),
+        ),
+    );
+    const settledWithPrompt = await settle(prompted);
+    expect(settledWithPrompt.action).toBe("settled");
+    if (settledWithPrompt.action !== "settled") throw new Error("settlement failed");
+    expect(settledWithPrompt.events.filter((event) => event.type === "goal.paused")).toEqual([]);
+    expect(
+      await getSessionGoal(client.db, prompted.grant.workspaceId!, prompted.session.id),
+    ).toMatchObject({ status: "active" });
   });
 });

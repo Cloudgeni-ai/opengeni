@@ -94,6 +94,11 @@ const AUTHORED_BY_INVOKER: ReadonlySet<string> = new Set([
   "thread_reply",
 ]);
 
+/** Whether the invoking person wrote the entry's text themselves (see AUTHORED_BY_INVOKER). */
+export function slackTextAuthoredByInvoker(triggerKind: string): boolean {
+  return AUTHORED_BY_INVOKER.has(triggerKind);
+}
+
 /**
  * Split a leading bot mention off the message text.
  *

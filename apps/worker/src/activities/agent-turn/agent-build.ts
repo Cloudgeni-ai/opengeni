@@ -14,6 +14,7 @@ import {
 } from "@opengeni/db";
 import { subscriptionCoreVideoGenerationCredentialLease } from "../video-generation-subscription-core";
 import { recoveryAwareSessionInstructions } from "./recovery-warning";
+import type { RepositorySkillReaderMode } from "@opengeni/runtime";
 import { openSuffixApprovedCallIds } from "../open-suffix-resume";
 import {
   formatSkillCatalog,
@@ -209,6 +210,8 @@ export type BuildTurnAgentDeps = {
   toolRouterExpected: boolean;
   /** The session's frozen first-request tools revision (settleSessionFirstRequestToolsRevision). */
   firstRequestToolsRevision: number;
+  /** How `repository_skill_read` is offered, from the chat's prompt epoch (repository-skill-reader.ts); omitted: listed. */
+  repositorySkillReader?: RepositorySkillReaderMode | undefined;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
@@ -218,6 +221,8 @@ export type BuildTurnAgentDeps = {
   /** When set, the "tools" startup step is still open and settles at the eager list join. */
   toolsStepStartedAt?: number | null;
   codexContext: CodexRequestContext | null;
+  /** Replaces chosen tool results the model reads (same-turn-repository-attach.ts). */
+  toolResultFollowUp?: BuildAgentOptions["toolResultFollowUp"];
 };
 
 export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
@@ -281,12 +286,14 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     toolRouterInHistory,
     toolRouterExpected,
     firstRequestToolsRevision,
+    repositorySkillReader,
     videoGenerationAcceptancesByCallId,
     activeSandboxBackend,
     groupBoxBackend,
     postToolPreparationStartedAt,
     codexContext,
     toolsStepStartedAt,
+    toolResultFollowUp,
   } = deps;
   const preparedTools = eventing.preparedTools!;
   // Durable recovery truth is read for every attempt, including reconstruction
@@ -1048,6 +1055,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(deps.deferRepositorySkillIndex || turn.source === "compaction"
           ? { deferRepositorySkillIndex: true }
           : {}),
+        ...(repositorySkillReader !== undefined && repositorySkillReader !== "listed"
+          ? { repositorySkillReader }
+          : {}),
         ...(turn.source === "compaction"
           ? { publishRepositorySkills: async () => null }
           : {
@@ -1113,6 +1123,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         onToolCancellationFence: (fence) => {
           eventing.toolCancellationFenceRef.current = fence;
         },
+        ...(toolResultFollowUp ? { toolResultFollowUp } : {}),
         // TOKEN-BROKER (B1): forward the per-turn git token OFF-MANIFEST as the clone
         // seed. ONLY when the effective backend is NOT selfhosted (the connected
         // machine uses its own git creds — mirrors the skipGitHubToken gate above)

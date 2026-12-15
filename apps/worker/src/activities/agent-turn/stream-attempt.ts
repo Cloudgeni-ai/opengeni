@@ -10,6 +10,9 @@ import {
 } from "@opengeni/observability";
 import {
   appendSessionHistoryItems,
+  countLatestTurnsWithMessagePrefix,
+  getSessionTurnHistoryPage,
+  getSessionTurnHistoryTail,
   sessionTurnFinalReplyFacts,
   sessionTurnHasFinalReplyNudge,
   getSessionEvent,
@@ -38,12 +41,17 @@ import {
   ModelContextSnapshotContentCache,
   updateSessionTitleWithEvent,
   withDatabaseQueryCancellation,
+  approvalReviewTitles,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { handOverWaitToSteer } from "./waiting-steer";
 import { withRetainedResultRedaction } from "./secret-output-redaction";
 import { withAppActionApprovalTitle } from "./app-action-confirmation";
-import { withApprovalDisplayTitle } from "./approval-display-title";
+import {
+  approvalCallId,
+  withApprovalDisplayTitle,
+  withApprovalReviewTitle,
+} from "./approval-display-title";
 import { startSteerWatch, type SteerWatch } from "./steer-watch";
 import { logContextCompactionFailure, logContextCompactionRequest } from "./compaction-diagnostics";
 import { recordProviderRecoveryOutcome } from "./provider-recovery-metrics";
@@ -84,6 +92,10 @@ import {
   queueSandboxSetupNotice,
   softSetupFailureNotice,
   type SoftSetupFailure,
+  TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
+  readToolFailureHistory,
+  seedToolFailureLoopGuard,
+  toolFailureStopMessage,
   withoutAppendedCommandCompletions,
 } from "@opengeni/runtime";
 import {
@@ -128,6 +140,7 @@ import {
   turnLifecycleMetricsFor,
   type ModelRequestPreDispatchStage,
 } from "../../observability-metrics";
+import { AgentStepTiming } from "./agent-step-timing";
 import {
   compactRetainedScreenshotHistory,
   inlineImagesFromToolResultItem,
@@ -166,6 +179,8 @@ import {
   type InteractionPauseCall,
 } from "./interaction-pause";
 import {
+  CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+  goalContinuationFailedRationale,
   modelCallProcessingResidency,
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
@@ -256,6 +271,10 @@ import {
   inputWaitReplyMessage,
   inputWaitReplyRefusal,
   latestDurableTurnMessageText,
+  isToolFailureStopHistoryItem,
+  TOOL_FAILURE_STOP_MESSAGE_ID,
+  toolFailureStopHistoryItem,
+  toolFailureStopReplyMessage,
 } from "./input-wait-reply";
 import { waitForTurnOperation } from "./sandbox-provision";
 import {
@@ -839,6 +858,34 @@ export async function runTurnStreamAttempt(
         },
       });
       runInput = prepared.input;
+      // A retried or resumed attempt keeps the turn's failed tool calls
+      // (tool-failure-loop-guard.ts), read back far enough to cover every
+      // response the guard still counts. Replayed once per attempt; optional:
+      // a failed read, or its warning, only loses the earlier counts.
+      await (async () =>
+        seedToolFailureLoopGuard(
+          agent,
+          await readToolFailureHistory(
+            async (beforePosition, limit) =>
+              await getSessionTurnHistoryPage(db, {
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                turnId: activeTurnId,
+                limit,
+                types: ["function_call", "function_call_result"],
+                ...(beforePosition === undefined ? {} : { beforePosition }),
+              }),
+          ),
+        ))().catch((error: unknown) => {
+        try {
+          observability.warn("tool failure history read failed", {
+            ...safeErrorDiagnostic(error),
+            origin: "worker",
+          });
+        } catch {
+          // Diagnostics only.
+        }
+      });
       historySink.providerArtifactCandidates = prepared.providerArtifactCandidates;
       historySink.seedHistoryFootprint(prepared.historyFootprint, prepared.historyRecovery);
       if (prepared.historyRecovery) {
@@ -1216,6 +1263,8 @@ export async function runTurnStreamAttempt(
     const streamTiming = new StreamTimingMetrics(observability, {
       provider: streamProvider,
     });
+    // Where each step goes between a response and the next dispatch.
+    const stepTiming = new AgentStepTiming(observability);
     // A title or other auxiliary request shares the transport but is never the
     // main request's preparation.
     const enterModelRequestStage = (stage: ModelRequestPreDispatchStage) => {
@@ -1415,6 +1464,7 @@ export async function runTurnStreamAttempt(
           },
           beforeModelRequest: (point) => {
             streamTiming.onModelRequestEntry(point);
+            stepTiming.onModelEntry(point);
             const admitted = modelCallAdmission.beforeModelRequest(point);
             // A transport recheck joins the call's admission; only the model
             // entry's own admission ends before the request is built.
@@ -1423,6 +1473,7 @@ export async function runTurnStreamAttempt(
               : admitted.then(() => enterModelRequestStage("request_build"));
           },
           onModelResponse: (event) => {
+            stepTiming.onModelResponse();
             responseCreditPolicyRevisions.add(creditPolicyRevision);
             return modelCallAdmission.onModelResponse(event);
           },
@@ -1431,6 +1482,7 @@ export async function runTurnStreamAttempt(
           // event. The consumer commits them with the response's usage
           // (see openResponseItems below).
           beforeToolExecution: async (items) => {
+            stepTiming.onToolGateEnter();
             // The producer may get here before the consumer has read the
             // response's end (the consumer lags while it awaits a write). The
             // claim then picks these items up. Keep them for it even when the
@@ -1446,7 +1498,9 @@ export async function runTurnStreamAttempt(
                 return call ? [call.callId] : [];
               }),
             );
+            stepTiming.onToolGateRelease();
           },
+          onToolCallTiming: (event) => stepTiming.onToolCall(event),
           onContentlessModelResponse: () => {
             contentlessResponseHandover = true;
           },
@@ -1587,6 +1641,7 @@ export async function runTurnStreamAttempt(
             startIndependentTitleAdmission();
             eventing.preparedTools?.startDeferredPreparation?.();
             streamTiming.onProviderDispatch();
+            stepTiming.onDispatch();
             eventing.initialModelWireDispatch.record(
               { provider: streamProvider, dispatchId },
               clock,
@@ -2361,6 +2416,7 @@ export async function runTurnStreamAttempt(
         // A model-written copy of a search record is never shown as chat text.
         let toolCallCollected = false;
         for (const event of providerAnswerMarkup.filter(evidenceEchoGuard.filter(normalized))) {
+          let outputFamily: AgentToolMetricFamily = "other";
           if (event.type === "agent.toolCall.created") {
             const preparedServers = eventing.preparedTools?.mcpServers ?? [];
             // Display metadata and the content-free analytics family are
@@ -2377,23 +2433,24 @@ export async function runTurnStreamAttempt(
               toolFamily?: unknown;
             };
             if (typeof created.id === "string") {
-              toolCallMetricStarts.set(created.id, {
-                family: agentToolMetricFamily(
-                  typeof created.toolFamily === "string" ? created.toolFamily : null,
-                  typeof created.name === "string"
-                    ? created.name
-                    : typeof created.toolName === "string"
-                      ? created.toolName
-                      : null,
-                ),
-                startedAtMs: performance.now(),
-              });
+              const family = agentToolMetricFamily(
+                typeof created.toolFamily === "string" ? created.toolFamily : null,
+                typeof created.name === "string"
+                  ? created.name
+                  : typeof created.toolName === "string"
+                    ? created.toolName
+                    : null,
+              );
+              toolCallMetricStarts.set(created.id, { family, startedAtMs: performance.now() });
+              // The payload id is the SDK call id: one family per call.
+              stepTiming.noteToolCallFamily(created.id, family);
             }
           }
           if (event.type === "agent.toolCall.output") {
             const id = (event.payload as { id?: unknown }).id;
             const started = typeof id === "string" ? toolCallMetricStarts.get(id) : undefined;
             if (typeof id === "string") toolCallMetricStarts.delete(id);
+            if (started) outputFamily = started.family;
             recordAgentToolCall(observability, {
               family: started?.family ?? "other",
               outcome: agentToolCallOutcome(event.payload),
@@ -2429,6 +2486,7 @@ export async function runTurnStreamAttempt(
                 latestAssistantMessageText = message.text;
               }
             }
+            const outputPersistenceStartedAt = performance.now();
             await withMcpCallIdentity((event.payload as { id: string }).id, () =>
               measureMcpPhase("event_persistence", async () => {
                 if (checkpoint && stableToolCallIdsToClear) {
@@ -2448,6 +2506,10 @@ export async function runTurnStreamAttempt(
                   await batcher.push(event, checkpoint);
                 }
               }),
+            );
+            stepTiming.onOutputPersisted(
+              outputFamily,
+              performance.now() - outputPersistenceStartedAt,
             );
           } else if (responseItems) {
             // Committed with the response's usage (closed below).
@@ -2927,6 +2989,19 @@ export async function runTurnStreamAttempt(
       // History plus the exact approval suffix now own the complete response.
       await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
       await finishParallelSessionTitle();
+      // What each approval's card asks, so the inbox and the phone push say
+      // it too. Presentation only; without it they keep the tool's label.
+      const reviewTitles = await (async () =>
+        await approvalReviewTitles(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+          approvalIds: requestedApprovals.flatMap((approval) => {
+            const id = approvalCallId(approval);
+            return id ? [id] : [];
+          }),
+        }))().catch(() => new Map<string, string>());
       // Held task-usage receipts are durable before the attempt waits on a
       // person (the resume may run in another worker process).
       await flushHeldSessionUsageReceipts(db, input.sessionId);
@@ -2943,9 +3018,12 @@ export async function runTurnStreamAttempt(
                         withPublicApprovalFields(
                           withApprovalDisplayTitle(
                             withAppActionApprovalTitle(
-                              withMcpToolDisplayMetadata(
-                                eventing.preparedTools?.mcpServers ?? [],
-                                approval,
+                              withApprovalReviewTitle(
+                                withMcpToolDisplayMetadata(
+                                  eventing.preparedTools?.mcpServers ?? [],
+                                  approval,
+                                ),
+                                reviewTitles,
                               ),
                               {
                                 workspaceId: input.workspaceId,
@@ -3078,10 +3156,41 @@ export async function runTurnStreamAttempt(
     // A goal completion that carried a reply ends the turn at the tool
     // boundary like a wait, but that reply is the turn's final answer: it
     // settles exactly like an answered turn, never as a wait.
-    const completionReply =
+    // So does a turn the harness stopped because its tool calls kept
+    // failing: its notice is the final answer. An active goal keeps going on
+    // its paced continuations, and pauses only when this is the
+    // TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS-th stopped turn in a row.
+    const toolFailureStop =
       eventing.preparedTools?.inputWaitYield?.yielded === true
+        ? eventing.preparedTools.inputWaitYield.toolFailureStop
+        : null;
+    const completionReply = toolFailureStop
+      ? toolFailureStopMessage(toolFailureStop, {
+          suggestAnotherModel: billingState.isByokTurn === true,
+        })
+      : eventing.preparedTools?.inputWaitYield?.yielded === true
         ? (eventing.preparedTools.inputWaitYield.finalReply ?? null)
         : null;
+    if (toolFailureStop) {
+      observability.warn("turn stopped after repeated failing tool calls", {
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        tool: toolFailureStop.toolName,
+        rule: toolFailureStop.rule,
+        failures: toolFailureStop.failures,
+      });
+    }
+    const pauseGoalForToolFailures =
+      toolFailureStop !== null &&
+      (await countLatestTurnsWithMessagePrefix(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        excludeTurnId: activeTurnId,
+        messageIdPrefix: TOOL_FAILURE_STOP_MESSAGE_ID,
+        limit: TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS - 1,
+        sinceGoalActivated: true,
+      }).catch(() => 0)) >=
+        TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS - 1;
     const inputWaitYielded =
       eventing.preparedTools?.inputWaitYield?.yielded === true && completionReply === null;
     const streamFinalOutput =
@@ -3176,6 +3285,33 @@ export async function runTurnStreamAttempt(
         }),
     });
     await historySink.reconcileConversationTruth({ requireDurable: true });
+    // The harness's notice ends a stopped turn in history too, so the model's
+    // next turn sees how this one ended.
+    if (toolFailureStop) {
+      const [last] = await getSessionTurnHistoryTail(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        limit: 1,
+      });
+      if (!isToolFailureStopHistoryItem(last, finalOutput)) {
+        const appended = await appendSessionHistoryItems(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+          expectedExecutionGeneration: attempt.executionGeneration,
+          expectedAttemptId: input.attemptId,
+          items: [
+            {
+              position: await nextSessionHistoryPosition(db, input.workspaceId, input.sessionId),
+              item: toolFailureStopHistoryItem(finalOutput),
+            },
+          ],
+        });
+        if (!appended) return claimedResult({ status: "cancelled" });
+      }
+    }
     // Op-stream durability fence: the tool outputs are now durably in the
     // history store (a redispatch would NOT re-execute them), so this
     // turn's settled ops may advance their acked frontier — journal persist
@@ -3199,7 +3335,9 @@ export async function runTurnStreamAttempt(
                   payload:
                     completionReply === null
                       ? { text: finalOutput }
-                      : goalCompleteReplyMessage(finalOutput, input.attemptId),
+                      : toolFailureStop
+                        ? toolFailureStopReplyMessage(finalOutput, input.attemptId)
+                        : goalCompleteReplyMessage(finalOutput, input.attemptId),
                 },
               ]),
           ...(waitReplyMessage
@@ -3218,6 +3356,17 @@ export async function runTurnStreamAttempt(
         turnStatus: "completed",
         sessionStatus: "idle",
         activeTurnId: null,
+        ...(pauseGoalForToolFailures
+          ? {
+              allowanceGoalPause: {
+                reason: CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+                rationale: goalContinuationFailedRationale(
+                  { error: finalOutput },
+                  { sessionFailed: false },
+                ),
+              },
+            }
+          : {}),
       }))
     ) {
       return claimedResult({ status: "cancelled" });

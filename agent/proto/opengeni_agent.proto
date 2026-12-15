@@ -232,6 +232,9 @@ message Capabilities {
   // a private GitHub gateway proxy so gh acts as the person through Your
   // GitHub. False (absent) runners ignore the field; callers SHOULD NOT send it.
   bool github_gateway_proxy = 21;
+  // The executable is part of an installed app package. Only that app can
+  // update it. Absent on older agents and ordinary standalone installs.
+  optional bool app_managed_update = 22;
 }
 
 // The three macOS Privacy & Security grants desktop capture and input need.

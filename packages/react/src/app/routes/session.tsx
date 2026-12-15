@@ -40,6 +40,14 @@ import {
 import { turnRatingsFromFeedback } from "../../session-feedback-model";
 import { PersonalResourceAttachmentSurface } from "../components/personal-resource-attachment-surface";
 import { useReadSessionInbox } from "../lib/inbox";
+import {
+  NO_APPROVAL_TITLES,
+  approvalTitle,
+  isWaitingReview,
+  needsYouApproval,
+  withApprovalTitle,
+  type ApprovalTitles,
+} from "../lib/needs-you-approval";
 import { appViewerKey } from "../lib/viewer-key";
 import { useWorkspaceMachines } from "../lib/use-workspace-machines";
 import {
@@ -147,6 +155,7 @@ import {
   MessageTimeline,
   ToolReviewHistoryProvider,
   SessionChrome,
+  type SessionChromeNeedsYou,
   KnowledgeActivityProvider,
   LearningRefusalActionsProvider,
   OpenGeniLinkProvider,
@@ -235,6 +244,7 @@ import {
 import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
+import { useMessageRepositoriesShown } from "../lib/message-repositories-shown";
 import { sessionViewReady, useSessionOpening } from "../lib/session-opening";
 import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
 import { keepSessionOpenReads } from "../lib/session-open-prefetch";
@@ -393,9 +403,11 @@ import { resolveWorkspaceBusySend, stableJson } from "@opengeni/contracts";
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
 import { findConnectRecoveryTarget } from "../lib/connect-recovery-account";
 import type { CardStepUpOutcome } from "../lib/connection-step-up";
-import type {
-  ApprovalSurfaceProps,
-  ToolReviewAccessNeeded,
+import {
+  approvalCardTitle,
+  approvalReviewTitle,
+  type ApprovalSurfaceProps,
+  type ToolReviewAccessNeeded,
 } from "../../components/approval-surface";
 import { useFollowUpRepositories } from "../lib/use-follow-up-repositories";
 import type { ChatSendContext } from "../components/capabilities/session-github-repositories";
@@ -2822,6 +2834,7 @@ function SessionChatPane(props: {
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
 }) {
   const chatPaneNavigate = useNavigate();
+  const showMessageRepositories = useMessageRepositoriesShown();
   const findEvents = useUiEventTarget("document");
   // Beside another chat, the page's key events reach this chat only while
   // it is the pane the person works in (lib/ui-events.tsx).
@@ -3152,9 +3165,30 @@ function SessionChatPane(props: {
     path: string;
     origin?: string | undefined;
   } | null>(null);
+  // The title each approval's card shows once its review loads, so the
+  // status row says what the card says (no second read). Scoped to the turn
+  // the review was read in: a later turn can reuse a call id.
+  const [reviewTitles, setReviewTitles] = useState<ApprovalTitles>(NO_APPROVAL_TITLES);
+  const activeTurnIdRef = useRef(props.session.activeTurnId);
+  activeTurnIdRef.current = props.session.activeTurnId;
   const loadToolReview = useCallback(
-    (approval: PendingApproval) =>
-      context.client.getToolActionReview(props.session.workspaceId, props.session.id, approval.id),
+    async (approval: PendingApproval) => {
+      const readTurnId = activeTurnIdRef.current;
+      const review = await context.client.getToolActionReview(
+        props.session.workspaceId,
+        props.session.id,
+        approval.id,
+      );
+      // Only the waiting action's own review names it: a reused call id can
+      // return an earlier turn's, and the card's fallback stays meanwhile.
+      const title = isWaitingReview(review) ? approvalReviewTitle(t, review) : null;
+      if (title) {
+        setReviewTitles((current) =>
+          withApprovalTitle(current, activeTurnIdRef.current, readTurnId, approval, title),
+        );
+      }
+      return review;
+    },
     [context.client, props.session.workspaceId, props.session.id],
   );
   const loadRecordedToolReview = useCallback(
@@ -3236,6 +3270,124 @@ function SessionChatPane(props: {
       }
     },
     [approvalPending, approvalSettled, props],
+  );
+  // What the chat waits on the person for, in the composer's status row: the
+  // first waiting approval's card title (or the open question), which opens
+  // that card. The sidebar says the same from `waitingOn.reason`; the inbox
+  // and phone push from the pause's display title.
+  const timelineNodeRef = useRef<HTMLElement | null>(null);
+  const [timelineNode, setTimelineNode] = useState<HTMLElement | null>(null);
+  const timelineRef = useCallback(
+    (node: HTMLElement | null) => {
+      timelineNodeRef.current = node;
+      setTimelineNode(node);
+      timelineBoxRef(node);
+    },
+    [timelineBoxRef],
+  );
+  const waitingApprovals = approvalsDecidable(props.session.status)
+    ? props.approvals.filter((approval) => !approvalSettled[approvalDecisionKey(approval)])
+    : [];
+  // The approval the card shows, so the row names what opening it focuses.
+  const firstWaitingApproval = needsYouApproval(waitingApprovals, selectedApprovalId);
+  const firstQuestion =
+    props.session.status === "requires_action"
+      ? props.humanInput.requests[0]?.questions[0]
+      : undefined;
+  const needsYouTitle = firstWaitingApproval
+    ? (approvalTitle(reviewTitles, props.session.activeTurnId, firstWaitingApproval) ??
+      approvalCardTitle(t, firstWaitingApproval))
+    : firstQuestion
+      ? (firstQuestion.label ?? firstQuestion.prompt)
+      : null;
+  const needsYouKind: SessionChromeNeedsYou["kind"] | null = firstWaitingApproval
+    ? "approval"
+    : firstQuestion
+      ? "question"
+      : null;
+  const needsYouCount = firstWaitingApproval
+    ? waitingApprovals.length
+    : props.humanInput.requests.length;
+  const needsYouCardSelector =
+    needsYouKind === "approval"
+      ? "[data-og-approval-surface]"
+      : needsYouKind === "question"
+        ? "[data-human-input-timeline-surface]"
+        : null;
+  // The row speaks only while the card itself is out of view (scrolled
+  // away), so it never repeats a card the person is looking at. Unknown
+  // until the card is measured, so it doesn't flash on open.
+  const [needsYouCardInView, setNeedsYouCardInView] = useState<boolean | null>(null);
+  useEffect(() => {
+    const root = timelineNode;
+    if (!needsYouCardSelector || !root) {
+      setNeedsYouCardInView(null);
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      setNeedsYouCardInView(false);
+      return;
+    }
+    let observed: Element | null = null;
+    const visibility = new IntersectionObserver(
+      (entries) => {
+        const latest = entries[entries.length - 1];
+        if (latest) setNeedsYouCardInView(latest.isIntersecting);
+      },
+      { threshold: 0.2 },
+    );
+    const attach = () => {
+      const card = root.querySelector(needsYouCardSelector);
+      if (card === observed) return;
+      if (observed) visibility.unobserve(observed);
+      observed = card;
+      if (card) visibility.observe(card);
+      else setNeedsYouCardInView(null);
+    };
+    attach();
+    const changes = new MutationObserver(attach);
+    changes.observe(root, { childList: true, subtree: true });
+    return () => {
+      changes.disconnect();
+      visibility.disconnect();
+    };
+  }, [needsYouCardSelector, timelineNode]);
+  const namedApprovalId = needsYouKind === "approval" ? (firstWaitingApproval?.id ?? null) : null;
+  const needsYou = useMemo(
+    () =>
+      needsYouKind && needsYouCardSelector && needsYouTitle !== null && needsYouCardInView === false
+        ? {
+            kind: needsYouKind,
+            title: needsYouTitle,
+            count: needsYouCount,
+            onOpen: () => {
+              const card =
+                timelineNodeRef.current?.querySelector<HTMLElement>(needsYouCardSelector);
+              if (!card) return;
+              // Show the approval the row named, so focus lands on that card.
+              if (namedApprovalId !== null) setSelectedApprovalId(namedApprovalId);
+              // Centered, so its buttons clear the composer below the list.
+              card.scrollIntoView({ block: "center", behavior: "smooth" });
+              // The card's title (an approval's h3, a question's h2), never
+              // one of its buttons, so Enter can't decide or collapse it.
+              const focusTitle = () =>
+                card.querySelector<HTMLElement>("h2[tabindex], h3[tabindex]")?.focus({
+                  preventScroll: true,
+                });
+              focusTitle();
+              // After the card re-renders for the selection.
+              if (namedApprovalId !== null) requestAnimationFrame(focusTitle);
+            },
+          }
+        : null,
+    [
+      needsYouKind,
+      needsYouCardSelector,
+      needsYouTitle,
+      needsYouCount,
+      needsYouCardInView,
+      namedApprovalId,
+    ],
   );
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.
@@ -5034,7 +5186,7 @@ function SessionChatPane(props: {
           {
             <>
               <div
-                ref={timelineBoxRef}
+                ref={timelineRef}
                 data-testid="session-timeline"
                 className="min-h-0 min-w-0 flex-1"
               >
@@ -5068,6 +5220,7 @@ function SessionChatPane(props: {
                           <MessageTimeline
                             resolveLink={resolveLink}
                             followOwnSend={props.followOwnSend}
+                            showMessageRepositories={showMessageRepositories}
                             artifactScope={{
                               client: context.client,
                               workspaceId: props.session.workspaceId,
@@ -5430,6 +5583,7 @@ function SessionChatPane(props: {
               ) : null}
               <SessionChrome
                 sessionStatus={props.session.status}
+                needsYou={needsYou}
                 // Same rule as the header's Waiting badge, plus the merged admission control.
                 wait={admissionControl.state === "active" ? sessionInputWait(props.session) : null}
                 onOpenSession={props.onOpenSession}

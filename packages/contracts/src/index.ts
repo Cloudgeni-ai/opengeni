@@ -43,6 +43,7 @@ import { CONNECTION_LABEL_MAX_LENGTH } from "./connection-account-label";
 import { SessionAvatar, SessionDescription } from "./bots";
 import { secretValue } from "./secret-value";
 export * from "./session-target";
+export * from "./github-repository-reference";
 export * from "./session-links";
 export {
   SESSION_ACTIVITIES,
@@ -7616,6 +7617,17 @@ export type GitHubAppApiPort = {
     limit: number;
   }) => Promise<GitHubAppRepositoryBranchPage>;
   /**
+   * The longest of `candidates` that is a branch of one exact repository, or
+   * null when none is. Same credential rules as `listRepositoryBranches`.
+   */
+  findRepositoryBranch?: (input: {
+    installationId: number;
+    repositoryId: number;
+    candidates: readonly string[];
+    /** Aborted when the caller stops waiting (a message send's time limit). */
+    signal?: AbortSignal | undefined;
+  }) => Promise<string | null>;
+  /**
    * Where the App sends its webhooks (null when it has no webhook URL) and the
    * webhook events it is subscribed to. Read when a workspace adds a GitHub
    * event source and when a trigger lists the event types it can use.
@@ -14084,7 +14096,69 @@ export const ScheduledTaskAction = /* @__PURE__ */ /* @__PURE__ */ defineSchema(
 );
 export type ScheduledTaskAction = z.infer<typeof ScheduledTaskAction>;
 
-export const ScheduledTaskScheduleSpec = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
+/**
+ * Day-of-month fields callers send for a monthly schedule. No schedule runs on
+ * a day of the month yet: neither the Temporal spec nor the Postgres
+ * orchestrator reads one, so an unknown key would be dropped and the schedule
+ * would run every day. A value that restricts the days is refused; one that
+ * means every day (null, an empty list, "*", or all of 1 to 31 as numbers or
+ * Temporal ranges) is what the schedule does anyway, so it is still accepted.
+ */
+const SCHEDULE_DAY_OF_MONTH_FIELDS = ["daysOfMonth", "dayOfMonth"] as const;
+
+/** Whether a day-of-month value means every day: no restriction at all. */
+function everyDayOfMonth(days: unknown): boolean {
+  if (days === null || days === "*") return true;
+  const items = Array.isArray(days) ? days : [days];
+  if (items.length === 0) return true;
+  const covered = new Set<number>();
+  for (const item of items) {
+    const range =
+      typeof item === "number"
+        ? { start: item, end: item, step: 1 }
+        : item && typeof item === "object"
+          ? (item as { start?: unknown; end?: unknown; step?: unknown })
+          : null;
+    const start = range?.start;
+    const end = range?.end ?? start;
+    // Temporal reads a step below 1 (or none) as 1.
+    const step =
+      range?.step === undefined || (Number.isInteger(range.step) && (range.step as number) < 1)
+        ? 1
+        : range.step;
+    // Only a plain, in-range value can mean every day; anything else is refused.
+    if (
+      ![start, end, step].every(Number.isInteger) ||
+      (start as number) < 1 ||
+      (end as number) < (start as number) ||
+      (end as number) > 31 ||
+      (step as number) < 1
+    )
+      return false;
+    for (let day = start as number; day <= (end as number); day += step as number) covered.add(day);
+  }
+  for (let day = 1; day <= 31; day += 1) if (!covered.has(day)) return false;
+  return true;
+}
+
+function refuseScheduleDayOfMonth(value: unknown, context: z.RefinementCtx): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  for (const field of SCHEDULE_DAY_OF_MONTH_FIELDS) {
+    const days: unknown = (value as Record<string, unknown>)[field];
+    if (days === undefined || everyDayOfMonth(days)) continue;
+    context.addIssue({
+      code: "custom",
+      path: [field],
+      message: `Schedules can't run on days of the month yet, so ${field} can't be saved. Use daysOfWeek for a weekly schedule, or an interval.`,
+      // Not fatal: inside a union (the create request) the branch the caller
+      // meant is still the one reported, with this message.
+      continue: true,
+    });
+  }
+  return value;
+}
+
+const ScheduledTaskScheduleSpecShapes = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("type", [
     z.object({ type: z.literal("manual") }).strict(),
     z.object({
@@ -14112,7 +14186,20 @@ export const ScheduledTaskScheduleSpec = /* @__PURE__ */ /* @__PURE__ */ defineS
     }),
   ]),
 );
+
+/**
+ * When an automation runs. Read as the shapes above; a day of the month is
+ * refused with a clear issue instead of being dropped (see
+ * SCHEDULE_DAY_OF_MONTH_FIELDS). The published JSON Schema is the shapes'.
+ */
+export const ScheduledTaskScheduleSpec = /* @__PURE__ */ defineSchema(() =>
+  z.preprocess<unknown, typeof ScheduledTaskScheduleSpecShapes, ScheduledTaskScheduleSpecInput>(
+    refuseScheduleDayOfMonth,
+    ScheduledTaskScheduleSpecShapes,
+  ),
+);
 export type ScheduledTaskScheduleSpec = z.infer<typeof ScheduledTaskScheduleSpec>;
+type ScheduledTaskScheduleSpecInput = z.input<typeof ScheduledTaskScheduleSpecShapes>;
 
 export const IncidentTelemetryExecutionClass = /* @__PURE__ */ defineSchema(() =>
   z.literal("incident_telemetry"),

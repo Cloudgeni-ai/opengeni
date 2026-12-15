@@ -2726,8 +2726,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
       const grant = authorization.grant;
       await requireAiProcessingConsent(c, deps);
-      const beforeCommit = externalContinuationCommitAuthorizer(authorization);
-      const captureLinked = prepareExternalLinkTurnAdmission(authorization);
+      // Sync only reads membership. Use the shared fence throughout, including
+      // linked delegation: a provisioning read would lock the member row before
+      // the session, while a personal machine claim checks it after the session.
+      const membership = { membershipFence: "shared" } as const;
+      const beforeCommit = externalContinuationCommitAuthorizer(authorization, membership);
+      const captureLinked = prepareExternalLinkTurnAdmission(authorization, membership);
       if (
         !z.string().uuid().safeParse(sessionId).success ||
         !z.string().uuid().safeParse(realtimeId).success
@@ -2770,7 +2774,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           undefined,
           // External reauthorization takes the organization-membership lock,
           // which precedes the tenancy fence and the canonical session prefix.
-          Boolean(beforeCommit),
+          beforeCommit ? membership.membershipFence : false,
         );
         await publishRealtimeMutation(grant.accountId, workspaceId, sessionId, result);
         c.header("cache-control", "private, no-store");
