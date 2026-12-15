@@ -260,57 +260,73 @@ describe("workload image system package contract", () => {
 
   // BuildKit's fetch of the archive state and apt's own update can reach
   // mirrors in different states right after a publish; a step whose apt saw
-  // the older index would be cached under the newer state.
-  test("apt updates until its indexes are no older than the archive state", () => {
-    const dir = mkdtempSync(join(tmpdir(), "opengeni-apt-update-current-"));
-    try {
-      const release = (suite: string, date: string) =>
-        `-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: Debian\nSuite: ${suite}\nDate: ${date}\nSHA256:\n 00 1 main/Release\n`;
-      const state = join(dir, "state");
-      const lists = join(dir, "lists");
-      mkdirSync(join(state, "debian-security"), { recursive: true });
-      mkdirSync(lists);
-      const newer = "Tue, 15 Dec 2026 08:12:38 UTC";
-      const older = "Tue, 15 Dec 2026 07:53:21 UTC";
-      writeFileSync(join(state, "debian-security", "InRelease"), release("stable-security", newer));
-      writeFileSync(join(dir, "fresh"), release("stable-security", newer));
-      const run = (update: string, extra: Record<string, string> = {}) =>
-        Bun.spawnSync(
-          ["sh", resolve(root, "docker/apt-update-current.sh"), lists, state, "--"].concat([
-            "sh",
-            "-c",
-            update,
-          ]),
-          { cwd: dir, env: { ...process.env, OPENGENI_APT_UPDATE_DELAY: "0", ...extra } },
+  // the older index would be cached under the newer state. The script runs in
+  // Debian and needs GNU date, so this skips where `date -d` is missing.
+  test.skipIf(Bun.spawnSync(["date", "-d", "@0"]).exitCode !== 0)(
+    "apt updates until its indexes are no older than the archive state",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "opengeni-apt-update-current-"));
+      try {
+        const release = (suite: string, date: string) =>
+          `-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: Debian\nSuite: ${suite}\nDate: ${date}\nSHA256:\n 00 1 main/Release\n`;
+        const state = join(dir, "state");
+        const lists = join(dir, "lists");
+        mkdirSync(join(state, "debian-security"), { recursive: true });
+        mkdirSync(lists);
+        const newer = "Tue, 15 Dec 2026 08:12:38 UTC";
+        const older = "Tue, 15 Dec 2026 07:53:21 UTC";
+        writeFileSync(
+          join(state, "debian-security", "InRelease"),
+          release("stable-security", newer),
         );
-      const listed = join(lists, "deb.debian.org_debian-security_dists_trixie-security_InRelease");
+        writeFileSync(join(dir, "fresh"), release("stable-security", newer));
+        const run = (update: string, extra: Record<string, string> = {}) =>
+          Bun.spawnSync(
+            ["sh", resolve(root, "docker/apt-update-current.sh"), lists, state, "--"].concat([
+              "sh",
+              "-c",
+              update,
+            ]),
+            { cwd: dir, env: { ...process.env, OPENGENI_APT_UPDATE_DELAY: "0", ...extra } },
+          );
+        const listed = join(
+          lists,
+          "deb.debian.org_debian-security_dists_trixie-security_InRelease",
+        );
 
-      // apt never catches up (or never fetched that archive): the step fails.
-      let result = run("true", { OPENGENI_APT_UPDATE_ATTEMPTS: "2" });
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr.toString()).toContain(
-        "still older than the archive state for: Debian/stable-security",
-      );
-      writeFileSync(listed, release("stable-security", older));
-      result = run("true", { OPENGENI_APT_UPDATE_ATTEMPTS: "2" });
-      expect(result.exitCode).toBe(1);
+        // apt never catches up (or never fetched that archive): the step fails.
+        let result = run("true", { OPENGENI_APT_UPDATE_ATTEMPTS: "2" });
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr.toString()).toContain(
+          "still older than the archive state for: Debian/stable-security",
+        );
+        writeFileSync(listed, release("stable-security", older));
+        result = run("true", { OPENGENI_APT_UPDATE_ATTEMPTS: "2" });
+        expect(result.exitCode).toBe(1);
 
-      // apt sees the older index first, then catches up: the update runs again.
-      result = run(`if [ -f tried ]; then cp fresh '${listed}'; fi; touch tried`);
-      expect(result.exitCode).toBe(0);
-      expect(result.stderr.toString()).toContain("updating again");
+        // apt sees the older index first, then catches up: the update runs again.
+        result = run(`if [ -f tried ]; then cp fresh '${listed}'; fi; touch tried`);
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr.toString()).toContain("updating again");
 
-      // Up to date, or a state without InRelease files (OPENGENI_ARCHIVE_STATE=off).
-      expect(run("true").exitCode).toBe(0);
-      rmSync(join(state, "debian-security"), { recursive: true });
-      writeFileSync(listed, release("stable-security", older));
-      expect(run("true").exitCode).toBe(0);
-      // A failing update fails the step.
-      expect(run("exit 3").exitCode).not.toBe(0);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+        // Up to date, or a state without InRelease files (OPENGENI_ARCHIVE_STATE=off).
+        expect(run("true").exitCode).toBe(0);
+        rmSync(join(state, "debian-security"), { recursive: true });
+        writeFileSync(listed, release("stable-security", older));
+        expect(run("true").exitCode).toBe(0);
+        // A failing update, or an archive state without a Date, fails the step.
+        expect(run("exit 3").exitCode).not.toBe(0);
+        mkdirSync(join(state, "debian-security"));
+        writeFileSync(
+          join(state, "debian-security", "InRelease"),
+          release("stable-security", newer).replace(/^Date: .*\n/mu, ""),
+        );
+        expect(run("true").exitCode).not.toBe(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("the backup image takes Debian's updates and ships only what it runs", async () => {
     const backup = await readFile(resolve(root, "docker/backup.Dockerfile"), "utf8");

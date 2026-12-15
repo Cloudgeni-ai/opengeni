@@ -11,7 +11,8 @@
 # under the <state-dir>s, apt's lists must hold the same archive (Origin and
 # Suite) dated no earlier; until they do, the update runs again, a few times,
 # and then the step fails. A state dir without InRelease files (the
-# OPENGENI_ARCHIVE_STATE=off variants) checks nothing.
+# OPENGENI_ARCHIVE_STATE=off variants) checks nothing. A file without a
+# Date fails. (OPENGENI_APT_UPDATE_ATTEMPTS and _DELAY exist for its test.)
 set -eu
 
 lists="$1"
@@ -36,11 +37,13 @@ while :; do
   for release in $(find ${states:?no state dir} -name InRelease | LC_ALL=C sort); do
     origin="$(field Origin "$release")"
     suite="$(field Suite "$release")"
-    wanted="$(date -d "$(field Date "$release")" +%s)"
+    wanted="$(field Date "$release")"
+    wanted="$(date -d "${wanted:?$release has no Date}" +%s)"
     have=0
     for list in "$lists"/*_InRelease; do
       [ -f "$list" ] && [ "$(field Origin "$list")" = "$origin" ] && [ "$(field Suite "$list")" = "$suite" ] || continue
-      have="$(date -d "$(field Date "$list")" +%s)"
+      have="$(field Date "$list")"
+      have="$(date -d "${have:?$list has no Date}" +%s)"
     done
     [ "$have" -ge "$wanted" ] || behind="$behind $origin/$suite"
   done

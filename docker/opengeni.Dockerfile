@@ -125,8 +125,9 @@ RUN SOURCE_DATE_EPOCH="$(( $(awk -F: '$1 == "root" { print $3 }' /etc/shadow) * 
   && cp -a /home/bun /out/home/bun \
   && find /out -exec touch -h -d @0 {} +
 
-# The script that makes a system-package layer byte-reproducible, alone, so a
-# RUN that binds it keys its cache on this one file, not the docker/ directory.
+# The two scripts the package install steps run (the layer normalizer and the
+# installed-vs-plan check), alone, so a RUN that binds them keys its cache on
+# these files, not the docker/ directory.
 FROM scratch AS system-layer-normalizer
 COPY docker/normalize-system-layer.sh /normalize-system-layer.sh
 COPY docker/check-package-plan.sh /check-package-plan.sh
