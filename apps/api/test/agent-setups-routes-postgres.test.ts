@@ -1056,6 +1056,37 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(scheduleSyncs).toHaveLength(monthlySyncs);
     expect(await liveTasks(workspace)).toEqual([]);
+    // Saved as monthly before the check (or by a client that skipped it):
+    // refused at Turn on even when the trigger sent has no day of month.
+    const savedMonthly = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: {
+        when: {
+          kind: "schedule",
+          cadence: {
+            rule: { frequency: "monthly", dayOfMonth: 1, time: "09:00" },
+            timeZone: "Europe/Oslo",
+          },
+        },
+        tools: ["linear.app"],
+      },
+    });
+    const savedMonthlyTurnOn = await turnOnAndRun(workspace, alice, savedMonthly, {
+      expectedRevision: 0,
+      trigger: {
+        ...trigger,
+        schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 0 },
+      },
+    });
+    expect(savedMonthlyTurnOn.status, JSON.stringify(savedMonthlyTurnOn.json)).toBe(200);
+    expect(savedMonthlyTurnOn.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: { code: "validation_failed" },
+      setup: { triggerAdded: false, triggerTaskId: null },
+    });
+    expect(scheduleSyncs).toHaveLength(monthlySyncs);
+    expect(await liveTasks(workspace)).toEqual([]);
 
     // A trigger built with it: not saved (nothing to register forever), and
     // the Turn on says why.
