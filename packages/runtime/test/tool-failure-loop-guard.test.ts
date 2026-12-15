@@ -793,6 +793,27 @@ describe("tool failure loop guard: durable history", () => {
     // All rows read: the oldest response's success resets, as live.
     const all = await readToolFailureHistory(readPage, { pageSize: 5 });
     expect(all[0]).toEqual({ kind: "result", callId: "r0-0", toolName: "d", failed: false });
+    // A cap that lands exactly on a response boundary keeps that response.
+    const boundary = Array.from({ length: 9 }, (_, round) => {
+      const ids = [0, 1, 2].map((index) => `b${round}-${index}`);
+      return [
+        ...ids.map((id) => historyCall("d", id)),
+        ...ids.map((id) => historyResult("d", id, JSON.stringify({ isError: true, content: [] }))),
+      ];
+    })
+      .flat()
+      .map((item, position) => ({ position, item }));
+    const readBoundary = async (before: number | undefined, limit: number) => {
+      const older = boundary.filter((row) => before === undefined || row.position < before);
+      return older.slice(Math.max(0, older.length - limit));
+    };
+    const whole = await readToolFailureHistory(readBoundary, { pageSize: 5, maxRows: 42 });
+    expect(whole).toHaveLength(42);
+    const cut = counting();
+    const other = { getAllTools: async () => [] } as typeof seeded;
+    installToolFailureLoopGuard(other, cut.guard);
+    seedToolFailureLoopGuard(other, whole);
+    expect(cut.guard.consecutive).toBe(7);
   });
 });
 

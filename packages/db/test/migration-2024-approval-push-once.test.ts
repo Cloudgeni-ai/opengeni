@@ -228,6 +228,41 @@ describe("2024 one phone push per approval", () => {
     ]);
   });
 
+  test("a server's question in a pause with a new approval is what the push says", async () => {
+    if (!client) return;
+    const owner = await person("asks");
+    const current = await turn(owner);
+    await pause(owner, [approval("call_q")], current);
+    // One pause: a server's question about the call already pushed, and a new
+    // approval. The push asks the question, as the app does.
+    await pause(
+      owner,
+      [
+        approval("call_r", {
+          display: { toolName: "send_message", title: "Send reminder", serverName: "Messages" },
+        }),
+        approval("call_q", {
+          elicitation: {
+            server: "Messages",
+            round: 1,
+            requests: [
+              {
+                id: "confirm",
+                message: "Send it to Design team?",
+                requestedSchema: { type: "object", properties: {} },
+              },
+            ],
+          },
+        }),
+      ],
+      current,
+    );
+    expect(await bodies(owner)).toEqual([
+      "Needs your approval: Send message (Messages)",
+      "Messages asks: Send it to Design team?",
+    ]);
+  });
+
   test("a pause with no turn always alerts", async () => {
     if (!client) return;
     const owner = await person("turnless");

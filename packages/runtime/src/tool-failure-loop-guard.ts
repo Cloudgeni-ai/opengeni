@@ -502,9 +502,12 @@ export async function readToolFailureHistory(
   let read = 0;
   for (;;) {
     if (read >= maxRows) {
-      // Stopped partway through history: the oldest response read may be
-      // missing calls or results, so leave it out.
-      entries.length = start;
+      // At the cap: the oldest response read is whole only if its calls were
+      // reached and the next older row is not another of its calls.
+      const [next] = before === undefined ? [] : await readPage(before, 1);
+      const older = next ? toolFailureHistoryEntry(next.item) : null;
+      if (previous === "call" && older?.kind !== "call") finishResponse();
+      else entries.length = start;
       return entries.reverse();
     }
     const limit = Math.min(pageSize, maxRows - read);

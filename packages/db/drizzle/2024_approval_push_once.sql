@@ -4,8 +4,9 @@
 -- calls, or the pause re-frozen after one of several approvals was
 -- decided) no longer pushes them again; the person was alerted once and the
 -- inbox item stays open. An MCP server's question about a call still
--- alerts, as each round asks something new. A pause that adds an approval
--- names that new one, not one the person was already alerted to.
+-- alerts, as each round asks something new, and names the call it asks
+-- about. Otherwise a pause that adds an approval names that new one, not
+-- one the person was already alerted to.
 --
 -- The body is the latest definition (1987) plus the 2024 hunk; same
 -- signature, so owner and grants stay.
@@ -39,9 +40,23 @@ DECLARE
 BEGIN
   BEGIN
     IF NEW.type = 'session.requiresAction' THEN
-      -- 2024: the first approval no earlier pause of this turn named (the
-      -- first one when there is none, or no turn).
+      v_question_kind := (SELECT max(opengeni_private.inbox_server_question_v1(approval.value)
+          ->> 'kind')
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.payload -> 'approvals') = 'array'
+          THEN NEW.payload -> 'approvals' ELSE '[]'::jsonb END) approval);
+      -- 2024: the push names the first approval a server asks about; else
+      -- the first no earlier pause of this turn named (the first one when
+      -- there is none, or no turn).
       v_approval := coalesce((
+        SELECT approval.value
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.payload -> 'approvals') = 'array'
+          THEN NEW.payload -> 'approvals' ELSE '[]'::jsonb END)
+          WITH ORDINALITY approval(value, position)
+        WHERE v_question_kind IS NOT NULL
+          AND opengeni_private.inbox_server_question_v1(approval.value) ->> 'kind' IS NOT NULL
+        ORDER BY approval.position
+        LIMIT 1
+      ), (
         SELECT approval.value
         FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.payload -> 'approvals') = 'array'
           THEN NEW.payload -> 'approvals' ELSE '[]'::jsonb END)
@@ -63,10 +78,6 @@ BEGIN
       v_title := opengeni_private.inbox_approval_title_v1(v_approval);
       v_source := nullif(opengeni_private.inbox_approval_source_v1(v_approval), '');
       v_question := opengeni_private.inbox_server_question_text_v1(v_approval);
-      v_question_kind := (SELECT max(opengeni_private.inbox_server_question_v1(approval.value)
-          ->> 'kind')
-        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.payload -> 'approvals') = 'array'
-          THEN NEW.payload -> 'approvals' ELSE '[]'::jsonb END) approval);
     END IF;
     v_rule := CASE NEW.type
       WHEN 'session.humanInput.requested' THEN 'needs_input'

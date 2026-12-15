@@ -95,7 +95,8 @@ const LINK_IN_TEXT = /(?<![\w.@/-])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s<>
 const URL_IN_TEXT = /(?<![\w.+-])[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+/gu;
 // Where a link in prose ends: brackets, quotes and the like.
 const LINK_END = /[<>()[\]{}"'`|]/u;
-const GITHUB_HOST = /^(?:www\.)?github\.com$/iu;
+// A fully qualified host may end in a dot (`github.com.`).
+const GITHUB_HOST = /^(?:www\.)?github\.com\.?$/iu;
 
 /** The github.com link `link` is, as `github.com/<path>`, or null for any other host. */
 function githubLinkPath(link: string): string | null {
