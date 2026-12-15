@@ -433,7 +433,7 @@ RUN --network=none \
 FROM python:3.12-slim
 
 ARG TERRAFORM_VERSION=1.17.3
-ARG GLAB_VERSION=1.138.0
+ARG GLAB_VERSION=1.139.0
 ARG AZURE_DEVOPS_EXTENSION_VERSION=1.0.6
 ARG UV_VERSION=0.13.14
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
@@ -665,8 +665,8 @@ RUN set -eux; \
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) glab_arch="amd64"; expected="e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971" ;; \
-      arm64|aarch64) glab_arch="arm64"; expected="568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93" ;; \
+      amd64) glab_arch="amd64"; expected="29450bcad663009f2d8ba8cd22ecf0898ab57b78e73ec4761bdf3d957665c0ba" ;; \
+      arm64|aarch64) glab_arch="arm64"; expected="6c280a43a65e65ea7fa61a3007dcf80a62815f9dc14b55f03991a33f70324c6e" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     archive="/tmp/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz"; \

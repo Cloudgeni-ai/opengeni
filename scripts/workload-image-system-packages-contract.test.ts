@@ -145,6 +145,81 @@ describe("workload image system package contract", () => {
     expect(script).toContain('find "$out" -newermt "@$started" -exec touch -h -d @0 {} +');
   });
 
+  // A build cache (main CI's registry cache, a developer's builder) replayed
+  // every apt step until something else it depended on changed, so canary
+  // images kept packages Debian had already fixed (worker GStreamer, December
+  // 2026). Steps that install from the archives are keyed on their live state.
+  test("steps that install Debian packages never replay a cache older than the archives", async () => {
+    const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
+    const indexes = {
+      "debian-archives": [
+        "https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}/InRelease",
+        "https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}-updates/InRelease",
+        "https://deb.debian.org/debian-security/dists/${DEBIAN_RELEASE}-security/InRelease",
+      ],
+      "docker-archive": [
+        "https://download.docker.com/linux/debian/dists/${DEBIAN_RELEASE}/InRelease",
+      ],
+    };
+    for (const [name, urls] of Object.entries(indexes)) {
+      const archive = stage(dockerfile, name);
+      expect(archive).toStartWith(`FROM scratch AS ${name}\nARG DEBIAN_RELEASE\n`);
+      for (const url of urls) {
+        expect(archive).toMatch(new RegExp(`^ADD ${url.replace(/[$.{}/]/gu, "\\$&")} /`, "mu"));
+      }
+    }
+    const bindsDebian =
+      "--mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives";
+    // The native steps that fetch from the archives themselves bind their state;
+    // only the plan, which resolves docker-ce-cli, needs Docker's.
+    for (const name of ["debian-updates", "trust-store", "server-package-plans"]) {
+      expect(stage(dockerfile, name), name).toContain(bindsDebian);
+    }
+    expect(stage(dockerfile, "server-package-plans")).toContain(
+      "--mount=type=bind,from=docker-archive,target=/run/opengeni-docker-archive",
+    );
+    expect(dockerfile.split("from=docker-archive")).toHaveLength(2);
+    // The same certificates give the same bytes, whenever the store is rebuilt.
+    expect(stage(dockerfile, "trust-store")).toContain(
+      "&& find /out-certs -exec touch -h -d @0 {} +",
+    );
+
+    // Each image's install step binds its own plan, and the plan names
+    // exactly the packages the step installs.
+    const plans = stage(dockerfile, "server-package-plans");
+    expect(plans).toStartWith(
+      "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans\n",
+    );
+    expect(plans).toContain("COPY --from=server-runtime-base /var/lib/dpkg/status ");
+    expect(plans).toContain('sh /mnt/debian-package-plan.sh /target /out "$TARGETARCH"');
+    const planned = new Map(
+      [...plans.matchAll(/^ {4}"([a-z-]+)=([^"]+)"/gmu)].map((match) => [
+        match[1]!,
+        match[2]!.split(" ").sort(),
+      ]),
+    );
+    expect([...planned.keys()].sort()).toEqual(["api", "artifact-materializer", "worker"]);
+    for (const [name, packages] of planned) {
+      const body = stage(dockerfile, name);
+      expect(body, name).toContain(
+        `--mount=type=bind,from=server-package-plans,source=/out/${name},target=/run/opengeni-package-plan`,
+      );
+      const installed = [
+        ...body.matchAll(/apt-get install -y --no-install-recommends ([^\n\\]+?) *(?:\\\n|\n|$)/gu),
+      ].flatMap((match) => match[1]!.split(" "));
+      expect(installed.sort(), name).toEqual(packages);
+    }
+
+    const script = await readFile(resolve(root, "docker/debian-package-plan.sh"), "utf8");
+    expect(script).toContain('"APT::Architecture=$arch"');
+    // An index that cannot be fetched, or a plan line it cannot read, fails
+    // rather than leave a plan that misses an update.
+    expect(script).toContain("apt_target update -qq --error-on=any");
+    expect(script).toContain(
+      `"$(grep -c '^Inst ' "$work/plan" || true)" -ne "$(wc -l <"$out/$name")"`,
+    );
+  });
+
   test("the backup image takes Debian's updates and ships only what it runs", async () => {
     const backup = await readFile(resolve(root, "docker/backup.Dockerfile"), "utf8");
     expect(backup).toMatch(/^FROM postgres:\$\{POSTGRES_MAJOR\}-bookworm$/mu);
@@ -178,13 +253,13 @@ describe("workload image system package contract", () => {
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(inheritedCommonInstall)).toBe(false);
 
-    const missingApiRuntimeTools = dockerfile.replace(
+    const missingApiRuntimeTools = dockerfile.replaceAll(
       "ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client",
       "ffmpeg",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(missingApiRuntimeTools)).toBe(false);
 
-    const duplicatedConverters = dockerfile.replace(
+    const duplicatedConverters = dockerfile.replaceAll(
       "ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client",
       "ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client libreoffice-calc tesseract-ocr-eng",
     );
@@ -208,7 +283,7 @@ describe("workload image system package contract", () => {
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(inheritedWorkerCommonInstall)).toBe(false);
 
-    const missingWorkerSourceControlTools = dockerfile.replace(
+    const missingWorkerSourceControlTools = dockerfile.replaceAll(
       "ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini",
       "ca-certificates curl ffmpeg gnupg python3",
     );
