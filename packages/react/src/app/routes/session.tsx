@@ -424,6 +424,8 @@ import type {
 } from "@opengeni/sdk";
 import type { ConnectionMetadata, Session, SessionEvent } from "../types";
 import { PaneEventTarget } from "../lib/pane-ui-events";
+import { PAGE_PANE_ID } from "../lib/workbench";
+import { usePaneChrome } from "../lib/workbench-pane";
 import { useUiEventTarget } from "../lib/ui-events";
 import { FORK_CURRENT_CHAT_EVENT } from "../lib/actions/events";
 import { usePortalContainer } from "../../ui/portal-container";
@@ -2855,7 +2857,11 @@ function SessionChatPane(props: {
     openMeeting,
   );
   const hostMessageContext = useHostMessageContext();
-  const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";
+  // A chat in a workbench pane is laid out as on its own page, so every pane
+  // reads the same; a narrow panel beside another view gets narrower gutters.
+  const workbenchPane = usePaneChrome() !== null;
+  const narrowPanel = props.placement === "panel" && !workbenchPane;
+  const gutter = narrowPanel ? "px-3" : "px-4 sm:px-6";
   // On a phone the jump buttons and the goal and Activity chips float over the
   // conversation instead of taking rows above the composer.
   const phoneTouch = usePhoneTouchLayout();
@@ -2936,12 +2942,12 @@ function SessionChatPane(props: {
     props.searchTarget.matchOffset,
     openFind,
   ]);
-  // The side chat of a workbench is a pane of its own: it takes the find
+  // A chat in a workbench pane is a pane of its own: it takes the find
   // shortcut while it is the focused pane, wherever focus sits in it (its
   // header included). A chat beside an app keeps the element-scoped find.
   // Each pane takes the key only while it is the focused one, also where
   // both listen on an embed's root.
-  const sidePane = paneWindow instanceof PaneEventTarget && paneWindow.pane === "side";
+  const sidePane = paneWindow instanceof PaneEventTarget && paneWindow.pane !== PAGE_PANE_ID;
   const findHears = useMemo(
     () =>
       paneWindow instanceof PaneEventTarget ? (event: Event) => paneWindow.hears(event) : undefined,
@@ -5434,7 +5440,7 @@ function SessionChatPane(props: {
             data-read-only-composer={readOnlyArchive ? "hidden" : undefined}
             className={cn(
               "shrink-0",
-              props.placement === "panel" ? "pb-3" : "pb-4",
+              narrowPanel ? "pb-3" : "pb-4",
               gutter,
               readOnlyArchive && "hidden",
             )}

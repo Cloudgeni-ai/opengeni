@@ -7,6 +7,8 @@
 import {
   ArchiveIcon,
   ArrowDownIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
   ArrowUpIcon,
   AudioLinesIcon,
   ChevronsUpDownIcon,
@@ -45,6 +47,7 @@ import {
 } from "./chords";
 import type { ChatOperations } from "./chat-operations";
 import { CHOOSE_MODEL_ACTION_ID } from "./composer-model-picker";
+import type { Edge } from "../workbench-layout";
 
 export type ActionGroup = "chat" | "meetings" | "navigate" | "view" | "help";
 
@@ -168,6 +171,10 @@ export type ActionEnv = {
   /** Chats in sidebar order, and the pinned ones in their order. */
   sidebarOrder(): readonly string[];
   pinnedOrder(): readonly string[];
+  /** With panes side by side, the sides of the focused pane that have a pane beside it. */
+  paneSides?: readonly Edge[];
+  /** Moves the focused pane past the pane beside it on `side`, as dropping it there does. */
+  movePane?(side: Edge): void;
 };
 
 export type AppAction = {
@@ -264,6 +271,16 @@ const PINNED_CHORDS: Chord[] = Array.from({ length: 9 }, (_, index) => ({
   mod: true,
   only: "desktop" as const,
 }));
+
+/** Moving the focused pane past its neighbour, as dragging it there does. */
+function paneMoves(): { side: Edge; title: string; icon: LucideIcon }[] {
+  return [
+    { side: "left", title: "Move pane left", icon: ArrowLeftIcon },
+    { side: "right", title: "Move pane right", icon: ArrowRightIcon },
+    { side: "top", title: "Move pane up", icon: ArrowUpIcon },
+    { side: "bottom", title: "Move pane down", icon: ArrowDownIcon },
+  ];
+}
 
 let appActionList: readonly AppAction[] | undefined;
 
@@ -634,6 +651,17 @@ export function appActions(): readonly AppAction[] {
       available: (env) => env.workspacePanel && pageChatOf(env) !== null,
       run: (env) => env.toggleWorkspacePanel(),
     },
+    ...paneMoves().map(
+      ({ side, title, icon }): AppAction => ({
+        id: `view.movePane.${side}`,
+        title,
+        group: "view",
+        icon,
+        keywords: ["pane", "split", "rearrange", "swap", "side by side"],
+        available: (env) => env.paneSides?.includes(side) ?? false,
+        run: (env) => env.movePane?.(side),
+      }),
+    ),
     {
       id: "help.shortcuts",
       title: "Keyboard shortcuts",

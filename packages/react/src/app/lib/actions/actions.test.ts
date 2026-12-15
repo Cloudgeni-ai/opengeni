@@ -607,3 +607,30 @@ describe("meeting actions", () => {
     expect(recording.calls).toEqual(["stop"]);
   });
 });
+
+describe("pane moves", () => {
+  test("⌘K moves the focused pane toward a pane beside it, offered only where one is", () => {
+    const moves = appActions().filter((action) => action.id.startsWith("view.movePane."));
+    expect(moves.map((action) => action.id)).toEqual([
+      "view.movePane.left",
+      "view.movePane.right",
+      "view.movePane.top",
+      "view.movePane.bottom",
+    ]);
+    const calls: string[] = [];
+    const env = {
+      paneSides: ["left", "top"],
+      movePane: (side: string) => calls.push(side),
+    } as unknown as ActionEnv;
+    expect(moves.filter((action) => action.available(env, null)).map((a) => a.id)).toEqual([
+      "view.movePane.left",
+      "view.movePane.top",
+    ]);
+    for (const action of moves) expect(action.inCommandMenu ?? true).toBe(true);
+    void moves[0]!.run(env, null);
+    expect(calls).toEqual(["left"]);
+    // No split: none is offered.
+    const single = {} as unknown as ActionEnv;
+    expect(moves.some((action) => action.available(single, null))).toBe(false);
+  });
+});
