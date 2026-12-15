@@ -478,9 +478,25 @@ export async function readToolFailureHistory(
   // Newest first while reading.
   const entries: ToolFailureHistoryEntry[] = [];
   let responses = 0;
-  // Whether the response whose results are being read has a failure that
-  // counts: a response of only polling failures counts for nothing.
+  // The response being read: where its entries start, whether it has a
+  // failure that counts, and its failed `tool_invoke` calls, which count
+  // unless the tool they named polls. Its calls come last (oldest), so it is
+  // classified once the next older response's results begin, or at the end.
+  let start = 0;
   let counts = false;
+  const invokeFailures = new Set<string>();
+  /** Classify the response just read; false, with it left out, when it is one more than the guard counts. */
+  const finishResponse = (): boolean => {
+    if (counts) responses += 1;
+    counts = false;
+    invokeFailures.clear();
+    if (responses > CONSECUTIVE_TOOL_FAILURE_LIMIT) {
+      entries.length = start;
+      return false;
+    }
+    start = entries.length;
+    return true;
+  };
   let previous: ToolFailureHistoryEntry["kind"] | null = null;
   let before: number | undefined;
   let read = 0;
@@ -488,8 +504,7 @@ export async function readToolFailureHistory(
     if (read >= maxRows) {
       // Stopped partway through history: the oldest response read may be
       // missing calls or results, so leave it out.
-      while (entries.at(-1)?.kind === "call") entries.pop();
-      while (entries.at(-1)?.kind === "result") entries.pop();
+      entries.length = start;
       return entries.reverse();
     }
     const limit = Math.min(pageSize, maxRows - read);
@@ -498,22 +513,15 @@ export async function readToolFailureHistory(
     for (let index = page.length - 1; index >= 0; index -= 1) {
       const entry = toolFailureHistoryEntry(page[index]!.item);
       if (!entry) continue;
-      if (entry.kind === "call" && previous !== "call") {
-        // All of this response's results are read.
-        if (counts) responses += 1;
-        counts = false;
-        if (responses > CONSECUTIVE_TOOL_FAILURE_LIMIT) {
-          // An older response's results without all its calls: leave it out.
-          while (entries.at(-1)?.kind === "result") entries.pop();
-          return entries.reverse();
-        }
+      if (entry.kind === "result" && previous === "call" && !finishResponse()) {
+        return entries.reverse();
       }
-      if (
-        entry.kind === "result" &&
-        entry.failed &&
-        !POLLING_TOOLS.has(toolLeafName(entry.toolName))
-      ) {
-        counts = true;
+      if (entry.kind === "result" && entry.failed) {
+        if (entry.toolName === TOOL_INVOKE_NAME && entry.callId) invokeFailures.add(entry.callId);
+        else if (!POLLING_TOOLS.has(toolLeafName(entry.toolName))) counts = true;
+      }
+      if (entry.kind === "call" && entry.callId && invokeFailures.has(entry.callId)) {
+        if (!POLLING_TOOLS.has(toolLeafName(entry.invokedName ?? TOOL_INVOKE_NAME))) counts = true;
       }
       previous = entry.kind;
       entries.push(entry);
@@ -521,7 +529,10 @@ export async function readToolFailureHistory(
       if (entry.kind === "result" && !entry.failed) return entries.reverse();
     }
     // Fewer rows than asked for: the turn's history is all read.
-    if (page.length < limit) return entries.reverse();
+    if (page.length < limit) {
+      finishResponse();
+      return entries.reverse();
+    }
     before = page[0]!.position;
   }
 }

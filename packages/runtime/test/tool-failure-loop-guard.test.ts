@@ -733,6 +733,34 @@ describe("tool failure loop guard: durable history", () => {
     expect(stops.map((stop) => stop.rule)).toEqual(["same_tool"]);
   });
 
+  test("polling through tool_invoke doesn't use up what a retry reads back either", async () => {
+    const failedInvoke = JSON.stringify({ ok: false, error: { code: "timeout" } });
+    const items = [
+      ...failedPublishHistory(SAME_TOOL_FAILURE_LIMIT - 1),
+      ...Array.from({ length: CONSECUTIVE_TOOL_FAILURE_LIMIT }, (_, index) => [
+        historyCall("tool_invoke", `wait${index}`, {
+          name: "opengeni__session_wait",
+          arguments: {},
+        }),
+        historyResult("tool_invoke", `wait${index}`, failedInvoke),
+      ]).flat(),
+    ];
+    const rows = items.map((item, position) => ({ position, item }));
+    const readPage = async (before: number | undefined, limit: number) => {
+      const older = rows.filter((row) => before === undefined || row.position < before);
+      return older.slice(Math.max(0, older.length - limit));
+    };
+    const { guard, stops } = counting();
+    const seeded = { getAllTools: async () => [] } as {
+      getAllTools: (context: unknown) => Promise<never[]>;
+    };
+    installToolFailureLoopGuard(seeded, guard);
+    seedToolFailureLoopGuard(seeded, await readToolFailureHistory(readPage));
+    expect(guard.byTool.get("opengeni__sandbox_file_publish")).toBe(SAME_TOOL_FAILURE_LIMIT - 1);
+    respond(guard, "opengeni__sandbox_file_publish", true);
+    expect(stops.map((stop) => stop.rule)).toEqual(["same_tool"]);
+  });
+
   test("reading back to the row cap leaves out the partly read oldest response", async () => {
     // Three responses of four parallel calls; the oldest has an unread success.
     const items = [0, 1, 2].flatMap((round) => {
