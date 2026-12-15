@@ -102,14 +102,16 @@ function scheduledTaskSlackChannelVerifier(
  * Creates a scheduled task from a create request body, as
  * `POST /scheduled-tasks` does, for a caller already authorized with
  * `scheduled_tasks:manage` in the request's workspace. `id` fixes the new
- * task's id (a guided agent setup's one trigger).
+ * task's id (a guided agent setup's one trigger). With `keepOnSyncFailure`
+ * a saved task is never undone: a schedule that can't be registered now is
+ * registered by the scheduler later (see syncCreatedScheduledTask).
  */
 export async function createScheduledTaskForRequest(
   c: Context,
   deps: ApiRouteDeps,
   authorization: AccessGrantAuthorization,
   body: unknown,
-  options: { id?: string } = {},
+  options: { id?: string; keepOnSyncFailure?: boolean } = {},
 ): Promise<ScheduledTask> {
   const { db, workflowClient, objectStorage } = deps;
   const grant = authorization.grant;
@@ -148,7 +150,12 @@ export async function createScheduledTaskForRequest(
     githubPersonalFetch: deps.githubPersonalFetch,
     ...(options.id ? { id: options.id } : {}),
   });
-  await syncCreatedScheduledTask({ db, workflowClient, task });
+  await syncCreatedScheduledTask({
+    db,
+    workflowClient,
+    task,
+    keepOnFailure: options.keepOnSyncFailure,
+  });
   return task;
 }
 

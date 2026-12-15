@@ -1268,13 +1268,14 @@ routes in `apps/api/src/routes/agents.ts`.
   agent or trigger removed later isn't added back (409
   `agent_setup_agent_removed` for the agent); without `trigger` it adds the
   agent only. If only the trigger fails, the agent stays, `triggerError`
-  says why, and calling again retries it (under a new id when a schedule
-  that couldn't be saved spent the first). Calls for one setup add its
-  trigger one at a time, and it is noted as added only once its schedule is
-  registered or queued for the scheduler, so a failed registration always
-  leaves it to the next call; a call that waited 20 seconds for another is
-  409 `agent_setup_trigger_busy` (retryable). If the agent can't be added (for
-  example a repository the person can't use, or a shared agent with the
+  says why, and calling again retries it. The trigger has one fixed id per
+  setup, and once saved it is never undone: a schedule that can't be
+  registered now is registered by the scheduler later. So concurrent, late
+  or repeated calls all return the same trigger, and `triggerAdded` and
+  `triggerTaskId` are read from that task itself. `triggerError` means
+  nothing was saved (permission, consent, a limit, an invalid trigger). If
+  the agent can't be added (for example a repository the person can't
+  use, or a shared agent with the
   same name in Slack), the error says why and the choice stays open to
   change and turn on again.
 - Every setup chat, and every chat it starts, works under a Can use floor

@@ -3093,8 +3093,9 @@ async function deferUnavailableScheduleSync(
   task: Pick<ScheduledTask, "id" | "workspaceId">,
   error: unknown,
   keepRefused = false,
+  keepAny = false,
 ): Promise<boolean> {
-  if (!keptOnScheduleFailure(error, keepRefused)) return false;
+  if (!keepAny && !keptOnScheduleFailure(error, keepRefused)) return false;
   try {
     await db.transaction(async (tx) => {
       await enqueueScheduledTaskScheduleReconciliation(tx, task.workspaceId, task.id);
@@ -3160,6 +3161,13 @@ export async function syncCreatedScheduledTask(input: {
   db: Database;
   workflowClient: SessionWorkflowClient;
   task: ScheduledTask;
+  /**
+   * Keep the saved task whatever the sync's failure, for the scheduler to
+   * register from its registration entry, instead of undoing it. For a task
+   * others may already have read (a guided setup's one trigger), so a task
+   * that was seen never disappears again except when someone removes it.
+   */
+  keepOnFailure?: boolean | undefined;
 }): Promise<ScheduledTaskSyncResult> {
   let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
   // The registration entry committed with the row. Read before the sync, so
@@ -3174,6 +3182,14 @@ export async function syncCreatedScheduledTask(input: {
       task: input.task,
       onFailure: async (db, error) => {
         if (await deferUnavailableScheduleSync(db, input.task, error)) {
+          schedule = "pending";
+          return null;
+        }
+        if (input.keepOnFailure) {
+          // The registration entry committed with the row stays (it is
+          // acknowledged only once registered); queuing it again only brings
+          // its retry forward.
+          await deferUnavailableScheduleSync(db, input.task, error, true, true);
           schedule = "pending";
           return null;
         }
