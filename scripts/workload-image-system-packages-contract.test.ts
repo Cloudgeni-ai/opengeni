@@ -236,15 +236,22 @@ describe("workload image system package contract", () => {
       expect(installed.sort(), name).toEqual(packages);
       // A layer is never cached under a plan it is behind.
       expect(body, name).toContain(
-        `&& while read -r package planned; do dpkg --compare-versions "$(dpkg-query -W -f '\${Version}' "$package")" ge "$planned" \\\n` +
-          `    || { echo "$package is older than its planned $planned" >&2; exit 1; }; done </run/opengeni-package-plan \\\n`,
+        "&& sh /mnt/check-package-plan.sh /run/opengeni-package-plan \\\n",
       );
     }
 
-    // An index that cannot be fetched fails rather than leave a plan that
-    // misses an update.
+    // The plan resolves for the target architecture, and an index that cannot
+    // be fetched or a plan line it cannot read fails rather than leave a plan
+    // that misses a package.
     const script = await readFile(resolve(root, "docker/debian-package-plan.sh"), "utf8");
+    expect(script).toContain('"APT::Architecture=$arch"');
     expect(script).toContain("apt_target update -qq --error-on=any");
+    expect(script).toContain(
+      `"$(grep -c '^Inst ' "$work/plan" || true)" -ne "$(wc -l <"$out/$name")"`,
+    );
+    expect(stage(dockerfile, "system-layer-normalizer")).toContain(
+      "COPY docker/check-package-plan.sh /check-package-plan.sh\n",
+    );
   });
 
   test("the backup image takes Debian's updates and ships only what it runs", async () => {

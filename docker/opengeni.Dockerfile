@@ -12,10 +12,10 @@ ARG DEBIAN_RELEASE=trixie
 ARG OPENGENI_WORKER_SPEAKER_MODELS=fetched
 # Whether a build checks the current state of the Debian and Docker archives
 # (debian-archives), so a build cache never replays a package step older than
-# them. `off` is for a builder whose daemon cannot reach deb.debian.org and
-# download.docker.com itself (offline, or a proxy only RUN steps use): its
-# cached package steps are then reused until something else they depend on
-# changes, as they were before this check.
+# them: `fetch` or `off`. `off` is for a builder whose daemon cannot reach
+# deb.debian.org and download.docker.com itself (offline, or a proxy only RUN
+# steps use): its cached package steps are then reused until something else
+# they depend on changes.
 ARG OPENGENI_ARCHIVE_STATE=fetch
 # Share the frozen-install inputs without tying them to a CPU architecture.
 FROM scratch AS workspace-manifests
@@ -129,6 +129,7 @@ RUN SOURCE_DATE_EPOCH="$(( $(awk -F: '$1 == "root" { print $3 }' /etc/shadow) * 
 # RUN that binds it keys its cache on this one file, not the docker/ directory.
 FROM scratch AS system-layer-normalizer
 COPY docker/normalize-system-layer.sh /normalize-system-layer.sh
+COPY docker/check-package-plan.sh /check-package-plan.sh
 
 # The current state of the Debian and Docker archives the server images
 # install packages from. BuildKit fetches these files on every build, cached
@@ -459,8 +460,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
-  && while read -r package planned; do dpkg --compare-versions "$(dpkg-query -W -f '${Version}' "$package")" ge "$planned" \
-    || { echo "$package is older than its planned $planned" >&2; exit 1; }; done </run/opengeni-package-plan \
+  && sh /mnt/check-package-plan.sh /run/opengeni-package-plan \
   && /usr/bin/python3 -c 'import pty' \
   && flagged="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd /dev/null {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u)" \
   && if ! printf '%s\n' "$flagged" | grep -qE '/libGLX_mesa\.so\.0[.0-9]*$'; then echo "the ldd scan did not flag libGLX_mesa, so it did not run or the driver exclude did not apply" >&2; exit 1; fi \
@@ -578,8 +578,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
-  && while read -r package planned; do dpkg --compare-versions "$(dpkg-query -W -f '${Version}' "$package")" ge "$planned" \
-    || { echo "$package is older than its planned $planned" >&2; exit 1; }; done </run/opengeni-package-plan \
+  && sh /mnt/check-package-plan.sh /run/opengeni-package-plan \
   && docker --version \
   && flagged="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd /dev/null {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u)" \
   && if ! printf '%s\n' "$flagged" | grep -qE '/libGLX_mesa\.so\.0[.0-9]*$'; then echo "the ldd scan did not flag libGLX_mesa, so it did not run or the driver exclude did not apply" >&2; exit 1; fi \
@@ -679,8 +678,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   started="$(date +%s)" \
   && apt-get update \
   && apt-get install -y --no-install-recommends bubblewrap ca-certificates util-linux \
-  && while read -r package planned; do dpkg --compare-versions "$(dpkg-query -W -f '${Version}' "$package")" ge "$planned" \
-    || { echo "$package is older than its planned $planned" >&2; exit 1; }; done </run/opengeni-package-plan \
+  && sh /mnt/check-package-plan.sh /run/opengeni-package-plan \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace \
   && sh /mnt/normalize-system-layer.sh "$started"
