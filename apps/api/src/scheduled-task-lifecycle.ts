@@ -3,6 +3,7 @@ import {
   deferScheduledTaskScheduleReconciliation,
   listExhaustedScheduledTasks,
   listScheduledTaskScheduleReconciliations,
+  parkScheduledTaskScheduleReconciliation,
   QUEUE_DUE_WAKE_TRIGGERS,
   queueEarliestDueInMs,
   retireExhaustedScheduledTask,
@@ -10,6 +11,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import type { ScheduledTask } from "@opengeni/contracts";
+import { ScheduledTaskScheduleRejectedError } from "@opengeni/core";
 import type { EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
 import { reviewScheduledTaskBlockerInventory } from "./scheduled-task-blockers";
@@ -36,7 +38,8 @@ type Dependencies = {
   sync(task: Pick<ScheduledTask, "id" | "workspaceId" | "temporalScheduleId">): Promise<void>;
   /** Enables blocked-schedule review: self-pause and the owner notice it posts. */
   bus?: EventBus;
-  observability?: Pick<Observability, "error"> & Partial<Pick<Observability, "incrementCounter">>;
+  observability?: Pick<Observability, "error"> &
+    Partial<Pick<Observability, "warn" | "incrementCounter">>;
 };
 
 /**
@@ -75,6 +78,22 @@ export async function reconcileExhaustedScheduledTasks(deps: Dependencies): Prom
         pending.id,
       );
     } catch (error) {
+      if (error instanceof ScheduledTaskScheduleRejectedError) {
+        // Retrying the same schedule fails the same way: park it, said once,
+        // until a change to the task's schedule or status queues it again.
+        await parkScheduledTaskScheduleReconciliation(
+          deps.db,
+          pending.workspace_id,
+          pending.id,
+        ).catch(() =>
+          deferScheduledTaskScheduleReconciliation(deps.db, pending.workspace_id, pending.id),
+        );
+        deps.observability?.warn?.("Scheduled task schedule rejected; parked until it changes", {
+          taskId: pending.task_id,
+          error: errorMessage(error),
+        });
+        continue;
+      }
       await deferScheduledTaskScheduleReconciliation(deps.db, pending.workspace_id, pending.id);
       deps.observability?.error("Exhausted schedule reconciliation will retry", {
         taskId: pending.task_id,

@@ -65,7 +65,7 @@ import {
   getAgent,
   getAgentLearningSettings,
   getScheduledTaskIncludingDeleted,
-  pendingScheduledTaskScheduleReconciliationId,
+  scheduledTaskScheduleRegistration,
   getSessionForSubject,
   getSlackAgent,
   getWorkspace,
@@ -119,6 +119,7 @@ import {
   setupReadinessForMany,
   templateTriggerUsesGitHubEvents,
   hasPermission,
+  scheduledTaskTimeZoneProblem,
 } from "@opengeni/core";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -949,6 +950,11 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           ? known.trigger
           : getScheduledTaskIncludingDeleted(db, context.home.workspaceId, triggerTaskId),
     ]);
+    // Where its schedule stands with the scheduler, from its registration entry.
+    const registration =
+      trigger && !trigger.deletedAt
+        ? await scheduledTaskScheduleRegistration(db, context.home.workspaceId, triggerTaskId)
+        : "registered";
     return {
       sessionId,
       templateKey: record.templateKey,
@@ -961,14 +967,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       agentAdded: agent !== null,
       triggerAdded: trigger !== null,
       triggerTaskId: trigger && !trigger.deletedAt ? triggerTaskId : null,
-      triggerPending:
-        !!trigger &&
-        !trigger.deletedAt &&
-        (await pendingScheduledTaskScheduleReconciliationId(
-          db,
-          context.home.workspaceId,
-          triggerTaskId,
-        )) !== null,
+      triggerPending: registration === "pending",
+      triggerFailed: registration === "failed",
     };
   }
 
@@ -1025,6 +1025,19 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
     }
     if (template) setupAgentRules(template, choice);
+    // A schedule whose time zone the scheduler can't use is refused here,
+    // with the scheduler's own check, rather than at Turn on.
+    if (request.choice && choice.when.kind === "schedule") {
+      const timeZone = choice.when.cadence.timeZone;
+      const problem = typeof timeZone === "string" ? scheduledTaskTimeZoneProblem(timeZone) : null;
+      if (problem) {
+        throw new ApiHttpError(422, {
+          code: "validation_failed",
+          message: problem,
+          retryable: false,
+        });
+      }
+    }
     const next: AgentSetupRecord = {
       ...record,
       choice,

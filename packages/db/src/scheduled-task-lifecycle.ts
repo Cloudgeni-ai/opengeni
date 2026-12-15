@@ -1,6 +1,13 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 
+/**
+ * The attempt time of an entry the scheduler can never accept as written:
+ * never due, and finite so queue wake hints and due-time reads stay ordinary
+ * numbers on every PostgreSQL version.
+ */
+export const PARKED_SCHEDULE_RECONCILIATION_AT = "9999-12-31T00:00:00Z";
+
 /** Identity-only system inventory; all mutation is tenant-scoped and rechecked. */
 export async function listExhaustedScheduledTasks(db: Database, limit = 32) {
   return rawRows<{ id: string; workspace_id: string }>(
@@ -117,6 +124,52 @@ export async function pendingScheduledTaskScheduleReconciliationId(
     ),
   );
   return row?.id ?? null;
+}
+
+/**
+ * Where a task's schedule stands with the scheduler, read from its
+ * reconciliation entry: none left (`registered`), one still to write
+ * (`pending`, retried until it is), or one the scheduler can never accept as
+ * written (`failed`, parked until the task's schedule or status changes).
+ */
+export async function scheduledTaskScheduleRegistration(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<"registered" | "pending" | "failed"> {
+  const [row] = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
+    rawRows<{ parked: boolean }>(
+      scopedDb,
+      sql`select next_attempt_at >= ${PARKED_SCHEDULE_RECONCILIATION_AT}::timestamptz as parked
+        from scheduled_task_schedule_outbox
+        where workspace_id = ${workspaceId} and task_id = ${taskId}`,
+    ),
+  );
+  return !row ? "registered" : row.parked ? "failed" : "pending";
+}
+
+/**
+ * Stop retrying an entry the scheduler can never accept as written. It stays,
+ * never due, as the record that the task's schedule isn't registered. Any
+ * change to the task's schedule or status queues it again (a new id, due
+ * now), so a fix is tried at once. Matches only this entry: one queued since
+ * by a newer write is left to be tried. True when this entry was parked.
+ */
+export async function parkScheduledTaskScheduleReconciliation(
+  db: Database,
+  workspaceId: string,
+  id: string,
+): Promise<boolean> {
+  const rows = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
+    rawRows<{ id: string }>(
+      scopedDb,
+      sql`update scheduled_task_schedule_outbox
+        set next_attempt_at = ${PARKED_SCHEDULE_RECONCILIATION_AT}::timestamptz
+        where workspace_id = ${workspaceId} and id = ${id}
+        returning id::text`,
+    ),
+  );
+  return rows.length === 1;
 }
 
 /** Drop every reconciliation entry of a task whose creation was undone. */

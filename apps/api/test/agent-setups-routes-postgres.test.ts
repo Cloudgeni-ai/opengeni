@@ -9,6 +9,7 @@ import {
   agentSetupPreviewRules,
   agentSetupTriggerTaskId,
   agentTemplateByKey,
+  ScheduledTaskScheduleRejectedError,
   ScheduledTaskScheduleUnavailableError,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -29,6 +30,7 @@ import { createApp } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { isAgentSetupChat } from "../src/mcp/agent-setup-tools";
 import { callOrganizationAction } from "../src/organization-mcp";
+import { reconcileExhaustedScheduledTasks } from "../src/scheduled-task-lifecycle";
 
 // Guided agent setup through the API (real PostgreSQL): the setup kept on
 // its chat with a revision, changed only by the person who started it, and
@@ -50,8 +52,13 @@ type Workspace = { accountId: string; workspaceId: string };
 const noop = async () => undefined;
 /** Schedule syncs to fail (as Temporal rejecting a schedule) before the next one succeeds. */
 let failingScheduleSyncs = 0;
-/** `uncommitted`: the sync's own transaction fails (no undo; the saved task and its entry stay). */
-type ScheduleSyncOutcome = "registered" | "rejected" | "unreachable" | "uncommitted";
+/**
+ * `rejected`: the scheduler answers with an error that may pass (retried).
+ * `invalid`: it can never accept the schedule as written (Temporal's
+ * INVALID_ARGUMENT). `uncommitted`: the sync's own transaction fails (no
+ * undo; the saved task and its entry stay).
+ */
+type ScheduleSyncOutcome = "registered" | "rejected" | "invalid" | "unreachable" | "uncommitted";
 /** What the next schedule syncs do, in order, once each (then `failingScheduleSyncs`). */
 const scheduleSyncPlan: (() => ScheduleSyncOutcome | Promise<ScheduleSyncOutcome>)[] = [];
 /** The task id of every schedule sync. */
@@ -209,7 +216,9 @@ beforeAll(async () => {
           client.db,
           outcome === "unreachable"
             ? new ScheduledTaskScheduleUnavailableError(new Error("scheduler unreachable"))
-            : new Error("schedule rejected"),
+            : outcome === "invalid"
+              ? new ScheduledTaskScheduleRejectedError(new Error("invalid schedule"))
+              : new Error("schedule rejected"),
         );
         if (failure) throw failure;
       },
@@ -583,8 +592,12 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       via,
     );
     const taskId = turnedOn.json?.setup?.triggerTaskId;
-    // As the review does: the first run waits while the schedule is pending.
-    const ready = !turnedOn.json?.triggerError && !turnedOn.json?.setup?.triggerPending;
+    // As the review does: the first run waits while the schedule is pending,
+    // and doesn't start while it failed.
+    const ready =
+      !turnedOn.json?.triggerError &&
+      !turnedOn.json?.setup?.triggerPending &&
+      !turnedOn.json?.setup?.triggerFailed;
     if (options.runNow && turnedOn.status === 200 && ready && taskId) {
       const run = await call(
         auth,
@@ -639,6 +652,50 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const [row] = await shared!.admin<{ count: number }[]>`
       select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${taskId}`;
     return row!.count;
+  }
+
+  /** Its registration entry is parked: never due, so never retried. */
+  async function parkedRegistration(taskId: string): Promise<boolean> {
+    const [row] = await shared!.admin<{ parked: boolean }[]>`
+      select next_attempt_at > now() + interval '1000 years' as parked
+      from scheduled_task_schedule_outbox where task_id = ${taskId}`;
+    return row?.parked ?? false;
+  }
+
+  /**
+   * Lifecycle pump passes, as the API runs them, with the scheduler answering
+   * `outcome` for this task (other tests' entries are only put off). Returns
+   * whether this task was synced and what the pump said about it.
+   */
+  async function pumpScheduler(
+    taskId: string,
+    outcome: "registered" | "rejected" | "invalid",
+  ): Promise<{ synced: number; warnings: string[]; errors: string[] }> {
+    const said = { synced: 0, warnings: [] as string[], errors: [] as string[] };
+    for (let pass = 0; pass < 20; pass += 1) {
+      let due = 0;
+      await reconcileExhaustedScheduledTasks({
+        db: client.db,
+        sync: async (task) => {
+          due += 1;
+          if (task.id !== taskId) throw new Error("another test's task");
+          said.synced += 1;
+          if (outcome === "invalid")
+            throw new ScheduledTaskScheduleRejectedError(new Error("invalid schedule"));
+          if (outcome === "rejected") throw new Error("schedule rejected");
+        },
+        observability: {
+          error: (message: string, fields?: { taskId?: string }) => {
+            if (fields?.taskId === taskId) said.errors.push(message);
+          },
+          warn: (message: string, fields?: { taskId?: string }) => {
+            if (fields?.taskId === taskId) said.warnings.push(message);
+          },
+        } as never,
+      });
+      if (due === 0 || said.synced > 0) break;
+    }
+    return said;
   }
 
   test("racing Turn ons whose registration fails late both have the one trigger, kept for the scheduler, run once", async () => {
@@ -897,6 +954,235 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       triggerAdded: true,
       triggerTaskId: id,
     });
+  });
+
+  test("a time zone the scheduler doesn't know is refused where it's chosen; the fixed choice turns on", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger time zone");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    const id = agentSetupTriggerTaskId(chat);
+    const misspelt = (timeZone: string) => ({
+      when: { kind: "schedule", cadence: { rule: { frequency: "daily" }, timeZone } },
+      tools: ["linear.app"],
+    });
+
+    // Chosen in the setup: refused with the reason, and nothing changes.
+    for (const [timeZone, named] of [
+      ["Europe/Osol", "Europe/Oslo"],
+      ["europe/oslo", "Use Europe/Oslo."],
+    ] as const) {
+      const refused = await call(alice, "PUT", path, {
+        expectedRevision: 0,
+        choice: misspelt(timeZone),
+      });
+      expect(refused.status, JSON.stringify(refused.json)).toBe(422);
+      expect(refused.json.error).toMatchObject({ code: "validation_failed", retryable: false });
+      expect(JSON.stringify(refused.json)).toContain(timeZone);
+      expect(JSON.stringify(refused.json)).toContain(named);
+    }
+    expect((await call(alice, "GET", path)).json.setup.revision).toBe(0);
+
+    // A trigger built with it: not saved (nothing to register forever), and
+    // the Turn on says why.
+    const calendar = { type: "calendar", timeZone: "Europe/Osol", hour: 9, minute: 0 };
+    const syncs = scheduleSyncs.length;
+    const refused = await turnOnAndRun(
+      workspace,
+      alice,
+      chat,
+      { expectedRevision: 0, trigger: { ...trigger, schedule: calendar } },
+      { runNow: true },
+    );
+    expect(refused.status, JSON.stringify(refused.json)).toBe(200);
+    expect(refused.json).toMatchObject({
+      triggerCreated: false,
+      triggerError: { message: expect.stringContaining("Europe/Osol") },
+      setup: { triggerAdded: false, triggerTaskId: null, triggerFailed: false },
+    });
+    expect(scheduleSyncs).toHaveLength(syncs);
+    expect(await liveTasks(workspace)).toEqual([]);
+    expect(await pendingRegistrations(id)).toBe(0);
+
+    // Fixed: it turns on.
+    runStarts.length = 0;
+    const fixed = await turnOnAndRun(
+      workspace,
+      alice,
+      chat,
+      {
+        expectedRevision: 0,
+        trigger: { ...trigger, schedule: { ...calendar, timeZone: "Europe/Oslo" } },
+      },
+      { runNow: true },
+    );
+    expect(fixed.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: id, triggerPending: false, triggerFailed: false },
+    });
+    expect(runStarts.map((run) => run.taskId)).toEqual([id]);
+  });
+
+  test("a schedule the scheduler can never accept reads as failed, isn't retried, and recovers once changed", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger failed");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    const id = agentSetupTriggerTaskId(chat);
+    const turnOn = () =>
+      turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger }, { runNow: true });
+    runStarts.length = 0;
+
+    // Saved, never undone, and said to have failed: not pending, and no
+    // first run on a trigger that won't fire.
+    scheduleSyncPlan.length = 0;
+    scheduleSyncPlan.push(() => "invalid");
+    const failed = await turnOn();
+    expect(failed.status, JSON.stringify(failed.json)).toBe(200);
+    expect(failed.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: id, triggerPending: false, triggerFailed: true },
+    });
+    expect(runStarts).toEqual([]);
+    expect(await liveTasks(workspace)).toEqual([id]);
+    expect(await parkedRegistration(id)).toBe(true);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerTaskId: id,
+      triggerPending: false,
+      triggerFailed: true,
+    });
+
+    // Not retried every minute: the pump leaves it, and Turn on again
+    // neither saves nor registers it again.
+    expect((await pumpScheduler(id, "invalid")).synced).toBe(0);
+    const syncs = scheduleSyncs.length;
+    expect((await turnOn()).json).toMatchObject({
+      triggerCreated: false,
+      setup: { triggerFailed: true },
+    });
+    expect(scheduleSyncs).toHaveLength(syncs);
+    expect(runStarts).toEqual([]);
+
+    // Found by the pump instead (its entry due): parked, said once.
+    await shared.admin`
+      update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${id}`;
+    const parked = await pumpScheduler(id, "invalid");
+    expect(parked).toMatchObject({ synced: 1, errors: [] });
+    expect(parked.warnings).toHaveLength(1);
+    expect(await parkedRegistration(id)).toBe(true);
+    expect((await pumpScheduler(id, "invalid")).synced).toBe(0);
+
+    // Fixed on its page: its schedule changes, so it's tried again at once.
+    const changed = await call(
+      alice,
+      "PATCH",
+      `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${id}`,
+      { schedule: { type: "interval", everySeconds: 43_200 } },
+    );
+    expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerFailed: false,
+    });
+    expect(await parkedRegistration(id)).toBe(false);
+    expect((await pumpScheduler(id, "registered")).synced).toBe(1);
+    expect(await pendingRegistrations(id)).toBe(0);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerTaskId: id,
+      triggerPending: false,
+      triggerFailed: false,
+    });
+    const on = await turnOn();
+    expect(on.json).toMatchObject({ triggerCreated: false, triggerError: null });
+    expect(runStarts.map((run) => run.taskId)).toEqual([id]);
+
+    // Removed while failed: its parked entry is settled, not left behind.
+    const other = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const otherId = agentSetupTriggerTaskId(other);
+    scheduleSyncPlan.push(() => "invalid");
+    expect(
+      (await turnOnAndRun(workspace, alice, other, { expectedRevision: 0, trigger })).json,
+    ).toMatchObject({ setup: { triggerFailed: true } });
+    const removed = await call(
+      alice,
+      "DELETE",
+      `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${otherId}`,
+    );
+    expect(removed.status, JSON.stringify(removed.json)).toBeLessThan(300);
+    expect(await parkedRegistration(otherId)).toBe(false);
+    await pumpScheduler(otherId, "registered");
+    expect(await pendingRegistrations(otherId)).toBe(0);
+    expect((await call(alice, "GET", `${path.replace(chat, other)}`)).json.setup).toMatchObject({
+      triggerAdded: true,
+      triggerTaskId: null,
+      triggerFailed: false,
+    });
+  });
+
+  test("a schedule refused for now stays pending, is retried, and is on once registered", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger transient");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    const id = agentSetupTriggerTaskId(chat);
+    const turnOn = () =>
+      turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger }, { runNow: true });
+    runStarts.length = 0;
+
+    scheduleSyncPlan.length = 0;
+    scheduleSyncPlan.push(() => "rejected");
+    expect((await turnOn()).json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerTaskId: id, triggerPending: true, triggerFailed: false },
+    });
+    // Still failing: retried later, still pending, never failed.
+    await shared.admin`
+      update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${id}`;
+    const retried = await pumpScheduler(id, "rejected");
+    expect(retried).toMatchObject({ synced: 1, warnings: [] });
+    expect(retried.errors).toHaveLength(1);
+    expect(await parkedRegistration(id)).toBe(false);
+    expect(await pendingRegistrations(id)).toBe(1);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerPending: true,
+      triggerFailed: false,
+    });
+    expect(runStarts).toEqual([]);
+    // It passes: registered, on, and its first run starts.
+    await shared.admin`
+      update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${id}`;
+    expect((await pumpScheduler(id, "registered")).synced).toBe(1);
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerTaskId: id,
+      triggerPending: false,
+      triggerFailed: false,
+    });
+    await turnOn();
+    expect(runStarts.map((run) => run.taskId)).toEqual([id]);
   });
 
   test("racing Turn ons whose event trigger fails to register both have it, listening once", async () => {

@@ -63,6 +63,7 @@ import {
   acknowledgeScheduledTaskScheduleReconciliation,
   discardScheduledTaskScheduleReconciliation,
   enqueueScheduledTaskScheduleReconciliation,
+  parkScheduledTaskScheduleReconciliation,
   pendingScheduledTaskScheduleReconciliationId,
   wakeScheduledTaskEventSubscriptions,
   getEnrollment,
@@ -115,6 +116,7 @@ import {
 import { knowledgeContextForAccess } from "./knowledge";
 import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owner";
 import { isDeepStrictEqual } from "node:util";
+import { scheduledTaskTimeZoneProblem } from "./scheduled-task-clock";
 import {
   hasPermission,
   requireAgentOrganizationPermissionsHeld,
@@ -3035,13 +3037,27 @@ export class ScheduledTaskScheduleRefusedError extends Error {
 }
 
 /**
+ * The scheduler can never accept this schedule as written: Temporal answered
+ * INVALID_ARGUMENT, or the schedule itself can't be built (for example a time
+ * zone this runtime's zone data doesn't know). Retrying the same write fails
+ * the same way; only a change to the task's schedule can fix it.
+ */
+export class ScheduledTaskScheduleRejectedError extends Error {
+  constructor(cause: unknown) {
+    super(errorMessage(cause), { cause });
+    this.name = "ScheduledTaskScheduleRejectedError";
+  }
+}
+
+/**
  * Why a scheduled-task write could not be brought in line with Temporal:
  * - `scheduler_unavailable`: Temporal was unreachable and the retry could not
  *   be queued durably either.
  * - `scheduler_refused`: Temporal refused the write for now (a rate or
  *   capacity limit); retrying later can succeed.
  * - `scheduler_error`: Temporal (or the sync itself) answered with an error;
- *   repeating the same write is expected to fail the same way.
+ *   repeating the same write is expected to fail the same way (always so
+ *   for ScheduledTaskScheduleRejectedError).
  * - `storage_error`: the writer lock or its transaction commit failed.
  */
 export type ScheduledTaskSyncFailureReason =
@@ -3073,9 +3089,11 @@ export class ScheduledTaskSyncError extends Error {
 /**
  * `synced`: Temporal holds the saved schedule. `pending`: Temporal was
  * unreachable, the saved write stands, and the lifecycle pump installs it from
- * the outbox once Temporal answers again.
+ * the outbox once Temporal answers again. `failed`: a kept write the
+ * scheduler can never accept as written; it stands, unregistered, and isn't
+ * retried until its schedule or status changes.
  */
-export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" };
+export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" | "failed" };
 
 /**
  * Keep a saved write when Temporal is only unreachable. The task row is the
@@ -3187,6 +3205,20 @@ export async function syncCreatedScheduledTask(input: {
           return null;
         }
         if (input.keepOnFailure) {
+          if (error instanceof ScheduledTaskScheduleRejectedError) {
+            // Retrying can't help: park the entry saved with the row (never
+            // due) so the task reads as failed until its schedule changes.
+            // Should that fail, the entry stays due and the pump parks it.
+            const parked =
+              registration !== null &&
+              (await db
+                .transaction((tx) =>
+                  parkScheduledTaskScheduleReconciliation(tx, input.task.workspaceId, registration),
+                )
+                .catch(() => false));
+            schedule = parked ? "failed" : "pending";
+            return null;
+          }
           // Never undone. Queuing its registration again gives the entry a
           // new id, so the synchronizer's acknowledgement of the one it read
           // before this write leaves it; should that fail, the sync fails
@@ -3718,6 +3750,12 @@ export function validateIncidentTelemetryPreflightSelection(
 }
 
 function validateScheduledTaskSchedule(schedule: ScheduledTask["schedule"]): void {
+  if (schedule.type === "calendar") {
+    // Refused here, with the scheduler's own check, rather than saved and
+    // then never registered.
+    const problem = scheduledTaskTimeZoneProblem(schedule.timeZone);
+    if (problem) throw new HTTPException(422, { message: problem });
+  }
   if (schedule.type !== "interval" || !schedule.startAt || !schedule.endAt) {
     return;
   }
