@@ -204,6 +204,13 @@ describe("githubRepositoryReferencesInText", () => {
         10,
       ).map((r) => r.key),
     ).toEqual(["acme/widget"]);
+    // Parentheses inside a destination are part of it.
+    expect(
+      githubRepositoryReferencesInText(
+        "[docs](https://evil.example/wiki/Foo_(bar)?r=https://github.com/acme/app) then [repo](https://github.com/acme/real)",
+        10,
+      ).map((r) => r.key),
+    ).toEqual(["acme/real"]);
     // A branch link keeps its ref.
     expect(
       githubRepositoryReferencesInText("https://github.com/acme/app/tree/release/2026", 10).map(

@@ -131,6 +131,20 @@ const BARE_IN_TEXT =
 // a request; a full link there still counts.
 const CODE_OR_QUOTE = /```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]+`|^[ \t]*>[^\n]*/gmu;
 
+/** Where the link `text` ends when its opener closes with `closer`: nested pairs of `(` count. */
+function closingIndex(text: string, closer: string): number {
+  if (closer !== ")") return text.indexOf(closer);
+  let depth = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "(") depth += 1;
+    else if (text[index] === ")") {
+      if (depth === 0) return index;
+      depth -= 1;
+    }
+  }
+  return -1;
+}
+
 /**
  * The repositories a person names in `text`, in the order they first appear,
  * at most `limit`: github.com links, Git SSH remotes, and bare `owner/name`
@@ -159,7 +173,7 @@ export function githubRepositoryReferencesInText(
   for (const match of text.matchAll(URL_IN_TEXT)) {
     const at = match.index ?? 0;
     const closer = LINK_CLOSERS[text[at - 1] ?? ""];
-    const closed = closer === undefined ? -1 : match[0].indexOf(closer);
+    const closed = closer === undefined ? -1 : closingIndex(match[0], closer);
     // The whole link: up to where its opener closes, or the next whitespace.
     const whole = closed < 0 ? match[0] : match[0].slice(0, closed);
     const end = whole.search(LINK_END);

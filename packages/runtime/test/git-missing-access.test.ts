@@ -211,7 +211,14 @@ describe("Git without access to a github.com repository", () => {
       gitlabOnly,
       `[credential "https://github.com"]\n\thelper = ${IMAGE_HELPER}\n[credential "https://gitlab.com"]\n\thelper = ${helper}\n[credential "https://github.com/other-org"]\n\thelper = ${helper}\n`,
     );
-    const elsewhere = fill(scoped, "acme/private.git", { GIT_CONFIG_SYSTEM: gitlabOnly });
+    // With the path (credential.useHttpPath), a helper for another owner's
+    // path is known not to apply; without it, any path scope may.
+    const elsewhere = fill(scoped, "acme/private.git", {
+      GIT_CONFIG_SYSTEM: gitlabOnly,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "credential.useHttpPath",
+      GIT_CONFIG_VALUE_0: "true",
+    });
     expect(elsewhere.status).toBe(128);
     expect(elsewhere.stderr).toContain("so Git has no access to it here");
     expect(elsewhere.stderr).not.toContain("could not read Username");
@@ -235,6 +242,42 @@ describe("Git without access to a github.com repository", () => {
       });
       expect(answered.stderr).not.toContain("opengeni:");
     }
+    // Git matches a repository- or owner-scoped helper against the remote's
+    // whole URL, but sends no path by default (credential.useHttpPath off).
+    for (const context of ["https://github.com/acme/private.git", "https://github.com/acme"]) {
+      const matching = join(scoped.root, "path.gitconfig");
+      writeFileSync(
+        matching,
+        `[credential "https://github.com"]\n\thelper = ${IMAGE_HELPER}\n[credential "${context}"]\n\thelper = ${helper}\n`,
+      );
+      const environment = isolatedGitEnvironment({ HOME: scoped.home });
+      environment.PATH = (environment.PATH ?? "")
+        .split(":")
+        .filter((entry) => !entry.endsWith("/.opengeni/bin"))
+        .join(":");
+      delete environment.GIT_CONFIG_NOSYSTEM;
+      environment.GIT_CONFIG_SYSTEM = matching;
+      const answered = spawnSync("setsid", ["-w", "git", "credential", "fill"], {
+        cwd: scoped.home,
+        env: environment,
+        input: "url=https://github.com/acme/private.git\n\n",
+        encoding: "utf8",
+      });
+      expect({ context, status: answered.status, stdout: answered.stdout }).toEqual({
+        context,
+        status: 0,
+        stdout: expect.stringContaining("password=theirs\n"),
+      });
+    }
+    // A helper for one user isn't asked for a remote without that user.
+    const userOnly = join(scoped.root, "user.gitconfig");
+    writeFileSync(
+      userOnly,
+      `[credential "https://github.com"]\n\thelper = ${IMAGE_HELPER}\n[credential "https://bob@github.com"]\n\thelper = ${helper}\n`,
+    );
+    const noUser = fill(scoped, "acme/private.git", { GIT_CONFIG_SYSTEM: userOnly });
+    expect(noUser.status).toBe(128);
+    expect(noUser.stderr).toContain("so Git has no access to it here");
   });
 
   test("a credential helper the image or the person set up answers, with nothing said", () => {
