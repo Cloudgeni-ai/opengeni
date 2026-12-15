@@ -4,6 +4,7 @@ import { HUMAN_INPUT_TOOL_NAME } from "./run-events";
 import { runWithMcpInputAnswer, type McpInputAnswer } from "./mcp-input-requests";
 import { agentModelToolResultStoringTool } from "./model-tool-result-store";
 import { agentSecretRedactingTool } from "./tool-output-secret-redaction";
+import { agentToolResultFollowingTool } from "./tool-result-follow-up";
 import { normalizeProtocolJsonValue } from "./protocol-json";
 import {
   extractOpenSuffixMembers,
@@ -190,10 +191,14 @@ export async function invokePreparedAgentTool(input: {
       : [];
   const mcp = mcpTools.find((tool) => tool.type === "function" && tool.name === input.toolName);
   const found = hosted ?? mcp;
-  // Saved secret values redacted, then stored and shown as a view like any
-  // call of this agent when oversized.
+  // Passed through the agent's result follow-up (a same-turn repository
+  // attach), saved secret values redacted, then stored and shown as a view
+  // like any call of this agent when oversized: the order getAllTools wraps.
   const tool = found
-    ? agentModelToolResultStoringTool(input.agent, agentSecretRedactingTool(input.agent, found))
+    ? agentModelToolResultStoringTool(
+        input.agent,
+        agentSecretRedactingTool(input.agent, agentToolResultFollowingTool(input.agent, found)),
+      )
     : found;
   if (!tool || tool.type !== "function") {
     throw new OpenSuffixUnresumableError(

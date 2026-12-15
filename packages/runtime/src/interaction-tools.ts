@@ -6,6 +6,8 @@ import {
   cuaDesktopToolVariants,
   AttemptToolResult,
   ComputerNativeReceipt,
+  SANDBOX_CARD_REQUIRED_AGENT_MESSAGE,
+  SANDBOX_CARD_REQUIRED_CODE,
   type UserSetupBlocker,
   userSetupBlocker,
   type SetupCardReader,
@@ -1224,6 +1226,12 @@ export type CreateInteractionAttemptToolsInput = {
    */
   postSetupCard?: UserSetupCardPoster | undefined;
   /**
+   * Record in this chat that a tool was refused for a missing verified card,
+   * so the chat shows Add a card at that step whenever it is read. Any tool
+   * here that is refused that way calls it.
+   */
+  postCardRequired?: CardRequiredPoster | undefined;
+  /**
    * The Chrome extension people add to connect their own Chrome, as agents
    * name and link it. Default: Opengeni Browser.
    */
@@ -2008,6 +2016,7 @@ export function createInteractionAttemptToolDefinitions(
                 input.postSetupCard,
                 selected.has("capability_authorization_request"),
                 extension.installUrl,
+                input.postCardRequired,
               );
             }
           },
@@ -4274,6 +4283,7 @@ export function createFirstPartyInteractionAttemptToolDefinitions(
     permissions: input.permissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
     ...(input.interventionResume ? { interventionResume: input.interventionResume } : {}),
     ...(input.postSetupCard ? { postSetupCard: input.postSetupCard } : {}),
+    ...(input.postCardRequired ? { postCardRequired: input.postCardRequired } : {}),
   });
 }
 
@@ -5291,6 +5301,12 @@ export type UserSetupCardPoster = (
 ) => Promise<{ reader: SetupCardReader; chatUrl: string | null } | "unavailable" | null>;
 
 /**
+ * Records, in the calling turn, that a tool was refused for a missing verified
+ * card (a `sandbox.card_required` event), at most once per turn attempt.
+ */
+export type CardRequiredPoster = (toolName: string) => Promise<void>;
+
+/**
  * A tool was refused for something the person can fix themselves (a missing
  * machine, extension or permission; see USER_SETUP_BLOCKERS). Put its setup
  * card in the chat right away, so the person sees the fix on the first attempt
@@ -5308,8 +5324,21 @@ async function withUserSetupCard(
   cardTool: boolean,
   /** Where this deployment's browser extension installs from. */
   installUrl: string,
+  postCardRequired?: CardRequiredPoster | undefined,
 ): Promise<unknown> {
   if (!(error instanceof OpenGeniApiError)) return error;
+  const cardRequired = sandboxCardRequiredRefusal(error);
+  if (cardRequired) {
+    // The prompt is the chat's to show; the record only keeps it there for a
+    // chat read again later, so one that could not be written changes nothing
+    // the model is told.
+    try {
+      await postCardRequired?.(toolName);
+    } catch {
+      // Told above: the refusal reads the same without the record.
+    }
+    return cardRequired;
+  }
   const blocker = userSetupBlocker(error.code);
   if (!blocker) return error;
   let posted: Awaited<ReturnType<UserSetupCardPoster>> = null;
@@ -5337,6 +5366,32 @@ async function withUserSetupCard(
     // repeats the refusal. The reference ID stays for support.
     { code: blocker.code, retryable: false, correlationId: error.correlationId },
   );
+}
+
+/**
+ * A tool was refused because the organization has no verified card (the API
+ * answers 403 with `details.code` `sandbox_card_required`). The chat shows the
+ * person an Add a card prompt at the refused step and continues by itself once
+ * the card is verified, so the result keeps that code for the chat to read and
+ * tells the model to point to the prompt instead of working around it. Null
+ * for every other error.
+ */
+export function sandboxCardRequiredRefusal(error: unknown): OpenGeniApiError | null {
+  if (!(error instanceof OpenGeniApiError)) return null;
+  if (
+    error.code !== SANDBOX_CARD_REQUIRED_CODE &&
+    error.details?.code !== SANDBOX_CARD_REQUIRED_CODE
+  ) {
+    return null;
+  }
+  return new OpenGeniApiError(403, SANDBOX_CARD_REQUIRED_AGENT_MESSAGE, {
+    code: SANDBOX_CARD_REQUIRED_CODE,
+    // Not retryable: nothing starts until the card is added, and the chat
+    // continues by itself then. The reference ID stays for support.
+    retryable: false,
+    correlationId: error.correlationId,
+    displayMessage: SANDBOX_CARD_REQUIRED_AGENT_MESSAGE,
+  });
 }
 
 function agentAttachedProfile(
@@ -7131,13 +7186,14 @@ function refusedNativeCallResult(error: unknown): AttemptToolResultValue | null 
   if (!(error instanceof OpenGeniApiError) || error.outcomeUnknown || error.status >= 500) {
     return null;
   }
+  const refusal = sandboxCardRequiredRefusal(error) ?? error;
   return (
-    interactionToolErrorOutput(error) ??
+    interactionToolErrorOutput(refusal) ??
     interactionErrorResult(
-      error.code ?? `http_${error.status}`,
-      boundedErrorMessage(error.message),
-      error.retryable,
-      error.correlationId,
+      refusal.code ?? `http_${refusal.status}`,
+      boundedErrorMessage(refusal.message),
+      refusal.retryable,
+      refusal.correlationId,
     )
   );
 }

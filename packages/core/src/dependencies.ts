@@ -27,6 +27,7 @@ import type { TranscriptionSegmenter, TranscriptionService } from "./transcripti
 import type { SpeechToTextDeployment } from "./transcription-service/deployment";
 import type { ModelCallService, DecisionCallService } from "./model-call";
 import type { EditableArtifactApplicationPort } from "./editable-artifact-live";
+import type { MessageNamedRepositoryResolver } from "./domain/message-named-repositories";
 import type { ResolvedCatalogSettings } from "./model-catalog";
 import type {
   EditableArtifactAgentApplication,
@@ -331,6 +332,11 @@ export type AppDependencies = {
    * App credentials; standalone deployments fall back to @opengeni/github.
    */
   githubAppApi?: GitHubAppApiPort;
+  /**
+   * Finds the repositories a person's message names that they can attach
+   * (see messageNamedRepositoryResources). Unset attaches none this way.
+   */
+  messageRepositories?: MessageNamedRepositoryResolver | null;
   /** Optional provider seam for the separately registered Opengeni Lens App. */
   /**
    * Optional host-owned connection credential seam. API-side consumers use
@@ -463,6 +469,7 @@ export type AcceptSessionUserMessageDependencies = Pick<
   | "sessionAuthorization"
   | "schedulePromptPostCommit"
   | "observability"
+  | "messageRepositories"
 > & {
   workflowClient: Pick<SessionWorkflowClient, "wakeSessionWorkflow">;
   objectStorage: ObjectStorageDependency;

@@ -110,6 +110,29 @@ describe("console Content-Security-Policy sources", () => {
     expect(configured.directives["form-action"]).toEqual([]);
   });
 
+  test("lists the origins speech-to-text providers stream the live transcript to", async () => {
+    const result = await consoleContentSecuritySources({
+      settings: testSettings({ productAccessMode: "managed" } as never),
+      objectStorage: null,
+      liveTranscriptionOrigins: [
+        "wss://transcribestreaming.eu-west-1.amazonaws.com:8443",
+        "wss://api.elevenlabs.io",
+        "https://ai.example.openai.azure.com",
+        "wss://ai.example.openai.azure.com",
+        "javascript:alert(1)",
+      ],
+    });
+    for (const origin of [
+      "wss://transcribestreaming.eu-west-1.amazonaws.com:8443",
+      "wss://api.elevenlabs.io",
+      "https://ai.example.openai.azure.com",
+      "wss://ai.example.openai.azure.com",
+    ]) {
+      expect(result.directives["connect-src"]).toContain(origin);
+    }
+    expect(allSources(result).some((source) => source.startsWith("javascript:"))).toBe(false);
+  });
+
   test("a console on another origin gets the API's absolute proxy URL; OpenSandbox ingress is listed", async () => {
     const result = await consoleContentSecuritySources({
       settings: testSettings({

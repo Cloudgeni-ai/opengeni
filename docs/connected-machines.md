@@ -1679,6 +1679,15 @@ the ordinary background service online. A same-version connection is additive an
 does not restart the process or interrupt existing commands. A real upgrade
 restarts once when activation requires it; subsequent connection files load live.
 
+An agent running from inside its Windows app package (MSIX) updates with
+the app. It reports `app_managed_update` in Hello so the dashboard explains
+how to update it and neither automatic updates nor **Update now** ask it to
+replace a package file. The installed version is still compared with the
+promoted build. The agent also refuses standalone updates from older servers
+and the local CLI. Package identity alone is not enough: an executable outside
+the package directory still updates normally. An older bundled agent that
+does not report this capability needs an app update to acquire it.
+
 A successor started by a manual installer has no managed-update receipt. Its
 authoritative Hello settles the replaced process's unfinished request as
 `accepting_process_replaced`, not a successful automatic update. The installed

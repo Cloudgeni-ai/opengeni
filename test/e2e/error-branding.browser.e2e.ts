@@ -144,10 +144,9 @@ describe("native embedded error presentation", () => {
         await page.goto(
           `${baseUrl}/error-branding-test.html?mode=unknown&custom&composer&theme=${theme}`,
         );
-        await page
-          .getByText(/is updating/u)
-          .first()
-          .waitFor();
+        // A dropped connection is not an update: the one line says it is
+        // reconnecting, without naming the product.
+        await page.locator('[data-og-composer-status="reconnecting"]').first().waitFor();
         expect(await page.locator("body").innerText()).not.toMatch(/opengeni/i);
         if (evidenceDirectory)
           await page.screenshot({

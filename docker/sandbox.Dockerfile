@@ -1,4 +1,6 @@
 ARG BUN_VERSION=1.4.5
+# Node's latest LTS patch release; one pin for every stage that names it.
+ARG NODE_VERSION=24.24.0
 ARG NPM_VERSION=11.21.3
 FROM python:3.12-slim AS checkov-runtime
 
@@ -327,7 +329,7 @@ RUN printf '%s  %s\n' \
 
 # Node also trusts roots compiled into its binary (as PEM). Distrust them the same
 # way, natively, for the target architecture's Node (never executed here).
-FROM node:22.24.0-bookworm-slim AS node-target
+FROM node:${NODE_VERSION}-bookworm-slim AS node-target
 FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime
 COPY --from=node-target /usr/local/bin/node /out/node
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
@@ -401,6 +403,7 @@ COPY --from=artifact-runtime-inputs / /src/${OPENGENI_ARTIFACT_RUNTIME_BUNDLE}/
 # CI passes true for builds that downloaded the exact inputs, so missing inputs
 # fail the build there instead of producing an image without the runtime.
 ARG OPENGENI_REQUIRE_ARTIFACT_RUNTIME=false
+ARG NODE_VERSION
 RUN --network=none \
     set -eux; \
     case "$TARGETARCH" in \
@@ -410,7 +413,7 @@ RUN --network=none \
     esac \
     && input="/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE/$TARGETARCH/installation.json" \
     && if [ -f "$input" ]; then \
-      test "$(node --version)" = "v22.24.0"; \
+      test "$(node --version)" = "v${NODE_VERSION}"; \
       bun scripts/verify-artifact-runtime-container-inputs.ts \
         --root "/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE" \
         --source-sha "$OPENGENI_SOURCE_SHA" \
@@ -554,18 +557,23 @@ RUN set -eux; \
 # ogtool requires a supported Node runtime. Ordinary typed Codemode programs
 # use the exact Bun binary from the already-pinned build image.
 # npm and npx are npm's own pinned release (npm-runtime); bunx is Bun started
-# under that name, as in the official Bun images.
+# under that name, as in the official Bun images. corepack is the one bundled
+# with this Node release, as on the desktop image.
 COPY --from=node-runtime /out/node /usr/local/bin/node
+ARG NODE_VERSION
 ARG NPM_VERSION
 COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
+COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
 COPY --from=bun-runtime /out/bun /usr/local/bin/bun
 RUN set -eux; \
-    test "$(node --version)" = "v22.24.0"; \
+    test "$(node --version)" = "v${NODE_VERSION}"; \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
     ln -s bun /usr/local/bin/bunx; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
     npx --version; \
+    corepack --version; \
     test "$(bunx --version)" = "$(bun --version)"
 
 # Pinned native document-to-Markdown parser. The lock contains the registry
@@ -784,6 +792,13 @@ RUN set -eux; \
 # repository config all win over it.
 RUN git config --system user.name "Opengeni Agent" \
     && git config --system user.email agent@opengeni.invalid
+
+# Git asking for github.com credentials in a chat that has none says why (the
+# repository isn't attached) instead of failing on a prompt nobody can answer.
+# A chat with repositories resets this list with its own helper.
+COPY --chmod=0755 docker/opengeni-git-credential-missing /usr/local/bin/opengeni-git-credential-missing
+RUN git config --system credential.https://github.com.helper /usr/local/bin/opengeni-git-credential-missing \
+    && sh -n /usr/local/bin/opengeni-git-credential-missing
 
 ENV HOME=/workspace
 ENV OPENGENI_TERMINAL_STREAM_PORT=7681

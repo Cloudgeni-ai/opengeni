@@ -1320,9 +1320,17 @@ export type ListRecordingModelsResponse = z.infer<typeof ListRecordingModelsResp
  * `input_audio_buffer.speech_started`/`speech_stopped` (with `audio_start_ms`
  * and `audio_end_ms`) and
  * `conversation.item.input_audio_transcription.delta`/`completed` events.
+ *
+ * `aws.transcribe_streaming`: Amazon Transcribe's streaming WebSocket API.
+ * `url` is presigned (AWS Signature Version 4, valid for a minute to
+ * connect). Messages are binary AWS event-stream frames: the client sends
+ * `AudioEvent`s whose payload is PCM at `audio.sampleRate`, and an empty one
+ * to finish; the provider answers with `TranscriptEvent`s whose JSON results
+ * are partial (`IsPartial`) or final, timed in seconds from the stream's
+ * start, and with `exception` messages.
  */
 export const RecordingLiveProtocol = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["elevenlabs.scribe_realtime", "openai.realtime"]),
+  z.enum(["elevenlabs.scribe_realtime", "openai.realtime", "aws.transcribe_streaming"]),
 );
 export type RecordingLiveProtocol = z.infer<typeof RecordingLiveProtocol>;
 
@@ -1346,8 +1354,9 @@ export type CreateRecordingLiveSessionRequest = z.infer<typeof CreateRecordingLi
 /**
  * A grant to stream one track to a live model. Connect before `expiresAt`,
  * and ask for a new session to reconnect. For `elevenlabs.scribe_realtime`,
- * `url` carries the single-use credential and the audio format; for
- * `openai.realtime`, the credential is `token` (see {@link RecordingLiveProtocol}).
+ * `url` carries the single-use credential and the audio format, and for
+ * `aws.transcribe_streaming` its short-lived presigned signature; for `openai.realtime`,
+ * the credential is `token` (see {@link RecordingLiveProtocol}).
  */
 export const RecordingLiveSession = /* @__PURE__ */ defineSchema(() =>
   z.object({

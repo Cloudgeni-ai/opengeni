@@ -581,13 +581,15 @@ capture and upload carry on unchanged.
 workspace's recorders; the person recording can still turn it off. It needs a
 model with the `live` capability (`GET …/recording-models` lists them; today
 ElevenLabs Scribe v2 Realtime at $0.39 an hour of streamed audio, and
-gpt-4o-transcribe or gpt-4o-mini-transcribe on OpenAI or Azure OpenAI, billed
-by the provider on top of the transcript itself).
+gpt-4o-transcribe or gpt-4o-mini-transcribe on OpenAI or Azure OpenAI, and
+Amazon Transcribe streaming, billed by the provider on top of the transcript
+itself).
 
 A recorder that names no model streams to the deployment's live model:
 `OPENGENI_RECORDING_LIVE_TRANSCRIPTION` (`provider/model`, such as
-`azure-openai/gpt-4o-transcribe`), else ElevenLabs Scribe v2 Realtime. Boot
-fails if the named model is not configured or can't stream. OpenAI Realtime
+`azure-openai/gpt-4o-transcribe`), else Amazon Transcribe streaming where its
+region offers it, else ElevenLabs Scribe v2 Realtime. Boot fails if the
+named model is not configured or can't stream. OpenAI Realtime
 sends text a stretch at a time, when the speaker pauses, rather than word by
 word.
 
@@ -600,11 +602,20 @@ Opengeni, and the workspace's provider key never reaches the device:
    `expiresAt`. Only the person recording can ask, and only while the
    recording is `capturing`. It answers 409 `credential_unavailable` when the
    workspace has no key for the model; a deployment's own account needs none.
+   The optional `?protocols=` query lists the protocols the client speaks,
+   comma-separated (`@opengeni/sdk` sends all three). Without it the server
+   assumes `elevenlabs.scribe_realtime,openai.realtime`. When the live
+   model's protocol isn't listed it answers 409 `not_supported`, not
+   retryable, asking for an app update.
    - `elevenlabs.scribe_realtime`: `url` holds a single-use token.
    - `openai.realtime`: a transcription session already set up, with `token`,
      a client secret sent as `Authorization: Bearer`. A browser posts its
      WebRTC offer to `webrtcUrl` and sends the track itself; a client whose
      WebSocket takes headers (React Native) opens `url` and sends PCM.
+   - `aws.transcribe_streaming`: `url` is presigned with the deployment's AWS
+     identity for one minute. The device sends PCM in binary AWS event-stream
+     `AudioEvent` frames and reads `TranscriptEvent` frames back
+     ([Amazon Transcribe](./amazon-transcribe.md)).
 2. The device connects and sends audio in tenths of a second. A dropped
    connection asks for a new grant; up to 15 seconds of audio is held
    meanwhile and sent once it is back (not over WebRTC, which streams the
@@ -1210,6 +1221,11 @@ The recording providers:
   FLAC, in overlapping pieces for longer tracks. Speakers come from
   Opengeni's diarizer, since the model's own diarization fails on recordings
   longer than about a quarter of an hour during its preview.
+- **Amazon Transcribe** ($0.42 an hour at US East list price) uses the
+  deployment's own AWS account and its AWS identity, as Amazon Bedrock does.
+  `OPENGENI_AWS_TRANSCRIBE_REGION` turns it on; see
+  [Amazon Transcribe](./amazon-transcribe.md) for languages, IAM and EU
+  declarations.
 
 The dictation providers in `docs/transcription.md` (OpenAI, Azure OpenAI and
 the two subscriptions) share the same registry, credentials and billing. They
@@ -1217,7 +1233,8 @@ return only text, so they serve meetings only where the deployment aligns
 words (`OPENGENI_RECORDING_WORD_ALIGNMENT=true`, set in the stock images).
 
 The deployment's meeting default is Azure Speech when its account is
-configured, else ElevenLabs; `OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT`
+configured, else Amazon Transcribe when its region offers it, else ElevenLabs;
+`OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT`
 (`provider/model`, such as `elevenlabs/scribe_v2`) picks another. A meeting
 runs the deployment's pin, else the model the request or the workspace names
 (`settings.recordings.transcription`), else the default when this workspace

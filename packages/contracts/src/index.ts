@@ -43,6 +43,7 @@ import { CONNECTION_LABEL_MAX_LENGTH } from "./connection-account-label";
 import { SessionAvatar, SessionDescription } from "./bots";
 import { secretValue } from "./secret-value";
 export * from "./session-target";
+export * from "./github-repository-reference";
 export * from "./session-links";
 export {
   SESSION_ACTIVITIES,
@@ -7611,6 +7612,17 @@ export type GitHubAppApiPort = {
     page: number;
     limit: number;
   }) => Promise<GitHubAppRepositoryBranchPage>;
+  /**
+   * The longest of `candidates` that is a branch of one exact repository, or
+   * null when none is. Same credential rules as `listRepositoryBranches`.
+   */
+  findRepositoryBranch?: (input: {
+    installationId: number;
+    repositoryId: number;
+    candidates: readonly string[];
+    /** Aborted when the caller stops waiting (a message send's time limit). */
+    signal?: AbortSignal | undefined;
+  }) => Promise<string | null>;
   /**
    * Where the App sends its webhooks (null when it has no webhook URL) and the
    * webhook events it is subscribed to. Read when a workspace adds a GitHub
@@ -19121,6 +19133,10 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "sandbox.operation.completed",
     "sandbox.operation.failed",
     "sandbox.recovery.selected",
+    // A tool was refused because the organization has no verified card: the
+    // chat shows Add a card at that step, also when it is opened again later
+    // ({toolName}).
+    "sandbox.card_required",
     "session.command.backgrounded",
     "session.command.finished",
     "session.wait.started",

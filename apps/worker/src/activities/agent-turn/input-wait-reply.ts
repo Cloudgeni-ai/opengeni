@@ -108,6 +108,45 @@ export function inputWaitReplyMessage(input: {
   };
 }
 
+/** The harness's notice as the stopped turn's last history item: the model's next turn sees it. */
+export function toolFailureStopHistoryItem(text: string) {
+  return {
+    type: "message" as const,
+    role: "assistant" as const,
+    status: "completed" as const,
+    content: [{ type: "output_text" as const, text }],
+  };
+}
+
+/** Whether `item` is that notice already (a replayed settlement appends it once). */
+export function isToolFailureStopHistoryItem(item: unknown, text: string): boolean {
+  const message = item as { role?: unknown; content?: unknown } | null | undefined;
+  return (
+    message?.role === "assistant" &&
+    Array.isArray(message.content) &&
+    message.content.length === 1 &&
+    (message.content[0] as { text?: unknown } | null)?.text === text
+  );
+}
+
+/** Message id prefix of the notice a turn the harness stopped ends with. */
+export const TOOL_FAILURE_STOP_MESSAGE_ID = "tool_failure_stop";
+
+/**
+ * The final answer of a turn the harness stopped because the model's tool
+ * calls kept failing: the harness's own notice, one per attempt.
+ */
+export function toolFailureStopReplyMessage(
+  text: string,
+  attemptId: string,
+): { text: string; messageId: string; phase: "final_answer" } {
+  return {
+    text,
+    messageId: `${TOOL_FAILURE_STOP_MESSAGE_ID}:${attemptId}`,
+    phase: "final_answer",
+  };
+}
+
 /**
  * Message id prefix of the agent message carrying a wait's `reply`, followed by
  * the accepting attempt's id. An attempt keeps only its first accepted reply,

@@ -20,6 +20,7 @@ import {
 import {
   createOpenAiRealtimeLiveSession,
   openAiLanguage,
+  openAiRealtimeOrigins,
   openAiRealtimeTranscribes,
 } from "./openai-realtime";
 
@@ -50,17 +51,21 @@ export function createAzureOpenAiTranscriptionProvider(input: {
     if (accessToken) return { Authorization: `Bearer ${await accessToken()}` };
     throw new RecordingTranscriptionError("Azure OpenAI has no credential", "unauthorized", false);
   };
+  const live = openAiRealtimeTranscribes(model);
   return {
     id: "azure-openai",
     name: "Azure OpenAI",
     funding: "deployment",
+    ...(live
+      ? { liveOrigins: openAiRealtimeOrigins(endpoint), liveProtocol: "openai.realtime" as const }
+      : {}),
     models: [
       deploymentTextModel({
         model,
         name: model,
         pricing: input.pricing ?? null,
         ...OPENAI_TRANSCRIPTION_LIMITS,
-        live: openAiRealtimeTranscribes(model),
+        live,
       }),
     ],
     available: () => Boolean(input.apiKey || input.adToken || accessToken),

@@ -13,11 +13,11 @@ import type { ObjectStorage } from "@opengeni/storage";
  * (apps/web/src/csp.ts), but most of the external origins the console talks
  * to are API configuration the web server cannot see: the object storage
  * account behind signed upload and download URLs, the relay and sandbox
- * tunnels behind terminal and desktop sockets, analytics, sign-in avatars,
- * model logos and the Sites frame host. This route publishes exactly those
- * origins (they are public: they appear in the policy header anyway), and
- * the web server merges them into its policy. Nothing here is a scheme-only
- * source or `*`.
+ * tunnels behind terminal and desktop sockets, live transcript providers,
+ * analytics, sign-in avatars, model logos and the Sites frame host. This
+ * route publishes exactly those origins (they are public: they appear in
+ * the policy header anyway), and the web server merges them into its
+ * policy. Nothing here is a scheme-only source or `*`.
  */
 export const CONSOLE_CONTENT_SECURITY_PATH = "/v1/config/content-security";
 /** The image proxy for images from origins the policy does not list. */
@@ -61,6 +61,11 @@ export type ConsoleContentSecurityInput = {
   /** The deployment model catalog (resolved from the database when configured). */
   catalogSettings?: Settings;
   objectStorage: Pick<ObjectStorage, "createGetUrl"> | null;
+  /**
+   * Where a recorder streams the live transcript, for the speech-to-text
+   * providers that declare it (`RecordingTranscriptionProvider.liveOrigins`).
+   */
+  liveTranscriptionOrigins?: readonly string[];
 };
 
 export async function consoleContentSecuritySources(
@@ -98,6 +103,10 @@ export async function consoleContentSecuritySources(
   // Terminal, desktop and port sockets.
   const relay = httpsOrHttpOrigin(settings.selfhostedRelayUrl, ["https:", "http:", "wss:", "ws:"]);
   if (relay) add(["connect-src"], httpOriginOf(relay), webSocketOrigin(relay));
+  // Live transcripts stream from the recorder straight to the provider.
+  for (const origin of input.liveTranscriptionOrigins ?? []) {
+    add(["connect-src"], httpsOrHttpOrigin(origin, ["wss:", "https:"]));
+  }
   // Any served backend counts, not only the default: a session may pick one.
   if (sandboxBackendServed(settings, "modal")) add(["connect-src"], ...MODAL_TUNNEL_HOSTS);
   // OpenSandbox hands browsers the endpoint host it reports, rewritten (as in

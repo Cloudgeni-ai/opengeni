@@ -3227,6 +3227,7 @@ export const SESSION_EVENT_TYPES = [
   "sandbox.operation.completed",
   "sandbox.operation.failed",
   "sandbox.recovery.selected",
+  "sandbox.card_required",
   "session.command.backgrounded",
   "session.command.finished",
   "session.wait.started",

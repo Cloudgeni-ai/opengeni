@@ -1,6 +1,6 @@
 import {
   commitSessionAttemptQuiescence,
-  listPendingSessionTurns,
+  createTurnEndNextTurnProbe,
   type SessionAttemptQuiescenceCommit,
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced, publishDurableSessionEvents } from "@opengeni/events";
@@ -47,11 +47,7 @@ import { wakeSubscriptionCoreCodexWaitersAndDeliver } from "../subscription-core
 import { finalizeCoreClaudeTurn } from "./claude-core";
 import { drainPhysicalSandboxResumes } from "./sandbox-provision";
 import { isWorkerShutdownCancellation, safeErrorDiagnostic, safeErrorForTelemetry } from "./errors";
-import {
-  handOffCloudIdentitiesToBackgroundCommands,
-  type DeferredBackgroundCredentialRenewal,
-} from "./background-credential-handoff";
-import { withdrawBackgroundCommandCredentials } from "../background-command-credentials";
+import { handOffCloudIdentitiesToBackgroundCommands } from "./background-credential-handoff";
 import { CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS } from "../run-credentials";
 import {
   assertPhysicalToolQuiescenceForCancellation,
@@ -208,10 +204,6 @@ async function finalizeTurnAttemptSteps(
   let finalizationError: unknown;
   let physicalToolQuiescenceConfirmed = !control.acknowledgeQuiescence;
   let quiescenceReceiptOrProofDurable = !control.acknowledgeQuiescence;
-  // A background-credential renewal whose start was refused until this
-  // process routes the workspace's starts: finished last, so neither the
-  // quiescence receipt nor any other cleanup waits for routing.
-  let deferredCredentialRenewal: DeferredBackgroundCredentialRenewal | null = null;
   const finalizerSignal = turnFinalizerCancellationSignal(
     cancellationSignal,
     control.activityStatus,
@@ -350,12 +342,6 @@ async function finalizeTurnAttemptSteps(
             onSettledAttemptFence: () => undefined,
           });
         },
-        // The files stay on the box; the start is retried at the very end.
-        deferRefusedStart: (finish) => {
-          deferredCredentialRenewal = finish;
-        },
-        withdraw: async (state) =>
-          await withdrawBackgroundCommandCredentials({ db, settings }, state),
         onFailure: (stage, error) => {
           observability.warn("run credentials could not be kept for background commands", {
             "opengeni.session_id": input.sessionId,
@@ -654,8 +640,13 @@ async function finalizeTurnAttemptSteps(
       sandboxState.setupBoxSession &&
       sandboxState.sandboxGroupId
     ) {
-      // Review reads yield to queued work. Recovery snapshots have their own
-      // physical-settlement requirement and are drained later in finalization.
+      // Review reads yield when the session peek would start the next turn (a
+      // queued message, a child result, an agent message, a command result
+      // for a held wait, an answer to this turn's question), not to input that
+      // only waits. The turn is already settled here; this attempt's own
+      // quiescence receipt follows the capture, so the peek ignores it.
+      // Recovery snapshots have their own physical-settlement requirement and
+      // are drained later in finalization.
       monitor.enter("workspace_capture");
       sandboxState.turnEndCaptureInProgress = true;
       const captureSandbox = sandboxState.resolvedSandbox;
@@ -664,10 +655,16 @@ async function finalizeTurnAttemptSteps(
       const captureTurnId = attempt.turnId;
       await captureWhileIdle({
         ...(finalizerSignal ? { signal: finalizerSignal } : {}),
-        hasPendingWork: async () =>
-          (await listPendingSessionTurns(db, input.workspaceId, input.sessionId)).some(
-            (turn) => turn.id !== captureTurnId,
-          ),
+        hasPendingWork: createTurnEndNextTurnProbe(db, input.workspaceId, input.sessionId, {
+          turnId: captureTurnId,
+          attemptId: input.attemptId,
+        }),
+        onCheckError: (error) =>
+          observability.info("turn-end capture stopped: its next-turn check failed", {
+            "opengeni.session_id": input.sessionId,
+            "opengeni.attempt_id": input.attemptId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
         capture: async (signal) => {
           if (sandboxState.snapshotInFlight) {
             await waitForWarmSnapshot(
@@ -891,20 +888,6 @@ async function finalizeTurnAttemptSteps(
       );
     }
     cancellationSignal?.removeEventListener("abort", noteCancellationRequested);
-    if (deferredCredentialRenewal) {
-      // Last, after the receipt and every other cleanup: the retries get a
-      // stage (and watchdog) of their own, and so does the removal when the
-      // renewal never starts.
-      monitor.enter("credential_handoff");
-      await (deferredCredentialRenewal as DeferredBackgroundCredentialRenewal)({
-        onGiveUp: () => monitor.enter("credential_cleanup"),
-      }).catch((error: unknown) => {
-        console.error(
-          "background credential renewal handoff failed (turn outcome unaffected)",
-          safeErrorDiagnostic(error),
-        );
-      });
-    }
     const completedAt = performance.now();
     const durationSeconds = (completedAt - activityStarted) / 1000;
     const finalizationDurationSeconds = (completedAt - finalizationStarted) / 1000;

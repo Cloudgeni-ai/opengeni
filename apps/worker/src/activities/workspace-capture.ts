@@ -367,6 +367,8 @@ export async function captureWhileIdle(input: {
   hasPendingWork: () => Promise<boolean>;
   capture: (signal: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
+  /** Told when `hasPendingWork` throws; the capture then stops. */
+  onCheckError?: (error: unknown) => void;
 }): Promise<void> {
   if (input.signal?.aborted) return;
   const controller = new AbortController();
@@ -395,8 +397,9 @@ export async function captureWhileIdle(input: {
         clearTimeout(timer);
         if (onAbort) signal.removeEventListener("abort", onAbort);
       }
-    } catch {
+    } catch (error) {
       // A failed queue read is not permission to delay accepted user work.
+      input.onCheckError?.(error);
       controller.abort();
     } finally {
       checking = false;

@@ -196,9 +196,11 @@ export type OrchestratorWorkerRuntime = {
   /**
    * Dormant runtimes only: run `start` once the Postgres engine starts in
    * place (the cutover marker appeared), for the parts the worker opens
-   * itself (its pg-boss job lanes, crons and the schedule tick). A failed
-   * start is retried on the next marker check; what it returns is closed with
-   * the runtime. Runs at once if the engine already started.
+   * itself (its pg-boss job starter, lanes, crons and the schedule tick).
+   * Starts run in the order given; a failed one is retried on the next
+   * marker check, before any later one. What they return is closed, last
+   * first, when the engine stops and with the runtime. Runs at once if the
+   * engine already started.
    */
   onActivated?(start: () => Promise<{ close: () => Promise<void> }>): void;
   /**
@@ -264,9 +266,12 @@ type OrchestratorWorkerRuntimeInput = {
  *   in place: the peek fence, ownership routing of session signals, and the
  *   coordinator or turn runner. It stops again once neither holds and
  *   Postgres owns nothing.
- * - Temporal primary with DRAIN=false: Temporal only, plus a check every
- *   30 s that Postgres owns no open work (an error and failing readiness
- *   while it does: that work would stall).
+ * - Temporal primary with DRAIN=false: Temporal only, plus the same check
+ *   every 30 s, which never starts the engine: a listed workspace's new work
+ *   is refused and its sessions' Temporal peeks are fenced, as while a
+ *   dormant engine fails to start, and an error is logged while Postgres
+ *   owns open work (failing readiness: that work would stall), the marker
+ *   exists or a workspace is listed.
  */
 export async function createOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput,
@@ -784,8 +789,9 @@ function emitPostgresOwnedWork(
  * Temporal only for now (startOrchestratorActivation): every hook passes the
  * Temporal path through unchanged until the engine starts in place, then
  * delegates to the full runtime, which can stop and start again (listed
- * workspaces only, §3.1). Mode `drain_disabled` reports Postgres-owned work
- * and fails readiness while there is any.
+ * workspaces only, §3.1). Mode `drain_disabled` never starts it: it keeps
+ * the not-running rules (held starts refused, listed sessions' peeks
+ * fenced), reports Postgres-owned work and fails readiness while there is any.
  */
 async function createDormantOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput,
@@ -846,6 +852,8 @@ async function createDormantOrchestratorWorkerRuntime(
       ),
     started: (runtime) => resolveActivated(runtime),
     whileActive: async () => {
+      // In order; a later one may use an earlier one's, so a failure ends
+      // this check's starts.
       for (const entry of activationStarts) {
         if (entry.started || closed) continue;
         try {
@@ -856,6 +864,7 @@ async function createDormantOrchestratorWorkerRuntime(
             `Postgres orchestrator could not start its job lanes and schedules in place; retrying on the next check: ${describeOrchestratorError(error)}`,
             { surface: "postgres_orchestrator" },
           );
+          break;
         }
       }
       // The worker's workspace starts go through the engine only once its
@@ -868,7 +877,7 @@ async function createDormantOrchestratorWorkerRuntime(
     beforeStop: async () => {
       resetActivated();
       for (const target of runTargets) await target.stopInner();
-      for (const entry of activationStarts) await closeStarted(entry);
+      for (const entry of [...activationStarts].reverse()) await closeStarted(entry);
     },
     ownedWork: (owned) => {
       ownedWork = owned;
@@ -890,7 +899,6 @@ async function createDormantOrchestratorWorkerRuntime(
       active()?.worker.temporalWorkerConnected?.();
     },
     fenceTemporalActivities: (activities) => {
-      if (mode !== "marker") return activities;
       // Fenced by the engine running now (it can stop and start again).
       // While it is not running but the marker exists or workspaces are
       // listed (it failed to start), their sessions (every session under
@@ -1022,7 +1030,7 @@ async function createDormantOrchestratorWorkerRuntime(
     },
     primaryFor: (workspaceId) => active()?.primaryFor(workspaceId) ?? engines.primary,
     listed: (workspaceId) => active()?.listed(workspaceId) ?? false,
-    startsHeld: (workspaceId) => mode === "marker" && activation.held().has(workspaceId),
+    startsHeld: (workspaceId) => activation.held().has(workspaceId),
     ...(mode === "marker"
       ? {
           onActivated: (start: () => Promise<{ close: () => Promise<void> }>) => {

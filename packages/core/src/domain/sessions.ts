@@ -17,6 +17,7 @@ import {
   refuseOrgAgentChatMachine,
   type PreparedOrgAgentSessionCreate,
 } from "./org-agents";
+import { messageNamedRepositoryResources } from "./message-named-repositories";
 import {
   isDirectModelId,
   MESSAGE_TIME_ZONE_METADATA_KEY,
@@ -3713,7 +3714,7 @@ async function createSessionForRequestInFileScope(
         resolveMcpApprovalRecommendation(policy, inherited.approvalFloor) ?? false;
     }
   }
-  const resources = normalizeResources(
+  const submittedResources = normalizeResources(
     // An agent may name a repository as the person with just uri, ref and
     // connectionType; its own turn's Your GitHub delegation fills in the rest.
     await resolveAgentPersonalGitHubRepositoryResources({
@@ -3734,6 +3735,18 @@ async function createSessionForRequestInFileScope(
       }),
     }),
   );
+  // A repository the person's first message names is attached as if picked
+  // (see messageNamedRepositoryResources); the draft fence below still
+  // compares what was submitted.
+  const resources = normalizeResources([
+    ...submittedResources,
+    ...(await messageNamedRepositoryResources(unresolvedDeps, {
+      grant,
+      workspaceId,
+      text: payload.initialMessage,
+      attached: submittedResources,
+    })),
+  ]);
   const inheritedOrSubmittedSkills = hasOwnProperty(rawPayload, "skills")
     ? payload.skills
     : (parentSession?.skills ?? payload.skills);
@@ -4076,7 +4089,7 @@ async function createSessionForRequestInFileScope(
     payload.expectedNewSessionDraftRevision !== undefined
       ? {
           text: payload.initialMessage ?? "",
-          resources,
+          resources: submittedResources,
           tools: toolsProvided ? requestedTools : [],
           toolsProvided,
           model,
@@ -5292,6 +5305,21 @@ async function acceptSessionUserMessageInFileScope(
         });
       }
     }
+    // Repositories the message names are attached with it, as if picked
+    // (see messageNamedRepositoryResources). The request's identity and its
+    // draft fence stay what was submitted.
+    const messageNamedResources = await messageNamedRepositoryResources(deps, {
+      grant,
+      workspaceId,
+      text: input.text,
+      attached: [...existingSession.resources, ...requestedResources],
+      removed: existingSession.removedRepositories,
+    });
+    const admittedResources = messageNamedResources.length
+      ? normalizeResources([...requestedResources, ...messageNamedResources])
+      : requestedResources;
+    const admittedDraftResources =
+      composerDraftResources ?? (messageNamedResources.length ? requestedResources : undefined);
     const annotations = await validateSubmittedTimelineAnnotations(
       db,
       workspaceId,
@@ -5377,7 +5405,7 @@ async function acceptSessionUserMessageInFileScope(
       ...existingSession.resources.filter(
         (resource) => !isOptionalGitHubAppRepositoryResource(resource),
       ),
-      ...requestedResources,
+      ...admittedResources,
     ]);
     const mcpCredentialUpdates = validateSessionMcpCredentialUpdates({
       settings,
@@ -5457,7 +5485,7 @@ async function acceptSessionUserMessageInFileScope(
       workspaceId,
       settings: runtimeSettings,
       tools: connectionAccountTools,
-      resources: [...existingSession.resources, ...requestedResources],
+      resources: [...existingSession.resources, ...admittedResources],
       source: connectionDelegationSource,
       targetSessionId: sessionId,
       ...(input.connectionAccounts
@@ -5536,8 +5564,8 @@ async function acceptSessionUserMessageInFileScope(
       text: input.text,
       annotations,
       modelContext: input.modelContext ?? null,
-      resources: requestedResources,
-      ...(composerDraftResources ? { composerDraftResources } : {}),
+      resources: admittedResources,
+      ...(admittedDraftResources ? { composerDraftResources: admittedDraftResources } : {}),
       model: input.model ?? null,
       reasoningEffort: input.reasoningEffort ?? null,
       latencyMode: input.latencyMode ?? null,

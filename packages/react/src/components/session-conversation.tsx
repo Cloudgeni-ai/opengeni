@@ -145,6 +145,8 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
     renderMessageText?: MessageTimelineProps["renderMessageText"];
     /** Return to the latest message on the viewer's own send (default true). Set false to keep their reading position while sending. */
     followOwnSend?: MessageTimelineProps["followOwnSend"];
+    /** A chip above each of the person's messages for the repositories it attached (default off). */
+    showMessageRepositories?: MessageTimelineProps["showMessageRepositories"];
     /**
      * Open Opengeni object links in agent replies (`artifact:`, `sandbox:`,
      * editable artifacts, Sites). Asked first; by default retained files and
@@ -438,6 +440,7 @@ function ConversationView({
   conversation,
   renderMessageText,
   followOwnSend,
+  showMessageRepositories,
   resolveLink,
   onOpenArtifact,
   onOpenSession,
@@ -495,13 +498,14 @@ function ConversationView({
     loadFailed,
   } = conversation;
   const context = conversation;
-  // A dropped event stream (an update or brief outage) reads as "updating" in
-  // the composer while it reconnects.
+  // A dropped event stream shows the composer's one connection line while it
+  // reconnects; it says "updating" only when Opengeni signals an update.
   const answerStore = useMemo(() => browserInteractiveAnswerStore(), []);
   const composerView = useComposerWithStreamState(
     composer,
     feed.connectionState,
     feed.initialLoading,
+    feed.serviceUpdating === true,
   );
   // Stop or Escape shows on the live row at once ("Stopping") until the run ends.
   const timelineStopping = useStoppingLatch(
@@ -785,6 +789,7 @@ function ConversationView({
               <MessageTimeline
                 renderMessageText={renderMessageText}
                 followOwnSend={followOwnSend}
+                showMessageRepositories={showMessageRepositories}
                 artifactScope={{
                   client: context.client,
                   workspaceId: context.workspaceId,

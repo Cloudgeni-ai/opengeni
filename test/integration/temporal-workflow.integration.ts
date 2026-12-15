@@ -11,7 +11,18 @@ import {
 } from "../../apps/worker/src/concurrency";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 import { preClaimAdmissionFailure } from "../../apps/worker/src/activities/agent-turn/errors";
-import { SessionEventPersistenceError } from "@opengeni/db";
+import { captureWhileIdle } from "../../apps/worker/src/activities/workspace-capture";
+import {
+  addSessionSystemUpdate,
+  applySessionTurnSettlement,
+  bootstrapWorkspace,
+  claimSessionWorkForAttempt,
+  createSession,
+  createTurnEndNextTurnProbe,
+  initializeSessionStartAtomically,
+  SessionEventPersistenceError,
+  type Database,
+} from "@opengeni/db";
 import {
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_MESSAGE,
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_TYPE,
@@ -243,6 +254,78 @@ describe("Temporal workflow integration", () => {
       } finally {
         worker.shutdown();
         await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
+    "starts the next turn promptly when a child result arrives during the turn-end capture",
+    async () => {
+      // Both engines dispatch the next turn only once the turn activity
+      // returns, after its turn-end workspace capture. That capture must yield
+      // to machine input that makes the session runnable at once, as it does
+      // to a queued message, instead of running to its own end (here 10s).
+      const owned =
+        backend === "postgres" ? null : await acquireOrchestratorTestDatabase("capture-yield");
+      const db = (owned ?? orchestratorDatabase)?.db;
+      if (!db) throw new Error("the capture-yield test database is not ready");
+      try {
+        const session = await captureYieldSession(db);
+        const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+        const queuedTurns = [queuedTurn("event-1")];
+        const startedAt: number[] = [];
+        let turnEndedAt = 0;
+        const admission = createTurnAdmission(queuedTurns, async () => {
+          startedAt.push(performance.now());
+          if (startedAt.length > 1) return { status: "idle" };
+          // The child's result commits while this turn runs; the next turn
+          // delivers it. The turn settles, then its end captures.
+          await addCaptureYieldChildResult(db, session);
+          queuedTurns.push(queuedTurn("child-result"));
+          await completeCaptureYieldTurn(db, session);
+          turnEndedAt = performance.now();
+          await captureWhileIdle({
+            hasPendingWork: createTurnEndNextTurnProbe(db, session.workspaceId, session.sessionId, {
+              turnId: session.turnId,
+              attemptId: session.attemptId,
+            }),
+            capture: (signal) =>
+              new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 10_000);
+                signal.addEventListener(
+                  "abort",
+                  () => {
+                    clearTimeout(timer);
+                    resolve();
+                  },
+                  { once: true },
+                );
+              }),
+          });
+          return { status: "idle" };
+        });
+        const worker = await testWorker(nativeConnection, taskQueue, {
+          ...admission.activities,
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          settleSessionInterruptions: async () => ({ action: "continue" as const }),
+        });
+        const run = worker.run();
+        try {
+          await sessionClient(connection).workflow.start("sessionWorkflow", {
+            taskQueue,
+            workflowId: `wf-${crypto.randomUUID()}`,
+            args: [{ ...workflowScope(), sessionId: crypto.randomUUID() }],
+          });
+          await waitFor(() => startedAt.length === 2, { timeoutMs: 20_000 });
+          expect(startedAt[1]! - turnEndedAt).toBeLessThan(2_000);
+        } finally {
+          worker.shutdown();
+          await run;
+        }
+      } finally {
+        await owned?.close();
       }
     },
     temporalWorkflowTestTimeoutMs,
@@ -3292,7 +3375,6 @@ describe("Temporal workflow integration", () => {
     const { reviewScheduledTaskBlockerInventory } =
       await import("../../apps/api/src/scheduled-task-blockers");
     const {
-      bootstrapWorkspace,
       createDb,
       createScheduledTask,
       getScheduledTask,
@@ -5351,6 +5433,95 @@ function queuedTurn(triggerEventId: string): WorkflowTestTurn {
     id: crypto.randomUUID(),
     triggerEventId,
   };
+}
+
+/** A durable session whose only turn is running: the turn whose end captures. */
+async function captureYieldSession(db: Database) {
+  const suffix = crypto.randomUUID();
+  const access = await bootstrapWorkspace(db, {
+    accountExternalSource: "test",
+    accountExternalId: `account-${suffix}`,
+    accountName: "Capture yield",
+    workspaceExternalSource: "test",
+    workspaceExternalId: `workspace-${suffix}`,
+    workspaceName: "Capture yield",
+    subjectId: `subject-${suffix}`,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const workspaceId = grant.workspaceId!;
+  const session = await createSession(db, {
+    accountId: grant.accountId,
+    workspaceId,
+    resources: [],
+    metadata: {},
+    model: "test-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    initialMessage: "Start the child and report its result",
+  });
+  await initializeSessionStartAtomically(db, {
+    accountId: grant.accountId,
+    workspaceId,
+    sessionId: session.id,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+  });
+  const attemptId = crypto.randomUUID();
+  const claim = await claimSessionWorkForAttempt(db, workspaceId, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: `dispatch-${crypto.randomUUID()}`,
+    trigger: { kind: "next" },
+  });
+  if (claim.action !== "claimed") throw new Error(`turn was not claimed: ${claim.action}`);
+  return {
+    accountId: grant.accountId,
+    workspaceId,
+    sessionId: session.id,
+    turnId: claim.turn.id,
+    triggerEventId: claim.turn.triggerEventId,
+    attemptId,
+  };
+}
+
+/** The durable turn completes, as it has by the time its turn-end capture runs. */
+async function completeCaptureYieldTurn(
+  db: Database,
+  session: Awaited<ReturnType<typeof captureYieldSession>>,
+): Promise<void> {
+  const settled = await applySessionTurnSettlement(db, session.workspaceId, {
+    sessionId: session.sessionId,
+    turnId: session.turnId,
+    triggerEventId: session.triggerEventId,
+    attemptId: session.attemptId,
+    turnStatus: "completed",
+    sessionStatus: "idle",
+    activeTurnId: null,
+    events: [{ type: "turn.completed", payload: { reason: "test" } }],
+  });
+  if (settled.action !== "settled") throw new Error(`turn did not settle: ${settled.action}`);
+}
+
+async function addCaptureYieldChildResult(
+  db: Database,
+  session: Awaited<ReturnType<typeof captureYieldSession>>,
+): Promise<void> {
+  const childSessionId = crypto.randomUUID();
+  const result = await addSessionSystemUpdate(db, {
+    accountId: session.accountId,
+    workspaceId: session.workspaceId,
+    sessionId: session.sessionId,
+    kind: "child_terminal_result",
+    classification: "success",
+    sourceId: childSessionId,
+    dedupeKey: `child_terminal_result:${childSessionId}`,
+    summary: "Child completed",
+    payload: { type: "child_terminal_result", childSessionId, status: "idle" },
+  });
+  if (!result.added) throw new Error(`child result was not added: ${result.reason}`);
 }
 
 function workflowScope(): { accountId: string; workspaceId: string } {

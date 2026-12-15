@@ -161,6 +161,15 @@ const useBillingUsage = mock((_options: unknown) => ({
 const context = {
   client: {
     getBilling,
+    // Billing reads the organization's card status for its Verify your card
+    // row; this organization needs no card, so the row shows nothing.
+    getBillingCardVerification: async () => ({
+      accountId,
+      required: false,
+      verified: false,
+      canVerify: true,
+      card: null,
+    }),
     getBillingEntitlements,
     getOrganizationUsageSummary,
     getOrganizationUsageWorkspacePage,

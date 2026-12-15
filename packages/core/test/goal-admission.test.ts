@@ -3,7 +3,13 @@ import * as db from "@opengeni/db";
 import * as catalog from "../src/model-catalog";
 import * as runAdmission from "../src/billing/agent-run-admission";
 import { testSettings } from "@opengeni/testing/settings";
-import { withClaudeConnectionCatalog } from "@opengeni/config";
+import {
+  applyModelCatalogDocument,
+  configuredModels,
+  getSettings,
+  withClaudeConnectionCatalog,
+  withCodexCatalogProvider,
+} from "@opengeni/config";
 import {
   assertGoalResumeAllowed,
   GoalResumeBlockedError,
@@ -174,6 +180,40 @@ test("Resume preserves policy denials instead of choosing a fallback model", asy
   value.policy.mockResolvedValue({ allowedProviders: null, allowedModels: [] } as never);
   await expect(value.resume()).rejects.toThrow("Workspace policy blocks");
   expect(value.admission).not.toHaveBeenCalled();
+});
+
+test("Resume checks a redirected Codex id against policy as the model it now runs on", async () => {
+  const base = getSettings({
+    OPENGENI_OPENAI_API_KEY: "test",
+    OPENGENI_MODEL_CATALOG_SOURCE: "database",
+    OPENGENI_CODEX_SUBSCRIPTION_ENABLED: "true",
+  });
+  const capabilities = configuredModels(withCodexCatalogProvider(base)).find((model) =>
+    model.id.startsWith("codex/"),
+  )!.capabilities;
+  const settings = applyModelCatalogDocument(base, {
+    schemaVersion: 1,
+    builtInModels: ["gpt-5.6-sol"],
+    codexModels: [
+      {
+        id: "codex/new-model",
+        upstreamModelId: "new-model",
+        capabilities,
+        aliases: ["codex/old-model"],
+      },
+    ],
+  });
+  const value = fixture("codex/old-model", settings);
+  value.policy.mockResolvedValue({
+    allowedProviders: null,
+    allowedModels: ["codex/new-model"],
+  } as never);
+  await expect(value.resume()).resolves.toBeUndefined();
+  value.policy.mockResolvedValue({
+    allowedProviders: null,
+    allowedModels: ["codex/other"],
+  } as never);
+  await expect(value.resume()).rejects.toThrow("Workspace policy blocks");
 });
 
 test("Resume pauses a credit model when the workspace turned Opengeni credits off", async () => {

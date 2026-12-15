@@ -2160,7 +2160,8 @@ export function registerRecordingRoutes(
   /**
    * A grant to stream one track of a recording being captured to a live
    * model. The client connects to the provider itself; the grant carries a
-   * single-use credential, never the workspace's key.
+   * short-lived credential (single-use for ElevenLabs, a URL presigned for
+   * a minute for Amazon Transcribe), never the workspace's key.
    */
   app.post(`${base}/:recordingId/live-session`, async (c) => {
     await requireAiProcessingConsent(c, deps);
@@ -2168,6 +2169,20 @@ export function registerRecordingRoutes(
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, CreateRecordingLiveSessionRequest);
     const { provider, spec } = liveModelChoice(body);
+    // A client says which live protocols it speaks; one that says nothing
+    // predates the choice and speaks only the first two.
+    const spoken = c.req.query("protocols")?.split(",") ?? [
+      "elevenlabs.scribe_realtime",
+      "openai.realtime",
+    ];
+    if (provider.liveProtocol && !spoken.includes(provider.liveProtocol)) {
+      throw new ApiHttpError(409, {
+        code: "conflict",
+        message: `Update the app to see a live transcript from ${provider.name}.`,
+        retryable: false,
+        details: { code: "not_supported", providerId: provider.id },
+      });
+    }
     // EU-only: the client takes the minted secret straight to the provider,
     // past the server's transport guard, so the secret itself is refused.
     await deployment.assertRegion(provider.id, actor, "live_transcription");
@@ -2247,10 +2262,14 @@ export function registerRecordingRoutes(
       throw new ApiHttpError(rejected ? 409 : 502, {
         code: rejected ? "conflict" : "upstream_unavailable",
         message: rejected
-          ? `${provider.name} rejected this workspace's API key.`
+          ? provider.funding === "deployment"
+            ? `${provider.name} rejected this deployment's credentials.`
+            : `${provider.name} rejected this workspace's API key.`
           : error.code === "quota_exceeded"
             ? `${provider.name} has no credit left for a live transcript.`
-            : `${provider.name} could not start a live transcript. Try again.`,
+            : error.code === "not_supported"
+              ? `${provider.name} can't start a live transcript for this recording.`
+              : `${provider.name} could not start a live transcript. Try again.`,
         retryable: error.retryable,
         details: { code: error.code, providerId: provider.id },
       });

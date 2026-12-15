@@ -551,6 +551,13 @@ export type NoticeItem = {
    * place where the change can still be made.
    */
   learningRefusal?: LearningRefusal;
+  /**
+   * A tool the agent called was refused because the organization has no
+   * verified card. `text` keeps a plain sentence; `MessageTimeline` renders
+   * the host's Add a card step (`CardRequiredPresentationProvider`) or, without
+   * one, that the sandbox is unavailable.
+   */
+  cardRequired?: true;
   occurredAt: string;
 };
 

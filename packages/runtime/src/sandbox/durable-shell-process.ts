@@ -1,10 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
-import {
-  elapsedSeconds,
-  formatExecResponse,
-  truncateOutput,
-} from "@openai/agents-core/sandbox/internal";
+import { elapsedSeconds, formatExecResponse } from "@openai/agents-core/sandbox/internal";
+import { truncateOutput } from "./output-truncation";
 import type { ProviderCommandSession } from "./provider-command-session";
 import { nativeSynchronousCollectionCovers } from "./native-synchronous-collection";
 
