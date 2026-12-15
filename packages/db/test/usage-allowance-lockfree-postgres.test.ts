@@ -337,6 +337,21 @@ async function restartRosterSweep() {
   }
 }
 
+/** A membership change of the account, as `arm_usage_allowances_for_membership` records it. */
+async function changeMembership(accountId: string) {
+  await shared.admin`update opengeni_private.usage_allowance_membership_changes
+    set revision=revision+1,changed_at=clock_timestamp()
+    where data_schema='public' and account_id=${accountId}`;
+}
+
+/** Reads of the roster table counted on this backend, as `queueReads`. */
+async function rosterReads(tx: typeof shared.admin) {
+  const [stats] = await tx`select (coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int as read
+    from pg_stat_xact_user_tables
+    where schemaname='opengeni_private' and relname='usage_allowance_rosters'`;
+  return (stats?.read as number | undefined) ?? 0;
+}
+
 /** Resolves once `pass` has finished or some backend is waiting for a lock in it. */
 async function untilWaitingOrDone(pass: Promise<unknown>, marker: string) {
   const state = { settled: false };
@@ -1176,7 +1191,8 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     expect(live!.revision).toBeGreaterThan(0);
     await shared.admin`insert into opengeni_private.usage_allowance_rosters
       (data_schema,workspace_id,account_id,revision,members)
-      values('public',${bare.workspaceId},${scope.accountId},${live!.revision - 1},'{}')`;
+      values('public',${bare.workspaceId},${scope.accountId},${live!.revision},'{}')`;
+    await changeMembership(scope.accountId);
     const current = async () =>
       (
         await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_rosters
@@ -1198,6 +1214,123 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     }
     await shared.admin`select maintain_usage_allowances(100, 100)`;
     expect(await current()).toBe(0);
+  });
+
+  test("a roster sweep passes over rosters other transactions hold and marks the rest in the same pass", async () => {
+    const scope = await fixture(1_000);
+    // A workspace without a policy or queue: only the sweep marks its rosters.
+    const bare: Scope = { ...scope, workspaceId: crypto.randomUUID() };
+    await shared.admin`insert into workspaces(id,account_id,name) values(${bare.workspaceId},${scope.accountId},'No policy')`;
+    const [live] = await shared.admin`select coalesce((select revision
+      from opengeni_private.usage_allowance_membership_changes
+      where data_schema='public' and account_id=${scope.accountId}),0)::int as revision`;
+    expect(live!.revision).toBeGreaterThan(0);
+    await shared.admin`insert into opengeni_private.usage_allowance_rosters
+        (data_schema,workspace_id,account_id,revision,members)
+      select 'public',${bare.workspaceId},${scope.accountId},${live!.revision},'{}'
+      from generate_series(1,2000)`;
+    await changeMembership(scope.accountId);
+    // Only these rosters are behind.
+    await shared.admin`update opengeni_private.usage_allowance_rosters r set superseded_at=clock_timestamp()
+      from opengeni_private.usage_allowance_membership_changes c
+      where c.data_schema=r.data_schema and c.account_id=r.account_id and r.workspace_id<>${bare.workspaceId}
+        and r.data_schema='public' and r.superseded_at is null and r.revision<c.revision`;
+    // Other transactions hold the 1,000 behind rosters an unordered read
+    // finds first (round 20's sweep marked only those).
+    const first = await shared.admin`select r.id from opengeni_private.usage_allowance_rosters r
+      join opengeni_private.usage_allowance_membership_changes c
+        on c.data_schema='public' and c.account_id=r.account_id
+      where r.data_schema='public' and r.superseded_at is null and r.revision<c.revision
+      limit 1000`;
+    const held = first.map((row) => String(row.id));
+    expect(held).toHaveLength(1_000);
+    const current = async () => {
+      const [row] = await shared.admin`select count(*)::int as current,
+          count(*) filter (where id=any(${held}::bigint[]))::int as held
+        from opengeni_private.usage_allowance_rosters
+        where workspace_id=${bare.workspaceId} and superseded_at is null`;
+      return row;
+    };
+    await restartRosterSweep();
+    const release = await hold(
+      async (tx) =>
+        await tx`select 1 from opengeni_private.usage_allowance_rosters
+          where id=any(${held}::bigint[]) for update`,
+    );
+    try {
+      await shared.admin`select maintain_usage_allowances(100, 100)`;
+      expect(await current()).toEqual({ current: 1_000, held: 1_000 });
+      // A full batch: the next pass is due at once, finds only held rosters,
+      // and looks again a few seconds later rather than a minute.
+      await shared.admin`select maintain_usage_allowances(100, 100)`;
+      expect(await current()).toEqual({ current: 1_000, held: 1_000 });
+      const [timer] = await shared.admin`select next_at>clock_timestamp() as later,
+          next_at<=clock_timestamp()+interval '5 seconds' as soon
+        from opengeni_private.usage_allowance_roster_sweeps where data_schema='public'`;
+      expect(timer).toEqual({ later: true, soon: true });
+    } finally {
+      await release();
+    }
+    await restartRosterSweep();
+    await shared.admin`select maintain_usage_allowances(100, 100)`;
+    expect(await current()).toEqual({ current: 0, held: 0 });
+  });
+
+  test("a due roster sweep reads no roster without a membership change, and only the changed account's with one", async () => {
+    const scope = await fixture(1_000);
+    const bare: Scope = { ...scope, workspaceId: crypto.randomUUID() };
+    await shared.admin`insert into workspaces(id,account_id,name) values(${bare.workspaceId},${scope.accountId},'No policy')`;
+    const other = await fixture(1_000);
+    const otherBare: Scope = { ...other, workspaceId: crypto.randomUUID() };
+    await shared.admin`insert into workspaces(id,account_id,name) values(${otherBare.workspaceId},${other.accountId},'No policy')`;
+    const sweptRead = () =>
+      shared.admin.begin(async (tx) => {
+        const t = tx as unknown as typeof shared.admin;
+        const before = await rosterReads(t);
+        await t`select maintain_usage_allowances(100, 100)`;
+        return (await rosterReads(t)) - before;
+      });
+    try {
+      // Earlier membership changes are checked by these passes.
+      await restartRosterSweep();
+      for (let pass = 0; pass < 3; pass += 1) {
+        await shared.admin`select maintain_usage_allowances(100, 100)`;
+      }
+      const [live] = await shared.admin`select coalesce((select revision
+        from opengeni_private.usage_allowance_membership_changes
+        where data_schema='public' and account_id=${scope.accountId}),0)::int as revision`;
+      await shared.admin`insert into opengeni_private.usage_allowance_rosters
+          (data_schema,workspace_id,account_id,revision,members)
+        select 'public',${bare.workspaceId},${scope.accountId},${live!.revision},'{}'
+        from generate_series(1,10000)`;
+      // With statistics, as in production (without them the due-roster
+      // cleanup may scan the table, whatever the sweep does).
+      await shared.admin`analyze opengeni_private.usage_allowance_rosters`;
+      // Each pass a new look: round 20 read every current roster on the
+      // first due pass of a connection, and again every minute.
+      for (let pass = 0; pass < 3; pass += 1) {
+        await restartRosterSweep();
+        // Due rosters of idle workspaces left by earlier tests may be read.
+        expect(await sweptRead()).toBeLessThan(1_000);
+      }
+      // Another account's change: the pass marks that account's roster and
+      // looks up only its rosters (round 21's first version read the table).
+      const [otherLive] = await shared.admin`select revision::int as revision
+        from opengeni_private.usage_allowance_membership_changes
+        where data_schema='public' and account_id=${other.accountId}`;
+      const [behind] = await shared.admin`insert into opengeni_private.usage_allowance_rosters
+          (data_schema,workspace_id,account_id,revision,members)
+        values('public',${otherBare.workspaceId},${other.accountId},${otherLive!.revision},'{}')
+        returning id`;
+      await changeMembership(other.accountId);
+      await restartRosterSweep();
+      expect(await sweptRead()).toBeLessThan(1_000);
+      const [marked] = await shared.admin`select superseded_at is not null as marked
+        from opengeni_private.usage_allowance_rosters where id=${behind!.id}`;
+      expect(marked!.marked).toBe(true);
+    } finally {
+      await shared.admin`delete from workspaces where id in (${bare.workspaceId},${otherBare.workspaceId})`;
+    }
   });
 
   test("cleaning up after 3,600 recent membership revisions takes one linear pass", async () => {
@@ -2181,63 +2314,113 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
   });
 
   test("an edit waits for a settlement already open, so it counts before the edit", async () => {
-    const scope = await fixture(1);
-    const expiresAt = new Date(Date.now() + 1_500);
-    await grantWorkspaceCredits(app.db, {
-      ...scope,
-      operationId: "expiring",
-      credits: 100,
-      expiresAt: expiresAt.toISOString(),
-    });
-    const commitUsage = await holdUsage(scope, 101);
-    await until(expiresAt);
-    // The settlement commits while the edit is seen polling for it. Without
-    // the poll the edit finishes first.
-    const state = { edited: false };
-    const editing = grantWorkspaceCredits(app.db, {
-      ...scope,
-      operationId: "after-expiry",
-      credits: 5,
-    }).then(() => {
-      state.edited = true;
-    });
-    let editedBeforeCommit = false;
-    let failed = true;
-    try {
-      const deadline = Date.now() + 10_000;
-      while (!state.edited) {
-        if (Date.now() > deadline) throw new Error("the edit neither polled nor finished in 10 s");
-        // The edit's own backend: in this database, holding this workspace's
-        // session-tenancy lock (which an allowance mutation takes before its
-        // command), and sleeping in the command's poll.
-        const [polling] = await shared.admin`with k as (
-            select hashtextextended(${`session-tenancy:${scope.workspaceId}`}, 0) as key)
-          select count(*)::int as n from pg_stat_activity a, k
-          where a.datname=current_database() and a.wait_event='PgSleep'
-            and a.query like '%usage_allowance_command%' and a.pid<>pg_backend_pid()
-            and exists (select 1 from pg_locks l where l.pid=a.pid and l.locktype='advisory'
-              and l.granted and l.database=(select oid from pg_database where datname=current_database())
-              and l.objsubid=1 and l.classid=((k.key>>32)&4294967295)::oid
-              and l.objid=(k.key&4294967295)::oid)`;
-        if (polling!.n > 0) break;
-        await Bun.sleep(5);
-      }
-      editedBeforeCommit = state.edited;
-      failed = false;
-    } finally {
-      // Even when the edit blocks instead of polling: end the settlement, so
-      // its transaction never outlives the test and the edit it holds up can
-      // finish, then wait for the edit before the failure surfaces.
-      await commitUsage();
-      if (failed) await within(10_000, editing).catch(() => undefined);
+    // The order the test needs: the grant, the settlement before the grant
+    // expires, the edit after it while the settlement is still open, and the
+    // settlement's commit while the edit polls for it. The edit polls for at
+    // most 500 ms, so the settlement commits from its own backend the moment
+    // it sees the edit polling: a client noticing the poll and sending the
+    // commit could miss that window on a loaded machine. Without the poll the
+    // edit finishes first, and the settlement fails instead of committing.
+    const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
+    const settleUntilEditPolls = (scope: Scope, expiresAt: Date) => {
+      const tenancy = literal(`session-tenancy:${scope.workspaceId}`);
+      return shared.admin.unsafe(`do $settle$
+        declare
+          key bigint := hashtextextended(${tenancy},0);
+          deadline timestamptz := clock_timestamp()+interval '20 seconds';
+        begin
+          perform count_unbilled_allowance_usage(${literal(scope.accountId)}::uuid,
+            ${literal(scope.workspaceId)}::uuid,${literal(scope.subjectId)},101,'public');
+          if clock_timestamp()>=${literal(expiresAt.toISOString())}::timestamptz then
+            raise exception 'settled after the expiry';
+          end if;
+          loop
+            -- pg_stat_activity is a snapshot per transaction until cleared.
+            perform pg_stat_clear_snapshot();
+            -- The edit's own backend: in this database, holding this
+            -- workspace's session-tenancy lock (which an allowance mutation
+            -- takes before its command), and sleeping in the command's poll.
+            exit when exists (select 1 from pg_stat_activity a
+              where a.datname=current_database() and a.wait_event='PgSleep'
+                and a.query like '%usage_allowance_command%' and a.pid<>pg_backend_pid()
+                and exists (select 1 from pg_locks l where l.pid=a.pid and l.locktype='advisory'
+                  and l.granted and l.database=(select oid from pg_database where datname=current_database())
+                  and l.objsubid=1 and l.classid=((key>>32)&4294967295)::oid
+                  and l.objid=(key&4294967295)::oid));
+            if exists (select 1 from opengeni_private.workspace_allowance_grants
+                where workspace_id=${literal(scope.workspaceId)}::uuid and operation_id='after-expiry') then
+              raise exception 'the edit finished without waiting for the settlement';
+            end if;
+            if clock_timestamp()>deadline then
+              raise exception 'the edit neither polled nor finished in 20 s';
+            end if;
+            perform pg_sleep(0.001);
+          end loop;
+          commit;
+        end $settle$`);
+    };
+    // The grant expires a moment after it is made; if a loaded machine takes
+    // longer than that to settle the usage, the scenario starts again with a
+    // longer moment (the outcome is the same, only the setup was late).
+    for (let lead = 1_500; ; lead *= 2) {
+      const scope = await fixture(1);
+      const expiresAt = new Date(Date.now() + lead);
+      await grantWorkspaceCredits(app.db, {
+        ...scope,
+        operationId: "expiring",
+        credits: 100,
+        expiresAt: expiresAt.toISOString(),
+      });
+      const settling = settleUntilEditPolls(scope, expiresAt);
+      const watch = { done: false };
+      const settled = await within(
+        30_000,
+        Promise.race([
+          settling.then(() => "committed"),
+          (async () => {
+            // Settled before the expiry and waiting for the edit.
+            while (!watch.done) {
+              const [waiting] = await shared.admin`select count(*)::int as n from pg_stat_activity
+                where datname=current_database() and wait_event='PgSleep'
+                  and query like ${`%count_unbilled_allowance_usage(${literal(scope.accountId)}%`}
+                  and pid<>pg_backend_pid()`;
+              if (waiting!.n > 0) return "open";
+              await Bun.sleep(5);
+            }
+            return "stopped";
+          })(),
+        ]),
+      )
+        .catch((error: Error) => error.message)
+        .finally(() => {
+          watch.done = true;
+        });
+      if (settled === "settled after the expiry" && lead < 12_000) continue;
+      expect(settled).toBe("open");
+      await until(expiresAt);
+      const editing = grantWorkspaceCredits(app.db, {
+        ...scope,
+        operationId: "after-expiry",
+        credits: 5,
+      });
+      // The settlement committed while the edit was polling for it, and the
+      // edit then finished.
+      const [outcome, edited] = await Promise.allSettled([
+        within(30_000, settling),
+        within(30_000, editing),
+      ]);
+      expect(outcome).toEqual({ status: "fulfilled", value: expect.anything() });
+      expect(edited.status).toBe("fulfilled");
+      // Main: the grant waited for the settlement's lock, so the usage counted
+      // at its settlement, before the expiry, and left the new grant alone.
+      expect(await rawUsage(scope)).toMatchObject({
+        used: 101,
+        includedUsed: 1,
+        grantsUsed: 100,
+        grantsRemaining: 5,
+      });
+      return;
     }
-    await within(10_000, editing);
-    // Main: the grant waited for the settlement's lock, so the usage counted
-    // at its settlement, before the expiry, and left the new grant alone.
-    expect({ editedBeforeCommit, read: await rawUsage(scope) }).toMatchObject({
-      editedBeforeCommit: false,
-      read: { used: 101, includedUsed: 1, grantsUsed: 100, grantsRemaining: 5 },
-    });
   });
 
   test("whether a policy counts unbilled usage is one owner-only helper's decision", async () => {
