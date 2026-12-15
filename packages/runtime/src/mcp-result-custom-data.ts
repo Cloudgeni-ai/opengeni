@@ -9,6 +9,8 @@ import { normalizeProtocolJsonValue } from "./protocol-json";
 
 export const OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY = "__opengeniMcpResultV1" as const;
 export const OPENGENI_INNER_MCP_CUSTOM_DATA_KEY = "__opengeniInnerMcpCustomData" as const;
+/** The first block the model sees of an MCP result marked as an error. */
+export const MCP_ERROR_RESULT_MARKER = "The tool reported an error.";
 
 const SDK_RESULT_PROJECTION = Symbol("opengeni.sdkMcpResultProjection");
 const MCP_RESULT_BRIDGE_EXTRACTORS = new WeakSet<McpCustomDataExtractor>();
@@ -107,7 +109,7 @@ function modelBlockFromMcpContent(entry: unknown): McpModelContentBlock {
 export function mcpResultModelContent(result: AttemptToolResultValue): McpModelContentBlock[] {
   const deduplicated = omitStructuredContentTextDuplicates(result);
   const blocks: McpModelContentBlock[] = [];
-  if (result.isError === true) blocks.push({ type: "text", text: "The tool reported an error." });
+  if (result.isError === true) blocks.push({ type: "text", text: MCP_ERROR_RESULT_MARKER });
   for (const entry of deduplicated.content) blocks.push(modelBlockFromMcpContent(entry));
   if (result.structuredContent !== undefined) {
     blocks.push({

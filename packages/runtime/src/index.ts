@@ -34,6 +34,26 @@ export {
 } from "./command-completion-delivery";
 import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
 import {
+  createToolFailureLoopGuard,
+  installToolFailureLoopGuard,
+  recordToolResult,
+  settleToolStep,
+  toolFailureLoopGuardFor,
+  toolFailureStopMessage,
+  UNKNOWN_TOOL_NAME,
+} from "./tool-failure-loop-guard";
+export {
+  CONSECUTIVE_TOOL_FAILURE_LIMIT,
+  SAME_TOOL_FAILURE_LIMIT,
+  TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
+  readToolFailureHistory,
+  seedToolFailureLoopGuard,
+  toolFailureStopMessage,
+  type ToolFailureHistoryEntry,
+  type ToolFailureHistoryRow,
+  type ToolFailureStop,
+} from "./tool-failure-loop-guard";
+import {
   installToolOutputSecretRedaction,
   redactingAttemptToolDefinitions,
   secretRedactingExecute,
@@ -52,6 +72,8 @@ import {
   dropSandboxSetupNotices,
 } from "./sandbox-setup-notices";
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
+import { installToolResultFollowUp, type ToolResultFollowUp } from "./tool-result-follow-up";
+export type { ToolResultFollowUp, ToolResultFollowUpCall } from "./tool-result-follow-up";
 export { recordDeliveredDirectories } from "./lazy-manifest";
 export {
   installToolOutputSecretRedaction,
@@ -148,6 +170,7 @@ import { isRunMcpCredentialError, RunMcpCredentials } from "./mcp-run-credential
 import {
   mcpToolRecommendsApproval,
   normalizeCredentialProviderMcpUrl,
+  resourcesIncludeRepository,
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
@@ -841,6 +864,7 @@ import {
 } from "./model-provider";
 import {
   workspaceSkills,
+  type RepositorySkillReaderMode,
   type RepositorySkillsIndex,
   type WorkspaceSkillSearchPath,
 } from "./workspace-skills";
@@ -851,7 +875,7 @@ import {
   type RepositorySkillsContextState,
 } from "./repository-skills-context";
 export { REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES } from "./workspace-skills";
-export type { RepositorySkillsIndex } from "./workspace-skills";
+export type { RepositorySkillReaderMode, RepositorySkillsIndex } from "./workspace-skills";
 export type {
   HistoryWithRepositorySkills,
   PublishRepositorySkills,
@@ -2875,6 +2899,15 @@ export type BuildAgentOptions = {
    * requests.
    */
   firstRequestToolsRevision?: number;
+  /**
+   * How a chat with repositories offers `repository_skill_read`. `listed`
+   * (default) puts it in every request. A chat whose prompt epoch began
+   * without it (its first repository came mid-chat) keeps its tool list:
+   * `searchable` finds it through the turn's tool search, and `files` (no
+   * search this turn) leaves it out, so the index says to read SKILL.md with
+   * file tools. See docs/prompt-epochs.md.
+   */
+  repositorySkillReader?: RepositorySkillReaderMode;
   /** Live authority fence for intrinsic sandbox tools outside the MCP gateway. */
   authorizeAttemptExecution?: () => Promise<void> | void;
   /** Trusted attempt-local wait receipt shared with prepared tools. */
@@ -3314,6 +3347,12 @@ export type BuildAgentOptions = {
    * (sandbox-setup-notices.ts), so audit views can show the tool's own output.
    */
   onSandboxSetupNoticeDelivered?: (appended: string) => void;
+  /**
+   * Runs after each function tool returns and may replace the result the
+   * model reads (tool-result-follow-up.ts). Results only: the tools list and
+   * instructions stay the same.
+   */
+  toolResultFollowUp?: ToolResultFollowUp;
 };
 
 /** @deprecated Persistent display metadata is no longer model-visible. */
@@ -3941,6 +3980,16 @@ export function appendGenesisTitleDirective(instructions: string, titleHint?: bo
 
 const agentFileDownloads = new WeakMap<object, SandboxFileDownload[]>();
 const agentRepositoryCloneHooks = new WeakMap<object, SandboxLifecycleHook[]>();
+// What the agent's repository-clone hook was built from, so a repository
+// attached during the turn joins it (addTurnAttachedRepository).
+const agentCloneInputs = new WeakMap<
+  object,
+  {
+    settings: Settings;
+    resources: ResourceRef[];
+    activeSandboxBackend: Settings["sandboxBackend"] | undefined;
+  }
+>();
 const agentArtifactRuntimeHooks = new WeakMap<object, SandboxLifecycleHook[]>();
 // TOKEN-BROKER (B1): the per-turn provider git token seeds, stashed alongside
 // the agent's repository-clone hooks (a parallel map keyed by the agent). Kept
@@ -4207,6 +4256,24 @@ function invalidToolInputOnlyErrorFunction(toolName: string) {
     }
     return `The ${toolName} tool was not called because its arguments do not match its input schema. Correct the arguments and call the tool again.`;
   };
+}
+
+/**
+ * End the turn through the attempt's input-wait gate when its tool calls keep
+ * failing (see tool-failure-loop-guard.ts). Without a gate nothing can end
+ * the turn at a tool boundary, so nothing is installed.
+ */
+function installTurnToolFailureLoopGuard(
+  agent: Agent<any, any>,
+  inputWaitYield: InputWaitYield | undefined,
+): void {
+  if (!inputWaitYield || toolFailureLoopGuardFor(agent)) return;
+  const guard = createToolFailureLoopGuard((stop) => {
+    inputWaitYield.stopTurn(stop, toolFailureStopMessage(stop));
+  });
+  installToolFailureLoopGuard(agent, guard);
+  // A response is counted once all its calls settled (see settleToolStep).
+  inputWaitYield.onToolsSettled(() => settleToolStep(guard));
 }
 
 const SkillReadToolInput = z.object({
@@ -4608,10 +4675,14 @@ export function buildOpenGeniAgent(
       );
     }
     installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+    if (options.toolResultFollowUp) {
+      installToolResultFollowUp(agent, options.toolResultFollowUp);
+    }
     if (options.toolOutputSecretRedaction) {
       installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
     }
     installRepeatedToolCallGuard(agent);
+    installTurnToolFailureLoopGuard(agent, options.inputWaitYield);
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
     }
@@ -4650,6 +4721,12 @@ export function buildOpenGeniAgent(
       ...(editableArtifactToolsAvailable ? { editableArtifactToolsAvailable: true } : {}),
       ...(options.videoGeneration ? { videoGenerationAvailable: true } : {}),
       ...repositoryWorkspaceSkillPathsOption(resources),
+      ...(options.repositorySkillReader !== undefined && options.repositorySkillReader !== "listed"
+        ? { repositorySkillReader: options.repositorySkillReader }
+        : {}),
+      ...(lazyToolTransportFor(settings, options) === "generic_dispatch"
+        ? { genericToolDispatch: true }
+        : {}),
       ...(options.deferRepositorySkillIndex ? { deferRepositorySkillIndex: true } : {}),
       publishRepositorySkills: async (index) => {
         // Without a publisher nothing is stored, so nothing is shown: an
@@ -4705,6 +4782,11 @@ export function buildOpenGeniAgent(
     ),
     ...sandboxRepositoryCloneHooks(settings, resources, options.activeSandboxBackend),
   ]);
+  agentCloneInputs.set(agent, {
+    settings,
+    resources,
+    activeSandboxBackend: options.activeSandboxBackend,
+  });
   if (artifactRuntimeAvailable) {
     agentArtifactRuntimeHooks.set(
       agent,
@@ -4781,10 +4863,14 @@ export function buildOpenGeniAgent(
     );
   }
   installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+  if (options.toolResultFollowUp) {
+    installToolResultFollowUp(agent, options.toolResultFollowUp);
+  }
   if (options.toolOutputSecretRedaction) {
     installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
   }
   installRepeatedToolCallGuard(agent);
+  installTurnToolFailureLoopGuard(agent, options.inputWaitYield);
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
   }
@@ -4957,6 +5043,7 @@ function maybeInstallLazyToolTransport(
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
     rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
     toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
+    options.repositorySkillReader === "searchable",
   );
   const attemptTools = mcpServers.find(
     (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,
@@ -6440,6 +6527,10 @@ function buildAgentCapabilitiesFromComposition(
     videoGenerationAvailable?: boolean;
     workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];
     deferRepositorySkillIndex?: boolean;
+    /** How `repository_skill_read` is offered (BuildAgentOptions.repositorySkillReader). */
+    repositorySkillReader?: RepositorySkillReaderMode;
+    /** Loaded tools are called through tool_invoke (generic routes). */
+    genericToolDispatch?: boolean;
     publishRepositorySkills?: (index: RepositorySkillsIndex | null) => Promise<void>;
     structuredToolTransport?: boolean;
     supportsImageInput?: boolean;
@@ -6557,6 +6648,11 @@ function buildAgentCapabilitiesFromComposition(
         skillComposition.nativeToolNames,
         {
           ...(options.deferRepositorySkillIndex ? { deferred: true } : {}),
+          ...(options.repositorySkillReader !== undefined &&
+          options.repositorySkillReader !== "listed"
+            ? { reader: options.repositorySkillReader }
+            : {}),
+          ...(options.genericToolDispatch ? { genericToolDispatch: true } : {}),
           ...(options.publishRepositorySkills ? { publish: options.publishRepositorySkills } : {}),
         },
       ),
@@ -14528,6 +14624,14 @@ function runScopedRunner(
     modelProvider: lazyRuntime
       ? new LazyToolModelProvider(baseProvider, lazyRuntime)
       : new ModelRequestCaptureProvider(baseProvider),
+    // A call to a tool that does not exist is a failed call too, counted as
+    // an unknown tool: its name is the model's text. The SDK's own message
+    // is kept.
+    toolErrorFormatter: ({ kind }) => {
+      const guard = toolFailureLoopGuardFor(agent);
+      if (kind === "tool_not_found" && guard) recordToolResult(guard, UNKNOWN_TOOL_NAME, true);
+      return undefined;
+    },
   });
   if (inputWaitYield) {
     runner.on("agent_tool_start", inputWaitYield.beginToolExecution);
@@ -14602,6 +14706,7 @@ export {
   isAlwaysVisibleBaseToolName,
   PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES,
 } from "./lazy-tool-transport";
+export { REPOSITORY_SKILL_READ_TOOL_NAME, TOOL_SEARCH_NAME } from "./lazy-tool-transport";
 export { McpToolListCache, processMcpToolListCache } from "./mcp-tool-list-cache";
 export { HARNESS_CONTROL_FIRST_PARTY_TOOLS } from "./codex-tool-search";
 export { connectableIntegrationsNamedIn } from "./lazy-tool-transport";
@@ -16473,6 +16578,117 @@ function sandboxRepositoryCloneHooks(
 }
 
 /**
+ * What addTurnAttachedRepository would do, changing nothing: `absent` (it
+ * would add it), `present` or `unsupported`.
+ */
+export function turnAttachedRepositoryStatus(
+  agent: Agent<any, any>,
+  resource: Extract<ResourceRef, { kind: "repository" }>,
+): "absent" | "present" | "unsupported" {
+  const inputs = agentCloneInputs.get(agent);
+  if (!inputs) return "unsupported";
+  const backend = inputs.activeSandboxBackend ?? inputs.settings.sandboxBackend;
+  if (!repositoryUsesSandboxClone(inputs.settings, resource, backend)) return "unsupported";
+  return resourcesIncludeRepository(inputs.resources, resource.uri) ? "present" : "absent";
+}
+
+/**
+ * Add a repository attached to the chat during this turn to the agent's
+ * repository-clone hook, so every later setup of the attempt clones it with
+ * the turn's own repositories (one credential helper covers them all). The
+ * agent's instructions and tools stay as they are. `present`: the turn
+ * already clones it. `unsupported`: the platform doesn't clone it into this
+ * agent's sandbox (a Connected Machine, or an agent without a sandbox).
+ */
+export function addTurnAttachedRepository(
+  agent: Agent<any, any>,
+  resource: Extract<ResourceRef, { kind: "repository" }>,
+): "added" | "present" | "unsupported" {
+  const status = turnAttachedRepositoryStatus(agent, resource);
+  if (status !== "absent") return status;
+  const inputs = agentCloneInputs.get(agent)!;
+  inputs.resources = [...inputs.resources, resource];
+  agentRepositoryCloneHooks.set(agent, [
+    ...(agentRepositoryCloneHooks.get(agent) ?? []).filter(
+      (hook) => hook.id !== "repository-clone",
+    ),
+    ...sandboxRepositoryCloneHooks(inputs.settings, inputs.resources, inputs.activeSandboxBackend),
+  ]);
+  return "added";
+}
+
+/**
+ * Replace the Git credentials the agent's later setups write (newly minted to
+ * cover a repository attached during the turn).
+ */
+export function replaceAgentGitCredentials(
+  agent: Agent<any, any>,
+  credentials: { gitTokens: GitTokenSeeds; bindings: GitCredentialBindingSeed[] },
+): void {
+  if (Object.keys(credentials.gitTokens).length > 0) {
+    agentGitTokenSeeds.set(agent, { ...credentials.gitTokens });
+  } else {
+    agentGitTokenSeeds.delete(agent);
+  }
+  if (credentials.bindings.length > 0) {
+    agentGitCredentialBindings.set(agent, credentials.bindings);
+  } else {
+    agentGitCredentialBindings.delete(agent);
+  }
+}
+
+/**
+ * Run only the agent's repository-clone hook now, in the chat's own Git
+ * credential directory: repositories already in the sandbox are skipped, new
+ * ones are cloned, and the chat's credential helper is written for all of
+ * them. Used after a repository is attached mid-turn; does nothing on a
+ * Connected Machine. Returns the mount paths of optional repositories the
+ * clone skipped (unreachable, or a folder already in the way).
+ */
+export async function runAgentRepositoryClone(
+  agent: Agent<any, any>,
+  session: SandboxSessionLike,
+  opts: {
+    environment: Record<string, string>;
+    onRuntimeEvent?: SandboxLifecycleHookContext["onRuntimeEvent"];
+    commandRunner?: SandboxLifecycleCommandRunner;
+  },
+): Promise<{ skippedMountPaths: string[] }> {
+  const skippedMountPaths: string[] = [];
+  const inputs = agentCloneInputs.get(agent);
+  if (!inputs || agentActiveSandboxBackend.get(agent) === "selfhosted") {
+    return { skippedMountPaths };
+  }
+  const hooks = sandboxRepositoryCloneHooksForAgent(agent).filter(
+    (hook) => hook.id === "repository-clone",
+  );
+  if (hooks.length === 0) return { skippedMountPaths };
+  const chatGitSessionKey = gitSessionKeyForAgent(agent);
+  const setupSession = chatGitSessionKey
+    ? withGitSessionSession(session, chatGitSessionKey)
+    : session;
+  const gitTokenSeeds = gitTokenSeedsForAgent(agent) ?? {};
+  const gitCredentialBindings = gitCredentialBindingsForAgent(agent);
+  await runBeforeAgentStartHooks(setupSession, hooks, {
+    environment: opts.environment,
+    onRuntimeEvent: async (event) => {
+      const skipped = (event.payload as { skippedOptionalRepositories?: unknown })
+        .skippedOptionalRepositories;
+      if (event.type === "sandbox.operation.completed" && Array.isArray(skipped)) {
+        skippedMountPaths.push(...skipped.filter((path) => typeof path === "string"));
+      }
+      await opts.onRuntimeEvent?.(event);
+    },
+    ...(Object.keys(gitTokenSeeds).length > 0 ? { gitTokenSeeds } : {}),
+    ...(gitCredentialBindings ? { gitCredentialBindings } : {}),
+    ...(chatGitSessionKey ? { gitSessionKey: chatGitSessionKey } : {}),
+    sandboxBackend: sandboxBackendForAgent(agent, inputs.settings),
+    ...(opts.commandRunner ? { commandRunner: opts.commandRunner } : {}),
+  });
+  return { skippedMountPaths };
+}
+
+/**
  * Whether the platform should seed a repository resource by `git clone` inside
  * the sandbox before the agent starts.
  *
@@ -17972,6 +18188,14 @@ export const GH_GATEWAY_KIT_FILE_NAME = `gh-gateway-${createHash("sha256")
   .digest("hex")
   .slice(0, 16)}.sh`;
 
+/**
+ * The sandbox image's credential helper for github.com requests a chat has no
+ * access for (docker/opengeni-git-credential-missing): it says the repository
+ * isn't attached and what attaches it, instead of Git's raw prompt failure.
+ */
+export const SANDBOX_GIT_CREDENTIAL_MISSING_HELPER =
+  "/usr/local/bin/opengeni-git-credential-missing";
+
 function gitCredentialHelperCommandLines(
   resources: Extract<ResourceRef, { kind: "repository" }>[] = [],
   bindings: GitCredentialBindingSeed[] = [],
@@ -18163,6 +18387,9 @@ function gitCredentialHelperCommandLines(
     "username= token_file=",
     'case "$protocol|$host|$path" in',
     ...bindingCases,
+    // A github.com repository this chat has no binding for: the image's
+    // helper says why Git has no access (an older image stays silent).
+    `  "https|github.com|"*) [ ! -x ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} ] || printf 'path=%s\\n' "$path" | ${SANDBOX_GIT_CREDENTIAL_MISSING_HELPER} get; exit 0 ;;`,
     "  *) exit 0 ;;",
     "esac",
     '[ -r "$token_file" ] || exit 0',

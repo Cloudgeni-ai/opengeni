@@ -1,3 +1,4 @@
+import { parseGitHubRepositoryReference } from "@opengeni/contracts";
 import type { ConnectorActionPolicyHooks, ConnectorActionToolCall } from "@opengeni/runtime";
 
 export const REPOSITORY_ATTACH_TOOL_NAME = "github_repository_attach";
@@ -34,14 +35,8 @@ export function repositoryAttachRequest(
  * it names no repository that way.
  */
 export function githubRepositoryAttachUri(repository: string): string | null {
-  const fullName = repository
-    .trim()
-    .replace(/^https?:\/\/(www\.)?github\.com\//iu, "")
-    .replace(/\/+$/u, "")
-    .replace(/\.git$/iu, "");
-  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(fullName)
-    ? `https://github.com/${fullName}.git`
-    : null;
+  const reference = parseGitHubRepositoryReference(repository);
+  return reference ? `https://github.com/${reference.owner}/${reference.name}.git` : null;
 }
 
 type Outcome = { kind: "block" } | { kind: "ask"; removedEarlier: boolean };
