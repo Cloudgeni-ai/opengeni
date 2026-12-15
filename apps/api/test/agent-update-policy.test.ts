@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { Hello } from "@opengeni/agent-proto";
 import type { EnrollmentRecord } from "@opengeni/db";
+import { agentVersionState, machineUpdateBlockedReason } from "../src/sandbox/machines";
+import { helloRuntimeCapabilities } from "../src/sandbox/metrics-ingestion";
 import {
   agentUpdateBrowserClosingNotice,
   agentUpdateLost,
@@ -20,6 +23,7 @@ function machine(
 ): EnrollmentRecord {
   return {
     os: "linux",
+    agentCapabilities: {},
     connectionInstanceId: "current",
     connectionGeneration: 3,
     agentVersion,
@@ -45,6 +49,24 @@ function machine(
 }
 
 describe("automatic agent updates", () => {
+  test("a Windows app owns its bundled agent; a standalone successor can update again", async () => {
+    const windows = (packaged: boolean) => {
+      const hello = Hello.fromPartial({ capabilities: packaged ? { appManagedUpdate: true } : {} });
+      return machine("0.1.55", null, {
+        os: "windows",
+        agentCapabilities: helloRuntimeCapabilities(Hello.decode(Hello.encode(hello).finish())),
+      });
+    };
+    const bundled = windows(true);
+    const reason = machineUpdateBlockedReason(bundled);
+    expect(reason).toContain("Windows app");
+    expect(agentVersionState(bundled.agentVersion, "0.1.60", null)).toBe("outdated");
+    expect(automaticAgentUpdateDue(bundled, "0.1.60", NOW)).toBe(false);
+    const standalone = windows(false);
+    expect(machineUpdateBlockedReason(standalone)).toBeNull();
+    expect(automaticAgentUpdateDue(standalone, "0.1.60", NOW)).toBe(true);
+  });
+
   test("an outdated live machine with no update history is asked to update", () => {
     expect(automaticAgentUpdateDue(machine("0.1.55"), "0.1.60", NOW)).toBe(true);
   });

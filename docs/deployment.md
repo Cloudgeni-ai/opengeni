@@ -5952,7 +5952,9 @@ plane it already trusts instead of depending on public DNS. Beta is independent
 and unavailable unless `OPENGENI_AGENT_BETA_VERSION` points at an existing signed
 immutable release.
 
-Live machines follow their channel's promoted build automatically. An update,
+Live machines that support self-update follow their channel's promoted build
+automatically. A Windows agent reporting that its app package manages updates
+instead follows the version shipped in the app (see [Connected Machines](connected-machines.md)). An update,
 automatic or "Update now", targets only a release whose signed manifest exists
 on the release archive: the API checks `manifest.json` on
 `OPENGENI_AGENT_RELEASES_BASE_URL` first (HEAD, or a one-byte GET when the host
