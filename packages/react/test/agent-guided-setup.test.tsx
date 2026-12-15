@@ -1088,7 +1088,9 @@ function withSetupServer(
         state.triggerPending = state.schedulerDown;
         state.triggerFailed = state.scheduleRefused;
       } catch (error) {
-        triggerError = { message: (error as Error).message };
+        // The server's error code, when it refused the trigger with one.
+        const code = (error as { details?: { code?: string } }).details?.code;
+        triggerError = { message: (error as Error).message, ...(code ? { code } : {}) } as never;
       }
     }
     return {
@@ -2386,6 +2388,37 @@ test("a trigger another view saved, still being set up, shows on with a note aft
   expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
   expect(client.calls.some((call) => call[0] === "createScheduledTask")).toBe(false);
   expect(client.calls.some((call) => call[0] === "triggerScheduledTask")).toBe(false);
+});
+
+test("a schedule refused as written isn't offered again unchanged: its page adds it", async () => {
+  const client = fakeAgentsClient([], {
+    templates: [optimizer],
+    createTaskError: setupError(
+      422,
+      "validation_failed",
+      "A monthly schedule can't be set up yet. Choose a weekly or daily one.",
+    ),
+  });
+  const server = withSetupServer(client, WEEKLY);
+  // Added already (a reload): Add its trigger is offered until it's refused as written.
+  server.state.agentAdded = true;
+  server.state.active = true;
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const done = () => container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
+  await act(async () => button(done(), "Add its trigger").click());
+  await flush();
+  expect(done().textContent).toContain("Its trigger isn't on yet. Add it on its page.");
+  expect(done().textContent).not.toContain("Add its trigger");
+  expect(client.calls.filter((call) => call[0] === "activateAgentSetup")).toHaveLength(1);
 });
 
 test("a schedule removed on its page after this view turned it on no longer shows as on, and isn't added again", async () => {

@@ -672,6 +672,9 @@ function AgentSetupReviewBody({
   // A new schedule can also run once right away, only when the person asks.
   const [runNow, setRunNow] = useState(false);
   const [firstRun, setFirstRun] = useState<"started" | "failed" | null>(null);
+  // Its trigger was refused as written (validation_failed): adding it again
+  // here would send the same one, so it's changed and added on its page.
+  const [triggerInvalid, setTriggerInvalid] = useState(false);
   // Set for the whole of one Turn on, so a second press before it renders starts nothing.
   const turning = useRef(false);
   // The trigger dialog: for a new event setup, the step before anything is
@@ -843,6 +846,7 @@ function AgentSetupReviewBody({
       });
       onSetup(activated.setup);
       if (activated.triggerError) {
+        if (activated.triggerError.code === "validation_failed") setTriggerInvalid(true);
         toast.error(`${name}'s trigger isn't on yet`, {
           description: agentSetupTriggerErrorText(activated.triggerError),
         });
@@ -884,7 +888,9 @@ function AgentSetupReviewBody({
     // An event's trigger opens its dialog again; a schedule's is added
     // through the setup, which adds one whichever window asks.
     const addTrigger =
-      shownOutcome === "no_trigger" && (choice.when.kind === "event" ? canAdd : canAddSchedule);
+      shownOutcome === "no_trigger" &&
+      !triggerInvalid &&
+      (choice.when.kind === "event" ? canAdd : canAddSchedule);
     const detail =
       shownOutcome === "on"
         ? [
@@ -1187,6 +1193,7 @@ function AgentSetupReviewBody({
       if (activated.triggerError) {
         // The agent is added; only its trigger failed, which its page can add later.
         const reason = agentSetupTriggerErrorText(activated.triggerError);
+        if (activated.triggerError.code === "validation_failed") setTriggerInvalid(true);
         toast.error(`Added ${name}, but couldn't turn on its trigger`, { description: reason });
         onSetup(activated.setup);
         await finish("no_trigger");
