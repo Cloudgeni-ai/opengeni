@@ -262,6 +262,14 @@ describe("sandbox and desktop image security refresh", () => {
     const version = argDefault(sandbox, "GLAB_VERSION");
     expect(version).toHaveLength(1);
     expect(argDefault(desktop, "GLAB_VERSION")).toEqual(version);
+    // The same release has the same archive for each architecture, so a bump
+    // that updates one image's checksums but not the other's fails here.
+    const checksums = (dockerfile: string) =>
+      [...dockerfile.matchAll(/glab_arch="(amd64|arm64)"; expected="([0-9a-f]{64})"/gu)].map(
+        (match) => `${match[1]} ${match[2]}`,
+      );
+    expect(checksums(sandbox)).toHaveLength(2);
+    expect(checksums(desktop)).toEqual(checksums(sandbox));
   });
 
   test("bring checkov's own pip to the agent toolchain's pip release", async () => {

@@ -274,6 +274,26 @@ export function bindSecretCarryToDispatch(
 }
 
 /**
+ * Run `fn` with a profile-only carry following a command that a session
+ * decorator rewrote on its way down (the per-command credential, Git and
+ * Codemode prefixes of a managed sandbox). Such a carry matches only its
+ * exact command, so a prefixed command would otherwise lose the profile on a
+ * sandbox whose commands have no cancellable wrapper to match by (compute).
+ * Only the rewritten form of that exact command matches afterwards, so helper
+ * commands still never receive the profile. Every other carry already
+ * matches by containment and is left as it is.
+ */
+export function runWithSecretCarryForRewrittenCommand<T>(
+  from: unknown,
+  to: string,
+  fn: () => T,
+): T {
+  const carry = storage.getStore();
+  if (!carry || carry.kind !== "exec" || !carry.profileOnly || carry.command !== from) return fn();
+  return storage.run({ ...carry, command: to }, fn);
+}
+
+/**
  * Prepare one shell command. Returns null when the command holds no reference
  * marker or secrets are disabled for this agent (references then pass through
  * literally, Q-35): the command is byte-identical (DL-8, PF-1).

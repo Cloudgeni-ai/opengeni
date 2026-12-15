@@ -105,9 +105,9 @@ function runs(body: string): string[] {
   return body.match(/^RUN\b(?:[^\n]*\\\n)*[^\n]*/gmu) ?? [];
 }
 
-// A build that re-runs apt (every uncached release build, and a CI build that
-// misses its cache) gives the same system-package layer bytes for the same
-// package versions, so nodes do not pull hundreds of MB again per release.
+// A build that re-runs apt (every uncached release build, and a build whose
+// package plan changed) gives the same system-package layer bytes for the
+// same package versions, so nodes do not pull hundreds of MB again per release.
 test("server image system packages are byte-reproducible layers", async () => {
   const dockerfile = await read("docker/opengeni.Dockerfile");
   expect(stage(dockerfile, "system-layer-normalizer")).toContain(
@@ -119,9 +119,12 @@ test("server image system packages are byte-reproducible layers", async () => {
     expect(installs, name).toHaveLength(1);
     const install = installs[0]!;
     // The start time is taken before the RUN changes anything, and the
-    // normalization is its last command.
+    // normalization is its last command. The image's package plan keys the
+    // step's cache.
     expect(install, name).toStartWith(
-      'RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \\\n  started="$(date +%s)" \\\n',
+      "RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \\\n" +
+        `  --mount=type=bind,from=server-package-plans,source=/out/${name},target=/run/opengeni-package-plan \\\n` +
+        '  started="$(date +%s)" \\\n',
     );
     expect(install, name).toEndWith('&& sh /mnt/normalize-system-layer.sh "$started"');
     // No other RUN before the version adds a layer of its own.

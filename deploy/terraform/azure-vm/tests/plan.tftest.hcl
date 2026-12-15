@@ -128,6 +128,10 @@ run "machines_sync_their_roles_from_the_deployment_container" {
     error_message = "every host blocks Azure's WireServer for its guests"
   }
   assert {
+    condition     = alltrue([for b in azurerm_storage_blob.host_env : !strcontains(b.source_content, "HOST_ARGS")])
+    error_message = "without host_args the hosts get no HOST_ARGS"
+  }
+  assert {
     condition     = strcontains(local.no_ssh, "rm -f ~azureuser/.ssh/authorized_keys")
     error_message = "without ssh_public_key, the placeholder key is removed at first boot"
   }
@@ -182,6 +186,43 @@ run "one_machine_runs_opengeni_and_its_sandboxes" {
   }
 }
 
+run "host_args_reach_every_host" {
+  command   = apply
+  state_key = "reach"
+
+  variables {
+    host_count                 = 1
+    opengeni_vm_runs_sandboxes = true
+    stack_vm_size              = "Standard_D8s_v6"
+    host_args                  = "--reach llm.internal.example.com:443 --reach kv-example.vault.azure.net:443"
+  }
+
+  assert {
+    condition     = keys(azurerm_storage_blob.host_env) == ["opengeni-host-1", "opengeni-vm"] && alltrue([for b in azurerm_storage_blob.host_env : endswith(b.source_content, "export BLOCK='168.63.129.16/32'\nexport HOST_ARGS='--reach llm.internal.example.com:443 --reach kv-example.vault.azure.net:443'\n")])
+    error_message = "every host's settings, the Opengeni VM's own included, keep the WireServer block and carry host_args as HOST_ARGS"
+  }
+}
+
+run "refuses_host_args_with_shell_characters" {
+  command = plan
+
+  variables {
+    host_args = "--reach x:443'; reboot; '"
+  }
+
+  expect_failures = [var.host_args]
+}
+
+run "refuses_host_args_repeating_an_install_flag" {
+  command = plan
+
+  variables {
+    host_args = "--reach llm.internal.example.com:443 --memory-profile bare-metal"
+  }
+
+  expect_failures = [var.host_args]
+}
+
 run "hosts_join_an_existing_control_plane" {
   command   = apply
   state_key = "hosts_only"
@@ -198,6 +239,22 @@ run "hosts_join_an_existing_control_plane" {
   assert {
     condition     = azurerm_network_security_rule.host_from_control.source_address_prefixes == toset(["203.0.113.21/32"]) && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export ADVERTISE='public'") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export CONTROL_URL='https://203.0.113.20:8443'")
     error_message = "compute-control dials the hosts' public addresses from its own"
+  }
+}
+
+run "host_args_reach_hosts_of_an_existing_control_plane" {
+  command   = apply
+  state_key = "hosts_only"
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://203.0.113.20:8443", dial_cidrs = ["203.0.113.21/32"] }
+    host_args        = "--reach llm.internal.example.com:443"
+  }
+
+  assert {
+    condition     = length(azurerm_storage_blob.host_env) == 2 && alltrue([for b in azurerm_storage_blob.host_env : endswith(b.source_content, "export BLOCK='168.63.129.16/32'\nexport HOST_ARGS='--reach llm.internal.example.com:443'\n")])
+    error_message = "hosts joining an existing control plane carry host_args as HOST_ARGS too"
   }
 }
 
