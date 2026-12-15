@@ -514,12 +514,17 @@ suite("per-workspace engine selection", () => {
       await waitFor(() => runtime!.engines.postgres && runs >= 2, { timeoutMs: 15_000 });
       expect(routed).toBeDefined();
       expect(await acknowledged(listed)).toBe(false);
-      // Switched anyway (as if acknowledged before the lanes failed): held here.
+      // Switched anyway (as if acknowledged before the lanes failed): held
+      // here. The update skips the switch delay, which normally lets the
+      // routing read the switch before it happens, so wait for its read too.
       await shared!.admin.unsafe(
         `update ${SCHEMA}.orchestrator_workspace_engines set effective_at = now() - interval '1 millisecond' where workspace_id = $1::uuid`,
         [listed],
       );
-      await waitFor(() => runtime!.startsHeld!(listed), { timeoutMs: 15_000 });
+      await waitFor(
+        () => runtime!.startsHeld!(listed) && runtime!.primaryFor(listed) === "postgres",
+        { timeoutMs: 15_000 },
+      );
       const operationId = crypto.randomUUID();
       expect(
         await starts.startSessionTitleWorkflow!({
