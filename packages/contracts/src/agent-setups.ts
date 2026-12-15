@@ -333,7 +333,7 @@ export const AgentSetup = /* @__PURE__ */ defineSchema(() =>
     /**
      * Its trigger is saved but its schedule isn't set up yet (registering, or
      * the scheduler unreachable or refusing it for now). The scheduler keeps
-     * retrying; its first run waits until this is false.
+     * retrying.
      */
     triggerPending: z.boolean().default(false),
   }),
