@@ -52,12 +52,12 @@ import {
   serializeRuntimeEnvironmentForPersistence,
   shellQuote,
   toUint8Array,
-  truncateOutput,
 } from "@openai/agents-core/sandbox/internal";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile as readLocalFile, readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { SandboxConfigError, SandboxExactResumeInstanceUnavailableError } from "../errors";
+import { truncateOutput } from "../output-truncation";
 import {
   WORKSPACE_RESTORE_BACKUP_PREFIX,
   WORKSPACE_RESTORE_SCRATCH_GLOBS,
