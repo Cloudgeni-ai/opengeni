@@ -134,13 +134,32 @@ describe("signed-out homepage on the real app route", () => {
       await signedOutHeading(page).waitFor();
       expect((await signedOutHeading(page).innerText()).trim()).not.toBe("");
       expect(await page.locator("h1").count()).toBe(1);
-      expect(await page.locator("main ul li").count()).toBe(3);
+      // Signing back in is only a way back in: no pitch list beside the form.
+      expect(await page.locator("main ul li").count()).toBe(0);
       expect(await page.getByRole("button", { name: "Continue with Google" }).isVisible()).toBe(
         true,
       );
       expect(await page.getByRole("button", { name: "Continue with GitHub" }).isVisible()).toBe(
         true,
       );
+      // Start free's Sign up adds the three jobs beside the form on a desktop;
+      // a phone keeps only the headline above the form and its sign-in choices.
+      await page.goto(`${baseUrl}/?mode=signup`);
+      await signedOutHeading(page).waitFor();
+      for (const [width, listed] of [
+        [1440, true],
+        [390, false],
+      ] as const) {
+        await page.setViewportSize({ width, height: 900 });
+        expect(await page.locator("main ul li").count()).toBe(3);
+        expect(await page.locator("main ul").isVisible()).toBe(listed);
+        expect(await signedOutHeading(page).isVisible()).toBe(true);
+        expect(await page.getByRole("button", { name: "Continue with Google" }).isVisible()).toBe(
+          true,
+        );
+      }
+      await page.goto(baseUrl);
+      await signedOutHeading(page).waitFor();
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 900 });
         for (const theme of ["Light", "Dark"] as const) {
@@ -264,12 +283,16 @@ describe("signed-out homepage on the real app route", () => {
       await page.goto(baseUrl);
       await page.getByRole("button", { name: "Continue with email", exact: true }).waitFor();
       expect(await page.locator("h1").count()).toBe(1);
+      expect(await page.locator("main ul li").count()).toBe(0);
       await page.getByRole("button", { name: "Create an account", exact: true }).click();
       await page.getByLabel("Name", { exact: true }).waitFor();
       expect(await signedOutHeading(page).count()).toBe(1);
       expect(await signedOutHeading(page).isVisible()).toBe(true);
       expect((await signedOutHeading(page).innerText()).trim()).not.toBe("");
+      // The words beside the form follow it: Sign up's jobs, then back to Sign in's.
+      expect(await page.locator("main ul li").count()).toBe(3);
       await page.getByRole("button", { name: "Back to sign in", exact: true }).click();
+      expect(await page.locator("main ul li").count()).toBe(0);
       const popupPromise = page.waitForEvent("popup");
       await page.getByRole("button", { name: "Continue with email", exact: true }).click();
       const popup = await popupPromise;

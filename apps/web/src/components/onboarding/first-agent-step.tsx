@@ -118,7 +118,7 @@ export function FirstAgentStep({
             <li key={choice.templateKey} className="flex min-w-0">
               <button
                 type="button"
-                aria-label={`Set up ${choice.name}`}
+                aria-label={`${choice.title}, ${choice.name}`}
                 data-first-agent={choice.templateKey}
                 onClick={() => onChoose(choice.templateKey)}
                 className={cn(AGENT_CARD_CLASS, "active:bg-hover")}

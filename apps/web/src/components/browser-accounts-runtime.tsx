@@ -25,6 +25,7 @@ import { OrganizationOnboardingPanel } from "@/components/organization-onboardin
 import { useBrowserAccountPopup } from "@/components/use-browser-account-popup";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { managedAuthModeFromSearch } from "@/lib/managed-auth-url";
+import { useReportSignedOutMode } from "./signed-out-mode";
 import { recordingOwnerForSignOut } from "@/lib/sign-out-recordings";
 import { prepareRecordingsForSignOut } from "@opengeni/react/meetings-recorder";
 import {
@@ -147,6 +148,11 @@ export function BrowserAccountsSignedOutPanel(props: {
       ) ?? null)
     : null;
   const visibleSlots = invitation ? (invitedSlot ? [invitedSlot] : []) : slots;
+  const registrationOffered =
+    !invitation && slots.length === 0 && !!props.emptySetRegistrationPanel;
+  // The page beside this panel shows Sign up's words only while the
+  // registration form is open; Back to sign in, or no registration, is Sign in.
+  useReportSignedOutMode(registrationOffered && registrationOpen ? "signup" : "signin");
 
   function authenticate(kind: "add" | "reauth", slotId?: string) {
     popup.open(() => (kind === "add" ? accounts.beginAdd() : accounts.beginReauth(slotId!)), {
@@ -276,7 +282,7 @@ export function BrowserAccountsSignedOutPanel(props: {
               Continue without this invitation
             </Button>
           ) : null}
-          {!invitation && slots.length === 0 && props.emptySetRegistrationPanel ? (
+          {registrationOffered ? (
             <div className="mt-2 border-t border-border pt-4">
               {registrationOpen ? (
                 <>

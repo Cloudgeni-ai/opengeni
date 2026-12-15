@@ -19,7 +19,8 @@ import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { AgentSlackIntroPage } from "@/components/agents/agent-slack-intro-page";
 import { AgentSlackSection } from "@/components/agents/agent-slack-section";
 import { ManagedInConsoleAgents } from "@/components/agents/managed-in-console-agents";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { ReasoningEffort } from "@opengeni/sdk";
 import {
   AgentSetupPage,
   agentSetupHref,
@@ -28,7 +29,10 @@ import {
 } from "@opengeni/react/app/components/agents/agent-setup-page";
 import { enableHref } from "@/components/enable/enable-subject";
 import { useSetupConnect } from "@/components/enable/use-setup-connect";
-import { resolveAgentBrainPromptModel } from "@/lib/agent-brain-prompt-model";
+import {
+  resolveFirstRunnableModel,
+  type AgentBrainPromptModelPreference,
+} from "@/lib/agent-brain-prompt-model";
 import { useAgentBrainPromptCatalog } from "@/routes/agent-brain-prompt";
 
 /** Detail pages draw their own 960px frame, back link and padding. */
@@ -47,21 +51,57 @@ export function AgentsRoute({ workspaceId }: { workspaceId: string }) {
 
 /**
  * New agent and guided setup (docs/agents.md). The setup chat runs on the
- * workspace's model and starts the way Create with chat always did:
- * context.startSession, then the new chat.
+ * model a new chat would use and starts the way Create with chat always did:
+ * context.startSession, then the new chat. That model is, in order, the one an
+ * onboarding checkout paid for (`launchModel`), the person's own choice in
+ * their new-chat draft (onboarding's model step saves it there), then the
+ * workspace's; each only while the workspace can run it.
  */
 export function AgentSetupRoute({
   workspaceId,
   templateKey,
   describe,
+  launchModel,
+  launchEffort,
 }: {
   workspaceId: string;
   templateKey?: string | undefined;
   describe?: string | undefined;
+  /** The credits model (and effort) an onboarding checkout returned with. */
+  launchModel?: string | undefined;
+  launchEffort?: string | undefined;
 }) {
   const context = useAppContext();
   const navigate = useNavigate();
   const catalog = useAgentBrainPromptCatalog(workspaceId);
+  const [chosenModel, setChosenModel] = useState<{
+    workspaceId: string;
+    preference: AgentBrainPromptModelPreference | null;
+  } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const settle = (preference: AgentBrainPromptModelPreference | null) => {
+      if (!cancelled) setChosenModel({ workspaceId, preference });
+    };
+    context.client.getNewSessionDraft(workspaceId).then(
+      (draft) =>
+        settle(
+          draft.modelProvided === true
+            ? {
+                model: draft.model,
+                reasoningEffort: draft.reasoningEffort,
+                latencyMode: draft.latencyMode,
+              }
+            : null,
+        ),
+      // Without the draft the setup chat keeps the workspace's model.
+      () => settle(null),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [context.client, workspaceId]);
+  const chosenModelLoading = chosenModel?.workspaceId !== workspaceId;
   // Connect on the setup card: the usual sign-in, then back to this setup.
   const connect = useSetupConnect(
     workspaceId,
@@ -72,31 +112,47 @@ export function AgentSetupRoute({
     "Agent setup",
     () => window.location.reload(),
   );
-  const model = useMemo(
-    () =>
-      catalog.loading || catalog.error
-        ? null
-        : resolveAgentBrainPromptModel(catalog.models, {
-            model: context.model,
-            reasoningEffort: context.reasoningEffort,
-            latencyMode: context.latencyMode,
-          }),
-    [
-      catalog.loading,
-      catalog.error,
+  const model = useMemo(() => {
+    if (catalog.loading || catalog.error || chosenModelLoading) return null;
+    return resolveFirstRunnableModel(
       catalog.models,
-      context.model,
-      context.reasoningEffort,
-      context.latencyMode,
-    ],
-  );
-  const unavailable = catalog.loading
-    ? "Loading the workspace's models…"
-    : catalog.error
-      ? "Couldn't load the workspace's models. Reload to try again."
-      : model === null
-        ? "No model is available in this workspace. Check Models in workspace settings."
-        : null;
+      [
+        launchModel
+          ? {
+              model: launchModel,
+              // An effort the model doesn't offer falls back to its default.
+              reasoningEffort: (launchEffort ?? "") as ReasoningEffort,
+              latencyMode: "standard",
+            }
+          : null,
+        chosenModel?.preference,
+      ],
+      {
+        model: context.model,
+        reasoningEffort: context.reasoningEffort,
+        latencyMode: context.latencyMode,
+      },
+    );
+  }, [
+    catalog.loading,
+    catalog.error,
+    catalog.models,
+    chosenModelLoading,
+    chosenModel,
+    launchModel,
+    launchEffort,
+    context.model,
+    context.reasoningEffort,
+    context.latencyMode,
+  ]);
+  const unavailable =
+    catalog.loading || chosenModelLoading
+      ? "Loading the workspace's models…"
+      : catalog.error
+        ? "Couldn't load the workspace's models. Reload to try again."
+        : model === null
+          ? "No model is available in this workspace. Check Models in workspace settings."
+          : null;
   const startChat = async (start: AgentSetupStart) => {
     if (!model) return false;
     const created = await context.startSession(

@@ -1153,3 +1153,59 @@ test("the page beside the form follows its tab: Sign up's pitch, Sign in's way b
     host.remove();
   }
 });
+
+test("a mouse or trackpad focuses the first field without scrolling; a phone or a tab switch doesn't", async () => {
+  const originalMatchMedia = window.matchMedia;
+  const originalFocus = HTMLElement.prototype.focus;
+  const focused: Array<{ id: string; options: FocusOptions | undefined }> = [];
+  HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+    focused.push({ id: this.id, options });
+    return originalFocus.call(this, options);
+  };
+  const usePointer = (fine: boolean) => {
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: fine && query === "(pointer: fine)",
+        media: query,
+      }) as MediaQueryList) as typeof window.matchMedia;
+  };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const tab = (name: string) =>
+    Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === name)!;
+  const show = async (mode: "signin" | "signup") => {
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <ManagedAuthPanel presentation="embedded" initialMode={mode} onSubmit={async () => {}} />,
+      ),
+    );
+    return root;
+  };
+  try {
+    usePointer(true);
+    let root = await show("signup");
+    expect(focused).toEqual([{ id: "managed-auth-name", options: { preventScroll: true } }]);
+    expect(document.activeElement?.id).toBe("managed-auth-name");
+    // Switching to Sign in leaves focus with the tab the person used.
+    await act(async () => tab("Sign in").click());
+    expect(focused.map((entry) => entry.id)).not.toContain("managed-auth-email");
+    await act(async () => root.unmount());
+
+    focused.length = 0;
+    root = await show("signin");
+    expect(focused).toEqual([{ id: "managed-auth-email", options: { preventScroll: true } }]);
+    await act(async () => root.unmount());
+
+    // A phone opens no keyboard on arrival.
+    focused.length = 0;
+    usePointer(false);
+    root = await show("signup");
+    expect(focused).toEqual([]);
+    await act(async () => root.unmount());
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    HTMLElement.prototype.focus = originalFocus;
+    host.remove();
+  }
+});

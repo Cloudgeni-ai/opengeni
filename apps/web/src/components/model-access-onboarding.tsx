@@ -184,7 +184,8 @@ export function ModelAccessOnboardingPanel({
   /**
    * Where a checkout started here returns on success (the guided setup of the
    * agent picked before this step), with the same return keys the app
-   * confirms the credits or plan from. New session when absent.
+   * confirms the credits or plan from, and the credits model the setup chat
+   * starts on (as New session's `?model=&effort=`). New session when absent.
    */
   checkoutReturnPath?: string | undefined;
   /** Shown at the end of the step, such as the organization's name and a way back. */
@@ -515,7 +516,7 @@ export function ModelAccessOnboardingPanel({
         accountId: organizationId,
         successUrl: checkoutReturnPath
           ? checkoutPageReturnUrl(
-              new URL(checkoutReturnPath, window.location.origin).toString(),
+              await checkoutReturnWithModel(client, workspaceId, checkoutReturnPath),
               organizationId,
               "success",
             )
@@ -560,7 +561,7 @@ export function ModelAccessOnboardingPanel({
           // once it is active.
           successUrl: planCheckoutReturnUrl(
             checkoutReturnPath
-              ? new URL(checkoutReturnPath, window.location.origin).toString()
+              ? await checkoutReturnWithModel(client, workspaceId, checkoutReturnPath)
               : creditCheckoutSuccessUrl(
                   window.location.origin,
                   workspaceId,
@@ -1068,6 +1069,24 @@ export function ModelAccessOnboardingPanel({
       </div>
     </section>
   );
+}
+
+/**
+ * The picked agent's setup URL a checkout returns to, with the credits model
+ * New session's return would carry, so the setup chat runs on what was paid for.
+ */
+async function checkoutReturnWithModel(
+  client: ChatClient<OpenGeniBrowserClient>,
+  workspaceId: string,
+  path: string,
+): Promise<string> {
+  const url = new URL(path, window.location.origin);
+  const model = await creditsModelForCheckout(client, workspaceId);
+  if (model) {
+    url.searchParams.set("model", model.id);
+    url.searchParams.set("effort", model.effort);
+  }
+  return url.toString();
 }
 
 /** The plan the organization needs before a connected subscription runs, or null. */

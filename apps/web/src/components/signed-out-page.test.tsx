@@ -27,6 +27,11 @@ test("Sign up (Start free lands on it) leads with the engineering jobs around th
   expect(html).not.toContain("subscription");
   expect(html.match(/<li\b/g)).toHaveLength(3);
   expect(html.match(/<h1\b/g)).toHaveLength(1);
+  // On a phone only the headline, a size smaller, sits above the form; the jobs show from 721px.
+  expect(html).toMatch(
+    /<h1 id="signed-out-heading" class="text-\[32px\] tracking-\[-1px\] [^"]*leading-\[1\.08\][^"]*min-\[721px\]:text-\[48px\]/,
+  );
+  expect(html).toContain('<ul class="mt-8 space-y-4 hidden min-[721px]:block">');
   expect(html).toContain('<h2 class="text-base font-semibold">Create account</h2>');
   expect(html).toContain("Continue with Google");
   expect(html).toContain("Continue with GitHub");
@@ -76,6 +81,9 @@ test("the Excel pitch speaks to Excel users and keeps the same form and links", 
   );
   expect(html).toContain("Your Opengeni agents,");
   expect(html).toContain("right inside Excel.");
+  // The add-in's window keeps its full headline and list at every width.
+  expect(html).toContain('class="text-[40px] tracking-[-1.5px] font-display leading-[1.08]');
+  expect(html).toContain('<ul class="mt-8 space-y-4">');
   expect(html).toContain(
     "Sign in to connect the add-in. Then ask in plain words and watch the agent work in your open workbook.",
   );

@@ -1196,9 +1196,20 @@ const AGENT_TEMPLATE_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const workspaceAgentSetupRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "agents/setup",
-  validateSearch: (search: Record<string, unknown>): { template?: string; describe?: string } => {
-    if (typeof search.template === "string" && AGENT_TEMPLATE_KEY.test(search.template))
-      return { template: search.template };
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { template?: string; describe?: string; model?: string; effort?: string } => {
+    if (typeof search.template === "string" && AGENT_TEMPLATE_KEY.test(search.template)) {
+      // An onboarding checkout returns with the credits model it paid for;
+      // the setup chat uses it only while the workspace can run it.
+      const model = typeof search.model === "string" ? search.model.trim().slice(0, 200) : "";
+      const effort = typeof search.effort === "string" ? search.effort.slice(0, 32) : "";
+      return {
+        template: search.template,
+        ...(model ? { model } : {}),
+        ...(model && effort ? { effort } : {}),
+      };
+    }
     if (typeof search.describe === "string" && search.describe.trim())
       return { describe: search.describe.slice(0, 2000) };
     return {};
@@ -2000,9 +2011,15 @@ function AgentNew() {
 
 function AgentSetup() {
   const { workspaceId } = workspaceAgentSetupRoute.useParams();
-  const { template, describe } = workspaceAgentSetupRoute.useSearch();
+  const { template, describe, model, effort } = workspaceAgentSetupRoute.useSearch();
   return (
-    <LazyAgentSetupRoute workspaceId={workspaceId} templateKey={template} describe={describe} />
+    <LazyAgentSetupRoute
+      workspaceId={workspaceId}
+      templateKey={template}
+      describe={describe}
+      launchModel={model}
+      launchEffort={effort}
+    />
   );
 }
 

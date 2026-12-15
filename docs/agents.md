@@ -1051,8 +1051,11 @@ should do" box, then the Ready-made cards). Code:
   level the verdict is "No findings at this level". At every level it doesn't
   approve while any Critical or Bug finding is open, posted or not; nits never
   hold an approval back.
-- **Continue** starts an ordinary chat (`context.startSession`, the
-  workspace's model, shown with its payment source) whose first message is the
+- **Continue** starts an ordinary chat (`context.startSession`, on the model a
+  new chat would use, shown with its payment source: the credits model an
+  onboarding checkout returned with (`?model=&effort=`), else the person's own
+  choice in their new-chat draft, else the workspace's; each only while the
+  workspace can run it) whose first message is the
   choices in words, with session `instructions` that say what to do with them
   and `metadata.agentSetup` (`{v: 1, templateKey | describe, choice}`). The
   server keeps that choice with the chat: `GET`/`PUT
@@ -1199,7 +1202,10 @@ that agent's [guided setup](#guided-setup-from-the-agents-page) in the new
 Personal workspace, where its chat takes the read-only first look and
 proposes a plan; a credit or plan checkout started on the model step returns
 there too (the app confirms the purchase from the same return keys on any
-page; a cancelled checkout returns to onboarding, which asks the job again).
+page, and the setup chat starts on the credits model New session would; a
+cancelled checkout returns to onboarding, which asks the job again). A model
+connected on the model step is saved as the person's new-chat choice, which
+the setup chat uses.
 **Skip** goes on to the model step and finishes on New session. Nothing is
 added until the person turns it on there. Code:
 `apps/web/src/components/onboarding/first-agent-step.tsx` and

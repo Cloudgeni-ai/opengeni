@@ -79,16 +79,20 @@ test("each whole card picks its agent, with an example and no button on it; Back
     "pr-reviewer",
   ]);
   for (const card of cards) {
-    // The card itself is the one control: keyboard-focusable, named for what it opens.
+    // The card itself is the one control: keyboard-focusable, named by its visible job first.
     expect(card.tagName).toBe("BUTTON");
-    expect(card.getAttribute("aria-label")).toMatch(/^Set up /u);
+    expect(card.getAttribute("aria-label")).not.toMatch(/Set up/u);
     expect(card.querySelector("button, a, [role='button']")).toBeNull();
     expect(card.textContent).not.toContain("Set up");
     expect(card.querySelector("[data-first-agent-example]")?.textContent).toContain("Example");
   }
   // The job leads; the agent that does it is named under it.
   expect(cards[0]!.textContent).toStartWith("Investigate alertsIncident responder");
-  expect(cards[0]!.getAttribute("aria-label")).toBe("Set up Incident responder");
+  expect(cards.map((card) => card.getAttribute("aria-label"))).toEqual([
+    "Investigate alerts, Incident responder",
+    "Find wasted spend and slow builds, Optimizer",
+    "Review pull requests, PR reviewer",
+  ]);
   expect(cards[2]!.textContent).toContain("Retries never stop when the endpoint returns 410.");
   await act(async () => cards[1]!.click());
   expect(chosen).toEqual(["optimizer"]);

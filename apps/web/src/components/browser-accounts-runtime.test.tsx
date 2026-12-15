@@ -13,6 +13,8 @@ import {
   BrowserAccountsLoadingGate,
   BrowserAccountsSignedOutPanel,
 } from "./browser-accounts-runtime";
+import { ManagedAuthPanel } from "./managed-auth-panel";
+import { SignedOutPage } from "./signed-out-page";
 
 const SLOT_ID = "00000000-0000-4000-8000-000000000001";
 
@@ -175,6 +177,86 @@ describe("signed-out browser account recovery", () => {
       expect(container.textContent).toContain("Back to sign in");
     } finally {
       await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("the page beside the broker panel says Sign up's words only while registration is open", async () => {
+    let current = emptyBrokerProjection();
+    const client: BrowserAccountsClientLike = {
+      getSessionSet: async () => current,
+      reconcileSessionSetAuthority: async () => current,
+      bootstrapSessionSet: async () => current,
+      beginLoginTransaction: async () => {
+        throw new Error("not used");
+      },
+      completeEmailPasswordTransaction: async () => {
+        throw new Error("not used");
+      },
+      cancelLoginTransaction: async () => current,
+      selectLoginSlot: async () => current,
+      logoutLoginSlot: async () => current,
+      logoutSessionSet: async () => ({ generation: "2", actorEpoch: "2", state: "logged_out" }),
+      resolveDeepLink: async () => ({ kind: "unavailable" }),
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const heading = () => container.querySelector("h1")?.textContent ?? "";
+    const button = (name: string) =>
+      Array.from(container.querySelectorAll("button")).find(
+        (candidate) => candidate.textContent?.trim() === name,
+      );
+    const page = (search: string) => (
+      <BrowserAccountsProvider
+        client={client}
+        broadcastChannelName={null}
+        onActorTransition={async () => undefined}
+      >
+        <SignedOutPage initialMode="signup">
+          <BrowserAccountsSignedOutPanel
+            presentation="embedded"
+            search={search}
+            emptySetRegistrationPanel={
+              <ManagedAuthPanel
+                initialMode="signup"
+                allowedModes={["signup"]}
+                presentation="embedded"
+                onSubmit={async () => undefined}
+              />
+            }
+          />
+        </SignedOutPage>
+      </BrowserAccountsProvider>
+    );
+    try {
+      await act(async () => root.render(page("?mode=signup")));
+      await flush();
+      expect(container.querySelector("#managed-auth-name")).not.toBeNull();
+      expect(heading()).toContain("Always-on agents for your engineering team.");
+      expect(container.querySelectorAll("li")).toHaveLength(3);
+
+      await act(async () => button("Back to sign in")!.click());
+      expect(container.querySelector("#managed-auth-name")).toBeNull();
+      expect(heading()).toContain("Pick up");
+      expect(container.querySelectorAll("li")).toHaveLength(0);
+
+      await act(async () => button("Create an account")!.click());
+      expect(heading()).toContain("Always-on agents for your engineering team.");
+
+      // With an account already in the set there is no registration: Sign in's words.
+      await act(async () => root.unmount());
+      current = projection(false);
+      const again = createRoot(container);
+      try {
+        await act(async () => again.render(page("?mode=signup")));
+        await flush();
+        expect(button("Create an account")).toBeUndefined();
+        expect(heading()).toContain("Pick up");
+      } finally {
+        await act(async () => again.unmount());
+      }
+    } finally {
       container.remove();
     }
   });

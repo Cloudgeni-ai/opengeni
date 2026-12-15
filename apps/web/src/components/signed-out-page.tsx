@@ -21,6 +21,7 @@ import { SignedOutModeContext } from "@/components/signed-out-mode";
 import { Wordmark, WordmarkMark } from "@opengeni/react/app/components/brand-mark";
 import type { ManagedAuthMode } from "@opengeni/react/app/lib/managed-auth-transition";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
+import { cn } from "@opengeni/react/app/lib/utils";
 import { Button } from "@opengeni/react/ui/button";
 import {
   DropdownMenu,
@@ -143,6 +144,9 @@ export function SignedOutPage({
       : pitch === "general" && mode === "signin"
         ? generalSignInPitch
         : pitches[pitch];
+  // On a phone the web's own pitch is only its headline, a size smaller, so
+  // the form and its sign-in choices start on the first screen.
+  const compactOnPhone = pitch === "general" && !simplified;
   const legal = [
     { href: legalLinks?.privacyPolicyUrl, label: "Privacy", external: true },
     { href: legalLinks?.termsOfServiceUrl, label: "Terms", external: true },
@@ -188,7 +192,13 @@ export function SignedOutPage({
               <section aria-labelledby="signed-out-heading" className="min-w-0">
                 <h1
                   id="signed-out-heading"
-                  className="font-display text-[40px] leading-[1.08] font-medium tracking-[-1.5px] text-balance min-[721px]:text-[48px] min-[721px]:tracking-[-2px]"
+                  className={cn(
+                    // The size goes first: a later size would drop the line height.
+                    compactOnPhone
+                      ? "text-[32px] tracking-[-1px]"
+                      : "text-[40px] tracking-[-1.5px]",
+                    "font-display leading-[1.08] font-medium text-balance min-[721px]:text-[48px] min-[721px]:tracking-[-2px]",
+                  )}
                 >
                   {headline}{" "}
                   <em className="font-serif text-[1.18em] leading-none font-normal">{emphasis}</em>
@@ -199,7 +209,9 @@ export function SignedOutPage({
                   </p>
                 ) : null}
                 {highlights.length > 0 ? (
-                  <ul className="mt-8 space-y-4">
+                  <ul
+                    className={cn("mt-8 space-y-4", compactOnPhone && "hidden min-[721px]:block")}
+                  >
                     {highlights.map(({ icon: Icon, text }) => (
                       <li key={text} className="flex items-start gap-3 text-sm text-fg">
                         <span className="mt-px flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-fg-muted">

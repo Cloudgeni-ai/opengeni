@@ -3409,7 +3409,10 @@ describe("onboarding leads with Pro where plans are sold", () => {
   test("with a first agent picked, checkout returns to its guided setup, with the same return keys", async () => {
     const setupPath = (key: string) =>
       `/workspaces/personal-workspace/agents/setup?template=${key}`;
-    const getWorkspaceModelCatalog = mock(async () => ({ models: [] }));
+    const getWorkspaceModelCatalog = mock(async () => ({
+      models: [],
+      creditsSelection: { source: "credits", model: "gpt-6-luna", reasoningEffort: "xhigh" },
+    }));
     const createSubscriptionCheckout = mock(async (_request: Record<string, unknown>) => {
       throw new Error("Stripe is unavailable in this test");
     });
@@ -3435,8 +3438,10 @@ describe("onboarding leads with Pro where plans are sold", () => {
       expect(success.searchParams.get("checkoutAccount")).toBe("organization-a");
       expect(success.searchParams.get("checkoutPlan")).toBe("pro");
       expect(String(first.cancelUrl)).toBe("https://app.example.test/onboarding");
-      // Its setup chat picks its own model; the new-chat model isn't carried.
-      expect(success.searchParams.has("model")).toBe(false);
+      // The setup chat starts on the credits model the plan pays for, as New session would.
+      expect(success.searchParams.get("model")).toBe("gpt-6-luna");
+      expect(success.searchParams.get("effort")).toBe("xhigh");
+      expect(success.searchParams.has("modelSource")).toBe(false);
       // Another job picked after Back is another checkout: never the old return.
       await rerender(setupPath("pr-reviewer"));
       await clickButton(container, "Get Pro");
@@ -3489,6 +3494,8 @@ describe("onboarding leads with Pro where plans are sold", () => {
       expect(success).toStartWith(
         "https://app.example.test/workspaces/personal-workspace/agents/setup?template=incident-responder&checkoutReturn=success&checkoutAccount=organization-a",
       );
+      // No credits model in this catalog: the setup chat keeps its own choice.
+      expect(new URL(success).searchParams.has("model")).toBe(false);
       // Stripe fills in the session; the app confirms the credits from it.
       expect(success).toEndWith("&checkoutSession={CHECKOUT_SESSION_ID}");
       expect(String(request.cancelUrl)).toBe("https://app.example.test/onboarding");
