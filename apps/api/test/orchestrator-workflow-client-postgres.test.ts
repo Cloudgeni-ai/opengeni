@@ -465,4 +465,40 @@ describe("API workflow client composition", () => {
       await shared!.admin.unsafe(`delete from ${shared!.schema}.orchestrator_workspace_engines`);
     }
   });
+
+  // Review of PR #8997: a DRAIN=false API must not serve before its first
+  // check read which workspaces to hold, and the startup retry must not leave
+  // the Temporal client of each failed attempt open.
+  test("a DRAIN=false API whose first check cannot read fails its startup and closes its Temporal client", async () => {
+    if (!shared) return;
+    const closed = createDb(shared.appUrl, { max: 1, searchPath: shared.schema });
+    await closed.close();
+    const fake = fakeTemporal([]);
+    let opened = 0;
+    let closes = 0;
+    const outcome = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({ dbSchema: shared.schema, orchestratorDrain: "false" }),
+      db: closed.db,
+      temporal: async () => {
+        opened += 1;
+        return {
+          ...fake,
+          close: async () => {
+            closes += 1;
+          },
+        };
+      },
+      engines: engines.temporalOnly,
+      handoverSweepIntervalMs: 0,
+      recheckMs: 25,
+    }).then(
+      async (served) => {
+        await served.close().catch(() => undefined);
+        return "served";
+      },
+      () => "failed",
+    );
+    expect(outcome).toBe("failed");
+    expect({ opened, closes }).toEqual({ opened: 1, closes: 1 });
+  });
 });

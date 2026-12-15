@@ -137,6 +137,8 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
   // goes through it (awaitPublish): until then this API starts work through
   // the lent bundle, which does not see a move.
   const handoff: OrchestratedApiHandoff = {};
+  // DRAIN=false's first check throws when it cannot read (the startup retries
+  // this whole client): the bundle opened for this attempt is closed first.
   const activation = await startOrchestratorActivation<B>({
     db: input.db,
     mode,
@@ -159,6 +161,9 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
         handoff,
       ),
     started: () => handoff.publish?.(),
+  }).catch(async (error: unknown) => {
+    await temporalBundle.close().catch(() => undefined);
+    throw error;
   });
   const current = () => activation.active ?? temporalBundle;
   // While the engine is not running here (not started yet, or its start
