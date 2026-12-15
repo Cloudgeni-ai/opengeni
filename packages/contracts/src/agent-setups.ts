@@ -405,8 +405,10 @@ export const ActivateAgentSetupResponse = /* @__PURE__ */ defineSchema(() =>
     /** This call added its trigger. */
     triggerCreated: z.boolean(),
     /**
-     * The agent is on, but its trigger couldn't be added (or saved without
-     * its schedule); Turn on again retries, or add it on the agent's page.
+     * The agent is on, but its trigger couldn't be added: nothing was saved.
+     * Turn on again retries, or add it on the agent's page. A trigger saved
+     * whose schedule is still registering is not an error; see
+     * `setup.triggerPending`.
      */
     triggerError: z.object({ message: z.string(), code: z.string().optional() }).nullable(),
   }),

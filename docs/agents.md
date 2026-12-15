@@ -1273,10 +1273,9 @@ routes in `apps/api/src/routes/agents.ts`.
   registered now is registered by the scheduler later. So concurrent, late
   or repeated calls all return the same trigger, and `triggerAdded` and
   `triggerTaskId` are read from that task itself. While its schedule is
-  still being registered, the setup's `triggerPending` is true and Turn on
-  returns `triggerError` code `schedule_pending`: the trigger is saved, the
-  scheduler registers it automatically, calling again changes nothing, and
-  the first run waits until `triggerPending` is false. Any other
+  still being registered, the setup's `triggerPending` is true: the trigger
+  is saved, the scheduler registers it automatically, calling again changes
+  nothing, and the first run waits until `triggerPending` is false.
   `triggerError` means nothing was saved (permission, consent, a limit, an
   invalid trigger), and calling again retries it. If
   the agent can't be added (for example a repository the person can't
