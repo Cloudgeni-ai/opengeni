@@ -146,19 +146,22 @@ For an established chat, use `composerOptions.prepareModelContext` when a
 message can include a short reading available only at submission:
 
 ```ts
-prepareModelContext: async ({ signal }) => {
+prepareModelContext: async ({ signal, modelContext }) => {
+  const base = modelContext ? JSON.parse(modelContext) : {};
   const reading = await readOnce({ signal });
-  return signal.aborted || !reading ? null : `Reading: ${reading}`;
+  return signal.aborted || reading == null ? null : JSON.stringify({ ...base, reading });
 },
 ```
 
 The callback starts at a fresh foreground Send, Queue or Steer. Take any
 synchronous snapshot before the first await; `onSubmitted` immediately releases
 the selection and sees only the base input. Stop the underlying operation on
-abort. Return a paragraph or `null`, not the selection again. The composer
-appends the trimmed paragraph after a blank line. Cancellation, error, an
-empty result or exceeding the combined 32768-character limit leaves only
-the original context. Don't collect it again in a transport or store it
+abort. The callback receives `clientEventId`, `signal` and this submission's
+`modelContext` (a string or `undefined`). Return the complete context string,
+including any original fields you want to keep. The example assumes the host
+uses a JSON object; the composer neither parses nor joins strings. Returning
+`null`, a blank string or more than 32768 characters, throwing or being
+interrupted keeps the original context. Don't collect it again in a transport or store it
 separately. The host should bound the wait for an optional reading.
 
 Use `createHydratedPersistenceAdapter` per signed-in account. Custom adapters

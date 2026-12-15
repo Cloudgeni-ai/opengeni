@@ -205,16 +205,20 @@ for (const running of [false, true]) {
     const { device, writes } = phone(storage);
     const submitted: SendMessageInput[] = [];
     const lookedUp: string[] = [];
+    const base = JSON.stringify({ selection: "one" });
+    const completed = JSON.stringify({ selection: "one", reading: 42 });
     let finish!: (value: string) => void;
     let persist!: () => void;
     const view = await openNative(
       {
-        sendExtras: { modelContext: "selection", hostAttachmentId: "one" },
-        prepareModelContext: ({ clientEventId }) => {
+        sendExtras: { modelContext: base, hostAttachmentId: "one" },
+        prepareModelContext: ({ clientEventId, modelContext }) => {
           lookedUp.push(clientEventId);
-          return new Promise((resolve) => {
+          return new Promise<string>((resolve) => {
             finish = resolve;
-          });
+          }).then((reading) =>
+            JSON.stringify({ ...JSON.parse(modelContext!), reading: Number(reading) }),
+          );
         },
         onSubmitted: (_text, input) => void submitted.push(input),
       },
@@ -239,7 +243,7 @@ for (const running of [false, true]) {
       writes.delay = new Promise<void>((resolve) => {
         persist = resolve;
       });
-      await actRun(() => finish("extra"));
+      await actRun(() => finish("42"));
       await flush(100);
       expect(view.requests).toHaveLength(0);
       expect(JSON.stringify(view.chat().composer.optimisticMessages)).not.toContain("selection");
@@ -249,16 +253,57 @@ for (const running of [false, true]) {
       expect(view.requests).toHaveLength(1);
       expect(view.requests[0]).toMatchObject({
         clientEventId: lookedUp[0],
-        modelContext: "selection\n\nextra",
+        modelContext: completed,
         delivery: running ? "steer_or_send" : "send",
       });
       expect(view.requests[0]).not.toHaveProperty("contextSnapshot");
-      expect(submitted[0]!.modelContext).toBe("selection");
+      expect(submitted[0]!.modelContext).toBe(base);
     } finally {
       await view.unmount();
     }
   });
 }
+
+test("complete context is opaque; missing, blank, failed and oversized results retain the base", async () => {
+  const storage = new Map<string, string>();
+  const { device } = phone(storage);
+  const base = "original selection";
+  const limit = "x".repeat(32768);
+  const results = [null, "  ", new Error("declined"), `${limit}x`, limit, "replacement"];
+  const seen: (string | undefined)[] = [];
+  const view = await openNative(
+    {
+      sendExtras: { modelContext: base },
+      prepareModelContext: async ({ modelContext }) => {
+        const result = results[seen.length];
+        seen.push(modelContext);
+        if (result instanceof Error) throw result;
+        return result ?? null;
+      },
+    },
+    storage,
+    undefined,
+    false,
+    device,
+  );
+  try {
+    for (const _result of results) {
+      await actRun(() => view.chat().composer.send("question"));
+      await flush(120);
+    }
+    expect(seen).toEqual(results.map(() => base));
+    expect(view.requests.map((r) => r.modelContext)).toEqual([
+      base,
+      base,
+      base,
+      base,
+      limit,
+      "replacement",
+    ]);
+  } finally {
+    await view.unmount();
+  }
+});
 
 test("identical messages capture at tap even out of order; neither an error nor a late answer transfers context", async () => {
   const storage = new Map<string, string>();
@@ -314,7 +359,7 @@ test("a legacy adapter cannot confirm a prepared message with flush alone", asyn
   }
 });
 
-test("an unconfirmed write stops delivery; Retry uses the original paragraph", async () => {
+test("an unconfirmed write stops delivery; Retry uses the original context", async () => {
   const storage = new Map<string, string>();
   const { device, writes } = phone(storage);
   let reads = 0;
@@ -462,7 +507,7 @@ test("backgrounding cancels the read and ignores a later answer", async () => {
   }
 });
 
-test("refusal preserves the paragraph on Retry; Edit restores only the selection and takes a new reading", async () => {
+test("refusal preserves complete context on Retry; Edit restores only the selection and takes a new reading", async () => {
   const storage = new Map<string, string>();
   const { device } = phone(storage);
   let reads = 0;
@@ -471,7 +516,7 @@ test("refusal preserves the paragraph on Retry; Edit restores only the selection
   const view = await openNative(
     {
       sendExtras: () => current ?? {},
-      prepareModelContext: async () => `extra ${++reads}`,
+      prepareModelContext: async ({ modelContext }) => `${modelContext}: reading ${++reads}`,
       restoreHostAttachment: () => {
         current = selection;
         return true;
@@ -502,9 +547,9 @@ test("refusal preserves the paragraph on Retry; Edit restores only the selection
     await actRun(() => view.chat().composer.send());
     await flush(100);
     expect(view.requests.map((r) => r.modelContext)).toEqual([
-      "selection\n\nextra 1",
-      "selection\n\nextra 1",
-      "selection\n\nextra 2",
+      "selection: reading 1",
+      "selection: reading 1",
+      "selection: reading 2",
     ]);
     expect(new Set(view.requests.map((r) => r.clientEventId)).size).toBe(3);
   } finally {

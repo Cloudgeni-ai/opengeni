@@ -106,12 +106,16 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
      */
     sendExtras?: ComposerSendExtras | (() => ComposerSendExtras) | undefined;
     /**
-     * Native only. Start at local submission, not render or retry. Return an
-     * optional paragraph to append to the selection. Honor cancellation and
-     * stop on backgrounding. Requires storage with confirmItem.
+     * Native only. Start at local submission, not render or retry. Return the
+     * complete context for this message, or null to keep the submitted value.
+     * Honor cancellation and stop on backgrounding. Requires confirmItem.
      */
     prepareModelContext?:
-      | ((request: { clientEventId: string; signal: AbortSignal }) => Promise<string | null>)
+      | ((request: {
+          clientEventId: string;
+          signal: AbortSignal;
+          modelContext: string | undefined;
+        }) => Promise<string | null>)
       | undefined;
     /**
      * Edit a refused host attachment only if the host can synchronously put
@@ -191,8 +195,8 @@ function initialComposerShadow(
 }
 
 type ContextSnapshot = {
-  // Presence requires confirmation even when the optional paragraph is absent.
-  // Edit must restore the selection, not the paragraph collected at submission.
+  // Even a fallback to the base input needs confirmation. Edit restores the
+  // original selection, not the completed context from an earlier submission.
   contextSnapshot?: { selection?: string | undefined } | undefined;
 };
 
@@ -448,14 +452,22 @@ async function withOptionalContext(
   owner.addEventListener("abort", interrupt);
   page.addEventListener("visibilitychange", visibility);
   try {
-    const result = await Promise.race([
-      prepare({ clientEventId: input.clientEventId, signal: controller.signal }),
+    const modelContext = await Promise.race([
+      prepare({
+        clientEventId: input.clientEventId,
+        signal: controller.signal,
+        modelContext: input.modelContext,
+      }),
       interrupted,
     ]);
-    const extra = result?.trim();
-    if (!extra || controller.signal.aborted) return input;
-    const modelContext = input.modelContext ? `${input.modelContext}\n\n${extra}` : extra;
-    return modelContext.length <= 32768 ? { ...input, modelContext } : input;
+    if (
+      controller.signal.aborted ||
+      typeof modelContext !== "string" ||
+      modelContext.length > 32768 ||
+      !modelContext.trim()
+    )
+      return input;
+    return { ...input, modelContext };
   } catch {
     return input;
   } finally {
@@ -1474,22 +1486,22 @@ export function useComposer(
         try {
           // Confirm the actual credential-free serialized record. A write can
           // fail before reaching the adapter, leaving an older value here.
-          const value = storageOwner.getItem(storageKey);
-          const stored = value ? JSON.parse(value) : null;
+          const serialized = storageOwner.getItem(storageKey);
+          const stored = serialized ? JSON.parse(serialized) : null;
           const operation = queued
             ? (stored as StoredOptimisticSendOperation[]).find(
                 (entry) => entry.clientEventId === input.clientEventId,
               )
             : (stored as StoredPendingComposerOperation);
           if (
-            value &&
+            serialized &&
             operation?.contextSnapshot &&
             operation.input.clientEventId === input.clientEventId &&
             operation.input.modelContext === input.modelContext &&
             ("state" in operation
               ? operation.expectedDraftRevision
               : operation.input.expectedDraftRevision) === revision &&
-            (await storageOwner.confirmItem(storageKey, value)) &&
+            (await storageOwner.confirmItem(storageKey, serialized)) &&
             live()
           )
             return;
