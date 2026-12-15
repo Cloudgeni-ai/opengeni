@@ -419,6 +419,11 @@ import "@opengeni/react/this-computer.css";
 />
 ```
 
+If a download opens a local app store, set `shareUrl` on that download to the
+store's HTTPS listing. The install button still opens `url`. The note for a
+colleague and the link shown if copying fails use the first download's
+`shareUrl`, falling back to its `url`.
+
 For a product using the desktop kit, build `yourConnectUrl` with
 `computerConnectUrl({ scheme: "acme", webUrl, subjectId })` from
 `@opengeni/sdk/app-links`; `webUrl` is the product deployment's native workspace
