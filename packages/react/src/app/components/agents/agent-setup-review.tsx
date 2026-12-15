@@ -16,6 +16,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClockIcon, HandIcon, ZapIcon } from "lucide-react";
+import { agentSetupRemovesAccess } from "@opengeni/contracts";
 import type {
   AgentRepository,
   AgentTemplate,
@@ -63,7 +64,6 @@ import {
   AGENT_SETUP_METADATA_KEY,
   AGENT_SETUP_SLACK,
   agentSetupChoiceMessage,
-  agentSetupRemovesAccess,
   agentSetupDefaultCadence,
   agentSetupEvents,
   agentSetupKeptConnections,

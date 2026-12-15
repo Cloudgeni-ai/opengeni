@@ -447,22 +447,6 @@ export function agentSetupKeptConnections(choice: AgentSetupChoice): string[] {
 }
 
 /**
- * Whether a change takes away something a plan made before it may count on:
- * a tool, its Slack updates channel or a repository. Adding never does.
- */
-export function agentSetupRemovesAccess(before: AgentSetupChoice, after: AgentSetupChoice) {
-  const tools = new Set(after.tools);
-  if (before.tools.some((key) => !tools.has(key))) return true;
-  if (before.updates && before.updates.channel !== after.updates?.channel) return true;
-  const repositories = new Set(
-    agentSetupRepositories(after).map((repository) => repository.fullName),
-  );
-  return agentSetupRepositories(before).some(
-    (repository) => !repositories.has(repository.fullName),
-  );
-}
-
-/**
  * What to connect for a choice: the tools it uses that aren't connected,
  * and Slack once when it posts updates there.
  */

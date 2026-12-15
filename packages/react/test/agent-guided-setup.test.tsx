@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ReactNode } from "react";
+import { agentSetupRemovesAccess } from "@opengeni/contracts";
 import type { AgentSetupStart } from "../src/app/components/agents/agent-setup-page";
 
 GlobalRegistrator.register();
@@ -3683,16 +3684,44 @@ test("the setup chat saves its plan again when a change means it no longer fits"
     tools: TOOLS,
   });
   expect(text).toContain("save its plan again if it no longer fits");
+  // The review clears a plan by the server's own rule (contracts).
+  expect("agentSetupRemovesAccess" in model).toBe(false);
+  const repo = (fullName: string) => ({ fullName, githubRepositoryId: 7, enabled: true });
+  const rule = (permission: "ask" | "block") => ({
+    connector: "linear.app",
+    tool: "create_issue",
+    permission,
+  });
   expect(
-    model.agentSetupRemovesAccess(
+    agentSetupRemovesAccess(
       model.parseAgentSetupChoice(WEEKLY)!,
       model.parseAgentSetupChoice({ ...WEEKLY, tools: ["github.com", "linear.app"] })!,
     ),
   ).toBe(false);
   expect(
-    model.agentSetupRemovesAccess(
+    agentSetupRemovesAccess(
       model.parseAgentSetupChoice(WEEKLY)!,
       model.parseAgentSetupChoice({ ...WEEKLY, updates: null })!,
+    ),
+  ).toBe(true);
+  // A renamed repository is the same repository.
+  expect(
+    agentSetupRemovesAccess(
+      model.parseAgentSetupChoice({ ...WEEKLY, repositories: [repo("acme/web")] })!,
+      model.parseAgentSetupChoice({ ...WEEKLY, repositories: [repo("acme/site")] })!,
+    ),
+  ).toBe(false);
+  // A tool set back to Block, or a loosened approval removed, takes access away.
+  expect(
+    agentSetupRemovesAccess(
+      model.parseAgentSetupChoice({ ...WEEKLY, approvals: [rule("ask")] })!,
+      model.parseAgentSetupChoice({ ...WEEKLY, approvals: [rule("block")] })!,
+    ),
+  ).toBe(true);
+  expect(
+    agentSetupRemovesAccess(
+      model.parseAgentSetupChoice({ ...WEEKLY, approvals: [rule("ask")] })!,
+      model.parseAgentSetupChoice(WEEKLY)!,
     ),
   ).toBe(true);
 });
