@@ -1104,10 +1104,11 @@ should do" box, then the Ready-made cards). Code:
   turns nothing on until the next press. A review save refused only because
   the chat saved a plan meanwhile (same choice, newer revision) is retried once
   at that revision; any other conflict is shown. A change that removes access
-  (a tool, a repository, Slack updates, an older scope, or **Continue
-  without …**) also clears the saved plan, even one the chat saved a moment
-  before, and once saved tells the chat to update it, so Turn on never applies
-  a plan written for access the agent no longer has. There is no Focus: a `scope` saved by an older
+  from the choice the server last saved (a tool, a repository, Slack updates,
+  an approval set to Block, or **Continue without …**) also clears the saved
+  plan, even one the chat saved a moment before or a change queued behind one
+  that failed, and once saved tells the chat to update it, with each approval,
+  so Turn on never applies a plan written for access the agent no longer has. There is no Focus: a `scope` saved by an older
   setup is kept, shown with the plan as "It looks at: …" with **Remove**,
   told to the chat (its plan keeps to it) and still written as "What to look
   at" at Turn on unless removed first.

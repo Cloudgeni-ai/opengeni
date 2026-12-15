@@ -3602,6 +3602,7 @@ test("an approval set back to Block clears a plan that may count on it; loosenin
   // Tightened: Ask first back to its own Block takes access away.
   {
     const { container, server, sent, updates } = await reviewWithPlan(ASK, "Merge when green");
+    const merge = container.querySelector<HTMLElement>(`${MERGE} p`)!.textContent!;
     await choose(container.querySelector<HTMLElement>(MERGE)!, "Ask first", "Block");
     await flush();
     expect(updates()).toEqual([expect.objectContaining({ expectedRevision: 1, plan: null })]);
@@ -3610,6 +3611,8 @@ test("an approval set back to Block clears a plan that may count on it; loosenin
     expect(container.querySelector("[data-review-plan]")).toBeNull();
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatch(/^Changed: .*Update its plan to fit\.$/u);
+    // Block is its own approval (no rule left), and the chat still hears it.
+    expect(sent[0]).toContain(` Approvals: ${merge}: Block. Update its plan to fit.`);
     container.remove();
   }
   // Loosened: Block to Ask first takes nothing away. The plan stays and the
@@ -3642,6 +3645,64 @@ test("an approval set back to Block clears a plan that may count on it; loosenin
     expect(sent[0]).toMatch(/^Changed: .*Update its plan to fit\.$/u);
     container.remove();
   }
+});
+
+test("a change queued behind a Block that failed still clears the plan, and the chat hears the approvals", async () => {
+  const MERGE = "[data-review-rule='github.com:merge_pull_request,pull_request_merge']";
+  const ASK = {
+    ...WEEKLY,
+    scope: "Payments API",
+    approvals: [
+      { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+      { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
+    ],
+  };
+  const { client, container, server, sent, updates, activations } = await reviewWithPlan(
+    ASK,
+    "Merge when green",
+  );
+  const merge = container.querySelector<HTMLElement>(`${MERGE} p`)!.textContent!;
+  // The Block's save hangs, then fails; the scope's Remove is queued behind it.
+  const fake = client as typeof client & Record<string, unknown>;
+  const real = fake.updateAgentSetup as (...args: unknown[]) => Promise<unknown>;
+  let fail!: () => void;
+  const failing = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  let first = true;
+  fake.updateAgentSetup = async (...args: unknown[]) => {
+    if (!first) return real(...args);
+    first = false;
+    client.calls.push(["updateAgentSetup", ...(args as [string, string, unknown])]);
+    await failing;
+    throw new Error("Network down");
+  };
+  await choose(container.querySelector<HTMLElement>(MERGE)!, "Ask first", "Block");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>("[aria-label='Remove what it looks at']")!.click(),
+  );
+  await act(async () => fail());
+  await flush();
+  await flush();
+  // The queued save carries the Block the failed one didn't save, so it
+  // clears the plan too.
+  expect(updates().map((update) => [update.expectedRevision, update.plan])).toEqual([
+    [1, null],
+    [1, null],
+  ]);
+  expect((server.state.choice as { approvals: unknown[]; scope: unknown }).approvals).toEqual([]);
+  expect((server.state.choice as { scope: unknown }).scope).toBeNull();
+  expect(server.state.plan).toBeNull();
+  expect(container.querySelector("[data-review-plan]")).toBeNull();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain(` Approvals: ${merge}: Block. Update its plan to fit.`);
+  // Turn on approves no plan: the old one can't come back.
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  expect(activations()).toEqual([expect.objectContaining({ expectedRevision: 2 })]);
+  expect(activations()[0]!.plan).toBeUndefined();
 });
 
 test("a review edit made while another view changed the choice isn't retried", async () => {
