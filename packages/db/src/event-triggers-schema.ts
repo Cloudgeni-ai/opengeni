@@ -376,7 +376,7 @@ export const githubWebhookReconciliations = pgTable("github_webhook_reconciliati
   scanCursor: text("scan_cursor"),
   scanTopAt: timestamp("scan_top_at", { withTimezone: true }),
   scanFailures: integer("scan_failures").notNull().default(0),
-  // Migration 2019: this release's scan position (2011's above is the release
+  // Migration 2020: this release's scan position (2011's above is the release
   // before's, with rounded attempt ids) and how far back its first scan reads.
   redeliveryScanFrom: timestamp("redelivery_scan_from", { withTimezone: true }),
   redeliveryScannedThroughAt: timestamp("redelivery_scanned_through_at", { withTimezone: true }),
@@ -416,7 +416,7 @@ export const githubWebhookDeliveryStates = pgTable(
   }),
 );
 
-// Migration 2019: per delivery that failed or was redelivered, what the
+// Migration 2020: per delivery that failed or was redelivered, what the
 // GitHub webhook reconciler has read of its attempts, with exact attempt
 // ids, deployment-wide.
 export const githubWebhookRedeliveryStates = pgTable(
