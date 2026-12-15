@@ -110,6 +110,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     agentAutoUpdate: false,
     desktopReleaseLookupEnabled: true,
     mcpRegistryDiscoveryEnabled: true,
+    mcpToolListCacheEnabled: true,
     productAccessMode: "local",
     managedAuthSessionSetMode: "legacy",
     nativeAppSchemes: ["opengeni"],

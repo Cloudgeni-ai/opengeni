@@ -6494,7 +6494,8 @@ background work; every other function call, and tool search, still joins it.
 A Codemode request from such a command waits at the API (up to 25 seconds, while
 its attempt is still active, under both clients' 30-second request timeout) for
 the attempt catalog instead of answering not-ready, and the TypeScript client
-asks again on a not-ready answer within 30 seconds in all; a background
+asks again on a not-ready answer within 30 seconds in all (not after a request
+the API already held for its wait); a background
 preparation that failed meanwhile fails the turn with its error at the next
 model request. Each worker also keeps remote MCP
 servers' tool lists across turns, keyed by workspace, credential subject, server

@@ -36,7 +36,8 @@ namespace path, and retries with the same caller-owned operation id. The API
 emits that code only before creating an operation. A catalog read answered
 `codemode_catalog_not_ready` (a sandbox command can
 start before the worker stores its attempt's catalog) is asked again for up to
-30 seconds in all, counting any time the API itself waited.
+30 seconds in all, counting any time the API itself waited; a request that
+would run past that, judging by how long the last one took, is not started.
 Ambiguous transport failures
 may be reconciled by operation id only when the recovered row exactly matches
 the requested attempt scope, catalog digest, tool identity, and canonical

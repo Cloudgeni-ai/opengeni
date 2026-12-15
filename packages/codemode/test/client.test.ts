@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { chmod, mkdtemp, readdir, readFile, rm, stat, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -747,6 +747,42 @@ describe("CodemodeClient", () => {
     });
     await expect(stale.catalog()).rejects.toBeInstanceOf(CodemodeTransportError);
     expect(staleRequests).toBe(1);
+  });
+
+  test("does not ask again when the API already waited most of the budget", async () => {
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    let catalogRequests = 0;
+    const client = new CodemodeClient({
+      baseUrl: "https://api.example.test/codemode",
+      token: "token",
+      fetch: (async (_input) => {
+        catalogRequests += 1;
+        // The API held the request for its full wait before answering not-ready.
+        now += 25_000;
+        return Response.json(
+          {
+            error: {
+              status: 409,
+              code: "conflict",
+              message: "Codemode tool catalog is not ready for the active execution attempt",
+              retryable: true,
+              outcomeUnknown: false,
+              details: { code: "codemode_catalog_not_ready" },
+            },
+          },
+          { status: 409 },
+        );
+      }) as typeof fetch,
+    });
+    try {
+      await expect(client.catalog()).rejects.toMatchObject({
+        remoteCode: "codemode_catalog_not_ready",
+      });
+      expect(catalogRequests).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("exposes stable structured transport codes without changing error identity", async () => {

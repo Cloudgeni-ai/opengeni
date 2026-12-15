@@ -1089,7 +1089,9 @@ export const CODEMODE_CATALOG_NOT_READY_WAIT_MS = 30_000;
  * A sandbox command can start before its attempt's tool catalog is stored
  * (sandbox tools no longer wait for remote tool lists). The API waits for the
  * catalog itself; an API that answers not-ready at once (an older one, or one
- * whose wait ran out) is asked again for a bounded time.
+ * whose wait ran out) is asked again for a bounded time. A request is not
+ * repeated when the last one took long enough (the API already waited) that
+ * another would run past the deadline.
  */
 async function retryCatalogNotReady<T>(
   signal: AbortSignal | undefined,
@@ -1097,15 +1099,17 @@ async function retryCatalogNotReady<T>(
 ): Promise<T> {
   const deadline = Date.now() + CODEMODE_CATALOG_NOT_READY_WAIT_MS;
   for (let delayMs = 200; ; delayMs = Math.min(delayMs * 2, 1_000)) {
+    const startedAt = Date.now();
     try {
       return await request();
     } catch (error) {
+      const tookMs = Date.now() - startedAt;
       if (
         signal?.aborted ||
         !(error instanceof CodemodeTransportError) ||
         error.remoteCode !== "codemode_catalog_not_ready" ||
         error.retryable === false ||
-        Date.now() + delayMs > deadline
+        Date.now() + delayMs + tookMs > deadline
       ) {
         throw error;
       }
