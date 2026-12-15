@@ -361,6 +361,14 @@ at turn end instead of handing them over), and when a command fails or its answe
 lost the lease stays held until that deadline has passed. A box whose provider
 snapshots the whole machine, `/tmp` included (Modal `snapshot_filesystem`, E2B
 `snapshot`), gets no handoff: its turn removes the files at turn end as before.
+An Opengeni compute sandbox gets no handoff either. The handoff looks for
+background commands held as retained processes on the box, and a compute
+sandbox holds its commands through its own agent instead; keeping the files
+fresh would also mean sending that agent requests on a timer, and every request
+wakes a sleeping sandbox ([compute backend](compute-backend.md)). So on compute
+the turn removes the files at turn end: a background command keeps running, but
+its Azure or GCP sign-in stops working soon after. Do cloud work that needs the
+identity inside the turn.
 AWS keys are not renewed after the turn: a background process keeps the keys it
 started with until they expire.
 
