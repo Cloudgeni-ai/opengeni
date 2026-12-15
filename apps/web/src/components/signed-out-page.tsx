@@ -200,8 +200,7 @@ export function SignedOutPage({
                     "font-display leading-[1.08] font-medium text-balance min-[721px]:text-[48px] min-[721px]:tracking-[-2px]",
                   )}
                 >
-                  {headline}{" "}
-                  <em className="font-serif text-[1.18em] leading-none font-normal">{emphasis}</em>
+                  {headline} {emphasis}
                 </h1>
                 {lead ? (
                   <p className="mt-5 max-w-[400px] text-[15px] leading-[1.6] text-fg-muted">

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { agentSetupHref } from "@opengeni/react/app/components/agents/agent-setup-page";
 import { parseReturnTo } from "@opengeni/react/app/lib/return-to";
+import { defaultParseSearch } from "@tanstack/react-router";
 
 import { catalogConnectHref } from "@/components/enable/enable-setup";
 import {
@@ -46,6 +47,25 @@ test("Connect from a long described setup comes back to that setup and its descr
   // Only in this workspace, and for an hour.
   expect(readAgentSetupResume("00000000-0000-4000-8000-000000000002", resumed)).toBeUndefined();
   expect(readAgentSetupResume(workspaceId, resumed, Date.now() + 61 * 60 * 1000)).toBeUndefined();
+});
+
+test("a key from a digits-only UUID stays a string through the router", () => {
+  const randomUUID = crypto.randomUUID;
+  crypto.randomUUID = () => "12345678-9012-4567-8901-234567890123";
+  let key: string;
+  try {
+    key = newAgentSetupResumeKey();
+  } finally {
+    crypto.randomUUID = randomUUID;
+  }
+  expect(AGENT_SETUP_RESUME_KEY.test(key)).toBe(true);
+  const path = describedSetupReturnPath("x".repeat(600), workspaceId, key).path;
+  const { resume } = defaultParseSearch(new URL(path, "https://app.example.test").search) as {
+    resume?: unknown;
+  };
+  expect(resume).toBe(key);
+  saveAgentSetupResume(workspaceId, key, "Watch the deploy queue");
+  expect(readAgentSetupResume(workspaceId, String(resume))).toBe("Watch the deploy queue");
 });
 
 test("a short described setup keeps its own URL as the return link", () => {

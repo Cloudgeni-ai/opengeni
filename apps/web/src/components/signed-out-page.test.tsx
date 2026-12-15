@@ -27,6 +27,12 @@ test("Sign up (Start free lands on it) leads with the engineering jobs around th
   expect(html).not.toContain("subscription");
   expect(html.match(/<li\b/g)).toHaveLength(3);
   expect(html.match(/<h1\b/g)).toHaveLength(1);
+  // One upright sans headline: no second (serif or italic) font for its second sentence.
+  expect(html).toMatch(
+    /<h1 [^>]*class="[^"]*font-display[^"]*">Always-on agents for your engineering team\. You decide what they can do\.<\/h1>/,
+  );
+  expect(html).not.toContain("font-serif");
+  expect(html).not.toContain("<em");
   // On a phone only the headline, a size smaller, sits above the form; the jobs show from 721px.
   expect(html).toMatch(
     /<h1 id="signed-out-heading" class="text-\[32px\] tracking-\[-1px\] [^"]*leading-\[1\.08\][^"]*min-\[721px\]:text-\[48px\]/,

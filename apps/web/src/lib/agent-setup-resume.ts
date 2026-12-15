@@ -11,8 +11,9 @@ const PREFIX = "opengeni.agentSetupResume.v1:";
 const MAX_AGE_MS = 60 * 60 * 1000;
 export const AGENT_SETUP_RESUME_KEY = /^[A-Za-z0-9_-]{8,64}$/u;
 
+/** Prefixed so the router never reads a digits-only key as a number. */
 export function newAgentSetupResumeKey(): string {
-  return crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+  return `r_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
 }
 
 function storageKey(workspaceId: string, key: string): string {
