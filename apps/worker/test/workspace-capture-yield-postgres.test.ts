@@ -458,7 +458,9 @@ async function deadlineDuringCapture(
     started = resolve;
   });
   const capture = captureAtTurnEnd(turn, 20_000, started);
-  await running;
+  // A capture skipped at its first check ends without starting: fail at once.
+  const ranFirst = await Promise.race([running.then(() => true), capture.then(() => false)]);
+  expect(ranFirst).toBe(true);
   const deadline = new Date(Date.now() + leadMs);
   await setDeadline(deadline);
   const { yielded } = await capture;
