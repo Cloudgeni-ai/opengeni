@@ -68,6 +68,8 @@ describe("schedule day of month", () => {
           { start: 16, end: 31, step: 1 },
         ],
       },
+      // Temporal reads a step of 0 as 1.
+      { dayOfMonth: [{ start: 1, end: 31, step: 0 }] },
     ]) {
       expect(ScheduledTaskScheduleSpec.parse({ ...calendar, ...extra })).toEqual(calendar);
     }
@@ -86,6 +88,11 @@ describe("schedule day of month", () => {
       [{ start: 1, end: 31, step: 2 }],
       [{ start: 0, end: 31 }],
       [{ start: -1_000_000_000, end: 31 }],
+      // Out of range: not clipped into "every day".
+      [{ start: 1, end: 32 }],
+      [{ start: 1, end: 1_000_000_000_000 }],
+      [...Array.from({ length: 31 }, (_, index) => index + 1), 32],
+      [{ start: 31, end: 1 }],
       ["1"],
       "monthly",
       15,

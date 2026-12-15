@@ -14106,15 +14106,18 @@ function everyDayOfMonth(days: unknown): boolean {
           : null;
     const start = range?.start;
     const end = range?.end ?? start;
-    const step = range?.step ?? 1;
+    // Temporal reads a step of 0 (or none) as 1.
+    const step = range?.step === undefined || range.step === 0 ? 1 : range.step;
+    // Only a plain, in-range value can mean every day; anything else is refused.
     if (
       ![start, end, step].every(Number.isInteger) ||
       (start as number) < 1 ||
+      (end as number) < (start as number) ||
+      (end as number) > 31 ||
       (step as number) < 1
     )
       return false;
-    for (let day = start as number; day <= Math.min(end as number, 31); day += step as number)
-      covered.add(day);
+    for (let day = start as number; day <= (end as number); day += step as number) covered.add(day);
   }
   for (let day = 1; day <= 31; day += 1) if (!covered.has(day)) return false;
   return true;
