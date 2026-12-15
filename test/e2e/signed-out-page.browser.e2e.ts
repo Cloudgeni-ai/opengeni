@@ -152,6 +152,15 @@ describe("signed-out homepage on the real app route", () => {
       await context.addInitScript(() => {
         if (!localStorage.getItem("opengeni.appearance"))
           localStorage.setItem("opengeni.appearance", "dark");
+        // The theme of each frame that shows the page's heading.
+        const frames: string[] = [];
+        (window as unknown as { headingFrames: string[] }).headingFrames = frames;
+        const tick = () => {
+          if (document.querySelector("#signed-out-heading"))
+            frames.push(document.documentElement.dataset.ogTheme ?? "");
+          if (frames.length < 5) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
       });
       const posts = await installApi(context, "legacy");
       const page = await context.newPage();
@@ -159,6 +168,19 @@ describe("signed-out homepage on the real app route", () => {
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(baseUrl);
       await signedOutHeading(page).waitFor();
+      // Even the first frame with the page is in the system's light, not the saved Dark.
+      await page.waitForFunction(
+        () => (window as unknown as { headingFrames: string[] }).headingFrames.length >= 2,
+      );
+      expect(
+        new Set(
+          await page.evaluate(
+            () => (window as unknown as { headingFrames: string[] }).headingFrames,
+          ),
+        ),
+      ).toEqual(new Set(["light"]));
+      // With a mouse, Sign in arrives with Email focused while it is on screen.
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("managed-auth-email");
       expect((await signedOutHeading(page).innerText()).trim()).not.toBe("");
       expect(await page.locator("h1").count()).toBe(1);
       // Sign in shows the same pitch as Sign up: the headline and the three jobs.
@@ -252,6 +274,34 @@ describe("signed-out homepage on the real app route", () => {
       await context.close();
     }
   }, 90_000);
+
+  test("in a short window with a mouse, no field off screen takes focus", async () => {
+    const context = await browser.newContext({ viewport: { width: 320, height: 568 } });
+    try {
+      await installApi(context, "legacy");
+      const page = await context.newPage();
+      const focusedOffScreen = () =>
+        page.evaluate(() => {
+          const active = document.activeElement;
+          if (!(active instanceof HTMLInputElement)) return false;
+          const { top, bottom } = active.getBoundingClientRect();
+          return top < 0 || bottom > innerHeight;
+        });
+      for (const path of ["", "?mode=signup"]) {
+        await page.goto(`${baseUrl}/${path}`);
+        await signedOutHeading(page).waitFor();
+        await page.waitForTimeout(300);
+        expect(await focusedOffScreen()).toBe(false);
+        // The keyboard still reaches the form from the top, and what it focuses is shown.
+        await page.keyboard.press("Tab");
+        const box = (await page.locator(":focus").boundingBox())!;
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height).toBeLessThanOrEqual(568);
+      }
+    } finally {
+      await context.close();
+    }
+  }, 45_000);
 
   test("in the desktop app the page starts below the window bar", async () => {
     const brand = new Map<string, { x: number; y: number }>();

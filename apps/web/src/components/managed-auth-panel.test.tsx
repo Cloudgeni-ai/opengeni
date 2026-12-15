@@ -1204,6 +1204,26 @@ test("a mouse or trackpad focuses the first field without scrolling; a phone or 
     root = await show("signup");
     expect(focused).toEqual([]);
     await act(async () => root.unmount());
+
+    // In a short window the field sits below the fold: it doesn't take focus,
+    // so keystrokes never go somewhere the person can't see.
+    usePointer(true);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this instanceof HTMLInputElement
+        ? ({ top: innerHeight + 40, bottom: innerHeight + 82 } as DOMRect)
+        : originalRect.call(this);
+    };
+    try {
+      for (const mode of ["signin", "signup"] as const) {
+        focused.length = 0;
+        root = await show(mode);
+        expect(focused).toEqual([]);
+        await act(async () => root.unmount());
+      }
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
   } finally {
     window.matchMedia = originalMatchMedia;
     HTMLElement.prototype.focus = originalFocus;

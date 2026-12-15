@@ -85,6 +85,12 @@ export function passkeyFailure(
   };
 }
 
+/** Whether the whole field is inside the window right now. */
+function onScreen(element: HTMLElement): boolean {
+  const { top, bottom } = element.getBoundingClientRect();
+  return top >= 0 && bottom <= window.innerHeight;
+}
+
 export function ManagedAuthPanel(props: {
   initialMode?: ManagedAuthMode;
   allowedModes?: readonly ManagedAuthMode[];
@@ -222,15 +228,17 @@ export function ManagedAuthPanel(props: {
     typeof window !== "undefined" && window.matchMedia?.("(pointer: fine)").matches === true;
   // Focus without scrolling, so a narrow window keeps the page's heading in
   // view; typing still brings the field into view. Email takes focus only when
-  // the form arrives on Sign in, never when someone switches tabs.
+  // the form arrives on Sign in, never when someone switches tabs. A field
+  // below the fold of a short window doesn't take focus: keystrokes would go
+  // somewhere the person can't see.
   const focusOnArrival = useCallback((input: HTMLInputElement | null) => {
-    input?.focus({ preventScroll: true });
+    if (input && onScreen(input)) input.focus({ preventScroll: true });
   }, []);
   const emailFocusPending = useRef(autoFocusFirstField && mode !== "signup");
   const focusEmailOnArrival = useCallback((input: HTMLInputElement | null) => {
     if (!input || !emailFocusPending.current) return;
     emailFocusPending.current = false;
-    input.focus({ preventScroll: true });
+    if (onScreen(input)) input.focus({ preventScroll: true });
   }, []);
   // When the page query brought the link error, this panel owns it from here.
   const [ownsLocationLinkError] = useState(

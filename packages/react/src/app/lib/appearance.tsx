@@ -10,10 +10,19 @@ import {
   useMemo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useState,
   type ReactNode,
 } from "react";
 import { appearanceStylesheet } from "../../appearance-theme";
+
+// The theme is applied before the browser paints, so a page that changes it
+// (a signed-out page following the system) never shows a frame in the old
+// one. On a server render there is nothing to apply.
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined"
+    ? (_effect: () => unknown, _deps: unknown[]) => {}
+    : useLayoutEffect;
 
 export type Appearance = "light" | "dark" | "system";
 export const APPEARANCE_KEY = "opengeni.appearance";
@@ -164,7 +173,7 @@ export function AppearanceProvider({
     };
   }, []);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (scope === "local") return;
     const root = document.documentElement;
     const changed = root.dataset.ogTheme !== undefined && root.dataset.ogTheme !== resolvedTheme;
@@ -276,5 +285,5 @@ export function useAppearance() {
  */
 export function useSystemAppearance(): void {
   const { followSystem } = useContext(AppearanceContext);
-  useEffect(() => followSystem(), [followSystem]);
+  useIsomorphicLayoutEffect(() => followSystem(), [followSystem]);
 }

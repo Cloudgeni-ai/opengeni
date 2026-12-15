@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 
 if (!globalThis.document) GlobalRegistrator.register();
 const { AppearanceProvider, useAppearance, useSystemAppearance, APPEARANCE_KEY } =
@@ -67,6 +68,32 @@ async function render() {
 }
 
 const theme = () => document.documentElement.dataset.ogTheme;
+
+test("the first painted frame already follows the system, not the saved Dark", () => {
+  localStorage.setItem(APPEARANCE_KEY, "dark");
+  document.documentElement.dataset.ogTheme = "dark"; // what index.html applied before React
+  setSystem(false);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  // Right after the commit, before the browser can paint: layout effects
+  // have run, passive effects have not.
+  const actEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean };
+  actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    flushSync(() =>
+      root.render(
+        <AppearanceProvider>
+          <SignedOut />
+        </AppearanceProvider>,
+      ),
+    );
+    expect(theme()).toBe("light");
+  } finally {
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+  }
+  expect(localStorage.getItem(APPEARANCE_KEY)).toBe("dark");
+});
 
 test("a signed-out page follows the system over a saved Dark, and Dark comes back after sign-in", async () => {
   localStorage.setItem(APPEARANCE_KEY, "dark");
