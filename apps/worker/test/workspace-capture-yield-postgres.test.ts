@@ -1,11 +1,12 @@
-// The turn-end workspace capture yields exactly when the post-turn peek would
-// start the next turn. Finalization polls `createTurnEndNextTurnProbe` from
+// The turn-end workspace capture yields when the session peek would start the
+// next turn. Finalization polls `createTurnEndNextTurnProbe` from
 // `captureWhileIdle` after the turn has settled, so each case starts from that
 // real turn-end state: a settled turn, its wait if it declared one, and the
 // input that arrives. Real PostgreSQL in the production RLS posture.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type postgres from "postgres";
 import {
+  acceptSessionHumanInputResponse,
   addSessionSystemUpdate,
   adoptConnectedMachineSessionBackgroundCommand,
   applySessionTurnSettlement,
@@ -15,6 +16,7 @@ import {
   createSession,
   createTurnEndNextTurnProbe,
   initializeSessionStartAtomically,
+  peekSessionWork,
   settleConnectedMachineSessionBackgroundCommand,
   submitHumanPromptInTransaction,
   waitForSessionInputWithEvent,
@@ -89,6 +91,7 @@ async function runningTurn() {
     workspaceId,
     subjectId: grant.subjectId,
     sessionId: session.id,
+    sandboxGroupId: session.sandboxGroupId,
     turnId: claim.turn.id,
     triggerEventId: claim.turn.triggerEventId,
     executionGeneration: claim.turn.executionGeneration,
@@ -135,8 +138,9 @@ async function completeTurn(turn: Turn): Promise<void> {
   if (settled.action !== "settled") throw new Error(`turn did not settle: ${settled.action}`);
 }
 
-/** The turn ends asking a person a question (request_human_input). */
-async function askPerson(turn: Turn): Promise<void> {
+/** The turn ends asking a person a question (request_human_input). Returns
+ * a function that answers it, as the person does. */
+async function askPerson(turn: Turn): Promise<() => Promise<void>> {
   const requestId = crypto.randomUUID();
   const questions = [
     {
@@ -175,6 +179,89 @@ async function askPerson(turn: Turn): Promise<void> {
     ],
   });
   if (settled.action !== "settled") throw new Error(`turn did not settle: ${settled.action}`);
+  return async () => {
+    const answered = await acceptSessionHumanInputResponse(app.db, {
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      sessionId: turn.sessionId,
+      requestId,
+      response: {
+        outcome: "answered",
+        answers: [{ questionId: "environment", values: ["staging"] }],
+      },
+      respondedBy: turn.subjectId,
+      clientEventId: crypto.randomUUID(),
+    });
+    if (answered.action !== "accepted") throw new Error(`answer not accepted: ${answered.action}`);
+  };
+}
+
+/** A process the turn started (an interactive exec, not an adopted background
+ * command) is still open: its attempt's quiescence receipt waits for it, as
+ * it does until finalization closes the turn's tools after the capture. */
+async function leaveProcessOpen(turn: Turn): Promise<void> {
+  const leaseId = crypto.randomUUID();
+  const admissionId = crypto.randomUUID();
+  const processId = crypto.randomUUID();
+  await fixture.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into sandbox_leases ${tx({
+      id: leaseId,
+      account_id: turn.accountId,
+      workspace_id: turn.workspaceId,
+      sandbox_group_id: turn.sandboxGroupId,
+      backend: "modal",
+      expires_at: new Date(Date.now() + 60_000),
+    })}`;
+    const base = {
+      account_id: turn.accountId,
+      workspace_id: turn.workspaceId,
+      session_id: turn.sessionId,
+      lease_id: leaseId,
+      sandbox_group_id: turn.sandboxGroupId,
+      lease_epoch: 0,
+      provider_backend: "modal",
+      provider_instance_id: "sb-test",
+      route_kind: "home",
+      route_epoch: 0,
+    };
+    await tx`insert into sandbox_workspace_mutation_admissions ${tx({
+      ...base,
+      id: admissionId,
+      actor_kind: "turn",
+      actor_id: turn.attemptId,
+      turn_id: turn.turnId,
+      attempt_id: turn.attemptId,
+      execution_generation: turn.executionGeneration,
+      holder_kind: "turn",
+      holder_id: `turn:${turn.attemptId}`,
+      workspace_generation: 1,
+      operation: "execCommand",
+      provider_outcome: "resolved",
+      settled_at: new Date(),
+    })}`;
+    await tx`insert into sandbox_retained_processes ${tx({
+      ...base,
+      id: processId,
+      parent_admission_id: admissionId,
+      holder_id: `process:${processId}`,
+      owner_actor_kind: "turn",
+      owner_actor_id: turn.attemptId,
+      owner_attempt_id: turn.attemptId,
+      owner_turn_id: turn.turnId,
+      owner_execution_generation: turn.executionGeneration,
+      provider_session_id: 1,
+      state: "active",
+    })}`;
+  });
+}
+
+async function updateSession(turn: Turn, change: Record<string, unknown>): Promise<void> {
+  await fixture.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set ${tx(change)}
+      where workspace_id = ${turn.workspaceId} and id = ${turn.sessionId}`;
+  });
 }
 
 /** A background command the turn started; returns a function that finishes it. */
@@ -267,12 +354,10 @@ async function captureAtTurnEnd(turn: Turn, blockMs: number) {
   const startedAt = performance.now();
   let yielded = false;
   await captureWhileIdle({
-    hasPendingWork: createTurnEndNextTurnProbe(
-      app.db,
-      turn.workspaceId,
-      turn.sessionId,
-      turn.turnId,
-    ),
+    hasPendingWork: createTurnEndNextTurnProbe(app.db, turn.workspaceId, turn.sessionId, {
+      turnId: turn.turnId,
+      attemptId: turn.attemptId,
+    }),
     capture: (signal) =>
       new Promise<void>((resolve) => {
         const onAbort = () => {
@@ -291,17 +376,17 @@ async function captureAtTurnEnd(turn: Turn, blockMs: number) {
 }
 
 /** Starts the capture, lets it run, then commits `arrive`; resolves with how
- * long the capture went on after the input arrived. */
+ * long the capture went on after the input was committed. */
 async function arriveDuringCapture(turn: Turn, arrive: () => Promise<void>) {
   const capture = captureAtTurnEnd(turn, 20_000);
   await Bun.sleep(300);
-  const arrivedAt = performance.now();
   await arrive();
+  const arrivedAt = performance.now();
   const { yielded } = await capture;
   return { yielded, afterArrivalMs: performance.now() - arrivedAt };
 }
 
-describe("the turn-end capture yields exactly when the next turn would start", () => {
+describe("the turn-end capture yields when the next turn would start", () => {
   test("a child result that arrives during the capture stops it within a second", async () => {
     const turn = await runningTurn();
     await completeTurn(turn);
@@ -361,6 +446,49 @@ describe("the turn-end capture yields exactly when the next turn would start", (
     const turn = await runningTurn();
     await completeTurn(turn);
     const result = await arriveDuringCapture(turn, () => queueMessage(turn));
+    expect(result.yielded).toBe(true);
+    expect(result.afterArrivalMs).toBeLessThan(1_000);
+  });
+
+  test("a queued message stops the capture while the turn's own process is still open", async () => {
+    const turn = await runningTurn();
+    await completeTurn(turn);
+    await leaveProcessOpen(turn);
+    const result = await arriveDuringCapture(turn, () => queueMessage(turn));
+    expect(result.yielded).toBe(true);
+    expect(result.afterArrivalMs).toBeLessThan(1_000);
+    // Without the settling attempt, the peek waits for that attempt's receipt.
+    expect(await peekSessionWork(app.db, turn.workspaceId, turn.sessionId)).toEqual({
+      kind: "cancellation-wait",
+      attemptId: turn.attemptId,
+    });
+  });
+
+  test("an answer to the turn's own question stops the capture", async () => {
+    const turn = await runningTurn();
+    const answer = await askPerson(turn);
+    const result = await arriveDuringCapture(turn, answer);
+    expect(result.yielded).toBe(true);
+    expect(result.afterArrivalMs).toBeLessThan(1_000);
+  });
+
+  test("a wait whose deadline passes during the capture stops it", async () => {
+    const turn = await runningTurn();
+    await waitForInput(turn);
+    await completeTurn(turn);
+    await updateSession(turn, { input_wait_until: new Date(Date.now() + 1_000) });
+    const { elapsedMs, yielded } = await captureAtTurnEnd(turn, 20_000);
+    expect(yielded).toBe(true);
+    expect(elapsedMs).toBeGreaterThanOrEqual(900);
+    expect(elapsedMs).toBeLessThan(2_000);
+  });
+
+  test("a compaction request stops the capture", async () => {
+    const turn = await runningTurn();
+    await completeTurn(turn);
+    const result = await arriveDuringCapture(turn, () =>
+      updateSession(turn, { compact_requested: true }),
+    );
     expect(result.yielded).toBe(true);
     expect(result.afterArrivalMs).toBeLessThan(1_000);
   });

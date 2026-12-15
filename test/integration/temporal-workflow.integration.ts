@@ -286,12 +286,10 @@ describe("Temporal workflow integration", () => {
           await completeCaptureYieldTurn(db, session);
           turnEndedAt = performance.now();
           await captureWhileIdle({
-            hasPendingWork: createTurnEndNextTurnProbe(
-              db,
-              session.workspaceId,
-              session.sessionId,
-              session.turnId,
-            ),
+            hasPendingWork: createTurnEndNextTurnProbe(db, session.workspaceId, session.sessionId, {
+              turnId: session.turnId,
+              attemptId: session.attemptId,
+            }),
             capture: (signal) =>
               new Promise<void>((resolve) => {
                 const timer = setTimeout(resolve, 10_000);

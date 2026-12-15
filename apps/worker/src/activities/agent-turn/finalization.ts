@@ -654,11 +654,13 @@ async function finalizeTurnAttemptSteps(
       sandboxState.setupBoxSession &&
       sandboxState.sandboxGroupId
     ) {
-      // Review reads yield exactly when the post-turn peek would start the
-      // next turn (a queued message, a child result, an agent message, a
-      // command result for a held wait), and never to input that only waits.
-      // The turn is already settled here. Recovery snapshots have their own
-      // physical-settlement requirement and are drained later in finalization.
+      // Review reads yield when the session peek would start the next turn (a
+      // queued message, a child result, an agent message, a command result
+      // for a held wait, an answer to this turn's question), not to input that
+      // only waits. The turn is already settled here; this attempt's own
+      // quiescence receipt follows the capture, so the peek ignores it.
+      // Recovery snapshots have their own physical-settlement requirement and
+      // are drained later in finalization.
       monitor.enter("workspace_capture");
       sandboxState.turnEndCaptureInProgress = true;
       const captureSandbox = sandboxState.resolvedSandbox;
@@ -667,12 +669,16 @@ async function finalizeTurnAttemptSteps(
       const captureTurnId = attempt.turnId;
       await captureWhileIdle({
         ...(finalizerSignal ? { signal: finalizerSignal } : {}),
-        hasPendingWork: createTurnEndNextTurnProbe(
-          db,
-          input.workspaceId,
-          input.sessionId,
-          captureTurnId,
-        ),
+        hasPendingWork: createTurnEndNextTurnProbe(db, input.workspaceId, input.sessionId, {
+          turnId: captureTurnId,
+          attemptId: input.attemptId,
+        }),
+        onCheckError: (error) =>
+          observability.info("turn-end capture stopped: its next-turn check failed", {
+            "opengeni.session_id": input.sessionId,
+            "opengeni.attempt_id": input.attemptId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
         capture: async (signal) => {
           if (sandboxState.snapshotInFlight) {
             await waitForWarmSnapshot(

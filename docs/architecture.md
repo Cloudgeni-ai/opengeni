@@ -3415,7 +3415,9 @@ Canonical: `packages/runtime/src/sandbox/`,
 
 ---
 
-Turn-end review capture yields exactly when the post-turn peek would start the next turn (`createTurnEndNextTurnProbe`: `peekSessionWork` read through `sessionWorkPeekStartsTurn`, run only while a turn or machine input is waiting), and fences late commits. A queued message, a child result, an agent message, a command result for a held wait or a deferred notice with no wait stops it; input that will only wait does not.
+Turn-end review capture yields when the session peek would start the next turn (`createTurnEndNextTurnProbe`: `peekSessionWork` through `sessionWorkPeekStartsTurn`, ignoring the settling attempt's own pending quiescence receipt), and fences late commits. Queued or machine input that starts a turn, an answer to the turn's question, a passed wait deadline or a compaction request stops it; input that will only wait does not.
+
+A goal continuation is armed only after the turn activity returns, so the capture does not yield to it.
 
 Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
 

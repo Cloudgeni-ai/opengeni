@@ -92119,6 +92119,7 @@ async function nextSessionAttemptAwaitingQuiescence(
   workspaceId: string,
   sessionId: string,
   writerMode: "physical" | "inference" = "physical",
+  excludeAttemptId?: string,
 ): Promise<{
   attemptId: string;
 } | null> {
@@ -92134,6 +92135,7 @@ async function nextSessionAttemptAwaitingQuiescence(
         eq(schema.sessionTurnAttempts.sessionId, sessionId),
         eq(schema.sessionTurnAttempts.state, "closed"),
         isNull(schema.sessionTurnAttempts.quiescedAt),
+        excludeAttemptId ? ne(schema.sessionTurnAttempts.id, excludeAttemptId) : undefined,
         // Only rows that can satisfy the predicate below; without this every
         // closed attempt in the session's history runs its subqueries.
         sql`${schema.sessionTurnAttempts.id} in ${sessionQuiescenceCandidateAttemptIdsSql({
@@ -92476,9 +92478,12 @@ export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek): boolean {
 }
 
 /**
- * What waits on this session besides `turnId`, as a fingerprint that changes
- * when it does: other unfinished turns and pending machine input. Null when
- * nothing waits. One statement over the queue and pending-update indexes.
+ * What may start this session's next turn besides `turnId`, as a fingerprint
+ * that changes when it does: other unfinished turns, pending machine input,
+ * a turn still open (waiting on a person or recovering), a passed wait
+ * deadline or a compaction request. The event cursor joins the fingerprint so
+ * an answer to the open turn is seen at once. Null when none of these holds.
+ * One statement over the session row, the queue and pending-update indexes.
  */
 async function sessionInputWaitingBesideTurn(
   db: Database,
@@ -92491,6 +92496,10 @@ async function sessionInputWaitingBesideTurn(
       turns: number | string;
       updates: number | string;
       newest: string | Date | null;
+      open_turn: boolean;
+      wait_due: boolean;
+      compact: boolean;
+      sequence: number | string | null;
     }>(sql`select
       (select count(*) from ${schema.sessionTurns}
         where ${schema.sessionTurns.workspaceId} = ${workspaceId}
@@ -92498,47 +92507,74 @@ async function sessionInputWaitingBesideTurn(
           and ${schema.sessionTurns.status} in ('queued', 'running', 'requires_action')
           and ${schema.sessionTurns.id} <> ${turnId}) as turns,
       pending.updates,
-      pending.newest
-      from (select count(*) as updates, max(${schema.sessionSystemUpdates.createdAt}) as newest
+      pending.newest,
+      ${schema.sessions.activeTurnId} is not null as open_turn,
+      coalesce(${schema.sessions.inputWaitTurnId} is not null
+        and ${schema.sessions.inputWaitUntil} <= now(), false) as wait_due,
+      ${schema.sessions.compactRequested} as compact,
+      (select ${schema.sessionEventCursors.lastSequence} from ${schema.sessionEventCursors}
+        where ${schema.sessionEventCursors.accountId} = ${schema.sessions.accountId}
+          and ${schema.sessionEventCursors.workspaceId} = ${workspaceId}
+          and ${schema.sessionEventCursors.sessionId} = ${sessionId}) as sequence
+      from ${schema.sessions}
+      cross join (select count(*) as updates, max(${schema.sessionSystemUpdates.createdAt}) as newest
         from ${schema.sessionSystemUpdates}
         where ${schema.sessionSystemUpdates.workspaceId} = ${workspaceId}
           and ${schema.sessionSystemUpdates.sessionId} = ${sessionId}
-          and ${schema.sessionSystemUpdates.state} = 'pending') pending`);
-    const turns = Number(row?.turns ?? 0);
-    const updates = Number(row?.updates ?? 0);
-    if (turns === 0 && updates === 0) return null;
-    const newest = row?.newest instanceof Date ? row.newest.toISOString() : String(row?.newest);
-    return `${turns}:${updates}:${newest}`;
+          and ${schema.sessionSystemUpdates.state} = 'pending') pending
+      where ${schema.sessions.workspaceId} = ${workspaceId}
+        and ${schema.sessions.id} = ${sessionId}`);
+    if (!row) return null;
+    const turns = Number(row.turns);
+    const updates = Number(row.updates);
+    if (turns === 0 && updates === 0 && !row.open_turn && !row.wait_due && !row.compact) {
+      return null;
+    }
+    const newest = row.newest instanceof Date ? row.newest.toISOString() : String(row.newest);
+    return [turns, updates, newest, row.open_turn, row.wait_due, row.compact, row.sequence].join(
+      ":",
+    );
   });
 }
 
 /**
- * A probe for turn-end review work (the workspace capture): true exactly when
- * the post-turn peek would start the next turn (`peekSessionWork`,
- * `sessionWorkPeekStartsTurn`), so the review never delays ready work and
- * never gives way to input that will only wait. It is polled while the review
- * runs: one indexed statement reads what waits besides `turnId`, and only
- * while something waits does the full peek run, again when that changes or
- * after `recheckMs` (the peek also follows the clock: wait deadlines, holds).
+ * A probe for the turn-end review work (the workspace capture) of
+ * `settling.attemptId`:
+ * true when the session peek would start the next turn (`peekSessionWork`,
+ * `sessionWorkPeekStartsTurn`), so the review does not delay ready work and
+ * does not give way to input that will only wait. The settling attempt's own
+ * pending quiescence receipt is ignored: finalization commits it after the
+ * review. A goal continuation is armed only after the turn activity returns,
+ * so it is not seen here. The probe is polled while the review runs: one
+ * indexed statement reads what may start a turn, and only then does the full
+ * peek run, again when that changes or after `recheckMs` (the peek also
+ * follows the clock: holds, retry backoff).
  */
 export function createTurnEndNextTurnProbe(
   db: Database,
   workspaceId: string,
   sessionId: string,
-  turnId: string,
+  settling: { turnId: string; attemptId: string },
   options: { recheckMs?: number } = {},
 ): () => Promise<boolean> {
   const recheckMs = options.recheckMs ?? 2_000;
   let last: { waiting: string; at: number; startsTurn: boolean } | null = null;
   return async () => {
-    const waiting = await sessionInputWaitingBesideTurn(db, workspaceId, sessionId, turnId);
+    const waiting = await sessionInputWaitingBesideTurn(
+      db,
+      workspaceId,
+      sessionId,
+      settling.turnId,
+    );
     if (waiting === null) {
       last = null;
       return false;
     }
     const at = Date.now();
     if (last && last.waiting === waiting && at - last.at < recheckMs) return last.startsTurn;
-    const startsTurn = sessionWorkPeekStartsTurn(await peekSessionWork(db, workspaceId, sessionId));
+    const startsTurn = sessionWorkPeekStartsTurn(
+      await peekSessionWork(db, workspaceId, sessionId, false, undefined, settling.attemptId),
+    );
     last = { waiting, at, startsTurn };
     return startsTurn;
   };
@@ -92955,6 +92991,12 @@ export async function peekSessionWork(
   sessionId: string,
   includeAdmissionFence = false,
   observerAccountId?: string,
+  /**
+   * The attempt whose turn just settled and whose finalization is still
+   * running (turn-end review work). Its quiescence receipt is committed only
+   * after that work, so it does not count as awaiting quiescence here.
+   */
+  settlingAttemptId?: string,
 ): Promise<SessionWorkPeek> {
   const observe = async (scopedDb: Database): Promise<SessionWorkPeek> => {
     // An observer cannot distinguish absent rows from rows hidden by RLS.
@@ -93092,6 +93134,7 @@ export async function peekSessionWork(
       workspaceId,
       sessionId,
       "inference",
+      settlingAttemptId,
     );
     if (awaitingQuiescence) {
       return {
