@@ -440,6 +440,27 @@ describe("Azure CLI sign-in directory", () => {
       }
     });
 
+    test("a tenant given as a domain name matches only that exact name", () => {
+      // A dot in the configured tenant is a dot, not "any character".
+      const tenant = "ops.example.com";
+      const legacy = writeLegacySignIn();
+      const write = (stored: string) => {
+        writeFileSync(
+          join(legacy, "service_principal_entries.json"),
+          JSON.stringify([{ client_id: CLIENT_ID, tenant: stored, client_secret: "theirs" }]),
+        );
+        backdate(legacy);
+      };
+      write("opsxexample.com");
+      expect(run(loginCommand(), { env: { ARM_TENANT_ID: tenant } }).status).toBe(0);
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      write(tenant);
+      expect(run(loginCommand(), { env: { ARM_TENANT_ID: tenant } }).status).toBe(0);
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(false);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(false);
+    });
+
     test("recognizes its sign-in in a store written over several lines", () => {
       const legacy = writeLegacySignIn();
       writeFileSync(

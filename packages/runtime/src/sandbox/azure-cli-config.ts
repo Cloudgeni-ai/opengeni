@@ -386,14 +386,28 @@ function legacyWorkspaceSignInCleanupLines(): string[] {
     String.raw`\"${key}\"[[:space:]]*:[[:space:]]*\"${value}\"`;
   const object = (first: string, second: string) =>
     String.raw`\{[^{}]*${first}[^{}]*${second}[^{}]*\}`;
-  const servicePrincipal = field("$2", "$CLIENT_ID");
-  const tenant = field("$3", "$TENANT_ID");
+  const servicePrincipal = field("$2", "$azure_client_literal");
+  const tenant = field("$3", "$azure_tenant_literal");
   const entry = `${object(servicePrincipal, tenant)}|${object(tenant, servicePrincipal)}`;
   return [
     // Whether a store ($1) has an entry for this service principal in this
     // tenant. IDs with characters that would change the pattern match nothing.
+    // A dot is the one allowed character the pattern reads specially (a tenant
+    // can be a domain name), so each dot is matched as a dot and nothing else.
+    "azure_literal_dots() {",
+    '  azure_literal_rest="$1"',
+    '  azure_literal=""',
+    "  while :; do",
+    '    case "$azure_literal_rest" in',
+    '      *.*) azure_literal="$azure_literal${azure_literal_rest%%.*}[.]"; azure_literal_rest="${azure_literal_rest#*.}" ;;',
+    '      *) azure_literal="$azure_literal$azure_literal_rest"; break ;;',
+    "    esac",
+    "  done",
+    "}",
     "azure_store_names_sign_in() {",
     '  case "$CLIENT_ID$TENANT_ID" in *[!A-Za-z0-9._-]*) return 1 ;; esac',
+    '  azure_literal_dots "$CLIENT_ID"; azure_client_literal="$azure_literal"',
+    '  azure_literal_dots "$TENANT_ID"; azure_tenant_literal="$azure_literal"',
     '  [ -f "$1" ] || return 1',
     `  tr -d '\\n\\r' < "$1" 2>/dev/null | grep -Eqi -- "${entry}"`,
     "}",
