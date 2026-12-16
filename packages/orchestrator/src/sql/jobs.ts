@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { fromDrizzle, PgBoss, type ConstructorOptions, type Db as PgBossDb } from "pg-boss";
 import { orchestratorJobsSchema, type Database } from "@opengeni/db";
 import { rawRows } from "@opengeni/db/raw-rows";
@@ -621,6 +621,11 @@ export class OrchestratorJobs {
  * The status of the latest run of `workflowId` in the job schema `schema`
  * (orchestratorJobsSchema), or null when none is retained. Needs no pg-boss
  * instance: a process whose engine does not run reads it too.
+ *
+ * One index probe per queue on `opengeni_job_singleton_latest` (name,
+ * singleton_key, created_on desc; migration 2014), each reading at most one
+ * row. Matching every queue in one `name = any(...)` predicate instead reads
+ * and sorts every retained run of the workflow id.
  */
 export async function orchestratorLatestRun(
   handle: Database,
@@ -629,14 +634,7 @@ export async function orchestratorLatestRun(
 ): Promise<OrchestratorWorkflowStatus | null> {
   const [latest] = await rawRows<{ state: string; output: OrchestratorWorkflowOutcome | null }>(
     handle,
-    sql`
-      select state::text as state, output
-      from ${sql.identifier(schema)}.job_common
-      where name = any(${sql.raw(`array[${ORCHESTRATOR_JOB_QUEUE_NAMES.map((name) => `'${name}'`).join(",")}]`)})
-        and singleton_key = ${workflowId}
-      order by created_on desc
-      limit 1
-    `,
+    orchestratorLatestRunSql(schema, workflowId),
   );
   if (!latest) return null;
   if (latest.state === "created" || latest.state === "retry" || latest.state === "active") {
@@ -645,6 +643,24 @@ export async function orchestratorLatestRun(
   if (latest.state === "completed" && latest.output?.workflowStatus !== "failed")
     return "COMPLETED";
   return "FAILED";
+}
+
+/** The statement `orchestratorLatestRun` runs (exported for its plan test). */
+export function orchestratorLatestRunSql(schema: string, workflowId: string): SQL {
+  return sql`
+    select latest.state::text as state, latest.output
+    from unnest(${sql.raw(`array[${ORCHESTRATOR_JOB_QUEUE_NAMES.map((name) => `'${name}'`).join(",")}]::text[]`)}) as queue(name)
+    cross join lateral (
+      select job.state, job.output, job.created_on
+      from ${sql.identifier(schema)}.job_common job
+      where job.name = queue.name
+        and job.singleton_key = ${workflowId}
+      order by job.created_on desc
+      limit 1
+    ) latest
+    order by latest.created_on desc
+    limit 1
+  `;
 }
 
 /** Construct (not start) a pg-boss instance for one process role. */

@@ -138,6 +138,7 @@ import {
 import { waitForTurnOperation } from "./sandbox-provision";
 import { createTurnContext, type EventingState } from "./turn-context";
 import { finalizeTurnAttempt } from "./finalization";
+import { createTurnEndGoalStep } from "../goals";
 import { settleTurnFailure } from "./failure-settlement";
 import { runTurnStreamAttempt } from "./stream-attempt";
 import { claimTurnAttempt } from "./claim";
@@ -293,6 +294,8 @@ export function sessionTitleXaiRequestContext(
 /** Lifecycle orchestrator: claim → capacity → governance → sandbox → tools → stream. */
 export function createRunAgentTurnActivity(services: () => Promise<ActivityServices>) {
   const modelCheckpointMemoryCollector = createModelCheckpointMemoryCollector();
+  // The session workflow's goal step, run at a turn's end (finalization).
+  const turnEndGoalStep = createTurnEndGoalStep(services);
   // Keep a distinct cooldown for terminal collection. A collection at the
   // final model checkpoint happens while the activity still owns its complete
   // turn graph and must not suppress collection after that graph is released.
@@ -2605,6 +2608,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       await finalizeTurnAttempt({
         turnFinalizationTimeoutMs,
         requestWorkerDrain,
+        continueGoal: turnEndGoalStep,
         input,
         settings,
         db,

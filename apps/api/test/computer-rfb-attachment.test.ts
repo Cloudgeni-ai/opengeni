@@ -6,6 +6,7 @@ import {
 } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { ComputerSessionControlRecord } from "@opengeni/db";
+import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
@@ -17,6 +18,7 @@ const accountId = "22222222-2222-4222-8222-222222222222";
 const computerSessionId = "33333333-3333-4333-8333-333333333333";
 const sandboxGroupId = "44444444-4444-4444-8444-444444444444";
 const sourceSessionId = "55555555-5555-4555-8555-555555555555";
+const machineId = "88888888-8888-4888-8888-888888888888";
 const rootSecret = "computer-rfb-fixture-authority-with-enough-entropy";
 const fakeDb = {};
 const realCore = await import("@opengeni/core");
@@ -42,6 +44,7 @@ let controllerUrl = "";
 let controllerGeneration = "controller-1";
 let controllerAdmitted = true;
 let attachedPlacement = false;
+let machinePlacement = false;
 let screenControlAllowed = false;
 const sourceOperations: string[] = [];
 const helperPaths: string[] = [];
@@ -57,7 +60,9 @@ function record(): ComputerSessionControlRecord {
     lifecycle: "active",
     placement: attachedPlacement
       ? { kind: "attached_device", deviceId: "66666666-6666-4666-8666-666666666666" }
-      : { kind: "sandbox_group", sandboxGroupId },
+      : machinePlacement
+        ? { kind: "connected_machine", sandboxId: machineId }
+        : { kind: "sandbox_group", sandboxGroupId },
     controller: {
       controllerId: "fixture-controller",
       controllerGeneration,
@@ -145,9 +150,12 @@ mock.module("@opengeni/db", () => ({
       : await dbFunctions.readLease(...args),
   getSession: async (...args: Parameters<typeof realDb.getSession>) =>
     args[0] === fakeDb
-      ? ({ id: sourceSessionId, workspaceId, sandboxGroupId } as Awaited<
-          ReturnType<typeof realDb.getSession>
-        >)
+      ? ({
+          id: sourceSessionId,
+          workspaceId,
+          sandboxGroupId,
+          activeSandboxId: machinePlacement ? machineId : null,
+        } as Awaited<ReturnType<typeof realDb.getSession>>)
       : await dbFunctions.getSession(...args),
   getAttachedBrowserDevice: async (...args: Parameters<typeof realDb.getAttachedBrowserDevice>) =>
     args[0] === fakeDb
@@ -187,6 +195,7 @@ beforeEach(() => {
   controllerGeneration = "controller-1";
   controllerAdmitted = true;
   attachedPlacement = false;
+  machinePlacement = false;
   screenControlAllowed = false;
   sourceOperations.length = 0;
   helperPaths.length = 0;
@@ -316,6 +325,85 @@ function input(instance: Hono, frameId = "frame-painted-1") {
 }
 
 describe("registered canonical ComputerSession attachment and action authority", () => {
+  test("a connected desktop read tracks the controller's original refusal as a machine error", async () => {
+    permissions = ["sessions:read"];
+    machinePlacement = true;
+    const channel = await import("../src/sandbox/channel-a");
+    const failures = new WeakSet<Error>();
+    const controller = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        Response.json(
+          {
+            protocolVersion: BROWSER_CONTROL_PROTOCOL_VERSION,
+            ok: false,
+            error: { code: "resource_unavailable", message: "fixture refusal", retryable: true },
+          },
+          { status: 503 },
+        ),
+    });
+    helpers.push(controller);
+    let attributed = false;
+    const original = channel.withChannelARead;
+    mock.module("../src/sandbox/channel-a", () => ({
+      ...channel,
+      withChannelARead: async (
+        _services: unknown,
+        _context: unknown,
+        run: (handle: unknown) => Promise<unknown>,
+      ) => {
+        try {
+          return await run({
+            pinnedMachine: {
+              sandboxId: machineId,
+              enrollment: {
+                connectionInstanceId: "live",
+                hasDisplay: true,
+                allowScreenControl: true,
+                desktopUnavailableReason: null,
+              },
+            },
+            routingSession: {
+              prime: async () => ({
+                kind: "selfhosted",
+                sandboxId: machineId,
+                providerInstanceId: "placement-1",
+                session: {
+                  resolveExposedPort: async () => ({
+                    host: "127.0.0.1",
+                    port: controller.port,
+                    tls: false,
+                  }),
+                },
+              }),
+            },
+            trackMachineControllerRequest: channel.machineControllerTracker(
+              async (request) => await request(() => {}),
+              failures,
+            ),
+          });
+        } catch (error) {
+          attributed =
+            error instanceof BrowserControlRequestError &&
+            error.status === 503 &&
+            error.error.code === "resource_unavailable" &&
+            failures.has(error);
+          throw error;
+        }
+      },
+    }));
+    try {
+      const response = await app().request(
+        `https://api.example.test/v1/workspaces/${workspaceId}/computer-sessions/${computerSessionId}/targets`,
+      );
+      expect(response.status).toBe(503);
+      expect(attributed).toBe(true);
+    } finally {
+      mock.module("../src/sandbox/channel-a", () => ({ ...channel, withChannelARead: original }));
+    }
+  });
+
   test("an invalid action body names the rejected field", async () => {
     const instance = app();
     const response = await input(instance, "frame-painted-l");

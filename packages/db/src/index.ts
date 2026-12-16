@@ -92630,13 +92630,70 @@ async function nextSessionAttemptAwaitingQuiescence(
   workspaceId: string,
   sessionId: string,
   writerMode: "physical" | "inference" = "physical",
-  excludeAttemptId?: string,
+  settling?: TurnEndSettlingAttempt,
 ): Promise<{
   attemptId: string;
 } | null> {
   if (!(await sessionMayHaveClosedAttemptAwaitingQuiescence(db, { workspaceId, sessionId }))) {
     return null;
   }
+  // The attempt's own outcome-unknown writes its quiesced release settles
+  // (`releaseLeaseHolder` with `workspaceWritersQuiesced`).
+  const ownTurnWriteSettledAtRelease = settling?.ownTurnWritesSettleIn
+    ? (admission: SQL) => sql`(${admission}.actor_kind = 'turn'
+        and ${admission}.holder_kind = 'turn'
+        and ${admission}.holder_id = ${`turn-attempt:${settling.attemptId}`}
+        and ${admission}.sandbox_group_id = ${settling.ownTurnWritesSettleIn}
+        and ${admission}.provider_outcome is null)`
+    : undefined;
+  // The settling attempt's open processes are closed with its tools after
+  // the turn-end review; only what that close does not settle holds it: an
+  // admission of its own still unsettled (an unknown provider outcome its
+  // release does not settle) or a settled interruption still owing its
+  // receipt. After the close (`strict`) its writers all count, except what
+  // its release settles.
+  const settlingExclusion =
+    settling && settling.writers === "settling"
+      ? sql`(${schema.sessionTurnAttempts.id} <> ${settling.attemptId} or exists (
+          select 1 from sandbox_workspace_mutation_admissions admission
+          where admission.workspace_id = ${workspaceId}
+            and admission.session_id = ${sessionId}
+            and admission.settled_at is null
+            and admission.attempt_id = ${settling.attemptId}
+            and admission.actor_kind <> 'process'
+            ${ownTurnWriteSettledAtRelease ? sql`and not ${ownTurnWriteSettledAtRelease(sql`admission`)}` : sql``}
+            and not exists (
+              select 1 from sandbox_retained_processes process
+              where process.workspace_id = ${workspaceId}
+                and process.session_id = ${sessionId}
+                and process.parent_admission_id = admission.id
+                and (process.state = 'active' or exists (
+                  select 1 from session_background_commands command
+                  where command.retained_process_id = process.id
+                    and command.state in ('running', 'stopping')
+                ))
+            )
+        ) or exists (
+          select 1 from session_attempt_interruptions interruption
+          where interruption.workspace_id = ${workspaceId}
+            and interruption.session_id = ${sessionId}
+            and interruption.attempt_id = ${settling.attemptId}
+            and interruption.state in ('settled', 'rejected_stale')
+        ))`
+      : settling && ownTurnWriteSettledAtRelease
+        ? sql`(${schema.sessionTurnAttempts.id} <> ${settling.attemptId}
+            or ${schema.sessionTurnAttempts.outcome} = 'interrupted_recoverable'
+            or ${sessionAttemptPendingWritersSql(sql`${schema.sessionTurnAttempts}`, writerMode, {
+              ignoreAdmission: ownTurnWriteSettledAtRelease,
+            })}
+            or exists (
+              select 1 from session_attempt_interruptions interruption
+              where interruption.workspace_id = ${workspaceId}
+                and interruption.session_id = ${sessionId}
+                and interruption.attempt_id = ${settling.attemptId}
+                and interruption.state in ('settled', 'rejected_stale')
+            ))`
+        : undefined;
   const [row] = await db
     .select({
       attemptId: schema.sessionTurnAttempts.id,
@@ -92648,7 +92705,7 @@ async function nextSessionAttemptAwaitingQuiescence(
         eq(schema.sessionTurnAttempts.sessionId, sessionId),
         eq(schema.sessionTurnAttempts.state, "closed"),
         isNull(schema.sessionTurnAttempts.quiescedAt),
-        excludeAttemptId ? ne(schema.sessionTurnAttempts.id, excludeAttemptId) : undefined,
+        settlingExclusion,
         // Only rows that can satisfy the predicate below; without this every
         // closed attempt in the session's history runs its subqueries.
         sql`${schema.sessionTurnAttempts.id} in ${sessionQuiescenceCandidateAttemptIdsSql({
@@ -93001,19 +93058,46 @@ export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek, nowMs = Date.no
 }
 
 /**
- * What may start this session's next turn besides `turnId`, as a fingerprint
- * that changes when it does: other unfinished turns, pending machine input,
- * a turn still open (waiting on a person or recovering), a passed wait
- * deadline or a compaction request. The event cursor joins the fingerprint so
- * an answer to the open turn is seen at once. Null when none of these holds.
- * One statement over the session row, the queue and pending-update indexes.
+ * The attempt whose turn just settled while its finalization still runs, and
+ * which of its writers a peek ignores (`peekSessionWork`): `settling` before
+ * finalization closes the attempt's tools, `strict` after.
+ * `ownTurnWritesSettleIn`, a sandbox group, says the attempt's quiesced
+ * release will settle its own outcome-unknown writes on that group (its
+ * writer drain covers them), so they do not hold the next turn either.
+ */
+export type TurnEndSettlingAttempt = {
+  attemptId: string;
+  writers: "settling" | "strict";
+  ownTurnWritesSettleIn?: string;
+};
+
+type TurnEndWaiting = {
+  /** Changes when what may start a turn changes. */
+  structural: string;
+  /** The event cursor while a turn is open (an answer to it), else null. */
+  events: string | null;
+  goalArmed: boolean;
+  /** Nothing but an armed goal continuation may start a turn. */
+  goalOnly: boolean;
+  /** Nothing but a compaction request may start a turn. */
+  compactionOnly: boolean;
+};
+
+/**
+ * What may start this session's next turn besides `turnId`: other unfinished
+ * turns, pending machine input, a turn still open (waiting on a person or
+ * recovering), a passed wait deadline the wait's deciding turn still owns (a
+ * superseded wait is cleared, not timed out), a compaction request or, with
+ * `goal`, an armed goal continuation. Null when none of these holds. One
+ * statement over the session row, the queue and pending-update indexes.
  */
 async function sessionInputWaitingBesideTurn(
   db: Database,
   workspaceId: string,
   sessionId: string,
   turnId: string,
-): Promise<string | null> {
+  options: { goal: boolean },
+): Promise<TurnEndWaiting | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb.execute<{
       turns: number | string;
@@ -93022,6 +93106,7 @@ async function sessionInputWaitingBesideTurn(
       open_turn: boolean;
       wait_due: boolean;
       compact: boolean;
+      goal_armed: boolean;
       sequence: number | string | null;
     }>(sql`select
       (select count(*) from ${schema.sessionTurns}
@@ -93032,13 +93117,42 @@ async function sessionInputWaitingBesideTurn(
       pending.updates,
       pending.newest,
       ${schema.sessions.activeTurnId} is not null as open_turn,
-      coalesce(${schema.sessions.inputWaitTurnId} is not null
-        and ${schema.sessions.inputWaitUntil} <= now(), false) as wait_due,
+      case when ${schema.sessions.inputWaitTurnId} is not null
+          and ${schema.sessions.inputWaitUntil} <= now()
+        then coalesce(${schema.sessions.inputWaitTurnId} = (
+          select deciding.id from ${schema.sessionTurns} deciding
+          where deciding.workspace_id = ${workspaceId} and deciding.session_id = ${sessionId}
+            and deciding.finished_at is not null
+            and ${sessionInputWaitDecidingTurnSql(
+              {
+                id: sql`deciding.id`,
+                source: sql`deciding.source`,
+                workspaceId: sql`deciding.workspace_id`,
+                sessionId: sql`deciding.session_id`,
+                finishedAt: sql`deciding.finished_at`,
+                metadata: sql`deciding.metadata`,
+              },
+              sql`${schema.sessions.inputWaitTurnId}`,
+            )}
+          order by deciding.finished_at desc, deciding.position desc, deciding.created_at desc
+          limit 1
+        ), false)
+        else false end as wait_due,
       ${schema.sessions.compactRequested} as compact,
-      (select ${schema.sessionEventCursors.lastSequence} from ${schema.sessionEventCursors}
-        where ${schema.sessionEventCursors.accountId} = ${schema.sessions.accountId}
-          and ${schema.sessionEventCursors.workspaceId} = ${workspaceId}
-          and ${schema.sessionEventCursors.sessionId} = ${sessionId}) as sequence
+      ${
+        options.goal
+          ? sql`exists (select 1 from ${schema.sessionGoals} goal
+              where goal.workspace_id = ${workspaceId} and goal.session_id = ${sessionId}
+                and goal.status = 'active'
+                and goal.continuation_wake_revision > goal.continuation_observed_revision)`
+          : sql`false`
+      } as goal_armed,
+      case when ${schema.sessions.activeTurnId} is not null then
+        (select ${schema.sessionEventCursors.lastSequence} from ${schema.sessionEventCursors}
+          where ${schema.sessionEventCursors.accountId} = ${schema.sessions.accountId}
+            and ${schema.sessionEventCursors.workspaceId} = ${workspaceId}
+            and ${schema.sessionEventCursors.sessionId} = ${sessionId})
+      end as sequence
       from ${schema.sessions}
       cross join (select count(*) as updates, max(${schema.sessionSystemUpdates.createdAt}) as newest
         from ${schema.sessionSystemUpdates}
@@ -93050,65 +93164,161 @@ async function sessionInputWaitingBesideTurn(
     if (!row) return null;
     const turns = Number(row.turns);
     const updates = Number(row.updates);
-    if (turns === 0 && updates === 0 && !row.open_turn && !row.wait_due && !row.compact) {
-      return null;
-    }
+    const besideGoal = turns > 0 || updates > 0 || row.open_turn || row.wait_due || row.compact;
+    if (!besideGoal && !row.goal_armed) return null;
     const newest = row.newest instanceof Date ? row.newest.toISOString() : String(row.newest);
-    return [turns, updates, newest, row.open_turn, row.wait_due, row.compact, row.sequence].join(
-      ":",
-    );
+    return {
+      structural: [
+        turns,
+        updates,
+        newest,
+        row.open_turn,
+        row.wait_due,
+        row.compact,
+        row.goal_armed,
+      ].join(":"),
+      events: row.sequence === null ? null : String(row.sequence),
+      goalArmed: row.goal_armed,
+      goalOnly: !besideGoal,
+      compactionOnly:
+        row.compact &&
+        turns === 0 &&
+        updates === 0 &&
+        !row.open_turn &&
+        !row.wait_due &&
+        !row.goal_armed,
+    };
   });
 }
 
 /**
- * A probe for the turn-end review work (the workspace capture) of
- * `settling.attemptId`:
- * true when the session peek would start the next turn (`peekSessionWork`,
- * `sessionWorkPeekStartsTurn`), so the review does not delay ready work and
- * does not give way to input that will only wait. The settling attempt's own
- * pending quiescence receipt is ignored: finalization commits it after the
- * review. A goal continuation is armed at settlement but materialized (and
- * possibly paced) only after the turn activity returns, so the probe does not
- * yield to it yet. The probe is polled while the review runs: one
+ * The session workflow's goal step (`maybeContinueGoal`), run from turn-end
+ * review work when only an armed goal continuation is left, so its next turn
+ * does not wait for that work. The step is the workflow's own: when it later
+ * runs again it finds the continuation already materialized. Paced
+ * (`deferred`) it is not run again before its deadline; once it decided
+ * nothing (none, paused) or failed it is not run again by this review.
+ */
+export type TurnEndGoalContinuation = {
+  due: (nowMs: number) => boolean;
+  /** True when the step materialized a continuation (or found one queued). */
+  run: () => Promise<boolean>;
+};
+
+export function createTurnEndGoalContinuation(
+  step: () => Promise<{ action: string; notBefore?: Date | string | null }>,
+  onError?: (error: unknown) => void,
+): TurnEndGoalContinuation {
+  let retryAt = 0;
+  return {
+    due: (nowMs) => nowMs >= retryAt,
+    run: async () => {
+      try {
+        const result = await step();
+        if (result.action === "continue") {
+          retryAt = 0;
+          return true;
+        }
+        if (result.action === "queue") {
+          // Work beside the goal holds it; the peek sees that work itself.
+          retryAt = Date.now() + 2_000;
+          return true;
+        }
+        const notBefore =
+          result.action === "deferred" && result.notBefore
+            ? new Date(result.notBefore).getTime()
+            : Number.NaN;
+        retryAt = Number.isFinite(notBefore) ? notBefore : Number.POSITIVE_INFINITY;
+        return false;
+      } catch (error) {
+        retryAt = Number.POSITIVE_INFINITY;
+        onError?.(error);
+        return false;
+      }
+    },
+  };
+}
+
+/**
+ * A probe for the turn-end work (workspace capture, recovery snapshot) of
+ * `settling.attemptId`: true when the session peek would start the next turn
+ * (`peekSessionWork`, `sessionWorkPeekStartsTurn`), so the work does not
+ * delay ready work and does not give way to input that will only wait.
+ * `writers` says which of the attempt's writers the peek ignores
+ * (`TurnEndSettlingAttempt`). With `goal`, an armed goal continuation is
+ * materialized here once the peek finds nothing else to do
+ * (`TurnEndGoalContinuation`). The probe is polled while the work runs: one
  * indexed statement reads what may start a turn, and only then does the full
  * peek run, again when that changes or after `recheckMs` (the peek also
- * follows the clock: holds, retry backoff). A remembered approval wait is
- * judged against the clock on every poll, so its deadline is seen at once.
+ * follows the clock: holds, retry backoff). New events matter only while a
+ * turn is open (an answer to it) and re-peek at most every `eventCoalesceMs`.
+ * A remembered approval wait is judged against the clock on every poll, so
+ * its deadline is seen at once. With `compaction: false` a compaction request
+ * alone does not count: that turn compacts the context without the sandbox.
  */
 export function createTurnEndNextTurnProbe(
   db: Database,
   workspaceId: string,
   sessionId: string,
   settling: { turnId: string; attemptId: string },
-  options: { recheckMs?: number } = {},
+  options: {
+    recheckMs?: number;
+    eventCoalesceMs?: number;
+    writers?: TurnEndSettlingAttempt["writers"];
+    ownTurnWritesSettleIn?: string;
+    goal?: TurnEndGoalContinuation;
+    compaction?: boolean;
+  } = {},
 ): () => Promise<boolean> {
   const recheckMs = options.recheckMs ?? 2_000;
-  let last: { waiting: string; at: number; peek: SessionWorkPeek } | null = null;
+  const eventCoalesceMs = options.eventCoalesceMs ?? 500;
+  const goal = options.goal;
+  const target: TurnEndSettlingAttempt = {
+    attemptId: settling.attemptId,
+    writers: options.writers ?? "settling",
+    ...(options.ownTurnWritesSettleIn
+      ? { ownTurnWritesSettleIn: options.ownTurnWritesSettleIn }
+      : {}),
+  };
+  const peek = async () =>
+    await peekSessionWork(db, workspaceId, sessionId, false, undefined, target);
+  let last: {
+    structural: string;
+    events: string | null;
+    at: number;
+    peek: SessionWorkPeek;
+  } | null = null;
   return async () => {
     const waiting = await sessionInputWaitingBesideTurn(
       db,
       workspaceId,
       sessionId,
       settling.turnId,
+      { goal: goal !== undefined },
     );
-    if (waiting === null) {
+    const at = Date.now();
+    if (
+      waiting === null ||
+      (waiting.goalOnly && !goal?.due(at)) ||
+      (waiting.compactionOnly && options.compaction === false)
+    ) {
       last = null;
       return false;
     }
-    const at = Date.now();
-    if (last && last.waiting === waiting && at - last.at < recheckMs) {
+    if (
+      last &&
+      last.structural === waiting.structural &&
+      at - last.at < recheckMs &&
+      (last.events === waiting.events || at - last.at < eventCoalesceMs)
+    ) {
       return sessionWorkPeekStartsTurn(last.peek, at);
     }
-    const peek = await peekSessionWork(
-      db,
-      workspaceId,
-      sessionId,
-      false,
-      undefined,
-      settling.attemptId,
-    );
-    last = { waiting, at, peek };
-    return sessionWorkPeekStartsTurn(peek, Date.now());
+    let observed = await peek();
+    if (observed.kind === "idle" && waiting.goalArmed && goal?.due(Date.now())) {
+      if (await goal.run()) observed = await peek();
+    }
+    last = { structural: waiting.structural, events: waiting.events, at, peek: observed };
+    return sessionWorkPeekStartsTurn(observed, Date.now());
   };
 }
 
@@ -93526,13 +93736,19 @@ export async function peekSessionWork(
   /**
    * The attempt whose turn just settled and whose finalization is still
    * running (turn-end review work). Peek as the session workflow will once
-   * that work is done: the attempt's quiescence receipt is committed only
-   * after it, so the attempt does not count as awaiting quiescence, and a
-   * wait a later turn superseded counts as cleared, as the workflow settles
-   * it before it peeks again.
+   * that work is done: a wait a later turn superseded counts as cleared, as
+   * the workflow settles it before it peeks again. With `writers: "settling"`
+   * (a bare attempt id) the attempt's open processes, which finalization
+   * closes with its tools, do not count as awaiting quiescence; with
+   * `"strict"` (after that close) nothing of the attempt is excluded.
    */
-  settlingAttemptId?: string,
+  settlingAttempt?: string | TurnEndSettlingAttempt,
 ): Promise<SessionWorkPeek> {
+  const settling: TurnEndSettlingAttempt | undefined =
+    typeof settlingAttempt === "string"
+      ? { attemptId: settlingAttempt, writers: "settling" }
+      : settlingAttempt;
+  const settlingAttemptId = settling?.attemptId;
   const observe = async (scopedDb: Database): Promise<SessionWorkPeek> => {
     // An observer cannot distinguish absent rows from rows hidden by RLS.
     // Do not infer deletion or settle business state from either condition.
@@ -93669,7 +93885,7 @@ export async function peekSessionWork(
       workspaceId,
       sessionId,
       "inference",
-      settlingAttemptId,
+      settling,
     );
     if (awaitingQuiescence) {
       return {
@@ -96458,6 +96674,87 @@ export async function settleSessionIdleWithParentOutbox(
         events,
       } as const;
     });
+  });
+}
+
+/**
+ * A child's idle result can be settled at its turn's end, before that turn's
+ * finalization appends its last events (the workspace revision it captured).
+ * Those events move the episode key (`settleSessionIdleWithParentOutbox`), so
+ * the workflow's own idle settlement would report the same episode again.
+ * Move the row to the key that settlement now computes; it then finds the
+ * row and sends nothing more. Returns the new key, or null when there was
+ * nothing to move (same key, no such row, or the new key already taken).
+ */
+export async function moveChildIdleResultToCurrentEpisode(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  episodeKey: string,
+): Promise<string | null> {
+  const persistence = {
+    stage: "session_lifecycle_outbox.move_idle_episode",
+    eventTypes: ["child_terminal_result"],
+    maxAttempts: 3,
+  };
+  return await retrySessionActivityRls(db, workspaceId, persistence, async (scopedDb) => {
+    return await scopedDb.transaction(async (tx) => {
+      const [{ episodeSequence } = { episodeSequence: 0 }] = await tx
+        .select({
+          episodeSequence: sql<number>`coalesce(max(${schema.sessionEvents.sequence}), 0)::int`,
+        })
+        .from(schema.sessionEvents)
+        .where(
+          and(
+            eq(schema.sessionEvents.workspaceId, workspaceId),
+            eq(schema.sessionEvents.sessionId, sessionId),
+            ne(schema.sessionEvents.type, "session.status.changed"),
+          ),
+        );
+      const currentKey = String(Number(episodeSequence));
+      if (currentKey === episodeKey) return null;
+      const from = `child-completion:${sessionId}:${episodeKey}`;
+      const to = `child-completion:${sessionId}:${currentKey}`;
+      const moved = await tx
+        .update(schema.sessionSystemUpdateOutbox)
+        .set({ dedupeKey: to })
+        .where(
+          and(
+            eq(schema.sessionSystemUpdateOutbox.workspaceId, workspaceId),
+            eq(schema.sessionSystemUpdateOutbox.sourceSessionId, sessionId),
+            eq(schema.sessionSystemUpdateOutbox.dedupeKey, from),
+            sql`not exists (
+              select 1 from ${schema.sessionSystemUpdateOutbox} taken
+              where taken.workspace_id = ${workspaceId} and taken.dedupe_key = ${to}
+            )`,
+          ),
+        )
+        .returning({ id: schema.sessionSystemUpdateOutbox.id });
+      return moved.length > 0 ? currentKey : null;
+    });
+  });
+}
+
+/** The session's parent (null for a top-level or absent session) and the
+ * turn whose input wait it still holds, if any. */
+export async function sessionParentAndInputWait(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<{ parentSessionId: string | null; inputWaitTurnId: string | null }> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({
+        parentSessionId: schema.sessions.parentSessionId,
+        inputWaitTurnId: schema.sessions.inputWaitTurnId,
+      })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+      .limit(1);
+    return {
+      parentSessionId: row?.parentSessionId ?? null,
+      inputWaitTurnId: row?.inputWaitTurnId ?? null,
+    };
   });
 }
 
