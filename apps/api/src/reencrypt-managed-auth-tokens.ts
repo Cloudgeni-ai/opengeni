@@ -29,6 +29,7 @@ export async function runReencryptManagedAuthTokens(
   const settings = getSettings();
   const searchPath = dbSearchPath(settings);
   const client: DbClient = createDb(settings.databaseUrl, {
+    serviceName: "reencrypt-managed-auth-tokens",
     ...(searchPath ? { searchPath } : {}),
     rlsStrategy: settings.rlsStrategy,
     max: 2,

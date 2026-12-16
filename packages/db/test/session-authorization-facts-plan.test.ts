@@ -12,7 +12,7 @@ import {
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectRls,
 } from "../src";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 
 let shared: SharedTestDatabase;
 let driver: postgres.Sql;
@@ -24,7 +24,7 @@ beforeAll(async () => {
   driver = postgres(shared.appUrl, {
     max: 1,
     prepare: false,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
   });
   db = drizzle(driver, { schema });
   registerDbBinding(db, { rlsStrategy: "force" });

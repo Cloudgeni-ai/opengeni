@@ -1,5 +1,6 @@
 export * from "./orchestrator-jobs";
 export * from "./billing-credit-notifications";
+export * from "./application-name";
 export {
   agentRepositoriesToAttach,
   agentRepositoryAllowKey,

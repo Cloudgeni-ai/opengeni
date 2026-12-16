@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
+import { databaseServiceName, plainApplicationName } from "./application-name";
 import {
   assertSandboxBackendNotRetired,
   assertUpgradeWorkloadsSandboxBackendNotRetired,
@@ -666,6 +667,11 @@ export async function migrate(
   const sql = postgres(databaseUrl, {
     max: 1,
     ...databaseBootConnectOptions(databaseUrl),
+    // Named but without the writer receipt: migrations set their own
+    // transaction-local markers where a backfill needs one.
+    connection: {
+      application_name: plainApplicationName(databaseServiceName("opengeni"), "migrate"),
+    },
   });
   try {
     // Serialize concurrent migrate() runs; the session-level lock is released
@@ -859,6 +865,9 @@ export async function planMigrations(
   const sql = postgres(databaseUrl, {
     max: 1,
     ...databaseBootConnectOptions(databaseUrl),
+    connection: {
+      application_name: plainApplicationName(databaseServiceName("opengeni"), "migrate"),
+    },
   });
   let applied: Set<string>;
   try {

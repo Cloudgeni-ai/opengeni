@@ -4,10 +4,8 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { MEANINGFUL_SESSION_EVENT_TYPES } from "../src/session-meaningful-events";
-import {
-  LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
-  toPostgresLosslessJson,
-} from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
+import { toPostgresLosslessJson } from "../src/lossless-json";
 import * as schema from "../src/schema";
 import {
   acknowledgeConsumedChildEvents,
@@ -500,7 +498,7 @@ describe("child read acknowledgment on parent consumption", () => {
     await shared.admin`analyze session_events`;
     const connection = postgres(shared.appUrl, {
       max: 1,
-      connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+      connection: { application_name: writerApplicationName("test") },
     });
     const lookups: string[] = [];
     const generic = drizzle(connection, {

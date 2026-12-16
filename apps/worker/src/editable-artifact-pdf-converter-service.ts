@@ -66,6 +66,7 @@ export function startEditableArtifactPdfConverter(
     }
     const searchPath = dbSearchPath(settings);
     client = createDb(databaseUrl, {
+      serviceName: "artifact-pdf-converter",
       ...(searchPath ? { searchPath } : {}),
       ...(settings.rlsStrategy ? { rlsStrategy: settings.rlsStrategy } : {}),
       ...databasePoolOptions(settings),
