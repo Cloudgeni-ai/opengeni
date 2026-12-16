@@ -49,12 +49,22 @@ const SIGN_IN_MARKER_NAME = "opengeni-sign-in";
  * CLI releases before 2.30 kept the service principal secret. Settings
  * (`config`), extensions and logs are not sign-in state.
  */
-const AZURE_CLI_SIGN_IN_FILES: readonly string[] = [
+/** The stores that name the service principal a sign-in belongs to. */
+const AZURE_CLI_SERVICE_PRINCIPAL_STORES: readonly string[] = [
   "service_principal_entries.json",
   "accessTokens.json",
+];
+
+/** The sign-in files that do not say whose sign-in it is. */
+const AZURE_CLI_SIGN_IN_CACHES: readonly string[] = [
   "msal_token_cache.json",
   "msal_http_cache.bin",
   "azureProfile.json",
+];
+
+const AZURE_CLI_SIGN_IN_FILES: readonly string[] = [
+  ...AZURE_CLI_SERVICE_PRINCIPAL_STORES,
+  ...AZURE_CLI_SIGN_IN_CACHES,
 ];
 
 /**
@@ -354,18 +364,24 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
  * again.
  */
 function legacyWorkspaceSignInCleanupLines(): string[] {
-  const files = AZURE_CLI_SIGN_IN_FILES.map((name) => `"$azure_legacy_dir/${name}"`).join(" ");
+  const paths = (names: readonly string[]) =>
+    names.map((name) => `"$azure_legacy_dir/${name}"`).join(" ");
+  const notRemoved = `{ echo "Could not remove the earlier Azure CLI sign-in from $azure_legacy_dir; it is still in the workspace" >&2; exit ${AZURE_CLI_SIGN_IN_REFUSAL.earlierSignInNotRemoved}; }`;
   const names = AZURE_CLI_SIGN_IN_FILES.map((name) => `-name ${shellQuote(name)}`).join(" -o ");
   return [
     "azure_home_is_workspace=0",
-    'if [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(pwd -P)" ]; then azure_home_is_workspace=1; fi',
+    'if [ "$(cd -P "$HOME" 2>/dev/null && pwd -P)" = "$(pwd -P)" ]; then azure_home_is_workspace=1; fi',
     'azure_legacy_dir="$HOME/.azure"',
     'if [ "$azure_home_is_workspace" = 1 ] && [ "${AZURE_CONFIG_DIR:-}" != "$azure_legacy_dir" ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && { grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/service_principal_entries.json" 2>/dev/null || grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/accessTokens.json" 2>/dev/null; }; then',
     // A `find` that fails prints nothing, and the files are then removed.
     `  if [ -z "$(find "$azure_legacy_dir" -maxdepth 1 -type f \\( ${names} \\) -mmin -${LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES} 2>/dev/null)" ]; then`,
     // A failure here leaves the secret in the workspace and its archives, so
-    // it fails the hook visibly instead of only writing to stderr.
-    `    rm -f -- ${files} || { echo "Could not remove the earlier Azure CLI sign-in from $azure_legacy_dir; it is still in the workspace" >&2; exit ${AZURE_CLI_SIGN_IN_REFUSAL.earlierSignInNotRemoved}; }`,
+    // it fails the hook visibly instead of only writing to stderr. The
+    // service principal stores go last: they are how this sign-in is
+    // recognized, so a cleanup that stopped part-way is found and finished
+    // at a later turn.
+    `    rm -f -- ${paths(AZURE_CLI_SIGN_IN_CACHES)} || ${notRemoved}`,
+    `    rm -f -- ${paths(AZURE_CLI_SERVICE_PRINCIPAL_STORES)} || ${notRemoved}`,
     "  fi",
     "fi",
   ];
@@ -398,7 +414,9 @@ function selectedDirectoryOutsideWorkspaceLines(): string[] {
     '  azure_selected_rest="/${azure_selected##*/}$azure_selected_rest"',
     '  azure_selected="${azure_selected%/*}"',
     "done",
-    'azure_selected="$(cd "${azure_selected:-/}" 2>/dev/null && pwd -P)"',
+    // `cd -P`: a plain `cd` resolves `..` in the text before following links,
+    // which is not how the file system, and so the Azure CLI, reads the path.
+    'azure_selected="$(cd -P "${azure_selected:-/}" 2>/dev/null && pwd -P)"',
     'case "$azure_selected_rest/" in */../*) azure_selected= ;; esac',
     'if [ -z "$azure_selected" ]; then',
     `  ${refuse("cannot be checked against the workspace, which is saved")}`,

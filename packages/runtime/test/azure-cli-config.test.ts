@@ -406,6 +406,10 @@ describe("Azure CLI sign-in directory", () => {
       // An existing directory in the workspace, reached through that link.
       mkdirSync(join(workspace, "existing"));
       expect(refused(join(root, "link", "existing"))).toContain("is inside the workspace");
+      // Through a link and then `..`: the file system follows the link
+      // first, so this is the workspace, though its text reads as outside.
+      symlinkSync(join(workspace, "existing"), join(root, "into-existing"));
+      expect(refused(`${root}/into-existing/../azure`)).toContain("is inside the workspace");
       // A path that is not absolute follows each command's directory.
       expect(refused(".azure")).toContain("is not an absolute path");
       // `..` after a directory that does not exist yet cannot be resolved.
@@ -417,6 +421,29 @@ describe("Azure CLI sign-in directory", () => {
       );
       expect(azCalls()).toEqual([]);
       expect(existsSync(join(workspace, "azure"))).toBe(false);
+    });
+
+    test("a cleanup that stopped part-way is recognized and finished at a later turn", () => {
+      const legacy = writeLegacySignIn();
+      // One file that cannot be removed: `rm -f` does not remove a directory.
+      const stuck = join(legacy, "msal_http_cache.bin");
+      rmSync(stuck);
+      mkdirSync(stuck);
+      const first = run(loginCommand());
+      expect(first.status).toBe(AZURE_CLI_SIGN_IN_REFUSAL.earlierSignInNotRemoved);
+      expect(first.output).toContain("Could not remove the earlier Azure CLI sign-in");
+      // The store that names the service principal is still there, so the
+      // next turn recognizes the sign-in again.
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(false);
+      expect(azCalls()).toEqual([]);
+      rmSync(stuck, { recursive: true });
+      writeFileSync(stuck, "cache");
+      backdate(legacy);
+      expect(run(loginCommand()).status).toBe(0);
+      for (const name of LEGACY_SIGN_IN_FILES) {
+        expect(existsSync(join(legacy, name))).toBe(false);
+      }
     });
 
     test("keeps a sign-in that was written recently, and removes it once it is old", () => {
