@@ -111,6 +111,17 @@ export type DocumentChunker = {
   chunk: (parsed: ParsedDocument, file: FileAsset) => DocumentChunk[];
 };
 
+/** How one embedding call is sent. */
+export type DocumentEmbedOptions = {
+  /**
+   * False sends each request to the provider exactly once: the client does not
+   * try again after a rate limit, a server error, a timeout or a dropped
+   * connection. For a caller whose own queue owns when to retry and how much
+   * it may send, such as Knowledge indexing. Default: the client's retries.
+   */
+  retry?: boolean;
+};
+
 export type DocumentEmbedder = {
   model: string;
   dimensions: number;
@@ -131,7 +142,7 @@ export type DocumentEmbedder = {
    * embedder.
    */
   readonly endpoint?: string;
-  embedMany: (texts: string[]) => Promise<number[][]>;
+  embedMany: (texts: string[], options?: DocumentEmbedOptions) => Promise<number[][]>;
   embedQuery: (text: string) => Promise<number[]>;
 };
 
@@ -469,14 +480,18 @@ export class OpenAIEmbeddingProvider implements DocumentEmbedder {
     return Boolean(this.signIn.credential);
   }
 
-  async embedMany(texts: string[]): Promise<number[][]> {
+  async embedMany(texts: string[], options?: DocumentEmbedOptions): Promise<number[][]> {
     if (texts.length === 0) return [];
     const out: number[][] = [];
     for (let start = 0; start < texts.length; start += 64) {
       const batch = texts.slice(start, start + 64);
       const client = await this.openai();
       const response = await client.embeddings
-        .create({ model: this.model, input: batch, dimensions: this.dimensions })
+        .create(
+          { model: this.model, input: batch, dimensions: this.dimensions },
+          // One HTTP attempt; without it the client retries on its own clock.
+          options?.retry === false ? { maxRetries: 0 } : undefined,
+        )
         .catch((error: unknown) => {
           this.signIn.rejected(error);
           throw error;

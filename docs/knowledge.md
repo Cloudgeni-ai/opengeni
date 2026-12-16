@@ -82,9 +82,13 @@ EU residency, the publication guard). A job with more chunks goes back to the
 queue due now, so the next round's claim decides again whose turn it is. The
 pass keeps starting rounds until a claim finds nothing due or its time budget is
 spent. Before every round, the first included, it waits until the configured
-chunk rate allows a whole round; the allowance is counted from the wall clock
-inside the pass's own lifetime, so the rate holds across passes and control
-workers without stored state, as long as one pass runs at a time. It ends early
+chunk rate allows a whole round, and each request's chunks are taken from that
+allowance when the request is sent. The allowance is counted from the wall
+clock inside the pass's own lifetime, so the rate holds across passes and
+control workers without stored state, as long as one pass runs at a time (the
+exact bound is in [deployment](deployment.md#knowledge-indexing-throughput)).
+An indexing request is sent once: the provider client does not retry it, the
+job's backoff does. It ends early
 when a round embedded nothing, when an embedding request failed, when the rate
 allows no further round within its budget, or when the worker shuts down; no
 lease is held between rounds or during a wait.

@@ -1,10 +1,16 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import type { Settings } from "@opengeni/config";
 import { createDb, saveKnowledgeEntry, type KnowledgeContext } from "@opengeni/db";
-import { knowledgeIndexChunks, type DocumentServices } from "@opengeni/documents";
+import {
+  knowledgeIndexChunks,
+  OpenAIEmbeddingProvider,
+  type DocumentServices,
+} from "@opengeni/documents";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   createKnowledgeIndexingActivities,
+  knowledgeIndexAllowance,
+  knowledgeIndexPacing,
   type KnowledgeIndexingActivityOptions,
 } from "../src/activities/knowledge-indexing";
 import type { ControlActivityServices } from "../src/activities/types";
@@ -72,13 +78,17 @@ function harness(
   settings: Partial<Settings>,
   options: {
     embedMany?: (texts: string[]) => Promise<number[][]>;
+    /** A whole embedder in place of the recording one. */
+    embedder?: DocumentServices["embedder"];
+    /** Runs right after each claim of a round, before any of its jobs is read. */
+    afterClaim?: () => void;
     activity?: KnowledgeIndexingActivityOptions;
   } = {},
 ) {
   const requests: number[] = [];
   const metrics: Metric[] = [];
   const warnings: Array<Record<string, unknown>> = [];
-  const embedder: DocumentServices["embedder"] = {
+  const embedder: DocumentServices["embedder"] = options.embedder ?? {
     model: "knowledge-index-pass-test",
     dimensions: 3,
     embedQuery: async () => [1, 0, 0],
@@ -95,7 +105,12 @@ function harness(
         observability: {
           warn: (_message: string, fields: Record<string, unknown>) => warnings.push(fields),
           incrementCounter: (metric: Metric) => metrics.push(metric),
-          setGauge: (metric: Metric) => metrics.push(metric),
+          setGauge: (metric: Metric) => {
+            metrics.push(metric);
+            // The pass reports the backlog age once per claim, straight after it.
+            if (metric.name === "opengeni_knowledge_index_oldest_due_wait_seconds")
+              options.afterClaim?.();
+          },
         },
       }) as unknown as ControlActivityServices,
     async () => ({ embedder }) as DocumentServices,
@@ -296,6 +311,226 @@ for (const budget of [180_000, 0]) {
     expect(ends).toEqual(["budget", "budget", "budget", "budget"]);
   }, 180_000);
 }
+
+/** The most chunks sent in any 60 seconds that start at one of the requests. */
+function busiestMinute(sent: Array<{ at: number; chunks: number }>): number {
+  return Math.max(
+    0,
+    ...sent.map((from) =>
+      sent
+        .filter((request) => request.at >= from.at && request.at < from.at + 60_000)
+        .reduce((sum, request) => sum + request.chunks, 0),
+    ),
+  );
+}
+
+/** A backlog of four organizations, large enough for minutes of the default rate. */
+async function largeBacklog(documents: number) {
+  for (let index = 0; index < 4; index += 1) {
+    const context = await organization(`Large backlog ${index}`);
+    for (let document = 0; document < documents; document += 1)
+      await entry(context, `Depot terms ${document}`, LONG);
+  }
+}
+
+// With the default sizes and rate a round is 128 chunks, so any 60 seconds may
+// hold 1,000 + 128 chunks. The allowance used to keep filling while a round
+// was held but not yet sent, so a slow claim was followed by two rounds back
+// to back: 1,152 chunks in 60 seconds.
+test("a delay between a claim and its first request never bunches two rounds together", async () => {
+  await largeBacklog(18);
+  let clock = 1_700_000_000_123;
+  let claims = 0;
+  const sent: Array<{ at: number; chunks: number }> = [];
+  const { worker } = harness(
+    {},
+    {
+      // The first round's jobs take as long to reach the provider as the
+      // round took to earn: 7.68 seconds.
+      afterClaim: () => {
+        claims += 1;
+        if (claims === 1) clock += 7_680;
+      },
+      embedMany: async (texts) => {
+        sent.push({ at: clock, chunks: texts.length });
+        clock += 20;
+        return texts.map(() => [1, 0, 0]);
+      },
+      activity: {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      },
+    },
+  );
+  await worker.indexKnowledge();
+  const total = sent.reduce((sum, request) => sum + request.chunks, 0);
+  // Minutes of work at the full rate, so the bound is really approached.
+  expect(total).toBeGreaterThan(2_000);
+  expect(busiestMinute(sent)).toBeGreaterThan(1_000);
+  expect(busiestMinute(sent)).toBeLessThanOrEqual(1_000 + 128);
+}, 180_000);
+
+test("delays before later requests, between rounds or inside one, keep every 60 seconds within the bound", async () => {
+  await largeBacklog(18);
+  let clock = 1_700_000_300_457;
+  let claims = 0;
+  let requestsOfRound = 0;
+  const sent: Array<{ at: number; chunks: number }> = [];
+  const afterClaimDelays = new Map([
+    [2, 20_000],
+    [4, 3_000],
+    [5, 45_000],
+    [9, 7_680],
+    [10, 7_680],
+  ]);
+  // Round to [request of that round, how long the request before it took].
+  const slowRequests = new Map([
+    [3, [1, 10_000]],
+    [6, [2, 30_000]],
+    [7, [3, 7_700]],
+    [8, [1, 61_000]],
+  ]);
+  // Three passes one after the other, as the maintenance ticks start them.
+  for (let pass = 0; pass < 3; pass += 1) {
+    const { worker } = harness(
+      {},
+      {
+        afterClaim: () => {
+          claims += 1;
+          requestsOfRound = 0;
+          clock += afterClaimDelays.get(claims) ?? 0;
+        },
+        embedMany: async (texts) => {
+          sent.push({ at: clock, chunks: texts.length });
+          requestsOfRound += 1;
+          const slow = slowRequests.get(claims);
+          clock += slow && slow[0] === requestsOfRound ? slow[1]! : 20;
+          return texts.map(() => [1, 0, 0]);
+        },
+        activity: {
+          now: () => clock,
+          sleep: async (ms) => {
+            clock += ms;
+          },
+        },
+      },
+    );
+    await worker.indexKnowledge();
+    clock += 15_000;
+  }
+  expect(claims).toBeGreaterThan(10);
+  expect(busiestMinute(sent)).toBeLessThanOrEqual(1_000 + 128);
+  // From the first start on, never more is sent than the time that passed allows.
+  let total = 0;
+  for (const request of sent) {
+    total += request.chunks;
+    expect(total).toBeLessThanOrEqual(((request.at - 1_700_000_300_457) * 1_000) / 60_000);
+  }
+}, 180_000);
+
+test("a clock that is set back neither stalls the allowance nor empties it", () => {
+  // Ten chunks a second, rounds of ten chunks.
+  const pacing = knowledgeIndexPacing({
+    jobsPerRound: 1,
+    chunksPerRequest: 10,
+    maxChunksPerMinute: 600,
+  });
+  const allowance = knowledgeIndexAllowance(1_000_000, pacing);
+  expect(allowance.earn(1_000_500)).toBe(5);
+  // Set back by a second and a half: what is held stays, nothing is earned
+  // for the repeated time, and the round is half a second away, not two.
+  expect(allowance.earn(999_000)).toBe(5);
+  expect(allowance.roundAt()).toBe(999_500);
+  expect(allowance.earn(999_499)).toBe(9);
+  expect(allowance.earn(999_500)).toBe(10);
+  // A round is all the pass ever holds, however long it waits.
+  expect(allowance.earn(1_999_500)).toBe(10);
+  allowance.send(1_999_500, 10);
+  expect(allowance.earn(1_999_599)).toBe(0);
+  expect(allowance.earn(1_999_600)).toBe(1);
+});
+
+test("a rate that does not divide the minute allows exactly its chunks in every 60 seconds", () => {
+  const pacing = knowledgeIndexPacing({
+    jobsPerRound: 1,
+    chunksPerRequest: 1,
+    maxChunksPerMinute: 7,
+  });
+  // A pass that sends a chunk the millisecond it holds one.
+  const startedAt = 1_700_000_001_234;
+  const allowance = knowledgeIndexAllowance(startedAt, pacing);
+  const sent: Array<{ at: number; chunks: number }> = [];
+  for (let now = startedAt; now < startedAt + 600_000; now = allowance.roundAt()) {
+    if (allowance.earn(now) < 1) continue;
+    allowance.send(now, 1);
+    sent.push({ at: now, chunks: 1 });
+  }
+  expect(sent).toHaveLength(70);
+  expect(busiestMinute(sent)).toBe(7);
+});
+
+test("an indexing request is sent once: the client does not retry a 429, and the job waits for its backoff", async () => {
+  const attempts: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      attempts.push(new URL(request.url).pathname);
+      return Response.json(
+        { error: { message: "rate limited" } },
+        { status: 429, headers: { "retry-after-ms": "1" } },
+      );
+    },
+  });
+  try {
+    // The provider every remote route uses (OpenAI, Azure OpenAI and any
+    // OpenAI-compatible endpoint differ only in address and sign-in).
+    const embedder = new OpenAIEmbeddingProvider({
+      apiKey: "test-key",
+      baseURL: `http://127.0.0.1:${server.port}/v1`,
+      model: "knowledge-index-retry-test",
+      dimensions: 3,
+    });
+    const context = await organization("Rate limited");
+    const saved = await entry(context, "One note", "A note of one chunk.");
+    let clock = 1_800_000;
+    const { worker, ended, warnings } = harness(
+      // One chunk a minute: a client retry would be a second and third chunk.
+      { knowledgeIndexMaxChunksPerMinute: 1 },
+      {
+        embedder,
+        activity: {
+          now: () => clock,
+          sleep: async (ms) => {
+            clock += ms;
+          },
+        },
+      },
+    );
+    const result = await worker.indexKnowledge();
+    expect(attempts).toEqual(["/v1/embeddings"]);
+    expect(result).toEqual({ completed: 0, advanced: 0, deferred: 1, unavailable: 0 });
+    expect(ended()).toEqual(["provider_failure"]);
+    expect(warnings[0]).toMatchObject({
+      errorCode: "knowledge_index_embedding_failed",
+      status: 429,
+    });
+    // The job is back in the queue behind its own backoff, one attempt counted.
+    expect(await job(saved.revisionId)).toMatchObject({
+      state: "pending",
+      attempts: 1,
+      due: false,
+      vectors: 0,
+    });
+    // A search query through the same embedder keeps the client's retries.
+    attempts.length = 0;
+    await expect(embedder.embedQuery("depot terms")).rejects.toThrow();
+    expect(attempts).toHaveLength(3);
+  } finally {
+    server.stop(true);
+  }
+}, 180_000);
 
 test("a chunk rate below one chunk per job claims fewer jobs instead of exceeding it", async () => {
   const context = await organization("Tiny cap");

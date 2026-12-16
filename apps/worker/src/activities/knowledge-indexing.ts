@@ -162,12 +162,12 @@ type KnowledgeIndexRoundContext = {
   jobsPerRound: number;
   chunksPerRequest: number;
   oldestDueWait: (seconds: number) => void;
+  /** Takes these chunks from the pass's allowance, at the moment they are sent. */
+  sending: (chunks: number) => void;
 };
 
 type KnowledgeIndexRound = {
   claimed: number;
-  /** Chunks this round sent to the embedder, stored or not. */
-  sent: number;
   /** Chunks embedded and committed by this round. */
   embedded: number;
   /** An embedding request failed in this round. */
@@ -180,8 +180,7 @@ export type KnowledgeIndexPacing = {
   chunksPerRequest: number;
   /** The most chunks one round can send: its jobs times its request size. */
   roundChunks: number;
-  /** How long the cap takes to allow one more chunk. */
-  chunkMs: number;
+  maxChunksPerMinute: number;
 };
 
 /**
@@ -205,47 +204,63 @@ export function knowledgeIndexPacing(input: {
     jobsPerRound,
     chunksPerRequest,
     roundChunks: jobsPerRound * chunksPerRequest,
-    chunkMs: 60_000 / input.maxChunksPerMinute,
+    maxChunksPerMinute: input.maxChunksPerMinute,
   };
 }
 
 /**
- * The chunks one pass may send, kept without any stored state.
+ * The chunks one pass may send, kept without any stored state: a token bucket
+ * that holds at most one round and is filled from the wall clock.
  *
- * The cap allows one chunk at every multiple of `chunkMs` on the wall clock.
- * A pass owns exactly the instants that fall inside its own lifetime: it
- * starts with nothing, earns one chunk per instant that passes while it runs
- * (keeping at most one round's worth), and starts a round only once it holds
- * a whole round. Only one pass runs at a time in a deployment, so no instant
- * is ever counted by two passes, whichever worker runs them and however a
- * previous pass ended. Over any minute the deployment therefore sends at most
- * the cap plus the one round a pass may hold.
+ * The cap allows one chunk at each instant `i` of the wall clock, the
+ * millisecond `i * 60000 / cap`; any 60 seconds contain exactly `cap` of them.
+ * A pass owns the instants inside its own lifetime. It starts with nothing,
+ * earns one chunk per instant that passes while it runs, and never holds more
+ * than one round: an instant that passes while it already holds a round is
+ * lost. It starts a round only once it holds a whole round, and takes each
+ * request's chunks out at the moment the request is sent, after counting the
+ * instants up to that moment. However long the claim, the database and the
+ * billing gates take before a request, the chunks sent in any 60 seconds are
+ * therefore at most what the pass held when they began (one round) plus the
+ * instants inside them (the cap).
+ *
+ * Only one pass runs at a time in a deployment, and a new pass starts with
+ * nothing, so no instant is counted by two passes, whichever worker runs them
+ * and however the previous pass ended: the bound holds across passes.
  */
-function knowledgeIndexAllowance(startedAt: number, pacing: KnowledgeIndexPacing) {
+export function knowledgeIndexAllowance(startedAt: number, pacing: KnowledgeIndexPacing) {
+  const cap = BigInt(pacing.maxChunksPerMinute);
+  // Whole numbers throughout, so an instant is never counted twice or skipped.
+  const instantAt = (now: number) => (BigInt(Math.max(0, Math.floor(now))) * cap) / 60_000n;
   // The last instant accounted for; the one the pass started in is not its own.
-  let mark = Math.floor(startedAt / pacing.chunkMs);
+  let mark = instantAt(startedAt);
   let chunks = 0;
+  /** Count the instants that passed since the last look. */
+  const earn = (now: number): number => {
+    const instant = instantAt(now);
+    if (instant > mark) {
+      const room = pacing.roundChunks - chunks;
+      chunks += instant - mark >= BigInt(room) ? room : Number(instant - mark);
+    }
+    // A clock that was set back earns nothing for the time it repeats, and
+    // counts on from where it now stands instead of stalling until it has
+    // caught up. What the pass holds is kept: it was earned in real time.
+    mark = instant;
+    return chunks;
+  };
   return {
-    /** Count the instants that passed since the last look. */
-    earn(now: number): number {
-      const instant = Math.floor(now / pacing.chunkMs);
-      if (instant > mark) {
-        chunks = Math.min(pacing.roundChunks, chunks + instant - mark);
-        mark = instant;
-      }
-      return chunks;
-    },
-    /** When the pass will hold a whole round. */
+    earn,
+    /** The first millisecond at which the pass holds a whole round. */
     roundAt(): number {
-      return Math.ceil((mark + pacing.roundChunks - chunks) * pacing.chunkMs);
+      const instant = mark + BigInt(pacing.roundChunks - chunks);
+      return Number((instant * 60_000n + cap - 1n) / cap);
     },
-    /** The pass waited until `roundAt()`. */
-    waited(): void {
-      mark += pacing.roundChunks - chunks;
-      chunks = pacing.roundChunks;
-    },
-    spend(sent: number): void {
-      chunks = Math.max(0, chunks - sent);
+    /**
+     * These chunks are being sent now. A round sends at most `roundChunks` and
+     * starts with that many held, so this never asks for more than is held.
+     */
+    send(now: number, sending: number): void {
+      chunks = Math.max(0, earn(now) - sending);
     },
   };
 }
@@ -288,7 +303,10 @@ async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined)
  * round (`knowledgeIndexAllowance`), and it ends when that wait would outlast
  * its budget. The first round's wait is at most a minute and is never cut by
  * the budget, so a budget of 0 still runs its one round. Nothing is claimed
- * before a wait: no lease is held across rounds or waits.
+ * before a wait: no lease is held across rounds or waits. Each request's
+ * chunks leave the allowance when the request is sent, and the request is
+ * sent once: the provider client's own retries are off, so a retry is always
+ * the job's backoff and a later pass's allowance.
  */
 export function createKnowledgeIndexingActivities(
   services: () => Promise<ControlActivityServices>,
@@ -334,6 +352,12 @@ export function createKnowledgeIndexingActivities(
         maxChunksPerMinute > 0 && !embedder.local
           ? knowledgeIndexPacing({ ...configured, maxChunksPerMinute })
           : undefined;
+      const cancellation =
+        options.cancellationSignal ?? currentActivityContext()?.cancellationSignal;
+      const startedAt = clock();
+      const deadline =
+        startedAt + (settings.knowledgeIndexPassBudgetMs ?? DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS);
+      const allowance = pacing ? knowledgeIndexAllowance(startedAt, pacing) : undefined;
       const context: KnowledgeIndexRoundContext = {
         db,
         settings,
@@ -344,19 +368,15 @@ export function createKnowledgeIndexingActivities(
         jobsPerRound: pacing?.jobsPerRound ?? configured.jobsPerRound,
         chunksPerRequest: pacing?.chunksPerRequest ?? configured.chunksPerRequest,
         oldestDueWait: metrics.oldestDueWait,
+        sending: (chunks) => allowance?.send(clock(), chunks),
       };
-      const cancellation =
-        options.cancellationSignal ?? currentActivityContext()?.cancellationSignal;
-      const startedAt = clock();
-      const deadline =
-        startedAt + (settings.knowledgeIndexPassBudgetMs ?? DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS);
-      const allowance = pacing ? knowledgeIndexAllowance(startedAt, pacing) : undefined;
       let rounds = 0;
       let ended: KnowledgeIndexPassEnd | undefined;
       while (!ended) {
         if (pacing && allowance) {
-          const now = clock();
-          if (allowance.earn(now) < pacing.roundChunks) {
+          // The clock is read again after every wait: a round starts only when
+          // it shows the whole round is held, never because a timer returned.
+          for (let now = clock(); allowance.earn(now) < pacing.roundChunks; now = clock()) {
             const roundAt = allowance.roundAt();
             if (rounds > 0 && roundAt >= deadline) {
               ended = "rate_limit";
@@ -367,13 +387,12 @@ export function createKnowledgeIndexingActivities(
               ended = "cancelled";
               break;
             }
-            allowance.waited();
           }
+          if (ended) break;
         }
         rounds += 1;
         const before = { ...result };
         const round = await pass.indexRound(result, context);
-        allowance?.spend(round.sent);
         metrics.chunksEmbedded(round.embedded);
         metrics.jobs("completed", result.completed - before.completed);
         metrics.jobs("advanced", result.advanced - before.advanced);
@@ -401,14 +420,10 @@ export function createKnowledgeIndexingActivities(
         jobsPerRound,
         chunksPerRequest,
         oldestDueWait,
+        sending,
       }: KnowledgeIndexRoundContext,
     ): Promise<KnowledgeIndexRound> => {
-      const round: KnowledgeIndexRound = {
-        claimed: 0,
-        sent: 0,
-        embedded: 0,
-        providerFailed: false,
-      };
+      const round: KnowledgeIndexRound = { claimed: 0, embedded: 0, providerFailed: false };
       const claims = await claimKnowledgeIndexJobs(db, {
         model: embedder.model,
         dimensions: embedder.dimensions,
@@ -568,9 +583,11 @@ export function createKnowledgeIndexingActivities(
                 0,
               );
               stage = "embedding";
-              // Counted against the chunk rate whatever the request's outcome.
-              round.sent += chunks.length;
-              const vectors = await embedder.embedMany(inputs);
+              // Every gate has passed: the chunks leave the allowance now,
+              // whatever the request's outcome. Sent once; a failure is
+              // retried by the job's backoff, not by the provider client.
+              sending(chunks.length);
+              const vectors = await embedder.embedMany(inputs, { retry: false });
               if (vectors.length !== chunks.length)
                 throw new Error("Incomplete Knowledge embeddings");
               stage = "processing";
