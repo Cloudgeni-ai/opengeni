@@ -307,43 +307,59 @@ async function tuplesRead(tx: typeof shared.admin, tables: string[]) {
  * passes slower, not fewer); returns each round's slowest check and the
  * queue after it. Fails at once if a backend waits for a lock meanwhile.
  */
-async function concurrentChecks(scope: Scope, passes: number, readers: number) {
+async function concurrentChecks(
+  scope: Scope,
+  passes: number,
+  readers: number,
+  maintain = () => maintainWorkspaceAllowances(app.db, { limit: 100 }),
+) {
   const slowest: number[] = [];
   const pending: number[] = [];
   const queued = await pendingRows(scope.workspaceId);
   expect(queued).toBeGreaterThan(0);
   const release = await holdFence(scope);
+  const heldChecks = Array.from(
+    { length: readers },
+    async () => await checkWorkspaceAllowance(app.db, scope),
+  );
   try {
     // A check that waited for the lock would hang until it is released.
-    await withoutWaiting(
-      Promise.all(Array.from({ length: readers }, () => checkWorkspaceAllowance(app.db, scope))),
-    );
+    await withoutWaiting(Promise.all(heldChecks));
     // Still under the lock, nothing has folded: the checks read the full
     // queue rather than an already drained one.
     expect(await pendingRows(scope.workspaceId)).toBe(queued);
   } finally {
-    await release();
+    // Release the fence before joining even a reader that waited for it.
+    try {
+      await release();
+    } finally {
+      await Promise.allSettled(heldChecks);
+    }
   }
   const state = { done: false, passes: 0 };
   const background = (async () => {
     while (!state.done) {
-      await maintainWorkspaceAllowances(app.db, { limit: 100 });
+      await maintain();
       state.passes += 1;
       await Bun.sleep(150);
     }
   })();
+  // Observe rejection immediately. Stop after the in-flight round; the
+  // finally below awaits the original promise and propagates its error.
+  void background.catch(() => {
+    state.done = true;
+  });
+  let checks: Promise<number>[] = [];
   try {
-    for (;;) {
+    while (!state.done) {
       const ran = state.passes;
-      const times = await withoutWaiting(
-        Promise.all(
-          Array.from({ length: readers }, async () => {
-            const started = performance.now();
-            await checkWorkspaceAllowance(app.db, scope);
-            return performance.now() - started;
-          }),
-        ),
-      );
+      checks = Array.from({ length: readers }, async () => {
+        const started = performance.now();
+        await checkWorkspaceAllowance(app.db, scope);
+        return performance.now() - started;
+      });
+      const times = await withoutWaiting(Promise.all(checks));
+      if (state.done) break;
       slowest.push(Math.max(...times));
       pending.push(await pendingRows(scope.workspaceId));
       if (pending.at(-1) === 0) break;
@@ -357,6 +373,7 @@ async function concurrentChecks(scope: Scope, passes: number, readers: number) {
     }
   } finally {
     state.done = true;
+    await Promise.allSettled(checks);
     await background;
   }
   return { slowest, pending };
@@ -997,6 +1014,19 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
       expect(closed!.at_end).toBe(true);
     },
   );
+
+  test("concurrent checks propagate a failed pass even with the queue still pending", async () => {
+    const scope = await fixture();
+    await queueDirect(scope, 1);
+    const failure = new Error("injected maintenance failure");
+    const queued = await pendingRows(scope.workspaceId);
+    await expect(
+      concurrentChecks(scope, 6, 4, async () => {
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+    expect(await pendingRows(scope.workspaceId)).toBe(queued);
+  });
 
   // Reads used to fold a queue that spans a grant expiry or a period end
   // under the workspace lock: rolled back (round 1) the queue never drained;
