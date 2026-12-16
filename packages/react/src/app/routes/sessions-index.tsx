@@ -46,6 +46,7 @@ import {
   useRealtimeModelSelection,
 } from "../../realtime";
 import {
+  isMaintenanceError,
   OpenGeniApiError,
   type NewSessionDraft,
   type NewSessionSelectionHistory,
@@ -155,7 +156,8 @@ import {
   composerSubmissionErrorMessage,
   isConnectionAccountSubmissionError,
 } from "../../lib/format";
-import { isTransientServiceFailure, OPENGENI_UPDATING_NOTICE } from "../lib/transient-retry";
+import { isTransientServiceFailure } from "../lib/transient-retry";
+import { connectionWaitState } from "../../lib/use-calm-service-failure";
 import { useConnectionAccounts } from "../components/capabilities/use-connection-accounts";
 import { StatusDot } from "../../ui/status-dot";
 import { useAppContext, useLatestCallback } from "../app-context";
@@ -277,6 +279,7 @@ import {
 } from "../lib/only-me-project-audience";
 import { composerAgentModelStep } from "../lib/composer-agent-model";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
+import { PANE_TITLE_CLASS, PaneTitleHeader } from "../components/rail/pane-title-header";
 
 const useCommitSynchronousEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
@@ -1997,9 +2000,17 @@ function SessionsIndexRouteContent({
     resolveDraftConflict: newSessionDraft.resolveConflict,
     restoredResources: [],
     removeRestoredResource: () => {},
-    // A brief outage is explained once by the updating notice below the
-    // composer, never as a red error with a request reference.
+    // A brief outage is explained once by the composer's own connection line
+    // (offline, updating or reconnecting), never as a red error with a
+    // request reference.
     error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error,
+    ...connectionWaitState([
+      {
+        unavailable: newSessionDraft.unavailable,
+        maintenance: isMaintenanceError(newSessionDraft.error),
+      },
+      { unavailable: connectionAccounts.unavailable, maintenance: connectionAccounts.maintenance },
+    ]),
     clearError: newSessionDraft.clearError,
     send: async () => await submitNewSession(null),
     steer: async () => {
@@ -2562,15 +2573,11 @@ function SessionsIndexRouteContent({
           {personalWorkspace ? <PrivateWorkspaceNote /> : null}
           {newSessionDraft.conflict ? <NewSessionDraftSyncNotice /> : null}
 
-          {/* A deploy or restart makes Opengeni unreachable for a few seconds.
-              Reads retry quietly first; if it lasts longer, this one calm line
-              replaces every error, the message stays in the composer, and the
-              hooks reconnect on their own so Send works again. */}
-          {newSessionDraft.unavailable || connectionAccounts.unavailable ? (
-            <div role="status" className="mt-3">
-              <Notice tone="info">{OPENGENI_UPDATING_NOTICE(t)}</Notice>
-            </div>
-          ) : null}
+          {/* A deploy, restart or lost network makes Opengeni unreachable.
+              Reads retry quietly first; if it lasts longer, the composer's
+              one connection line replaces every error (see `reconnecting`
+              above), the message stays in the composer, and the hooks
+              reconnect on their own so Send works again. */}
 
           {/* A refused start, until the person changes what they send. */}
           <NewSessionCreateFailureNotice
@@ -2673,6 +2680,10 @@ function SessionsIndexRouteContent({
   return createElement(
     LightboxProvider,
     null,
+    // In a split, the pane's header first, as every pane's (nothing otherwise).
+    <PaneTitleHeader key="pane-header">
+      <span className={PANE_TITLE_CLASS}>New session</span>
+    </PaneTitleHeader>,
     // One route-level lightbox for whichever view shows.
     pendingFirstMessageView ?? newChatForm,
   );

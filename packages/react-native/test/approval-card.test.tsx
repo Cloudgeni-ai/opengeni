@@ -423,4 +423,269 @@ describe("the standard approval card on React Native", () => {
     await flush();
     expect(mounted.container.querySelector('[data-role="alert"]')).toBeNull();
   });
+
+  test("an update's Details show what changes, not the raw values sent", async () => {
+    const instructions = (last: string) =>
+      [...Array.from({ length: 11 }, (_, index) => `Rule ${index + 1}.`), last].join("\n");
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { instructions: instructions("Rule 12, reworded.") } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            { key: "memory", label: "Memory", format: "value", before: "On", after: "Off" },
+            {
+              key: "instructions",
+              label: "Instructions",
+              format: "text",
+              before: instructions("Rule 12."),
+              after: instructions("Rule 12, reworded."),
+            },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    const all = text();
+    expect(all).toContain("Memory");
+    expect(all).toContain("On → Off");
+    expect(all).toContain("Rule 12, reworded.");
+    expect(all).toContain("+1");
+    expect(all).toContain("−1");
+    // Unchanged lines fold; the raw arguments aren't dumped.
+    expect(all).not.toContain("Rule 3.");
+    expect(all).not.toContain('"instructions"');
+    const fold = buttons().find((entry) => /unchanged line/.test(entry.textContent ?? ""));
+    expect(fold?.textContent).toMatch(/^Show\s9\sunchanged\slines$/u);
+    await act(async () => fold!.click());
+    expect(text()).toContain("Rule 3.");
+  });
+
+  test("a large change draws one page of rows, with the rest one tap away", async () => {
+    const after = Array.from({ length: 450 }, (_, index) => `row ${index + 1}.`).join("\n");
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { instructions: after } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            { key: "instructions", label: "Instructions", format: "text", before: "", after },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    expect(text()).toContain("+450");
+    expect(text()).toContain("row 400.");
+    expect(text()).not.toContain("row 401.");
+    const more = buttons().find((entry) => /^Show more/u.test(entry.textContent ?? ""));
+    expect(more?.textContent).toBe("Show more · 50\u00a0lines left");
+    await act(async () => more!.click());
+    expect(text()).toContain("row 450.");
+    expect(buttons().some((entry) => /^Show more/u.test(entry.textContent ?? ""))).toBe(false);
+  });
+
+  test("new content with the same number of lines starts over at its first page", async () => {
+    const rows = (prefix: string) =>
+      Array.from({ length: 450 }, (_, index) => `${prefix} ${index + 1}.`).join("\n");
+    const options = (after: string) => ({
+      overrides: {
+        title: "Update agent Reviewer",
+        changes: [{ key: "notes", label: "Notes", format: "text" as const, before: "", after }],
+      },
+    });
+    mounted = await renderComponent(strip([item("a")], options(rows("first"))));
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    const more = () => buttons().find((entry) => /^Show more/u.test(entry.textContent ?? ""));
+    await act(async () => more()!.click());
+    expect(text()).toContain("first 450.");
+    await mounted.rerender(strip([item("a")], options(rows("second"))));
+    await flush();
+    expect(text()).toContain("second 400.");
+    expect(text()).not.toContain("second 401.");
+    expect(more()).toBeDefined();
+  });
+
+  test("several diffs share one page, and an opened fold keeps the change in view", async () => {
+    const big = Array.from({ length: 450 }, (_, index) => `row ${index + 1}.`).join("\n");
+    const same = Array.from({ length: 900 }, (_, index) => `same ${index}.`);
+    const before = [...same, "Last rule."].join("\n");
+    const after = [...same, "Last rule, reworded."].join("\n");
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { instructions: after } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            { key: "notes", label: "Notes", format: "text", before: "", after: big },
+            { key: "instructions", label: "Instructions", format: "text", before, after },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    // The first diff takes the page; the second shows its title and counts.
+    expect(text()).toContain("Instructions");
+    expect(text()).not.toContain("Last rule, reworded.");
+    await act(async () => button("Show changes")!.click());
+    expect(text()).toContain("Last rule, reworded.");
+    const fold = buttons().find((entry) =>
+      /^Show\s400\sof\s898\sunchanged\slines$/u.test(entry.textContent ?? ""),
+    );
+    await act(async () => fold!.click());
+    expect(text()).toContain("same 399.");
+    expect(text()).not.toContain("same 400.");
+    expect(text()).toContain("Last rule, reworded.");
+    await act(async () => button("Hide unchanged lines")!.click());
+    expect(text()).not.toContain("same 399.");
+    expect(text()).toContain("Last rule, reworded.");
+  });
+
+  test("an update that also sets other fields says so, warns when stale, and keeps the values sent one tap away", async () => {
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { memory: false, schedule: "daily" } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changedSinceRequested: true,
+          otherFields: ["Schedule"],
+          changes: [
+            { key: "memory", label: "Memory", format: "value", before: "On", after: "Off" },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    expect(text()).toContain("Changed since this was requested");
+    expect(text()).toContain("Also sets Schedule");
+    // Open while some fields show only as sent.
+    expect(text()).toContain('"schedule"');
+    await act(async () => button("Hide the values sent")!.click());
+    expect(text()).not.toContain('"schedule"');
+    expect(text()).toContain("On → Off");
+    await act(async () => button("Show the values sent")!.click());
+    expect(text()).toContain('"schedule"');
+  });
+
+  test("added and removed lines, blank ones included, say so to a screen reader", async () => {
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { instructions: "One.\n\nTwo, reworded." } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            {
+              key: "instructions",
+              label: "Instructions",
+              format: "text",
+              before: "One.\nTwo.",
+              after: "One.\n\nTwo, reworded.",
+            },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    const labels = [...mounted!.container.querySelectorAll("[aria-label]")].map((each) =>
+      each.getAttribute("aria-label"),
+    );
+    expect(labels).toContain("Removed: Two.");
+    expect(labels).toContain("Added: Two, reworded.");
+    // A blank line that's part of what saves is a row and is counted.
+    expect(labels).toContain("Added: blank line");
+    expect(text()).toContain("+2");
+    expect(text()).toContain("−1");
+    // Unchanged lines carry no change label.
+    expect(labels.some((label) => label?.endsWith("One."))).toBe(false);
+  });
+
+  test("a small edit in a later file isn't shown as a rewrite once the shared alignment is spent", async () => {
+    const before = Array.from({ length: 1_500 }, (_, row) => `row ${row}.`);
+    const after = [
+      "row 0, edited.",
+      ...before.slice(1, 750),
+      ...before.slice(751, -1),
+      "row 1499, edited.",
+    ];
+    mounted = await renderComponent(
+      strip([item("a")], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [1, 2, 3, 4].map((file) => ({
+            key: `file-${file}`,
+            label: `File ${file}`,
+            format: "text" as const,
+            before: before.join("\n"),
+            after: after.join("\n"),
+          })),
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    // Three are compared up front; the fourth waits, with no guessed counts.
+    expect(text().match(/\+2−3/gu)?.length).toBe(3);
+    expect(text()).not.toContain("+1499");
+    await act(async () => button("Show changes")!.click());
+    expect(text().match(/\+2−3/gu)?.length).toBe(4);
+    expect(text()).not.toContain("Too large");
+  });
+
+  test("a change too large to compare line by line says so, and is built when opened", async () => {
+    const many = (tag: string) =>
+      Array.from({ length: 2_001 }, (_, row) => `${tag} ${row}.`).join("\n");
+    mounted = await renderComponent(
+      strip([item("a")], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            {
+              key: "notes",
+              label: "Notes",
+              format: "text",
+              before: many("old"),
+              after: many("new"),
+            },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    expect(text()).toContain("Too large to compare line by line");
+    expect(text()).toContain("+2001−2001");
+    expect(text()).not.toContain("old 0.");
+    await act(async () => button("Show changes")!.click());
+    expect(text()).toContain("old 0.");
+    expect(text()).toContain("+2001−2001");
+  });
+
+  test("a large deleted text shows its counts and builds its lines only when opened", async () => {
+    const before = Array.from({ length: 100_001 }, (_, row) => `row ${row}.`).join("\n");
+    mounted = await renderComponent(
+      strip([item("a")], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [{ key: "notes", label: "Notes", format: "text", before, after: "" }],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    expect(text()).toContain("−100001");
+    expect(text()).not.toContain("Too large");
+    expect(text()).not.toContain("row 0.");
+    await act(async () => button("Show changes")!.click());
+    expect(text()).toContain("row 0.");
+  });
 });

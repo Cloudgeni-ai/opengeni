@@ -30,6 +30,7 @@ import type { AttemptSecretOutputRedaction } from "./secret-output-redaction";
 import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
 import type { GitCredentialRenewalController } from "../git-credential-renewal";
 import type { RunCredentialRenewalController } from "../run-credential-renewal";
+import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { createRuntimeBatcher, startActivityHeartbeat } from "../streaming";
 import type { RunAgentTurnResult } from "../types";
 import type {
@@ -148,6 +149,10 @@ export type SandboxRuntimeState = {
    * every later command, so a workspace mutation that writes only through it
    * can no longer write once this is set. */
   drainedCommandFence: TurnToolCancellationFence | null;
+  /** Whether the writer drain covers every in-process workspace mutation still
+   * pending, so the turn's quiesced release will settle its own
+   * outcome-unknown admissions (`pendingMutationsCoveredByWriterDrain`). */
+  writerDrainCoversInternalMutations?: () => boolean;
   lateSandboxesAwaitingWriterDrain: Set<ResumedTurnSandbox>;
   machinePrimarySession: SelfhostedSession | null;
   lazyOwnedSandbox: EstablishedSandboxSession | null;
@@ -189,6 +194,11 @@ export type RenewalState = {
   /** Outcome of the most recent renewal attempt, for on-demand refresh reporting. */
   runCredentialRenewalOutcome: "completed" | "auth_needed" | "error" | null;
   runCredentialSession: RunCredentialCommandSession | null;
+  /**
+   * The latest renewable cloud identity files, which the session's
+   * background commands keep after the turn. Unset without cloud identities.
+   */
+  backgroundCloudIdentities?: (() => BackgroundCloudIdentityMaterial | null) | null;
   codemodeTokenRenewal: CodemodeTokenRenewalController | null;
   codemodeTokenRenewalClosed: boolean;
   publishedRunCredentialNotices: Set<string>;

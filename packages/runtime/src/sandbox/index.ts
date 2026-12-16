@@ -304,14 +304,10 @@ export {
   type NativeFreshCreateCompilation,
 } from "./providers/modal-native-create-preparation";
 export {
-  OpenSandboxClient,
-  OpenSandboxSession,
-  setOpenSandboxApplyDiff,
-  type OpenSandboxApplyDiff,
-  type OpenSandboxClientOptions,
-  type OpenSandboxEditor,
-  type OpenSandboxSessionState,
-} from "./providers/opensandbox-adapter";
+  isRetiredSandboxBackendError,
+  RetiredSandboxBackendError,
+  RetiredSandboxClient,
+} from "./providers/retired";
 export {
   selectBackend,
   sdkBackendIdForSandboxBackend,
@@ -447,10 +443,13 @@ export {
 export {
   RunCredentialValidationError,
   RUN_CREDENTIAL_FILES_DIRECTORY,
+  RUN_CREDENTIAL_EXPIRY_FILE,
   normalizeRunCredentialsResolution,
   runCredentialRoot,
   runCredentialPointerFile,
   materializeRunCredentials,
+  materializeBackgroundRunCredentials,
+  renewableRunCredentialMaterial,
   clearRunCredentials,
   clearRunCredentialsForAttempt,
   withRunCredentialEnvironment,
@@ -462,6 +461,7 @@ export {
   type RunCredentialCommandRunner,
   type RunCredentialSessionReady,
   type MaterializeRunCredentialsOptions,
+  type RunCredentialKeptDirectory,
 } from "./run-credentials";
 
 // Secret references delivered at the physical exec boundary (W1). Values ride
@@ -570,17 +570,11 @@ export {
   buildStreamUrl,
   exposedPortAllowsHostFetch,
   exposedPortEndpointFromUrl,
-  isOpenSandboxLifecycleProxyPath,
   joinExposedPortPath,
-  parseOpenSandboxSignedUriPath,
-  redactOpenSandboxSignedUriPath,
-  signedEndpointExpiresAtMs,
-  signedEndpointNeedsRefresh,
   StreamPortUnavailableError,
   type ExposedPortEndpoint,
   type ExposeStreamPortInput,
   type ExposeStreamPortResult,
-  type OpenSandboxSignedUriPath,
 } from "./stream-port";
 
 // P4.3 recording loop — plain functions over a live session handle (no agent
@@ -916,6 +910,12 @@ export {
   type RoutingSandboxSessionDeps,
   type RoutingTransitionEvent,
 } from "./routing/routing-session";
+export {
+  runToolCallWithSandboxTiming,
+  takeToolCallSandboxTiming,
+  type ToolCallSandboxPhase,
+  type ToolCallSandboxTiming,
+} from "./routing/tool-call-sandbox-timing";
 export {
   DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
   DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES,
@@ -1710,7 +1710,7 @@ export async function verifySandboxExecReadiness(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  if (established.backendId !== "modal" && established.backendId !== "opensandbox") return;
+  if (established.backendId !== "modal") return;
   const session = established.session as {
     verifyExecReadiness?: (signal: AbortSignal) => Promise<number>;
     exec?: (args: {

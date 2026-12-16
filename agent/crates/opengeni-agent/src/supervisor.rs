@@ -2535,11 +2535,20 @@ impl<P: Platform + 'static> Supervisor<P> {
             || update.expected_current_version != self.agent_version
             || (!update.expected_current_sha256.is_empty()
                 && update.expected_current_sha256 != self.binary_sha256);
-        if invalid {
+        // Older servers can still ask. Refuse before reserving the updater,
+        // draining work or downloading a standalone replacement.
+        let refusal = if invalid {
+            Some("update_precondition_failed")
+        } else if crate::update::app_manages_update() {
+            Some("update_managed_by_app")
+        } else {
+            None
+        };
+        if let Some(code) = refusal {
             publish_response(
                 client,
                 reply,
-                update_error_response(request_id, "update_precondition_failed", false),
+                update_error_response(request_id, code, false),
                 "agent_update_apply",
                 max_payload,
             )
@@ -3302,6 +3311,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             // Not where Unix sockets don't work (Windows before 10 1803): gh
             // there keeps the machine's login, as with an older agent.
             github_gateway_proxy: opengeni_agent_platform::github_gateway_proxy_supported(),
+            app_managed_update: crate::update::app_manages_update().then_some(true),
         }
     }
 

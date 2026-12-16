@@ -125,6 +125,8 @@ export const prepareSandboxLeaseSweep = defaultControlActivities.prepareSandboxL
 export const listDueBrowserCheckpoints = defaultControlActivities.listDueBrowserCheckpoints;
 export const checkpointBrowserBeforeDeadline =
   defaultControlActivities.checkpointBrowserBeforeDeadline;
+export const renewBackgroundCommandCredentials =
+  defaultControlActivities.renewBackgroundCommandCredentials;
 export const drainSandboxLease = defaultControlActivities.drainSandboxLease;
 export const listIdleSandboxCheckpoints = defaultControlActivities.listIdleSandboxCheckpoints;
 export const checkpointIdleSandboxLease = defaultControlActivities.checkpointIdleSandboxLease;

@@ -53,7 +53,7 @@ import {
   WORKSPACE_RESTORE_STAGING_PREFIX,
   workspaceTarExcludeArgs,
 } from "../workspace-tar-excludes";
-import { archiveRestoreScript } from "../providers/opensandbox-adapter";
+import { archiveRestoreScript } from "../workspace-restore-script";
 import {
   COMPUTE_WAKE_TIMEOUT_SECONDS_DETAIL_KEY,
   CONNECTION_REPLACED_DETAIL_KEY,
@@ -69,7 +69,6 @@ import {
 import { SELFHOSTED_FILE_CHUNK_BYTES } from "../selfhosted/file-transfer";
 import {
   SelfhostedSession,
-  type SelfhostedOperationAdmission,
   type SelfhostedRelayConfig,
   type SelfhostedSessionDeps,
 } from "../selfhosted/session";
@@ -658,6 +657,7 @@ function endedConnectionResponse(requestId: string): ControlResponse {
  * identity), until the agent answers or the ready deadline passes. When the
  * agent comes back on another connection the original no-responder answer is
  * returned, so the session re-admits the operation on the new connection.
+ * A no-wake request always ends with its first answer instead.
  */
 export class ComputeWakingControlRpc implements ControlRpc {
   constructor(
@@ -672,13 +672,13 @@ export class ComputeWakingControlRpc implements ControlRpc {
   async request(
     subject: string,
     req: ControlRequest,
-    opts: { timeoutMs: number },
+    opts: Parameters<ControlRpc["request"]>[2],
   ): Promise<ControlResponse> {
     // Admitted before a restart ended its connection's agent: never sent there.
     const withheld = this.gate.withheld(subject, req);
     if (withheld) return withheld;
     let response = await this.inner.request(subject, req, opts);
-    if (!isNoResponder(response)) return response;
+    if (opts.noWake || !isNoResponder(response)) return response;
     const deadline = this.now() + this.gate.readyTimeoutMs;
     let delayMs = 200;
     while (isNoResponder(response) && this.now() < deadline) {
@@ -908,8 +908,13 @@ export class ComputeSandboxSession extends SelfhostedSession {
     };
     const transport = plane.opStreamTransport();
     const turn = deps.turn ?? {};
-    const resolveOperationAdmission = async (): Promise<SelfhostedOperationAdmission> => {
-      const connection = await gate.admit();
+    const resolveOperationAdmission: NonNullable<
+      SelfhostedSessionDeps["resolveOperationAdmission"]
+    > = async (options) => {
+      // An advisory request may use the current connection, never start a
+      // recovery. The gate still withholds sends to a retired connection.
+      const connection = options?.noWake ? await gate.current() : await gate.admit();
+      if (!connection) return null;
       return {
         workspaceId: connection.workspaceId,
         connectionInstanceId: connection.connectionInstanceId,

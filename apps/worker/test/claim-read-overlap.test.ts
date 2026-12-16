@@ -83,6 +83,8 @@ function productionReads() {
       waitForTurnOperation = (operation) => operation,
       cancellationSignal,
       entitlements,
+      settings,
+      withCurrentSandboxBackend = (_settings, value) => value,
     } = ports;
     ${code}
     await afterReads();

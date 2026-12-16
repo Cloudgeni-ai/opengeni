@@ -9,18 +9,28 @@ import {
   type ModelResponse,
   type StreamEvent,
   type Tool,
+  Usage,
 } from "@openai/agents";
+import type { ResolvedModelProvider } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { z } from "zod";
 import {
   LazyToolModelProvider,
+  LazyToolRuntime,
   createResolveMissingFunctionTool,
   expandInteractionFamilyDisclosures,
   installLazyToolRuntime,
   restoreGenericDispatchHistoryItems,
+  transformGenericDispatchResponse,
 } from "../src/lazy-tool-transport";
 import { anthropicMessages } from "../src/anthropic-messages";
 import { baseModelInputFilterForSettings } from "../src/model-input";
+import { modelRequestPolicyForProvider } from "../src/model-provider-request-policy";
+import {
+  OpenGeniChatCompletionsModel,
+  OpenGeniResponsesModel,
+} from "../src/model-provider-routing";
+import { ReplayableJsonOpenAI, requestBodyText } from "../src/replayable-json-body";
 import { interactionToolInputJsonSchema } from "../src/interaction-tool-json-schema";
 import { projectHistoryForProvider, TOOL_DISCLOSURE_KEY } from "../src/provider-history-adapter";
 
@@ -210,7 +220,12 @@ describe("interaction family disclosure", () => {
       const second = model.requests[1]!.input as Array<Record<string, unknown>>;
       expect(itemTypes(second).slice(-2)).toEqual([`function_call_result:${OPEN}`, "message"]);
       expect(disclosedNames(second.at(-1)!)).toEqual([OBSERVE, ACT]);
-      expect(String(second.at(-1)!.content)).toContain("through tool_invoke");
+      // The text offers tool_invoke alone: a provider that only accepts
+      // declared tool names would run another tool for a call by name. Such a
+      // call is still bound when a provider passes it through (direct true).
+      expect(String(second.at(-1)!.content)).toStartWith(
+        "These tools are now available through tool_invoke: pass the tool's exact name and a nested arguments object. Do not call one by its own name, which may run a different tool. Definitions:\n",
+      );
       expect(JSON.stringify(second)).not.toContain("tool_search");
       for (const request of model.requests) {
         expect(JSON.stringify(request.input)).not.toContain(MARKER);
@@ -427,5 +442,239 @@ describe("interaction family disclosure", () => {
     expect(placement.description).toBe(
       "Fields by kind (? = optional): box: boxId; device: deviceId?.",
     );
+  });
+});
+
+describe("a generic declaration after a switch to native search", () => {
+  const WEATHER = "connected__weather_lookup";
+
+  function nativeResponsesModel(bodies: Array<Record<string, unknown>>) {
+    const provider: ResolvedModelProvider = {
+      id: "openai-fixture",
+      label: "Fixture",
+      kind: "openai",
+      api: "responses",
+      wireProfile: "openai",
+      builtin: false,
+      baseUrl: "https://responses.example.test/v1",
+      apiKey: "fixture-key",
+    };
+    const fetch = (async (_url, init) => {
+      const text = await requestBodyText(init?.body);
+      bodies.push(JSON.parse(text));
+      const reply = {
+        id: "resp_fixture",
+        object: "response",
+        status: "completed",
+        output: [
+          {
+            id: "msg_fixture",
+            type: "message",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: "Done.", annotations: [] }],
+          },
+        ],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      };
+      const events = [{ type: "response.completed", response: reply }];
+      return JSON.parse(text).stream
+        ? new Response(
+            events
+              .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+              .join(""),
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : Response.json(reply);
+    }) as typeof globalThis.fetch;
+    const client = new ReplayableJsonOpenAI(
+      { apiKey: "fixture-key", baseURL: provider.baseUrl, maxRetries: 0, fetch },
+      { modelRequestPolicy: modelRequestPolicyForProvider(provider) },
+    );
+    return new OpenGeniResponsesModel(client, "fixture", provider);
+  }
+
+  /** A weather tool loaded by exact name on a generic route, as that route recorded it. */
+  function genericLoad(invokeOnly: boolean): Array<Record<string, unknown>> {
+    const runtime = new LazyToolRuntime("generic_dispatch", new Set());
+    runtime.refresh([interactionTool(WEATHER, [])]);
+    const args = { query: "", names: [WEATHER] };
+    const marked = transformGenericDispatchResponse(
+      {
+        usage: new Usage(),
+        output: [
+          {
+            type: "function_call",
+            callId: "load-1",
+            name: "tool_search",
+            arguments: JSON.stringify(args),
+            status: "completed",
+          },
+        ],
+      },
+      runtime,
+    ).output[0] as unknown as Record<string, unknown> & {
+      providerData: Record<string, Record<string, unknown>>;
+    };
+    const { invokeOnly: _invokeOnly, ...earlier } = marked.providerData["opengeni.lazy_search.v1"]!;
+    return [
+      { type: "message", role: "user", content: "Look up the weather" },
+      invokeOnly ? marked : { ...marked, providerData: { "opengeni.lazy_search.v1": earlier } },
+      {
+        type: "function_call_result",
+        callId: "load-1",
+        name: "tool_search",
+        status: "completed",
+        output: runtime.genericSearchOutput(args),
+      },
+      { ...done },
+      { type: "message", role: "user", content: "And tomorrow?" },
+    ];
+  }
+
+  async function nativeRequest(history: Array<Record<string, unknown>>) {
+    const bodies: Array<Record<string, unknown>> = [];
+    const responses = nativeResponsesModel(bodies);
+    const agent = new Agent({
+      name: "switch-test",
+      instructions: "Use tools.",
+      model: "fixture",
+      tools: [interactionTool(WEATHER, [])],
+    });
+    const runtime = installLazyToolRuntime(agent, "openai_native", new Set());
+    const runner = new Runner({
+      tracingDisabled: true,
+      modelProvider: new LazyToolModelProvider(
+        { getModel: () => responses } satisfies ModelProvider,
+        runtime,
+      ),
+    });
+    const result = await runner.run(agent, history as never, {
+      stream: true,
+      historyOwnership: "external",
+      maxTurns: 2,
+      toolNotFoundBehavior: "return_error_to_model",
+      resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
+      callModelInputFilter: baseModelInputFilterForSettings(
+        testSettings({ sandboxBackend: "none" }),
+      ),
+    });
+    for await (const _event of result.toStream()) void _event;
+    await result.completed;
+    expect(bodies).toHaveLength(1);
+    const body = bodies[0]!;
+    const developer = (body.input as Array<Record<string, unknown>>).filter(
+      (item) => item.role === "developer",
+    );
+    return { body, developer: developer.map((item) => JSON.stringify(item.content)) };
+  }
+
+  test("the tool_invoke-only text becomes a native tool_search load on the Responses wire", async () => {
+    const { body, developer } = await nativeRequest(genericLoad(true));
+    // This request searches natively and has no tool_invoke function.
+    const tools = body.tools as Array<Record<string, unknown>>;
+    expect(tools.some((entry) => entry.type === "tool_search")).toBe(true);
+    expect(tools.some((entry) => entry.name === "tool_invoke")).toBe(false);
+    expect(developer).toHaveLength(1);
+    expect(developer[0]).toContain(
+      `These tools are now available: ${WEATHER}. Load them with tool_search using names`,
+    );
+    expect(developer[0]).not.toContain("tool_invoke");
+  });
+
+  test("a declaration recorded under the earlier text is sent as recorded", async () => {
+    const { developer } = await nativeRequest(genericLoad(false));
+    expect(developer).toHaveLength(1);
+    expect(developer[0]).toContain("Call one by its name, or through tool_invoke");
+  });
+
+  /**
+   * Tool search turned off for a chat that keeps no router: the next Chat
+   * Completions request declares the tool itself and has neither control.
+   */
+  async function routerOffChatRequest(history: Array<Record<string, unknown>>, declared: string[]) {
+    const bodies: Array<Record<string, unknown>> = [];
+    const provider = {
+      id: "organization-compatible-test",
+      label: "Compatible",
+      kind: "direct-compatible-organization",
+      api: "chat",
+      builtin: false,
+    } as unknown as ResolvedModelProvider;
+    const client = new ReplayableJsonOpenAI(
+      {
+        apiKey: "fixture-key",
+        baseURL: "https://compatible.example.test/v1",
+        maxRetries: 0,
+        fetch: (async (_url, init) => {
+          bodies.push(JSON.parse(await requestBodyText(init?.body)));
+          const chunk = (delta: unknown, finish: string | null) => ({
+            id: "gen_fixture",
+            object: "chat.completion.chunk",
+            model: "compatible-model",
+            created: 1,
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          });
+          const frames = [chunk({ role: "assistant", content: "Done." }, null), chunk({}, "stop")];
+          return new Response(
+            `${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("")}data: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }) as typeof globalThis.fetch,
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(provider) },
+    );
+    const chat = new OpenGeniChatCompletionsModel(
+      client,
+      "compatible-model",
+      undefined,
+      provider.id,
+    );
+    const agent = new Agent({
+      name: "router-off-test",
+      instructions: "Use tools.",
+      model: "fixture",
+      tools: declared.map((name) => interactionTool(name, [])),
+    });
+    const runner = new Runner({
+      tracingDisabled: true,
+      modelProvider: { getModel: () => chat } satisfies ModelProvider,
+    });
+    const result = await runner.run(agent, history as never, {
+      stream: true,
+      historyOwnership: "external",
+      maxTurns: 2,
+      callModelInputFilter: baseModelInputFilterForSettings(
+        testSettings({ sandboxBackend: "none" }),
+      ),
+    });
+    for await (const _event of result.toStream()) void _event;
+    await result.completed;
+    expect(bodies).toHaveLength(1);
+    const body = bodies[0]!;
+    const toolNames = ((body.tools ?? []) as Array<{ function: { name: string } }>).map(
+      (entry) => entry.function.name,
+    );
+    return { toolNames, messages: JSON.stringify(body.messages) };
+  }
+
+  test("with the router off, a Chat request that declares the tool says to call it by name", async () => {
+    const { toolNames, messages } = await routerOffChatRequest(genericLoad(true), [WEATHER]);
+    expect(toolNames).toEqual([WEATHER]);
+    expect(messages).toContain(`These tools are now available: ${WEATHER}. Call them by name.`);
+    expect(messages).not.toContain("tool_invoke:");
+    expect(messages).not.toContain("Do not call one by its own name");
+  });
+
+  test("with the router off, a declaration of tools the request does not declare is left out", async () => {
+    const { toolNames, messages } = await routerOffChatRequest(genericLoad(true), ["other__tool"]);
+    expect(toolNames).toEqual(["other__tool"]);
+    expect(messages).not.toContain("These tools are now available");
+    expect(messages).not.toContain("Do not call one by its own name");
+  });
+
+  test("with the router off, a declaration recorded under the earlier text is sent as recorded", async () => {
+    const { messages } = await routerOffChatRequest(genericLoad(false), [WEATHER]);
+    expect(messages).toContain("Call one by its name, or through tool_invoke");
   });
 });

@@ -147,15 +147,17 @@ describe("image Node stages use the distrusted Node", () => {
     test(file, async () => {
       const dockerfile = await readFile(join(repository, file), "utf8");
       expect(dockerfile).toContain(
-        "FROM node:22.24.0-bookworm-slim AS node-target\n" +
+        "FROM node:${NODE_VERSION}-bookworm-slim AS node-target\n" +
           "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime\n" +
           "COPY --from=node-target /usr/local/bin/node /out/node\n" +
           "RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \\\n" +
           "  bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/node\n",
       );
-      expect(dockerfile).toContain("COPY --from=node-runtime /out/node /usr/local/bin/node");
+      expect(dockerfile).toMatch(
+        /COPY (?:--link )?--from=node-runtime \/out\/node \/usr\/local\/bin\/node/u,
+      );
       expect(dockerfile).not.toMatch(
-        /COPY --from=\S+ \/usr\/local\/bin\/node \/usr\/local\/bin\/node/u,
+        /COPY (?:--link )?--from=\S+ \/usr\/local\/bin\/node \/usr\/local\/bin\/node/u,
       );
       expect(dockerfile.match(/^FROM node:/gmu)).toHaveLength(1);
     });
@@ -175,7 +177,8 @@ test("every published server image trusts the current Debian store, not its base
   }
   expect(stages.get("trust-store")?.body).toContain(
     "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store\n" +
-      "RUN apt-get update \\\n" +
+      "RUN --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \\\n" +
+      "  sh /run/opengeni-debian-archives/apt-update-current.sh /var/lib/apt/lists /run/opengeni-debian-archives -- apt-get update \\\n" +
       "  && apt-get install -y --no-install-recommends ca-certificates \\\n",
   );
   const trustStore =

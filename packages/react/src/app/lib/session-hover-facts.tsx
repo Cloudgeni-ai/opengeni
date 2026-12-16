@@ -226,7 +226,12 @@ export function sessionHoverFacts(
   if (paused && (paused !== "Pausing" || status.label !== "Pausing")) context.push(paused);
 
   const pauseReason = paused ? session.effectiveControl?.primaryBlocker?.reason?.trim() : null;
-  const reason = wait?.reason.trim() || pauseReason || null;
+  // An open approval or question: what its card asks of the person.
+  const inputReason =
+    session.status === "requires_action" && session.waitingOn?.source === "input"
+      ? session.waitingOn.reason?.trim()
+      : null;
+  const reason = inputReason || wait?.reason.trim() || pauseReason || null;
 
   const site = sessionSiteOrigin(session);
   const automationWait = sessionAutomationWaitWords(t, session, { now: new Date(now) });

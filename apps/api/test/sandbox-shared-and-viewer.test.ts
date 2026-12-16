@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
 import {
   acquireLease,
   claimSessionWorkForAttempt,
@@ -27,6 +28,7 @@ import {
   waitWhileLeaseWarming,
   type Database,
   type DbClient,
+  type LeaseSnapshot,
 } from "@opengeni/db";
 import { signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
 import { createSessionForRequest } from "@opengeni/core";
@@ -1808,22 +1810,43 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       principalKind: "human_session",
       exp: Math.floor(Date.now() / 1000) + 3_600,
     });
-    // The box is cold, so this attach is the one that starts it, and an abort
-    // does not stop that start. The client aborts 20 ms in (switching chats),
-    // so it never learns the viewer id and cannot detach it itself.
+    // Disconnect after this viewer has won the cold start but before it can
+    // learn its id. A timer can fire after a fast attach has already sent 201.
     const request = new AbortController();
-    const pending = app.request(
-      new Request(`http://x/v1/workspaces/${workspaceId}/sessions/${created.id}/viewers`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ desktop: false, terminal: false, files: true }),
-        signal: request.signal,
-      }),
+    const establish = rematerialize.establishApiSandboxSpawner;
+    const held: LeaseSnapshot[] = [];
+    const spawner = spyOn(rematerialize, "establishApiSandboxSpawner").mockImplementation(
+      async (input) => {
+        held.push(input.acquiredLease);
+        const starting = establish(input);
+        request.abort(new Error("client went away"));
+        const result = await starting;
+        seededLocalBoxes.push(result.established);
+        held.push(result.lease);
+        return result;
+      },
     );
-    setTimeout(() => request.abort(new Error("client went away")), 20);
-    const response = await pending;
+    let response: Response;
+    try {
+      response = await app.request(
+        new Request(`http://x/v1/workspaces/${workspaceId}/sessions/${created.id}/viewers`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ desktop: false, terminal: false, files: true }),
+          signal: request.signal,
+        }),
+      );
+    } finally {
+      spawner.mockRestore();
+    }
+    // A 499 on an early error must not pass for a completed cold start.
+    expect(held).toMatchObject([
+      { liveness: "warming", viewerHolders: 1, refcount: 1 },
+      { liveness: "warm", viewerHolders: 1, refcount: 1 },
+    ]);
     // The client-gone convention, and the holder it can never detach is released.
     expect(response.status).toBe(499);
+    expect(response.body).toBeNull();
     const lease = await readLease(db, workspaceId, created.sandboxGroupId);
     // With no holder left the box is stopping, not kept warm for the 90 s
     // viewer timeout (before: warm, one viewer held).
@@ -2119,6 +2142,7 @@ describe("API-direct operations always end and release their holder", () => {
       incrementCounter: (input: Counter) => counters.push(input),
       observeHistogram: () => {},
       setGauge: () => {},
+      debug: () => {},
       info: () => {},
       warn: (message: string, attributes: Record<string, unknown>) =>
         warnings.push({ message, attributes }),
@@ -2132,6 +2156,84 @@ describe("API-direct operations always end and release their holder", () => {
         select id from sandbox_leases
         where workspace_id = ${workspaceId} and sandbox_group_id = ${sandboxGroupId})
       and kind = 'direct'`;
+
+  test("a controller refusal is counted once on its own backend, not the chat's home", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = (await getSession(db, workspaceId, sessionId))!;
+    const { counters, warnings, observability } = recordingObservability();
+    for (const managedHome of [false, true]) {
+      const refusal = new BrowserControlRequestError(503, {
+        code: "resource_unavailable",
+        message: "fixture refusal",
+        retryable: true,
+      });
+      // Exercise both directions under a real managed lease. Only the controller
+      // request itself is synthetic; the same refusal must reach the caller.
+      await expect(
+        withChannelARead(
+          { db, settings: localDeploymentSettings, bus: new MemoryEventBus(), observability },
+          {
+            accountId,
+            workspaceId,
+            session: managedHome ? { ...session, sandboxBackend: "selfhosted" } : session,
+            subjectId: "desktop",
+            operation: "computer.read",
+            managedHome,
+          },
+          async (handle) => {
+            const track = managedHome
+              ? handle.trackControllerRequest
+              : handle.trackMachineControllerRequest;
+            return await track(async (checkpoint) => {
+              checkpoint();
+              throw refusal;
+            });
+          },
+        ),
+      ).rejects.toBe(refusal);
+    }
+    const failures = counters.filter(
+      (c) => c.name === "opengeni_channel_a_operation_failures_total",
+    );
+    expect(failures.map((c) => c.labels?.backend)).toEqual(["selfhosted", "local"]);
+    const logs = warnings.filter((w) => w.message === "Channel-A operation failed");
+    expect(logs.map((w) => w.attributes.backend)).toEqual(["selfhosted", "local"]);
+  }, 60_000);
+
+  test("a managed group refusal before lease acquisition is counted once even on handoff", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sessionId, sandboxGroupId } = await seedWarmBox(accountId, workspaceId);
+    const session = (await getSession(db, workspaceId, sessionId))!;
+    for (const sandboxBackend of ["selfhosted", "local"] as const) {
+      const { counters, observability } = recordingObservability();
+      await expect(
+        withChannelARead(
+          { db, settings: localDeploymentSettings, bus: new MemoryEventBus(), observability },
+          {
+            accountId,
+            workspaceId,
+            session: { ...session, sandboxBackend, rigId: null, rigVersionId: crypto.randomUUID() },
+            subjectId: "desktop",
+            operation: "computer.read",
+            managedHome: true,
+          },
+          async () => {
+            throw new Error("must not reach the controller");
+          },
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+      const failures = counters.filter(
+        (c) => c.name === "opengeni_channel_a_operation_failures_total",
+      );
+      expect(failures.map((c) => c.labels)).toEqual([
+        { backend: "local", op: "computer.read", reason: "request_rejected", status: "403" },
+      ]);
+      expect(await directHolders(workspaceId, sandboxGroupId)).toHaveLength(0);
+    }
+  }, 60_000);
 
   test("an operation whose provider keeps failing stops, answers 503 and releases its holder", async () => {
     if (!available) return;

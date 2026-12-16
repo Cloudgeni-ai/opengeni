@@ -687,6 +687,170 @@ describe("workspace integration routes", () => {
     expect(crossed.status).toBe(400);
   });
 
+  test("more than one identity per cloud: named, one default, legacy routes act on the default", async () => {
+    const tenantId = "11111111-2222-3333-4444-555555555555";
+    const ADMIN_CLIENT = "33333333-4444-5555-6666-777777777777";
+    const key = generateOrganizationIdentityKey(settings);
+    await shared!.admin`insert into organization_identity_issuers
+      (account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id)
+      values (${accountId}::uuid, ${key.keyId}, ${key.algorithm},
+        ${shared!.admin.json(key.publicJwk as never)}, ${key.privateKeyEncrypted}, ${subjectId})
+      on conflict do nothing`;
+    await call("DELETE", "/cloud-identities/azure");
+    // The existing single identity, saved the way it always was.
+    const unnamed = await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID });
+    expect(unnamed.status).toBe(200);
+    // Unnamed: it shows as the cloud's name, and says it has none.
+    expect(
+      ((await unnamed.json()) as Record<string, any>).identities.find(
+        (identity: any) => identity.cloud === "azure",
+      ),
+    ).toMatchObject({ name: "Azure", named: false });
+    // A first setup can name it; only while the cloud has none (409 after).
+    const named = (await (
+      await call("PUT", "/cloud-identities/azure", {
+        tenantId,
+        clientId: CLIENT_ID,
+        name: "Azure read-only",
+      })
+    ).json()) as Record<string, any>;
+    expect(named.identities.find((identity: any) => identity.cloud === "azure").name).toBe(
+      "Azure read-only",
+    );
+    expect(named.identities.find((identity: any) => identity.cloud === "azure").named).toBe(true);
+    expect(
+      (
+        await call("PUT", "/cloud-identities/azure", {
+          tenantId,
+          clientId: ADMIN_CLIENT,
+          expectedUpdatedAt: null,
+        })
+      ).status,
+    ).toBe(409);
+
+    expect(
+      (
+        await call(
+          "POST",
+          "/cloud-identities/azure",
+          { name: "Azure admin", tenantId, clientId: ADMIN_CLIENT },
+          { kind: "agent_attempt" },
+        )
+      ).status,
+    ).toBe(403);
+    const created = await call("POST", "/cloud-identities/azure", {
+      name: "Azure admin",
+      tenantId,
+      clientId: ADMIN_CLIENT,
+    });
+    expect(created.status).toBe(201);
+    const afterCreate = (await created.json()) as Record<string, any>;
+    const adminId = afterCreate.identityId as string;
+    // Legacy callers keep reading the default; the list has both, default first.
+    expect(afterCreate.azure.clientId).toBe(CLIENT_ID);
+    const azureIdentities = afterCreate.identities.filter(
+      (identity: { cloud: string }) => identity.cloud === "azure",
+    );
+    expect(azureIdentities.map((identity: any) => [identity.clientId, identity.default])).toEqual([
+      [CLIENT_ID, true],
+      [ADMIN_CLIENT, false],
+    ]);
+    expect(azureIdentities[1].name).toBe("Azure admin");
+    const defaultId = azureIdentities[0].id as string;
+    // Two identities of a cloud never show as the same name.
+    const sameName = await call("POST", "/cloud-identities/azure", {
+      name: "azure admin",
+      tenantId,
+      clientId: ADMIN_CLIENT,
+    });
+    expect(sameName.status).toBe(409);
+    // A first setup adds the identity only while the cloud has none.
+    const notFirst = await call("POST", "/cloud-identities/azure", {
+      name: "Azure other",
+      tenantId,
+      clientId: ADMIN_CLIENT,
+      expectedUpdatedAt: null,
+    });
+    expect(notFirst.status).toBe(409);
+    expect(
+      ((await notFirst.json()) as { error: { details?: { code?: string } } }).error.details?.code,
+    ).toBe("cloud_identity_changed");
+    await call("DELETE", "/cloud-identities/gcp");
+    const firstGcp = await call("POST", "/cloud-identities/gcp", {
+      workloadIdentityProvider:
+        "projects/123456789012/locations/global/workloadIdentityPools/opengeni/providers/opengeni",
+      expectedUpdatedAt: null,
+    });
+    expect(firstGcp.status).toBe(201);
+    const firstGcpBody = (await firstGcp.json()) as Record<string, any>;
+    expect(
+      firstGcpBody.identities.find((identity: any) => identity.id === firstGcpBody.identityId),
+    ).toMatchObject({ cloud: "gcp", default: true });
+    expect((await call("DELETE", "/cloud-identities/gcp")).status).toBe(204);
+    // No identity takes the label of Can use's default choice.
+    const reserved = await call("POST", "/cloud-identities/azure", {
+      name: "Workspace  default",
+      tenantId,
+      clientId: ADMIN_CLIENT,
+    });
+    expect(reserved.status).toBe(400);
+    expect(await reserved.text()).toContain("is taken by the default choice");
+    expect(await sameName.text()).toContain("Another Azure identity is already called azure admin");
+
+    // The legacy save still changes the default only.
+    const legacy = (await (
+      await call("PUT", "/cloud-identities/azure", {
+        tenantId,
+        clientId: CLIENT_ID,
+        subscriptionId: "44444444-5555-6666-7777-888888888888",
+      })
+    ).json()) as Record<string, any>;
+    expect(legacy.azure.subscriptionId).toBe("44444444-5555-6666-7777-888888888888");
+    expect(
+      legacy.identities.find((identity: any) => identity.id === adminId).subscriptionId,
+    ).toBeNull();
+
+    // Rename and make the second the default.
+    const changed = await call("PUT", `/cloud-identities/azure/${adminId}`, {
+      name: "Azure admin (prod)",
+      default: true,
+    });
+    expect(changed.status).toBe(200);
+    const afterChange = (await changed.json()) as Record<string, any>;
+    expect(afterChange.azure.clientId).toBe(ADMIN_CLIENT);
+    expect(afterChange.azure.tenantId).toBe(tenantId);
+    expect(afterChange.identities.find((identity: any) => identity.id === adminId).name).toBe(
+      "Azure admin (prod)",
+    );
+
+    // The default can't go while the cloud has another identity.
+    const refused = await call("DELETE", `/cloud-identities/azure/${adminId}`);
+    expect(refused.status).toBe(409);
+    expect((await call("DELETE", `/cloud-identities/azure/${crypto.randomUUID()}`)).status).toBe(
+      204,
+    );
+    expect(
+      (await call("PUT", `/cloud-identities/azure/${crypto.randomUUID()}`, { name: "x" })).status,
+    ).toBe(404);
+    expect((await call("PUT", `/cloud-identities/azure/not-a-uuid`, { name: "x" })).status).toBe(
+      404,
+    );
+    expect((await call("DELETE", `/cloud-identities/azure/${defaultId}`)).status).toBe(204);
+    // A versioned save of an identity someone just removed changed meanwhile.
+    const gone = await call("PUT", `/cloud-identities/azure/${defaultId}`, {
+      name: "x",
+      expectedUpdatedAt: new Date().toISOString(),
+    });
+    expect(gone.status).toBe(409);
+    expect(
+      ((await gone.json()) as { error: { details?: { code?: string } } }).error.details?.code,
+    ).toBe("cloud_identity_changed");
+    const left = (await (await call("GET", "/cloud-identities")).json()) as Record<string, any>;
+    expect(left.azure.clientId).toBe(ADMIN_CLIENT);
+    expect(left.identities.filter((identity: any) => identity.cloud === "azure")).toHaveLength(1);
+    expect((await call("DELETE", "/cloud-identities/azure")).status).toBe(204);
+  });
+
   test("lists only allowlisted sandbox images", async () => {
     const response = await call("GET", "/sandbox-images", undefined, { admin: false });
     expect(await response.json()).toEqual({

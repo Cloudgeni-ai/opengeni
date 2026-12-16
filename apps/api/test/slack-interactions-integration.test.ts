@@ -3721,6 +3721,140 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     ).toBeNull();
   });
 
+  test("an organization admin who is a plain workspace member sees and decides access requests", async () => {
+    if (!available) return;
+    const value = await fixture();
+    const suffix = crypto.randomUUID();
+    const requesterId = `slack-request-requester-${suffix}`;
+    const adminId = `slack-request-org-admin-${suffix}`;
+    const memberId = `slack-request-org-member-${suffix}`;
+    for (const userId of [requesterId, adminId, memberId]) {
+      await shared!.admin`
+        insert into auth_users (id, name, email, email_verified)
+        values (${userId}, ${userId}, ${`${userId}@example.test`}, true)`;
+      await shared!.admin`
+        insert into auth_identities (id, user_id, provider_id, account_id)
+        values (${crypto.randomUUID()}, ${userId}, 'credential', ${userId})`;
+      const identity = await synchronizeCanonicalHumanLoginBindings(client.db, userId);
+      await shared!.admin`
+        insert into auth_sessions (
+          id, user_id, token, expires_at, identity_id, identity_revision, auth_revision
+        ) values (
+          ${`session-${userId}`}, ${userId}, ${crypto.randomUUID()}, now() + interval '1 hour',
+          ${identity.identityId}, ${identity.identityRevision}, ${identity.authRevision}
+        )`;
+    }
+    // Both are plain Members of the workspace; only one administers the organization.
+    for (const [userId, role] of [
+      [adminId, "admin"],
+      [memberId, "member"],
+    ] as const) {
+      const [personal] = await shared!.admin<{ id: string }[]>`
+        insert into workspaces (account_id, name)
+        values (${value.owner.accountId}, 'Personal') returning id`;
+      await shared!.admin`
+        insert into workspace_inference_controls (workspace_id, account_id)
+        values (${personal!.id}, ${value.owner.accountId})`;
+      await shared!.admin`
+        insert into organization_memberships (
+          account_id, subject_id, role, status, personal_workspace_id
+        ) values (${value.owner.accountId}, ${`user:${userId}`}, ${role}, 'active', ${personal!.id})`;
+      await grantWorkspaceAccess(client.db, {
+        accountId: value.owner.accountId,
+        workspaceId: value.owner.workspaceId,
+        subjectId: `user:${userId}`,
+        role: "member",
+        permissions: ["workspace:read", "sessions:create", "sessions:read"],
+      });
+    }
+    Reflect.set(value.deps, "managedAuth", {
+      api: {
+        getSession: async ({ headers }: { headers: Headers }) => {
+          const userId = headers.get("x-test-managed-user");
+          return {
+            headers: new Headers(),
+            response: userId
+              ? {
+                  session: {
+                    id: `session-${userId}`,
+                    userId,
+                    expiresAt: new Date(Date.now() + 60_000),
+                  },
+                  user: { id: userId, email: `${userId}@example.test`, name: userId },
+                }
+              : null,
+          };
+        },
+      },
+    });
+    const as = (userId: string) => ({
+      "content-type": "application/json",
+      "x-test-managed-user": userId,
+    });
+    const ask = async (slackUserId: string) => {
+      const basePath = `/v1/workspaces/${value.owner.workspaceId}/integrations/slack/user-link-intents`;
+      const prepared = await value.app.request(basePath, {
+        method: "POST",
+        headers: as(requesterId),
+        body: JSON.stringify({
+          linkToken: createSlackUserLinkToken(signingMaterial, {
+            workspaceId: value.owner.workspaceId,
+            connectionId: value.connectionId,
+            slackTeamId: value.teamId,
+            slackUserId,
+          }),
+        }),
+      });
+      expect(prepared.status).toBe(201);
+      const { id } = (await prepared.json()) as { id: string };
+      const requested = await value.app.request(`${basePath}/${id}/request-access`, {
+        method: "POST",
+        headers: as(requesterId),
+        body: JSON.stringify({ expectedVersion: 1, idempotencyKey: crypto.randomUUID() }),
+      });
+      expect(requested.status).toBe(200);
+      return id;
+    };
+    const requests = `/v1/workspaces/${value.owner.workspaceId}/members/access-requests/slack`;
+    const decide = (userId: string, id: string, decision: "approve" | "deny") =>
+      value.app.request(`${requests}/${id}/${decision}`, {
+        method: "POST",
+        headers: as(userId),
+        body: JSON.stringify({
+          expectedVersion: 2,
+          idempotencyKey: crypto.randomUUID(),
+          ...(decision === "approve"
+            ? { role: "member", permissions: ["sessions:create", "sessions:read"] }
+            : {}),
+        }),
+      });
+
+    const first = await ask(`U_ORG_ADMIN_${suffix}`);
+    // Someone who doesn't manage the workspace's people sees nothing and decides nothing.
+    expect((await value.app.request(requests, { headers: as(memberId) })).status).toBe(403);
+    expect((await decide(memberId, first, "deny")).status).toBe(403);
+
+    // The organization admin manages them, exactly as on the Members routes.
+    const listed = await value.app.request(requests, { headers: as(adminId) });
+    expect(listed.status).toBe(200);
+    expect(
+      ((await listed.json()) as { requests: Array<{ id: string }> }).requests.map(
+        (request) => request.id,
+      ),
+    ).toContain(first);
+    const denied = await decide(adminId, first, "deny");
+    expect(denied.status).toBe(200);
+    expect(await denied.json()).toMatchObject({ status: "denied", version: 3 });
+
+    const second = await ask(`U_ORG_ADMIN_SECOND_${suffix}`);
+    const approved = await decide(adminId, second, "approve");
+    expect(approved.status).toBe(200);
+    expect(await approved.json()).toMatchObject({ status: "completed", version: 3 });
+    expect(
+      await getWorkspaceGrant(client.db, `user:${requesterId}`, value.owner.workspaceId),
+    ).toMatchObject({ permissions: ["sessions:create", "sessions:read"] });
+  });
+
   test("an organization member links a Slack account without workspace access only after confirming which one", async () => {
     if (!available) return;
     const value = await fixture();
@@ -11422,7 +11556,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     });
   });
 
-  test("posts Markdown results in Slack formatting and keeps the stored events exact", async () => {
+  test("posts Markdown results in Slack formatting and stores the Markdown exact apart from provider markup", async () => {
     if (!available) return;
     const value = await fixture();
     await postEvent(value.app, {
@@ -11444,6 +11578,19 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     const output = [
       "## Deploy check",
       "**Healthy** in every region. \ue200cite\ue202turn1search0\ue201",
+      "See [status](https://status.example.com/eu?region=north&utm_source=openai). \ue200cite\ue202\ue202",
+      "- Error rate is flat",
+      "",
+      "```bash",
+      "echo **kept** [as](https://written.example)",
+      "```",
+    ].join("\n");
+    // What the session stores: the model's Markdown byte for byte, without
+    // only the web-search citation handles and the search's link tracking.
+    const storedOutput = [
+      "## Deploy check",
+      "**Healthy** in every region.",
+      "See [status](https://status.example.com/eu?region=north).",
       "- Error rate is flat",
       "",
       "```bash",
@@ -11465,6 +11612,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       [
         "*Deploy check*",
         "*Healthy* in every region.",
+        "See <https://status.example.com/eu?region=north|status>.",
         "• Error rate is flat",
         "",
         "```",
@@ -11472,7 +11620,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         "```",
       ].join("\n"),
     ]);
-    // Formatting happens at the Slack sink only: the session keeps the exact
+    // Formatting happens at the Slack sink only: the session keeps the
     // Markdown the model wrote, which is what the console renders.
     const stored = await shared!.admin<{ type: string; text: string }[]>`
       select type, coalesce(payload ->> 'text', payload ->> 'output') as text
@@ -11482,7 +11630,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       order by sequence`;
     expect(stored).toEqual([
       { type: "agent.message.completed", text: progress },
-      { type: "turn.completed", text: output },
+      { type: "turn.completed", text: storedOutput },
     ]);
     expect((await interactions(value.owner.workspaceId))[0]).toMatchObject({
       terminal_delivery_state: "completed",
@@ -11705,14 +11853,30 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     const [route] = await interactions(value.owner.workspaceId);
     const output =
       "**Rule 4-1** applies ([example.com](https://example.com/rules/4-1?_t_q=which+rule&utm_source=openai)).";
+    const storedNow = "**Rule 4-1** applies ([example.com](https://example.com/rules/4-1)).";
     const formatted = slackMrkdwnFromMarkdown(output);
     const earlier = slackMrkdwnKeepingProviderTracking(output);
     expect(formatted).toBe("*Rule 4-1* applies (<https://example.com/rules/4-1|example.com>).");
     expect(new Set([output, formatted, earlier]).size).toBe(3);
+    // A current release stores the answer without the tracking and posts the
+    // same formatting, so only an answer an earlier release stored raw can
+    // have an operation bound to the tracked bytes.
+    expect(slackMrkdwnFromMarkdown(storedNow)).toBe(formatted);
+    expect(slackMrkdwnKeepingProviderTracking(storedNow)).toBe(formatted);
     value.slack.failuresByText.set("applies", { status: 429, retryAfterSeconds: 30 });
     await appendSessionEvents(client.db, value.owner.workspaceId, route!.session_id, [
       { type: "turn.completed", payload: { output } },
     ]);
+    const storedOutput = () => shared!.admin<{ output: string }[]>`
+      select payload ->> 'output' as output from session_events
+      where session_id = ${route!.session_id} and type = 'turn.completed'`;
+    expect(await storedOutput()).toEqual([{ output: storedNow }]);
+    // The answer as the earlier release stored it, before stored answers lost
+    // the search's tracking: the raw bytes the model wrote.
+    await shared!.admin`
+      update session_events set payload = jsonb_set(payload, '{output}', to_jsonb(${output}::text))
+      where session_id = ${route!.session_id} and type = 'turn.completed'`;
+    expect(await storedOutput()).toEqual([{ output }]);
     expect(await drainSlackInteractionsOnce(value.deps)).toBe(true);
     const attempted = value.slack.postAttempts.at(-1)!;
     expect(attempted.text).toBe(formatted);

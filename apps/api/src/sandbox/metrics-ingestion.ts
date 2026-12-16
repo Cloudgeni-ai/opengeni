@@ -999,6 +999,7 @@ export function helloRuntimeCapabilities(hello: Hello): Record<string, boolean> 
     runAs: caps.runAs === true,
     opRelease: caps.opRelease === true,
     githubGatewayProxy: caps.githubGatewayProxy === true,
+    ...(caps.appManagedUpdate === true ? { appManagedUpdate: true } : {}),
     screenControl: caps.consentedScreenControl === true,
     ...(caps.macPermissions ? enrollmentMacPermissionCapabilities(caps.macPermissions) : {}),
   };

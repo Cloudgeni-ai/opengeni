@@ -5,7 +5,7 @@ import type { ClientConfig, ReasoningEffort } from "@opengeni/contracts";
  * reasoning level, paid with the organization's credits. This names that
  * model; the picker is hidden and the composer state is pinned to it.
  */
-export const SIMPLIFIED_INTERFACE_MODEL_SLUG = "gpt-6.1-sol";
+export const SIMPLIFIED_INTERFACE_MODEL_SLUG = "gpt-6.2-sol";
 export const SIMPLIFIED_INTERFACE_REASONING_EFFORT: ReasoningEffort = "medium";
 
 export type SimplifiedInterfaceModelPolicy = { model: string; reasoningEffort: ReasoningEffort };
@@ -16,8 +16,8 @@ type ModelCatalog = Pick<ClientConfig, "defaultModel" | "defaultReasoningEffort"
  * The model policy every chat started in the simplified interface uses on
  * this deployment.
  *
- * Deployments name the same model differently (`gpt-6.1-sol`,
- * `azure-sol/gpt-6.1-sol`), so it is matched by its last path segment, and
+ * Deployments name the same model differently (`gpt-6.2-sol`,
+ * `azure-sol/gpt-6.2-sol`), so it is matched by its last path segment, and
  * only among models paid with the product's own credits. A deployment that
  * does not offer it (a local stack, for example) uses its default model
  * instead, so there is always exactly one policy and never an empty picker.

@@ -11,6 +11,7 @@ import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
 import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands";
 import {
+  assertAgentCommandAuthorityInTransaction,
   canonicalSessionCommandHash,
   enqueueCancelledChildRequiresActionResolvedOutboxInTransaction,
   evaluateSessionControl,
@@ -124,6 +125,7 @@ export async function sessionStopReceiptForInterruptionsTx(
     .select({
       action: schema.sessionCommandReceipts.action,
       actorSubjectId: schema.sessionCommandReceipts.actorSubjectId,
+      actorAttemptId: schema.sessionCommandReceipts.actorAttemptId,
     })
     .from(schema.sessionCommandReceipts)
     .where(
@@ -138,12 +140,18 @@ export async function sessionStopReceiptForInterruptionsTx(
   ) {
     return null;
   }
-  return { actorSubjectId: receipts[0]?.actorSubjectId ?? "system:stopped" };
+  const [stop] = receipts;
+  return {
+    actorSubjectId:
+      stop?.actorSubjectId ??
+      (stop?.actorAttemptId ? `attempt:${stop.actorAttemptId}` : "system:stopped"),
+  };
 }
 
 /**
- * A person's Stop: end everything the chat and the chats it started are doing
- * now, and start nothing again until someone sends a new message.
+ * A person's or an agent's Stop: end everything the chat and the chats it
+ * started are doing now, and start nothing again until someone sends a new
+ * message. An agent stops only chats it may pause (the same authority check).
  *
  * - A running response is interrupted with the terminal `authority_change`
  *   kind, so its worker cancels the turn instead of parking it (binaries
@@ -169,7 +177,7 @@ export async function stopSessionWorkstreamInTransaction(
     accountId: string;
     workspaceId: string;
     sessionId: string;
-    actor: Extract<SessionCommandActor, { type: "human" | "operator" | "service" }>;
+    actor: SessionCommandActor;
     operationKey: string;
     reason?: string | null;
     /** Request-scoped callers bound the control prefix wait. */
@@ -186,11 +194,19 @@ export async function stopSessionWorkstreamInTransaction(
   const subtree = await loadSessionSubtreeIds(db, input.workspaceId, input.sessionId);
   const candidateTurnIds = await loadCancellationTurnIds(db, input.workspaceId, subtree.sessionIds);
   const parentSessionId = subtree.rootParentSessionId;
+  const caller = input.actor.type === "agent_attempt" ? input.actor : null;
+  // An agent's own session, turn and attempt join the one UUID-ordered lock
+  // set, as Pause takes them, so the authority check below locks nothing new.
   const locks = await lockSessionEventWriteRows(db, {
     workspaceId: input.workspaceId,
     controlLock: "already_locked",
-    sessionIds: [...subtree.sessionIds, ...(parentSessionId ? [parentSessionId] : [])],
-    turnIds: candidateTurnIds,
+    sessionIds: [
+      ...(caller ? [caller.sessionId] : []),
+      ...subtree.sessionIds,
+      ...(parentSessionId ? [parentSessionId] : []),
+    ],
+    turnIds: [...(caller ? [caller.turnId] : []), ...candidateTurnIds],
+    attemptIds: caller ? [caller.attemptId] : [],
   });
   const rootSession = locks.sessions.find((session) => session.id === input.sessionId);
   if (!rootSession || rootSession.parentSessionId !== parentSessionId) {
@@ -198,7 +214,10 @@ export async function stopSessionWorkstreamInTransaction(
       `Session ${input.sessionId} parent changed while establishing stop locks`,
     );
   }
-  const actor = input.actor.subjectId;
+  const actor =
+    input.actor.type === "agent_attempt"
+      ? `attempt:${input.actor.attemptId}`
+      : input.actor.subjectId;
   const reserved = await reserveSessionCommandReceipt(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -239,6 +258,14 @@ export async function stopSessionWorkstreamInTransaction(
       outcome: "replayed",
       replay: true,
     };
+  }
+  if (caller) {
+    await assertAgentCommandAuthorityInTransaction(db, {
+      workspaceId: input.workspaceId,
+      actor: caller,
+      targetSessionId: input.sessionId,
+      action: "pause",
+    });
   }
 
   const now = new Date();
@@ -442,7 +469,12 @@ export async function stopSessionWorkstreamInTransaction(
     // Stop retires every waiting turn of the chat, so an admission block
     // (which only ever holds back waiting work) has nothing left to block.
     const clearsAdmissionBlock = Boolean(session.admissionBlock) && sessionLiveTurnId === null;
-    const settleIdle = sessionLiveTurnId === null && WORK_SESSION_STATUSES.has(session.status);
+    // A Pause parks its turn with the chat already idle: the held turn is
+    // cancelled above, so the chat lets go of it too.
+    const heldTurnCancelled = sessionCancelled.some((turn) => turn.id === session.activeTurnId);
+    const settleIdle =
+      sessionLiveTurnId === null &&
+      (WORK_SESSION_STATUSES.has(session.status) || heldTurnCancelled);
     const eventIds: string[] = [];
     let sequence = session.lastSequence;
     const insertEvents = async (values: SessionEventInsertWithPayload[]) => {
@@ -613,6 +645,19 @@ export async function stopSessionWorkstreamInTransaction(
         });
       }
     }
+    // A stopped chat waits for nobody: withdraw its open connection cards,
+    // as a finished goal does, so the chat and the inbox stop asking.
+    for (const key of [...new Set(session.awaitingConnectionKeys ?? [])].sort()) {
+      values.push({
+        accountId: session.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: session.id,
+        sequence: ++sequence,
+        type: "session.notification.withdrawn",
+        payload: { key },
+        occurredAt: now,
+      });
+    }
     const inserted = await insertEvents(values);
     for (const row of inserted) {
       const request = cancelledQuestionsBySequence.get(row.sequence);
@@ -704,6 +749,14 @@ export async function stopSessionWorkstreamInTransaction(
           restoredPromptCount: restoredTurns.length,
           pausedGoalCount: activeGoals.length,
           backgroundCommandCount,
+          ...(caller
+            ? {
+                callerSessionId: caller.sessionId,
+                callerTurnId: caller.turnId,
+                callerAttemptId: caller.attemptId,
+                callerExecutionGeneration: caller.executionGeneration,
+              }
+            : {}),
         },
       },
       "metadata",

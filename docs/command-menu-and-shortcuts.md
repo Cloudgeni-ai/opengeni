@@ -82,6 +82,10 @@ character typed, so ⌘/ works on layouts where "/" needs Shift.
 | Toggle workspace panel | ⌥⌘B | Ctrl+Alt+B | The right-hand panel; VS Code's key for its second sidebar |
 | Shortcut cheat sheet | ⌘/ | Ctrl+/ | Slack's key |
 
+With panes side by side, **Move pane left, right, up or down** (⌘K only, no
+key) moves the focused pane past the pane beside it on that side, as dragging
+its header to that edge does, so panes can be rearranged from the keyboard.
+
 Desktop keeps ⌥⌘1 to 9 for switching accounts and ⌘[ / ⌘] for back and forward.
 The page never takes a key the desktop menu bar uses: it handles its keys
 first, so a shared key would silently disable the menu item. A test

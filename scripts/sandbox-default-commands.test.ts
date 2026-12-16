@@ -29,6 +29,7 @@ const REQUIRED = [
   "node",
   "npm",
   "npx",
+  "corepack",
   "python3",
   "pip",
   "uv",
@@ -135,13 +136,17 @@ describe("default sandbox commands", () => {
     }
   });
 
-  test("the headless image ships npm and npx from its pinned Node release", async () => {
+  test("the headless image ships npm and npx from npm's pinned release, and Node's corepack", async () => {
     const stage = finalStage(await readFile(resolve(root, "docker/sandbox.Dockerfile"), "utf8"));
-    expect(stage).toContain(
-      "COPY --from=node-target /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm",
-    );
+    expect(stage).toContain("COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm");
     expect(stage).toContain("ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm");
     expect(stage).toContain("ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx");
+    expect(stage).toContain(
+      "COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack",
+    );
+    expect(stage).toContain(
+      "ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack",
+    );
   });
 
   test("a missing command fails the check and is named", async () => {

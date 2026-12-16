@@ -64,7 +64,8 @@ in `feedback_submissions.diagnostics` and never returned to clients: its
 `server.version` and `server.revision`, and, when the report names a chat (the
 request's or the context's `sessionId`) that the author can read, `session` with
 that chat's `status`, `visibility`, `lastSequence` and `latestTurn` (`id`,
-`status`, `model`, `reasoningEffort` and its times) at that moment. Join
+`status`, `model`, `reasoningEffort` and its times) at that moment. `latestTurn`
+is the most recently created turn, regardless of its position in the queue. Join
 `session_id` or `diagnostics->'session'->>'id'` to the chat's events, and a
 request's `correlationId` to the API logs.
 

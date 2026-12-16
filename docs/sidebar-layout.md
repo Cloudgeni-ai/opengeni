@@ -273,7 +273,9 @@ Both are in the workspace-admin tool family and need `workspace:read`.
 An App opened from the sidebar is a page of Opengeni's own, not an
 Artifacts view:
 
-- It fills the main area, with no toolbar, and its own address is the page
+- It fills the main area below a slim header. **More app actions → Open app
+  full screen** fills the window with the same running App. **Back** or
+  **Escape** returns to the page. Its own address is the page
   URL: `/workspaces/<id>/apps/<appId>/<path>` (its query and fragment, if any,
   in `?at=`). Back, Forward, reload and copied links keep the App where it was.
 - It follows Opengeni's light or dark theme, and can use Opengeni's look (see

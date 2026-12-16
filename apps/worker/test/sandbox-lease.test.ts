@@ -105,6 +105,7 @@ import {
   recordTestRoleOwner,
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { startPgWireProxy } from "@opengeni/testing/pg-wire-proxy";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   createSandboxLeaseActivities,
@@ -726,58 +727,6 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     }
   });
 
-  test("ownership-off refreshes bounded OpenSandbox Kubernetes inventory without provider mutation", async () => {
-    if (!available) return;
-    const settings = testSettings({
-      sandboxBackend: "opensandbox",
-      openSandboxBaseUrl: "http://opensandbox-server.opensandbox-system.svc.cluster.local",
-      openSandboxApiKey: "test-key",
-      openSandboxImage: `registry.example.com/opengeni@sha256:${"a".repeat(64)}`,
-      openSandboxKubernetesInventoryNamespace: "opensandbox",
-      webSearchEnabled: false,
-      sandboxOwnershipEnabled: false,
-      sandboxLeaseReaperPeriodMs: 30_000,
-    });
-    const observability = createObservability(settings, { component: "worker-test" });
-    const spy = makeTerminateSpy();
-    let inventoryReads = 0;
-    const { reapSandboxLeases } = createSandboxLeaseActivities(
-      reaperServices(settings, observability),
-      {
-        terminateBox: spy.fn,
-        inspectOpenSandboxKubernetesInventory: async ({ namespace }) => {
-          inventoryReads += 1;
-          expect(namespace).toBe("opensandbox");
-          return {
-            batchSandboxPhases: {
-              pending: 2,
-              running: 3,
-              pausing: 0,
-              paused: 0,
-              resuming: 0,
-              failed: 1,
-              unknown: 0,
-            },
-            workloadPodConditions: { pending: 2, image_pull: 1, unschedulable: 1 },
-            cleanupStuck: 1,
-            expirationOverdue: 1,
-          };
-        },
-      },
-    );
-
-    await reapSandboxLeases();
-    const metrics = await observability.prometheusMetrics();
-
-    expect(inventoryReads).toBe(1);
-    expect(spy.calls).toHaveLength(0);
-    expect(metrics).toContain(
-      'opengeni_sandbox_inventory_refresh_timestamp_seconds{domain="opensandbox_kubernetes",',
-    );
-    expect(metrics).toMatch(/opengeni_opensandbox_batchsandboxes\{[^}]*phase="running"[^}]*\} 3\b/);
-    expect(metrics).toMatch(/opengeni_opensandbox_cleanup_stuck\{[^}]*\} 1\b/);
-  });
-
   test("ownership-off still terminates drainable leases created by interaction attach", async () => {
     if (!available) return;
     const ids = await freshWorkspace();
@@ -1158,10 +1107,10 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       leaseEpoch: 7,
       expiresInMs: 600_000,
       instanceId: "box-archive-ref",
-      backend: "opensandbox",
-      resumeBackendId: "opensandbox",
+      backend: "docker",
+      resumeBackendId: "docker",
       resumeState: {
-        backendId: "opensandbox",
+        backendId: "docker",
         sessionState: {
           providerState: { sandboxId: "sb-ref" },
           workspaceReady: true,
@@ -1218,10 +1167,10 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       leaseEpoch: 5,
       expiresInMs: 600_000,
       instanceId: "box-warm-ref",
-      backend: "opensandbox",
-      resumeBackendId: "opensandbox",
+      backend: "docker",
+      resumeBackendId: "docker",
       resumeState: {
-        backendId: "opensandbox",
+        backendId: "docker",
         sessionState: {
           providerState: { sandboxId: "sb-warm-ref" },
           workspaceReady: true,
@@ -1309,10 +1258,10 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         leaseEpoch: 5,
         expiresInMs: 600_000,
         instanceId: "box-ref-only",
-        backend: "opensandbox",
-        resumeBackendId: "opensandbox",
+        backend: "docker",
+        resumeBackendId: "docker",
         resumeState: {
-          backendId: "opensandbox",
+          backendId: "docker",
           sessionState: {
             providerState: { sandboxId: "sb-ref-only" },
             workspaceReady: true,
@@ -2792,10 +2741,10 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       leaseEpoch: 7,
       expiresInMs: 600_000,
       instanceId,
-      backend: "opensandbox",
-      resumeBackendId: "opensandbox",
+      backend: "docker",
+      resumeBackendId: "docker",
       resumeState: {
-        backendId: "opensandbox",
+        backendId: "docker",
         sessionState: { providerState: { sandboxId: instanceId } },
       },
     });
@@ -2844,10 +2793,10 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       leaseEpoch: 8,
       expiresInMs: 600_000,
       instanceId,
-      backend: "opensandbox",
-      resumeBackendId: "opensandbox",
+      backend: "docker",
+      resumeBackendId: "docker",
       resumeState: {
-        backendId: "opensandbox",
+        backendId: "docker",
         sessionState: { providerState: { sandboxId: instanceId } },
       },
     });
@@ -7976,4 +7925,115 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       });
     }, 180_000);
   }
+});
+
+describe("shell command durability round trips", () => {
+  async function runningCommandFixture() {
+    const ids = await freshWorkspace();
+    const attempt = await freshWarmSnapshotAttempt(ids);
+    ids.groupId = attempt.sandboxGroupId;
+    const leaseId = await insertLease(ids, {
+      liveness: "warm",
+      refcount: 1,
+      leaseEpoch: 9,
+      expiresInMs: 600_000,
+      instanceId: "box-round-trips",
+      backend: "modal",
+    });
+    await insertHolder(ids, leaseId, "turn", attempt.holderId, 0, attempt.sessionId);
+    const fence = {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      ...attempt,
+      sandboxGroupId: ids.groupId,
+      expectedEpoch: 9,
+      expectedInstanceId: "box-round-trips",
+    };
+    return { ids, attempt, fence };
+  }
+
+  test("admission and settlement of one command pay few serial database round trips", async () => {
+    if (!available) return;
+    const { fence } = await runningCommandFixture();
+    // One connection, so the counts include no connection setup after warm-up.
+    const proxy = await startPgWireProxy(shared!.appUrl);
+    const proxied = createDb(proxy.url, { max: 1 });
+    try {
+      const run = async () => {
+        proxy.reset();
+        const admission = await advanceWorkspaceGeneration(proxied.db, {
+          ...fence,
+          operation: "execCommand",
+        });
+        const admissionFlights = proxy.flights();
+        proxy.reset();
+        await verifyWorkspaceMutationSettlement(proxied.db, {
+          ...fence,
+          admission,
+          operation: "execCommand",
+          outcome: "resolved",
+        });
+        return { admissionFlights, settlementFlights: proxy.flights() };
+      };
+      await run();
+      const { admissionFlights, settlementFlights } = await run();
+      // Each flight is one wait for the database under network latency. They
+      // were 12 and 15: the control advisory lock, the cursor, turn and attempt
+      // locks and the open-interruption read each waited for the previous
+      // reply, and every settlement ran the exact quiescence query because its
+      // own unsettled admission made the running attempt a pending writer.
+      expect(admissionFlights).toBeLessThanOrEqual(9);
+      expect(settlementFlights).toBeLessThanOrEqual(11);
+    } finally {
+      await proxied.close();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  test("settling a command whose attempt closed meanwhile still wakes the session for its quiescence receipt", async () => {
+    if (!available) return;
+    const { ids, attempt, fence } = await runningCommandFixture();
+    const wakes = async () =>
+      (
+        await admin<{ n: number }[]>`
+          select count(*)::int as n from session_workflow_wake_outbox
+          where workspace_id = ${ids.workspaceId}
+            and session_id = ${attempt.sessionId}
+            and reason = 'workspace_mutation_settled_quiescence'`
+      )[0]!.n;
+
+    // While the attempt runs, settlement needs no wake.
+    const running = await advanceWorkspaceGeneration(db, { ...fence, operation: "execCommand" });
+    await verifyWorkspaceMutationSettlement(db, {
+      ...fence,
+      admission: running,
+      operation: "execCommand",
+      outcome: "resolved",
+    });
+    expect(await wakes()).toBe(0);
+
+    // The attempt closes while its command is still running: the command is
+    // its last physical writer, so settling it must wake the session.
+    const inFlight = await advanceWorkspaceGeneration(db, { ...fence, operation: "execCommand" });
+    await admin`
+      update session_turn_attempts set
+        state = 'closed', outcome = 'completed',
+        closed_at = now(), updated_at = now()
+      where id = ${attempt.attemptId}`;
+    const settled = await verifyWorkspaceMutationSettlement(db, {
+      ...fence,
+      admission: inFlight,
+      operation: "execCommand",
+      outcome: "resolved",
+    }).catch((error: unknown) => error);
+    // The output is rejected (the attempt is fenced), but the command is
+    // physically settled and the session is woken.
+    expect(settled).toBeInstanceOf(SandboxWorkspaceMutationOutputRejectedError);
+    const [row] = await admin<{ provider_outcome: string | null; settled_at: Date | null }[]>`
+      select provider_outcome, settled_at from sandbox_workspace_mutation_admissions
+      where id = ${inFlight.id}`;
+    expect(row?.provider_outcome).toBe("resolved");
+    expect(row?.settled_at).not.toBeNull();
+    expect(await wakes()).toBe(1);
+  }, 120_000);
 });

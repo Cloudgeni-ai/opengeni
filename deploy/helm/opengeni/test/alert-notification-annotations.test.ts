@@ -7,7 +7,7 @@ import { expandAlertTemplate } from "./prometheus-alert-template";
 // Alertmanager's Slack/email templates (owned by the ops repository) title a
 // notification from `headline` + `value` and render `user_impact` and
 // `next_step` as the body. This pins that contract for every canonical alert,
-// including the backend-gated OpenSandbox and Modal catalogs.
+// including the backend-gated Modal catalog.
 
 type Rule = {
   alert?: string;
@@ -47,7 +47,7 @@ function renderAlerts(backend: string): Rule[] {
 
 async function canonicalAlerts(): Promise<Map<string, Rule>> {
   const alerts = new Map<string, Rule>();
-  for (const backend of ["opensandbox", "modal"]) {
+  for (const backend of ["modal"]) {
     for (const rule of renderAlerts(backend)) alerts.set(rule.alert!, rule);
   }
   const source = await readFile(
@@ -105,6 +105,25 @@ describe("alert notification annotations", () => {
     expect(alerts.has("OpenGeniMcpToolFailureRatio")).toBe(true);
     expect(alerts.has("OpenGeniMcpToolOutcomeUncertain")).toBe(true);
     expect(alerts.has("OpenGeniSandboxDrainSnapshotFailing")).toBe(true);
+  });
+
+  test("overdue recovery names the state without promising a save or unconditional replay", async () => {
+    const alerts = await canonicalAlerts();
+    const annotations = alerts.get("OpenGeniSessionRecoveryBacklogStale")!.annotations!;
+    for (const state of ["projection_stale", "quiescence_missing"]) {
+      const headline = expandAlertTemplate(annotations.headline!, {
+        value: 900,
+        labels: { state },
+      });
+      expect(headline).toContain(state);
+    }
+    expect(annotations.user_impact).not.toContain("work is saved");
+    expect(annotations.next_step).toContain("sandbox rotation");
+    expect(annotations.next_step).toContain("checkpoint");
+    expect(annotations.next_step).toContain("Temporal");
+    expect(annotations.next_step).toContain("writer settlement");
+    expect(annotations.next_step).not.toContain("can be replayed safely");
+    expect(annotations.runbook_url).toEndWith("#overdue-session-recovery");
   });
 
   test("critical alerts link a runbook", async () => {

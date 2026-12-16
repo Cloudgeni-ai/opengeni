@@ -106,15 +106,6 @@ serviceAccount:
   annotations: {}
   automountServiceAccountToken: false
 
-# Optional read-only, same-cluster Kubernetes inventory for the OpenSandbox
-# backend. These values are inert unless config.OPENGENI_SANDBOX_BACKEND is
-# exactly "opensandbox". The control worker receives one explicit projected
-# token; the ServiceAccount's global automount default remains false.
-opensandbox:
-  kubernetesInventory:
-    enabled: true
-    namespace: opensandbox
-
 # Optional release-local Pod priority tiers. They do not reserve or cap CPU or
 # memory. They tell the kubelet which Opengeni roles to evict first when the
 # node is under pressure. `Never` keeps priority from preempting a running pod
@@ -1272,6 +1263,22 @@ postgres:
   # Raise postgres.resources.limits.memory with shared_buffers.
   parameters: {}
 
+# Which engine coordinates session loops, turn dispatch, background jobs and
+# user schedules (docs/postgres-orchestrator.md). `temporal` is today's
+# behaviour. `postgres` runs the Postgres-native orchestrator; Temporal is then
+# optional: a Postgres-only release keeps temporal.enabled false and sets no
+# OPENGENI_TEMPORAL_HOST (values.postgres-orchestrator.*.example.yaml).
+# Rendered as OPENGENI_ORCHESTRATOR / OPENGENI_ORCHESTRATOR_DRAIN only when they
+# differ from these defaults, so default releases render exactly as before.
+orchestrator:
+  # temporal | postgres
+  backend: temporal
+  # auto | "true" | "false". Whether processes also run the other engine so
+  # work it still owns can finish (cutover and rollback). auto: with postgres,
+  # drain Temporal while OPENGENI_TEMPORAL_HOST is set; with temporal, drain
+  # Postgres once it has been used on this database.
+  drain: auto
+
 # Embedded Temporal for disposable conformance stacks and the persistent non-HA
 # single-machine profile. Multi-node deployments should use Temporal Cloud, an
 # existing Temporal endpoint, or the official Temporal chart.
@@ -2077,8 +2084,9 @@ computeControl:
     # machine went down) this many times in six hours. Upgrades, restarts
     # and planned reboots are not counted.
     agentRestarts: 2
-    # OpenGeniComputeHostRefusingWakes: a host refuses this many wakes as
-    # full in 30 minutes, and is still refusing.
+    # OpenGeniComputeHostRefusingWakes: at least this many refused wake
+    # attempts (including retries) in 30 minutes and one in 10 minutes,
+    # with both conditions holding for 15 minutes.
     refusedWakes: 3
     # 0 or unset means the default for each threshold above, except
     # spareMemoryMib, where 0 or unset turns FleetFull off.

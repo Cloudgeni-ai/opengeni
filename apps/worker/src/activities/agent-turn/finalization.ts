@@ -1,11 +1,16 @@
 import {
   commitSessionAttemptQuiescence,
-  listPendingSessionTurns,
+  createTurnEndGoalContinuation,
+  createTurnEndNextTurnProbe,
   type SessionAttemptQuiescenceCommit,
+  type TurnEndSettlingAttempt,
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced, publishDurableSessionEvents } from "@opengeni/events";
 import { sandboxLeaseTelemetryKey } from "@opengeni/observability";
-import { clearRunCredentialsForAttempt } from "@opengeni/runtime";
+import {
+  clearRunCredentialsForAttempt,
+  materializeBackgroundRunCredentials,
+} from "@opengeni/runtime";
 import type { Settings } from "@opengeni/config";
 
 import { startActivityHeartbeat, type currentActivityContext } from "../streaming";
@@ -14,6 +19,8 @@ import { startTurnFinalizationMonitor } from "./finalization-monitor";
 import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
 import type { RunCredentialRenewalController } from "../run-credential-renewal";
 import type {
+  MaybeContinueGoalInput,
+  MaybeContinueGoalResult,
   RunAgentTurnInput,
   SessionAttemptQuiescenceProof,
   TurnActivityServices as ActivityServices,
@@ -44,11 +51,15 @@ import { ANTIGRAVITY_CORE_REFUSAL } from "./antigravity-core";
 import { wakeSubscriptionCoreCodexWaitersAndDeliver } from "../subscription-core-codex-waits";
 import { finalizeCoreClaudeTurn } from "./claude-core";
 import { drainPhysicalSandboxResumes } from "./sandbox-provision";
+import { keepChildResultReportedOnce, reportChildResultAtTurnEnd } from "./turn-end-child-result";
 import { isWorkerShutdownCancellation, safeErrorDiagnostic, safeErrorForTelemetry } from "./errors";
+import { handOffCloudIdentitiesToBackgroundCommands } from "./background-credential-handoff";
+import { CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS } from "../run-credentials";
 import {
   assertPhysicalToolQuiescenceForCancellation,
   assertSessionAttemptQuiescenceRecoveryDurable,
   clearAttemptCredentialsWithSettledFence,
+  runAttemptCredentialWriteWithSettledFence,
   drainAttemptOwnedSandboxWriters,
   persistOrSignalSessionAttemptQuiescence,
   releaseTurnSandboxAfterWriterDrain,
@@ -76,8 +87,14 @@ export type TurnFinalizationDeps = {
   wakeSessionWorkflow: ActivityServices["wakeSessionWorkflow"];
   signalSessionAttemptQuiesced: ActivityServices["signalSessionAttemptQuiesced"];
   signalCodexCapacityWorkflow: ActivityServices["signalCodexCapacityWorkflow"];
+  startBackgroundCommandCredentialRenewal?: ActivityServices["startBackgroundCommandCredentialRenewal"];
   requestWorkerDrain: ActivityServices["requestWorkerDrain"];
   turnFinalizationTimeoutMs: ActivityServices["turnFinalizationTimeoutMs"];
+  /** The session workflow's goal step, run at turn end when only an armed
+   * goal continuation is left (`createTurnEndGoalContinuation`). */
+  continueGoal?: (
+    input: MaybeContinueGoalInput,
+  ) => Promise<MaybeContinueGoalResult & { notBefore?: Date }>;
   cancellationSignal: AbortSignal | undefined;
   sandboxResumeController: AbortController;
   activityContext: ReturnType<typeof currentActivityContext>;
@@ -196,6 +213,9 @@ async function finalizeTurnAttemptSteps(
   }
   const finalizationStarted = performance.now();
   let finalizationError: unknown;
+  // A child result reported before the turn-end work, kept to one report
+  // once that work appended its last events.
+  let childResultEpisodeKey: string | null = null;
   let physicalToolQuiescenceConfirmed = !control.acknowledgeQuiescence;
   let quiescenceReceiptOrProofDurable = !control.acknowledgeQuiescence;
   const finalizerSignal = turnFinalizerCancellationSignal(
@@ -283,7 +303,69 @@ async function finalizeTurnAttemptSteps(
     // Drain tool processes and credential renewals first, then delete only this
     // attempt's generation before publishing physical quiescence. A failure
     // deliberately keeps the receipt closed.
-    if (credentialSessionToClear) {
+    // Background commands still running on the box keep this attempt's
+    // renewable cloud identity files, renewed after the turn until none runs.
+    const backgroundTarget = sandboxState.resolvedSandbox;
+    const handedOffToBackgroundCommands =
+      credentialSessionToClear !== null &&
+      backgroundTarget !== null &&
+      sandboxState.sandboxGroupId !== null &&
+      attempt.turnId !== undefined &&
+      (await handOffCloudIdentitiesToBackgroundCommands({
+        db,
+        start: deps.startBackgroundCommandCredentialRenewal,
+        background: renewals.backgroundCloudIdentities,
+        target: {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: attempt.turnId,
+          attemptId: input.attemptId,
+          executionGeneration: attempt.executionGeneration,
+          sandboxGroupId: sandboxState.sandboxGroupId,
+          leaseEpoch: backgroundTarget.leaseEpoch,
+          providerInstanceId: backgroundTarget.established.instanceId,
+          sdkBackendId: backgroundTarget.established.backendId,
+          sessionState: backgroundTarget.established.sessionState,
+        },
+        write: async (material, { keepLiveDirectories, onKept, boxDeadlineSeconds }) => {
+          monitor.enter("credential_cleanup");
+          const writeExact = async () =>
+            await materializeBackgroundRunCredentials(credentialSessionToClear, material, {
+              sessionId: input.sessionId,
+              attemptId: input.attemptId,
+              executionGeneration: attempt.executionGeneration,
+              boxDeadlineSeconds,
+              ...(keepLiveDirectories.length > 0
+                ? {
+                    keepLiveDirectories,
+                    keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
+                    onKept,
+                  }
+                : {}),
+            });
+          return await runAttemptCredentialWriteWithSettledFence({
+            activityStatus: control.activityStatus,
+            runWorkspaceFenced: async () =>
+              await runWorkspaceMutationForSandbox(
+                backgroundTarget,
+                "runCredentialBackgroundHandoff",
+                writeExact,
+              ),
+            runExactAttempt: writeExact,
+            onSettledAttemptFence: () => undefined,
+          });
+        },
+        onFailure: (stage, error) => {
+          observability.warn("run credentials could not be kept for background commands", {
+            "opengeni.session_id": input.sessionId,
+            "opengeni.attempt_id": input.attemptId,
+            stage,
+            "error.type": error instanceof Error ? error.name : "unknown",
+          });
+        },
+      }));
+    if (credentialSessionToClear && !handedOffToBackgroundCommands) {
       monitor.enter("credential_cleanup");
       const clearAttemptCredentials = async (): Promise<void> =>
         await clearRunCredentialsForAttempt(credentialSessionToClear, {
@@ -567,6 +649,87 @@ async function finalizeTurnAttemptSteps(
       cancellationRequested: finalizerSignal?.aborted === true,
       deadlineRotationRequested: sandboxState.deadlineRotationRequested,
     });
+    // One gate for the optional turn-end work (review capture, recovery
+    // snapshot): it gives way when the session workflow, peeking after this
+    // activity, would start the next turn. A turn that ended idle with only
+    // an armed goal continuation left runs the workflow's goal step here, so
+    // that continuation does not wait for this work either.
+    const settledTurnForGate = attempt.turnId;
+    const turnEndGoal =
+      deps.continueGoal && control.activityStatus === "idle" && runTurnEndPersistence
+        ? createTurnEndGoalContinuation(
+            async () =>
+              await deps.continueGoal!({
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                workflowId: input.workflowId,
+              }),
+            (error) =>
+              observability.info("turn-end goal continuation failed; the workflow runs it", {
+                "opengeni.session_id": input.sessionId,
+                "opengeni.attempt_id": input.attemptId,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+          )
+        : undefined;
+    const nextTurnProbe = (
+      writers: TurnEndSettlingAttempt["writers"],
+      options: { compaction?: boolean } = {},
+    ) => {
+      // The quiesced release below settles the turn's own outcome-unknown
+      // writes on its box once the writer drain covers every in-process
+      // mutation, so those writes do not hold the next turn.
+      const ownTurnWritesSettleIn =
+        sandboxState.attemptWritersDrained &&
+        sandboxState.resolvedSandbox &&
+        sandboxState.sandboxGroupId &&
+        sandboxState.writerDrainCoversInternalMutations?.() === true
+          ? sandboxState.sandboxGroupId
+          : undefined;
+      return createTurnEndNextTurnProbe(
+        db,
+        input.workspaceId,
+        input.sessionId,
+        { turnId: settledTurnForGate ?? "", attemptId: input.attemptId },
+        {
+          writers,
+          ...options,
+          ...(ownTurnWritesSettleIn ? { ownTurnWritesSettleIn } : {}),
+          ...(turnEndGoal ? { goal: turnEndGoal } : {}),
+        },
+      );
+    };
+    // A child with nothing left to do reports its result before its own
+    // turn-end work, so a parent waiting on it is not held by that work.
+    if (runTurnEndPersistence && control.activityStatus === "idle" && settledTurnForGate) {
+      monitor.enter("event_flush");
+      childResultEpisodeKey = await reportChildResultAtTurnEnd(
+        {
+          db,
+          bus,
+          settings,
+          observability,
+          wakeSessionWorkflow: wakeSessionWorkflow ?? null,
+        },
+        {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          attemptId: input.attemptId,
+        },
+      ).catch((error: unknown) => {
+        observability.info("turn-end child result failed; the workflow reports it", {
+          "opengeni.session_id": input.sessionId,
+          "opengeni.attempt_id": input.attemptId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      });
+    }
+    let runTurnEndCapture:
+      | ((writers: TurnEndSettlingAttempt["writers"]) => Promise<boolean>)
+      | null = null;
+    let turnEndCaptureYielded = false;
     if (
       settings.workspaceCaptureEnabled &&
       runTurnEndPersistence &&
@@ -575,55 +738,68 @@ async function finalizeTurnAttemptSteps(
       sandboxState.setupBoxSession &&
       sandboxState.sandboxGroupId
     ) {
-      // Review reads yield to queued work. Recovery snapshots have their own
-      // physical-settlement requirement and are drained later in finalization.
+      // Review reads yield when the session peek would start the next turn (a
+      // queued message, a child result, an agent message, a command result
+      // for a held wait, an answer to this turn's question), not to input that
+      // only waits. The turn is already settled here; the attempt's own open
+      // processes are closed with its tools after the capture, so the peek
+      // ignores them (and only them).
+      // Recovery snapshots have their own physical-settlement requirement and
+      // are drained later in finalization.
       monitor.enter("workspace_capture");
       sandboxState.turnEndCaptureInProgress = true;
       const captureSandbox = sandboxState.resolvedSandbox;
       const captureSession = sandboxState.setupBoxSession as ChannelASession;
       const captureGroupId = sandboxState.sandboxGroupId;
       const captureTurnId = attempt.turnId;
-      await captureWhileIdle({
-        ...(finalizerSignal ? { signal: finalizerSignal } : {}),
-        hasPendingWork: async () =>
-          (await listPendingSessionTurns(db, input.workspaceId, input.sessionId)).some(
-            (turn) => turn.id !== captureTurnId,
-          ),
-        capture: async (signal) => {
-          if (sandboxState.snapshotInFlight) {
-            await waitForWarmSnapshot(
-              sandboxState.snapshotInFlight,
-              settings.sandboxSnapshotTimeoutMs,
+      runTurnEndCapture = async (writers) => {
+        const { yielded } = await captureWhileIdle({
+          ...(finalizerSignal ? { signal: finalizerSignal } : {}),
+          hasPendingWork: nextTurnProbe(writers),
+          onCheckError: (error) =>
+            observability.info("turn-end capture stopped: its next-turn check failed", {
+              "opengeni.session_id": input.sessionId,
+              "opengeni.attempt_id": input.attemptId,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          capture: async (signal) => {
+            if (sandboxState.snapshotInFlight) {
+              await waitForWarmSnapshot(
+                sandboxState.snapshotInFlight,
+                settings.sandboxSnapshotTimeoutMs,
+                signal,
+              );
+            }
+            if (signal.aborted) return;
+            await captureWorkspaceRevision({
+              db,
+              objectStorage,
+              settings,
+              publish: async (events) =>
+                publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events),
+              session: captureSession,
+              openReadSession: async () =>
+                openFreshWorkspaceCaptureSession({
+                  backendId: captureSandbox.established.backendId,
+                  client: captureSandbox.established.client,
+                  session: captureSession,
+                  expectedInstanceId: captureSandbox.established.instanceId,
+                }),
+              leaseEpoch: captureSandbox.leaseEpoch,
+              sandboxGroupId: captureGroupId,
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              turnId: captureTurnId,
+              attemptId: input.attemptId,
+              observability,
               signal,
-            );
-          }
-          if (signal.aborted) return;
-          await captureWorkspaceRevision({
-            db,
-            objectStorage,
-            settings,
-            publish: async (events) =>
-              publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events),
-            session: captureSession,
-            openReadSession: async () =>
-              openFreshWorkspaceCaptureSession({
-                backendId: captureSandbox.established.backendId,
-                client: captureSandbox.established.client,
-                session: captureSession,
-                expectedInstanceId: captureSandbox.established.instanceId,
-              }),
-            leaseEpoch: captureSandbox.leaseEpoch,
-            sandboxGroupId: captureGroupId,
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turnId: captureTurnId,
-            attemptId: input.attemptId,
-            observability,
-            signal,
-          });
-        },
-      });
+            });
+          },
+        });
+        return yielded;
+      };
+      turnEndCaptureYielded = await runTurnEndCapture("settling");
     }
     monitor.enter("tool_close");
     eventing.toolPreparationClosing = true;
@@ -647,6 +823,14 @@ async function finalizeTurnAttemptSteps(
         eventing.toolPreparationReady.catch(() => undefined),
         finalizerSignal,
       );
+    }
+    if (turnEndCaptureYielded && runTurnEndCapture && finalizerSignal?.aborted !== true) {
+      // The capture gave way to a next turn while ignoring this attempt's
+      // open processes. If one outlived the close above, that turn still
+      // waits for it: capture again, now giving way only to a turn that
+      // really starts, so no review revision is lost to the wait.
+      monitor.enter("workspace_capture");
+      await runTurnEndCapture("strict");
     }
     monitor.enter("sandbox_provisioning");
     if (sandboxState.turnSandboxProvisioner?.hasStarted()) {
@@ -694,8 +878,25 @@ async function finalizeTurnAttemptSteps(
       // is the interval, not per-turn). Best-effort and time-capped by the
       // helper's own failure discipline; never delays release on failure.
       const settledTurnId = attempt.turnId;
+      // The snapshot protects the work of this turn through the idle window
+      // ahead. When the next turn starts at once there is no such window: it
+      // holds the same box and its periodic snapshot keeps the interval
+      // bound, so the snapshot does not hold that turn back. An in-flight
+      // periodic snapshot was already drained above. A turn that only
+      // compacts the context never takes the box, so it keeps the snapshot.
+      const nextTurnStarts =
+        runTurnEndPersistence &&
+        settledTurnId !== undefined &&
+        (await nextTurnProbe("strict", { compaction: false })().catch(() => false));
+      if (nextTurnStarts) {
+        observability.info("turn-end snapshot skipped: the next turn starts now", {
+          "opengeni.session_id": input.sessionId,
+          "opengeni.attempt_id": input.attemptId,
+        });
+      }
       if (
         runTurnEndPersistence &&
+        !nextTurnStarts &&
         sandboxState.setupBoxSession &&
         sandboxState.sandboxGroupId &&
         settledTurnId
@@ -812,6 +1013,23 @@ async function finalizeTurnAttemptSteps(
       );
     }
     cancellationSignal?.removeEventListener("abort", noteCancellationRequested);
+    if (childResultEpisodeKey !== null) {
+      // The turn-end work appended its events after the child result was
+      // reported; keep the workflow's idle settlement from reporting it again.
+      await keepChildResultReportedOnce(
+        { db },
+        {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          episodeKey: childResultEpisodeKey,
+        },
+      ).catch((error: unknown) => {
+        console.error(
+          "turn-end child result could not be kept to one report",
+          safeErrorDiagnostic(error),
+        );
+      });
+    }
     const completedAt = performance.now();
     const durationSeconds = (completedAt - activityStarted) / 1000;
     const finalizationDurationSeconds = (completedAt - finalizationStarted) / 1000;

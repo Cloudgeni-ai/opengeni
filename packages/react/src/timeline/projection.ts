@@ -28,6 +28,7 @@ import { isNoReplyText, mayBecomeNoReplyText } from "@opengeni/contracts/no-repl
 import { isAgentWorkHumanInput } from "./agent-work-human-input";
 import { sessionStatusChangeIsArchive } from "../session-status-model";
 import { learningRefusalFromToolOutput } from "@opengeni/sdk/learning-refusal";
+import { cardRequiredFromToolOutput } from "./card-required";
 import { learningRefusalText } from "./learning-refusal-copy";
 import {
   allowanceExhaustedMessage,
@@ -220,6 +221,7 @@ export function buildTimeline(
   // One "not saved" notice per turn for the same refused change, however
   // often the agent retried it.
   const learningRefusalNotices = new Set<string>();
+  const cardRequiredNotices = new Set<string>();
   const allowanceNotice = (event: SessionEvent, turnId: string | null) => {
     const refusal = parseAllowanceExhaustedRefusal(event.payload);
     if (!refusal) return null;
@@ -1238,6 +1240,23 @@ export function buildTimeline(
             });
           }
         }
+        // A tool refused for a missing verified card is told to the person at
+        // that step, once per turn, with the way to continue.
+        if (cardRequiredFromToolOutput(payload.output)) {
+          const key = turnId ?? target.turnId ?? event.id;
+          if (!cardRequiredNotices.has(key)) {
+            cardRequiredNotices.add(key);
+            closeStreamingTail();
+            items.push({
+              kind: "notice",
+              id: `${event.id}-card-required`,
+              tone: "failed",
+              text: t("lib.format.sandboxUnavailableInApp"),
+              cardRequired: true,
+              occurredAt: event.occurredAt,
+            });
+          }
+        }
         break;
       }
 
@@ -1480,6 +1499,27 @@ export function buildTimeline(
             failures.push(item);
             presentationFailures.set(key, failures);
           }
+        }
+        break;
+      }
+
+      case "sandbox.card_required": {
+        // The lasting record of a tool refused for a missing verified card:
+        // it is in the conversation whenever the chat is read, unlike the
+        // refused result, which is one of the turn's steps. Once per turn,
+        // shared with the result's own notice below.
+        const key = turnId ?? event.id;
+        if (!cardRequiredNotices.has(key)) {
+          cardRequiredNotices.add(key);
+          closeStreamingTail();
+          items.push({
+            kind: "notice",
+            id: `${event.id}-card-required`,
+            tone: "failed",
+            text: t("lib.format.sandboxUnavailableInApp"),
+            cardRequired: true,
+            occurredAt: event.occurredAt,
+          });
         }
         break;
       }
@@ -3325,7 +3365,8 @@ export function groupTimeline(
       item.tone === "failed" &&
       !item.allowance &&
       !item.sessionUsageLimit &&
-      !item.learningRefusal
+      !item.learningRefusal &&
+      !item.cardRequired
         ? [item.id]
         : [],
     ),
@@ -3387,7 +3428,8 @@ function withoutPresentedFailureText(
       !(item.retriedAttempt && replaced.has(`${item.id}-turn-end`)) &&
       !item.allowance &&
       !item.sessionUsageLimit &&
-      !item.learningRefusal
+      !item.learningRefusal &&
+      !item.cardRequired
     )
       return [];
     if (item.kind === "turn-end" && item.outcome === "failed" && turnEnds.has(item.id)) {
@@ -4372,7 +4414,9 @@ function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
   // the answer, whatever the agent said about it.
   const keptNotices = collected.filter(
     (group) =>
-      group.kind === "item" && group.item.kind === "notice" && !!group.item.learningRefusal,
+      group.kind === "item" &&
+      group.item.kind === "notice" &&
+      (!!group.item.learningRefusal || !!group.item.cardRequired),
   );
   const body = collected.filter(
     (group) => !visibleMessages.includes(group as never) && !keptNotices.includes(group),

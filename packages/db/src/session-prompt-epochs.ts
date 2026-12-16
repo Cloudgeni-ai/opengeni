@@ -18,6 +18,8 @@ export type SessionPromptEpoch = {
   modelKey: string;
   /** The exact system instructions; null: the epoch sends none. */
   instructions: string | null;
+  /** Claude instruction split in UTF-16 code units; zero means one block. */
+  anthropicSystemSplit?: number;
   /** JSON text of the epoch's tools (key order is part of the bytes). */
   tools: string;
   /** The session's own instructions the system prompt carries (trimmed; "" none). */
@@ -35,6 +37,7 @@ type SessionPromptEpochRow = {
   generation: string | number;
   model_key: string;
   instructions: string | null;
+  anthropic_system_split: number | null;
   tools: string;
   session_instructions: string;
   history_projection_revision: number;
@@ -46,6 +49,9 @@ function mapEpoch(row: SessionPromptEpochRow): SessionPromptEpoch {
     generation: Number(row.generation),
     modelKey: row.model_key,
     instructions: row.instructions,
+    ...(row.anthropic_system_split !== null
+      ? { anthropicSystemSplit: row.anthropic_system_split }
+      : {}),
     tools: row.tools,
     sessionInstructions: row.session_instructions,
     historyProjectionRevision: Number(row.history_projection_revision),
@@ -60,7 +66,7 @@ function generationSql(workspaceId: string, sessionId: string) {
 }
 
 function epochQuery(input: { workspaceId: string; sessionId: string; modelKey: string }) {
-  return sql`select e.generation, e.model_key, e.instructions, e.tools,
+  return sql`select e.generation, e.model_key, e.instructions, e.anthropic_system_split, e.tools,
       e.session_instructions, e.history_projection_revision, e.skill_versions
     from session_prompt_epochs e
     where e.workspace_id = ${input.workspaceId}::uuid
@@ -82,6 +88,36 @@ export async function readSessionPromptEpoch(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     (scopedDb) => rawRows<SessionPromptEpochRow>(scopedDb, epochQuery(input)),
+  );
+  return row ? mapEpoch(row) : null;
+}
+
+/**
+ * The newest epoch of the session on this model: the current live history's,
+ * or, until the first request of a new live history (after a compaction or
+ * a clear) starts its own, the previous one's, so that request can render
+ * the same tool list. Null when the session has none on this model (a new
+ * session or a model switch). Read-only.
+ */
+export async function readLatestSessionPromptEpoch(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; modelKey: string },
+): Promise<SessionPromptEpoch | null> {
+  const [row] = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    (scopedDb) =>
+      rawRows<SessionPromptEpochRow>(
+        scopedDb,
+        sql`select e.generation, e.model_key, e.instructions, e.anthropic_system_split, e.tools,
+            e.session_instructions, e.history_projection_revision, e.skill_versions
+          from session_prompt_epochs e
+          where e.workspace_id = ${input.workspaceId}::uuid
+            and e.session_id = ${input.sessionId}::uuid
+            and e.model_key = ${input.modelKey}
+          order by e.generation desc
+          limit 1`,
+      ),
   );
   return row ? mapEpoch(row) : null;
 }
@@ -110,6 +146,7 @@ export async function settleSessionPromptEpoch(
     modelKey: string;
     fresh: {
       instructions: string | null;
+      anthropicSystemSplit?: number;
       tools: string;
       sessionInstructions: string;
       historyProjectionRevision: number;
@@ -130,7 +167,29 @@ export async function settleSessionPromptEpoch(
           attemptId: input.expectedAttemptId,
         });
         const [existing] = await rawRows<SessionPromptEpochRow>(tx, epochQuery(input));
-        if (existing) return mapEpoch(existing);
+        if (existing) {
+          const end = input.fresh.anthropicSystemSplit;
+          if (!fence.allowed || existing.anthropic_system_split !== null || end === undefined)
+            return mapEpoch(existing);
+          // Old workers never stored a boundary. Pin the first upgraded request's
+          // layout, not a guess at the old one: only reuse the current shared
+          // block if it matches the frozen prefix exactly and leaves a real tail.
+          const split =
+            end > 0 &&
+            input.fresh.instructions &&
+            existing.instructions?.startsWith(input.fresh.instructions.slice(0, end)) &&
+            existing.instructions.slice(end).trim()
+              ? end
+              : 0;
+          const [adopted] = await rawRows<{ anthropic_system_split: number }>(
+            tx,
+            sql`update session_prompt_epochs set anthropic_system_split = coalesce(anthropic_system_split, ${split})
+            where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
+              and model_key = ${input.modelKey} and generation = ${existing.generation}::numeric
+            returning anthropic_system_split`,
+          );
+          return mapEpoch({ ...existing, ...adopted });
+        }
         if (!fence.allowed) return null;
         const generation = generationSql(input.workspaceId, input.sessionId);
         // Earlier live histories never send a request again.
@@ -141,11 +200,11 @@ export async function settleSessionPromptEpoch(
         const [created] = await rawRows<SessionPromptEpochRow>(
           tx,
           sql`insert into session_prompt_epochs (
-              account_id, workspace_id, session_id, generation, model_key, instructions,
+              account_id, workspace_id, session_id, generation, model_key, instructions, anthropic_system_split,
               tools, session_instructions, history_projection_revision, skill_versions,
               created_turn_id, created_attempt_id)
             values (${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.sessionId}::uuid,
-              ${generation}, ${input.modelKey}, ${input.fresh.instructions},
+              ${generation}, ${input.modelKey}, ${input.fresh.instructions}, ${input.fresh.anthropicSystemSplit ?? null},
               ${input.fresh.tools}, ${input.fresh.sessionInstructions},
               ${input.fresh.historyProjectionRevision}::integer,
               coalesce((select s.skill_versions from session_prompt_epochs s
@@ -156,7 +215,7 @@ export async function settleSessionPromptEpoch(
                 limit 1), ${input.fresh.skillVersions}),
               ${input.turnId}::uuid, ${input.expectedAttemptId}::uuid)
             on conflict (workspace_id, session_id, generation, model_key) do nothing
-            returning generation, model_key, instructions, tools, session_instructions,
+            returning generation, model_key, instructions, anthropic_system_split, tools, session_instructions,
               history_projection_revision, skill_versions`,
         );
         if (created) return mapEpoch(created);
@@ -212,7 +271,7 @@ export async function extendSessionPromptEpochTools(
               and e.generation = ${String(input.generation)}::numeric
               and e.generation = ${generationSql(input.workspaceId, input.sessionId)}
               and e.tools = ${input.expectedTools}
-            returning e.generation, e.model_key, e.instructions, e.tools,
+            returning e.generation, e.model_key, e.instructions, e.anthropic_system_split, e.tools,
               e.session_instructions, e.history_projection_revision, e.skill_versions`,
         );
         return updated ? mapEpoch(updated) : null;

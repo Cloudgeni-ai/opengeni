@@ -1,5 +1,111 @@
 # @opengeni/db
 
+## 6.56.1
+
+### Patch Changes
+
+- 5888465: A workspace can now add more than one identity per cloud: migration 2008 drops the old one-identity-per-cloud indexes (`workspace_cloud_identities_workspace_cloud_uq`, `workspace_aws_roles_workspace_uq`); the default-only indexes keep one default per cloud. Settings > Cloud identities offers Add on every cloud again, and `createWorkspaceCloudIdentity` for a cloud that already has an identity adds another instead of returning 409. Migration 2008 must run only after every running binary includes #8881 (release 6.54.0 or later), so upgrade through that release rather than skipping it. Boxes without the Google Cloud CLI get it on the first `gcloud` command when a GCP identity is set: a pinned release archive from Google, checked against its SHA-256, with only the core CLI, installed once per box outside the workspace. When several first `az` or `gcloud` commands start together, the ones that wait now take the other's result, including a failed install, instead of downloading again.
+  - @opengeni/codemode@6.56.1
+  - @opengeni/codex@6.56.1
+  - @opengeni/config@6.56.1
+  - @opengeni/contracts@6.56.1
+  - @opengeni/network@6.56.1
+  - @opengeni/observability@6.56.1
+  - @opengeni/subscriptions@6.56.1
+  - @opengeni/vaults@6.56.1
+  - @opengeni/xai-subscription@6.56.1
+
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/subscriptions@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- 4303499: Session list totals read with `scheduledRuns: "group"` add `groups[].foldedChats`: the rows the folded project page lists, with each automation's runs counted once, so a project's count can match its rows. `groups[].chats` is unchanged and still counts each run on its own. `scheduledTaskIdOf` and `scheduledRunsOf` move to `@opengeni/react/session-list-model` so native lists fold runs by the web rail's rule, and the native session row shows how many runs an automation's row stands for. The phone app's chats menu now folds automation runs into one row, as the web rail does.
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/codemode@6.55.1
+  - @opengeni/codex@6.55.1
+  - @opengeni/config@6.55.1
+  - @opengeni/observability@6.55.1
+  - @opengeni/vaults@6.55.1
+  - @opengeni/network@6.55.1
+  - @opengeni/subscriptions@6.55.1
+  - @opengeni/xai-subscription@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- daead38: Session list totals (`includeTotals`) now also say how many active, unpinned top-level chats each project holds, as `groups[].chats`: what that project's page (`channelId`) lists of active chats with the same filters, except that each automation run counts on its own and Site conversations count one by one when `siteConversations` lists them. Archived chats never count. `total` keeps counting sub-agent chats too. Older servers leave `chats` out. The phone app's chats menu uses it to show each project's real count and load the rest of a long project.
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/codemode@6.55.0
+  - @opengeni/codex@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/observability@6.55.0
+  - @opengeni/vaults@6.55.0
+  - @opengeni/network@6.55.0
+  - @opengeni/subscriptions@6.55.0
+  - @opengeni/xai-subscription@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- e93f90b: Saving an automation refuses an event trigger that could never fire, instead of storing it and never running. A condition is refused when none of the trigger's event types carry its field, or when its value can never equal what that field holds: the text "true" for a field that is true or false, equals on a list (use contains) or on an object of more fields, contains on a field that isn't text or a list, and true or false for one of every event's text fields (`subject`, `summary` and the like). A "This workspace" trigger is also refused for an event type the workspace never sends. The error names the trigger and condition and what to pass instead, such as `Trigger 1, condition 2: data.recordedByYou is true or false, so "true" never matches it. Pass true or false without quotes.`
+
+  Only what a source declares is checked. "This workspace" declares every field its events carry and their kinds; GitHub, Slack and Gmail declare the kinds of the fields their catalogs name and leave other fields and types open; webhook and MCP sources are not checked beyond every event's own fields. `RecordingEventData` now names every key a recording event carries (`purpose`, `startedAt`, `trackCount`, `interrupted`, a null `versionId`, and the `deleting` state of `recording.deleted`), and the database writes recording events through it.
+
+- c02efe0: Keep Claude Messages system instructions in the same blocks across worker restarts, releases and compaction checkpoints. A rolling migration adds a nullable split offset to prompt epochs. Existing epochs keep their exact text and adopt a block layout on their first upgraded request.
+- 793550d: Allow operators to select a verified independent tar for a lost Modal workspace. Restore it to a new sandbox without replacing managed checkpoints or changing automatic recovery.
+- db7b80e: Session events carry assistant answers without the private-use web-search citation handles (U+E200 `cite` ... U+E201, or an unclosed one that a space or line break ends) that Codex and ChatGPT-subscription models can emit with no annotations to resolve them, and without the tracking hosted web search adds to the links it returns (`utm_source=openai` or a ChatGPT value, with its `_t_q`); every other part of a link stays byte for byte. Completed message text and `turn.completed` output and reply are cleaned where events are written, and streamed message deltas are cleaned in the worker even when a handle or a link is split across fragments, so `GET /v1/sessions/:id/events`, live subscriptions, published app viewers and integrations read clean text. Model history keeps the provider's exact bytes, so prompt caching and Responses WebSocket continuation are unaffected. The new `@opengeni/contracts/provider-answer-text` exports `withoutProviderAnswerMarkup`, `withoutProviderAnswerMarkupInEventPayload`, `ProviderAnswerMarkupStream` and `ProviderAnswerMarkupDeltaFilter`; `provider-citation-handles` adds `ProviderCitationHandleStream` and `citation-urls` adds `ProviderTrackingStream`. Integrators can use `withoutProviderAnswerMarkup` for events stored by earlier releases.
+- 6a5dc12: Spend on the Usage page reads a year of a busy workspace, grouped or filtered by root chat too, from pre-summed monthly and daily rows instead of one row per day and kind of chat or one row per chat, in one pass that returns the groups, the chart and the filter lists together. Only workspaces with enough usage to need them keep these extra rows; smaller workspaces read their daily rows as before, so they store nothing extra. A workspace that grows large keeps reading its daily rows while its extra rows are built, and a read that overlaps a background update no longer misses the amounts that update moves. When the project, agent or visibility of a root chat with a large tree changes, its tree moves at once. One slow workspace no longer holds up the others' background updates, and charge writes in one busy workspace no longer queue behind the account's ledger totals. Day and month boundaries, and the chart's daily points, stay on UTC days when the database session uses another time zone, so a call near midnight on a daylight-saving change is no longer left out. Amounts, rows, visibility and response shapes are unchanged.
+- Updated dependencies [cc0e031]
+- Updated dependencies [e93f90b]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [53a8436]
+  - @opengeni/config@6.54.0
+  - @opengeni/contracts@6.54.0
+  - @opengeni/observability@6.54.0
+  - @opengeni/codemode@6.54.0
+  - @opengeni/codex@6.54.0
+  - @opengeni/vaults@6.54.0
+  - @opengeni/network@6.54.0
+  - @opengeni/subscriptions@6.54.0
+  - @opengeni/xai-subscription@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- 17a3720: Keep archived chat bundles and transcripts for 35 days after an ordinary restore so earlier database backups can still reference them. Explicit deletion and applied secret scrubs take precedence.
+- 01fc90c: Keep archived chats with retained goals from blocking manual or timed workspace resume and parent chat resume.
+- 0ff0917: Send the full context for an outgoing voice call before prompting the voice to speak once. Ask it to introduce itself by name or role, explain the purpose and check conflicting verification details before asking the person to act.
+  - @opengeni/codemode@6.53.1
+  - @opengeni/codex@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/observability@6.53.1
+  - @opengeni/subscriptions@6.53.1
+  - @opengeni/vaults@6.53.1
+  - @opengeni/xai-subscription@6.53.1
+
 ## 6.53.0
 
 ### Patch Changes

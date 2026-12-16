@@ -1290,6 +1290,24 @@ export async function scrubSessionSecretHistory(
         );
       }
     }
+    if (!options.dryRun) {
+      // An older, unreferenced bundle can contain text long gone from the
+      // current rows. Release those copies even on a retry with no matches.
+      // Touch only the authorized session under its normal writer lock. The
+      // trigger owns the private queue; the live manifest is never rewritten.
+      for (const session of resting) {
+        try {
+          await inScope(context, true, async (tx) => {
+            await lockSessionForRedaction(tx, scope, session.id);
+            await markRedactionWriter(tx);
+            await tx.execute(sql`update sessions set content_archive = content_archive
+              where workspace_id = ${scope.workspaceId}::uuid and id = ${session.id}::uuid`);
+          });
+        } catch (error) {
+          context.tally.fail(session.id, "sessions", error);
+        }
+      }
+    }
   }
   return buildReport(context, sessions);
 }

@@ -18,6 +18,7 @@ import {
   PROMPT_AFTER_MS,
   promptRequest,
   promptText,
+  QUIET_CALL_MS,
   STOP_UNANSWERED_MS,
   type MeetingPage,
   type MeetingPrompt,
@@ -39,6 +40,7 @@ import {
   type JoinReminder,
   type UpcomingMeetings,
 } from "../src/main/meeting-detection/reminders";
+import { ENGLISH_MEETING_WORDS } from "../src/main/meeting-detection/words";
 
 const START = Date.parse("2026-11-03T10:00:00Z");
 const MINUTE = 60_000;
@@ -128,6 +130,11 @@ describe("the reminder's card", () => {
     expect(promptText(joinPrompt(reminder({ meeting: meeting({ title: "" }) }))).question).toBe(
       "Meeting",
     );
+    // The card floats over a screen being shared: a private event isn't named.
+    expect(
+      promptText(joinPrompt(reminder({ meeting: meeting({ private: true, title: "Doctor" }) })))
+        .question,
+    ).toBe("Private meeting");
   });
 
   test("joining records that calendar event; a private one isn't named after it", () => {
@@ -200,6 +207,8 @@ function reminders(
   let now = START - 10 * MINUTE;
   let on = options.on ?? true;
   let active: string | null = "account-a";
+  /** Since when the other participants' audio has been silent; null for none recorded. */
+  let quietSince: number | null = null;
   let body: unknown = {
     calendar: options.calendar ?? "connected",
     meetings: options.meetings ?? [wire()],
@@ -258,6 +267,7 @@ function reminders(
       revealed += 1;
     },
     ...(options.chooseTarget ? { chooseTarget: options.chooseTarget } : {}),
+    audioQuietSince: () => quietSince,
     calendar: {
       account: () => (active ? { id: active } : null),
       upcoming: async (accountId) => {
@@ -297,6 +307,10 @@ function reminders(
     },
     setActive: (id: string | null) => {
       active = id;
+    },
+    /** The other participants were last heard at `time` (null: no computer audio recorded). */
+    setQuietSince: (time: number | null) => {
+      quietSince = time;
     },
     /** The clock moves, and nothing else happens. */
     setNow: (time: number) => {
@@ -706,6 +720,357 @@ describe("reminders before calendar meetings", () => {
   });
 });
 
+describe("the reminder waits for the person", () => {
+  const joinCards = (run: ReturnType<typeof reminders>) =>
+    run.cards.filter((card) => card.prompt.kind === "join");
+
+  test("it stays while the meeting starts, its line keeping time, until 15 minutes in", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    const prompt = card.prompt as Extract<MeetingPrompt, { kind: "join" }>;
+    // Up until the meeting is well under way, not five minutes after its start.
+    expect(JOIN_LATE_MS).toBe(15 * MINUTE);
+    expect(prompt.reminder.timeoutMs).toBe(REMIND_BEFORE_MS + 15 * MINUTE);
+    // Its line says how long ago the meeting started, as time passes.
+    const line = (at: number) => promptText(prompt, ENGLISH_MEETING_WORDS, at).reason;
+    expect(line(START - REMIND_BEFORE_MS)).toBe("Starting now · Google Meet");
+    expect(line(START + 59_000)).toBe("Starting now · Google Meet");
+    expect(line(START + 5 * MINUTE)).toBe("Started 5 min ago · Google Meet");
+    // Read again every minute while it waits; still listed, so it stays.
+    for (let time = START; time < START + 15 * MINUTE; time += MINUTE) await run.at(time);
+    expect(card.closed).toBe(false);
+    expect(run.reads.length).toBeGreaterThanOrEqual(15);
+    // Its own timer ends it then: not offered again.
+    card.done("expired");
+    await run.at(START + 16 * MINUTE);
+    expect(joinCards(run)).toHaveLength(1);
+    // A meeting that started 15 minutes ago is not offered at all.
+    const late = reminders();
+    await late.at(START + 15 * MINUTE);
+    expect(late.cards).toHaveLength(0);
+    run.subject.shutdown();
+    late.subject.shutdown();
+  });
+
+  test("a short meeting's card goes when it ends", async () => {
+    const run = reminders({
+      meetings: [wire({ endsAt: new Date(START + 10 * MINUTE).toISOString() })],
+    });
+    await run.at(START - REMIND_BEFORE_MS);
+    const prompt = run.shown()[0]!.prompt as Extract<MeetingPrompt, { kind: "join" }>;
+    expect(prompt.reminder.timeoutMs).toBe(REMIND_BEFORE_MS + 10 * MINUTE);
+    run.subject.shutdown();
+  });
+
+  test("a card left up past its time (the computer slept) goes", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    await run.at(START + 15 * MINUTE);
+    // Its own timer may still be held by the pointer for a moment.
+    expect(card.closed).toBe(false);
+    await run.at(START + 17 * MINUTE);
+    expect(card.closed).toBe(true);
+    run.subject.shutdown();
+  });
+
+  test("a meeting taken off the calendar after its start takes its card down", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    await run.at(START + 5 * MINUTE);
+    expect(card.closed).toBe(false);
+    run.setBody({ calendar: "connected", complete: true, meetings: [] });
+    await run.at(START + 10 * MINUTE);
+    expect(card.closed).toBe(true);
+    run.subject.shutdown();
+  });
+
+  test("switching to another account and back brings the card back", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const first = run.shown()[0]!;
+    // The other account has no calendar: no card while it is in front.
+    run.setBody({ calendar: "none", meetings: [] });
+    run.setActive("account-b");
+    run.subject.accountChanged();
+    expect(first.closed).toBe(true);
+    await run.at(START + MINUTE);
+    expect(run.shown()).toHaveLength(0);
+    // Back: the meeting hasn't been answered, so it is offered again.
+    run.setBody({ calendar: "connected", meetings: [wire()] });
+    run.setActive("account-a");
+    run.subject.accountChanged();
+    await run.at(START + 2 * MINUTE);
+    expect(run.shown()).toHaveLength(1);
+    expect(promptText(run.shown()[0]!.prompt).reason).toBe("Started 2 min ago · Google Meet");
+    // Not now, then switching away and back: it stays answered.
+    run.shown()[0]!.done("dismissed");
+    run.setActive("account-b");
+    run.subject.accountChanged();
+    run.setActive("account-a");
+    run.subject.accountChanged();
+    await run.at(START + 3 * MINUTE);
+    expect(joinCards(run)).toHaveLength(2);
+    run.subject.shutdown();
+  });
+
+  test("the question about the call before takes its place; once answered, the card comes back", async () => {
+    const run = reminders();
+    const page = new FakePage(1);
+    run.subject.listen(page, true);
+    // An earlier call, recorded, runs into the meeting's start.
+    await run.at(START - 40 * MINUTE);
+    run.microphone([zoom], START - 40 * MINUTE);
+    run.microphone([zoom], START - 40 * MINUTE + PROMPT_AFTER_MS);
+    run.cards[0]!.done("chosen");
+    run.subject.setRecording(page, true);
+    run.microphone([zoom], START - MINUTE);
+    await run.at(START - REMIND_BEFORE_MS);
+    expect(promptText(joinCards(run)[0]!.prompt).action).toBe("Join and record this one");
+    // That call ends: Meeting over? takes the card.
+    run.microphone([], START + MINUTE);
+    run.microphone([], START + MINUTE + ENDED_AFTER_MS);
+    const stop = run.cards.at(-1)!;
+    expect(stop.prompt.kind).toBe("stop");
+    expect(run.log).toContain("Meeting reminders: the reminder gave way to another question.");
+    // While it asks, the reminder waits.
+    await run.at(START + 2 * MINUTE);
+    expect(joinCards(run)).toHaveLength(1);
+    // Answered: the reminder is back, to start recording the meeting.
+    stop.done("chosen");
+    run.subject.setRecording(page, false);
+    await run.at(START + 2 * MINUTE + REMINDER_TICK_MS);
+    expect(joinCards(run)).toHaveLength(2);
+    const back = joinCards(run)[1]!;
+    expect(back.closed).toBe(false);
+    expect(promptText(back.prompt)).toMatchObject({
+      question: "Weekly sync",
+      action: "Join and start recording",
+    });
+    back.done("chosen");
+    expect(run.opened).toEqual(["https://meet.google.com/abc-defg-hij"]);
+    run.subject.shutdown();
+  });
+
+  /** An earlier call, recorded, runs into the meeting; it ends after the reminder shows. */
+  async function backToBack() {
+    const run = reminders();
+    const page = new FakePage(1);
+    run.subject.listen(page, true);
+    await run.at(START - 40 * MINUTE);
+    run.microphone([zoom], START - 40 * MINUTE);
+    run.microphone([zoom], START - 40 * MINUTE + PROMPT_AFTER_MS);
+    run.cards[0]!.done("chosen");
+    run.subject.setRecording(page, true);
+    run.microphone([zoom], START - MINUTE);
+    await run.at(START - REMIND_BEFORE_MS);
+    run.microphone([], START + MINUTE);
+    run.microphone([], START + MINUTE + ENDED_AFTER_MS);
+    const stop = run.cards.at(-1)!;
+    expect(stop.prompt.kind).toBe("stop");
+    return { ...run, page, stop };
+  }
+
+  test("back in a call while asked whether the one before is over: the reminder doesn't come back", async () => {
+    const run = await backToBack();
+    // The person joined the meeting by hand: a call holds the microphone again.
+    run.microphone([zoom], START + 2 * MINUTE);
+    run.microphone([zoom], START + 2 * MINUTE + PROMPT_AFTER_MS);
+    expect(run.stop.closed).toBe(true);
+    // Offering to join, and switch the recording, would open the meeting twice.
+    for (let time = START + 3 * MINUTE; time <= START + 15 * MINUTE; time += MINUTE) {
+      await run.at(time);
+    }
+    expect(joinCards(run)).toHaveLength(1);
+    expect(run.log).toContain(
+      "Meeting reminders: back in a call; the reminder that gave way is over.",
+    );
+    expect(run.opened).toEqual([]);
+    run.subject.shutdown();
+  });
+
+  test("the recording stopping by itself says so before the reminder comes back", async () => {
+    const run = await backToBack();
+    // Nobody answers, and no call is on: the recording stops by itself.
+    const stoppedAt = START + MINUTE + ENDED_AFTER_MS + STOP_UNANSWERED_MS;
+    run.microphone([], stoppedAt);
+    expect(run.page.sent.at(-1)).toEqual({ kind: "stop", app: "Zoom" });
+    run.subject.setRecording(run.page, false);
+    const note = run.cards.at(-1)!;
+    expect(note.prompt.kind).toBe("stopped");
+    // The note stays its time; the reminder waits for it.
+    await run.at(stoppedAt + REMINDER_TICK_MS);
+    expect(note.closed).toBe(false);
+    expect(joinCards(run)).toHaveLength(1);
+    note.done("expired");
+    await run.at(stoppedAt + 2 * REMINDER_TICK_MS);
+    expect(joinCards(run)).toHaveLength(2);
+    expect(promptText(joinCards(run)[1]!.prompt).action).toBe("Join and start recording");
+    run.subject.shutdown();
+  });
+
+  test("Keep recording, then the meeting joined by hand before the reminder is back: it stays gone", async () => {
+    const run = await backToBack();
+    run.stop.done("dismissed");
+    run.microphone([zoom], START + 2 * MINUTE);
+    run.microphone([zoom], START + 2 * MINUTE + PROMPT_AFTER_MS);
+    for (
+      let time = START + 2 * MINUTE + REMINDER_TICK_MS;
+      time <= START + 15 * MINUTE;
+      time += MINUTE
+    ) {
+      await run.at(time);
+    }
+    expect(joinCards(run)).toHaveLength(1);
+    expect(run.log).toContain(
+      "Meeting reminders: back in a call; the reminder that gave way is over.",
+    );
+    expect(run.opened).toEqual([]);
+    run.subject.shutdown();
+  });
+
+  test("a new link while the card waits: Join opens the new one", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    run.setBody({
+      calendar: "connected",
+      meetings: [wire({ joinUrl: "https://meet.google.com/new-link-abc" })],
+    });
+    for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await run.at(time);
+    // The same card: nothing it says changed.
+    expect(card.closed).toBe(false);
+    expect(joinCards(run)).toHaveLength(1);
+    card.done("chosen");
+    expect(run.opened).toEqual(["https://meet.google.com/new-link-abc"]);
+    run.subject.shutdown();
+  });
+
+  test("a call just starting when the reminder would come back: it waits to tell, then stays gone", async () => {
+    const run = await backToBack();
+    run.stop.done("dismissed");
+    // The meeting joined by hand: its call takes the microphone just as the reminder ticks.
+    const joinedAt = START + 2 * MINUTE;
+    run.microphone([zoom], joinedAt);
+    await run.at(joinedAt + 1_000);
+    expect(joinCards(run)).toHaveLength(1);
+    run.microphone([zoom], joinedAt + PROMPT_AFTER_MS);
+    for (let time = joinedAt + REMINDER_TICK_MS; time <= START + 15 * MINUTE; time += MINUTE) {
+      await run.at(time);
+    }
+    expect(joinCards(run)).toHaveLength(1);
+    expect(run.log).toContain(
+      "Meeting reminders: back in a call; the reminder that gave way is over.",
+    );
+    run.subject.shutdown();
+  });
+
+  test("moved while the card waits, read with another calendar failing: the card goes", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    // One calendar answers with the event an hour later; another couldn't be read.
+    run.setBody({
+      calendar: "connected",
+      complete: false,
+      meetings: [
+        wire({
+          startsAt: new Date(START + 60 * MINUTE).toISOString(),
+          endsAt: new Date(START + 90 * MINUTE).toISOString(),
+          joinUrl: "https://meet.google.com/new-link-abc",
+        }),
+      ],
+    });
+    for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await run.at(time);
+    expect(card.closed).toBe(true);
+    expect(joinCards(run)).toHaveLength(1);
+    expect(run.opened).toEqual([]);
+    run.subject.shutdown();
+  });
+
+  test("moved out of the list, one calendar read and another not: the read one's card goes, the other's stay", async () => {
+    const outlook = wire({
+      id: "evt-outlook",
+      provider: "microsoft",
+      title: "Outlook sync",
+      source: "cal-outlook",
+      startsAt: new Date(START + 10 * MINUTE).toISOString(),
+      endsAt: new Date(START + 40 * MINUTE).toISOString(),
+    });
+    // A second Google account: the same service as the card's, but not read.
+    const personal = wire({
+      id: "evt-personal",
+      title: "Personal sync",
+      source: "cal-personal",
+      startsAt: new Date(START + 12 * MINUTE).toISOString(),
+      endsAt: new Date(START + 40 * MINUTE).toISOString(),
+    });
+    const run = reminders({ meetings: [wire({ source: "cal-work" }), outlook, personal] });
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    expect(promptText(card.prompt).question).toBe("Weekly sync");
+    // The work calendar moved the event beyond the listed window; Outlook and
+    // the personal Google calendar couldn't be read.
+    run.setBody({
+      calendar: "connected",
+      complete: false,
+      unread: ["cal-outlook", "cal-personal"],
+      meetings: [],
+    });
+    for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await run.at(time);
+    expect(card.closed).toBe(true);
+    expect(run.opened).toEqual([]);
+    // The unread calendars' meetings, known before, are still offered when due.
+    await run.at(START + 10 * MINUTE);
+    expect(promptText(joinCards(run).at(-1)!.prompt).question).toBe("Outlook sync");
+    joinCards(run).at(-1)!.done("dismissed");
+    await run.at(START + 12 * MINUTE);
+    expect(promptText(joinCards(run).at(-1)!.prompt).question).toBe("Personal sync");
+    // A server that doesn't say which calendar failed keeps every known meeting, as before.
+    const older = reminders();
+    await older.at(START - REMIND_BEFORE_MS);
+    older.setBody({ calendar: "connected", complete: false, meetings: [] });
+    for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await older.at(time);
+    expect(older.shown()[0]!.closed).toBe(false);
+    run.subject.shutdown();
+    older.subject.shutdown();
+  });
+
+  test("Join pressed as the card runs out after a short meeting's end: not joined", async () => {
+    const run = reminders({
+      meetings: [wire({ endsAt: new Date(START + 10 * MINUTE).toISOString() })],
+    });
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    // The pointer held the card past its time; Join is pressed just after the end.
+    await run.at(START + 10 * MINUTE + 30_000);
+    card.done("chosen");
+    expect(run.opened).toEqual([]);
+    expect(run.log).toContain("Meeting reminders: the meeting is over; not joining.");
+    run.subject.shutdown();
+  });
+
+  test("renamed while the card waits: the card says the new name", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    run.setBody({ calendar: "connected", meetings: [wire({ title: "Design review" })] });
+    for (let time = START; time <= START + 3 * MINUTE; time += MINUTE) await run.at(time);
+    expect(card.closed).toBe(true);
+    expect(joinCards(run)).toHaveLength(2);
+    const renamed = joinCards(run)[1]!;
+    expect(renamed.closed).toBe(false);
+    expect(promptText(renamed.prompt).question).toBe("Design review");
+    // Its time is still until 15 minutes in.
+    const { shownAt, timeoutMs } = (renamed.prompt as Extract<MeetingPrompt, { kind: "join" }>)
+      .reminder;
+    expect(shownAt + timeoutMs).toBe(START + JOIN_LATE_MS);
+    run.subject.shutdown();
+  });
+});
+
 const meet: MicrophoneUser = {
   pid: 300,
   name: "Google Chrome Helper",
@@ -715,46 +1080,105 @@ const meet: MicrophoneUser = {
 };
 
 describe("a meeting tab left on the microphone", () => {
-  /** The reminder's meeting joined and recorded, its call in Chrome until `until`. */
-  async function joined(until: number) {
+  /**
+   * The reminder's meeting joined and recorded, its call in Chrome until
+   * `until`. `quiet` says when the other participants were last heard at each
+   * minute (null: no computer audio recorded); by default, they went quiet
+   * at the start, so only the calendar's end holds the question back.
+   */
+  async function joined(until: number, quiet: (time: number) => number | null = () => START) {
     const run = reminders();
     const page = new FakePage(1);
     run.subject.listen(page, true);
     await run.at(START - REMIND_BEFORE_MS);
     run.shown()[0]!.done("chosen");
     run.subject.setRecording(page, true);
-    for (let time = START; time <= until; time += MINUTE) run.microphone([meet], time);
+    for (let time = START; time <= until; time += MINUTE) {
+      run.setQuietSince(quiet(time));
+      run.microphone([meet], time);
+    }
     const stops = () => run.cards.filter((card) => card.prompt.kind === "stop");
     return { ...run, page, stops };
   }
   const end = START + 30 * MINUTE;
 
-  test("a while after the calendar meeting ends, the card asks whether it's over; it doesn't stop by itself", async () => {
-    const run = await joined(end + CALENDAR_OVERRUN_MS - MINUTE);
+  test("still in the call after the calendar meeting ends, people heard: never asked", async () => {
+    // The meeting runs over by an hour; the others keep talking.
+    const run = await joined(end + 60 * MINUTE, (time) => time);
     expect(run.stops()).toHaveLength(0);
-    run.microphone([meet], end + CALENDAR_OVERRUN_MS);
+    expect(run.cards.filter((card) => !card.closed)).toHaveLength(0);
+    run.subject.shutdown();
+    // Without the computer's audio being recorded, nothing tells it's over: not asked either.
+    const unheard = await joined(end + 60 * MINUTE, () => null);
+    expect(unheard.stops()).toHaveLength(0);
+    unheard.subject.shutdown();
+    // A long silence during the meeting itself doesn't ask before the calendar's end.
+    const silent = await joined(end + CALENDAR_OVERRUN_MS - MINUTE, () => START);
+    expect(silent.stops()).toHaveLength(0);
+    silent.subject.shutdown();
+  });
+
+  test("after the calendar meeting ends, nobody else heard for 15 minutes: the card asks; it doesn't stop by itself", async () => {
+    // The others left two minutes before the end; the tab stays open.
+    const left = end - 2 * MINUTE;
+    const quiet = (time: number) => (time < left ? time : left);
+    const run = await joined(left + QUIET_CALL_MS - MINUTE, quiet);
+    expect(run.stops()).toHaveLength(0);
+    run.microphone([meet], left + QUIET_CALL_MS);
     expect(run.stops()).toHaveLength(1);
     const card = run.stops()[0]!;
     expect(promptText(card.prompt)).toEqual({
       question: "Meeting over?",
-      reason: "The meeting on your calendar has ended. Still recording.",
+      reason: "Nobody else has been heard for 15 minutes. Still recording.",
       action: "Stop recording",
       dismiss: "Keep recording",
     });
-    expect(run.log).toContain("Meeting detection: the calendar meeting being recorded ended.");
+    expect(run.log).toContain(
+      "Meeting detection: the calendar meeting being recorded ended and nobody else has been heard.",
+    );
+    const asked = left + QUIET_CALL_MS;
     // The call still holds the microphone: the meeting may be running over.
-    run.microphone([meet], end + CALENDAR_OVERRUN_MS + 2 * STOP_UNANSWERED_MS);
+    run.microphone([meet], asked + 2 * STOP_UNANSWERED_MS);
     expect(card.closed).toBe(false);
     expect(run.page.sent.filter((request) => request.kind === "stop")).toEqual([]);
     // Ignored that long, a short release of the microphone (a mute) still stops nothing.
-    run.microphone([], end + CALENDAR_OVERRUN_MS + 2 * STOP_UNANSWERED_MS + 1_000);
-    run.microphone([meet], end + CALENDAR_OVERRUN_MS + 2 * STOP_UNANSWERED_MS + 2_000);
+    run.microphone([], asked + 2 * STOP_UNANSWERED_MS + 1_000);
+    run.microphone([meet], asked + 2 * STOP_UNANSWERED_MS + 2_000);
     expect(run.page.sent.filter((request) => request.kind === "stop")).toEqual([]);
     expect(card.closed).toBe(false);
     // Keep recording: not asked again while the tab stays.
     card.done("dismissed");
     run.microphone([meet], end + 2 * 60 * MINUTE);
     expect(run.stops()).toHaveLength(1);
+    run.subject.shutdown();
+  });
+
+  test("heard again before the 15 minutes are up: not asked until it has been quiet that long", async () => {
+    const quiet = (time: number) => (time < end + 10 * MINUTE ? end - MINUTE : end + 10 * MINUTE);
+    const run = await joined(end + 24 * MINUTE, quiet);
+    expect(run.stops()).toHaveLength(0);
+    run.microphone([meet], end + 25 * MINUTE);
+    expect(run.stops()).toHaveLength(1);
+    run.subject.shutdown();
+  });
+
+  test("someone heard again while it asks takes the question back; it may ask after another quiet stretch", async () => {
+    const left = end - 2 * MINUTE;
+    const run = await joined(left + QUIET_CALL_MS, (time) => (time < left ? time : left));
+    expect(run.stops()).toHaveLength(1);
+    const card = run.stops()[0]!;
+    // The meeting goes on after all: someone speaks.
+    const heard = left + QUIET_CALL_MS + 3 * MINUTE;
+    run.setQuietSince(heard);
+    run.microphone([meet], heard);
+    expect(card.closed).toBe(true);
+    expect(run.log).toContain(
+      "Meeting detection: someone was heard again; took the question back.",
+    );
+    run.microphone([meet], heard + QUIET_CALL_MS - MINUTE);
+    expect(run.stops()).toHaveLength(1);
+    run.microphone([meet], heard + QUIET_CALL_MS);
+    expect(run.stops()).toHaveLength(2);
     run.subject.shutdown();
   });
 
@@ -774,7 +1198,7 @@ describe("a meeting tab left on the microphone", () => {
     run.subject.shutdown();
   });
 
-  test("the call dropped and rejoined, then the tab left open: the calendar still asks", async () => {
+  test("the call dropped and rejoined, then the tab left open with nobody heard: still asked", async () => {
     const run = await joined(end - 10 * MINUTE);
     run.microphone([], end - 9 * MINUTE);
     run.microphone([], end - 9 * MINUTE + ENDED_AFTER_MS);
@@ -800,6 +1224,8 @@ describe("a meeting tab left on the microphone", () => {
       endsAt: new Date(end + 30 * MINUTE).toISOString(),
     };
     const run = reminders({ meetings: [wire(), wire(next)] });
+    // Nobody heard since the first meeting started.
+    run.setQuietSince(START);
     const page = new FakePage(1);
     run.subject.listen(page, true);
     // The first meeting's reminder goes by.
@@ -828,6 +1254,7 @@ describe("a meeting tab left on the microphone", () => {
       endsAt: new Date(end + 30 * MINUTE).toISOString(),
     };
     const run = reminders({ meetings: [wire(), wire(next)] });
+    run.setQuietSince(START);
     const page = new FakePage(1);
     run.subject.listen(page, true);
     await run.at(START - REMIND_BEFORE_MS);
@@ -857,6 +1284,7 @@ describe("a meeting tab left on the microphone", () => {
       endsAt: new Date(end + 60 * MINUTE).toISOString(),
     };
     const run = reminders({ meetings: [wire(), wire(next)] });
+    run.setQuietSince(START);
     const page = new FakePage(1);
     run.subject.listen(page, true);
     await run.at(START - REMIND_BEFORE_MS);

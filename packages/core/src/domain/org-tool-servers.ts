@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import { createPinnedIntegrationTransport } from "@opengeni/capabilities";
+import { bindMcpTelemetry, recordToolCatalogLimit } from "@opengeni/observability";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
   ORG_AGENT_TOOL_NAMES_MAX,
@@ -69,6 +70,7 @@ export const fetchOrgToolServerTools: OrgToolServerToolFetcher = async ({
             signal: init?.signal ? AbortSignal.any([deadline, init.signal]) : deadline,
           }),
           MCP_MAX_RESPONSE_BYTES,
+          bindMcpTelemetry(() => recordToolCatalogLimit("response_byte_limit", "rejected")),
         ),
     },
     (client) => collectConnectorToolPages(client, deadline),

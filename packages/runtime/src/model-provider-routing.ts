@@ -36,6 +36,7 @@ import {
 import {
   chatRouteHoistsSystemMessages,
   projectHistoryForProvider,
+  requestToolRouter,
   responsesRouteDeclaresAdditionalTools,
   responsesRouteHoistsSystemMessages,
   withArtifactOrigin,
@@ -159,6 +160,7 @@ function chatRequest(
       ? request.input
       : (projectHistoryForProvider(request.input, "chat", {
           hoistsSystemMessages: chatRouteHoistsSystemMessages(modelId),
+          toolRouter: requestToolRouter(request.tools),
           ...(artifactScope !== undefined ? { artifactScope } : {}),
         }) as ModelRequest["input"]);
   return projectChatReasoning(
@@ -640,6 +642,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
           : (projectHistoryForProvider(request.input, "responses", {
               declaresAdditionalTools: responsesRouteDeclaresAdditionalTools(this.provider.kind),
               ...(this.hoistsSystemMessages ? { runtimeNoticesAsMachineInput: true } : {}),
+              toolRouter: requestToolRouter(request.tools),
               artifactScope: scope,
               ...(isRejectedArtifact ? { isRejectedArtifact } : {}),
             }) as ModelRequest["input"]);

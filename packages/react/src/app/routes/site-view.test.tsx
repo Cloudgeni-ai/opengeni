@@ -160,7 +160,7 @@ mock.module("../lib/use-session-list-hint-refresh", () => ({
     hintOptions = options;
   },
 }));
-mock.module("../../artifacts", () => ({
+const frameMock = () => ({
   SiteView: (props: {
     siteId: string;
     archivedMessage?: string;
@@ -182,11 +182,9 @@ mock.module("../../artifacts", () => ({
       </div>
     );
   },
-}));
-// The same frame, as an app opened as a page draws it.
-mock.module("../../components/artifacts/site-view", () => ({
-  SiteView: (props: { siteId: string }) => <div data-site-view={props.siteId} />,
-}));
+});
+mock.module("../../artifacts", frameMock);
+mock.module("../../components/artifacts/site-view", frameMock);
 // The Site's own publish form and its management, as the Settings tab uses
 // them; the form's own behaviour is tested with it.
 mock.module("../components/artifacts/site-settings", () => ({
@@ -979,10 +977,11 @@ test("the chat never takes the room the app needs, unless the window is narrower
     // The stored choice is kept for a wider window.
     expect(JSON.parse(localStorage.getItem(storageKey)!).width).toBe(720);
     act(() => root?.unmount());
-    // Narrower than both: the chat keeps its minimum.
+    // Narrower than both side by side: the chat goes below the app instead.
     frameWidth = 500;
     view = await render();
-    expect(separator(view.container).getAttribute("aria-valuemax")).toBe("320");
+    expect(separator(view.container)).toBeNull();
+    expect(panel(view.container).hasAttribute("data-stacked")).toBe(true);
     act(() => root?.unmount());
     // Not laid out yet: only the chat's own limit applies.
     frameWidth = 0;
@@ -1630,7 +1629,7 @@ test("an app opened as a page has the app's header and offers its chat from one 
   // isn't loaded until asked for.
   const header = container.querySelector("[data-app-page-header]")!;
   expect(header.textContent).toContain("Opengeni usage");
-  expect(header.querySelector("[data-site-actions-menu]")).not.toBeNull();
+  expect(siteActions(container)).toEqual(["Open app full screen", "Reload app", "Settings"]);
   const show = chatButton(container)!;
   expect(show.getAttribute("aria-label")).toBe("Open chat");
   expect(show.getAttribute("aria-expanded")).toBe("false");
@@ -1670,6 +1669,96 @@ test("an app opened as a page has the app's header and offers its chat from one 
   expect(document.activeElement).toBe(chatButton(container));
   // The page's address stays the app's own throughout.
   expect(navigations).toEqual([]);
+});
+
+const paneChromeFor = (paneId: string, close: () => void) => ({ paneId, close });
+
+test("in a split, an app pane whose app can't load still has its header and close", async () => {
+  const { AppPage } = await import("./app-page-view");
+  const { PaneChromeContext } = await import("../lib/workbench-pane");
+  siteDetails = () => Promise.reject(new Error("gone"));
+  let closed = 0;
+  const chrome = paneChromeFor("p1", () => (closed += 1));
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <PaneChromeContext.Provider value={chrome}>
+        <AppPage workspaceId={workspaceId} appId={siteId} siteHref="/" active={false} inPane />
+      </PaneChromeContext.Provider>,
+    );
+  });
+  await settle();
+  const header = container.querySelector("[data-app-page-header]")!;
+  expect(header.getAttribute("data-pane-drag")).toBe("p1");
+  expect(header.textContent).toBe("App");
+  await act(async () =>
+    header.querySelector<HTMLButtonElement>("button[aria-label='Close pane']")!.click(),
+  );
+  expect(closed).toBe(1);
+});
+
+test("the app page moves its controls into the same frame and returns focus on exit", async () => {
+  permissions = [];
+  const container = await renderAppPage();
+  const frame = container.querySelector("[data-site-view]")!;
+  await act(async () => button(container, "Open app full screen")!.click());
+  expect(frame.getAttribute("data-full-screen")).toBe("true");
+  expect(container.querySelector("[data-app-page-header]")).toBeNull();
+  expect(frame.querySelector("[data-version-menu]")).not.toBeNull();
+  expect(siteActions(container)).toEqual(["Reload app", "Settings"]);
+  await act(async () =>
+    (siteViewProps.at(-1)!.onFullScreenChange as (next: boolean) => void)(false),
+  );
+  expect(container.querySelector("[data-site-view]")).toBe(frame);
+  expect(document.activeElement).toBe(container.querySelector("[data-site-actions-menu]"));
+  expect(navigations).toEqual([]);
+});
+
+test("the app page moves window bar controls into full screen and leaves it to publish", async () => {
+  permissions = ["artifacts:publish"];
+  publicationLink = notPublished;
+  const { AppPage } = await import("./app-page-view");
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <windowBar.WindowBarPageTitle enabled>
+        <AppPage workspaceId={workspaceId} appId={siteId} siteHref="/" active />
+      </windowBar.WindowBarPageTitle>,
+    );
+  });
+  await settle();
+  const barMenu = () => document.querySelector("[data-window-bar-end] [data-site-actions-menu]");
+  expect(barMenu()).not.toBeNull();
+  await act(async () => button(document.body, "Open app full screen")!.click());
+  expect(barMenu()).toBeNull();
+  expect(container.querySelector("[data-site-view] [data-site-publication]")).not.toBeNull();
+  await act(async () => button(container, "Share")!.click());
+  expect(siteViewProps.at(-1)!.fullScreen).toBe(false);
+  expect(navigations.at(-1)).toMatchObject({ search: { publishing: true } });
+});
+
+test("leaving an app page closes full screen without stealing focus or reopening on return", async () => {
+  const { AppPage } = await import("./app-page-view");
+  const container = await renderAppPage();
+  const frame = container.querySelector("[data-site-view]")!;
+  await act(async () => button(container, "Open app full screen")!.click());
+  const elsewhere = document.createElement("button");
+  document.body.append(elsewhere);
+  elsewhere.focus();
+  for (const active of [false, true]) {
+    await act(async () => {
+      root!.render(
+        <AppPage workspaceId={workspaceId} appId={siteId} siteHref="/" active={active} />,
+      );
+    });
+    expect(container.querySelector("[data-site-view]")).toBe(frame);
+    expect(frame.getAttribute("data-full-screen")).toBe("false");
+    expect(document.activeElement).toBe(elsewhere);
+  }
 });
 
 test("on a phone the app page keeps its header and chat button above the app", async () => {
@@ -1723,4 +1812,47 @@ test("an app page offers no chat to people who can't start one, or for an archiv
   });
   container = await renderAppPage();
   expect(chatButton(container)).toBeNull();
+});
+
+test("in a pane too narrow for both, the app's chat goes below the app, even in a wide window", async () => {
+  const measure = HTMLElement.prototype.getBoundingClientRect;
+  let frameWidth = 320;
+  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    return { ...measure.call(this).toJSON(), width: frameWidth } as DOMRect;
+  };
+  try {
+    // A first visit to an app no one has chatted with: in a narrow pane the
+    // chat isn't opened for them, as in a narrow window.
+    conversations = [];
+    let view = await render();
+    expect(panel(view.container).hidden).toBe(true);
+    expect(localStorage.getItem(openKey)).toBeNull();
+    act(() => root?.unmount());
+    conversations = [conversation(1, "Time filters across all graphs", 2)];
+    // The Site view in a 320px pane: stacked, with no side controls.
+    view = await render();
+    expect(layoutRoot(view.container).className).toContain("flex-col");
+    expect(layoutRoot(view.container).className).not.toContain("lg:flex-row-reverse");
+    expect(panel(view.container).hasAttribute("data-stacked")).toBe(true);
+    expect(panel(view.container).className).toContain("w-full");
+    expect(panel(view.container).querySelector("[role='separator']")).toBeNull();
+    expect(moveButton(view.container, "Move chat to left")?.className).toContain("hidden");
+    act(() => root?.unmount());
+    // Wide enough for both: side by side as before.
+    frameWidth = 1200;
+    view = await render();
+    expect(panel(view.container).hasAttribute("data-stacked")).toBe(false);
+    expect(separator(view.container)).not.toBeNull();
+    act(() => root?.unmount());
+    // The app page in a 320px pane: its chat stacks too.
+    frameWidth = 320;
+    const container = await renderAppPage();
+    await openAppPageChat(container);
+    expect(container.querySelector("[data-app-page-layout]")!.className).toContain("flex-col");
+    expect(container.querySelector("aside[aria-label='Chat']")!.hasAttribute("data-stacked")).toBe(
+      true,
+    );
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = measure;
+  }
 });

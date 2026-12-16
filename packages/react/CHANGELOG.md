@@ -1,5 +1,88 @@
 # @opengeni/react
 
+## 6.56.1
+
+### Patch Changes
+
+- Updated dependencies [5888465]
+  - @opengeni/sdk@6.56.1
+  - @opengeni/connect@6.56.1
+  - @opengeni/contracts@6.56.1
+
+## 6.56.0
+
+### Minor Changes
+
+- f46cb10: Hosts that look up record names can set `showArgumentsWhileLoading={false}` on approval cards to avoid flashing raw identifiers while a review loads. The compact heading prefers the host's action title or formatter over the supplied title. The default still shows the call's arguments. Approve waits and Decline stays available in both modes.
+
+### Patch Changes
+
+- @opengeni/connect@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/sdk@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- ac8a74f: Restore Open app full screen in the app page's More menu. Back and Escape return to the page without reloading the app.
+- 299bbeb: On phones, a child chat's way back to its parent is now a 44×44 back icon at the start of the title row, named "Back to <parent>", instead of the small breadcrumb line above the title. The header keeps the height of any other chat. Other parts that can leave the row, such as a Site link, move into "…" first. When the row still has no room for the icon beside a readable title (an agent chat on a narrow phone, or a phone at 200% zoom), "Back to <parent>" becomes the first item in "…". Below 13rem, a subscription chat's panel button also moves into "…", so "…" stays on screen beside the account control. Desktop, tablets and split panes are unchanged. `SessionAncestryBreadcrumb` takes a new `hideOnPhones` prop; the chat header sets it, and other uses still show the line on phones.
+- 4303499: Session list totals read with `scheduledRuns: "group"` add `groups[].foldedChats`: the rows the folded project page lists, with each automation's runs counted once, so a project's count can match its rows. `groups[].chats` is unchanged and still counts each run on its own. `scheduledTaskIdOf` and `scheduledRunsOf` move to `@opengeni/react/session-list-model` so native lists fold runs by the web rail's rule, and the native session row shows how many runs an automation's row stands for. The phone app's chats menu now folds automation runs into one row, as the web rail does.
+- cf42fa3: The phone app finds previously opened chats across workspaces as you type. It requests compact results from recently used workspaces first, then continues through the rest without increasing parallel requests. Native session rows can display a summary or a remembered title while the full row is unavailable.
+- f9b4ca2: Approving an update to a Skill now shows what changes instead of the whole new file. The Skill card in a chat, the "Save this Skill?" question and Knowledge > Review show the name and description as old → new. Each added, removed or changed file follows with its added and removed lines, and unchanged lines fold behind "Show N unchanged lines". It scrolls inside the card, so Save stays in reach. If the current version can't be read, the review says so, shows the proposed files and offers Retry. A new Skill still shows its files. These views share one changes view with agent, setting, app and connection update approvals. In that view, an added or removed blank line now shows and counts as a change; only unchanged blank lines are left out. In markdown, lines inside a fenced block show as written in the mono face, a nested bullet keeps its indent, and a change markdown would render the same (such as a heading's level) shows as written. A Skill file whose line endings change says "Line endings change to CRLF" (or LF), so a script converted to CRLF doesn't read as unchanged. In a file that mixes line endings, each CRLF line reads with a ␍ mark, so an ending that changes on any line shows in the diff. A large change draws 400 rows at first, with the rest behind "Show more · N lines left", so a big added file opens quickly; the +N/−N counts still cover the whole change. The diffs in one approval share those 400 rows in order; a file past them shows its name and counts, with "Show changes" to draw it. Opened unchanged lines show 400 at a time in place, with "Hide unchanged lines" to fold them again, so opening them never pushes a change out of view. `DiffView` takes `initialRows` for this. Word highlights are worked out only for the rows drawn (`buildDiffRows(lines, context, { words: false })` with `drawnRowWords`), within a work budget per page; a pair past it, or one that would split into more than 120 highlights, shows as whole lines, and a diff starts over when its text changes. The diffs in one approval share that word work and their line alignment; a file past the alignment budget shows its name and "Show changes", and is compared when opened, so a small edit never reads as a rewrite. The diffs in one approval also share a budget of 100,000 lines built up front; a file past it, such as a large deleted file, shows its counts and is built when opened. A file too large to compare line by line says so next to its counts, and its rows are built only when opened too; `DiffView` takes `stats` to show those counts first. A file that starts with no rows is diffed into rows only when opened. In SKILL.md, the text after the metadata stays as written, so removing a blank line there shows.
+
+  `HumanInputForm`'s `loadSkillReview` is also called for an update, with `revisionId` set to the reference's `expectedRevisionId`. That read is used only when it returns exactly that revision.
+
+  On React Native, the "Save this Skill?" question shows the same preview through the new `HumanInputCard` `loadSkillReview` prop, which `NativeSessionScreen` provides from its client. As on the web, Save waits until that exact proposal has been read and checked. An update approval's Details also show what changes. The details include the "Changed since this was requested" notice and "Also sets …". The values sent stay one tap away. A screen reader hears each changed line as "Added: …" or "Removed: …".
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/sdk@6.55.1
+  - @opengeni/connect@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- 3ecd3f2: Agents can now stop a sub-chat they control: `session_pause` with `stop: true` cancels its work and pauses its goal, and nothing is left waiting for Resume. A paused chat whose turn is held for Resume now reads as paused everywhere, including the archive check, so archiving no longer reports such a sub-chat as running. Session list entries carry a new optional `activity` field, and the SDK exports `sessionActivity()`, the one definition behind it.
+- 999566d: On touch screens, the chat header's visibility icon, agent chip, subscription account control and Site link are now 44px each way in their own box, not 24px with a wider tap area around it. The account control passes the workbench touch-target check on phones again. The boxes are square on touch so their corners take a tap too, and in a child chat the breadcrumb line above the title takes a tap only on its links and menu button, so the rest of each control's box is the control's. On phones a chat started from a Site shows its Site icon in a 44px box instead of a 22px one, so its title gets 22px less room before the Site link moves into the ⋯ menu. The visible pills keep their size; a menu or tooltip opened from them now sits below the 44px box, as it does for the header's other buttons, and a keyboard focus ring on the visibility icon or agent chip outlines that box. The read-only visibility icon is now centred in its row (it sat 1px high).
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/contracts@6.55.0
+  - @opengeni/connect@6.55.0
+
+## 6.54.0
+
+### Minor Changes
+
+- e329042: Workspaces can have more than one cloud identity per cloud, each with a name and one default per cloud. Agents can pick a non-default identity per cloud in Can use (`cloudIdentities`). New SDK functions: `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`, `removeWorkspaceCloudIdentity` and `listAgentCloudIdentities`; `verifyWorkspaceCloudIdentity` takes an optional identity id. Existing routes and the single-identity response fields keep working and act on the default. Sandboxes without the Azure CLI install it on first use when an Azure identity is set, and background commands still running after their turn keep renewed Azure and GCP identity files. New `@opengeni/react/ui/cloud-marks` entry point with the AWS, Azure and Google Cloud logos.
+
+### Patch Changes
+
+- 8ae883d: The live recorder on the Meetings list now shows the meeting's pictures under its controls as they are added: a screenshot from the desktop shortcut taken in another app, a photo from a phone in the same meeting, or a picture added or pasted on the page. The newest six show as thumbnails with their time, earlier ones are counted, and a click opens a picture full size.
+- d162fe5: Add pictures to a meeting from the Meetings list while it records, not only from the meeting's own page: the live recorder now has an Add image button, and pasting a screenshot works there too. In a desktop app, a line under the recording controls names the screenshot shortcut, or offers to turn it on, and Meetings settings has its switch. Any app that records meetings with these components now adds shortcut screenshots taken during a meeting to that meeting, also when the app has no chats; the desktop notification then only says where the screenshot went.
+- Updated dependencies [e93f90b]
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/sdk@6.54.0
+  - @opengeni/connect@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- 389ca7f: Every chat header (calm or not, including embeds and the header of a chat beside another) shows who can see a chat as just its icon beside the title (a lock for Only me, people for Workspace), still opening the access menu, with "Only me" or "Workspace" as its tooltip and accessible name. The model chip is gone from the header: the composer names the model. A chat on a subscription shows its account control at the top right again, next to Share, the panel button and "…", opening the picker with what is left on each subscription account, with its model and effort where the header has room; the "…" menu no longer has an Account row. A chat on Opengeni credits or a key shows nothing there. An agent chat keeps its agent beside the title. In the calm header, clearing a saved access key moves into "…" and shows a key, so the only lock in the bar means Only me.
+- 9aaab1a: While the workspace panel covers the chat (on a phone or tablet, or maximized), the chat header, the top bar and the banners under it can't be tapped or focused, and screen readers skip them. The header's Share button now has a 44px touch target on touch screens.
+- Updated dependencies [0ff0917]
+  - @opengeni/sdk@6.53.1
+  - @opengeni/connect@6.53.1
+  - @opengeni/contracts@6.53.1
+
 ## 6.53.0
 
 ### Minor Changes

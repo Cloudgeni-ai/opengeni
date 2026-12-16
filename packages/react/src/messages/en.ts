@@ -87,6 +87,7 @@ export const englishMessages = {
   "artifacts.artifactChrome.itMayHaveBeenRemoved":
     "It may have been removed, or you may not have access.",
   "artifacts.artifactChrome.live": "Live",
+  "artifacts.artifactChrome.liveOffline": "Offline",
   "artifacts.artifactChrome.liveReconnecting": "Reconnecting",
   "artifacts.artifactChrome.liveUpdating": "Updating",
   "artifacts.artifactChrome.loadingSite": "Loading app…",
@@ -2079,6 +2080,8 @@ export const englishMessages = {
   "humanInputForm.retryPreview": "Retry preview",
   "humanInputForm.savingActivatesTheseExactFiles":
     "Saving activates these exact files. No additional review is required.",
+  "humanInputForm.savingAppliesTheseChanges":
+    "Saving applies these changes. No additional review is required.",
   "humanInputForm.scopeLengthFiles": "· {scope} · {length} files",
   "humanInputForm.skill": "Skill",
   "humanInputForm.somethingElse": "Something else…",
@@ -2439,8 +2442,14 @@ export const englishMessages = {
     "This session is tied to a provider that has no capacity right now. It continues automatically when an account is available.",
   "lib.transientRetry.actionMayNotHaveGoneThrough":
     "{product} is updating, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.actionOffline":
+    "You're offline, so that may not have gone through. Try again once you're back online.",
+  "lib.transientRetry.actionUnreachable":
+    "Couldn't reach {product}, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.offline": "You're offline. We'll reconnect when you're back online.",
   "lib.transientRetry.opengeniIsUpdatingWeLl":
     "{product} is updating. We'll reconnect automatically.",
+  "lib.transientRetry.reconnecting": "Reconnecting…",
   "list.loading": "Loading {label}",
   "loadFailure.didNotLoad": "This didn't load. Check your connection, then reload.",
   "loadFailure.partDidNotLoad": "This part didn't load.",
@@ -2970,6 +2979,8 @@ export const englishMessages = {
   "meetings.images.addImage": "Add image",
   "meetings.images.addImageOrPaste":
     "Add an image to this moment. You can also paste a screenshot.",
+  /** After a picture was added to the meeting being recorded: "Image added at 12:34". */
+  "meetings.images.addedAt": "Image added at {time}",
   "meetings.images.adding": "Adding…",
   "meetings.images.couldntAddImage": "Couldn't add the image",
   "meetings.images.couldntRemoveImage": "Couldn't remove the image",
@@ -3309,6 +3320,52 @@ export const englishMessages = {
   "meetings.recordings.unknownSpeaker": "Unknown speaker",
   /** A new recording's title until someone names it: "Meeting, Oct 23, 14:05". */
   "meetings.recordings.defaultTitle": "Meeting, {date}, {time}",
+  /** The window or screen's label: "Add a screenshot of Safari: Pricing". */
+  "meetings.screenPicker.addScreenshotOf": "Add a screenshot of {name}",
+  /** {product} is the app's name. */
+  "meetings.screenPicker.allowScreenRecording":
+    "Allow Screen Recording so {product} can show your windows and screens.",
+  "meetings.screenPicker.cancel": "Cancel",
+  "meetings.screenPicker.chooseFile": "Choose a file…",
+  "meetings.screenPicker.couldntList": "Couldn't list your windows and screens.",
+  "meetings.screenPicker.description":
+    "Click a window or screen to add a screenshot of it to the meeting at this moment.",
+  "meetings.screenPicker.gone": "That window or screen is gone. Pick another one.",
+  "meetings.screenPicker.loading": "Finding your windows and screens…",
+  "meetings.screenPicker.noWindows": "No other app's windows are open.",
+  "meetings.screenPicker.screens": "Screens",
+  "meetings.screenPicker.title": "Add an image",
+  "meetings.screenPicker.tryAgain": "Try again",
+  "meetings.screenPicker.windows": "Windows",
+  "meetings.screenshots.addedAt": "Screenshot added to the meeting at {time}",
+  "meetings.screenshots.allow": "Allow",
+  "meetings.screenshots.allowAccessibility":
+    "Allow Accessibility so screenshots include the window's text.",
+  "meetings.screenshots.allowScreenRecording": "Allow Screen Recording to take screenshots.",
+  /** A pair of modifier keys pressed together: "both ⌘ Command keys". */
+  "meetings.screenshots.bothKeys": "both {key} keys",
+  "meetings.screenshots.couldntAdd": "Couldn't add the screenshot to the meeting",
+  "meetings.screenshots.couldntAddSoInChat":
+    "Couldn't add the screenshot to the meeting, so it's in a chat instead.",
+  "meetings.screenshots.couldntCapture": "Couldn't take the screenshot.",
+  "meetings.screenshots.couldntTurnOff": "Couldn't turn the screenshot shortcut off",
+  "meetings.screenshots.couldntTurnOn": "Couldn't turn the screenshot shortcut on",
+  "meetings.screenshots.inChatButNotRemoved":
+    "It's in the chat, but couldn't be removed from the meeting.",
+  "meetings.screenshots.noWindow": "There was no other window to take a screenshot of.",
+  /** While recording, when the screenshot shortcut is off; "Turn on" follows. */
+  "meetings.screenshots.offHint": "Add screenshots of other windows with a shortcut.",
+  "meetings.screenshots.onlyWhileRecording":
+    "The screenshot shortcut adds to a meeting while you record one.",
+  /** While recording: "Press both ⌘ Command keys in any window to add a screenshot of it here." */
+  "meetings.screenshots.pressToAdd":
+    "Press {shortcut} in any window to add a screenshot of it here.",
+  "meetings.screenshots.sendToChatInstead": "Send to chat instead",
+  "meetings.screenshots.settingDescription":
+    "While you record a meeting, press {shortcut} in any window to add a screenshot of it, with its app, title and text. Only on this computer.",
+  "meetings.screenshots.settingLabel": "Screenshot shortcut",
+  "meetings.screenshots.turnOn": "Turn on",
+  "meetings.screenshots.uploadDidntGoThrough": "The upload didn't go through.",
   "meetings.settings.agreedForThemselves": "Agreed for themselves",
   "meetings.settings.agreedForThemselvesNotHeard":
     "Agreed for themselves · Not heard in a meeting yet",
@@ -3562,6 +3619,7 @@ export const englishMessages = {
     "Conversation history compacted · ~{before} → ~{after} estimated history tokens",
   "messageTimeline.copyAnswer": "Copy answer",
   "messageTimeline.copyMessage": "Copy message",
+  "messageTimeline.attachedRepository": "Attached {repository}",
   "messageTimeline.couldnTLoadLaterActivity": "Couldn’t load later activity. {message}",
   "messageTimeline.couldnTStart": "Couldn't start",
   "messageTimeline.details": "Details",
@@ -4340,6 +4398,10 @@ export const englishMessages = {
   "native.timeline.sessionList.archived": "Archived",
   "native.timeline.sessionList.cancel": "Cancel",
   "native.timeline.sessionList.inParent": "in {parent}",
+  "native.timeline.sessionList.runs_one": "{count} run",
+  "native.timeline.sessionList.runs_other": "{count} runs",
+  "native.timeline.sessionList.runsAtLeast_other": "{count}+ runs",
+  "native.timeline.sessionList.showRuns": "Show all runs",
   "native.timeline.sessionScreen.removeName": "Remove {name}",
   "native.timeline.sessionScreen.retryName": "Retry {name}",
   "native.timeline.sessionScreen.tapToRetrySuffix": " · tap to retry",
@@ -4794,6 +4856,17 @@ export const englishMessages = {
     "Voice calls are turned off for your connected subscription.",
   "realtime.startFailure.usageLimitReached": "You've reached the usage limit for voice calls.",
   "realtime.startFailure.voiceUnavailable": "Voice calls aren't available right now.",
+  "reviewChanges.addedLine": "Added: {text}",
+  "reviewChanges.blankLine": "blank line",
+  "reviewChanges.hideUnchangedLines": "Hide unchanged lines",
+  "reviewChanges.removedLine": "Removed: {text}",
+  "reviewChanges.showChanges": "Show changes",
+  "reviewChanges.showMoreLines": "Show more · {count} lines left",
+  "reviewChanges.showOneMoreLine": "Show more · 1 line left",
+  "reviewChanges.showOneUnchangedLine": "Show 1 unchanged line",
+  "reviewChanges.showSomeUnchangedLines": "Show {shown} of {count} unchanged lines",
+  "reviewChanges.showUnchangedLines": "Show {count} unchanged lines",
+  "reviewChanges.tooLargeToCompare": "Too large to compare line by line",
   "sandboxFiles.bytes": "bytes).",
   "sandboxFiles.bytesLoadedEditingIsDisabled":
     "bytes loaded). Editing is disabled to avoid corrupting the file.",
@@ -5182,6 +5255,10 @@ export const englishMessages = {
   "sessionChrome.moveQueuedPromptIndexUp": "Move queued prompt {index} up",
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
+  "sessionChrome.needsYouAnswer": "Needs your answer",
+  "sessionChrome.needsYouApproval": "Needs your approval",
+  "sessionChrome.needsYouMore": "{title} (+{count} more)",
+  "sessionChrome.needsYouLabel": "{label}: {title}",
   "sessionChrome.noAgentDetails": "No agent details.",
   "sessionChrome.noConnectedPlanIncludesThisGoalModel":
     "No connected account's plan includes this goal's model. Choose another model or account, then resume.",
@@ -5579,6 +5656,16 @@ export const englishMessages = {
   "skillDiscovery.searchSkills": "Search skills",
   "skillDiscovery.skills": "Skills",
   "skillDiscovery.viewAllSkills": "View all skills",
+  "skillReview.compareUnavailable":
+    "Couldn't load the current version to compare. These are the proposed files.",
+  "skillReview.lineEndingsChange": "Line endings change to {endings}",
+  "skillReview.loadingChanges": "Loading changes…",
+  "skillReview.markedLineEndings": "␍␊ marks a line that ends in CRLF, ␍ one that ends in CR",
+  "skillReview.newFile": "New file",
+  "skillReview.noChanges": "Nothing in its files changes.",
+  "skillReview.onlyLineEndingsChange": "Only the line endings change.",
+  "skillReview.removedFile": "Removed",
+  "skillReview.retry": "Retry",
   "thisComputer.title": "Use this computer",
   "thisComputer.offer": "Let agents work on {machineName}.",
   "thisComputer.offerAction": "Use this computer",

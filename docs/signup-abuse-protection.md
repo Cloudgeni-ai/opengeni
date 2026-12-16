@@ -551,7 +551,83 @@ for an older SetupIntent never replaces a newer card.
 `GET /v1/billing/card-verification` says whether an organization needs one
 and whether the caller (its owner) can add it. The console shows one Add a
 card action where a box was refused and continues the refused chat once the
-card is added; other members are asked to have the owner add it.
+card is added; other members are asked to have the owner add it. Billing
+shows the same action (Verify your card) while the organization still needs
+one, because a card saved under Payment details, in Stripe's portal, is not a
+verified card.
+
+When an agent's own tool is refused for the card (opening a browser or a
+computer, for example), the chat shows Add a card at that step right away.
+The tool result keeps the code `sandbox_card_required` and tells the agent to
+point to that prompt, not to start card setup itself or send the person to
+payment settings. The worker also records the refusal in the conversation
+as a `sandbox.card_required` event (`{toolName}`, at most once per turn
+attempt, under the attempt fence), and the prompt is drawn from it: the
+refused result is one of the turn's steps, which a chat opened again after
+its turn settled reads without, so the event is what keeps Add a card there
+for someone who comes back before adding it. A page reads an organization's
+card status once for every prompt and button that shows it, and once more
+when a card is verified; an answer older than ten seconds is read again,
+once, when another chat that shows it is opened or the person comes back
+to the page, since the card may have been verified in another tab. Of
+several Add a card presses still waiting on Stripe, only the latest opens
+its checkout. Checkout returns to the chat the button is in: a chat open
+beside another names its own address, not the main chat's, and leaves
+through its pane. An embed (a chat inside another product, such as the
+Excel pane) opens the card page in the person's browser and never sees it
+return. That checkout names no return page, so it ends on the console's
+Billing page, which confirms the card and says whether it was added or
+refused; a card added there tells the person to go back to their chat and
+send a message. Nothing continues by itself in the embed (the prompt says so
+up front). It rechecks the card status instead, whatever the age of its last
+answer: at once when the person comes back to it, and meanwhile every 3
+seconds slowing to every 15, until a shown status says the card is there or half
+an hour has passed. While another chat is open and nothing shows that status
+nothing is read, and the watch goes on when the prompt is shown again. Back from Stripe the card is confirmed without another
+step, and the chat the person added it from continues by itself (it sends
+"I added a card. Please continue." once; a chat waiting on the person's own
+answer offers Continue instead). Each Add a card press names itself in its
+return address (`cardAttempt`), and only that press's verified return
+continues its chat: a cancelled or refused checkout, or a card verified from
+Billing or another chat, continues nothing. Each press also records which step it
+answers: Add a card on the refused step sends the message, Add a card on a
+failed turn's banner (bound to that failure) retries that turn, and neither
+ever takes the other's checkout. Once the card is there and the turn is still
+failed (the chat was paused, or the card came from Billing), the banner
+offers Retry in place of Add a card. The message the chat sends is kept in
+the tab, apart from the checkout marker, until the server takes it: however
+long that takes and whatever other card checkout starts meanwhile, after a
+failed send or a reload the chat offers Continue with that same request
+instead of losing it or sending a second one. A verified checkout nobody
+acted on lapses half an hour after it was verified. The chat's own verified
+return is enough for it to continue: a card status read that fails
+afterwards changes nothing. The chat itself continues, not the refused
+step's row: a chat opened again after its turn settled reads that turn
+without its steps and may not show the row, and it still sends the message
+(or offers the saved Continue) in the row above the composer, even while
+the conversation shows nothing. A host that shows no purchase prompts only says the sandbox is
+unavailable.
+
+An agent acting as the owner (an app action the owner approves in a chat, or
+a connected agent with billing access) may start the setup too: it gets the
+Stripe page to hand to the person, who enters the card there. The person's
+live owner role is checked exactly as for the browser. A caller that names no
+return page is returned to `/billing` with the query the console confirms the
+card from; the console then opens the Billing page of the organization that
+query names, not the person's default one (on a Console host, that
+organization's Usage page). A Console browser that is signed out when that
+return arrives signs in and comes back to that Usage page with the return's
+query (`consoleSignInReturnFor`), so the card is still confirmed and its
+result shown. The confirm route answers 409 only for a
+card Stripe does not confirm or that is not accepted; a Stripe or database
+failure is a server error. A confirmation that gets no definite answer (the
+request never arrived, a timeout, a rate limit, or a server error) keeps the
+returned checkout in the tab: Try again (offered after every failed try,
+the page's own on load included), or the next page load, confirms that same
+checkout, and the chat it was started from still continues
+(`cardVerificationConfirmationSettled` is the one rule both sides follow). A member whose card status read is
+refused for permission is told to ask the owner instead of being offered Add
+a card.
 
 One Free grant per card and per person: the first organization whose verified
 card reaches Free issuance claims the card's fingerprint and the owner who

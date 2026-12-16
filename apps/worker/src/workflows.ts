@@ -38,6 +38,7 @@ export {
   browserDeadlineCheckpointWorkflow,
   browserDeadlineCheckpointSweepWorkflow,
 } from "./workflows/browser-deadline-checkpoint";
+export { backgroundCommandCredentialsWorkflow } from "./workflows/background-command-credentials";
 export { siteAuthMaintenanceWorkflow } from "./workflows/site-auth-maintenance";
 export {
   videoGenerationWorkflow,

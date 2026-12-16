@@ -50,9 +50,16 @@ spec:
             - secretRef:
                 name: {{ include "opengeni.migrationSecretName" . }}
             {{- end }}
-          {{- if or .Values.postgres.enabled .Values.temporal.enabled .Values.garage.enabled .Values.minio.enabled }}
+          {{- $retiredBackendCheckEnv := include "opengeni.retiredSandboxBackendCheckEnv" (dict "root" . "inline" false) | trim }}
+          {{- $generatedEnv := or .Values.postgres.enabled .Values.temporal.enabled .Values.garage.enabled .Values.minio.enabled }}
+          {{- if or $retiredBackendCheckEnv $generatedEnv }}
           env:
+            {{- with $retiredBackendCheckEnv }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- if $generatedEnv }}
             {{- include "opengeni.generatedRuntimeEnv" . | nindent 12 }}
+            {{- end }}
           {{- end }}
           {{- with .Values.migrations.resources }}
           resources:

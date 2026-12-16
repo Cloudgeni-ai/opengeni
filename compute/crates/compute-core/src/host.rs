@@ -1166,7 +1166,7 @@ impl Host {
             _ if !wrote => DiskSpace::default(),
             (Step::Save, Outcome::Failed(_)) => slot.save_space(),
             (Step::Fetch, Outcome::Failed(_)) => {
-                DiskSpace::save(slot.size.fetch.saturating_add(slot.size.disk))
+                slot.fetch_space().add(DiskSpace::bytes(slot.size.disk))
             }
             _ => DiskSpace::default(),
         };
@@ -1519,9 +1519,10 @@ impl Host {
         slot.bound = None;
         if admission::needs_memory(step) {
             slot.room = WakeRoom::Admitted;
-            // A wake from object storage writes its local copy from now
-            // on, as booked when it was admitted.
-            slot.local_disk.hydrating |= slot.state.level == Level::Remote;
+            // Only a memory image can keep filling after Fetch. The disk
+            // and profile are whole before a files-only sandbox boots.
+            slot.local_disk.hydrating |=
+                slot.state.level == Level::Remote && slot.state.memory_saved;
         }
         let op = OpId(self.next_op);
         self.next_op += 1;

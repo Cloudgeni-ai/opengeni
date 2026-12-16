@@ -22,6 +22,16 @@ export const INTEGRATION_TEST_PATTERN = /(?:^|\/)\S+\.integration\.ts$/;
 export const E2E_TEST_PATTERN = /(?:^|\/)\S+\.e2e\.ts$/;
 export const INTEGRATION_SHARD_PROFILE = "scripts/ci/integration-shard-profile.json";
 export const E2E_SHARD_PROFILE = "scripts/ci/e2e-shard-profile.json";
+/** Measured unit file times for PR planning (unit-time-profile.ts). */
+export const UNIT_TIME_PROFILE = "scripts/ci/unit-time-profile.json";
+/**
+ * Unit files measured faster than this are left out of UNIT_TIME_PROFILE:
+ * the source estimate (pr-fast-plan.ts estimatedUnitSeconds) is within a few
+ * seconds for them, and the profile stays small.
+ */
+export const UNIT_TIME_PROFILE_MINIMUM_MILLISECONDS = 10_000;
+/** Measured unit file times for Batch unit shards (unit-shard-profile.ts). */
+export const UNIT_SHARD_PROFILE = "scripts/ci/unit-shard-profile.gen.json";
 const TEST_SOURCE_DIRECTORIES = ["apps", "examples", "packages", "scripts", "test"];
 
 export type ShardWeightResolution = {
@@ -307,10 +317,32 @@ export function e2eShardWeights(
   return testShardWeights(root, "e2e", profilePath);
 }
 
+/**
+ * Measured unit file times (milliseconds of one file's Bun process in a Batch
+ * unit shard), fenced like the E2E profile. A file the profile does not list
+ * (fast, or new) has no weight: callers estimate it from its source.
+ */
+export function unitTimeWeights(
+  root = process.cwd(),
+  profilePath = join(root, UNIT_TIME_PROFILE),
+): ShardWeightResolution {
+  return testShardWeights(root, "unit", profilePath, { estimateAdded: false });
+}
+
+export function unitShardWeights(
+  root = process.cwd(),
+  profilePath = join(root, UNIT_SHARD_PROFILE),
+): ShardWeightResolution {
+  return testShardWeights(root, "unit", profilePath);
+}
+
 function testShardWeights(
   root: string,
-  tier: "integration" | "e2e",
+  tier: "integration" | "e2e" | "unit",
   profilePath: string,
+  // False for a profile that lists only some files (UNIT_TIME_PROFILE): a file
+  // it does not list keeps its caller's estimate rather than a size-based one.
+  { estimateAdded = true }: { estimateAdded?: boolean } = {},
 ): ShardWeightResolution {
   try {
     const bytes = readFileSync(profilePath);
@@ -365,7 +397,7 @@ function testShardWeights(
       if (hashFile(environment.serviceImagesPath) !== environment.serviceImagesSha256) {
         drift.push("service images");
       }
-    } else {
+    } else if (tier === "e2e") {
       if (
         typeof environment.dependencyLockSha256 !== "string" ||
         typeof environment.browserRunnerSha256 !== "string"
@@ -376,6 +408,11 @@ function testShardWeights(
       if (hashFile("scripts/run-browser-e2e.ts") !== environment.browserRunnerSha256) {
         drift.push("browser runner");
       }
+    } else {
+      if (typeof environment.dependencyLockSha256 !== "string") {
+        throw new Error("profile dependency fence is missing");
+      }
+      if (hashFile("bun.lock") !== environment.dependencyLockSha256) drift.push("dependency lock");
     }
     if (!parsed.entries || Array.isArray(parsed.entries))
       throw new Error("entries must be an object");
@@ -414,7 +451,7 @@ function testShardWeights(
     if (discovered.length > 0 && weights.size === 0) {
       throw new Error(`profile has no entry for any discovered ${tier} test`);
     }
-    if (added.length > 0) {
+    if (added.length > 0 && estimateAdded) {
       if (millisecondsPerByte.length === 0) {
         throw new Error(`profile has no current entry to estimate new ${tier} tests from`);
       }
@@ -422,8 +459,11 @@ function testShardWeights(
       const median = millisecondsPerByte[Math.floor((millisecondsPerByte.length - 1) / 2)]!;
       for (const path of added) weights.set(path, Math.max(1, Math.round(median * sizeOf(path))));
     }
-    const estimated =
-      changed.length + added.length > 0
+    const estimated = !estimateAdded
+      ? changed.length > 0
+        ? `; estimated ${changed.length} changed file(s) from their last timing`
+        : ""
+      : changed.length + added.length > 0
         ? `; estimated ${changed.length} changed file(s) from their last timing and ${added.length} new file(s) from size`
         : "";
     const drifted = drift.length > 0 ? `; measured before a ${drift.join(", ")} change` : "";

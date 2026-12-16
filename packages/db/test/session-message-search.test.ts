@@ -14,11 +14,20 @@ import {
   transitionSessionVisibility,
   getOrganizationPrivateSessionSettings,
   updateOrganizationPrivateSessionSettings,
+  withWorkspaceSubjectRls,
 } from "../src";
 import postgres from "postgres";
+import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "../src/schema";
-import { SESSION_MESSAGE_SEARCH_WINDOW } from "../src/session-message-search";
+import {
+  SESSION_MESSAGE_SEARCH_WINDOW,
+  rankCandidatesSql,
+  recencyOrder,
+  sessionMessagePostgresPattern,
+  walkChunkSql,
+} from "../src/session-message-search";
 import { toPostgresLosslessJson, LOSSLESS_JSON_STRING_PREFIX } from "../src/lossless-json";
 import type {
   SessionMessageSearchRequest,
@@ -629,6 +638,134 @@ test("efficiency benchmark covers ordinary, long and multi-session complete trav
     }
   } finally {
     await wire.end();
+  }
+}, 180_000);
+
+test("walk and rank statements choose their candidates once, however many chats the workspace holds", async () => {
+  // As plain subqueries joined to the display rows, the chosen candidates
+  // could be rescanned once per event or chat of the workspace (a nested loop
+  // driven by the display tables): each long text was then detoasted and
+  // pattern-tested that many times, and a one-message walk outran the 5 s
+  // statement timeout. Generic plans also read every event of the workspace
+  // to rank a short candidate list.
+  const planSubjectId = `user:search-plan-${crypto.randomUUID()}`;
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "Search plan",
+    workspaceExternalSource: "test",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "Search plan",
+    subjectId: planSubjectId,
+  });
+  const { workspaceId: planWorkspaceId, accountId: planAccountId } = access.workspaceGrants[0]!;
+  const sessionIds: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    const session = await createSession(client.db, {
+      accountId: planAccountId,
+      workspaceId: planWorkspaceId,
+      initialMessage: "plan",
+      resources: [],
+      metadata: {},
+      model: "test",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    sessionIds.push(session.id);
+    const [count, text] =
+      i === 0 ? [1, "🙂ordinary text ".repeat(40_000)] : [8, "ordinary historical text"];
+    await shared.admin`insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
+      select ${planAccountId}, ${planWorkspaceId}, ${session.id}, n, 'user.message', jsonb_build_object('text', ${text}::text)
+      from generate_series(1, ${count}) n`;
+  }
+  const long = sessionIds[0]!;
+  const dialect = new PgDialect();
+  const statements = [
+    {
+      name: "search_walk_plan",
+      cte: "CTE chosen",
+      query: dialect.sqlToQuery(
+        walkChunkSql(planWorkspaceId, {
+          ranges: [{ sessionId: long, lo: 1, hi: 2_147_483_647 }],
+          newest: false,
+          perHit: 33,
+        }),
+      ),
+    },
+    {
+      name: "search_rank_plan",
+      cte: "CTE ranked",
+      query: dialect.sqlToQuery(
+        rankCandidatesSql(planWorkspaceId, [], {
+          candidates: { sessionIds: [long], sequences: [1], encoded: [false] },
+          position: null,
+          newest: false,
+          grouped: false,
+          order: recencyOrder(false, false, null),
+          edge: null,
+        }),
+      ),
+    },
+  ];
+  const literal = (value: unknown) =>
+    typeof value === "number" ? String(value) : `'${String(value).replaceAll("'", "''")}'`;
+  for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
+    for (const { name, cte, query } of statements) {
+      await withWorkspaceSubjectRls(client.db, planWorkspaceId, planSubjectId, async (tx) => {
+        await tx.execute(sql`select pg_catalog.set_config('opengeni.session_message_search_pattern',
+          ${sessionMessagePostgresPattern("never-present-token")}, true)`);
+        await tx.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
+        // PREPARE exercises the generic/custom plan choice the driver's
+        // prepared statements make.
+        await tx.execute(sql.raw(`prepare ${name} as ${query.sql}`));
+        let plan: unknown;
+        try {
+          const rows = await tx.execute(
+            sql.raw(
+              `explain (analyze, buffers, format json) execute ${name}(${query.params.map(literal).join(",")})`,
+            ),
+          );
+          plan = rows[0]?.["QUERY PLAN"];
+          // Every read of the candidate list or of the search texts runs once:
+          // the statement names one candidate (one chunk range). Each read
+          // sits inside the materialized CTE, so no later rescan repeats it.
+          const reads: { node: Record<string, unknown>; inCte: boolean }[] = [];
+          const walk = (value: unknown, inCte: boolean): void => {
+            if (Array.isArray(value)) {
+              for (const item of value) walk(item, inCte);
+              return;
+            }
+            if (!value || typeof value !== "object") return;
+            const node = value as Record<string, unknown>;
+            const within = inCte || node["Subplan Name"] === cte;
+            if (
+              (node["Node Type"] === "Function Scan" &&
+                (node["Alias"] === "chunk" || node["Alias"] === "candidate")) ||
+              node["Relation Name"] === "session_message_search_texts"
+            )
+              reads.push({ node, inCte: within });
+            for (const child of Object.values(node)) walk(child, within);
+          };
+          walk(plan, false);
+          expect(reads.length).toBeGreaterThan(0);
+          for (const read of reads) {
+            expect(read.inCte).toBe(true);
+            expect(read.node["Actual Loops"]).toBe(1);
+          }
+        } catch (error) {
+          console.error(
+            "session-search plan failure",
+            JSON.stringify({ mode, name, error: String(error), plan }),
+          );
+          throw error;
+        } finally {
+          // Best effort: after a failed statement the transaction is aborted,
+          // and the deallocate error must not hide the real one.
+          await tx.execute(sql.raw(`deallocate ${name}`)).catch(() => undefined);
+        }
+      });
+    }
   }
 }, 180_000);
 

@@ -29,20 +29,21 @@ void restoreAppearance();
 void restoreOutsideCallTarget();
 
 function NativeEnvironment({ children }: { children: React.ReactNode }) {
-  const { adapters, client } = useAccount();
+  const { adapters, client, account, status } = useAccount();
   // Each signed-in account has its own client, so a conversation opened a
   // moment ago draws at once from memory and refreshes behind it. Switching or
   // signing out replaces the client, which drops everything kept.
   useRetainedReads(client);
+  const loading = (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+      <ActivityIndicator />
+    </View>
+  );
+  // Hydrating a second storage namespace unmounts all consumers. Leave the
+  // one-shot system answer with native until we know which store to mount.
+  if (!account && status === "loading") return loading;
   return (
-    <OpenGeniReactNativeProvider
-      adapters={adapters}
-      loadingFallback={
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <ActivityIndicator />
-        </View>
-      }
-    >
+    <OpenGeniReactNativeProvider adapters={adapters} loadingFallback={loading}>
       {children}
     </OpenGeniReactNativeProvider>
   );
@@ -157,6 +158,7 @@ function AppStack() {
         <Stack.Screen name="meeting/[id]" options={{ title: "" }} />
         <Stack.Screen name="automations" options={{ title: "Automations" }} />
         <Stack.Screen name="automation/[id]" options={{ title: "" }} />
+        <Stack.Screen name="runs/[id]" options={{ title: "" }} />
         <Stack.Screen
           name="automation-new"
           // A page sheet like Feedback: it opens with the keyboard up, and

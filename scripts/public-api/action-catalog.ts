@@ -38,6 +38,10 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
       "configuration read for compact UI clients; the existing getSession agent action already returns the full configuration",
   },
   {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/tool-event-bindings$/,
+    reason: "server-side verification for an embedding product projecting tool events as its user",
+  },
+  {
     pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/model-settings$/,
     reason: "product API for session defaults; agents keep using session_set_model",
   },
@@ -440,6 +444,10 @@ const ACCESS_GATES: Readonly<Record<string, string | null>> = {
   requireWorkspaceContributorGrant: "sessions:create",
   requireWorkspaceSettingsGrant: "workspace:admin",
   requireWorkspaceSettingsAuthorization: "workspace:admin",
+  // A shared workspace's Members surface: `await requireWorkspaceMemberManagementAuthority(c, deps, workspaceId, "members:manage")`.
+  // Organization admins also get in through their managed session; the
+  // permission is what everyone else needs.
+  requireWorkspaceMemberManagementAuthority: null,
 };
 
 /**

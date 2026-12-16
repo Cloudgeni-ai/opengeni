@@ -20,6 +20,7 @@ import {
   MAC_CAPTURE_SCRIPT,
   MAC_MODIFIER_PAIR_SCRIPT,
   MAC_PERMISSIONS_SCRIPT,
+  MAC_WINDOWS_SCRIPT,
 } from "../src/main/app-shots/mac-script";
 import {
   AppShotSettingsStore,
@@ -256,6 +257,7 @@ describe("macOS helpers", () => {
     ["capture", MAC_CAPTURE_SCRIPT],
     ["modifier pair", MAC_MODIFIER_PAIR_SCRIPT],
     ["permissions", MAC_PERMISSIONS_SCRIPT],
+    ["window list", MAC_WINDOWS_SCRIPT],
   ])("the %s script calls main itself instead of relying on a run handler", (_name, script) => {
     expect(script).not.toMatch(/^function run\(/mu);
     expect(script).toContain("\nfunction main(argv) {\n");
@@ -297,6 +299,10 @@ describe("macOS helpers", () => {
         "accessibility",
       ]);
       for (const permission of permissions) expect(typeof permission.granted).toBe("boolean");
+      // The window list needs no permission, and lists this process's own windows never.
+      const windows = await real.listWindows();
+      expect(Array.isArray(windows)).toBe(true);
+      for (const window of windows) expect(window.windowId).toBeGreaterThan(0);
     },
   );
 });
@@ -509,6 +515,33 @@ describe("a capture during a meeting", () => {
     ).toEqual({
       title: "Couldn't add the screenshot to the meeting",
       body: "The upload didn't go through. It's in a chat instead.",
+      movesToChat: false,
+    });
+  });
+
+  test("in an app without chats, says only where the screenshot went", () => {
+    expect(
+      meetingImageNotice({
+        kind: "added",
+        imageId: "img-1",
+        positionMilliseconds: 754_000,
+        app: "Figma",
+        toChat: false,
+      }),
+    ).toEqual({
+      title: "Added to the meeting at 12:34",
+      body: "The Figma window.",
+      movesToChat: false,
+    });
+    expect(
+      meetingImageNotice({
+        kind: "failed",
+        message: "The upload didn't go through.",
+        toChat: false,
+      }),
+    ).toEqual({
+      title: "Couldn't add the screenshot to the meeting",
+      body: "The upload didn't go through.",
       movesToChat: false,
     });
   });

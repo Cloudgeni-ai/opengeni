@@ -180,7 +180,8 @@ export async function createFeedback(
               eq(sessionTurns.sessionId, session.id),
             ),
           )
-          .orderBy(desc(sessionTurns.position), desc(sessionTurns.createdAt))
+          // Queue position is execution priority, not chronology: a new turn can go first.
+          .orderBy(desc(sessionTurns.createdAt), desc(sessionTurns.id))
           .limit(1);
         diagnostics.session = {
           id: session.id,

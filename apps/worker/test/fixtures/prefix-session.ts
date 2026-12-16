@@ -63,7 +63,7 @@ import {
 import { requestBodyText } from "../../../../packages/runtime/src/replayable-json-body";
 import { ARTIFACT_ORIGIN_KEY } from "../../../../packages/runtime/src/provider-history-adapter";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
-import { acceptsPromptCacheKeyForTurn } from "../../src/activities/agent-turn/codex";
+import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
   historyImagesToOmitForTurn,
@@ -536,7 +536,10 @@ export type CapturedRequest = {
  * system prompt and tools the epoch's first request rendered. With
  * `promptEpochs: false` every request goes as rendered, as before epochs.
  */
-export function prefixChat(wire: Wire, chatOptions: { promptEpochs?: boolean } = {}) {
+export function prefixChat(
+  wire: Wire,
+  chatOptions: { promptEpochs?: boolean; epochs?: Map<string, db.SessionPromptEpoch> } = {},
+) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
   const requests: CapturedRequest[] = [];
   let history: AgentInputItem[] = [];
@@ -546,7 +549,7 @@ export function prefixChat(wire: Wire, chatOptions: { promptEpochs?: boolean } =
   let builtAgentInstructions: string | undefined;
   /** The live history's generation; compaction moves it on. */
   let generation = 0;
-  const epochs = new Map<string, db.SessionPromptEpoch>();
+  const epochs = chatOptions.epochs ?? new Map<string, db.SessionPromptEpoch>();
   const epochKey = (modelKey: string) => JSON.stringify([generation, modelKey]);
   /** The history and channels as the latest turn found them, for an attempt restart. */
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };
@@ -831,6 +834,14 @@ export function prefixChat(wire: Wire, chatOptions: { promptEpochs?: boolean } =
       reasoningEffort: "medium",
       reasoningSource: "session",
     });
+    // The key the worker sends on this route, derived as production derives it.
+    const promptCacheKey = promptCacheKeyForTurn({
+      settings,
+      resolvedModel,
+      upstreamModelId: turnExecutionPolicy.upstreamModelId,
+      workspaceId: SCOPE.workspaceId,
+      sessionId: SCOPE.sessionId,
+    });
     const promptEpoch = promptEpochs
       ? createPromptEpochBinding({
           db: {} as db.Database,
@@ -944,9 +955,7 @@ export function prefixChat(wire: Wire, chatOptions: { promptEpochs?: boolean } =
         capabilitySettings: settings,
         nativeImageProviderBinding: null,
         resolvedModel,
-        ...(acceptsPromptCacheKeyForTurn(resolvedModel)
-          ? { promptCacheKey: SCOPE.sessionId }
-          : {}),
+        ...(promptCacheKey ? { promptCacheKey } : {}),
         ...(wire.subscription
           ? {
               codexContext: wire.subscription === "codex-subscription" ? {} : undefined,
@@ -1063,9 +1072,7 @@ export function prefixChat(wire: Wire, chatOptions: { promptEpochs?: boolean } =
             model: turnExecutionPolicy.upstreamModelId,
             maxOutputTokens: 4_000,
             preparedRequest: preparedCompactionRequest(built.agent),
-            ...(acceptsPromptCacheKeyForTurn(resolvedModel)
-              ? { promptCacheKey: SCOPE.sessionId }
-              : {}),
+            ...(promptCacheKey ? { promptCacheKey } : {}),
           }).catch(() => {
             // The fixture answers in the streaming form only; the checkpoint
             // request it captured is what the case compares.

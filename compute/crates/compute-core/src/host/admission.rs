@@ -45,10 +45,11 @@ pub struct Size {
     /// booked while awake or waking, until [`crate::Input::DiskGrowth`] measures
     /// it; see [`crate::DiskPolicy`].
     pub disk: u64,
-    /// Bytes a wake from object storage writes besides its disk: the
-    /// memory image its pager fills while the guest already runs, and
-    /// device state. The disk is counted only by `disk` and its measured
-    /// headroom, since fetching and guest writes fill the same file.
+    /// Bytes a full wake from object storage writes besides its disk:
+    /// `limit` for the memory image, plus rounding and metadata. A wake
+    /// from files alone skips the image. The disk is counted only by
+    /// `disk` and its measured headroom, since fetching and guest writes
+    /// fill the same file.
     /// Booked from the wake's admission until
     /// [`crate::Input::Hydrating`] says the local copy is whole.
     pub fetch: u64,
@@ -75,6 +76,17 @@ impl Size {
     #[must_use]
     pub const fn with_cpu(mut self, millis: u64) -> Self {
         self.cpu = millis;
+        self
+    }
+
+    /// Size for one fetch, not for the sandbox's lifetime. A files-only
+    /// copy has no memory image to write, but can still have a wake profile.
+    /// Its next save is independent: it may well include memory.
+    #[must_use]
+    pub const fn for_fetch(mut self, memory: bool) -> Self {
+        if !memory {
+            self.fetch = self.fetch.saturating_sub(self.limit);
+        }
         self
     }
 }

@@ -310,6 +310,12 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "turn_attempt_fence",
   },
+  // A message added to the running turn: its turn.superseded receipt, written
+  // under the running turn's attempt fence.
+  "packages/db/src/index.ts#absorbPendingTurnAdditions": {
+    inserts: 1,
+    contract: "turn_attempt_fence",
+  },
   "packages/db/src/index.ts#appendSessionEventToSandboxGroup": {
     inserts: 1,
     contract: "canonical",

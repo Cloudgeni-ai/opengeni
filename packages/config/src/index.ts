@@ -101,6 +101,7 @@ import {
   normalizeSitesDomain,
   OpenGeniSlackBotDisplayName,
   SandboxBackend,
+  isRetiredSandboxBackend,
   SessionMcpApprovalPolicy,
   SEEDANCE_2_5_MODEL_ID,
   StaticUsageLimits,
@@ -245,7 +246,11 @@ export type SmtpDeliverySettings = {
   sendTimeoutMs: number;
 };
 
-const SMTP_DEFAULT_PORT: Record<SmtpTlsMode, number> = { implicit: 465, starttls: 587, none: 25 };
+const SMTP_DEFAULT_PORT: Record<SmtpTlsMode, number> = {
+  implicit: 465,
+  starttls: 587,
+  none: 25,
+};
 const SMTP_HOSTNAME_PATTERN =
   /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}))*\.?$/;
 const SMTP_IPV6_PATTERN = /^[0-9A-Fa-f:.]{2,45}$/;
@@ -781,6 +786,35 @@ const SettingsSchema = z.object({
   temporalTlsRootCaCertificateBase64: z.string().optional(),
   temporalTlsClientCertificateBase64: z.string().optional(),
   temporalTlsClientPrivateKeyBase64: z.string().optional(),
+  // Which engine coordinates session loops, turn dispatch, background jobs and
+  // user schedules. `temporal` (the default) keeps today's behaviour exactly.
+  // `postgres` runs the Postgres-native coordinator, turn dispatch, pg-boss jobs
+  // and next_fire_at schedules; Temporal is then optional (docs/postgres-orchestrator.md).
+  orchestrator: z.enum(["temporal", "postgres"]).default("temporal"),
+  // Whether this process also runs the other engine so work it still owns can
+  // finish (cutover and rollback). `auto`: with `postgres`, drain Temporal when
+  // OPENGENI_TEMPORAL_HOST is set; with `temporal`, drain Postgres only once the
+  // Postgres engine has been used on this database (a durable marker row).
+  orchestratorDrain: z.enum(["auto", "true", "false"]).default("auto"),
+  // Postgres engine: a running turn whose worker did not renew its lease for
+  // this long is declared lost and recovered (Temporal's heartbeatTimeout
+  // analogue). Runners renew every 10 s; the sweeper also waits until it has
+  // had healthy database access this long, so a database outage does not
+  // declare live turns lost.
+  orchestratorTurnLeaseMs: z.coerce.number().int().min(15_000).max(600_000).default(60_000),
+  // Postgres engine: session loops one control process runs at once. A loop
+  // whose turn runs gives its slot back until the turn settles, so this caps
+  // sessions being decided, not running turns.
+  orchestratorMaxSessionLoops: z.coerce.number().int().min(1).max(10_000).default(512),
+  // Postgres engine: connections of its own pool in a control worker and in a
+  // turn worker (claims, lease renewals, dispatch, sweeps, hint flushes;
+  // pg-boss and activities keep the shared pool), opened on demand. Each
+  // counts against max_connections. A control worker's session loops need
+  // about 10 (docs/postgres-orchestrator.md, "Benchmark").
+  orchestratorControlPoolMax: z.coerce.number().int().min(1).max(100).default(10),
+  orchestratorTurnPoolMax: z.coerce.number().int().min(1).max(100).default(3),
+  // True when OPENGENI_TEMPORAL_HOST was set explicitly (not the built-in default).
+  temporalHostConfigured: EnvBoolean.default(false),
   startupDependencyRetryAttempts: z.coerce.number().int().positive().default(30),
   startupDependencyRetryInitialDelayMs: z.coerce.number().int().positive().default(1000),
   startupDependencyRetryMaxDelayMs: z.coerce.number().int().positive().default(5000),
@@ -883,7 +917,10 @@ const SettingsSchema = z.object({
           : value.trim()
         : value,
     z
-      .url({ protocol: /^https?$/u, error: "must be an absolute http(s) URL or none" })
+      .url({
+        protocol: /^https?$/u,
+        error: "must be an absolute http(s) URL or none",
+      })
       .nullable()
       .default(DEFAULT_OPENGENI_DOCUMENTATION_URL),
   ),
@@ -948,6 +985,11 @@ const SettingsSchema = z.object({
   // search answers with no results and the API never contacts the registry;
   // the stored catalog and configured connections are unaffected.
   mcpRegistryDiscoveryEnabled: EnvBoolean.default(true),
+  // Keep remote MCP servers' tool lists across turns in each worker, keyed by
+  // workspace, person, server configuration and the exact credential used, for
+  // at most ten minutes (refreshed in the background after one). Off, every
+  // turn lists every remote server live, as before.
+  mcpToolListCacheEnabled: EnvBoolean.default(true),
   // Optional independent beta-channel pointer. When unset, the beta update
   // manifest route is unavailable rather than silently serving stable.
   agentBetaVersion: z
@@ -1565,9 +1607,43 @@ const SettingsSchema = z.object({
     .optional(),
   recordingAzureSpeechApiKey: z.string().trim().min(1).optional(),
   /**
+   * Amazon Transcribe in the deployment's own AWS account
+   * (docs/amazon-transcribe.md): setting the region turns it on, for
+   * meetings, dictation and the live transcript. Requests are signed with
+   * the AWS SDK default credential chain (IRSA, EKS Pod Identity, instance
+   * role), as Amazon Bedrock's are, never with keys from settings.
+   */
+  awsTranscribeRegion: z
+    .string()
+    .trim()
+    .regex(
+      /^(?!cn-)[a-z]{2}(-[a-z]+)+-\d+$/u,
+      "must be an AWS region such as eu-west-1 (China regions are not supported)",
+    )
+    .optional(),
+  /**
+   * The languages Amazon Transcribe chooses between when a recording names
+   * none, as comma-separated Amazon Transcribe locales, one per language,
+   * such as en-GB,no-NO. Unset means en-US, es-US, fr-FR, de-DE and it-IT.
+   */
+  awsTranscribeLanguageOptions: z
+    .string()
+    .trim()
+    .refine((value) => {
+      const locales = value.split(",").map((part) => part.trim());
+      const bases = locales.map((locale) => locale.split("-")[0]);
+      return (
+        locales.length >= 2 &&
+        locales.every((locale) => /^[a-z]{2,3}-[A-Z]{2}$/u.test(locale)) &&
+        new Set(bases).size === bases.length
+      );
+    }, "OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS must list two or more locales such as en-US,de-DE, one per language")
+    .optional(),
+  /**
    * The transcription model recordings use unless a workspace or request
    * picks one, as `provider/model`. Defaults to Azure Speech when its
-   * account is configured, else ElevenLabs Scribe v2.
+   * account is configured, else Amazon Transcribe when its region offers it, else
+   * ElevenLabs Scribe v2.
    */
   recordingTranscriptionDefault: z
     .string()
@@ -1576,7 +1652,8 @@ const SettingsSchema = z.object({
     .optional(),
   /**
    * The model a recorder streams to for the live transcript, as
-   * `provider/model`. Defaults to ElevenLabs Scribe v2 Realtime. With
+   * `provider/model`. Defaults to Amazon Transcribe streaming when its
+   * region offers it, else ElevenLabs Scribe v2 Realtime. With
    * OPENGENI_SPEECH_TO_TEXT_PINNED, the live transcript goes only to the
    * pinned provider or this model.
    */
@@ -1605,8 +1682,9 @@ const SettingsSchema = z.object({
   // Connected subscription STT is preferred by default; operators can put
   // openai/azure-openai first explicitly.
   // Supported: supergrok-subscription, codex-subscription, openai, azure-openai,
-  // azure-speech (also azure-mai) and elevenlabs. Speech-to-text providers
-  // not named here follow in the deployment's own order.
+  // azure-speech (also azure-mai), aws-transcribe and elevenlabs.
+  // Speech-to-text providers not named here follow in the deployment's own
+  // order.
   voiceInputProviderOrder: z
     .string()
     .default("supergrok-subscription,codex-subscription,openai,azure-openai"),
@@ -1902,6 +1980,15 @@ const SettingsSchema = z.object({
   // so request reasoning.encrypted_content and send it back with each call:
   // reasoning continuity without depending on provider-side storage.
   openaiReasoningEncryptedContent: EnvBoolean.default(true),
+  // prompt_cache_key scope on the built-in OpenAI/Azure route for GPT-5.6 and
+  // later models. OpenAI's guide says the key is not needed to optimize
+  // caching on those models and only separates cache accounting, so a
+  // per-session key keeps every new session from reading a prefix the
+  // workspace's other sessions already cached. "workspace" sends a one-way
+  // hash of the workspace id; "session"
+  // restores the session id. Older models, registry, Codex and Claude routes
+  // always keep their existing keys.
+  openaiPromptCacheKeyScope: z.enum(["workspace", "session"]).default("workspace"),
   // Model-call retry budget for transient provider failures (429s and friends).
   // The openai client default of 2 retries is too small for sustained TPM
   // backpressure during long autonomous runs.
@@ -2217,39 +2304,6 @@ const SettingsSchema = z.object({
   vercelProjectId: z.string().optional(),
   vercelTeamId: z.string().optional(),
   vercelRuntime: z.string().optional(),
-  // --- OpenSandbox (optional Kubernetes-native provisioned sandbox) ---
-  openSandboxBaseUrl: z.string().url().optional(),
-  openSandboxApiKey: z.string().min(1).optional(),
-  // Release and preview profiles must provide an immutable OCI digest. The
-  // adapter refuses tag-only references when this backend is active.
-  openSandboxImage: z.string().min(1).optional(),
-  // Renewable provider TTL is a leak/backstop clock, not Opengeni's idle
-  // policy. The pinned server accepts a one-minute minimum; ordinary
-  // deployments default to one hour.
-  openSandboxTtlSeconds: z.coerce.number().int().min(60).max(86_400).default(3_600),
-  openSandboxUseServerProxy: EnvBoolean.default(true),
-  // Channel B (browserd / noVNC / ttyd) uses OSEP-0011 signed URI-mode ingress.
-  // Exec/files stay on the private lifecycle server-proxy regardless of this flag.
-  openSandboxSignedEndpoints: EnvBoolean.default(false),
-  openSandboxSignedEndpointTtlSeconds: z.coerce.number().int().min(60).max(3_600).default(600),
-  openSandboxChannelBPublicBaseUrl: z.string().url().optional(),
-  // Emergency hatch only: force JPEG/RFB through the API frame-proxy even when
-  // signed endpoints are on (M2 subprotocol failure). Unset means OpenSandbox
-  // uses the frame-proxy unless signed endpoints are on.
-  openSandboxInteractionFrameProxy: EnvBoolean.optional(),
-  openSandboxPoolRef: z
-    .string()
-    .regex(/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/)
-    .optional(),
-  // Optional same-cluster, read-only observability projection. The application
-  // chart sets this only on the control worker and mounts a dedicated projected
-  // service-account token; non-Kubernetes and remote-provider deployments omit it.
-  openSandboxKubernetesInventoryNamespace: z
-    .string()
-    .min(1)
-    .max(63)
-    .regex(/^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/)
-    .optional(),
   // --- Opengeni compute (optional; Opengeni's own microVM sandboxes) ---
   // Every compute sandbox runs the Connected Machine agent, reached through
   // its host's link to this API's agent gateway, so this backend also needs
@@ -3246,19 +3300,25 @@ const SettingsSchema = z.object({
   // bounds one whole delivery and stays below the two-minute invitation
   // delivery claim, so a send can never outlive the claim that settles it.
   smtpConnectTimeoutMs: z.coerce
-    .number({ message: "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)" })
+    .number({
+      message: "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)",
+    })
     .int("OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
     .min(1_000, "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
     .max(60_000, "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
     .default(10_000),
   smtpSocketTimeoutMs: z.coerce
-    .number({ message: "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)" })
+    .number({
+      message: "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)",
+    })
     .int("OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
     .min(1_000, "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
     .max(60_000, "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
     .default(30_000),
   smtpSendTimeoutMs: z.coerce
-    .number({ message: "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)" })
+    .number({
+      message: "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)",
+    })
     .int("OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
     .min(5_000, "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
     .max(90_000, "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
@@ -3582,6 +3642,7 @@ export const SPEECH_TO_TEXT_PROVIDER_IDS: readonly string[] = [
   "openai",
   "azure-openai",
   "azure-speech",
+  "aws-transcribe",
   "codex-subscription",
   "supergrok-subscription",
   "elevenlabs",
@@ -3776,7 +3837,12 @@ function unrestrictedDecisionModelConfiguration(
       !azureEntra
     )
       return undefined;
-    return { provider, model: settings.decisionModelId, ...location, azureEntra };
+    return {
+      provider,
+      model: settings.decisionModelId,
+      ...location,
+      azureEntra,
+    };
   }
   const explicit =
     provider !== undefined ||
@@ -3891,7 +3957,12 @@ function voiceInputProviderPricing(
 ): { usable: true; pricing: VoiceInputPricing | null } | { usable: false } {
   const resolved = safeResolveVoiceInputPricing(raw, model, env);
   if (!resolved.ok) {
-    issues.push({ providerId, env, reason: "malformed", message: resolved.error });
+    issues.push({
+      providerId,
+      env,
+      reason: "malformed",
+      message: resolved.error,
+    });
     return { usable: false };
   }
   if (!resolved.pricing && voiceInputCreditBillingActive(settings)) {
@@ -4357,7 +4428,10 @@ export function calculateVoiceInputCost(
   if (credit > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new Error("voice-input cost exceeds the supported billing range");
   }
-  return { providerCostMicros: Number(provider), creditCostMicros: Number(credit) };
+  return {
+    providerCostMicros: Number(provider),
+    creditCostMicros: Number(credit),
+  };
 }
 
 /**
@@ -4614,7 +4688,10 @@ export type ModelExecutionLimitsV1 = {
 };
 
 export type CredentialSourceV1 =
-  | { kind: "deployment"; mechanism: "api_key" | "azure_ad_bearer" | "aws_iam" | "none" }
+  | {
+      kind: "deployment";
+      mechanism: "api_key" | "azure_ad_bearer" | "aws_iam" | "none";
+    }
   | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" | "antigravity" }
   | { kind: "workspace_connection"; mechanism: "api_key" }
   | { kind: "organization_connection"; mechanism: "api_key" };
@@ -4677,6 +4754,30 @@ export const RegistryProviderKind = z.enum([
   "claude-subscription",
 ]);
 export type RegistryProviderKind = z.infer<typeof RegistryProviderKind>;
+
+/**
+ * Kinds only a tenant's own connection adds (a workspace's or an
+ * organization's), never a deployment catalog. Their models are ids under the
+ * overlay's reserved provider namespace.
+ */
+const TENANT_OVERLAY_PROVIDER_KINDS: ReadonlySet<string> = new Set<RegistryProviderKind>([
+  "vercel-gateway-workspace",
+  "vercel-gateway-organization",
+  "direct-openai-workspace",
+  "direct-azure-workspace",
+  "direct-compatible-workspace",
+  "direct-openai-organization",
+  "direct-azure-organization",
+  "direct-compatible-organization",
+  "openrouter-workspace",
+  "openrouter-organization",
+  "opper-workspace",
+  "opper-organization",
+  "anthropic-organization",
+  "claude-subscription-organization",
+  "anthropic-workspace",
+  "claude-subscription-workspace",
+]);
 
 /** A single model exposed by a registry provider. */
 const ModelLogoUrlSchema = z
@@ -5792,7 +5893,9 @@ export function parseManagedModelsJson(raw: string): ManagedModelsOverride {
   try {
     json = JSON.parse(raw);
   } catch (error) {
-    throw new Error("OPENGENI_MANAGED_MODELS_JSON must be valid JSON", { cause: error });
+    throw new Error("OPENGENI_MANAGED_MODELS_JSON must be valid JSON", {
+      cause: error,
+    });
   }
   const result = ManagedModelsOverride.safeParse(json);
   if (!result.success) {
@@ -7072,11 +7175,8 @@ export const SANDBOX_REQUIRED_ENV: Record<
     { field: "vercelToken", env: "OPENGENI_VERCEL_TOKEN" },
     { field: "vercelProjectId", env: "OPENGENI_VERCEL_PROJECT_ID" },
   ],
-  opensandbox: [
-    { field: "openSandboxBaseUrl", env: "OPENGENI_OPENSANDBOX_BASE_URL" },
-    { field: "openSandboxApiKey", env: "OPENGENI_OPENSANDBOX_API_KEY" },
-    { field: "openSandboxImage", env: "OPENGENI_OPENSANDBOX_IMAGE" },
-  ],
+  // Retired: no deployment runs it, so nothing is required and it is never served.
+  opensandbox: [],
   // compute also needs the gateway and relay; computeSettingsIssues checks them.
   compute: [
     { field: "computeApiUrl", env: "OPENGENI_COMPUTE_API_URL" },
@@ -7123,6 +7223,96 @@ export function deploymentSandboxBackend(
 }
 
 /**
+ * The startup error for a deployment that still selects a removed backend. The
+ * Helm chart refuses the same configuration before an upgrade changes
+ * anything; this covers installs that set the environment directly.
+ */
+export const RETIRED_OPENSANDBOX_BACKEND_MESSAGE =
+  "OPENGENI_SANDBOX_BACKEND=opensandbox: OpenSandbox was removed in this version of Opengeni. " +
+  "Set OPENGENI_SANDBOX_BACKEND=compute (Opengeni compute; its hosts need /dev/kvm), or " +
+  "OPENGENI_SANDBOX_BACKEND=selfhosted to use Connected Machines. See the release notes for " +
+  "the switch and for removing the leftover OpenSandbox components.";
+
+/** Throw the actionable startup error when `backend` names a removed backend. */
+export function assertSandboxBackendNotRetired(backend: unknown): void {
+  const value = typeof backend === "string" ? backend.trim().toLowerCase() : backend;
+  if (isRetiredSandboxBackend(value)) throw new Error(RETIRED_OPENSANDBOX_BACKEND_MESSAGE);
+}
+
+/**
+ * The upgrade check the Helm chart's pre-upgrade migration Job runs before it
+ * changes the database: the sandbox backend each enabled workload will get, as
+ * the chart passes it (`OPENGENI_UPGRADE_CHECK_*`, see
+ * deploy/helm/opengeni/templates/_retired-sandbox-backend.tpl). A workload's
+ * own `extraEnv` value wins over the runtime Secret, which wins over the
+ * ConfigMap, as in its pods. Throws the startup error, naming the workload,
+ * when any of them still selects a removed backend, and refuses a value that
+ * uses Kubernetes `$(NAME)` expansion, which only the workload's own pod can
+ * resolve. Without the chart's variables (other installers) it checks nothing.
+ * The chart's standalone check Job applies the same rule with the image's own
+ * Bun (deploy/helm/opengeni/files/retired-sandbox-backend-check.js).
+ */
+export function assertUpgradeWorkloadsSandboxBackendNotRetired(
+  env: Record<string, string | undefined>,
+): void {
+  const workloads = (env.OPENGENI_UPGRADE_CHECK_WORKLOADS ?? "")
+    .split(",")
+    .map((workload) => workload.trim())
+    .filter(Boolean);
+  const base =
+    env.OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_SECRET ??
+    env.OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_CONFIG;
+  for (const workload of workloads) {
+    // The catalog import Job has no override of its own, and the migration Job
+    // only its separate migration Secret; otherwise they get `base`.
+    const value = env[`OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_${workload.toUpperCase()}`] ?? base;
+    const label =
+      workload === "catalog-import"
+        ? "catalog import Job"
+        : workload === "migrations"
+          ? "migration Job"
+          : workload;
+    if (value?.includes("$(")) {
+      throw new Error(
+        `The ${label} sets OPENGENI_SANDBOX_BACKEND through Kubernetes variable expansion, ` +
+          "which this check cannot resolve. Set it to a literal value, or read it with valueFrom " +
+          "from a ConfigMap or Secret key, then upgrade again.",
+      );
+    }
+    try {
+      assertSandboxBackendNotRetired(value);
+    } catch (error) {
+      throw new Error(`The ${label} would start with ${(error as Error).message}`, {
+        cause: error,
+      });
+    }
+  }
+}
+
+/**
+ * The backend a stored route runs on now. A session, turn or schedule stored
+ * before its backend was removed names that backend; it continues on the
+ * deployment's backend. Every other stored backend is kept as it is.
+ */
+export function currentSandboxBackendFor(
+  settings: Pick<Settings, "sandboxBackend" | "deploymentSandboxBackend">,
+  stored: z.infer<typeof SandboxBackend>,
+): z.infer<typeof SandboxBackend> {
+  return isRetiredSandboxBackend(stored) ? deploymentSandboxBackend(settings) : stored;
+}
+
+/**
+ * A stored session or turn with its backend replaced by the one it runs on now
+ * (`currentSandboxBackendFor`). Returns the same object when nothing changes.
+ */
+export function withCurrentSandboxBackend<
+  T extends { sandboxBackend: z.infer<typeof SandboxBackend> },
+>(settings: Pick<Settings, "sandboxBackend" | "deploymentSandboxBackend">, stored: T): T {
+  const current = currentSandboxBackendFor(settings, stored.sandboxBackend);
+  return current === stored.sandboxBackend ? stored : { ...stored, sandboxBackend: current };
+}
+
+/**
  * Whether a box on `backend` must not be built here: it is a host backend
  * (`local`, `docker`) that this deployment does not serve, judged by
  * `sandboxBackendServed` against the deployment's own default rather than a
@@ -7164,6 +7354,7 @@ export function sandboxBackendServed(
   settings: Settings,
   backend: z.infer<typeof SandboxBackend>,
 ): boolean {
+  if (isRetiredSandboxBackend(backend)) return false;
   if (backend === settings.sandboxBackend || backend === "none") return true;
   if (backend === "selfhosted") return settings.sandboxSelfhostedEnabled === true;
   if (HOST_SANDBOX_BACKENDS.has(backend)) return false;
@@ -7240,41 +7431,17 @@ export function unservedSandboxBackendMessage(
   settings: Settings,
   backend: z.infer<typeof SandboxBackend>,
 ): string {
+  if (isRetiredSandboxBackend(backend)) {
+    return (
+      `sandboxBackend "${backend}" was removed from Opengeni. ` +
+      `Omit sandboxBackend to use the deployment default ("${deploymentSandboxBackend(settings)}").`
+    );
+  }
   return (
     `sandboxBackend "${backend}" is not available in this deployment. ` +
     `Available: ${servedSandboxBackends(settings).join(", ")}. ` +
     `Omit sandboxBackend to use the deployment default ("${settings.sandboxBackend}").`
   );
-}
-
-function objectStorageConfiguredForWorkspaceArchives(settings: Settings): boolean {
-  switch (settings.objectStorageBackend) {
-    case "azure-blob":
-      return Boolean(
-        settings.objectStorageAzureConnectionString ||
-        (settings.objectStorageAzureAccountName &&
-          (settings.objectStorageAzureAccountKey ||
-            settings.objectStorageAzureAuth !== "shared_key")),
-      );
-    case "gcs":
-      return Boolean(
-        settings.objectStorageGcsCredentialsJson ||
-        settings.objectStorageGcsKeyFilename ||
-        settings.objectStorageGcsProjectId,
-      );
-    case "aws-s3":
-      return true;
-    case "s3-compatible":
-      return Boolean(
-        settings.objectStorageEndpoint &&
-        settings.objectStorageAccessKeyId &&
-        settings.objectStorageSecretAccessKey,
-      );
-    default: {
-      const _exhaustive: never = settings.objectStorageBackend;
-      return _exhaustive;
-    }
-  }
 }
 
 function optionalEnvironmentValue(name: string, source: NodeJS.ProcessEnv): string | undefined {
@@ -7328,6 +7495,13 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     temporalTlsClientCertificateBase64: optional("OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64"),
     temporalTlsClientPrivateKeyBase64: optional("OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64"),
+    orchestrator: optional("OPENGENI_ORCHESTRATOR"),
+    orchestratorDrain: optional("OPENGENI_ORCHESTRATOR_DRAIN"),
+    orchestratorTurnLeaseMs: optional("OPENGENI_ORCHESTRATOR_TURN_LEASE_MS"),
+    orchestratorMaxSessionLoops: optional("OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS"),
+    orchestratorControlPoolMax: optional("OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX"),
+    orchestratorTurnPoolMax: optional("OPENGENI_ORCHESTRATOR_TURN_POOL_MAX"),
+    temporalHostConfigured: optional("OPENGENI_TEMPORAL_HOST") ? "true" : undefined,
     startupDependencyRetryAttempts: optional("OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS"),
     startupDependencyRetryInitialDelayMs: optional(
       "OPENGENI_STARTUP_DEPENDENCY_RETRY_INITIAL_DELAY_MS",
@@ -7383,6 +7557,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     desktopStableVersion: optional("OPENGENI_DESKTOP_STABLE_VERSION"),
     desktopReleaseLookupEnabled: optional("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED"),
     mcpRegistryDiscoveryEnabled: optional("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED"),
+    mcpToolListCacheEnabled: optional("OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED"),
     agentAutoUpdate: optional("OPENGENI_AGENT_AUTO_UPDATE"),
     productAccessMode: optional("OPENGENI_PRODUCT_ACCESS_MODE"),
     billingMode: optional("OPENGENI_BILLING_MODE"),
@@ -7548,6 +7723,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     recordingWordAlignment: optional("OPENGENI_RECORDING_WORD_ALIGNMENT"),
     recordingAzureSpeechEndpoint: optional("OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT"),
     recordingAzureSpeechApiKey: optional("OPENGENI_RECORDING_AZURE_SPEECH_API_KEY"),
+    awsTranscribeRegion: optional("OPENGENI_AWS_TRANSCRIBE_REGION"),
+    awsTranscribeLanguageOptions: optional("OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS"),
     recordingTranscriptionDefault: optional("OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT"),
     recordingLiveTranscription: optional("OPENGENI_RECORDING_LIVE_TRANSCRIPTION"),
     speechToTextPinned: optional("OPENGENI_SPEECH_TO_TEXT_PINNED"),
@@ -7642,6 +7819,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     openaiResponsesTransport: optional("OPENGENI_OPENAI_RESPONSES_TRANSPORT"),
     openaiProviderItemIds: optional("OPENGENI_OPENAI_PROVIDER_ITEM_IDS"),
     openaiReasoningEncryptedContent: optional("OPENGENI_OPENAI_REASONING_ENCRYPTED_CONTENT"),
+    openaiPromptCacheKeyScope: optional("OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE"),
     openaiMaxRetries: optional("OPENGENI_OPENAI_MAX_RETRIES"),
     webSearchEnabled: optional("OPENGENI_WEB_SEARCH_ENABLED"),
     webSearchProvider: optional("OPENGENI_WEB_SEARCH_PROVIDER"),
@@ -7760,21 +7938,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     vercelProjectId: optional("OPENGENI_VERCEL_PROJECT_ID"),
     vercelTeamId: optional("OPENGENI_VERCEL_TEAM_ID"),
     vercelRuntime: optional("OPENGENI_VERCEL_RUNTIME"),
-    openSandboxBaseUrl: optional("OPENGENI_OPENSANDBOX_BASE_URL"),
-    openSandboxApiKey: optional("OPENGENI_OPENSANDBOX_API_KEY"),
-    openSandboxImage: optional("OPENGENI_OPENSANDBOX_IMAGE"),
-    openSandboxTtlSeconds: optional("OPENGENI_OPENSANDBOX_TTL_SECONDS"),
-    openSandboxUseServerProxy: optional("OPENGENI_OPENSANDBOX_USE_SERVER_PROXY"),
-    openSandboxSignedEndpoints: optional("OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS"),
-    openSandboxSignedEndpointTtlSeconds: optional(
-      "OPENGENI_OPENSANDBOX_SIGNED_ENDPOINT_TTL_SECONDS",
-    ),
-    openSandboxChannelBPublicBaseUrl: optional("OPENGENI_OPENSANDBOX_CHANNEL_B_PUBLIC_BASE_URL"),
-    openSandboxInteractionFrameProxy: optional("OPENGENI_OPENSANDBOX_INTERACTION_FRAME_PROXY"),
-    openSandboxPoolRef: optional("OPENGENI_OPENSANDBOX_POOL_REF"),
-    openSandboxKubernetesInventoryNamespace: optional(
-      "OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE",
-    ),
     computeApiUrl: optional("OPENGENI_COMPUTE_API_URL"),
     computeApiKey: optional("OPENGENI_COMPUTE_API_KEY"),
     computeImage: optional("OPENGENI_COMPUTE_IMAGE"),
@@ -8162,6 +8325,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     paidHostedToolsCreditBilling: optional("OPENGENI_PAID_HOSTED_TOOLS_CREDIT_BILLING"),
     mcpServers: parseMcpServers(optional("OPENGENI_MCP_SERVERS")),
   };
+  // Stop before parsing anything else: a deployment that still selects a
+  // removed backend gets one actionable message, not a schema error.
+  assertSandboxBackendNotRetired(raw.sandboxBackend);
   const parsed = SettingsSchema.parse(raw);
   const settings = {
     ...parsed,
@@ -8324,6 +8490,23 @@ const RETIRED_DEPLOYMENT_SWITCHES: ReadonlyArray<{
     retiredIn: "2026-12-01",
     reason: "exec_command always uses the lean schema",
   },
+  ...[
+    "OPENGENI_OPENSANDBOX_BASE_URL",
+    "OPENGENI_OPENSANDBOX_API_KEY",
+    "OPENGENI_OPENSANDBOX_IMAGE",
+    "OPENGENI_OPENSANDBOX_TTL_SECONDS",
+    "OPENGENI_OPENSANDBOX_USE_SERVER_PROXY",
+    "OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS",
+    "OPENGENI_OPENSANDBOX_SIGNED_ENDPOINT_TTL_SECONDS",
+    "OPENGENI_OPENSANDBOX_CHANNEL_B_PUBLIC_BASE_URL",
+    "OPENGENI_OPENSANDBOX_INTERACTION_FRAME_PROXY",
+    "OPENGENI_OPENSANDBOX_POOL_REF",
+    "OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE",
+  ].map((name) => ({
+    name,
+    retiredIn: "2026-12-14",
+    reason: "the OpenSandbox sandbox backend was removed",
+  })),
 ];
 
 /** Env names that are accepted and ignored with a one-time warning. */
@@ -8557,10 +8740,18 @@ export type EffectiveSandboxLifecycle = {
   rotationLeadMs: number | null;
 };
 
-/** Resolve provider lifecycle clocks without teaching generic callers Modal or
- * OpenSandbox field names. Modal's returned values are exactly the pre-existing
- * hard/idle/rotation values; OpenSandbox instead exposes a renewable TTL and no
- * finite-deadline rotation. */
+/**
+ * The longest an OpenSandbox box could outlive the last renewal of its TTL: the
+ * largest box TTL Opengeni's OpenSandbox setting ever allowed. Nothing
+ * renews a box once its backend is removed, so after this a box left behind
+ * by an older version can no longer be running.
+ */
+export const RETIRED_OPENSANDBOX_MAX_TTL_SECONDS = 86_400;
+
+/** Resolve provider lifecycle clocks without teaching generic callers Modal
+ * field names. Modal's returned values are exactly the pre-existing
+ * hard/idle/rotation values; a retired OpenSandbox box exposes only the
+ * renewable TTL it could still have left. */
 export function effectiveSandboxLifecycle(
   settings: Settings,
   backend: z.infer<typeof SandboxBackend> = settings.sandboxBackend,
@@ -8573,10 +8764,10 @@ export function effectiveSandboxLifecycle(
       rotationLeadMs: settings.sandboxRotationLeadMs,
     };
   }
-  if (backend === "opensandbox") {
+  if (isRetiredSandboxBackend(backend)) {
     return {
       hardLifetimeMs: null,
-      renewableTtlSeconds: settings.openSandboxTtlSeconds,
+      renewableTtlSeconds: RETIRED_OPENSANDBOX_MAX_TTL_SECONDS,
       providerIdleTimeoutMs: null,
       rotationLeadMs: null,
     };
@@ -9102,7 +9293,11 @@ export function compatibleModelCapabilities(
       ? normalizeCapabilities({
           ...conservative,
           inputModalities: ["text", "image"],
-          promptCaching: { upstream: "supported", runnable: true, mode: "implicit" },
+          promptCaching: {
+            upstream: "supported",
+            runnable: true,
+            mode: "implicit",
+          },
         })
       : conservative;
   if (!reasoning) return base;
@@ -9362,7 +9557,9 @@ function openRouterRegistryProvider(
           : { contextWindowTokens: reviewed.contextWindowTokens }),
         ...(reviewed?.effectiveContextWindowTokens === undefined
           ? {}
-          : { effectiveContextWindowTokens: reviewed.effectiveContextWindowTokens }),
+          : {
+              effectiveContextWindowTokens: reviewed.effectiveContextWindowTokens,
+            }),
         ...(reviewed?.autoCompactTokenLimit === undefined
           ? {}
           : { autoCompactTokenLimit: reviewed.autoCompactTokenLimit }),
@@ -9487,7 +9684,9 @@ function opperRegistryProvider(
           : { contextWindowTokens: reviewed.contextWindowTokens }),
         ...(reviewed?.effectiveContextWindowTokens === undefined
           ? {}
-          : { effectiveContextWindowTokens: reviewed.effectiveContextWindowTokens }),
+          : {
+              effectiveContextWindowTokens: reviewed.effectiveContextWindowTokens,
+            }),
         ...(reviewed?.autoCompactTokenLimit === undefined
           ? {}
           : { autoCompactTokenLimit: reviewed.autoCompactTokenLimit }),
@@ -9546,11 +9745,47 @@ function configuredRegistryProviders(settings: Settings): InternalRegistryProvid
     : null;
   if (openrouter) injected.push(openrouter);
   const opper = settings.opperApiKey
-    ? opperRegistryProvider(settings, { kind: "opper-managed", apiKey: settings.opperApiKey })
+    ? opperRegistryProvider(settings, {
+        kind: "opper-managed",
+        apiKey: settings.opperApiKey,
+      })
     : null;
   if (opper) injected.push(opper);
   injected.push(...bedrockRegistryProviders(settings));
-  return injected;
+  return yieldToTenantOverlays(injected);
+}
+
+/**
+ * A tenant overlay owns the ids in its provider namespace. Catalog validation
+ * reserves only provider ids, so a valid catalog may still name such an id as
+ * one of its own models or aliases; while the tenant's connection is present,
+ * that catalog model or alias yields to it (for routing and pricing alike)
+ * instead of colliding. Registries without an overlay are returned unchanged.
+ */
+function yieldToTenantOverlays(providers: InternalRegistryProvider[]): InternalRegistryProvider[] {
+  const overlayIds = new Set(
+    providers
+      .filter((provider) => TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind))
+      .flatMap((provider) => provider.models.map((model) => model.id)),
+  );
+  if (overlayIds.size === 0) return providers;
+  return providers.map((provider) =>
+    TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind)
+      ? provider
+      : {
+          ...provider,
+          models: provider.models
+            .filter((model) => !overlayIds.has(model.id))
+            .map((model) =>
+              model.aliases?.some((alias) => overlayIds.has(alias))
+                ? {
+                    ...model,
+                    aliases: model.aliases.filter((alias) => !overlayIds.has(alias)),
+                  }
+                : model,
+            ),
+        },
+  );
 }
 
 const BEDROCK_GEO_LABELS: Record<string, string> = {
@@ -9576,7 +9811,12 @@ function bedrockModelResidency(
     verifiedAt: "2026-11-22",
   };
   if (scope === "global")
-    return { geography: "global", deploymentType: "bedrock_global_profile", regions: [], evidence };
+    return {
+      geography: "global",
+      deploymentType: "bedrock_global_profile",
+      regions: [],
+      evidence,
+    };
   // An application profile is identified by an ARN, so EU rules that read the
   // profile prefix cannot confirm it: it stays unknown unless it is global.
   if (base !== upstreamModelId) return undefined;
@@ -9609,10 +9849,14 @@ function scaledPricing(price: ModelPricing, factor: number): ModelPricing {
     outputMicrosPerMillionTokens: scale(price.outputMicrosPerMillionTokens)!,
     ...(price.cachedInputMicrosPerMillionTokens === undefined
       ? {}
-      : { cachedInputMicrosPerMillionTokens: scale(price.cachedInputMicrosPerMillionTokens) }),
+      : {
+          cachedInputMicrosPerMillionTokens: scale(price.cachedInputMicrosPerMillionTokens),
+        }),
     ...(price.cacheWriteMicrosPerMillionTokens === undefined
       ? {}
-      : { cacheWriteMicrosPerMillionTokens: scale(price.cacheWriteMicrosPerMillionTokens) }),
+      : {
+          cacheWriteMicrosPerMillionTokens: scale(price.cacheWriteMicrosPerMillionTokens),
+        }),
   };
 }
 
@@ -9848,7 +10092,11 @@ function bedrockChatModelDefinition(
         realtimeAudio: { upstream: "unsupported", runnable: false },
       },
       // Opengeni marks the stable prefix with explicit cache breakpoints.
-      promptCaching: { upstream: "supported", runnable: true, mode: "automatic" },
+      promptCaching: {
+        upstream: "supported",
+        runnable: true,
+        mode: "automatic",
+      },
       latencyModes: [{ id: "standard", upstream: "supported", runnable: true }],
     }),
   };
@@ -10081,7 +10329,10 @@ export function withOrganizationOpperCatalogProvider(
     customModels,
   });
   return provider
-    ? { ...settings, modelProvidersJson: JSON.stringify([...providers, provider]) }
+    ? {
+        ...settings,
+        modelProvidersJson: JSON.stringify([...providers, provider]),
+      }
     : settings;
 }
 
@@ -10239,7 +10490,10 @@ function withOrganizationDirectProvider(
   const providers = parseModelProvidersJson(settings.modelProvidersJson).filter(
     (candidate) => candidate.id !== ORGANIZATION_DIRECT_ROUTES[provider].id,
   );
-  return { ...settings, modelProvidersJson: JSON.stringify([...providers, overlay]) };
+  return {
+    ...settings,
+    modelProvidersJson: JSON.stringify([...providers, overlay]),
+  };
 }
 
 /** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
@@ -10316,7 +10570,10 @@ export function withOrganizationDirectCredential(
   return withOrganizationDirectProvider(
     settings,
     provider,
-    organizationDirectRegistryProvider(settings, provider, { ...input, apiKey }),
+    organizationDirectRegistryProvider(settings, provider, {
+      ...input,
+      apiKey,
+    }),
   );
 }
 
@@ -10534,7 +10791,10 @@ export function withOrganizationGatewayCatalogProvider(
     kind: "vercel-gateway-organization",
     customModels,
   });
-  return { ...settings, modelProvidersJson: JSON.stringify([...providers, provider]) };
+  return {
+    ...settings,
+    modelProvidersJson: JSON.stringify([...providers, provider]),
+  };
 }
 
 export function withOrganizationGatewayCredential(
@@ -10569,7 +10829,10 @@ export function withOrganizationOpenRouterCatalogProvider(
     customModels,
   });
   return provider
-    ? { ...settings, modelProvidersJson: JSON.stringify([...providers, provider]) }
+    ? {
+        ...settings,
+        modelProvidersJson: JSON.stringify([...providers, provider]),
+      }
     : settings;
 }
 
@@ -10737,8 +11000,46 @@ function isBuiltinGpt56ModelId(modelId: string): boolean {
   return (BUILTIN_GPT56_MODEL_IDS as readonly string[]).includes(modelId);
 }
 
-/** Direct OpenAI and Codex can have different request limits for the same model. */
+// Only these direct OpenAI Astra models have a reviewed 272K standard tier.
+// An operator's billing table is not a declaration of a model's input limits.
+function usesAstraContextCap(settings: Settings, modelId: string): boolean {
+  return (
+    (modelId === GPT63_ASTRA_SLUG ||
+      modelId === GPT63_ASTRA_PREDECESSOR ||
+      modelId === "gpt-6-astra") &&
+    isBuiltinDirectOpenAi(settings) &&
+    settings.contextWindowTokens > CODEX_MODEL_CONTEXT_WINDOW_TOKENS
+  );
+}
+
 function builtinContextLimitsForModel(
+  settings: Settings,
+  modelId: string,
+): Pick<
+  ConfiguredModel,
+  "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
+> {
+  const limits = uncappedBuiltinContextLimits(settings, modelId);
+  if (!usesAstraContextCap(settings, modelId)) return limits;
+  const effectiveContextWindowTokens = Math.min(
+    limits.effectiveContextWindowTokens ?? contextInputBudgetTokens(settings),
+    CODEX_MODEL_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
+  );
+  // Do not turn an exhausted operator budget into a positive input allowance.
+  if (effectiveContextWindowTokens === 0) return limits;
+  return {
+    contextWindowTokens: CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
+    effectiveContextWindowTokens,
+    autoCompactTokenLimit: Math.min(
+      effectiveContextWindowTokens,
+      CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
+      settings.contextAutoCompactThresholdTokens ??
+        Math.floor(CODEX_MODEL_CONTEXT_WINDOW_TOKENS * settings.contextCompactionThresholdRatio),
+    ),
+  };
+}
+
+function uncappedBuiltinContextLimits(
   settings: Settings,
   modelId: string,
 ): Pick<
@@ -11469,7 +11770,10 @@ function canonicalJson(value: unknown): string {
 function definitionVersionFor(
   model: Omit<ConfiguredModel, "definitionVersion">,
   provider: ResolvedModelProvider,
-  options: { includeWireProfile?: boolean; includeAutoCompactTokenLimit?: boolean } = {},
+  options: {
+    includeWireProfile?: boolean;
+    includeAutoCompactTokenLimit?: boolean;
+  } = {},
 ): string {
   const requestMetadata = staticRequestMetadataForDigest(provider);
   const includeWireProfile = options.includeWireProfile ?? true;
@@ -11663,7 +11967,10 @@ function structuredOutputPreEnablementModel(
       structuredOutput: { upstream: "unknown" as const, runnable: false },
     },
   };
-  return { ...historical, definitionVersion: definitionVersionFor(historical, provider) };
+  return {
+    ...historical,
+    definitionVersion: definitionVersionFor(historical, provider),
+  };
 }
 
 /** Whether a frozen digest matches this model definition or one tolerated historical form of it. */
@@ -11703,7 +12010,32 @@ function preLosslessToolOutputDefinition(
       toolOutputTruncationTokens: 10_000,
     },
   };
-  return { ...historical, definitionVersion: definitionVersionFor(historical, provider) };
+  return {
+    ...historical,
+    definitionVersion: definitionVersionFor(historical, provider),
+  };
+}
+
+/** Only the exact pre-cap Astra digest can resume with the new limits. */
+function matchesUncappedAstraDefinition(
+  settings: Settings,
+  model: ConfiguredModel,
+  provider: ResolvedModelProvider,
+  policy: TurnExecutionPolicyV1,
+): boolean {
+  if (
+    !provider.builtin ||
+    provider.id !== builtinProviderId(settings) ||
+    model.id !== model.upstreamModelId ||
+    !usesAstraContextCap(settings, model.id)
+  ) {
+    return false;
+  }
+  const executionLimits = resolvedExecutionLimits(settings, {
+    ...uncappedBuiltinContextLimits(settings, model.id),
+    toolOutputTruncationTokens: model.executionLimits.toolOutputTruncationTokens ?? undefined,
+  });
+  return policy.definitionVersion === definitionVersionFor({ ...model, executionLimits }, provider);
 }
 
 /**
@@ -11750,7 +12082,9 @@ function matchesCurrentOrPreCompactionExclusionDigest(
   return (
     policy.definitionVersion === definitionVersionFor(model, provider) ||
     policy.definitionVersion ===
-      definitionVersionFor(model, provider, { includeAutoCompactTokenLimit: true })
+      definitionVersionFor(model, provider, {
+        includeAutoCompactTokenLimit: true,
+      })
   );
 }
 
@@ -11776,7 +12110,10 @@ function matchesWebSearchEnablementDefinitionVersion(
   const { definitionVersion: _definitionVersion, ...modelWithoutVersion } = model;
   const capabilities = {
     ...model.capabilities,
-    hostedTools: { ...model.capabilities.hostedTools, webSearch: webSearchPreEnablementState() },
+    hostedTools: {
+      ...model.capabilities.hostedTools,
+      webSearch: webSearchPreEnablementState(),
+    },
   };
   return matchesCurrentOrPreCompactionExclusionDigest(
     policy,
@@ -11962,7 +12299,9 @@ export function withCodexCatalogProvider(settings: Settings): Settings {
           upstreamModelId: slug,
           label: productLabelForModelId(slug),
           ...(slug === GPT63_ASTRA_SLUG
-            ? { supersedes: `${CODEX_MODEL_ID_PREFIX}${GPT63_ASTRA_PREDECESSOR}` }
+            ? {
+                supersedes: `${CODEX_MODEL_ID_PREFIX}${GPT63_ASTRA_PREDECESSOR}`,
+              }
             : {}),
           reasoningEffort: true,
           // The ChatGPT/Codex Responses backend accepts the native web_search
@@ -12287,7 +12626,9 @@ function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, re
   const models = configuredModels(graphSettings);
   const byProvider = new Map<string, ConfiguredModel[]>();
   for (const model of models) {
-    byProvider.set(model.providerId, [...(byProvider.get(model.providerId) ?? []), model]);
+    const group = byProvider.get(model.providerId);
+    if (group) group.push(model);
+    else byProvider.set(model.providerId, [model]);
   }
   // A reference names the model on the same provider by id, then alias, then
   // a unique upstream id. Anything else is ignored.
@@ -12517,7 +12858,10 @@ export function configuredModels(
       };
       if (id === GPT63_ASTRA_SLUG && isBuiltinDirectOpenAi(settings)) {
         capabilities.reasoning = gpt63AstraReasoning(capabilities.reasoning);
-        capabilities.structuredOutput = { upstream: "supported", runnable: true };
+        capabilities.structuredOutput = {
+          upstream: "supported",
+          runnable: true,
+        };
       }
       return finalizeConfiguredModel(settings, builtinProvider, {
         id,
@@ -12567,7 +12911,10 @@ export function configuredModels(
           deployment: { upstreamModelId, wireApi: provider.api },
           credentialSource: resolvedProvider.credentialSource,
           billing: resolvedProvider.billing,
-          residency: registryModelResidency(provider, { ...model, upstreamModelId }),
+          residency: registryModelResidency(provider, {
+            ...model,
+            upstreamModelId,
+          }),
           capabilities,
           ...(pricingSchedules[model.id] === undefined
             ? {}
@@ -12634,7 +12981,11 @@ export function isModelAvailableForNewSelection(settings: Settings, modelId: str
   const models = z
     .array(CodexCatalogModelSchema)
     .parse(JSON.parse(settings.resolvedCodexModelsJson));
-  return models.some((model) => model.id === modelId && !model.retired);
+  // A redirected id is an alias of its successor, so it follows that model.
+  const model =
+    models.find((candidate) => candidate.id === modelId) ??
+    models.find((candidate) => candidate.aliases?.includes(modelId));
+  return model !== undefined && !model.retired;
 }
 
 /** Called only with the durable policy installed for a claimed accepted attempt. */
@@ -12980,7 +13331,11 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
   const matchesLegacyClaudeAccountingDigest = (model: ConfiguredModel) =>
     parsed.definitionVersion ===
     definitionVersionFor(
-      { ...model, credentialSource: parsed.credentialSource, billing: parsed.billing },
+      {
+        ...model,
+        credentialSource: parsed.credentialSource,
+        billing: parsed.billing,
+      },
       resolved.provider,
       { includeAutoCompactTokenLimit: true },
     );
@@ -13015,7 +13370,9 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
     );
   };
   const definitionVersionMatches =
-    matchesDefinition(resolved.model) || matchesBeforeOutputLimitRollout(matchesDefinition);
+    matchesDefinition(resolved.model) ||
+    matchesUncappedAstraDefinition(catalogSettings, resolved.model, resolved.provider, parsed) ||
+    matchesBeforeOutputLimitRollout(matchesDefinition);
   const identityMismatched =
     parsed.providerId !== resolved.provider.id ||
     parsed.upstreamModelId !== resolved.model.upstreamModelId ||
@@ -13087,7 +13444,10 @@ function claudeSubscriptionPolicyForm(
   const restated = { ...model, id: modelId, providerId, aliases: [] };
   return {
     provider,
-    model: { ...restated, definitionVersion: definitionVersionFor(restated, provider) },
+    model: {
+      ...restated,
+      definitionVersion: definitionVersionFor(restated, provider),
+    },
   };
 }
 
@@ -13117,7 +13477,10 @@ function claudeSubscriptionPolicyForm(
  *   finer geography than `other`).
  */
 const AZURE_GPT6_DATA_ZONE_BPS = Object.freeze({ us: 11_000, eu: 12_000 });
-const AZURE_DATA_ZONE_TEN_PERCENT_BPS = Object.freeze({ us: 11_000, eu: 11_000 });
+const AZURE_DATA_ZONE_TEN_PERCENT_BPS = Object.freeze({
+  us: 11_000,
+  eu: 11_000,
+});
 export const reviewedAzureDataZonePriceBps: Readonly<
   Record<string, Readonly<Partial<Record<"us" | "eu", number>>>>
 > = Object.freeze({
@@ -13176,10 +13539,14 @@ function scaledModelPricing(pricing: ModelPricing, bps: number): ModelPricing {
     inputMicrosPerMillionTokens: scale(pricing.inputMicrosPerMillionTokens),
     ...(pricing.cachedInputMicrosPerMillionTokens === undefined
       ? {}
-      : { cachedInputMicrosPerMillionTokens: scale(pricing.cachedInputMicrosPerMillionTokens) }),
+      : {
+          cachedInputMicrosPerMillionTokens: scale(pricing.cachedInputMicrosPerMillionTokens),
+        }),
     ...(pricing.cacheWriteMicrosPerMillionTokens === undefined
       ? {}
-      : { cacheWriteMicrosPerMillionTokens: scale(pricing.cacheWriteMicrosPerMillionTokens) }),
+      : {
+          cacheWriteMicrosPerMillionTokens: scale(pricing.cacheWriteMicrosPerMillionTokens),
+        }),
     outputMicrosPerMillionTokens: scale(pricing.outputMicrosPerMillionTokens),
   };
 }
@@ -13438,7 +13805,11 @@ function connectedModelListPriceFields(model: ConnectedModelListPrice): {
 
 /** A workspace model key's stored price, in the shape its connection carries. */
 export type WorkspaceModelKeyListPrice =
-  | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment | undefined }
+  | {
+      basis: "model";
+      modelId: string;
+      azureDeployment?: ConnectedModelAzureDeployment | undefined;
+    }
   | { basis: "custom"; pricing: ModelPricing };
 
 function workspaceModelKeyListPriceFields(
@@ -13522,7 +13893,11 @@ export function organizationConnectedModelListPrice(
   model: { upstreamModelId: string } & ConnectedModelListPrice,
 ): {
   listPrice:
-    | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment }
+    | {
+        basis: "model";
+        modelId: string;
+        azureDeployment?: ConnectedModelAzureDeployment;
+      }
     | { basis: "custom"; pricing: ModelPricing }
     | null;
   listPriceKnown: boolean;
@@ -13544,7 +13919,12 @@ export function organizationConnectedModelListPrice(
   const overlay =
     kind === "openai_compatible"
       ? withOrganizationCompatibleProviders(settings, [
-          { id: endpointId, baseUrl: "https://endpoint.invalid/v1", api: "chat", models: [entry] },
+          {
+            id: endpointId,
+            baseUrl: "https://endpoint.invalid/v1",
+            api: "chat",
+            models: [entry],
+          },
         ])
       : withOrganizationDirectCatalogProvider(settings, kind, {
           endpoint: "https://resource.openai.azure.com/openai/v1",
@@ -13554,7 +13934,10 @@ export function organizationConnectedModelListPrice(
     kind === "openai_compatible"
       ? organizationCompatibleModelId(endpointId, model.upstreamModelId)
       : `${organizationDirectModelIdPrefix(kind)}${model.upstreamModelId}`;
-  return { listPrice, listPriceKnown: modelListPriceKnown(overlay, productModelId) };
+  return {
+    listPrice,
+    listPriceKnown: modelListPriceKnown(overlay, productModelId),
+  };
 }
 
 /**
@@ -13886,7 +14269,11 @@ export function calculateModelListUsageCostSnapshot(
 ): ModelListUsageCostSnapshot {
   const schedule = configuredModelListPricingSchedules(settings)[model];
   const fallback = calculateUsageCostBreakdown(settings, model, usage, schedule, options);
-  const unknown = { ...fallback, listByClassMicros: null, listByClassApprox: false };
+  const unknown = {
+    ...fallback,
+    listByClassMicros: null,
+    listByClassApprox: false,
+  };
   if (!schedule || !options?.priceContextKnown) return unknown;
   const entries = usage.requestUsageEntries?.length ? usage.requestUsageEntries : [usage];
   const classes: ModelListCostClassesMicros = {
@@ -13969,7 +14356,12 @@ export function calculateModelListUsageCostSnapshot(
   }
   if (![providerCostMicros, creditCostMicros, ...Object.values(classes)].every(knownTokenCounter))
     return unknown;
-  return { providerCostMicros, creditCostMicros, listByClassMicros: classes, listByClassApprox };
+  return {
+    providerCostMicros,
+    creditCostMicros,
+    listByClassMicros: classes,
+    listByClassApprox,
+  };
 }
 
 /**
@@ -13992,7 +14384,12 @@ export function allocateRecordedModelListCostByClass(
   if (!knownTokenCounter(recordedProviderCostMicros)) return unknown;
   const schedule = configuredModelListPricingSchedules(settings)[model];
   if (!schedule) return unknown;
-  const weights = { uncachedInput: 0n, cacheRead: 0n, cacheWrite: 0n, output: 0n };
+  const weights = {
+    uncachedInput: 0n,
+    cacheRead: 0n,
+    cacheWrite: 0n,
+    output: 0n,
+  };
   const entries = usage.requestUsageEntries?.length ? usage.requestUsageEntries : [usage];
   for (const entry of entries) {
     if (!knownTokenCounter(entry.inputTokens) || !knownTokenCounter(entry.outputTokens))
@@ -14047,7 +14444,12 @@ function allocateRecordedListCostWeights(
   }
   const rows = MODEL_LIST_COST_CLASS_KEYS.map((key, index) => {
     const numerator = BigInt(target) * weights[key];
-    return { key, index, value: numerator / denominator, remainder: numerator % denominator };
+    return {
+      key,
+      index,
+      value: numerator / denominator,
+      remainder: numerator % denominator,
+    };
   });
   const remaining = BigInt(target) - rows.reduce((total, row) => total + row.value, 0n);
   const ranked = [...rows].sort((a, b) =>
@@ -14144,7 +14546,12 @@ function allocateLatencyListCostClasses(
     return undefined;
   const rows = MODEL_LIST_COST_CLASS_KEYS.map((key, index) => {
     const numerator = BigInt(classes[key]) * BigInt(multiplier);
-    return { key, index, value: Number(numerator / 10_000n), remainder: numerator % 10_000n };
+    return {
+      key,
+      index,
+      value: Number(numerator / 10_000n),
+      remainder: numerator % 10_000n,
+    };
   });
   const remaining = target - rows.reduce((total, row) => total + row.value, 0);
   if (remaining < 0 || remaining > rows.length) return undefined;
@@ -14363,6 +14770,47 @@ export function environmentsEncryptionKeyBytes(settings: Settings): Uint8Array |
     );
   }
   return new Uint8Array(decoded);
+}
+
+export type OrchestratorBackend = "temporal" | "postgres";
+
+/**
+ * Which orchestration engines one process runs. `primary` receives all new
+ * work that has no recorded owner and is the migration target. The other
+ * engine runs only to drain work it still owns. `postgresDrainNeedsMarker`
+ * means the Postgres engine starts only once the durable cutover marker
+ * exists (it was used on this database before). Opengeni's worker and API
+ * read it at startup and every 30 s while it is absent, and start the
+ * Postgres engine in place when it appears. Until then behaviour is exactly
+ * the pre-orchestrator code path.
+ */
+export type OrchestratorEngines = {
+  primary: OrchestratorBackend;
+  temporal: boolean;
+  postgres: boolean;
+  postgresDrainNeedsMarker: boolean;
+};
+
+export function resolveOrchestratorEngines(
+  settings: Pick<Settings, "orchestrator" | "orchestratorDrain" | "temporalHostConfigured">,
+): OrchestratorEngines {
+  if (settings.orchestrator === "postgres") {
+    const temporal =
+      settings.orchestratorDrain === "true" ||
+      (settings.orchestratorDrain === "auto" && settings.temporalHostConfigured);
+    return {
+      primary: "postgres",
+      temporal,
+      postgres: true,
+      postgresDrainNeedsMarker: false,
+    };
+  }
+  return {
+    primary: "temporal",
+    temporal: true,
+    postgres: settings.orchestratorDrain === "true",
+    postgresDrainNeedsMarker: settings.orchestratorDrain === "auto",
+  };
 }
 
 /**
@@ -15586,12 +16034,18 @@ export function sandboxSizeOffered(
  * OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION. */
 export function largeSandboxRequest(
   settings: LargeShapeSettings & Pick<Settings, "computeLargeMaxPerOrganization">,
-  session: { sandboxBackend: string; sandboxSize?: Settings["sandboxSize"] | null | undefined },
+  session: {
+    sandboxBackend: string;
+    sandboxSize?: Settings["sandboxSize"] | null | undefined;
+  },
 ): { sandboxSize?: { size: "large"; maxPerOrganization: number } } {
   return session.sandboxSize === "large" &&
     sandboxSizeOffered(settings, session.sandboxBackend, "large")
     ? {
-        sandboxSize: { size: "large", maxPerOrganization: settings.computeLargeMaxPerOrganization },
+        sandboxSize: {
+          size: "large",
+          maxPerOrganization: settings.computeLargeMaxPerOrganization,
+        },
       }
     : {};
 }
@@ -15654,7 +16108,9 @@ export function computeLargeSizeConfigured(settings: LargeShapeSettings): boolea
   const key = issues.join("; ");
   if (reportedComputeLargeSizeIssues !== key) {
     reportedComputeLargeSizeIssues = key;
-    console.warn("[opengeni] the large compute sandbox size is not offered", { issues });
+    console.warn("[opengeni] the large compute sandbox size is not offered", {
+      issues,
+    });
   }
   return false;
 }
@@ -16343,10 +16799,15 @@ function validateRecordingTranscriptionSettings(settings: Settings): void {
         `${env} names azure-speech but OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT is not set`,
       );
     }
+    if (provider === "aws-transcribe" && !settings.awsTranscribeRegion) {
+      throw new Error(`${env} names aws-transcribe but OPENGENI_AWS_TRANSCRIBE_REGION is not set`);
+    }
   }
 }
 
 function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = process.env): void {
+  assertSandboxBackendNotRetired(settings.sandboxBackend);
+  assertSandboxBackendNotRetired(settings.deploymentSandboxBackend);
   temporalConnectionOptions(settings);
   const rotationIssues = signingSecretRotationIssues(settings);
   if (rotationIssues.length > 0) throw new Error(rotationIssues.join("; "));
@@ -16587,6 +17048,16 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   if (retiredTrustedProxyHops && retiredTrustedProxyHops !== "0") {
     throw new Error(
       "OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS was renamed to OPENGENI_API_TRUSTED_PROXY_HOPS, which now sets the client address for every API rate limit and auth session; rename the variable",
+    );
+  }
+  if (
+    settings.orchestrator === "postgres" &&
+    settings.orchestratorDrain === "true" &&
+    !settings.temporalHostConfigured
+  ) {
+    // The drain would otherwise connect to the built-in 127.0.0.1:7233.
+    throw new Error(
+      "OPENGENI_ORCHESTRATOR_DRAIN=true needs OPENGENI_TEMPORAL_HOST: set it to the Temporal server being drained, or use OPENGENI_ORCHESTRATOR_DRAIN=auto (drains only when the host is set)",
     );
   }
   const trustedProxyCidrs = trustedProxyCidrEntries(settings.apiTrustedProxyCidrs);
@@ -17012,18 +17483,6 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   }
   // An invalid large size is logged here and not offered; never a boot failure.
   computeLargeSizeConfigured(settings);
-  if (settings.sandboxBackend === "opensandbox") {
-    if (!/@sha256:[0-9a-f]{64}$/i.test(settings.openSandboxImage ?? "")) {
-      throw new Error(
-        "OPENGENI_OPENSANDBOX_IMAGE must be an immutable OCI reference ending in @sha256:<64 hex characters>",
-      );
-    }
-    if (!objectStorageConfiguredForWorkspaceArchives(settings)) {
-      throw new Error(
-        "OPENGENI_SANDBOX_BACKEND=opensandbox requires configured object storage for portable /workspace archives",
-      );
-    }
-  }
   const serverIds = new Set<string>();
   for (const server of settings.mcpServers) {
     if (serverIds.has(server.id)) {
@@ -17038,8 +17497,7 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   }
   // --- sandbox lease cadence invariant (fail fast at boot) ---
   // Holder TTLs are provider-neutral. Modal's finite hard/idle clocks and
-  // deadline rotation are validated only when Modal is active; renewable-TTL
-  // providers such as OpenSandbox do not enter that deadline model.
+  // deadline rotation are validated only when Modal is active.
   {
     const reaperPeriod = settings.sandboxLeaseReaperPeriodMs;
     const viewerTtl = settings.sandboxViewerHolderTtlMs;
@@ -17254,23 +17712,8 @@ export function validateModelCatalogSettings(
   const providerIds = new Set<string>();
   for (const provider of registryProviders) {
     if (
+      TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind) ||
       provider.kind === "vercel-gateway-managed" ||
-      provider.kind === "vercel-gateway-workspace" ||
-      provider.kind === "vercel-gateway-organization" ||
-      provider.kind === "direct-openai-workspace" ||
-      provider.kind === "direct-azure-workspace" ||
-      provider.kind === "direct-compatible-workspace" ||
-      provider.kind === "direct-openai-organization" ||
-      provider.kind === "direct-azure-organization" ||
-      provider.kind === "direct-compatible-organization" ||
-      provider.kind === "openrouter-workspace" ||
-      provider.kind === "openrouter-organization" ||
-      provider.kind === "opper-workspace" ||
-      provider.kind === "opper-organization" ||
-      provider.kind === "anthropic-organization" ||
-      provider.kind === "anthropic-workspace" ||
-      provider.kind === "claude-subscription-workspace" ||
-      provider.kind === "claude-subscription-organization" ||
       provider.kind === "claude-subscription" ||
       provider.kind === "xai-subscription" ||
       provider.kind === "antigravity-subscription"
@@ -17588,7 +18031,13 @@ export function resolveNatsCalloutConfig(settings: Settings): NatsCalloutConfig 
   if (!accountSeed || !user || !password) {
     return null;
   }
-  return { accountSeed, accountName, user, password, ...(xkeySeed ? { xkeySeed } : {}) };
+  return {
+    accountSeed,
+    accountName,
+    user,
+    password,
+    ...(xkeySeed ? { xkeySeed } : {}),
+  };
 }
 
 function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
@@ -17809,7 +18258,10 @@ export function resolveControlSigning(
   const privateKeyPem = raw.startsWith("-----BEGIN")
     ? raw.replaceAll("\\n", "\n")
     : `-----BEGIN PRIVATE KEY-----\n${raw}\n-----END PRIVATE KEY-----\n`;
-  return { privateKeyPem, enforced: settings.selfhostedControlSignaturesEnforced };
+  return {
+    privateKeyPem,
+    enforced: settings.selfhostedControlSignaturesEnforced,
+  };
 }
 
 function splitCsv(raw: string): string[] {
@@ -17972,7 +18424,12 @@ function claudeModelLabel(upstreamModelId: string): string {
 /** A native Claude Messages model: limits, thinking and caching from its profile. */
 function nativeClaudeModelDefinition(
   settings: Settings,
-  input: { id: string; upstreamModelId: string; label: string; hostedWebSearch: boolean },
+  input: {
+    id: string;
+    upstreamModelId: string;
+    label: string;
+    hostedWebSearch: boolean;
+  },
 ): RegistryProvider["models"][number] {
   const profile = claudeNativeModelProfile(input.upstreamModelId);
   const adaptiveThinking = Boolean(profile?.efforts.length);
@@ -18006,7 +18463,11 @@ function nativeClaudeModelDefinition(
         required: false,
       },
       functionCalling: { upstream: "supported", runnable: true },
-      promptCaching: { upstream: "supported", runnable: true, mode: "automatic" },
+      promptCaching: {
+        upstream: "supported",
+        runnable: true,
+        mode: "automatic",
+      },
     },
   };
 }
@@ -18197,7 +18658,10 @@ export function withOrganizationAnthropicApiKeys(
               ...provider,
               anthropic: {
                 ...provider.anthropic,
-                apiKeys: keys.map((key) => ({ id: key.id, apiKey: key.apiKey })),
+                apiKeys: keys.map((key) => ({
+                  id: key.id,
+                  apiKey: key.apiKey,
+                })),
               },
             }
           : provider,

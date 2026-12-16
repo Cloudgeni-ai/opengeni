@@ -19,6 +19,7 @@ import {
 import {
   createOpenAiRealtimeLiveSession,
   openAiLanguage,
+  openAiRealtimeOrigins,
   openAiRealtimeTranscribes,
 } from "./openai-realtime";
 
@@ -36,17 +37,24 @@ export function createOpenAiTranscriptionProvider(input: {
   fetch?: typeof fetch;
 }): RecordingTranscriptionProvider {
   const fetchImpl = input.fetch ?? fetch;
+  const live = openAiRealtimeTranscribes(input.model);
   return {
     id: "openai",
     name: "OpenAI",
     funding: "deployment",
+    ...(live
+      ? {
+          liveOrigins: openAiRealtimeOrigins(input.baseUrl),
+          liveProtocol: "openai.realtime" as const,
+        }
+      : {}),
     models: [
       deploymentTextModel({
         model: input.model,
         name: input.model,
         pricing: input.pricing ?? null,
         ...OPENAI_TRANSCRIPTION_LIMITS,
-        live: openAiRealtimeTranscribes(input.model),
+        live,
       }),
     ],
     async createLiveSession(request) {

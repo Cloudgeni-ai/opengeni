@@ -2007,7 +2007,10 @@ export async function inspectOwnedManagedBrowserProcess(
     throw new AgentBrowserCommandError("process_failed", "owned browser profile is invalid");
   }
   validateOwnedCdpEndpoint(receipt.cdpEndpoint);
-  if (!(await processRunning(receipt.pid))) {
+  // A process recorded in an earlier boot cannot still run: after a restart its
+  // PID number may belong to an unrelated process, which proves nothing about
+  // the profile either way.
+  if (!(await processRunning(receipt.pid)) || (await bornInEarlierBoot(receipt.birth))) {
     // Never infer absence of a successor from a missing pid alone: a complete
     // process inventory must show that nothing else runs the exact profile.
     await assertManagedBrowserProfileUnused(receipt.profileDirectory);
@@ -2068,8 +2071,8 @@ async function processBirth(pid: number): Promise<string> {
       .trim()
       .split(/\s+/u);
     const startTime = fields[19];
-    const bootId = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
-    if (!startTime || !/^[0-9]+$/u.test(startTime) || !/^[0-9a-f-]{36}$/iu.test(bootId)) {
+    const bootId = await currentBootId();
+    if (!startTime || !/^[0-9]+$/u.test(startTime)) {
       throw new AgentBrowserCommandError("process_failed", "owned browser birth is unavailable");
     }
     return `${bootId}:${startTime}`;
@@ -2080,6 +2083,22 @@ async function processBirth(pid: number): Promise<string> {
   if (!birth || birth.length > 128)
     throw new AgentBrowserCommandError("process_failed", "owned browser birth is unavailable");
   return birth;
+}
+
+async function currentBootId(): Promise<string> {
+  const bootId = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
+  if (!/^[0-9a-f-]{36}$/iu.test(bootId)) {
+    throw new AgentBrowserCommandError("process_failed", "owned browser birth is unavailable");
+  }
+  return bootId;
+}
+
+/** True only when a Linux birth record names a boot other than the current one. */
+async function bornInEarlierBoot(birth: string): Promise<boolean> {
+  if (process.platform !== "linux") return false;
+  const recorded = /^([0-9a-f-]{36}):[0-9]+$/iu.exec(birth);
+  if (!recorded) return false;
+  return recorded[1]!.toLowerCase() !== (await currentBootId()).toLowerCase();
 }
 
 function browserLineageUnavailable(): AgentBrowserCommandError {

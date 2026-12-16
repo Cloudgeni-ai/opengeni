@@ -617,6 +617,53 @@ export async function backgroundCommandActivityForSessions(
   );
 }
 
+/**
+ * Whether a background command of this session is still running on this
+ * exact managed box (sandbox group, lease epoch and provider instance, on the
+ * session's home route). Run credentials kept for background commands after
+ * their turn are renewed only while this holds.
+ */
+export async function sessionHasRunningBackgroundCommandOnBox(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    sandboxGroupId: string;
+    leaseEpoch: number;
+    providerInstanceId: string;
+  },
+): Promise<boolean> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const rows = await scopedDb.execute<{ found: number }>(sql`
+        select 1 as found
+        from session_background_commands command
+        join sandbox_retained_processes process
+          on process.id = command.retained_process_id
+         and process.workspace_id = command.workspace_id
+        join sessions session
+          on session.workspace_id = command.workspace_id
+         and session.id = command.session_id
+        where command.workspace_id = ${input.workspaceId}
+          and command.session_id = ${input.sessionId}
+          and command.provider = 'managed'
+          and command.state = 'running'
+          and process.state = 'active'
+          and process.sandbox_group_id = ${input.sandboxGroupId}
+          and process.lease_epoch = ${input.leaseEpoch}
+          and process.provider_instance_id = ${input.providerInstanceId}
+          and process.route_target_id is null
+          and session.sandbox_group_id = ${input.sandboxGroupId}
+        limit 1
+      `);
+      return rows.length > 0;
+    },
+  );
+}
+
 export async function listSessionBackgroundCommands(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; activeOnly?: boolean },
@@ -1821,7 +1868,9 @@ export async function classifyConnectedCommandOps(
       enrollmentId: input.enrollmentId,
       connectionInstanceId: input.connectionInstanceId,
     };
-    classified.set(row.opId, [...(classified.get(row.opId) ?? []), entry]);
+    const group = classified.get(row.opId);
+    if (group) group.push(entry);
+    else classified.set(row.opId, [entry]);
   }
   return classified;
 }

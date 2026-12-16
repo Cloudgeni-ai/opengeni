@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Installs the k3s pinned in deploy/stacks/k3s-source.lock. The file name is
+# historical: VM bootstraps of earlier versions fetch this exact path, so it
+# stays.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -6,7 +9,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/deploy/stacks/k3s-source.lock"
 
 if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
-  echo "bootstrap-opensandbox-k3s.sh must run as root" >&2
+  echo "$(basename "$0") must run as root" >&2
   exit 1
 fi
 

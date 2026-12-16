@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/runtime",
-  "version": "6.53.0",
+  "version": "6.56.1",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -84,7 +84,6 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@alibaba-group/opensandbox": "0.1.11",
     "@aws-sdk/credential-provider-node": "3.972.78",
     "@grpc/grpc-js": "1.14.7",
     "@modelcontextprotocol/client": "2.3.1",

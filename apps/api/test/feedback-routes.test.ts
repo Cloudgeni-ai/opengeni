@@ -461,22 +461,27 @@ test("feedback keeps its screenshots and app context, and replays only the same 
 });
 
 test("a report records what went on in the app and the state of the chat in view", async () => {
-  const turn = await enqueueSessionTurnForTest(client.db, {
-    accountId,
-    workspaceId,
-    sessionId,
-    triggerEventId: crypto.randomUUID(),
-    temporalWorkflowId: "feedback-diagnostics-test",
-    source: "user",
-    prompt: "Latest task",
-    resources: [],
-    tools: [],
-    model: "test-model",
-    reasoningEffort: "high",
-    sandboxBackend: "none",
-    metadata: {},
-    initiator: { kind: "subject", subjectId },
-  });
+  const enqueue = (placement: "head" | "tail") =>
+    enqueueSessionTurnForTest(client.db, {
+      accountId,
+      workspaceId,
+      sessionId,
+      triggerEventId: crypto.randomUUID(),
+      placement,
+      temporalWorkflowId: "feedback-diagnostics-test",
+      source: "user",
+      prompt: `Task at the ${placement}`,
+      resources: [],
+      tools: [],
+      model: "test-model",
+      reasoningEffort: "high",
+      sandboxBackend: "none",
+      metadata: {},
+      initiator: { kind: "subject", subjectId },
+    });
+  // The newest turn can sit ahead of an older one in the prompt queue.
+  await enqueue("tail");
+  const turn = await enqueue("head");
   const at = new Date().toISOString();
   const payload = {
     idempotencyKey: crypto.randomUUID(),

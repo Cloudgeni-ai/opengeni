@@ -34,6 +34,8 @@ A reload, a second client, or an audit all see the same history.
 
 A workspace admin can make the console's normal Send act as Steer while the agent is working (**Workspace settings → Chats**). Cmd/Ctrl+Enter then queues instead. Products that embed the session screen choose the same with the composer's `busySend` option. In this mode the server, not the browser or app, decides at the moment the message arrives: if a turn is running or about to start, the message steers it; otherwise it starts a turn (or waits, if the chat is paused). API callers get the same choice by passing `delivery: "steer_or_send"` to `steerMessage` or to a draft submit.
 
+To add information to work that is already running without replacing it, for example a product posting a new PR comment into a review in progress, API callers pass `delivery: "add_or_send"` to `steerMessage`. It needs only Send's permission. The running turn reads the message at its next model step and keeps going; nothing is cut short and its pending approvals and questions stay open. The message's own turn then ends `superseded` with `targetTurnId` naming the running turn, whose answer covers it. When nothing is running, or the running turn was started by someone else or with other settings, the message runs as its own turn like a Send, except that it never steers and never replaces a wait.
+
 If the session is waiting on you for an approval or a question, Send replaces that wait with your new prompt.
 
 ## Attached context

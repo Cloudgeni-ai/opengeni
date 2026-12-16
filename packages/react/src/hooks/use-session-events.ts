@@ -1,5 +1,6 @@
 import type { ChatClient } from "@opengeni/sdk";
 import {
+  isMaintenanceError,
   isPresentedSessionToolCall,
   isRetryableStreamError,
   isSessionModelResponsePhase,
@@ -65,6 +66,12 @@ export type UseSessionEventsResult = {
   /** Sequence of the retained status projection, including events evicted from the window. */
   sessionStatusSequence?: number;
   connectionState: SessionEventsConnectionState;
+  /**
+   * True while the stream is reconnecting and Opengeni answered its last try
+   * with the maintenance marker: an update is running. A plain dropped
+   * connection leaves it false, so surfaces never call it an update.
+   */
+  serviceUpdating?: boolean | undefined;
   /** Highest sequence seen so far (0 before the first event). */
   lastSequence: number;
   /** Exact serialized bytes retained in the current browser event window. */
@@ -230,6 +237,8 @@ export function useSessionEvents(
     events: SessionEvent[];
   } | null>(null);
   const [connectionState, setConnectionState] = useState<SessionEventsConnectionState>("idle");
+  // The last failed try of the stream was the maintenance marker.
+  const [streamMaintenance, setStreamMaintenance] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [newerError, setNewerError] = useState<Error | null>(null);
   const [hasOlder, setHasOlder] = useState(false);
@@ -1253,7 +1262,11 @@ export function useSessionEvents(
           onStateChange: (state) => {
             if (isCurrent()) {
               setConnectionState(state);
+              if (state === "live") setStreamMaintenance(false);
             }
+          },
+          onReconnectError: (failure) => {
+            if (isCurrent()) setStreamMaintenance(isMaintenanceError(failure));
           },
         });
         for await (const event of stream) {
@@ -1289,6 +1302,7 @@ export function useSessionEvents(
           flush();
           let announce = true;
           if (isTransientRequestError(cause)) {
+            setStreamMaintenance(isMaintenanceError(cause));
             // The tail read or the stream failed transiently (an API rollout
             // or a network blip). Restart quietly, keeping the loading state
             // or the current view, and show the error only if it outlasts the
@@ -2150,6 +2164,10 @@ export function useSessionEvents(
         : null,
     sessionStatusSequence: identityMatches ? sessionStatusRef.current.sequence : 0,
     connectionState: identityMatches ? connectionState : "idle",
+    serviceUpdating:
+      identityMatches &&
+      streamMaintenance &&
+      (connectionState === "reconnecting" || connectionState === "connecting"),
     lastSequence: identityMatches ? lastSequenceRef.current : after,
     windowBytes: identityMatches ? eventWindow.bytes : 2,
     windowTruncated: identityMatches ? eventWindow.truncated : false,

@@ -1,7 +1,12 @@
 import type { ScheduledTask } from "@opengeni/contracts";
-import { ScheduledTaskScheduleUnavailableError } from "@opengeni/core";
 import {
-  getScheduledTaskIncludingDeleted,
+  ScheduledTaskScheduleRefusedError,
+  ScheduledTaskScheduleUnavailableError,
+  ScheduledTaskSyncError,
+} from "@opengeni/core";
+import {
+  acknowledgeScheduledTaskScheduleReconciliation,
+  getScheduledTaskForTemporalSync,
   markScheduledTaskTemporalSpecSynced,
   nestedErrorRecords,
   type Database,
@@ -14,13 +19,25 @@ const WRITE_TIMEOUT_MS = 5_000;
 
 // gRPC statuses that say Temporal did not (or could not) handle the request
 // right now, rather than that it refused it: unreachable frontend, request
-// deadline, server overload, and aborted transactions.
+// deadline and aborted transactions. Their outcome is unknown or transient,
+// so the saved write stands and is reconciled.
 const UNAVAILABLE_GRPC_STATUS_CODES = new Set([
   4, // DEADLINE_EXCEEDED
-  8, // RESOURCE_EXHAUSTED
   10, // ABORTED
   14, // UNAVAILABLE
 ]);
+
+// RESOURCE_EXHAUSTED: Temporal answered and applied nothing (a rate,
+// capacity or schedule-count limit). A limit can refuse every retry, so this
+// is a definite rejection the caller is told about, never a silent retry.
+const REFUSED_GRPC_STATUS_CODE = 8;
+
+function temporalGrpcStatus(error: unknown): number | null {
+  for (const record of nestedErrorRecords(error)) {
+    if (isGrpcServiceError(record)) return record.code;
+  }
+  return null;
+}
 
 /**
  * True when a Temporal call failed because the service was unreachable or did
@@ -29,16 +46,29 @@ const UNAVAILABLE_GRPC_STATUS_CODES = new Set([
  * the gRPC status is read from the cause chain.
  */
 export function isTemporalUnavailableError(error: unknown): boolean {
-  for (const record of nestedErrorRecords(error)) {
-    if (isGrpcServiceError(record)) return UNAVAILABLE_GRPC_STATUS_CODES.has(record.code);
-  }
-  return false;
+  const code = temporalGrpcStatus(error);
+  return code !== null && UNAVAILABLE_GRPC_STATUS_CODES.has(code);
+}
+
+/** True when Temporal refused the call for a limit (RESOURCE_EXHAUSTED). */
+export function isTemporalRefusedError(error: unknown): boolean {
+  return temporalGrpcStatus(error) === REFUSED_GRPC_STATUS_CODE;
+}
+
+/**
+ * The schedule-write failure callers act on: unavailable (keep the saved
+ * write and reconcile), refused (undo and tell the caller), or the error as is.
+ */
+export function temporalScheduleWriteFailure(error: unknown): unknown {
+  if (isTemporalUnavailableError(error)) return new ScheduledTaskScheduleUnavailableError(error);
+  if (isTemporalRefusedError(error)) return new ScheduledTaskScheduleRefusedError(error);
+  return error;
 }
 
 type TemporalScheduleSyncDependencies = {
   db: Database;
   withDeadline<T>(deadline: number, work: () => Promise<T>): Promise<T>;
-  upsert(task: ScheduledTask): Promise<void>;
+  upsert(task: ScheduledTask, clockRevision: number): Promise<void>;
   /** Idempotent: an absent Temporal schedule is already removed. */
   remove(temporalScheduleId: string): Promise<void>;
 };
@@ -52,10 +82,11 @@ type TemporalScheduleSyncDependencies = {
  * cannot read the row being restored and then publish that failed edit.
  *
  * Deadlines bound both lock admission and network occupancy. A thrown network
- * error retains its unknown-outcome semantics; this is not durable recovery
- * for a process crash or a lost Temporal acknowledgement.
+ * error retains its unknown-outcome semantics. The save's outbox receipt
+ * survives a crash, an uncertain commit or a lost Temporal acknowledgement.
  * An unreachable Temporal is reported as ScheduledTaskScheduleUnavailableError
  * so callers can keep their saved write and queue reconciliation instead.
+ * A limit refusal is reported as ScheduledTaskScheduleRefusedError.
  */
 export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDependencies) {
   const write = async <T>(
@@ -76,17 +107,20 @@ export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDep
       onFailure?: (tx: Database, error: unknown) => Promise<Error | null>,
     ) {
       const result = await write(task.temporalScheduleId, async (tx) => {
+        let receiptId: string | null = null;
+        let rejected: Error | null = null;
         try {
           await deps.withDeadline(Date.now() + WRITE_TIMEOUT_MS, async () => {
-            const current = await getScheduledTaskIncludingDeleted(tx, task.workspaceId, task.id);
-            if (current && current.temporalScheduleId !== task.temporalScheduleId)
+            const current = await getScheduledTaskForTemporalSync(tx, task.workspaceId, task.id);
+            if (current && current.task.temporalScheduleId !== task.temporalScheduleId)
               throw new Error("Scheduled task Temporal identity changed");
-            if (!current || current.deletedAt !== null || current.schedule.type === "manual") {
+            receiptId = current?.receiptId ?? null;
+            if (!current || current.deleted || current.task.schedule.type === "manual") {
               await deps.remove(task.temporalScheduleId);
               return;
             }
-            const { deletedAt: _deletedAt, ...latest } = current;
-            await deps.upsert(latest);
+            const latest = current.task;
+            await deps.upsert(latest, current.clockRevision);
             // Fires of this task read when its spec was written: a spec from
             // a release without spring-forward fires, or a year old, is
             // written again (docs/scheduled-task-access.md). Temporal already
@@ -95,23 +129,29 @@ export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDep
             await markScheduledTaskTemporalSpecSynced(tx, {
               workspaceId: latest.workspaceId,
               taskId: latest.id,
+              clockRevision: current.clockRevision,
             }).catch(() => undefined);
           });
-          return { ok: true as const };
         } catch (error) {
-          const failure = isTemporalUnavailableError(error)
-            ? new ScheduledTaskScheduleUnavailableError(error)
-            : error;
-          return {
-            ok: false as const,
-            error: onFailure ? await onFailure(tx, failure) : failure,
-          };
+          const failure = temporalScheduleWriteFailure(error);
+          if (!onFailure) return { error: failure };
+          rejected = await onFailure(tx, failure);
+          // A compensated create has a deletion receipt instead. Restoring
+          // an edit writes its own receipt, which this delete cannot match.
+          if (!(rejected instanceof ScheduledTaskSyncError && rejected.persistenceRestored))
+            return { error: rejected };
         }
+        // Outside the RPC catch: an acknowledgement failure cannot undo a
+        // successful external write. The pending receipt survives rollback.
+        if (receiptId) {
+          await acknowledgeScheduledTaskScheduleReconciliation(tx, task.workspaceId, receiptId);
+        }
+        return { error: rejected };
       });
       // Throw after commit: throwing inside the transaction would also undo a
       // successful compensation. A failed commit cannot claim that receipt.
       // A null receipt means the failure was settled durably and the write stands.
-      if (!result.ok && result.error !== null) throw result.error;
+      if (result.error !== null) throw result.error;
     },
     async remove(temporalScheduleId: string) {
       await write(temporalScheduleId, async () =>

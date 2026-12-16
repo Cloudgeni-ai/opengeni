@@ -362,6 +362,37 @@ e2e(
   60_000,
 );
 
+e2e(
+  "a browser started on about:blank shows a blank page, not the browser's startup page",
+  async () => {
+    const directory = await mkdtemp("/tmp/ogb-blank-start-");
+    const runner = await ManagedBrowserRunner.create({
+      profileDirectory: join(directory, "profile"),
+      headed: false,
+      ...(process.env.OPENGENI_BROWSER_EXECUTABLE
+        ? { browserExecutablePath: process.env.OPENGENI_BROWSER_EXECUTABLE }
+        : {}),
+    });
+    const driver = new AgentBrowserDriver({
+      browserSessionId: randomUUID(),
+      controllerGeneration: `controller-${randomUUID()}`,
+      runner,
+    });
+    try {
+      const observation = await driver.start("about:blank");
+      expect(observation.target.url).toBe("about:blank");
+      const tabs = (await driver.listTargets()).filter((target) => target.kind === "page");
+      expect(tabs.map((tab) => [tab.id, tab.url])).toEqual([
+        [observation.target.id, "about:blank"],
+      ]);
+    } finally {
+      await driver.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);
+
 headedE2e(
   "parks an idle windowed browser so its animated page stops rendering, and presents it for the next use",
   async () => {

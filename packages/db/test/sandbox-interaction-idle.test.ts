@@ -69,3 +69,27 @@ test("counts warm leases held only by interaction sessions, by newest interactio
   );
   expect(counts).toEqual({ lt_30m: 1, "30m_2h": 0, "2h_6h": 1, gte_6h: 0 });
 }, 180_000);
+
+test("a workspace with more warm leases than one statement can bind is read in bounded pages", async () => {
+  // Staging held ~4,700 warm leases in one workspace. Grouping copied the
+  // workspace's whole list once per lease (quadratic garbage, ~87 MB at that
+  // size) and the read bound every id as its own parameter, which cannot pass
+  // PostgreSQL's 65,535-parameter limit at all.
+  const real = await seedBrowserDeadlineCheckpoint(owned);
+  await ageInteraction(real, 45);
+  const candidates = Array.from({ length: 70_000 }, () => ({
+    accountId: real.accountId,
+    workspaceId: real.workspaceId,
+    sandboxGroupId: crypto.randomUUID(),
+  }));
+  // Last, so it is only counted if every page is read.
+  candidates.push({
+    accountId: real.accountId,
+    workspaceId: real.workspaceId,
+    sandboxGroupId: real.sandboxGroupId,
+  });
+  const startedAt = performance.now();
+  const counts = await countInteractionOnlyWarmLeasesByIdle(client.db, candidates);
+  expect(counts).toEqual({ lt_30m: 0, "30m_2h": 1, "2h_6h": 0, gte_6h: 0 });
+  expect(performance.now() - startedAt).toBeLessThan(30_000);
+}, 60_000);

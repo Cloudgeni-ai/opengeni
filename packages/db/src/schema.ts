@@ -4650,6 +4650,10 @@ export const workspaceAwsRoles = pgTable(
       .$type<"external_id" | "web_identity">()
       .notNull()
       .default("external_id"),
+    /** Shown name (1999); null shows "AWS". */
+    name: text("name"),
+    /** The workspace's default AWS role (1999): chats without an agent choice use it. */
+    isDefault: boolean("is_default").notNull().default(true),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4660,7 +4664,10 @@ export const workspaceAwsRoles = pgTable(
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
-    workspaceUnique: uniqueIndex("workspace_aws_roles_workspace_uq").on(table.workspaceId),
+    // One default role per workspace (2007); 2008 dropped the one-role index.
+    defaultUnique: uniqueIndex("workspace_aws_roles_default_uq")
+      .on(table.workspaceId)
+      .where(sql`${table.isDefault}`),
   }),
 );
 
@@ -4677,6 +4684,10 @@ export const workspaceCloudIdentities = pgTable(
     cloud: text("cloud").$type<"azure" | "gcp">().notNull(),
     settings: jsonb("settings").$type<Record<string, unknown>>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
+    /** Shown name (1999); null shows the cloud's name. */
+    name: text("name"),
+    /** Its cloud's default identity (1999): chats without an agent choice use it. */
+    isDefault: boolean("is_default").notNull().default(true),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4687,10 +4698,10 @@ export const workspaceCloudIdentities = pgTable(
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
-    workspaceCloudUnique: uniqueIndex("workspace_cloud_identities_workspace_cloud_uq").on(
-      table.workspaceId,
-      table.cloud,
-    ),
+    // One default per cloud (2006); 2008 dropped the one-per-cloud index.
+    defaultUnique: uniqueIndex("workspace_cloud_identities_default_uq")
+      .on(table.workspaceId, table.cloud)
+      .where(sql`${table.isDefault}`),
   }),
 );
 
@@ -6001,6 +6012,11 @@ export const sessions = pgTable(
     scheduledTaskCreated: index("sessions_scheduled_task_created_idx")
       .on(table.workspaceId, table.scheduledTaskId, table.createdAt.desc(), table.id.desc())
       .where(sql`${table.scheduledTaskId} is not null`),
+    // Migration 2012 (concurrent): automation runs filed in a project, so a
+    // folded project page finds its runs without reading the project's chats.
+    channelScheduledTask: index("sessions_channel_scheduled_task_idx")
+      .on(table.workspaceId, table.channelId, table.scheduledTaskId)
+      .where(sql`${table.channelId} is not null and ${table.scheduledTaskId} is not null`),
     // Migration 1244 (NOT VALID; enforced for new and changed rows).
     agentPromptRevisionValid: check(
       "sessions_agent_prompt_revision_check",

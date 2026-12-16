@@ -191,6 +191,7 @@ import {
   requireAccessGrant,
   requireSessionAuthorization,
   requireSessionAuthorizationListScope,
+  requireWorkspaceMemberManagementAuthority,
   SessionAuthorizationDeniedError,
   resolveWorkspaceCatalogSettings,
   type ApiRouteDeps,
@@ -229,6 +230,7 @@ import {
   slackAgentAddressMayMoveThread,
   slackRequestTextForAnotherAgent,
   slackRoutedRequestText,
+  slackTextAuthoredByInvoker,
   type SlackRouteResolution,
   type SlackRouteTenancy,
   type SlackRoutingAgent,
@@ -1277,9 +1279,11 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     },
   );
 
+  // Requests to join are part of managing the workspace's people: the same
+  // authority as the Members routes, organization owners and admins included.
   app.get("/v1/workspaces/:workspaceId/members/access-requests/slack", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    await requireAccessGrant(c, deps, workspaceId, "members:manage");
+    await requireWorkspaceMemberManagementAuthority(c, deps, workspaceId, "members:manage");
     const workspace = await getWorkspace(deps.db, workspaceId);
     const requests = await listPendingSlackUserLinkAccessRequests(deps.db, workspaceId);
     return c.json(
@@ -1296,7 +1300,12 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     "/v1/workspaces/:workspaceId/members/access-requests/slack/:requestId/approve",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "members:manage");
+      const { grant } = await requireWorkspaceMemberManagementAuthority(
+        c,
+        deps,
+        workspaceId,
+        "members:manage",
+      );
       const payload = await parseRequestJson(c, ApproveSlackUserLinkAccessRequest);
       // The identity link belongs to the installation, which for a routed
       // request is a different workspace from the one being granted. The
@@ -1353,7 +1362,12 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     "/v1/workspaces/:workspaceId/members/access-requests/slack/:requestId/deny",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "members:manage");
+      const { grant } = await requireWorkspaceMemberManagementAuthority(
+        c,
+        deps,
+        workspaceId,
+        "members:manage",
+      );
       const payload = await parseRequestJson(c, SlackUserLinkAccessMutationRequest);
       try {
         const request = await denySlackUserLinkAccessRequest(deps.db, {
@@ -1585,10 +1599,17 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
 async function withCatalogSettings(
   deps: ApiRouteDeps,
   grant: Pick<AccessGrant, "accountId" | "workspaceId">,
+  /** The Slack entry whose text the message carries, when it sends one. */
+  entry?: { triggerKind: string },
 ): Promise<ApiRouteDeps> {
   const catalogSourceSettings = deps.catalogSourceSettings ?? deps.settings;
   return {
     ...deps,
+    // Repositories named in text the invoking person didn't write (a reaction
+    // or message shortcut on someone else's message) attach nothing.
+    ...(entry && !slackTextAuthoredByInvoker(entry.triggerKind)
+      ? { messageRepositories: null }
+      : {}),
     catalogSourceSettings,
     settings: (
       await resolveWorkspaceCatalogSettings(deps.db, catalogSourceSettings, {
@@ -3657,7 +3678,7 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
     const boundAgent = openAgent ?? routedAgent;
     const createSlackSession = async (agentId: string | null) =>
       createSessionForRequest(
-        await withCatalogSettings(deps, grant),
+        await withCatalogSettings(deps, grant, prepared.entry),
         grant,
         interaction.workspaceId,
         {
@@ -5383,7 +5404,7 @@ async function processSlackReactionInboxEntry(
       `slack-interaction:${interaction.id}`,
     );
     session = await createSessionForRequest(
-      await withCatalogSettings(deps, grant),
+      await withCatalogSettings(deps, grant, preparedEntry),
       grant,
       interaction.workspaceId,
       {
@@ -5947,7 +5968,7 @@ async function acceptSlackReactionTask(
   }
   const modelContext = slackOtherDeploymentModelContext(deps, entry.text);
   await acceptSessionUserMessage(
-    await withCatalogSettings(deps, grant),
+    await withCatalogSettings(deps, grant, entry),
     grant,
     grant.workspaceId,
     sessionId,
@@ -6058,7 +6079,7 @@ async function continueSlackBotDirectMessageThread(
     { slackChannelId: entry.slackChannelId, slackThreadTs: entry.slackThreadTs },
     async () => {
       await acceptSessionUserMessage(
-        await withCatalogSettings(deps, grant),
+        await withCatalogSettings(deps, grant, prepared.entry),
         grant,
         sent.sessionWorkspaceId,
         sent.sessionId,
@@ -6214,7 +6235,7 @@ async function continueSlackSession(
     await reopenSlackInteractionDelivery(deps.db, interaction);
     await withSlackAllowanceAdmissionNotice(deps, entry, interaction, async () => {
       await acceptSessionUserMessage(
-        await withCatalogSettings(deps, grant),
+        await withCatalogSettings(deps, grant, entry),
         grant,
         interaction.workspaceId,
         interaction.sessionId!,
@@ -6330,7 +6351,7 @@ async function continueSlackSession(
   }
   await withSlackAllowanceAdmissionNotice(deps, entry, interaction, async () => {
     await acceptSessionUserMessage(
-      await withCatalogSettings(deps, grant),
+      await withCatalogSettings(deps, grant, entry),
       grant,
       interaction.workspaceId,
       sessionId,

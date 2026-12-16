@@ -197,6 +197,40 @@ async function removePolicyFixtureInstallation(installed: {
 }
 
 describe("API Integration persistence", () => {
+  test("a workspace with no plugin installation lists none without planning the runtime join", async () => {
+    if (!available || !client) return;
+    const empty = (
+      await bootstrapWorkspace(client.db, {
+        accountExternalSource: "test",
+        accountExternalId: `api-integration-empty-account-${crypto.randomUUID()}`,
+        accountName: "Empty API account",
+        workspaceExternalSource: "test",
+        workspaceExternalId: `api-integration-empty-workspace-${crypto.randomUUID()}`,
+        workspaceName: "Empty API workspace",
+        subjectId: "user:api-integration-empty",
+      })
+    ).workspaceGrants[0]!;
+    const driver = (client.db as unknown as { $client: postgres.Sql }).$client;
+    const previous = driver.options.debug;
+    const statements: string[] = [];
+    driver.options.debug = (_connection, query) => statements.push(query);
+    try {
+      expect(await listInstalledApiIntegrations(client.db, empty.workspaceId)).toEqual([]);
+      expect(
+        await listInstalledApiIntegrations(
+          client.db,
+          empty.workspaceId,
+          "user:api-integration-empty",
+        ),
+      ).toEqual([]);
+    } finally {
+      driver.options.debug = previous;
+      await deleteWorkspace(client.db, empty.workspaceId).catch(() => undefined);
+    }
+    // The eleven-table join costs tens of milliseconds to plan per call.
+    expect(statements.filter((query) => query.includes('"capability_api_facets"'))).toEqual([]);
+  });
+
   test("edits and cosmetic revisions preserve choices; changed effects and explicit resets restore recommendations", async () => {
     if (!available || !client) return;
     const input = integrationInput(undefined, `approval-preservation-${crypto.randomUUID()}`);

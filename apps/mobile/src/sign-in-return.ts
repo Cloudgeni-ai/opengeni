@@ -21,6 +21,7 @@ export const SIGNED_IN_ROUTES: readonly string[] = [
   "inbox",
   "meeting",
   "meetings",
+  "runs",
   "session",
   "sessions",
   "settings",
@@ -44,6 +45,7 @@ export const REOPENED_ROUTES: readonly string[] = [
   "inbox",
   "meeting",
   "meetings",
+  "runs",
   "session",
   "sessions",
 ];

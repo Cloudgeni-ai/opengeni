@@ -14,14 +14,64 @@ export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 3_000
 /** After the quiet retries give up, try once at this pace until Opengeni answers. */
 export const TRANSIENT_RECONNECT_INTERVAL_MS = 3_000;
 
-/** The one line shown while Opengeni is briefly unreachable. */
+/**
+ * Why Opengeni can't be reached right now, as far as the app knows:
+ * `offline` when the device reports no network, `updating` only when
+ * Opengeni answered with the maintenance marker, otherwise `reconnecting`.
+ */
+export type ConnectionNoticeCause = "updating" | "offline" | "reconnecting";
+
+/**
+ * The cause to name. The device's own report comes first: an offline device
+ * can't have heard from Opengeni since, so an earlier maintenance answer no
+ * longer says anything.
+ */
+export function connectionNoticeCause(input: {
+  online: boolean;
+  maintenance: boolean;
+}): ConnectionNoticeCause {
+  if (!input.online) return "offline";
+  return input.maintenance ? "updating" : "reconnecting";
+}
+
+/** The one line shown while Opengeni can't be reached, naming its cause. */
+export function connectionNotice(t: OpenGeniText, cause: ConnectionNoticeCause): string {
+  switch (cause) {
+    case "updating":
+      return t("lib.transientRetry.opengeniIsUpdatingWeLl");
+    case "offline":
+      return t("lib.transientRetry.offline");
+    case "reconnecting":
+      return t("lib.transientRetry.reconnecting");
+  }
+}
+
+/**
+ * An explicit action (Stop, Resume, Steer, a direct send) that failed only
+ * because Opengeni couldn't be reached. It is not retried automatically, so it
+ * never reads as "we'll reconnect": the person is told calmly to try again.
+ */
+export function connectionActionNotice(t: OpenGeniText, cause: ConnectionNoticeCause): string {
+  switch (cause) {
+    case "updating":
+      return t("lib.transientRetry.actionMayNotHaveGoneThrough");
+    case "offline":
+      return t("lib.transientRetry.actionOffline");
+    case "reconnecting":
+      return t("lib.transientRetry.actionUnreachable");
+  }
+}
+
+/**
+ * The line shown while Opengeni is updating (the maintenance marker).
+ * @deprecated Name the actual cause with {@link connectionNotice}.
+ */
 export const OPENGENI_UPDATING_NOTICE = (t: OpenGeniText) =>
   t("lib.transientRetry.opengeniIsUpdatingWeLl");
 
 /**
- * An explicit action (Stop, Resume, Steer, a direct send) that failed only
- * because Opengeni is updating. It is not retried automatically, so it never
- * reads as "we'll reconnect": the person is told calmly to try again.
+ * An explicit action that failed while Opengeni is updating.
+ * @deprecated Name the actual cause with {@link connectionActionNotice}.
  */
 export const OPENGENI_UPDATING_ACTION_NOTICE = (t: OpenGeniText) =>
   t("lib.transientRetry.actionMayNotHaveGoneThrough");

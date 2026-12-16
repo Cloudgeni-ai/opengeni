@@ -1,4 +1,4 @@
-import type { ClientModel, EffectiveSessionControl } from "@opengeni/sdk";
+import { isMaintenanceError, type ClientModel, type EffectiveSessionControl } from "@opengeni/sdk";
 import {
   ArrowUpIcon,
   ChevronDownIcon,
@@ -8,6 +8,7 @@ import {
   PauseIcon,
   PlayIcon,
   SquareIcon,
+  WifiOffIcon,
   XIcon,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -59,11 +60,18 @@ import {
 } from "../lib/composer-responsive-context";
 import { composerSubmissionErrorMessage } from "../lib/format";
 import {
+  connectionActionNotice,
+  connectionNotice as connectionNoticeText,
+  connectionNoticeCause,
   isActionFailure,
-  OPENGENI_UPDATING_ACTION_NOTICE,
-  OPENGENI_UPDATING_NOTICE,
+  type ConnectionNoticeCause,
 } from "../lib/transient-retry";
-import { useCalmServiceFailure } from "../lib/use-calm-service-failure";
+import {
+  STREAM_RECONNECTING_NOTICE_DELAY_MS,
+  useCalmServiceFailure,
+  useDelayedFlag,
+  useDeviceOnline,
+} from "../lib/use-calm-service-failure";
 import { defaultChatComposerMessages, type ChatComposerMessages } from "../composer-messages";
 import { singleSendText } from "../messages/single-send";
 import type { PickerModelRow } from "../model-policy";
@@ -105,6 +113,7 @@ export type ComposerDelivery = Pick<
   | "clearError"
   | "canBuyCredits"
   | "reconnecting"
+  | "serviceMaintenance"
   | "annotations"
   | "requestAnnotationReview"
 >;
@@ -1089,18 +1098,32 @@ export function useChatComposerController({
       }),
     [commandContext, commands],
   );
-  // While Opengeni is updating (or briefly unreachable) the composer shows
-  // one calm line and keeps retrying; the error itself only surfaces if it
-  // outlasts a normal update. An explicit action (Stop, Resume, Steer) is not
-  // retried for the person, so it says calmly that it did not go through.
+  // While Opengeni can't be reached the composer shows one calm line under
+  // it, naming only the cause it knows (offline, updating, else reconnecting),
+  // and keeps retrying; the error itself only surfaces if it outlasts a normal
+  // update. An explicit action (Stop, Resume, Steer) is not retried for the
+  // person, so it says calmly that it did not go through.
+  const online = useDeviceOnline();
+  // Switching networks reports offline for a moment; like a dropped stream,
+  // going offline shows only once it lasts. A line already showing for
+  // another reason names the offline cause at once.
+  const lastingOffline = useDelayedFlag(!online, STREAM_RECONNECTING_NOTICE_DELAY_MS);
   const calmServiceFailure = useCalmServiceFailure(delivery.error);
   const calmActionFailure = calmServiceFailure && isActionFailure(delivery.error);
-  const serviceUpdating =
-    (calmServiceFailure && !calmActionFailure) || delivery.reconnecting === true;
+  const connectionCause = connectionNoticeCause({
+    online,
+    maintenance:
+      delivery.serviceMaintenance === true ||
+      (calmServiceFailure && isMaintenanceError(delivery.error)),
+  });
+  const connectionNotice: { cause: ConnectionNoticeCause; message: string } | null =
+    lastingOffline || (calmServiceFailure && !calmActionFailure) || delivery.reconnecting === true
+      ? { cause: connectionCause, message: connectionNoticeText(t, connectionCause) }
+      : null;
   const activeNotice =
     notice ??
     (calmActionFailure
-      ? { tone: "ok" as const, message: OPENGENI_UPDATING_ACTION_NOTICE(t) }
+      ? { tone: "ok" as const, message: connectionActionNotice(t, connectionCause) }
       : delivery.error && !calmServiceFailure
         ? {
             tone: "error" as const,
@@ -1262,9 +1285,15 @@ export function useChatComposerController({
     setHelpOpen,
     helpCommands,
     activeNotice,
-    /** Opengeni is updating: show the calm reconnecting line, not an error. */
-    serviceUpdating,
-    serviceUpdatingMessage: OPENGENI_UPDATING_NOTICE(t),
+    /**
+     * Opengeni can't be reached: the one calm line under the composer, naming
+     * the cause (`offline`, `updating` or `reconnecting`), never an error.
+     */
+    connectionNotice,
+    /** @deprecated Use `connectionNotice`. True while it shows. */
+    serviceUpdating: connectionNotice !== null,
+    /** @deprecated Use `connectionNotice`. Its message. */
+    serviceUpdatingMessage: connectionNotice?.message ?? connectionNoticeText(t, "reconnecting"),
     canSubmit,
     submitBlocker,
     submit,
@@ -2386,20 +2415,25 @@ export function Status() {
           >
             {controller.activeNotice.message}
           </motion.p>
-        ) : controller.serviceUpdating ? (
+        ) : controller.connectionNotice ? (
           <motion.p
-            key="service-updating"
-            data-og-composer-status="updating"
+            key="connection"
+            data-og-composer-status={controller.connectionNotice.cause}
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}
             exit={{ opacity: 0, height: 0 }}
             className="flex items-center gap-1.5 overflow-hidden px-1 pt-1.5 text-og-control text-og-fg-muted"
           >
-            <LoaderCircleIcon
-              aria-hidden="true"
-              className="size-3.5 shrink-0 animate-og-spin motion-reduce:animate-none"
-            />
-            <span>{controller.serviceUpdatingMessage}</span>
+            {/* Offline waits on the device, so nothing spins. */}
+            {controller.connectionNotice.cause === "offline" ? (
+              <WifiOffIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            ) : (
+              <LoaderCircleIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 animate-og-spin motion-reduce:animate-none"
+              />
+            )}
+            <span>{controller.connectionNotice.message}</span>
           </motion.p>
         ) : null}
       </AnimatePresence>
@@ -2434,8 +2468,8 @@ function ComposerAnnouncements() {
         <p role={controller.activeNotice.tone === "error" ? "alert" : "status"}>
           {controller.activeNotice.message}
         </p>
-      ) : controller.serviceUpdating ? (
-        <p role="status">{controller.serviceUpdatingMessage}</p>
+      ) : controller.connectionNotice ? (
+        <p role="status">{controller.connectionNotice.message}</p>
       ) : null}
       {controller.draftConflict ? <p role="alert">{controller.messages.draftConflict}</p> : null}
     </div>

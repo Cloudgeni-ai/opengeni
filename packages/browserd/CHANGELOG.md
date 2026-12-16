@@ -1,5 +1,59 @@
 # @opengeni/browserd
 
+## 0.4.85
+
+### Patch Changes
+
+- @opengeni/contracts@6.56.1
+- @opengeni/interaction@6.56.1
+
+## 0.4.84
+
+### Patch Changes
+
+- @opengeni/contracts@6.56.0
+- @opengeni/interaction@6.56.0
+
+## 0.4.83
+
+### Patch Changes
+
+- c1e513c: A managed browser opened on about:blank now starts on a blank page. It used to stay on the browser's own new-tab page, which loads a search page and its network requests, although the caller had asked for an empty tab. Browsers opened without a URL or on any other URL are unchanged.
+- 5fdfd62: A managed browser whose machine restarted can be continued again on Linux. Its recorded browser process was born in an earlier boot, so it has certainly stopped, but if the restarted machine happened to give that process number to an unrelated program, the browser was refused as "cannot be proven that its last browser process has stopped" until that program exited. A process from an earlier boot now counts as stopped; the browser still is not reopened while any process uses its profile.
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/interaction@6.55.1
+
+## 0.4.82
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/interaction@6.55.0
+
+## 0.4.81
+
+### Patch Changes
+
+- 3b659e6: On Windows, computer use lists a Store app once, by its visible frame, instead of also listing its hidden content window at a stale position. A window Windows keeps cloaked (on another virtual desktop, or whose app is suspended) is listed as not on screen, and observing it is refused with how to bring it to the front, instead of returning a picture of whatever lies where it last was.
+
+  A click on a window's close or minimize button is now confirmed when the window closes or minimizes during its animation, instead of being reported as an unknown outcome because another app was already in front.
+
+- Updated dependencies [e93f90b]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/interaction@6.54.0
+
+## 0.4.80
+
+### Patch Changes
+
+- @opengeni/contracts@6.53.1
+- @opengeni/interaction@6.53.1
+
 ## 0.4.79
 
 ### Patch Changes

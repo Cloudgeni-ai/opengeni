@@ -92,6 +92,12 @@ describe("scheduled manual caller ceiling forwarding", () => {
       triggerType: "scheduled",
     });
     expect(scheduledTaskRunExecutionPolicy(ordinaryPolicy, scheduled)).toBe(ordinaryPolicy);
+    expect(
+      scheduledTaskDispatchInput(
+        { ...scope, triggerType: "scheduled", clockRevision: 4 },
+        "scheduled-producer",
+      ),
+    ).toEqual({ ...scheduled, clockRevision: 4 });
     expect(scheduledTaskRunExecutionPolicy(ordinaryPolicy, manualInput)).toBe(ordinaryPolicy);
   });
 

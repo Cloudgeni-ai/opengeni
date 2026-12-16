@@ -1,42 +1,34 @@
-import { requestSessionArchive } from "../../lib/archive-session";
 // The session shell every session surface renders: the left rail (fixed and
 // resizable on desktop, an overlay drawer on phones), the canvas top strip with
 // the session header on session routes, and the canvas itself. Surface-owned
 // sections (workspace switcher, navigation extras, footer, banners) come in as
 // slots, so the web app and embeds share one shell and differ only in what they
-// put in it.
-import type { ChatSession as SessionSummary } from "@opengeni/sdk";
+// put in it. Where the host has a workbench, the canvas holds the page's pane
+// and, side by side, the panes the person opened beside it.
 import { MenuIcon, MessagesSquareIcon, Settings2Icon } from "lucide-react";
 import {
   useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   lazy,
   useId,
   useRef,
   useState,
   useSyncExternalStore,
   Suspense,
-  type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import { toast } from "../../lib/toast";
 
-import { findPickerRow } from "../../../model-policy";
-import { sessionDisplayTitle, withLineageAutomationFacts } from "../../../session-list-model";
-import { useLastStartedTurnPolicy } from "../../../hooks/use-last-started-turn-policy";
+import { withLineageAutomationFacts } from "../../../session-list-model";
 import { useSessionLineage } from "../../../hooks/use-session-lineage";
 import { Wordmark, WordmarkMark } from "../brand-mark";
-import { SessionHeader } from "./session-header";
-import { SessionAccessSlot } from "./session-access-slot";
 import { SessionStartupProvider } from "../../../lib/session-startup";
-import {
-  requestSessionUsageLimitEditor,
-  sessionUsageLimitCapability,
-} from "../../lib/session-usage-limit";
+import { inertProps } from "../../../lib/inert";
+import { useWindowLayerIsOpen } from "../../../lib/window-layer";
 import { RAIL_DEFAULT_WIDTH, RAIL_MAX_WIDTH, RAIL_MIN_WIDTH, useRail } from "./rail-context";
 import { RailSurface, ShellRail } from "./rail-surface";
 import { CollapsedSessionsButton, SessionList } from "./session-list";
@@ -53,43 +45,49 @@ export {
   SessionShellSlotsProvider,
   type SessionShellSlots,
 } from "./rail-sections";
-import { SessionComputeIndicator } from "../session/sandbox-switcher";
-import { SubscriptionAccountIndicator } from "../session/subscription-account-indicator";
-import { subscriptionAccountProvider } from "../session/subscription-account";
 import { Button } from "../../../ui/button";
 import { segmentedOptionClassName, segmentedTrackClassName } from "../../../ui/segmented-styles";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "../../../ui/sheet";
 import { TooltipProvider } from "../../../ui/tooltip";
 import { Link, useNavigate, useRouterState } from "../../lib/navigation";
-import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog";
 import { desktopPlatform } from "../../lib/desktop";
 import { chatHeaderInWindowBar, isSessionRoutePath } from "../../lib/window-bar-row";
 import { useWindowBarRow, WindowBarPageTitle, windowBarRowActive } from "../window-bar";
 import { useAppContext } from "../../app-context";
-import { isIntelligenceEffort } from "../../lib/session-tools";
-import { useSessionRepliesMute } from "../../lib/inbox";
 import { appViewerKey } from "../../lib/viewer-key";
-import { useSessionAdminAccess } from "../session/session-admin-access";
-import { applySessionArchiveProjection } from "../../lib/session-pagination";
-import { notifySessionListChanged } from "../../lib/session-list-invalidation";
-import type { Session } from "../../types";
 import { cn } from "../../lib/utils";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { PaneUiEvents } from "../../lib/pane-ui-events";
-import { useUiEventTarget } from "../../lib/ui-events";
 import {
-  canOpenToSide,
-  dragCarriesChat,
-  MAIN_PANE_MIN_WIDTH,
-  readSessionDrag,
-  SIDE_PANE_MIN_WIDTH,
-  useSideArrival,
+  PAGE_PANE_ID,
+  pageCanSplit,
+  routeAtOf,
+  routeItemOf,
   useWorkbench,
+  useWorkbenchRoute,
+  type PaneItem,
   type Workbench,
 } from "../../lib/workbench";
-import { userErrorText } from "../../../ui/api-error";
+import {
+  fits,
+  isSingle,
+  panesInPageOrder,
+  SINGLE_PAGE,
+  appPageLocation,
+  type PaneRect,
+} from "../../lib/workbench-layout";
+import { PaneChromeContext, type PaneChrome } from "../../lib/workbench-pane";
+import { SessionRouteHeader } from "./session-route-header";
+import {
+  PaneDivider,
+  paneFrameProps,
+  useClosePane,
+  useFocusPane,
+  useWorkbenchRects,
+  WorkbenchDropZone,
+} from "./workbench-grid";
 
-const SideChatPane = lazy(() => import("./side-chat-pane"));
+const WorkbenchItemPane = lazy(() => import("./workbench-item-pane"));
 
 /** The rail body — shared between the fixed desktop column and the mobile drawer. */
 export function RailBody() {
@@ -287,6 +285,10 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
+  // Where in an app the page is, so an app moved into a pane keeps its page.
+  const appAt = useRouterState({
+    select: (state) => routeAtOf(state.location.pathname, state.location.search),
+  });
   const headerInWindowBar = chatHeaderInWindowBar({
     platform: desktopPlatform,
     mobile: rail.isMobile,
@@ -294,6 +296,8 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
     pathname,
   });
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  // The page's own pane inside it: the whole canvas alone, one pane among others in a split.
+  const pagePaneRef = useRef<HTMLDivElement | null>(null);
   // Every other page's title line is the bar's row instead, as on a chat.
   const pageTitleInWindowBar =
     windowBarRowActive({ platform: desktopPlatform, mobile: rail.isMobile }) &&
@@ -359,72 +363,84 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
-  // Chats side by side (lib/workbench.tsx), where the host has room for them.
+  // Chats and apps side by side (lib/workbench.tsx), where the host has room.
   const workbenchFeature = useSessionUiFeature("workbench");
   const workbenchContext = useWorkbench();
   const workbench = workbenchFeature && chatList && !rail.isMobile ? workbenchContext : null;
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  const [rowWidth, setRowWidth] = useState(0);
+  const navigate = useNavigate();
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number } | null>(null);
   useLayoutEffect(() => {
-    const row = rowRef.current;
-    if (!row || !workbench) return;
-    setRowWidth(row.clientWidth);
+    const canvas = canvasRef.current;
+    if (!canvas || !workbench) {
+      setCanvasSize(null);
+      return;
+    }
+    const measure = () =>
+      setCanvasSize((current) =>
+        current?.width === canvas.clientWidth && current.height === canvas.clientHeight
+          ? current
+          : { width: canvas.clientWidth, height: canvas.clientHeight },
+      );
+    measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setRowWidth(row.clientWidth));
-    observer.observe(row);
+    const observer = new ResizeObserver(measure);
+    observer.observe(canvas);
     return () => observer.disconnect();
   }, [workbench !== null]); // eslint-disable-line react-hooks/exhaustive-deps
-  const railWidth =
-    chatList && !rail.isMobile ? (rail.collapsed ? 56 : (liveWidth ?? rail.width)) : 0;
-  const roomBesideRail = rowWidth - railWidth;
-  const routeChatId = /\/sessions\/([^/]+)/.exec(pathname)?.[1] ?? null;
-  const side = workbench?.layout.side ?? null;
-  // A chat page wide enough for two chats has room for one to the side.
-  const sideRoom =
-    workbench !== null &&
-    routeChatId !== null &&
-    roomBesideRail >= MAIN_PANE_MIN_WIDTH + SIDE_PANE_MIN_WIDTH;
-  const sideChat =
-    workbench &&
-    side &&
-    sideRoom &&
-    side.workspaceId === rail.workspaceId &&
-    side.sessionId !== routeChatId
-      ? side
-      : null;
-  const setSideShown = workbenchContext?.setSideShown;
-  const setSideRoom = workbenchContext?.setSideRoom;
-  // Opening the chat beside on its own page ends the pair: kept in the
-  // layout, it would come back beside whatever page opens next.
-  const sideIsPageChat =
-    workbench !== null &&
-    side !== null &&
-    side.workspaceId === rail.workspaceId &&
-    side.sessionId === routeChatId;
-  useSideArrival({ workbench, workspaceId: rail.workspaceId, routeChatId, sideIsPageChat });
+  const routeItem = routeItemOf(pathname, appAt);
+  // Chats and apps share the canvas with other panes; other pages fill it.
+  const splitPage = workbench !== null && pageCanSplit(pathname);
+  const layout = workbench?.layout ?? SINGLE_PAGE;
+  const splitShown =
+    splitPage &&
+    canvasSize !== null &&
+    !isSingle(layout) &&
+    fits(layout, canvasSize.width, canvasSize.height);
+  const { rects, live, setDraft } = useWorkbenchRects(layout, canvasSize, splitShown);
+  const pageRect = rects?.panes.find((pane) => pane.id === PAGE_PANE_ID) ?? null;
+  const setRoom = workbenchContext?.setRoom;
+  const setSplitShown = workbenchContext?.setSplitShown;
+  const room = splitPage ? canvasSize : null;
   useEffect(() => {
-    setSideShown?.(sideChat !== null);
-  }, [setSideShown, sideChat !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+    setRoom?.(room);
+  }, [setRoom, room?.width, room?.height]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    setSideRoom?.(sideRoom);
-  }, [setSideRoom, sideRoom]);
+    setSplitShown?.(splitShown);
+  }, [setSplitShown, splitShown]);
   useEffect(
     () => () => {
-      setSideShown?.(false);
-      setSideRoom?.(false);
+      setSplitShown?.(false);
+      setRoom?.(null);
     },
-    [setSideRoom, setSideShown],
+    [setRoom, setSplitShown],
   );
-  // A chat dragged from the sidebar opens beside the page's chat, or in an
-  // app's own chat panel.
-  const dropTarget = workbench !== null && canOpenToSide(workbench);
-  // In the macOS app the page chat's header, lifted into the window bar,
-  // stays over its own pane: it follows the canvas's edges as the panes
-  // resize or swap.
-  const windowBarRow = useWindowBarRow(canvasRef, headerInWindowBar || pageTitleInWindowBar, {
-    reserveRight: sideChat !== null,
-    layoutKey: sideChat && workbench?.layout.swapped ? "swapped" : "",
-  });
+  useWorkbenchRoute({ workbench, pathname, at: appAt });
+  const workspaceId = rail.workspaceId;
+  const openOnPage = useCallback(
+    (item: PaneItem) => {
+      if (item.kind === "chat")
+        void navigate({
+          to: "/workspaces/$workspaceId/sessions/$sessionId",
+          params: { workspaceId, sessionId: item.sessionId },
+        });
+      else {
+        // At the app's own page, if it has one.
+        void navigate(appPageLocation(workspaceId, item.appId, item.href ?? "/"));
+      }
+    },
+    [navigate, workspaceId],
+  );
+  const closePane = useClosePane(workbench, openOnPage);
+  const pageChrome = useMemo<PaneChrome | null>(
+    () => (splitShown ? { paneId: PAGE_PANE_ID, close: () => closePane(PAGE_PANE_ID) } : null),
+    [closePane, splitShown],
+  );
+  // In the macOS app a page's header is the window bar's row, unless the
+  // page shares the canvas: then every pane keeps its header, the same.
+  const pageInWindowBar = (headerInWindowBar || pageTitleInWindowBar) && !splitShown;
+  const windowBarRow = useWindowBarRow(pagePaneRef, pageInWindowBar);
+  const pageFrame = paneFrameProps(pageRect);
+  const focusPage = useFocusPane(workbench, PAGE_PANE_ID);
 
   const canvas = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
@@ -433,7 +449,6 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
   return (
     <TooltipProvider delayDuration={300}>
       <div
-        ref={rowRef}
         className="flex h-full min-h-0 w-full flex-1 overflow-hidden"
         // Lets page chrome and host styles follow the rail without a
         // document-wide `:has()` selector.
@@ -484,188 +499,148 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
           </Sheet>
         ) : null}
 
-        {/* Main canvas. */}
+        {/* Main canvas: the page's pane and, side by side, the others. */}
         <div
           ref={canvasRef}
           data-canvas
-          {...windowBarRow}
-          data-pane-unfocused={sideChat && workbench?.focused === "side" ? "" : undefined}
-          style={sideChat && workbench ? { order: 2 } : undefined}
-          className="group/pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-          onPointerDownCapture={workbench ? () => workbench.focusPane("main") : undefined}
-          onFocusCapture={workbench ? () => workbench.focusPane("main") : undefined}
+          data-workbench-split={splitShown ? "" : undefined}
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
-          <WindowBarPageTitle
-            enabled={pageTitleInWindowBar}
-            section={pageTitleInWindowBar ? (windowBarSection?.(pathname) ?? null) : null}
+          {/* Always the same element, so splitting never remounts the page. */}
+          <div
+            ref={pagePaneRef}
+            data-pane={PAGE_PANE_ID}
+            {...windowBarRow}
+            data-pane-unfocused={splitShown && workbench?.focused !== PAGE_PANE_ID ? "" : undefined}
+            style={pageFrame.style}
+            className={cn(
+              "group/pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+              pageFrame.className,
+            )}
+            {...focusPage}
           >
-            <SessionStartupProvider session={context.session}>
-              {/* Always the same element, so crossing the phone width never
-                  remounts the page; without a workbench it passes through. */}
-              <PaneUiEvents
-                pane="main"
-                enabled={workbench !== null}
-                focusedPane={workbench?.focusedPaneRef ?? mainPaneFocused}
+            <PaneChromeContext.Provider value={pageChrome}>
+              <WindowBarPageTitle
+                enabled={pageTitleInWindowBar && !splitShown}
+                section={
+                  pageTitleInWindowBar && !splitShown
+                    ? (windowBarSection?.(pathname) ?? null)
+                    : null
+                }
               >
-                <CanvasTopStrip hamburgerRef={hamburgerRef} />
-                {canvasBanners}
-                {canvas}
-              </PaneUiEvents>
-            </SessionStartupProvider>
-          </WindowBarPageTitle>
-          {dropTarget ? (
-            <SideDropZone
+                <SessionStartupProvider session={context.session}>
+                  {/* Always the same element, so crossing the phone width never
+                      remounts the page; without a workbench it passes through. */}
+                  <PaneUiEvents
+                    pane={PAGE_PANE_ID}
+                    enabled={workbench !== null}
+                    focusedPane={workbench?.focusedPaneRef ?? mainPaneFocused}
+                  >
+                    <CanvasTopStrip hamburgerRef={hamburgerRef} />
+                    {canvasBanners ? (
+                      <CoveredByWindowLayer>{canvasBanners}</CoveredByWindowLayer>
+                    ) : null}
+                    {canvas}
+                  </PaneUiEvents>
+                </SessionStartupProvider>
+              </WindowBarPageTitle>
+            </PaneChromeContext.Provider>
+          </div>
+          {workbench && rects
+            ? panesInPageOrder(live).map((leaf) => {
+                const rect = rects.panes.find((pane) => pane.id === leaf.id);
+                if (!leaf.item || !rect) return null;
+                return (
+                  <WorkbenchPaneFrame
+                    key={leaf.id}
+                    paneId={leaf.id}
+                    item={leaf.item}
+                    rect={rect}
+                    workbench={workbench}
+                    onClose={closePane}
+                  />
+                );
+              })
+            : null}
+          {workbench && rects
+            ? rects.dividers.map((divider) => (
+                <PaneDivider
+                  key={`${divider.splitId}:${divider.index}`}
+                  divider={divider}
+                  layout={layout}
+                  onDraft={setDraft}
+                  onCommit={workbench.resize}
+                />
+              ))
+            : null}
+          {workbench && splitPage ? (
+            <WorkbenchDropZone
               workbench={workbench}
-              workspaceId={rail.workspaceId}
-              pageChatId={routeChatId}
+              layout={layout}
+              rects={rects?.panes ?? null}
               canvasRef={canvasRef}
+              routeItem={routeItem}
+              splitShown={splitShown}
+              onOpenOnPage={openOnPage}
             />
           ) : null}
         </div>
-        {sideChat && workbench ? (
-          <Suspense fallback={null}>
-            <SideChatPane
-              chat={sideChat}
-              workbench={workbench}
-              maxWidth={roomBesideRail - MAIN_PANE_MIN_WIDTH}
-            />
-          </Suspense>
-        ) : null}
       </div>
     </TooltipProvider>
   );
 }
 
-/** Without a workbench, the page's chat is the only pane. */
-const mainPaneFocused = () => "main" as const;
+/** Without a workbench, the page is the only pane. */
+const mainPaneFocused = () => PAGE_PANE_ID;
 
-/**
- * A drag that leaves the page or is dropped elsewhere (another window, a row
- * that vanished mid-drag) may never send this page `dragend` or `drop`; with
- * no `dragover` for this long the cover lifts, so it never blocks clicks.
- */
-const SIDE_DROP_IDLE_MS = 1000;
-
-/**
- * While a chat from the sidebar is dragged, the page's right half offers to
- * open it there, beside the page's chat (or in an app's own chat panel).
- * During the drag a clear cover lies over the page, so an app's frame or a
- * preview never takes the drop; the composer's file drops are untouched,
- * since no chat is being dragged then.
- */
-export function SideDropZone({
+/** A pane other than the page's: placed on the canvas, its header closing and moving it. */
+function WorkbenchPaneFrame({
+  paneId,
+  item,
+  rect,
   workbench,
-  workspaceId,
-  pageChatId = null,
-  canvasRef,
+  onClose,
 }: {
+  paneId: string;
+  item: PaneItem;
+  rect: PaneRect;
   workbench: Workbench;
-  workspaceId: string;
-  /** The chat already on the page, which a drop leaves where it is. */
-  pageChatId?: string | null | undefined;
-  canvasRef: RefObject<HTMLDivElement | null>;
+  onClose: (id: string) => void;
 }) {
-  const [dragging, setDragging] = useState(false);
-  const [over, setOver] = useState(false);
-  const pageChat = useRef(pageChatId);
-  pageChat.current = pageChatId;
-  useEffect(() => {
-    let idle: ReturnType<typeof setTimeout> | undefined;
-    // A drag of the page's own chat, which has nowhere to go, so offers no side.
-    let pageChatDrag = false;
-    const reset = () => {
-      clearTimeout(idle);
-      pageChatDrag = false;
-      setDragging(false);
-      setOver(false);
-    };
-    const keepAlive = () => {
-      clearTimeout(idle);
-      idle = setTimeout(reset, SIDE_DROP_IDLE_MS);
-    };
-    // The row marks the drag as a chat's only in its own handler, after this
-    // capture listener, so the row itself says a chat is being dragged.
-    const onDragStart = (event: DragEvent) => {
-      const target = event.target;
-      const row =
-        target instanceof Element ? target.closest("[data-session-row][draggable=true]") : null;
-      if (!row) return;
-      pageChatDrag = row.getAttribute("data-session-row") === pageChat.current;
-      if (pageChatDrag) return;
-      setDragging(true);
-      keepAlive();
-    };
-    const onDragEnter = (event: DragEvent) => {
-      if (pageChatDrag || !dragCarriesChat(event.dataTransfer)) return;
-      setDragging(true);
-      keepAlive();
-    };
-    const onDragOver = (event: DragEvent) => {
-      if (!pageChatDrag && dragCarriesChat(event.dataTransfer)) keepAlive();
-    };
-    // Reset once the drop has been handled: a capture listener would
-    // re-render (and remove the cover) before the cover's own drop handler.
-    window.addEventListener("dragstart", onDragStart, true);
-    window.addEventListener("dragenter", onDragEnter, true);
-    window.addEventListener("dragover", onDragOver, true);
-    window.addEventListener("dragend", reset);
-    window.addEventListener("drop", reset);
-    window.addEventListener("blur", reset);
-    return () => {
-      clearTimeout(idle);
-      window.removeEventListener("dragstart", onDragStart, true);
-      window.removeEventListener("dragenter", onDragEnter, true);
-      window.removeEventListener("dragover", onDragOver, true);
-      window.removeEventListener("dragend", reset);
-      window.removeEventListener("drop", reset);
-      window.removeEventListener("blur", reset);
-    };
-  }, []);
-  if (!dragging) return null;
-  const overRightHalf = (event: ReactDragEvent) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    return rect ? event.clientX >= rect.left + rect.width / 2 : false;
-  };
+  const frame = paneFrameProps(rect);
+  const focus = useFocusPane(workbench, paneId);
+  const chrome = useMemo<PaneChrome>(
+    () => ({ paneId, close: () => onClose(paneId) }),
+    [onClose, paneId],
+  );
   return (
-    <div
-      data-side-drop-cover=""
-      className="absolute inset-0 z-40"
-      onDragOver={(event) => {
-        const right = overRightHalf(event);
-        setOver(right);
-        if (!right) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-      }}
-      onDragLeave={(event) => {
-        const next = event.relatedTarget;
-        if (next instanceof Node && event.currentTarget.contains(next)) return;
-        setOver(false);
-      }}
-      onDrop={(event) => {
-        const dragged = readSessionDrag(event.dataTransfer);
-        const right = overRightHalf(event);
-        setDragging(false);
-        setOver(false);
-        if (!dragged || !right) return;
-        event.preventDefault();
-        // A chat from another workspace (dragged in from another window)
-        // can't sit beside this one.
-        if (dragged.workspaceId && dragged.workspaceId !== workspaceId) return;
-        // The page's own chat is already open; dropping it keeps the chat beside.
-        if (dragged.sessionId === pageChatId) return;
-        workbench.openToSide({ workspaceId, sessionId: dragged.sessionId }, { at: "right" });
-      }}
+    <section
+      aria-label={item.kind === "chat" ? "Chat" : "App"}
+      data-pane={paneId}
+      data-pane-unfocused={workbench.focused === paneId ? undefined : ""}
+      style={frame.style}
+      className={cn("group/pane flex min-h-0 min-w-0 flex-col overflow-hidden", frame.className)}
+      {...focus}
     >
-      {over ? (
-        <div
-          data-side-drop-zone=""
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-2 right-2 flex w-[calc(50%-0.75rem)] items-center justify-center rounded-lg border border-brand/40 bg-brand/5 text-sm text-fg-muted motion-safe:animate-in motion-safe:fade-in-0"
-        >
-          Open to the side
-        </div>
-      ) : null}
+      <PaneChromeContext.Provider value={chrome}>
+        <Suspense fallback={null}>
+          <WorkbenchItemPane paneId={paneId} item={item} workbench={workbench} />
+        </Suspense>
+      </PaneChromeContext.Provider>
+    </section>
+  );
+}
+
+/**
+ * The host's banners sit under the top strip, outside the workspace dock, so
+ * like the strip they take no tap or focus while a full-window layer covers
+ * them. `contents` keeps the wrapper out of the layout.
+ */
+function CoveredByWindowLayer({ children }: { children: ReactNode }) {
+  const covered = useWindowLayerIsOpen();
+  return (
+    <div className="contents" aria-hidden={covered || undefined} {...inertProps(covered)}>
+      {children}
     </div>
   );
 }
@@ -699,6 +674,8 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
     viewer: appViewerKey(context),
   });
   const ancestors = lineage.lineage?.ancestors ?? [];
+  // Under a full-window layer the phone strip takes no tap or focus either.
+  const coveredByWindowLayer = useWindowLayerIsOpen();
 
   // On desktop, the strip only renders when there is something to show.
   if (!rail.isMobile && !showSessionActions) {
@@ -746,7 +723,11 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
   // Opengeni's brand keeps only the menu button, or no strip at all.
   if (!brand && !hamburger) return null;
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-canvas/75 px-3 backdrop-blur sm:px-4">
+    <header
+      aria-hidden={coveredByWindowLayer || undefined}
+      {...inertProps(coveredByWindowLayer)}
+      className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-canvas/75 px-3 backdrop-blur sm:px-4"
+    >
       {hamburger}
       {brand ? (
         <Link
@@ -761,170 +742,5 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
       {/* A page's own controls at the strip's end (an app page's chat button). */}
       <div data-canvas-strip-end="" className="ml-auto flex items-center empty:hidden" />
     </header>
-  );
-}
-
-/** Session-route header: last-admitted model·effort, not the composer next pick. */
-function SessionRouteHeader({
-  session,
-  ancestors,
-  lineageLoading,
-  lineageError,
-  events,
-  hamburger,
-}: {
-  session: Session;
-  ancestors: SessionSummary[];
-  lineageLoading: boolean;
-  lineageError: Error | null;
-  events: import("@opengeni/sdk").SessionEvent[];
-  hamburger: ReactNode;
-}) {
-  const uiEvents = useUiEventTarget("document");
-  const rail = useRail();
-  const context = useAppContext();
-  const lastStarted = useLastStartedTurnPolicy(session.id, {
-    events,
-    pollIntervalMs: 15_000,
-    includeServingModel: true,
-  });
-  const lastStartedModel = lastStarted.policy?.model;
-  const lastStartedReasoningEffort = isIntelligenceEffort(lastStarted.policy?.reasoningEffort)
-    ? lastStarted.policy.reasoningEffort
-    : undefined;
-  const lastStartedLatencyMode = lastStarted.policy?.latencyMode;
-  // Wait for last-started fetch before trusting session.model — creation default
-  // can be a different rail than the newest admitted turn.
-  const policyReady = !lastStarted.loading;
-  const displayModelId = policyReady ? lastStartedModel || session.model : session.model;
-  const navigate = useNavigate();
-  const catalog = useWorkspaceModelCatalog(session.workspaceId);
-  const selectedRow = findPickerRow(catalog.rows, displayModelId);
-  const policyLoading = lastStarted.loading || catalog.loading;
-  const accountProvider = subscriptionAccountProvider(displayModelId, selectedRow?.catalog);
-  const repliesMute = useSessionRepliesMute(session);
-  const sessionAdminAccess = useSessionAdminAccess(session);
-  const adminAccess = useSessionUiFeature("adminAccess") ? sessionAdminAccess : null;
-  const dock = useSessionUiFeature("dock");
-  const archiveInFlight = useRef(false);
-  const onArchiveRef = useRef<((target: Session, archived: boolean) => Promise<void>) | null>(null);
-  const onArchive = useCallback(
-    async (target: Session, archived: boolean) => {
-      if (archiveInFlight.current) return;
-      const accepted = context.captureWorkspaceInvocation(target.workspaceId);
-      if (!accepted) return;
-      archiveInFlight.current = true;
-      try {
-        const updated = await requestSessionArchive(
-          context,
-          target,
-          archived,
-          sessionDisplayTitle(target),
-          (next) => void onArchiveRef.current?.(target, next),
-        );
-        if (!updated) return;
-        if (!context.ownsWorkspaceInvocation(target.workspaceId, accepted)) return;
-        context.setSession((current) =>
-          current?.id === updated.id && current.workspaceId === updated.workspaceId
-            ? applySessionArchiveProjection(current, updated)
-            : current,
-        );
-        notifySessionListChanged({
-          workspaceId: target.workspaceId,
-          sessionId: target.id,
-          archived: updated.archived,
-        });
-      } catch (error) {
-        if (!context.ownsWorkspaceInvocation(target.workspaceId, accepted)) return;
-        toast.error(archived ? "Couldn't archive the chat." : "Couldn't undo the archive.", {
-          description: userErrorText(error),
-        });
-      } finally {
-        archiveInFlight.current = false;
-      }
-    },
-    [context],
-  );
-  onArchiveRef.current = onArchive;
-
-  return (
-    <SessionHeader
-      session={session}
-      ancestors={ancestors}
-      onOpenAutomations={
-        session.hasSchedules
-          ? () =>
-              void navigate({
-                to: "/workspaces/$workspaceId/automations",
-                params: { workspaceId: session.workspaceId },
-                search: { targetSessionId: session.id },
-              })
-          : null
-      }
-      lineageLoading={lineageLoading}
-      lineageError={lineageError}
-      connectionState={context.connectionState}
-      status={session.status}
-      keyAuthRequired={context.keyAuthRequired}
-      onForgetAccessKey={context.forgetAccessKey}
-      inspectorOpen={context.inspectorOpen}
-      inspectorHint={context.inspectorHint === true}
-      onToggleInspector={
-        dock
-          ? () => {
-              if (!context.inspectorOpen && rail.isMobile) rail.setDrawerOpen(false);
-              context.setInspectorOpen((open) => !open);
-            }
-          : undefined
-      }
-      onRename={context.updateSessionTitle}
-      onPin={(target, pinned) =>
-        context.updateSessionPin(target.workspaceId, target.id, pinned, target.pinVersion ?? 0)
-      }
-      onUpdateProfile={context.updateSessionProfile}
-      onMakeAgent={() =>
-        void navigate({
-          to: "/workspaces/$workspaceId/agents/new",
-          params: { workspaceId: session.workspaceId },
-          search: { sourceSessionId: session.id },
-        })
-      }
-      onArchive={onArchive}
-      repliesMute={repliesMute}
-      adminAccess={adminAccess}
-      onOpenUsageLimit={
-        // The editor lives in the session panel's Settings tab.
-        sessionUsageLimitCapability(context.clientConfig) === "absent" || !dock
-          ? null
-          : () => requestSessionUsageLimitEditor(uiEvents)
-      }
-      leading={hamburger}
-      lastStartedModel={lastStartedModel}
-      lastStartedReasoningEffort={lastStartedReasoningEffort}
-      lastStartedLatencyMode={lastStartedLatencyMode}
-      billingClass={selectedRow?.billingClass}
-      modelLabel={selectedRow?.label}
-      modelLogoUrl={selectedRow?.catalog.logoUrl}
-      policyLoading={policyLoading}
-      accessSlot={<SessionAccessSlot session={session} events={events} />}
-      sandboxSlot={
-        <SessionComputeIndicator sessionId={session.id} sandboxBackend={session.sandboxBackend} />
-      }
-      accountSlot={
-        policyReady && accountProvider ? (
-          <SubscriptionAccountIndicator
-            workspaceId={session.workspaceId}
-            sessionId={session.id}
-            organizationId={
-              context.workspaces.find((candidate) => candidate.id === session.workspaceId)
-                ?.accountId ?? null
-            }
-            provider={accountProvider}
-            servingTurnId={lastStarted.policy?.turnId}
-            events={events}
-          />
-        ) : null
-      }
-    />
   );
 }

@@ -2288,12 +2288,41 @@ describe("buildTimeline", () => {
     ],
     ["a plain-text file citation", "Done fileciteturn2file0.", "Done."],
     ["a handle still streaming", "The answer is 42. \uE200cite\uE202turn0sea", "The answer is 42."],
+    [
+      "a handle that never closed before a paragraph",
+      "First. \uE200cite\uE202\uE202\n\nNext paragraph.",
+      "First.\n\nNext paragraph.",
+    ],
+    [
+      "a handle that never closed, with a stray closer later",
+      "We cite sources. \uE200cite\uE202\uE202\n\nNext paragraph.\uE201",
+      "We cite sources.\n\nNext paragraph.",
+    ],
     ["stray delimiters from a cut-short handle", "Before \uE202 after\uE201.", "Before  after."],
   ] as const)("hides %s from timeline text", (_label, text, visible) => {
     reset();
     const items = buildTimeline(englishText, [event("agent.message.completed", { text })]);
 
     expect((items[0] as AgentMessageItem).text).toBe(visible);
+  });
+
+  test("streams the paragraph after a handle that never closed, without the handle", () => {
+    // Events stored by a release that kept the handles in streamed text.
+    reset();
+    const deltas = ["First. \uE200ci", "te\uE202\uE202", "\n\nNext", " paragraph."].map((text) =>
+      event("agent.message.delta", { text, messageId: "msg-1" }),
+    );
+    const streaming = buildTimeline(englishText, deltas.slice(0, 3));
+    expect((streaming[0] as AgentMessageItem).text).toBe("First.\n\nNext");
+    reset();
+    const done = buildTimeline(englishText, [
+      ...deltas,
+      event("agent.message.completed", {
+        text: "First. \uE200cite\uE202\uE202\n\nNext paragraph.",
+        messageId: "msg-1",
+      }),
+    ]);
+    expect((done[0] as AgentMessageItem).text).toBe("First.\n\nNext paragraph.");
   });
 
   // Built from escapes so no tool that acts on citation tags rewrites this file.

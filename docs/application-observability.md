@@ -194,6 +194,29 @@ duration as the unlabeled
 physical histogram name, because one metric name has exactly one label set in a
 process registry.
 
+Agent steps are split by phase. `opengeni_agent_step_phase_seconds{tools,phase}`
+covers one step, from a model response's end to the next request's provider
+dispatch, in exclusive phases that add up to `total`: `response_processing`,
+`catalog_wait` (resolving called tools the request did not list, which can wait
+for the remote tool catalog),
+`call_durability` (the gate that makes the response's tool calls durable),
+`tool_wait`, `tool_execution`, `after_tools` and `pre_dispatch`. `tools` is
+`none`, `shell`, `apply_patch`, `other` or `mixed`.
+`opengeni_agent_tool_call_phase_seconds{family,phase}` splits each tool call into
+`wait`, `run`, the routed sandbox phases inside the run (`sandbox_route`,
+`sandbox_snapshot_wait`, `sandbox_admission`, `sandbox_provider`,
+`sandbox_settlement`, `sandbox_other`, each summed per operation, so
+overlapping operations can add up to more than the run; an operation run by
+another routed operation counts as part of it), `wrapper` (the run minus the
+time in which any of its routed operations was running), `sibling_wait` (its end
+to the step's last tool end) and `output_persistence`. One call carries one
+`family`, the same as `opengeni_agent_tool_calls_total`.
+`opengeni_sandbox_routed_operation_phase_seconds{backend,op,outcome,phase}`
+splits every routed sandbox operation the same way, including stdin and reads
+of a running process (`writeStdin`); `backend` and `op` use the closed sets of
+`opengeni_sandbox_operation_duration_seconds`, so the two join. None of these
+carries an identifier.
+
 `opengeni_workspace_capture_skipped_total{backend,reason}` counts warm
 checkpoint attempts that could not start, by a closed reason (the capture-claim
 refusal such as `holder_in_progress` or `mutation_in_progress`, `lease_not_warm`,
@@ -597,6 +620,23 @@ setup together and any of them is ours, the turn stays ours. A bounded setup
 retry caused by a customer's server counts as
 `opengeni_turn_recoveries_total{cause="customer_tool_server"}`, which
 `OpenGeniTurnRecoveryRatioHigh` excludes.
+
+### Tool catalog limits
+
+`OpenGeniToolCatalogLimitReached` warns on the first observed loss, even if
+the turn succeeds. `opengeni_tool_catalog_limit_last_timestamp_seconds` holds
+the latest event time; the rule retains a scraped event across pod replacement
+and expires ten minutes after the last hit. `opengeni_tool_catalog_limits_total`
+counts affected admissions once per reason, not omitted tools. Both use only
+`outcome` (`trimmed` or `rejected`) and `reason` in addition to service labels.
+
+For a response limit, check page size. For a definition, list or aggregate
+limit, check individual schemas, each server's list and the combined allowance
+in that order. Check selected server count for `server_selection_limit` and
+the final gateway catalog (including paths and metadata) for `catalog_*`.
+Look for `tool_catalog_degraded` in worker logs; strict discovery can reject
+the entire list in the API instead. Recheck missing tools with the original
+permissions. A name collision or invalid definition is not a capacity hit.
 
 ### Our tool servers versus customers'
 

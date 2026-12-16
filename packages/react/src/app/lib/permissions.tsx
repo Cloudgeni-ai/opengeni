@@ -1,8 +1,11 @@
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
 import {
+  administersWorkspaceThroughOrganization,
+  changesOwnWorkspaceAccess,
   Permission,
   WORKSPACE_ADMIN_ROLE_PERMISSIONS,
   workspaceAdminDelegates,
+  type WorkspaceOrganizationAdministrationInput,
 } from "@opengeni/contracts";
 import { organizationAdministrationAccountIds } from "../../organization-model";
 
@@ -503,7 +506,8 @@ export function isSignedInPerson(context: AccessContext | null, workspaceId: str
  * A shared workspace's Members surface: the viewer's own members:manage grant,
  * or (in a managed browser session) an active organization owner or admin of
  * the workspace's organization, with or without a grant here. The API applies
- * the same organization authority; Personal workspaces never qualify.
+ * the same rule (`administersWorkspaceThroughOrganization`) to every Members
+ * route, requests from Slack included; Personal workspaces never qualify.
  */
 export function canManageWorkspaceMembers(
   context: AccessContext | null,
@@ -512,11 +516,39 @@ export function canManageWorkspaceMembers(
 ): boolean {
   if (!context || !workspace) return false;
   if (hasWorkspacePermission(context, workspace.id, "members:manage")) return true;
-  return (
-    managedSession &&
-    workspace.kind === "shared" &&
-    organizationAdministrationAccountIds(context).includes(workspace.accountId)
+  return administersWorkspaceThroughOrganization(
+    organizationAdministrationInput(context, workspace, managedSession),
   );
+}
+
+/**
+ * Whether the viewer may change their own role here, like anyone else's: an
+ * organization owner or admin, whom that role keeps in control. The API
+ * applies the same rule (`changesOwnWorkspaceAccess`).
+ */
+export function canChangeOwnWorkspaceAccess(
+  context: AccessContext | null,
+  workspace: Pick<Workspace, "accountId" | "kind"> | null,
+  managedSession: boolean,
+): boolean {
+  if (!context || !workspace) return false;
+  return changesOwnWorkspaceAccess(
+    organizationAdministrationInput(context, workspace, managedSession),
+  );
+}
+
+function organizationAdministrationInput(
+  context: AccessContext,
+  workspace: Pick<Workspace, "accountId" | "kind">,
+  managedSession: boolean,
+): WorkspaceOrganizationAdministrationInput {
+  return {
+    signedInPerson: managedSession && context.subjectId.startsWith("user:"),
+    organizationRole: context.accountGrants.find(
+      (grant) => grant.accountId === workspace.accountId && grant.subjectId === context.subjectId,
+    )?.role,
+    workspaceKind: workspace.kind,
+  };
 }
 
 export { organizationAdministrationAccountIds };

@@ -2082,15 +2082,23 @@ only lock strength and lock class moved.
 neither the exclusive nor the shared `organization-membership:<organization
 id>` advisory lock, and nothing it reaches takes it: the host-MCP authority
 guard triggers (migrations 0445-0448) that once took it exclusively from inside
-the claim sit on tables with no remaining writer. A claim therefore holds only
-the shared tenancy fence and the canonical control/workspace/session/turn/
-attempt prefix, so it cannot invert the order above, and claims in one
-organization never serialize each other. A membership removal that commits
+the claim sit on tables with no remaining writer. Claims in one organization
+do not serialize on that key. A membership removal that commits
 while a claim is in flight is enforced at execution time instead: workspace
 writer admission refuses a revoked grant with `authority_revoked`, and
 connection and MCP authority revalidate live membership on every use. Do not
-add a membership lock, or a write whose trigger takes one, to the claim.
+add a membership advisory lock, or a write whose trigger takes one, to the claim.
 `packages/db/test/claim-organization-membership-fence.test.ts` pins this.
+
+The advisory key and the member **row** are different locks. Personal Connected
+Machine admission reads the owner's membership `FOR SHARE` after the claim
+locks the session. External realtime sync must not call `ensure_external_identity`
+before locking that session: it takes `FOR NO KEY UPDATE` on the same member,
+so each transaction can wait for the other. Like Send, sync takes the shared
+membership fence before tenancy and reads the existing identity without a row
+lock, including when it rechecks a linked actor for delegation. Lifecycle
+writers still take the fence exclusively. See
+`apps/api/test/external-actor-membership-fence.test.ts`.
 
 `packages/db/test/organization-membership-lock-order.test.ts`
 holds the regression evidence: a deterministic cycle probe, a parallel-load

@@ -17,9 +17,11 @@
  * the PCM over a WebSocket. OpenAI Realtime (OpenAI and Azure OpenAI) takes
  * the track itself over WebRTC in a browser, where the pushed PCM only keeps
  * the clock, or the PCM over a WebSocket where the WebSocket can carry a
- * header (React Native).
+ * header (React Native). Amazon Transcribe takes the PCM in binary AWS
+ * event-stream frames over a presigned WebSocket.
  */
 import type { RecordingLiveProtocol, RecordingLiveSession } from "@opengeni/contracts";
+import { decodeEventStreamMessages, encodeEventStreamMessage } from "./aws-event-stream";
 import type { OpenGeniRecordingsClient } from "./recordings";
 
 /** The client calls a live transcript needs. */
@@ -27,6 +29,13 @@ export type LiveTranscriptTransport = Pick<
   OpenGeniRecordingsClient,
   "createRecordingLiveSession" | "appendRecordingLiveSegments"
 >;
+
+/** The live protocols this client speaks, sent with each session request. */
+const SPOKEN_LIVE_PROTOCOLS: readonly RecordingLiveProtocol[] = [
+  "elevenlabs.scribe_realtime",
+  "openai.realtime",
+  "aws.transcribe_streaming",
+];
 
 /** A finished stretch of live text, in milliseconds from the recording's start. */
 export type LiveTranscriptSegment = {
@@ -116,8 +125,11 @@ export type LiveFetch = (
 /** The part of the WebSocket API a live transcript uses. */
 export type LiveWebSocket = {
   readonly readyState: number;
-  send(data: string): void;
+  /** Binary frames (an `ArrayBuffer`) only for protocols that send them. */
+  send(data: string | ArrayBuffer): void;
   close(code?: number, reason?: string): void;
+  /** Set to `"arraybuffer"` for protocols that receive binary frames. */
+  binaryType?: string;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
   onclose: ((event: { code?: number; reason?: string }) => void) | null;
@@ -178,6 +190,8 @@ const MIN_BACKOFF_MILLISECONDS = 1_000;
 const MAX_BACKOFF_MILLISECONDS = 30_000;
 /** A session that stays up this long without text (silence) still counts as working. */
 const PROVEN_SESSION_MILLISECONDS = 30_000;
+/** Sessions refused in a row, before any result, after which the preview stops. */
+const REFUSED_SESSIONS_LIMIT = 3;
 /** How long to wait for the last words after asking the provider to finish. */
 const CLOSE_WAIT_MILLISECONDS = 3_000;
 /** Waits before retrying the save made when the recorder stops. */
@@ -211,7 +225,39 @@ const FATAL_OPENAI_ERRORS = new Set([
   "model_not_found",
 ]);
 
+/** Amazon Transcribe exceptions that will not go away by reconnecting. */
+const FATAL_AWS_EXCEPTIONS = new Set([
+  "UnrecognizedClientException",
+  "AccessDeniedException",
+  "ForbiddenException",
+]);
+
+const AWS_AUDIO_EVENT_HEADERS = {
+  ":content-type": "application/octet-stream",
+  ":event-type": "AudioEvent",
+  ":message-type": "event",
+} as const;
+
+/** One audio chunk for Amazon Transcribe; an empty one ends the stream. */
+function awsAudioEvent(pcm: Uint8Array): ArrayBuffer {
+  return encodeEventStreamMessage(AWS_AUDIO_EVENT_HEADERS, pcm).buffer;
+}
+
+type AwsTranscriptResult = {
+  IsPartial?: unknown;
+  StartTime?: unknown;
+  EndTime?: unknown;
+  Alternatives?: unknown;
+};
+
 type Pending = { samples: Int16Array; recordedMilliseconds: number };
+
+const isBlob = (value: unknown): value is { arrayBuffer(): Promise<ArrayBuffer> } =>
+  typeof value === "object" &&
+  value !== null &&
+  !(value instanceof ArrayBuffer) &&
+  !ArrayBuffer.isView(value) &&
+  typeof (value as { arrayBuffer?: unknown }).arrayBuffer === "function";
 
 function base64(bytes: Uint8Array): string {
   let binary = "";
@@ -326,9 +372,12 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
   let retryAt = 0;
   /** When the current session started, until it has proven itself. */
   let provingSince: number | null = null;
+  /** Sessions in a row the provider refused before they heard anything. */
+  let refusedSessions = 0;
   const proven = () => {
     backoff = MIN_BACKOFF_MILLISECONDS;
     provingSince = null;
+    refusedSessions = 0;
   };
   let closed = false;
   /** Audio not yet sent, in send order. */
@@ -608,6 +657,81 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
     }
   };
 
+  const onAwsMessage = (raw: unknown) => {
+    let frame: Uint8Array;
+    if (raw instanceof ArrayBuffer) frame = new Uint8Array(raw);
+    else if (ArrayBuffer.isView(raw)) {
+      frame = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    } else return;
+    for (const { headers, payload } of decodeEventStreamMessages(frame)) {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(new TextDecoder().decode(payload));
+      } catch {
+        // Not JSON: an exception's type still says what happened.
+      }
+      const fields = (body && typeof body === "object" ? body : {}) as {
+        Message?: unknown;
+        message?: unknown;
+        Transcript?: { Results?: unknown };
+      };
+      const messageType = headers[":message-type"];
+      if (messageType === "exception" || messageType === "error") {
+        const code =
+          asText(headers[":exception-type"]) || asText(headers[":error-code"]) || "provider_error";
+        const detail =
+          asText(fields.Message) ||
+          asText(fields.message) ||
+          asText(headers[":error-message"]) ||
+          code;
+        if (FATAL_AWS_EXCEPTIONS.has(code)) {
+          unavailable(
+            code,
+            "The live transcript stopped: Amazon Transcribe refused this deployment's AWS credentials.",
+          );
+          return;
+        }
+        // A stream refused before any result, again and again, has settings
+        // the provider won't take (such as its languages); retrying won't help.
+        if (
+          code === "BadRequestException" &&
+          !paused &&
+          provingSince !== null &&
+          ++refusedSessions >= REFUSED_SESSIONS_LIMIT
+        ) {
+          unavailable(code, `The live transcript stopped: Amazon Transcribe refused it. ${detail}`);
+          return;
+        }
+        // A paused recording sends no audio, so the provider ends the stream
+        // after a while; resuming starts a new session.
+        if (!paused) emit({ error: { code, message: detail } });
+        continue;
+      }
+      if (headers[":event-type"] !== "TranscriptEvent") continue;
+      const results = Array.isArray(fields.Transcript?.Results)
+        ? (fields.Transcript.Results as AwsTranscriptResult[])
+        : [];
+      for (const result of results) {
+        const alternatives = Array.isArray(result?.Alternatives)
+          ? (result.Alternatives as Array<{ Transcript?: unknown }>)
+          : [];
+        const text = asText(alternatives[0]?.Transcript);
+        proven();
+        if (result.IsPartial !== false) {
+          emit({ partial: text.trim() });
+          continue;
+        }
+        const offset = sessionOffset ?? 0;
+        const start = asMilliseconds(result.StartTime);
+        const end = asMilliseconds(result.EndTime);
+        const startAt = start === null ? lastCommitEnd : offset + start * 1_000;
+        const endAt = end === null ? sessionNow() : offset + end * 1_000;
+        if (text.trim()) addSegment(text, startAt, Math.max(startAt, endAt));
+        else emit({ partial: "" });
+      }
+    }
+  };
+
   const dropSocket = () => {
     socket = null;
     session = null;
@@ -647,7 +771,7 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
         return readyState;
       },
       send(data) {
-        if (channel.readyState === "open") channel.send(data);
+        if (channel.readyState === "open" && typeof data === "string") channel.send(data);
       },
       close() {
         if (readyState === CLOSED) return;
@@ -741,6 +865,7 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
         options.workspaceId,
         options.recordingId,
         { trackNumber: options.trackNumber },
+        { protocols: SPOKEN_LIVE_PROTOCOLS },
       );
       granted = true;
     } catch (error) {
@@ -811,6 +936,8 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
       }
     } else if (Socket) {
       opened = new Socket(session.url);
+      // Amazon Transcribe answers in binary frames, read as bytes.
+      if (session.protocol === "aws.transcribe_streaming") opened.binaryType = "arraybuffer";
     } else {
       connecting = false;
       unavailable("unsupported", "This device can't stream audio.");
@@ -820,8 +947,8 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
     opened.onopen = () => {
       connecting = false;
       if (socket !== opened) return;
-      if (protocol === "openai.realtime") {
-        // The provider checked the secret on connecting, so the session is up.
+      if (protocol === "openai.realtime" || protocol === "aws.transcribe_streaming") {
+        // The provider checked the credential on connecting, so the session is up.
         provingSince = Date.now();
         emit({ state: "live", error: null });
         if (viaWebRtc) audioStartedAt = clock();
@@ -831,7 +958,14 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
     opened.onmessage = (event) => {
       if (socket !== opened) return;
       if (protocol === "openai.realtime") onOpenAiMessage(event.data);
-      else onMessage(event.data);
+      else if (protocol !== "aws.transcribe_streaming") onMessage(event.data);
+      else if (isBlob(event.data)) {
+        // A socket that can't read as bytes hands over a Blob.
+        void event.data.arrayBuffer().then(
+          (bytes) => socket === opened && onAwsMessage(bytes),
+          () => undefined,
+        );
+      } else onAwsMessage(event.data);
     };
     opened.onerror = (event) => {
       const status = (event as { status?: unknown } | null)?.status;
@@ -886,16 +1020,18 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
         lastCommitEnd = Math.max(lastCommitEnd, sessionOffset);
       }
       socket.send(
-        JSON.stringify(
-          protocol === "openai.realtime"
-            ? { type: "input_audio_buffer.append", audio: base64(pcmBytes(out)) }
-            : {
-                message_type: "input_audio_chunk",
-                audio_base_64: base64(pcmBytes(out)),
-                commit: false,
-                sample_rate: sampleRate,
-              },
-        ),
+        protocol === "aws.transcribe_streaming"
+          ? awsAudioEvent(pcmBytes(out))
+          : JSON.stringify(
+              protocol === "openai.realtime"
+                ? { type: "input_audio_buffer.append", audio: base64(pcmBytes(out)) }
+                : {
+                    message_type: "input_audio_chunk",
+                    audio_base_64: base64(pcmBytes(out)),
+                    commit: false,
+                    sample_rate: sampleRate,
+                  },
+            ),
       );
       sessionSamples += filled;
       streamedSamples += filled;
@@ -961,6 +1097,7 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
         flush(true);
         const open = socket;
         const openAi = protocol === "openai.realtime";
+        const aws = protocol === "aws.transcribe_streaming";
         // Nothing said after Stop belongs in the recording.
         if (sentTrack) sentTrack.enabled = false;
         await new Promise<void>((done) => {
@@ -971,6 +1108,11 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
             clearTimeout(timer);
             done();
           };
+          // Amazon Transcribe sends its last results, then closes the stream.
+          if (aws) {
+            open.send(awsAudioEvent(new Uint8Array(0)));
+            return;
+          }
           open.send(
             JSON.stringify(
               openAi

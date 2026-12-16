@@ -1,6 +1,8 @@
 import {
   SESSION_ARCHIVE_STOP_REASON,
+  sessionActivity,
   type SessionEvent,
+  type SessionStatus,
   type SessionEventType,
 } from "@opengeni/contracts";
 import { and, asc, eq, gt, inArray, isNull, notInArray, sql, type SQL } from "drizzle-orm";
@@ -14,7 +16,7 @@ import {
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./lossless-json";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import * as schema from "./schema";
-import { lockSessionEventWriteRows } from "./session-control";
+import { evaluateSessionControls, lockSessionEventWriteRows } from "./session-control";
 
 /**
  * Idle-session archive (see docs/session-storage-lifecycle.md).
@@ -899,15 +901,22 @@ export const ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS = 24 * 60 * 60;
 export const SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS = 14;
 
 /** Why a sub-chat counts as in use (see {@link SessionArchiveBlocker}). */
-export type SessionArchiveActiveReason = "running" | "waiting" | "goal" | "messaged";
+export type SessionArchiveActiveReason =
+  | "running"
+  | "waiting"
+  | "goal"
+  | "messaged"
+  | "paused"
+  | "blocked";
 
 /**
  * What keeps a chat live, so Archive refuses. Keep-live, a repeating
  * automation, a site sign-in and an import are on purpose and must be
  * removed first. `active_sub_chat` is a sub-chat still in use (running,
- * waiting for input, working on an active goal, or messaged by a person in
- * the last {@link SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS} days): Archive would
- * stop it, so the caller must confirm each one by id.
+ * waiting for input, working on an active goal, holding paused work for
+ * Resume, or messaged by a person in the last
+ * {@link SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS} days): Archive would stop it,
+ * so the caller must confirm each one by id.
  */
 export type SessionArchiveBlocker =
   | {
@@ -934,6 +943,8 @@ const ACTIVE_REASON_TEXT: Record<SessionArchiveActiveReason, string> = {
   waiting: "waiting for input",
   goal: "working on a goal",
   messaged: "messaged by a person recently",
+  paused: "paused",
+  blocked: "blocked",
 };
 
 /** How many active sub-chats the refusal names one by one. */
@@ -1050,12 +1061,17 @@ async function lockSessionTree(
  * working on an active goal, or messaged directly by a person recently.
  * A failed sub-chat is not working on its goal: an active goal there reads as
  * paused until a message revives the chat (projectGoalStoppedBySessionFailure).
+ * A paused sub-chat (its `sessionActivity` is `paused`) is not running, even
+ * with a turn parked for Resume. Its held work (a parked turn, an active goal
+ * or a timer wait) still counts, as `paused`, since Archive would drop it;
+ * work that was Stopped holds nothing. A person's recent message counts too.
  */
 async function readActiveSubChats(
   tx: Database,
   scope: { workspaceId: string; sessionIds: string[]; now: Date },
 ): Promise<Extract<SessionArchiveBlocker, { kind: "active_sub_chat" }>[]> {
   if (scope.sessionIds.length === 0) return [];
+  const controls = await evaluateSessionControls(tx, scope.workspaceId, scope.sessionIds);
   const ids = sql.join(
     scope.sessionIds.map((id) => sql`${id}::uuid`),
     sql`, `,
@@ -1066,10 +1082,22 @@ async function readActiveSubChats(
   const rows = await rawRows<{
     session_id: string;
     title: string | null;
+    status: SessionStatus;
+    input_wait_until: Date | string | null;
+    blocked: boolean;
+    messaged: boolean;
     reason: SessionArchiveActiveReason | null;
   }>(
     tx,
-    sql`select s.id as session_id, s.title,
+    sql`select s.id as session_id, s.title, s.status, s.input_wait_until,
+        s.admission_block is not null as blocked,
+        -- A prompt a person sent directly (the same predicate as
+        -- sessionTurnHumanPromptSql): not an agent, schedule or automation.
+        exists (select 1 from session_turns t
+          where t.workspace_id = s.workspace_id and t.session_id = s.id
+            and t.initiator_kind = 'subject' and t.source in ('user', 'api')
+            and t.surface is distinct from 'agent'
+            and t.created_at >= ${messagedSince.toISOString()}::timestamptz) as messaged,
         case
           when s.status not in ('idle', 'failed', 'cancelled') or s.active_turn_id is not null
             or exists (select 1 from session_turns t
@@ -1087,27 +1115,34 @@ async function readActiveSubChats(
               where g.workspace_id = s.workspace_id and g.session_id = s.id and g.status = 'active')
             and s.status <> 'failed'
             then 'goal'
-          -- A prompt a person sent directly (the same predicate as
-          -- sessionTurnHumanPromptSql): not an agent, schedule or automation.
-          when exists (select 1 from session_turns t
-              where t.workspace_id = s.workspace_id and t.session_id = s.id
-                and t.initiator_kind = 'subject' and t.source in ('user', 'api')
-                and t.surface is distinct from 'agent'
-                and t.created_at >= ${messagedSince.toISOString()}::timestamptz)
-            then 'messaged'
         end as reason
       from sessions s
       where s.workspace_id = ${scope.workspaceId}::uuid and s.id in (${ids})
       order by s.created_at, s.id`,
   );
-  return rows
-    .filter((row) => row.reason !== null)
-    .map((row) => ({
-      kind: "active_sub_chat" as const,
-      sessionId: row.session_id,
-      title: row.title,
-      reason: row.reason!,
-    }));
+  return rows.flatMap((row) => {
+    const activity = sessionActivity({
+      status: row.status,
+      effectiveControl: controls.get(row.session_id) ?? null,
+      inputWait: row.input_wait_until,
+      admissionBlock: row.blocked || null,
+    });
+    const messaged = row.messaged ? ("messaged" as const) : null;
+    // A question or approval reads as waiting, as everywhere else.
+    const reason: SessionArchiveActiveReason | null =
+      activity === "paused"
+        ? row.reason !== null
+          ? "paused"
+          : messaged
+        : activity === "waiting" && row.status === "requires_action"
+          ? row.blocked
+            ? "blocked"
+            : "waiting"
+          : (row.reason ?? messaged);
+    return reason === null
+      ? []
+      : [{ kind: "active_sub_chat" as const, sessionId: row.session_id, title: row.title, reason }];
+  });
 }
 
 /**
@@ -1666,8 +1701,8 @@ export type RestoreArchivedSessionContentResult =
  * again, in one transaction: either every purged row is back and the chat is
  * live, or nothing changed. `rows(table)` yields the bundle's exact row JSON
  * for one table; rows still in the database are kept as they are. The chat's
- * stored objects are queued for deletion once it is live (migration 1261),
- * and a later Archive stores it again under new keys.
+ * stored objects are queued with a database recovery window, and a later
+ * Archive stores it again under new keys.
  */
 export async function restoreArchivedSessionContent(
   db: Database,

@@ -236,6 +236,71 @@ test("timer resume preserves an independently paused session", async () => {
   ).toMatchObject({ state: "paused", directState: "paused" });
 });
 
+for (const mode of ["manual", "timer", "subtree"] as const) {
+  test(`${mode} resume wakes live work but skips read-only chats with retained goals`, async () => {
+    const { createSession, mutateSessionControlInTransaction } = await import("../src/index");
+    const f = await fixture();
+    const session = (parentSessionId?: string) =>
+      createSession(client.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        ...(parentSessionId ? { parentSessionId } : {}),
+        initialMessage: "",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      });
+    const root = await session();
+    const live = await session(root.id);
+    const stored = await session(root.id);
+    const storing = await session(root.id);
+    const control = (action: "pause" | "resume") =>
+      f.transaction((db) =>
+        mutateSessionControlInTransaction(db, {
+          accountId: f.accountId,
+          workspaceId: f.workspaceId,
+          sessionId: root.id,
+          actor: { type: "human", subjectId: f.subjectId },
+          operationKey: crypto.randomUUID(),
+          action,
+        }),
+      );
+    for (const chat of [live, stored, storing]) {
+      await shared.admin`insert into session_goals (account_id, workspace_id, session_id, status, text)
+        values (${f.accountId}, ${f.workspaceId}, ${chat.id}, 'active', 'continue')`;
+    }
+    // Content storage is independent of whether the user hid the chat.
+    await shared.admin`update sessions set content_archive_state = 'archived',
+      content_archive_started_at = now(), content_archived_at = now(),
+      content_archive = '{"sha256":"test"}'::jsonb where id = ${stored.id}`;
+    await shared.admin`update sessions set content_archive_state = 'archiving',
+      content_archive_started_at = now() where id = ${storing.id}`;
+    if (mode === "subtree") {
+      await control("pause");
+      await control("resume");
+    } else {
+      await f.set(0, 60);
+      if (mode === "timer") {
+        const id = (await f.control()).timer!.id;
+        await f.due();
+        expect((await f.fire(id))?.wakeCount).toBe(1);
+      } else {
+        expect((await f.manual("resume")).wakeCount).toBe(1);
+      }
+      expect(await f.control()).toMatchObject({ state: "active", timer: null });
+    }
+    const wakes = await shared.admin`select session_id from session_workflow_wake_outbox
+      where workspace_id = ${f.workspaceId} and session_id <> ${root.id}`;
+    expect(wakes.map((row) => row.session_id)).toEqual([live.id]);
+    // The live wake is still outstanding. Historical goals alone cannot make
+    // an already-active workspace need another repair wake or revision.
+    expect((await f.manual("resume")).outcome).toBe("unchanged");
+  });
+}
+
 test("forged discovery flag grants the app no cross-tenant table access", async () => {
   const f = await fixture();
   await f.set();

@@ -1365,10 +1365,12 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     once its stop is done, and the next run tells the service it found it,
     so any number of releases a day fires nothing. A host of an earlier
     release leaves no mark, so the upgrade onto this one still counts once.
-  - `OpenGeniComputeHostRefusingWakes`: a host refused
-    `computeControl.alerts.refusedWakes` (3) wakes or more as full in half
-    an hour, and refused one in the last ten minutes, for a quarter of an
-    hour; a single burst that stops does not fire it.
+  - `OpenGeniComputeHostRefusingWakes`: for 15 minutes, a host has refused
+    at least `computeControl.alerts.refusedWakes` (3) wake attempts in the
+    preceding 30 minutes and at least one in the preceding 10 minutes.
+    This measures recurring capacity pressure, not a queue. Two short
+    bursts seven minutes apart can fire it eight minutes after the last
+    refusal. See [Checking wake refusals](#checking-wake-refusals).
   - `OpenGeniComputeHostUnreachable` (critical): a host has not renewed
     its 30-second lease for over 20 seconds, for a minute, and keeps
     firing for 15 minutes after, so a host the leader gives up (its
@@ -1616,6 +1618,37 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   host that cannot reach a VM's vsock socket, as when it is out of
   descriptors, logs `could not check the guest` and counts nothing
   against it.
+
+### Checking wake refusals
+
+Each control replica counts every `host_full` reply to a wake or connect,
+including retries. One sandbox can account for the whole warning. To find
+which sandboxes had no later success **on this host**, read its request
+events in journal order (or use the collector if journal events are off):
+
+```sh
+journalctl -u compute-host --since '30 minutes ago' -o cat --no-pager |
+  jq -Rn '
+    reduce (inputs | select(contains("compute.request")) |
+      capture("(?<event>\\{.*\\})").event | fromjson |
+      select(."compute.request" == "wake" or ."compute.request" == "connect")) as $r
+      ({requests: 0, unmatched: {}};
+       .requests += 1 | $r."compute.sandbox.id" as $id |
+       if $r."compute.result" == "host_full" then
+         .unmatched[$id] //= ($r.time_unix_nano / 1e9 | floor | todateiso8601)
+       elif $r."compute.result" == "ok" then del(.unmatched[$id])
+       else . end)'
+```
+
+`unmatched` gives the first refused request start since the last success
+in this window, not time continuously waiting. Zero requests means no
+evidence. A later success does not mean the original command succeeded.
+For each unmatched ID, check the current owner: the sandbox may have
+[moved](adr/0038-a-full-owner-hands-a-wake-on.md), the caller may have
+stopped retrying, or a `compute.step` fetch may already be in progress.
+If refusals continue, `wake refused: host full` names the resource, the
+amount needed and what was free. Check disk **booking headroom**, not
+just filesystem space, for a disk refusal.
 
 ## Upgrades
 

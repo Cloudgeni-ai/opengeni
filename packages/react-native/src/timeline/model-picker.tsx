@@ -83,6 +83,8 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
   const [query, setQuery] = useState("");
   const view = modelPickerMenuView(t, { ...props, showPurchasePrompts }, query);
   const { messages, groups, thinking } = view;
+  // A redirected (alias) id is selected as the row it now runs on.
+  const selectedId = view.selected?.id ?? props.model;
   const selectedSpeed =
     thinking?.speeds?.find((speed) => speed.id === props.latencyMode) ?? thinking?.speeds?.[0];
   const close = () => {
@@ -258,7 +260,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
                   </Text>
                 ) : null}
                 {group.rows.map((row) => {
-                  const active = row.selectable && row.id === props.model;
+                  const active = row.selectable && row.id === selectedId;
                   const enabled = row.selectable && !props.disabled;
                   const hint =
                     row.unavailableReason ??
@@ -308,7 +310,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
                           {messages.free}
                         </Text>
                       ) : null}
-                      {row.id === props.model ? (
+                      {row.id === selectedId ? (
                         <Icon scaleWithText name="check" size={18} color={c.fg} />
                       ) : null}
                     </Pressable>

@@ -189,6 +189,24 @@ afterAll(async () => {
 });
 
 describe("app server code in the gateway", () => {
+  test("only a sync gets its stable key, even when the same isolate serves other requests", async () => {
+    const modules = {
+      "index.js":
+        "export default { fetch(request, env) { return Response.json({ id: env.runId, key: env.syncRunId, hasKey: 'syncRunId' in env }); } }",
+    };
+    const key = crypto.randomUUID();
+    for (const trigger of ["sync", "manual", "sync", "request"] as const) {
+      const payload = runRequest(SITE_A, VERSION_A, modules);
+      payload.context.trigger = trigger;
+      if (trigger === "sync") payload.context.syncRunId = key;
+      expect(JSON.parse(text(await run(payload)))).toEqual({
+        id: payload.context.runId,
+        hasKey: trigger === "sync",
+        ...(trigger === "sync" ? { key } : {}),
+      });
+    }
+  });
+
   test("runs the app's code with the viewer, request and captured logs", async () => {
     const result = await run(
       runRequest(SITE_A, VERSION_A, {

@@ -59,20 +59,6 @@ output "aks_egress_public_ip" {
   value       = azurerm_public_ip.aks_egress.ip_address
 }
 
-output "sandbox_node_pool" {
-  description = "Dedicated OpenSandbox AKS user-pool scheduling and capacity contract, or null when disabled."
-  value = var.sandbox_node_pool.enabled ? {
-    id         = azurerm_kubernetes_cluster_node_pool.sandbox[0].id
-    name       = azurerm_kubernetes_cluster_node_pool.sandbox[0].name
-    vm_size    = azurerm_kubernetes_cluster_node_pool.sandbox[0].vm_size
-    min_count  = azurerm_kubernetes_cluster_node_pool.sandbox[0].min_count
-    max_count  = azurerm_kubernetes_cluster_node_pool.sandbox[0].max_count
-    max_pods   = azurerm_kubernetes_cluster_node_pool.sandbox[0].max_pods
-    node_label = "opengeni.ai/sandbox-pool=opensandbox"
-    node_taint = "opengeni.ai/sandbox=true:NoSchedule"
-  } : null
-}
-
 output "private_networking" {
   description = "Private networking layout and the resulting exposure of each service, or null when private_networking.enabled is false."
   value = local.private_networking_enabled ? {
@@ -132,17 +118,17 @@ output "postgres_host" {
 
 output "temporal_host" {
   description = "Temporal host to use for OPENGENI_TEMPORAL_HOST."
-  value       = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : var.temporal.existing_host
+  value       = var.temporal.mode == "none" ? null : (var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : var.temporal.existing_host)
 }
 
 output "temporal_namespace" {
   description = "Temporal namespace to use for OPENGENI_TEMPORAL_NAMESPACE."
-  value       = var.temporal.namespace
+  value       = var.temporal.mode == "none" ? null : var.temporal.namespace
 }
 
 output "temporal_task_queue" {
   description = "Temporal task queue to use for OPENGENI_TEMPORAL_TASK_QUEUE."
-  value       = var.temporal.task_queue
+  value       = var.temporal.mode == "none" ? null : var.temporal.task_queue
 }
 
 output "object_storage_endpoint" {
@@ -173,14 +159,24 @@ output "object_storage_azure_connection_string" {
 
 output "helm_set_values" {
   description = "Non-secret Helm values that connect Opengeni workloads to this Azure substrate."
-  value = {
-    "global.imageRegistry"                       = azurerm_container_registry.this.login_server
-    "config.OPENGENI_TEMPORAL_HOST"              = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : try(var.temporal.existing_host, null)
-    "config.OPENGENI_TEMPORAL_NAMESPACE"         = var.temporal.namespace
-    "config.OPENGENI_TEMPORAL_TASK_QUEUE"        = var.temporal.task_queue
-    "config.OPENGENI_OBJECT_STORAGE_BACKEND"     = var.object_storage.api
-    "config.OPENGENI_OBJECT_STORAGE_BUCKET"      = var.object_storage.bucket
-    "config.OPENGENI_OBJECT_STORAGE_REGION"      = var.object_storage.api == "s3-compatible" ? var.object_storage.region : null
-    "config.OPENGENI_OBJECT_STORAGE_S3_PROVIDER" = var.object_storage.api == "s3-compatible" ? var.object_storage.provider : null
-  }
+  value = merge(
+    {
+      "global.imageRegistry"                       = azurerm_container_registry.this.login_server
+      "config.OPENGENI_OBJECT_STORAGE_BACKEND"     = var.object_storage.api
+      "config.OPENGENI_OBJECT_STORAGE_BUCKET"      = var.object_storage.bucket
+      "config.OPENGENI_OBJECT_STORAGE_REGION"      = var.object_storage.api == "s3-compatible" ? var.object_storage.region : null
+      "config.OPENGENI_OBJECT_STORAGE_S3_PROVIDER" = var.object_storage.api == "s3-compatible" ? var.object_storage.provider : null
+    },
+    # Postgres-only installs (temporal.mode = none) carry no Temporal settings.
+    { for key, value in {
+      "config.OPENGENI_TEMPORAL_HOST"       = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : try(var.temporal.existing_host, null)
+      "config.OPENGENI_TEMPORAL_NAMESPACE"  = var.temporal.namespace
+      "config.OPENGENI_TEMPORAL_TASK_QUEUE" = var.temporal.task_queue
+    } : key => value if var.temporal.mode != "none" },
+    # Only non-default engine settings, so default plans are unchanged.
+    { for key, value in {
+      "orchestrator.backend" = var.orchestrator.backend
+      "orchestrator.drain"   = var.orchestrator.drain
+    } : key => value if value != (key == "orchestrator.backend" ? "temporal" : "auto") },
+  )
 }

@@ -7,7 +7,11 @@
 import { ImageIcon, ImagePlusIcon, LoaderCircleIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { type RecordingImage, type RecordingImageSource } from "@opengeni/contracts";
+import {
+  type RecordingImage,
+  type RecordingImageContext,
+  type RecordingImageSource,
+} from "@opengeni/contracts";
 import { prepareMeetingImage } from "./meeting-image-file";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { Button } from "../ui/button";
@@ -15,7 +19,11 @@ import { cn } from "../app/lib/utils";
 import { isTextEntryTarget } from "../lib/keyboard-targets";
 import { userErrorText } from "../ui/api-error";
 import { formatClock, meetingImageCaption, type AddRecordingImageInput } from "../recordings";
-import { useLightbox, useLightboxGalleryItem } from "../timeline/screenshot-lightbox";
+import {
+  LightboxProvider,
+  useLightbox,
+  useLightboxGalleryItem,
+} from "../timeline/screenshot-lightbox";
 
 function imageLabel(image: RecordingImage, msg: OpenGeniText): string {
   const caption = meetingImageCaption(image.context);
@@ -34,8 +42,15 @@ export type PendingMeetingImage = {
 
 export type MeetingImageAdder = {
   pending: readonly PendingMeetingImage[];
-  /** Add pictures the person chose or pasted, at `positionMilliseconds`. */
-  addFiles: (files: readonly Blob[], positionMilliseconds: number) => void;
+  /**
+   * Add pictures the person chose or pasted, at `positionMilliseconds`; a
+   * screenshot names its source and what it shows.
+   */
+  addFiles: (
+    files: readonly Blob[],
+    positionMilliseconds: number,
+    options?: { source?: RecordingImageSource; context?: RecordingImageContext },
+  ) => void;
 };
 
 /**
@@ -60,7 +75,7 @@ export function useMeetingImageAdder(
   );
   return {
     pending,
-    addFiles: (files, positionMilliseconds) => {
+    addFiles: (files, positionMilliseconds, options) => {
       if (!add) return;
       for (const file of files) {
         const entry: PendingMeetingImage = {
@@ -75,9 +90,10 @@ export function useMeetingImageAdder(
             await add({
               image: prepared.image,
               positionMilliseconds,
-              source,
+              source: options?.source ?? source,
               width: prepared.width,
               height: prepared.height,
+              ...(options?.context ? { context: options.context } : {}),
             });
           } catch (error) {
             toast.error(msg("meetings.images.couldntAddImage"), {
@@ -320,11 +336,13 @@ function MeetingImageThumb({
   onSeek,
   onDelete,
   paged,
+  className,
 }: {
   image: RecordingImage;
   onSeek: ((milliseconds: number) => void) | null;
   onDelete: (() => void) | null;
   paged: boolean;
+  className?: string | undefined;
 }) {
   const msg = useOpenGeniText();
   const { ref, label, open } = useOpenImage(image, paged);
@@ -342,7 +360,7 @@ function MeetingImageThumb({
     <span className="text-xs leading-4 text-fg-muted tabular-nums">{at}</span>
   );
   return (
-    <li className="group/thumb grid min-w-0 gap-1">
+    <li className={cn("group/thumb grid min-w-0 gap-1", className)}>
       <button
         ref={ref}
         type="button"
@@ -453,5 +471,51 @@ export function MeetingImageGrid({
       )}
       {action}
     </div>
+  );
+}
+
+/**
+ * The newest images of a meeting being recorded, in one row under its
+ * controls: a screenshot from the desktop shortcut, a phone's photo or a
+ * picture added here shows up at once, and a click opens it full size.
+ * Older ones are counted; the meeting's page has them all.
+ */
+export function MeetingImageStrip({
+  images,
+  limit = 6,
+  className,
+}: {
+  /** In the order they appear in the recording. */
+  images: readonly RecordingImage[];
+  limit?: number;
+  className?: string | undefined;
+}) {
+  const msg = useOpenGeniText();
+  if (images.length === 0) return null;
+  const shown = images.slice(-limit);
+  const earlier = images.length - shown.length;
+  return (
+    <LightboxProvider>
+      <ul
+        aria-label={msg("meetings.images.images")}
+        className={cn("flex min-w-0 flex-wrap items-start gap-2", className)}
+      >
+        {earlier > 0 ? (
+          <li className="flex aspect-[4/3] w-16 items-center justify-center rounded-[8px] border border-dashed border-border text-xs leading-4 text-fg-muted tabular-nums">
+            +{earlier}
+          </li>
+        ) : null}
+        {shown.map((image) => (
+          <MeetingImageThumb
+            key={image.id}
+            image={image}
+            onSeek={null}
+            onDelete={null}
+            paged
+            className="w-16"
+          />
+        ))}
+      </ul>
+    </LightboxProvider>
   );
 }

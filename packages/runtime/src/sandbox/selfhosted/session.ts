@@ -46,7 +46,8 @@ import {
 // Manifest (see the `state` field below); selfhosted exec routes over NATS and
 // does not use the manifest, but the SDK requires it present + well-formed.
 import { Manifest } from "@openai/agents/sandbox";
-import { formatExecResponse, truncateOutput } from "@openai/agents-core/sandbox/internal";
+import { formatExecResponse } from "@openai/agents-core/sandbox/internal";
+import { truncateOutput } from "../output-truncation";
 import type { ExposedPortEndpoint } from "../stream-port";
 import {
   BROWSER_CONTROL_HTTP_REPLY_GRACE_MS,
@@ -122,6 +123,9 @@ const encoder = new TextEncoder();
 // Keep one RPC reply comfortably below the agent's negotiated 1 MiB payload
 // ceiling. `fsRead` is ranged, so larger logical reads are assembled here.
 const SELFHOSTED_FS_READ_CHUNK_BYTES = 512 * 1024;
+// Ranged reads of one file keep this many chunk requests in flight, so a large
+// file costs about one round trip per window instead of one per chunk.
+const SELFHOSTED_FS_READ_WINDOW = 4;
 const SELFHOSTED_PLACEMENT_PRIVATE_PREFIX = "/tmp/opengeni-private/";
 const SELFHOSTED_PLACEMENT_PRIVATE_MAX_BYTES = 128 * 1024;
 // Private files (secretfile values up to the vault's 256 KiB file limit) stay
@@ -434,7 +438,9 @@ export interface SelfhostedSessionDeps {
    * connection identity, effective workspace root, policy revision,
    * capabilities, op-stream state, and any caller-owned live authority from one
    * authoritative snapshot. */
-  resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
+  resolveOperationAdmission?: (options?: {
+    noWake?: boolean;
+  }) => Promise<SelfhostedOperationAdmission | null>;
   /** The connection instance the agent is live on now, or null when that is
    * unknown (no live connection). Asked only after a request fails, to tell
    * an agent connection that was replaced (a new instance) from one briefly
@@ -666,6 +672,15 @@ export interface SelfhostedSessionState {
   agentId: string;
 }
 
+/** Output observed for a foreground command an earlier attempt left running,
+ *  and the last frame sequence kept per stream. */
+type RetainedOpStreamOutput = {
+  stdout: string[];
+  stderr: string[];
+  applied: { stdout: bigint; stderr: bigint };
+  completed?: RemoteOperationObservation;
+};
+
 /**
  * A live selfhosted session — the structural `SandboxSessionLike` surface over a
  * `ControlRpc`. Mirrors Modal's session shape so Channel-A and viewer surfaces
@@ -698,10 +713,7 @@ export class SelfhostedSession {
    *  ends at once, and no later admission of it, after a start that reached
    *  no agent, is made. */
   private readonly commandsStopping = new Map<string, AbortController>();
-  private readonly inFlightOpStreamOutput = new Map<
-    string,
-    { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation }
-  >();
+  private readonly inFlightOpStreamOutput = new Map<string, RetainedOpStreamOutput>();
   private readonly ownedCommandReaders = new Map<string, () => Promise<void>>();
   private readonly commandRefreshes = new Map<string, Promise<void>>();
 
@@ -740,9 +752,7 @@ export class SelfhostedSession {
   private readonly githubGatewayRequired: boolean;
   private readonly defaultOpStream: SelfhostedOpStreamDeps | undefined;
   private readonly connectionInstanceId: string;
-  private readonly resolveOperationAdmission:
-    | (() => Promise<SelfhostedOperationAdmission | null>)
-    | undefined;
+  private readonly resolveOperationAdmission: SelfhostedSessionDeps["resolveOperationAdmission"];
   private readonly liveConnectionInstance: (() => Promise<string | null>) | undefined;
   private readonly adoptBackgroundCommand:
     | SelfhostedSessionDeps["adoptBackgroundCommand"]
@@ -916,7 +926,11 @@ export class SelfhostedSession {
     }
   }
 
-  private async admitOperation(commandPolicy: boolean): Promise<{
+  private async admitOperation(
+    commandPolicy: boolean,
+    noWake = false,
+  ): Promise<{
+    noWake?: boolean;
     transactionalFsWriteSupported: boolean;
     transactionalFsWriteMachineSupported: boolean;
     browserControlHttpSupported: boolean;
@@ -937,6 +951,7 @@ export class SelfhostedSession {
         );
       }
       return {
+        noWake,
         controlWorkspaceId: this.controlWorkspaceId,
         connectionInstanceId: this.connectionInstanceId,
         subject: this.subject,
@@ -950,7 +965,7 @@ export class SelfhostedSession {
       };
     }
 
-    const resolved = await this.resolveOperationAdmission();
+    const resolved = await this.resolveOperationAdmission(noWake ? { noWake } : undefined);
     if (!resolved) {
       throw new SelfhostedControlError({
         message: "The Connected Machine has no authoritative live runner connection.",
@@ -972,6 +987,7 @@ export class SelfhostedSession {
       );
     }
     return {
+      noWake,
       controlWorkspaceId: resolved.workspaceId ?? this.controlWorkspaceId,
       connectionInstanceId: resolved.connectionInstanceId,
       subject: subjectFor(
@@ -1161,6 +1177,7 @@ export class SelfhostedSession {
       const connectionCurrent = this.connectionCurrentFor(operationAdmission);
       const res = await this.controlRpc.request(operationAdmission.subject, req, {
         timeoutMs,
+        ...(operationAdmission.noWake ? { noWake: true } : {}),
         ...(connectionCurrent ? { connectionCurrent } : {}),
       });
       if (!res.error && res.result) {
@@ -1205,7 +1222,7 @@ export class SelfhostedSession {
         neverSentRetries,
         jitter: this.retryClock.jitter(),
       });
-      if (decision.action === "fail") {
+      if (operationAdmission.noWake || decision.action === "fail") {
         const retries = drainingRetries + timeoutRetries + neverSentRetries;
         const encoded = Number(error.detail.encoded_bytes);
         this.emitOp({
@@ -1565,13 +1582,10 @@ export class SelfhostedSession {
     // The start reached no agent before its connection was replaced: it
     // never ran.
     let notDispatched = false;
-    const retainedOutput: {
-      stdout: string[];
-      stderr: string[];
-      completed?: RemoteOperationObservation;
-    } = {
+    const retainedOutput: RetainedOpStreamOutput = {
       stdout: [],
       stderr: [],
+      applied: { stdout: 0n, stderr: 0n },
     };
     this.inFlightOpStreamClients.set(opId, client);
     this.inFlightOpStreamOutput.set(opId, retainedOutput);
@@ -1983,7 +1997,7 @@ export class SelfhostedSession {
    *
    *  `maxOutputTokens` bounds the body in both branches with the same head-and-
    *  tail `truncateOutput` (and "Original token count" line) that the SDK local
-   *  shell, Modal and OpenSandbox use. The status header, the background handles
+   *  shell and Modal use. The status header, the background handles
    *  and the child-cleanup notice stay outside the bound so they are never cut. */
   async execCommand(args: SelfhostedExecArgs): Promise<string> {
     const startedAt = Date.now();
@@ -2064,12 +2078,23 @@ export class SelfhostedSession {
   private async observeExecCommandWithClient(
     opId: string,
     client: OpStreamExecClient,
-    output: { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation },
+    output: RetainedOpStreamOutput,
   ): Promise<RemoteOperationObservation> {
     if (output.completed?.status === "completed") return output.completed;
+    // Batches arrive while the read runs; keep them only once it succeeds, so
+    // a rejected read (for example a digest mismatch) leaves nothing behind.
+    const staged: OpStreamOutputFrame[] = [];
     const observed = await client.readExisting(opId, 250, async (frames) => {
-      for (const frame of frames) output[frame.stream].push(frame.chunk);
+      for (const frame of frames) staged.push(frame);
     });
+    // A read after an earlier successful one may replay from the start, so
+    // each stream keeps a frame only once, by its sequence.
+    for (const frame of staged) {
+      const sequence = BigInt(frame.sequence);
+      if (sequence <= output.applied[frame.stream]) continue;
+      output.applied[frame.stream] = sequence;
+      output[frame.stream].push(frame.chunk);
+    }
     if (observed.status === "running") {
       return {
         status: "running",
@@ -2375,25 +2400,63 @@ export class SelfhostedSession {
     const chunks: Uint8Array[] = [];
     let offset = 0;
     let totalSize = Number.POSITIVE_INFINITY;
-
-    while (offset < requestedBytes && offset < totalSize) {
-      const remaining = Math.min(requestedBytes - offset, SELFHOSTED_FS_READ_CHUNK_BYTES);
-      const result = await this.call({
+    // Every chunk request is still admitted by `call` right before it is sent,
+    // exactly as in a sequential read; only the waiting overlaps.
+    const readChunk = (chunkOffset: number, length: number) =>
+      this.call({
         $case: "fsRead",
         fsRead: {
           path,
-          offset: String(offset),
-          length: String(remaining),
+          offset: String(chunkOffset),
+          length: String(length),
           runAs: args.runAs ?? "",
         },
       });
-      if (result.$case !== "fsRead") {
-        throw new Error(`selfhosted readFile: unexpected result ${result.$case}`);
+    // Chunks after the first are prefetched at the offsets a full read would
+    // reach. The loop below still consumes them strictly in order with the
+    // same checks as a sequential read; a short or empty chunk discards the
+    // remaining prefetches and the read continues from the real offset.
+    // A prefetched reply that fails is observed at once (never an unhandled
+    // rejection) and still surfaces when the loop awaits it.
+    const prefetched = new Map<number, { length: number; reply: ReturnType<typeof readChunk> }>();
+    const prefetchFrom = (nextOffset: number) => {
+      const end = Math.min(requestedBytes, totalSize);
+      for (
+        let chunkOffset = nextOffset;
+        chunkOffset < end && prefetched.size < SELFHOSTED_FS_READ_WINDOW;
+        chunkOffset += SELFHOSTED_FS_READ_CHUNK_BYTES
+      ) {
+        if (prefetched.has(chunkOffset)) continue;
+        const length = Math.min(requestedBytes - chunkOffset, SELFHOSTED_FS_READ_CHUNK_BYTES);
+        const reply = readChunk(chunkOffset, length);
+        reply.catch(() => undefined);
+        prefetched.set(chunkOffset, { length, reply });
       }
-      totalSize = safeWireSize(result.fsRead.totalSize, "selfhosted file size");
-      if (result.fsRead.content.byteLength === 0) break;
-      chunks.push(result.fsRead.content);
-      offset += result.fsRead.content.byteLength;
+    };
+
+    try {
+      while (offset < requestedBytes && offset < totalSize) {
+        const remaining = Math.min(requestedBytes - offset, SELFHOSTED_FS_READ_CHUNK_BYTES);
+        const pending = prefetched.get(offset);
+        prefetched.delete(offset);
+        const reply =
+          pending && pending.length === remaining ? pending.reply : readChunk(offset, remaining);
+        const result = await reply;
+        if (result.$case !== "fsRead") {
+          throw new Error(`selfhosted readFile: unexpected result ${result.$case}`);
+        }
+        totalSize = safeWireSize(result.fsRead.totalSize, "selfhosted file size");
+        if (result.fsRead.content.byteLength === 0) break;
+        chunks.push(result.fsRead.content);
+        offset += result.fsRead.content.byteLength;
+        if (result.fsRead.content.byteLength === remaining) {
+          prefetchFrom(offset);
+        } else {
+          prefetched.clear();
+        }
+      }
+    } finally {
+      prefetched.clear();
     }
 
     const content = new Uint8Array(offset);
@@ -2653,7 +2716,7 @@ export class SelfhostedSession {
    * ensure the controller and send again. A body too large for one reply is
    * drained from the runner's spool; the request is never repeated. */
   async browserControlHttp(request: BrowserControlHttpCall): Promise<BrowserControlHttpOutcome> {
-    const admission = await this.admitOperation(false);
+    const admission = await this.admitOperation(false, request.noWake);
     if (!admission.browserControlHttpSupported) return { kind: "unsupported" };
     // The runner bounds the request by timeoutMs; allow the reply to arrive.
     const rpcTimeoutMs = request.timeoutMs + BROWSER_CONTROL_HTTP_REPLY_GRACE_MS;

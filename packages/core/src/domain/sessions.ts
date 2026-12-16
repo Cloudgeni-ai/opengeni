@@ -6,7 +6,11 @@ import type {
   SessionSkillsRead,
   TeamsConversationProof,
 } from "@opengeni/db";
-import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
+import type {
+  BillingOrigin,
+  SessionPromptDelivery,
+  SteerSessionMessageDelivery,
+} from "@opengeni/contracts";
 import {
   sessionAgentFieldNamesOrgAgent,
   WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
@@ -17,6 +21,7 @@ import {
   refuseOrgAgentChatMachine,
   type PreparedOrgAgentSessionCreate,
 } from "./org-agents";
+import { messageNamedRepositoryResources } from "./message-named-repositories";
 import {
   isDirectModelId,
   MESSAGE_TIME_ZONE_METADATA_KEY,
@@ -107,6 +112,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
   deploymentUnavailableFirstPartyMcpTools,
+  currentSandboxBackendFor,
   sandboxBackendServed,
   sandboxSizeOffered,
   sandboxResourceClassForPlanTier,
@@ -386,6 +392,13 @@ import {
   agentPersonalGitHubRepositoryServices,
   resolveAgentPersonalGitHubRepositoryResources,
 } from "./agent-personal-github-resources";
+
+/** Every delivery a message admission accepts (Send, Steer and the Steer route's). */
+type MessageDelivery = SessionPromptDelivery | SteerSessionMessageDelivery;
+
+/** `add_or_send` is a Send with a mark: it shares Send's permission, receipt and limits. */
+const deliveryIsSend = (delivery: MessageDelivery): boolean =>
+  delivery === "send" || delivery === "add_or_send";
 
 const reservedSessionMcpServerIds = new Set(["opengeni", "files", "docs", "codex_apps"]);
 const maxSessionMcpCredentialHeaders = 16;
@@ -2310,7 +2323,7 @@ type PostUserMessageTurnInput = {
    */
   organizationMembershipFence?: "shared" | "exclusive";
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
-  delivery?: SessionPromptDelivery;
+  delivery?: MessageDelivery;
   origin?: "human" | "operator";
   /** Content-free product surface the request entered through. */
   surface?: SessionTurnSurface | null;
@@ -3729,7 +3742,7 @@ async function createSessionForRequestInFileScope(
         resolveMcpApprovalRecommendation(policy, inherited.approvalFloor) ?? false;
     }
   }
-  const resources = normalizeResources(
+  const submittedResources = normalizeResources(
     // An agent may name a repository as the person with just uri, ref and
     // connectionType; its own turn's Your GitHub delegation fills in the rest.
     await resolveAgentPersonalGitHubRepositoryResources({
@@ -3750,6 +3763,18 @@ async function createSessionForRequestInFileScope(
       }),
     }),
   );
+  // A repository the person's first message names is attached as if picked
+  // (see messageNamedRepositoryResources); the draft fence below still
+  // compares what was submitted.
+  const resources = normalizeResources([
+    ...submittedResources,
+    ...(await messageNamedRepositoryResources(unresolvedDeps, {
+      grant,
+      workspaceId,
+      text: payload.initialMessage,
+      attached: submittedResources,
+    })),
+  ]);
   const inheritedOrSubmittedSkills = hasOwnProperty(rawPayload, "skills")
     ? payload.skills
     : (parentSession?.skills ?? payload.skills);
@@ -4092,7 +4117,7 @@ async function createSessionForRequestInFileScope(
     payload.expectedNewSessionDraftRevision !== undefined
       ? {
           text: payload.initialMessage ?? "",
-          resources,
+          resources: submittedResources,
           tools: toolsProvided ? requestedTools : [],
           toolsProvided,
           model,
@@ -4613,8 +4638,12 @@ async function createSessionForRequestInFileScope(
       }
     }
   }
-  const effectiveSandboxBackend =
-    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend;
+  // A child of a chat stored on a removed backend (OpenSandbox) is created on
+  // this deployment's backend, where its parent's next turn also runs.
+  const effectiveSandboxBackend = currentSandboxBackendFor(
+    settings,
+    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend,
+  );
   const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
   // Never refuses a create: a size this deployment does not offer for the
   // session's box is the standard size.
@@ -5036,7 +5065,7 @@ export async function createSessionForRequest(
 }
 
 function sessionPromptBoundaryRequestHash(input: {
-  delivery: SessionPromptDelivery;
+  delivery: MessageDelivery;
   controlEtag: string | null;
   expectedDraftRevision: number | null;
   text: string;
@@ -5107,7 +5136,7 @@ async function acceptSessionUserMessageInFileScope(
     clientEventId?: string;
     mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[];
     connectionAccounts?: McpConnectionAccountSelection[];
-    delivery?: SessionPromptDelivery;
+    delivery?: MessageDelivery;
     /** The sender's IANA zone as the client reported it; unresolvable names are ignored. */
     timeZone?: string | null;
     origin?: "human" | "operator";
@@ -5170,10 +5199,11 @@ async function acceptSessionUserMessageInFileScope(
         context: delegatedServiceInitiator.context,
       }
     : (promptInitiator.actor ?? { type: "human", subjectId: grant.subjectId });
-  // `steer_or_send` may steer, so it needs Steer authority.
+  // `steer_or_send` may steer, so it needs Steer authority. `add_or_send`
+  // never steers: it needs exactly what a Send needs.
   await requireSessionAuthorization(deps, grant, {
     sessionId,
-    operation: delivery === "send" ? "session.append" : "session.steer",
+    operation: deliveryIsSend(delivery) ? "session.append" : "session.steer",
     surface: "core",
   });
   const requestedResources = normalizeResources(input.resources ?? []);
@@ -5258,7 +5288,7 @@ async function acceptSessionUserMessageInFileScope(
     await requireSessionUsageLimitAllows(
       db,
       { accountId: grant.accountId, workspaceId, sessionId, runtime: true },
-      { sink: deps.observability, boundary: delivery === "send" ? "send" : "steer" },
+      { sink: deps.observability, boundary: deliveryIsSend(delivery) ? "send" : "steer" },
     );
     const settings = await resolveWorkspaceModelBoundarySettings(
       deps,
@@ -5308,6 +5338,21 @@ async function acceptSessionUserMessageInFileScope(
         });
       }
     }
+    // Repositories the message names are attached with it, as if picked
+    // (see messageNamedRepositoryResources). The request's identity and its
+    // draft fence stay what was submitted.
+    const messageNamedResources = await messageNamedRepositoryResources(deps, {
+      grant,
+      workspaceId,
+      text: input.text,
+      attached: [...existingSession.resources, ...requestedResources],
+      removed: existingSession.removedRepositories,
+    });
+    const admittedResources = messageNamedResources.length
+      ? normalizeResources([...requestedResources, ...messageNamedResources])
+      : requestedResources;
+    const admittedDraftResources =
+      composerDraftResources ?? (messageNamedResources.length ? requestedResources : undefined);
     const annotations = await validateSubmittedTimelineAnnotations(
       db,
       workspaceId,
@@ -5393,7 +5438,7 @@ async function acceptSessionUserMessageInFileScope(
       ...existingSession.resources.filter(
         (resource) => !isOptionalGitHubAppRepositoryResource(resource),
       ),
-      ...requestedResources,
+      ...admittedResources,
     ]);
     const mcpCredentialUpdates = validateSessionMcpCredentialUpdates({
       settings,
@@ -5473,7 +5518,7 @@ async function acceptSessionUserMessageInFileScope(
       workspaceId,
       settings: runtimeSettings,
       tools: connectionAccountTools,
-      resources: [...existingSession.resources, ...requestedResources],
+      resources: [...existingSession.resources, ...admittedResources],
       source: connectionDelegationSource,
       targetSessionId: sessionId,
       ...(input.connectionAccounts
@@ -5552,8 +5597,8 @@ async function acceptSessionUserMessageInFileScope(
       text: input.text,
       annotations,
       modelContext: input.modelContext ?? null,
-      resources: requestedResources,
-      ...(composerDraftResources ? { composerDraftResources } : {}),
+      resources: admittedResources,
+      ...(admittedDraftResources ? { composerDraftResources: admittedDraftResources } : {}),
       model: input.model ?? null,
       reasoningEffort: input.reasoningEffort ?? null,
       latencyMode: input.latencyMode ?? null,

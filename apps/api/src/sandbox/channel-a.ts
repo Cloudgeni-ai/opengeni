@@ -27,6 +27,7 @@ import {
   largeSandboxRequest,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
+  withCurrentSandboxBackend,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -39,6 +40,7 @@ import {
   acquireLease,
   failWarmingToCold,
   signalBackgroundCommandWakes,
+  getLiveEnrollmentConnection,
   getSandboxSessionEnvelope,
   touchLeaseHolder,
   markWarmLeaseInstanceLost,
@@ -128,6 +130,7 @@ import {
   type RunOnMachine,
 } from "@opengeni/core";
 import { establishApiSandboxSpawner } from "./rematerialize";
+import { otherChatRouteRefusal } from "../routes/interaction-placement-message";
 
 export type ChannelAServices = {
   db: Database;
@@ -267,7 +270,29 @@ export type ChannelAHandle = {
    * once it is stopped, and counted as in flight so its holder stays while
    * the controller may still be acting; each dispatch it makes is rechecked. */
   trackControllerRequest: ControllerRequestTracker;
+  /** Same budget and checkpoints, with machine attribution for this controller's errors. */
+  trackMachineControllerRequest: ControllerRequestTracker;
 };
+
+/** Only the controller that actually refused a request can identify its backend.
+ * The active pointer may not own the controller, and a later handle refresh or
+ * home-provider retry can fail independently. Keep error identity request-local. */
+export function machineControllerTracker(
+  track: ControllerRequestTracker,
+  failures: WeakSet<Error>,
+): ControllerRequestTracker {
+  return async (request) =>
+    await track(async (checkpoint) => {
+      try {
+        return await request(checkpoint);
+      } catch (error) {
+        if (error instanceof Error && !(error instanceof SandboxDirectOperationAbandonedError)) {
+          failures.add(error);
+        }
+        throw error;
+      }
+    });
+}
 
 /**
  * Provider handles are lightweight references to a lease-owned sandbox, but
@@ -1006,6 +1031,12 @@ async function withChannelAOperation<T>(
     ? sandboxCaptureWaitMetricObserver(services.observability)
     : undefined;
   const { accountId, workspaceId, session } = ctx;
+  // A session stored on a removed backend (OpenSandbox) is served on this
+  // deployment's backend, where its saved /workspace is restored.
+  const currentSession = withCurrentSandboxBackend(settings, session);
+  if (currentSession !== session) {
+    return await withChannelAOperation(services, { ...ctx, session: currentSession }, readOnly, fn);
+  }
 
   const sandboxGroupId = session.sandboxGroupId;
   const requestId = crypto.randomUUID();
@@ -1041,6 +1072,19 @@ async function withChannelAOperation<T>(
     applyGitAuthPointerEnvironment(environment);
   }
 
+  const machineControllerFailures = new WeakSet<Error>();
+  const observeFailure = (error: unknown): void => {
+    observeChannelAOperationFailure(services, {
+      workspaceId,
+      sandboxGroupId,
+      backend: effectiveBackend,
+      machineControllerFailures,
+      operation,
+      durationMs: performance.now() - operationStartedAt,
+      error,
+      waitSignal: ctx.waitSignal,
+    });
+  };
   const runEstablished = async (
     budget: DirectSandboxOperationBudget,
     routed: EstablishedSandboxSession,
@@ -1097,6 +1141,10 @@ async function withChannelAOperation<T>(
       requestId,
       extendDeadline: budget.extendDeadline,
       trackControllerRequest: budget.trackControllerRequest,
+      trackMachineControllerRequest: machineControllerTracker(
+        budget.trackControllerRequest,
+        machineControllerFailures,
+      ),
     });
     // The direct request has accepted the result in memory. Finalize every
     // Connected Machine backend the routing proxy reached so a mid-request
@@ -1111,6 +1159,7 @@ async function withChannelAOperation<T>(
   if (effectiveBackend === "selfhosted") {
     let established: EstablishedSandboxSession | undefined;
     let budget: DirectSandboxOperationBudget | undefined;
+    let delegatedToGroup = false;
     try {
       ctx.waitSignal?.throwIfAborted();
       const pointer = await readActiveSandbox(db, workspaceId, session.id);
@@ -1128,6 +1177,7 @@ async function withChannelAOperation<T>(
           session.sandboxBackend,
         );
         if (groupBackend) {
+          delegatedToGroup = true;
           return await withChannelAOperation(
             services,
             {
@@ -1151,7 +1201,7 @@ async function withChannelAOperation<T>(
         workspaceId,
         sessionId: session.id,
         sandboxGroupId,
-        backend: session.sandboxBackend,
+        backend: effectiveBackend,
         operation,
         holderId,
       }));
@@ -1183,6 +1233,21 @@ async function withChannelAOperation<T>(
           requestMachineAuthority,
         );
         if (!enrollment?.connectionInstanceId) {
+          // An agent whose request reaches this machine through another chat's
+          // route is refused there, not offline.
+          const enrollmentId = sandbox.enrollmentId;
+          const refusal = await otherChatRouteRefusal({
+            callerSessionId: ctx.grant?.metadata?.["sessionId"],
+            routeSessionId: session.id,
+            agentAttempt: requestMachineAuthority.personalMachineAttempt !== null,
+            machineSandboxId: activeSandboxId,
+            machineConnected: async () =>
+              Boolean(
+                (await getLiveEnrollmentConnection(db, originWorkspaceId, enrollmentId))
+                  ?.connectionInstanceId,
+              ),
+          });
+          if (refusal) throw refusal;
           // Preserve causal machine liveness through Channel-A. Generic callers
           // retain the established 409 mapping below; Browser/Computer callers can
           // project the same bounded `agent_offline` contract as control RPC.
@@ -1284,15 +1349,8 @@ async function withChannelAOperation<T>(
         );
       });
     } catch (error) {
-      observeChannelAOperationFailure(services, {
-        workspaceId,
-        sandboxGroupId,
-        backend: session.sandboxBackend,
-        operation,
-        durationMs: performance.now() - operationStartedAt,
-        error,
-        waitSignal: ctx.waitSignal,
-      });
+      // The managed group owns its own diagnostics from runtime resolution on.
+      if (!delegatedToGroup) observeFailure(error);
       throw error instanceof SandboxDirectOperationAbandonedError
         ? directOperationAbandonedHttpError(error, startsNothing)
         : mapChannelAError(error, ctx.waitSignal);
@@ -1302,16 +1360,17 @@ async function withChannelAOperation<T>(
     }
   }
 
-  // One session has one logical runtime across turns and every API-direct
-  // surface. Without this, Terminal/Files/Browser/Computer/viewers could rearm
-
-  // deployment image for the same durable sandbox group.
+  // Resolve the group's runtime before touching its lease. A refusal here is
+  // already a group failure, but needs neither lease recovery nor error mapping.
   const sandboxRuntime = await resolveSessionSandboxRuntime(
     db,
     settings,
     session,
     ctx.grant ? { grant: ctx.grant } : { subjectId: ctx.subjectId },
-  );
+  ).catch((error: unknown) => {
+    observeFailure(error);
+    throw error;
+  });
 
   const release = async (): Promise<void> => {
     await releaseLeaseHolder(db, {
@@ -1441,15 +1500,7 @@ async function withChannelAOperation<T>(
     // must not overwrite the original structural error (holder TTL is the final
     // cleanup fence).
     if (acquisitionMayHaveCommitted) await release().catch(() => undefined);
-    observeChannelAOperationFailure(services, {
-      workspaceId,
-      sandboxGroupId,
-      backend: session.sandboxBackend,
-      operation,
-      durationMs: performance.now() - operationStartedAt,
-      error: mappedError,
-      waitSignal: ctx.waitSignal,
-    });
+    observeFailure(mappedError);
     throw mapChannelAError(mappedError, ctx.waitSignal);
   }
 
@@ -1839,15 +1890,7 @@ async function withChannelAOperation<T>(
     if (establishedCacheKey && shouldEvictChannelAHandleAfterError(error, establishedCacheKind)) {
       evictEstablishedHandle(establishedCacheKey, establishedCacheKind);
     }
-    observeChannelAOperationFailure(services, {
-      workspaceId,
-      sandboxGroupId,
-      backend: session.sandboxBackend,
-      operation,
-      durationMs: performance.now() - operationStartedAt,
-      error,
-      waitSignal: ctx.waitSignal,
-    });
+    observeFailure(error);
     throw error instanceof SandboxDirectOperationAbandonedError
       ? directOperationAbandonedHttpError(error, startsNothing)
       : mapChannelAError(error, ctx.waitSignal);
@@ -2164,6 +2207,7 @@ export function observeChannelAOperationFailure(
     workspaceId: string;
     sandboxGroupId: string;
     backend: string;
+    machineControllerFailures?: WeakSet<Error>;
     operation: string;
     durationMs: number;
     error: unknown;
@@ -2179,9 +2223,14 @@ export function observeChannelAOperationFailure(
     recordTenancyCompatibilityLaneUse(services.observability, "workspace_writer_unattributed");
   }
   const diagnostic = channelAOperationFailureDiagnostic(input.error, input.waitSignal);
+  // The opaque key still identifies the holder's home group, not a machine.
+  const backend =
+    input.error instanceof Error && input.machineControllerFailures?.has(input.error)
+      ? "selfhosted"
+      : input.backend;
   const attributes = {
     sandboxLeaseKey: sandboxLeaseTelemetryKey(input.workspaceId, input.sandboxGroupId),
-    backend: input.backend,
+    backend,
     op: input.operation,
     outcome: "failed",
     reason: diagnostic.reason,
@@ -2199,7 +2248,7 @@ export function observeChannelAOperationFailure(
       name: "opengeni_channel_a_operation_failures_total",
       help: "Channel-A failures by bounded operation and structural reason.",
       labels: {
-        backend: input.backend,
+        backend,
         op: input.operation,
         reason: diagnostic.reason,
         status: String(diagnostic.status),

@@ -8,7 +8,7 @@ import {
   RefreshCwIcon,
   Settings2Icon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useArtifactLabels } from "../../../components/artifacts/artifact-chrome";
 import { Button } from "../../../ui/button";
 import {
@@ -56,19 +56,33 @@ export function SiteTitleMenu({
   );
 }
 
+/** Both app routes move their menu into the frame. Return focus to this
+ * app's trigger, even in the window bar or with other apps kept open. */
+export function useSiteFullScreen(active: boolean) {
+  const [open, setFullScreen] = useState(false);
+  const fullScreen = active && open;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const wasFullScreen = useRef(false);
+  useEffect(() => {
+    if (!active) setFullScreen(false);
+    else if (wasFullScreen.current && !fullScreen) triggerRef.current?.focus();
+    wasFullScreen.current = fullScreen;
+  }, [active, fullScreen]);
+  return { fullScreen, setFullScreen, triggerRef };
+}
+
 export function SiteActionsMenu({
   workspaceId,
   origin,
   hasVersion,
   onReload,
-  onFullScreen,
+  screen,
 }: {
   workspaceId: string;
   origin: { siteId: string; title: string };
   hasVersion: boolean;
   onReload: () => void;
-  /** Absent while the app is already full screen. */
-  onFullScreen?: (() => void) | undefined;
+  screen: ReturnType<typeof useSiteFullScreen>;
 }) {
   const site = useSiteActions(workspaceId, origin, { hasVersion });
   const sidebar = useSiteSidebarActions(workspaceId, origin);
@@ -78,6 +92,7 @@ export function SiteActionsMenu({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={screen.triggerRef}
             type="button"
             variant="ghost"
             size="icon-sm"
@@ -90,8 +105,8 @@ export function SiteActionsMenu({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          {onFullScreen ? (
-            <DropdownMenuItem onSelect={onFullScreen}>
+          {!screen.fullScreen ? (
+            <DropdownMenuItem onSelect={() => screen.setFullScreen(true)}>
               <Maximize2Icon aria-hidden="true" />
               {labels.openFullScreen}
             </DropdownMenuItem>

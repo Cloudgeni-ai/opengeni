@@ -4,6 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { RunContext, type MCPServer } from "@openai/agents";
 import { testSettings } from "@opengeni/testing/settings";
+import { createObservability, withMcpTelemetry } from "@opengeni/observability";
 import { buildOpenGeniAgent, prepareAgentTools } from "../src/index";
 import {
   MCP_MAX_RESPONSE_BYTES,
@@ -134,16 +135,24 @@ describe("a required server's tool list over its size limits", () => {
 
   test("a tools/list response over the transport limit degrades to no tools", async () => {
     // Before: the required server's size refusal failed every turn the same way.
-    const { prepared } = await prepare([
-      {
-        id: "oversized",
-        list: () => {
-          throw new McpPayloadTooLargeError("MCP response", 9 * 1024 * 1024, 8 * 1024 * 1024);
+    const observer = createObservability(testSettings({ observabilityMetricsEnabled: true }), {
+      component: "worker",
+    });
+    const { prepared } = await withMcpTelemetry(observer, "fixture", () =>
+      prepare([
+        {
+          id: "oversized",
+          list: () => {
+            throw new McpPayloadTooLargeError("MCP response", 9 * 1024 * 1024, 8 * 1024 * 1024);
+          },
         },
-      },
-      { id: "healthy", list: () => [listed("ping")] },
-    ]);
+        { id: "healthy", list: () => [listed("ping")] },
+      ]),
+    );
     try {
+      const metrics = await observer.prometheusMetrics();
+      expect(metrics).toContain('reason="response_byte_limit"');
+      expect(metrics).toContain('outcome="rejected"');
       expect(prepared.attemptToolCatalog!.entries.map((entry) => entry.identity)).toEqual([
         { serverId: "healthy", toolName: "ping" },
       ]);

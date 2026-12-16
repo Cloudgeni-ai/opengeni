@@ -106,14 +106,14 @@ test("Opengeni's own Home shows no suggestions; only a host's own starters appea
 test("who can see a chat: an icon above the composer on Home, the header chip in an open chat", () => {
   const home = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
   const chat = readFileSync(new URL("../routes/session.tsx", import.meta.url), "utf8");
-  const header = readFileSync(new URL("./rail/session-shell.tsx", import.meta.url), "utf8");
+  const header = readFileSync(new URL("./rail/session-route-header.tsx", import.meta.url), "utf8");
   const slot = readFileSync(new URL("./rail/session-access-slot.tsx", import.meta.url), "utf8");
   // Home: the icon-only privacy button sits in the quiet row with Project.
   expect(home).toContain("<ComposerPrivacyButton");
   // An open chat keeps its access chip in the title bar, and nothing above its composer.
   expect(header).toContain("accessSlot={<SessionAccessSlot session={session} events={events} />}");
   expect(slot).toContain("<LazySessionTenancyRouteControl session={session} events={events} />");
-  // The chat beside it in a split: side-pane-header.test.tsx renders it.
+  // Every chat in a split shows the same header, so the same chip.
   expect(chat).not.toContain("ComposerPrivacyButton");
 });
 

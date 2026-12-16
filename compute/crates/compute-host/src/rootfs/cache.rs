@@ -423,12 +423,19 @@ impl Cache {
         Ok(())
     }
 
-    /// The image `image` if the host has it, marked used now; never
-    /// fetches.
+    /// The image `image` if the host has it, marked used now. Waits for
+    /// an earlier fetch or adoption of this image but starts no fetch.
     pub async fn hold(&self, image: ImageId) -> Option<Held> {
         let lock = self.shared(image).await;
         if !self.has(image) {
-            return None;
+            // A keep can already have renamed the file but still be
+            // syncing it. Let it publish before reporting a cache miss:
+            // the store may no longer have the image. Copies share the
+            // file lock and never hold this work lock.
+            let _work = self.locks(image).work.lock_owned().await;
+            if !self.has(image) {
+                return None;
+            }
         }
         Some(self.used(image, self.path(image), lock).await)
     }

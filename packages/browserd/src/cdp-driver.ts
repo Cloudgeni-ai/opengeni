@@ -1716,7 +1716,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       this.closeStartupNewTabPages(connection, initialTargets, page.targetId);
     }
     this.selectedTargetId = target.targetId;
-    if (deferNavigation) {
+    // A managed browser starts on its own startup page (the new-tab page),
+    // which is not the blank page the caller asked for.
+    if (deferNavigation || (url === "about:blank" && target.url !== url)) {
       this.startLoadError = await this.navigate(await this.ensureTargetState(target), url, options);
     }
     this.windowParking?.arm();
@@ -13906,18 +13908,48 @@ export function keyEventPacer(intervalMs: number): KeyEventPacer {
   };
 }
 
+// The node's parent in the flat tree (its slot when slotted, else its parent,
+// a shadow root's host in place of the root), read through the DOM's own
+// getters. Component libraries that emulate slots without a shadow root
+// (Stencil's scoped components, for one) define a `parentNode` property on
+// each relocated child that answers with the component's host, skipping the
+// elements the child is really rendered in, such as the button a tab's
+// label sits in; a walk through that property would find the label outside
+// its own button. A page script cannot reach these getters through the node.
+// Node types rather than instanceof keep it working for a node of another
+// frame's realm; a fragment that is not a shadow root has no parent here.
+const FLAT_PARENT_SOURCE = `(() => {
+  const getter = (prototype, key) => Object.getOwnPropertyDescriptor(prototype, key).get;
+  const parentNode = getter(Node.prototype, "parentNode");
+  const elementSlot = getter(Element.prototype, "assignedSlot");
+  const textSlot = getter(Text.prototype, "assignedSlot");
+  const shadowHost = getter(ShadowRoot.prototype, "host");
+  return (node) => {
+    const slot =
+      node.nodeType === 1 ? elementSlot.call(node) : node.nodeType === 3 ? textSlot.call(node) : null;
+    const next = slot ?? parentNode.call(node) ?? null;
+    if (next === null || next.nodeType !== 11) return next;
+    try {
+      return shadowHost.call(next);
+    } catch {
+      return null;
+    }
+  };
+})()`;
+
 // The positions around one document's node. A child frame's scroll can also
 // move the documents holding it, which scrollPositions reads around each
 // frame's <iframe> element in turn.
 const SCROLL_POSITIONS_FUNCTION = `function() {
   const start = this instanceof Element ? this : this.parentElement;
   if (!(start instanceof Element)) return null;
+  const flatParent = ${FLAT_PARENT_SOURCE};
   const viewport = window.visualViewport;
   const positions = [window.scrollX, window.scrollY, viewport ? viewport.offsetLeft : 0, viewport ? viewport.offsetTop : 0];
   for (let node = start; node; ) {
     if (node instanceof Element) positions.push(node.scrollLeft, node.scrollTop);
-    const parent = node.assignedSlot || node.parentNode;
-    node = parent instanceof ShadowRoot ? parent.host : parent instanceof Element ? parent : null;
+    const parent = flatParent(node);
+    node = parent !== null && parent.nodeType === 1 ? parent : null;
   }
   const root = document.scrollingElement;
   if (root) positions.push(root.scrollLeft, root.scrollTop);
@@ -13939,16 +13971,15 @@ const SCROLL_POSITIONS_FUNCTION = `function() {
 // A layer fixed over the window (a loading mask) is not the container's own,
 // and a target clipped or hidden at the point is missing from the stack.
 const HIT_HELPERS = `
+  const flatParent = ${FLAT_PARENT_SOURCE};
   const topHit = (target, x, y) => {
     const root = target.getRootNode();
     const scope = root && typeof root.elementsFromPoint === "function" ? root : document;
     return scope.elementsFromPoint(x, y)[0] ?? null;
   };
   const owns = (ancestor, node) => {
-    for (let current = node; current; ) {
+    for (let current = node; current; current = flatParent(current)) {
       if (current === ancestor) return true;
-      current = current.assignedSlot ?? current.parentNode ?? null;
-      if (current instanceof ShadowRoot) current = current.host;
     }
     return false;
   };
@@ -14116,10 +14147,6 @@ const SHOWN_PART_HELPER = `
     return scope.elementsFromPoint(x, y).some((node) => owns(target, node));
   };
   const shutOut = (target) => {
-    const flatParent = (node) => {
-      const next = node.assignedSlot ?? node.parentNode ?? null;
-      return next instanceof ShadowRoot ? next.host : next;
-    };
     for (let node = target; node instanceof Element; node = flatParent(node)) {
       if (node.hasAttribute("inert")) return true;
     }
@@ -14402,10 +14429,8 @@ const VISIBLE_PART_FUNCTION = `function(bounds) {
   };
   // The nearest control between the hit and the target, or null.
   const nestedControl = (hit) => {
-    for (let node = hit; node && node !== element; ) {
+    for (let node = hit; node && node !== element; node = flatParent(node)) {
       if (isControl(node)) return node;
-      node = node.assignedSlot ?? node.parentNode ?? null;
-      if (node instanceof ShadowRoot) node = node.host;
     }
     return null;
   };
@@ -15187,10 +15212,11 @@ const SCROLL_FROM_FUNCTION = `function(start, page, deltaX, deltaY) {
   const doc = start.ownerDocument;
   const view = doc.defaultView;
   const root = doc.scrollingElement || doc.documentElement;
-  const parentOf = (element) =>
-    element.assignedSlot ||
-    element.parentElement ||
-    (element.parentNode && element.parentNode.nodeType === 11 ? element.parentNode.host : null);
+  const flatParent = ${FLAT_PARENT_SOURCE};
+  const parentOf = (element) => {
+    const parent = flatParent(element);
+    return parent !== null && parent.nodeType === 1 ? parent : null;
+  };
   const overflow = (element, axis) =>
     view.getComputedStyle(element)[axis === "x" ? "overflowX" : "overflowY"];
   const scrollable = (element, axis) => {
@@ -15399,10 +15425,7 @@ const PRESSABLE_CONTROL_SELECTOR =
 // the element in view.
 const DECORATION_HELPER = `
   const pressableSelector = ${JSON.stringify(PRESSABLE_CONTROL_SELECTOR)};
-  const flatParentOf = (node) => {
-    const next = node.assignedSlot ?? node.parentNode ?? null;
-    return next instanceof ShadowRoot ? next.host : next;
-  };
+  const flatParentOf = ${FLAT_PARENT_SOURCE};
   const holdsNode = (ancestor, node) => {
     for (let current = node; current; current = flatParentOf(current)) {
       if (current === ancestor) return true;

@@ -74,7 +74,6 @@ import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
 import { ComposerPlusMenu } from "@/new-session-options";
 import { useSessionFullAccess, type SessionFullAccess } from "@/session-full-access";
 import { AppThemeProvider } from "@/theme";
-import { rememberSessionRow } from "@/session-list-cache";
 import { useComposerVoice } from "@/voice";
 import { openLinkFromApp } from "@/app-link-registry";
 import { appSessionPath } from "@/app-links";
@@ -331,16 +330,17 @@ function LiveSession(props: {
     }
   }, [focused, historyShown, inboxClient, readSessionId, readSubjectId]);
   const session = controller.session.session;
+  const { account, workspaceId: appWorkspaceId, chatLists } = useAccount();
   // The lists underneath follow this chat's row while it is open, so going back
   // shows them already in order rather than reordering under the next tap.
   useEffect(() => {
-    if (session && session.workspaceId === props.workspaceId) rememberSessionRow(session);
-  }, [session, props.workspaceId]);
+    if (session && session.workspaceId === props.workspaceId)
+      chatLists.rememberSessionRow(session, { focused });
+  }, [session, props.workspaceId, chatLists, focused]);
   const feedback = useMemo(
     () => ({ client: props.client, workspaceId: props.workspaceId, sessionId: props.sessionId }),
     [props.client, props.workspaceId, props.sessionId],
   );
-  const { account, workspaceId: appWorkspaceId } = useAccount();
   const webBaseUrl = account?.baseUrl ?? null;
   // Agent images and previews resolve through this workspace; artifacts and Sites open in the app.
   const renderMarkdown = useMemo(() => {

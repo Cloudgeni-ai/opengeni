@@ -37,6 +37,7 @@ import {
   connectedSubscriptionsRefusedForOrigin,
   resolveCallerWorkspaceModelSelections,
   resolveDefaultSessionModelForSelections,
+  resolveCatalogSettings,
   resolveWorkspaceCatalogSettings,
   recordSessionUsageLimitEvent,
   requireSessionUsageLimitAllows,
@@ -541,8 +542,12 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
       if (!providerKind) throw notAnEmbeddingModel(modelId);
       const upstreamModelId = modelId.slice(organizationDirectModelIdPrefix(providerKind).length);
       const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
-      // Four reads, no catalog build: the model row, the workspace's model
-      // policy, its EU setting and the connection's credential.
+      // Five reads, no workspace catalog build: the model row, the workspace's
+      // model policy, the deployment catalog, its EU setting and the
+      // connection's credential. The route is added to the deployment
+      // catalog, never to the process environment: with a database catalog
+      // the environment's model registry only supplies host transports and
+      // doesn't read as a catalog.
       const { row, policy, residencySettings, credential } = await withAccessGrantSessionRlsContext(
         deps,
         input.grant,
@@ -554,7 +559,9 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
               upstreamModelId,
             }),
             getWorkspaceModelPolicy(deps.db, input.workspaceId),
-            settingsWithInferenceResidency(deps.db, { ...scope, settings: deps.settings }),
+            resolveCatalogSettings(deps.db, catalogSource).then(({ settings }) =>
+              settingsWithInferenceResidency(deps.db, { ...scope, settings }),
+            ),
           ]);
           const active = found && found.retiredAt === null ? found : null;
           return {

@@ -223,7 +223,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "adoptBrowserSessionWorkingCopy",
@@ -1657,6 +1658,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceGatewayCustomModel"
+    ]
+  },
+  {
+    "id": "createWorkspaceCloudIdentity",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "CreateWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "CreateWorkspaceCloudIdentityResponse"
     ]
   },
   {
@@ -3635,7 +3647,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Agent",
       "AgentReadinessListResponse",
-      "AgentResponse"
+      "AgentResponse",
+      "ListAgentCloudIdentitiesResponse"
     ]
   },
   {
@@ -5783,6 +5796,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listAgentCloudIdentities",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agents/cloud-identities",
+    "request": [],
+    "response": [
+      "ListAgentCloudIdentitiesResponse"
+    ]
+  },
+  {
     "id": "listAgentInstructionReviews",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/agent-learning/instructions/reviews",
@@ -7460,7 +7482,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMemberCandidatesResponse",
       "WorkspaceMemberCandidate"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "listWorkspaceMembers",
@@ -7470,7 +7493,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMembersResponse",
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listWorkspaceOpenRouterCustomModels",
@@ -8182,6 +8206,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [],
     "permission": "sessions:create"
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId/verify",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
+    ]
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
+    ]
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/codemode/calls",
@@ -9668,11 +9710,21 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "removeWorkspaceCloudIdentity",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId",
+    "request": [
+      "DeleteWorkspaceCloudIdentityRequest"
+    ],
+    "response": []
+  },
+  {
     "id": "removeWorkspaceMember",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId",
     "request": [],
-    "response": []
+    "response": [],
+    "permission": "members:manage"
   },
   {
     "id": "removeWorkspaceSkill",
@@ -12110,6 +12162,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:publish"
   },
   {
+    "id": "updateWorkspaceCloudIdentity",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId",
+    "request": [
+      "UpdateWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
+    ]
+  },
+  {
     "id": "updateWorkspaceMember",
     "method": "PATCH",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId",
@@ -12118,7 +12181,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "updateWorkspaceModelAccessPolicy",
@@ -12247,15 +12311,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "RigChange"
-    ]
-  },
-  {
-    "id": "verifyWorkspaceCloudIdentity",
-    "method": "POST",
-    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
-    "request": [],
-    "response": [
-      "VerifyWorkspaceCloudIdentityResponse"
     ]
   },
   {

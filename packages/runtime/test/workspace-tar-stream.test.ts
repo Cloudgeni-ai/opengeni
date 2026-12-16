@@ -20,17 +20,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SandboxArchiveError, SandboxUnsupportedFeatureError } from "@openai/agents/sandbox";
 import type { WorkspaceArchiveSpool } from "../src/sandbox/archive-spool";
-import {
-  installModalWorkspaceTarStreams,
-  MODAL_WORKSPACE_TAR_PACING,
-} from "../src/sandbox/providers/modal-workspace-tar-stream";
+import { MODAL_WORKSPACE_TAR_PACING } from "../src/sandbox/providers/modal-workspace-tar-stream";
+import { localModalTarSession } from "./local-modal-tar-fixture";
 import { workspaceArchiveHydrationFailureSummary } from "../src/sandbox/workspace-archive";
 import {
   captureWorkspaceTarStreamToSpool,
   hydrateWorkspaceTarStreamFromSpool,
   readWorkspaceArchiveSpool,
   WorkspaceTarStreamValidator,
-  workspaceTarStreamSession,
   type WorkspaceTarStreamSession,
   type WorkspaceTarStreamValidatorOptions,
 } from "../src/sandbox/workspace-tar-stream";
@@ -507,60 +504,6 @@ function eagerTransport(
   );
 }
 
-/** Modal's `Sandbox.exec` surface, running commands on this host. */
-function localModalSandbox(
-  calls: string[][],
-  transport?: TransportBuffer,
-  options: { stdinFailure?: Error; children?: Array<{ kill(): void }> } = {},
-) {
-  return {
-    async exec(
-      argv: string[],
-      params: { workdir?: string; stdout?: string; mode?: string; env?: Record<string, string> },
-    ) {
-      calls.push(argv);
-      const child = Bun.spawn(argv, {
-        cwd: params.workdir,
-        env: { ...process.env, ...params.env },
-        stdin: "pipe",
-        stdout: params.stdout === "ignore" ? "ignore" : "pipe",
-        stderr: "pipe",
-      });
-      options.children?.push(child);
-      const sink = child.stdin;
-      return {
-        stdin: new WritableStream<Uint8Array>({
-          async write(chunk) {
-            if (options.stdinFailure) throw options.stdinFailure;
-            sink.write(chunk);
-            await sink.flush();
-          },
-          async close() {
-            await sink.end();
-          },
-          async abort() {
-            await sink.end();
-          },
-        }),
-        stdout: !child.stdout
-          ? ReadableStream.from([])
-          : transport
-            ? eagerTransport(child.stdout as ReadableStream<Uint8Array>, transport)
-            : (child.stdout as ReadableStream<Uint8Array>),
-        stderr: child.stderr as ReadableStream<Uint8Array>,
-        async closeStdin() {
-          try {
-            await sink.end();
-          } catch {
-            // already closed
-          }
-        },
-        wait: async () => await child.exited,
-      };
-    },
-  };
-}
-
 function modalLikeSession(
   root: string,
   options: {
@@ -573,21 +516,12 @@ function modalLikeSession(
     children?: Array<{ kill(): void }>;
   } = {},
 ) {
-  const session = {
-    sandbox: localModalSandbox(options.calls ?? [], options.transport, options),
-    state: {
-      environment: options.environment ?? {},
-      manifest: {
-        root,
-        ephemeralPersistencePaths: () => new Set(options.ephemeral ?? []),
-        mountTargets: () => (options.mounts ?? []).map((mountPath) => ({ mountPath })),
-      },
-    },
-  };
-  installModalWorkspaceTarStreams(session);
-  const stream = workspaceTarStreamSession(session);
-  if (!stream) throw new Error("Modal session has no tar stream methods");
-  return stream;
+  const transport = options.transport;
+  return localModalTarSession(
+    root,
+    options,
+    transport ? (source) => eagerTransport(source, transport) : undefined,
+  );
 }
 
 async function tree(root: string, prefix = ""): Promise<Record<string, string>> {

@@ -373,6 +373,7 @@ test("metadata-only open uses control authority, refuses stale bindings and pres
 async function automaticBrowserRecoveryFixture() {
   const inventoryOnly = process.argv[3] === "inventory";
   let opens = 0;
+  let machineDispatches = 0;
   const routeHref = process.argv[2]!;
   const apiDirectory = new URL("..", routeHref).pathname;
   const resolveFromApi = (name: string) => Bun.resolveSync(name, apiDirectory);
@@ -649,6 +650,10 @@ async function automaticBrowserRecoveryFixture() {
       )
         throw new Error("synthetic mutation replay posture mismatch");
       return await callback({
+        trackMachineControllerRequest: async (run: (check: () => void) => Promise<unknown>) => {
+          machineDispatches++;
+          return await run(() => {});
+        },
         routingSession: {
           prime: async () => ({
             kind: "selfhosted",
@@ -724,6 +729,8 @@ async function automaticBrowserRecoveryFixture() {
           },
         );
         const body = (await response.json()) as Record<string, unknown>;
+        if (opens && machineDispatches < opens) throw new Error("untracked machine open");
+        machineDispatches = 0;
         results.push({
           scenario,
           status: response.status,
@@ -766,6 +773,10 @@ async function automaticBrowserRecoveryFixture() {
         `https://api.example.test/v1/workspaces/${workspaceId}/browser-sessions/${browserSessionId}/targets`,
       );
       const intent = state.creates[0]?.recoverExistingWorkingDirectory ?? null;
+      if (machineDispatches < state.reads + state.creates.length) {
+        throw new Error("untracked machine controller request");
+      }
+      machineDispatches = 0;
       results.push({
         scenario,
         status: response.status,
@@ -1719,10 +1730,7 @@ describe("BrowserSession route discipline", () => {
       attachment.indexOf("parseJsonBody(context, BrowserSessionAttachmentRequest)"),
     );
     expect(attachment).toContain("client.addAllowedOrigins([origin])");
-    expect(attachment).toContain("placementUsesInteractionFrameProxy(placement.lease?.backend, {");
-    expect(attachment).toContain(
-      "openSandboxSignedEndpoints: deps.settings.openSandboxSignedEndpoints",
-    );
+    expect(attachment).toContain("placementUsesInteractionFrameProxy(placement.lease?.backend)");
     expect(attachment).toContain("createInteractionFrameProxyAttachment");
     expect(attachment).toContain("publicBaseUrl: deps.settings.publicBaseUrl");
     expect(attachment).toContain('context.req.header("x-forwarded-proto")');
@@ -2711,6 +2719,18 @@ test("working copy routes carry the browser record's exact authority, and only a
         provisioned: 1,
         routedThroughChild: true,
       },
+      // The chat that opened it still works there too: the child still goes
+      // by its own route, whose per-chat permission is its own.
+      {
+        scenario: "child-and-opener-on-machine",
+        status: 200,
+        calls: ["POST /working-copy/inspection"],
+        exactAuthority: true,
+        audits: [],
+        adoptable: true,
+        explainsExclusions: true,
+        routedThroughChild: true,
+      },
     ]);
   } finally {
     if (child.exitCode === null) child.kill();
@@ -2807,7 +2827,10 @@ async function workingCopyRoutesFixture() {
             id: sourceSessionId,
             workspaceId,
             activeSandboxId:
-              scenario === "machine-moved" || scenario.includes("child") ? randomUUID() : machineId,
+              scenario === "machine-moved" ||
+              (scenario.includes("child") && scenario !== "child-and-opener-on-machine")
+                ? randomUUID()
+                : machineId,
           },
     touchBrowserSessionController: async () => scenario !== "holder-lost",
     getExpiredBrowserSessionResume: async () =>
@@ -3003,6 +3026,7 @@ async function workingCopyRoutesFixture() {
       "child-on-machine",
       "child-elsewhere",
       "lost-child-on-machine",
+      "child-and-opener-on-machine",
     ]) {
       scenario = next;
       calls = [];

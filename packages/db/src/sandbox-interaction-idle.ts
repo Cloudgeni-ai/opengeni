@@ -10,6 +10,11 @@ export type InteractionOnlyLeaseCandidate = {
   sandboxGroupId: string;
 };
 
+/** Most sandbox group ids one workspace read binds. A workspace with more warm
+ * leases is read in several bounded pages, so neither the statement nor its
+ * parameters grow with the workspace's lease count. */
+export const INTERACTION_ONLY_IDLE_READ_PAGE = 1_000;
+
 export function interactionOnlyIdleBucket(idleMs: number): InteractionOnlyIdleBucket {
   if (idleMs < 30 * 60_000) return "lt_30m";
   if (idleMs < 2 * 60 * 60_000) return "30m_2h";
@@ -24,34 +29,53 @@ export function interactionOnlyIdleBucket(idleMs: number): InteractionOnlyIdleBu
  * deliberately never expire by timestamp, so such a box stays warm until its
  * session ends or the provider deadline; this makes that visible. Candidates
  * come from the sanctioned cross-workspace warm-lease list; each workspace is
- * then read under its own RLS scope. No lock beyond the snapshot is taken.
+ * then read under its own RLS scope, in pages of at most
+ * INTERACTION_ONLY_IDLE_READ_PAGE leases. Grouping is linear in the candidate
+ * count, so a workspace with thousands of warm leases costs one pass, not a
+ * copy per lease. No lock beyond the snapshot is taken.
  */
 export async function countInteractionOnlyWarmLeasesByIdle(
   db: Database,
-  candidates: InteractionOnlyLeaseCandidate[],
-  options: { now?: Date; maxWorkspaces?: number } = {},
+  candidates: readonly InteractionOnlyLeaseCandidate[],
+  options: { now?: Date; maxWorkspaces?: number; pageSize?: number } = {},
 ): Promise<Record<InteractionOnlyIdleBucket, number>> {
   const nowMs = (options.now ?? new Date()).getTime();
+  const pageSize = Math.max(1, Math.floor(options.pageSize ?? INTERACTION_ONLY_IDLE_READ_PAGE));
   const counts = Object.fromEntries(INTERACTION_ONLY_IDLE_BUCKETS.map((b) => [b, 0])) as Record<
     InteractionOnlyIdleBucket,
     number
   >;
-  const byWorkspace = new Map<string, InteractionOnlyLeaseCandidate[]>();
+  const byWorkspace = new Map<
+    string,
+    { accountId: string; workspaceId: string; groupIds: string[] }
+  >();
   for (const candidate of candidates) {
     const key = `${candidate.accountId}:${candidate.workspaceId}`;
-    byWorkspace.set(key, [...(byWorkspace.get(key) ?? []), candidate]);
+    const group = byWorkspace.get(key);
+    if (group) group.groupIds.push(candidate.sandboxGroupId);
+    else
+      byWorkspace.set(key, {
+        accountId: candidate.accountId,
+        workspaceId: candidate.workspaceId,
+        groupIds: [candidate.sandboxGroupId],
+      });
   }
-  const workspaces = [...byWorkspace.values()].slice(0, options.maxWorkspaces ?? 500);
-  for (const group of workspaces) {
-    const { accountId, workspaceId } = group[0]!;
-    const groupIds = group.map((candidate) => candidate.sandboxGroupId);
-    const rows = await withRlsContext(
-      db,
-      { accountId, workspaceId },
-      async (scoped) =>
-        await rawRows<{ last_activity_at: Date | string | null }>(
-          scoped,
-          sql`
+  let workspaces = 0;
+  const maxWorkspaces = options.maxWorkspaces ?? 500;
+  for (const { accountId, workspaceId, groupIds } of byWorkspace.values()) {
+    if (workspaces >= maxWorkspaces) break;
+    workspaces += 1;
+    for (let start = 0; start < groupIds.length; start += pageSize) {
+      // One array parameter per page: the statement text is the same for
+      // every page and workspace, so it is planned once and never grows.
+      const page = `{${groupIds.slice(start, start + pageSize).join(",")}}`;
+      const rows = await withRlsContext(
+        db,
+        { accountId, workspaceId },
+        async (scoped) =>
+          await rawRows<{ last_activity_at: Date | string | null }>(
+            scoped,
+            sql`
             select max(greatest(
               holder.last_heartbeat_at,
               browser.controller_heartbeat_at, browser.last_used_at,
@@ -68,23 +92,21 @@ export async function countInteractionOnlyWarmLeasesByIdle(
               and computer.workspace_id = lease.workspace_id
             where lease.account_id = ${accountId}
               and lease.workspace_id = ${workspaceId}
-              and lease.sandbox_group_id in ${sql`(${sql.join(
-                groupIds.map((id) => sql`${id}`),
-                sql`, `,
-              )})`}
+              and lease.sandbox_group_id = any(${page}::uuid[])
               and lease.liveness = 'warm'
             group by lease.id
             having bool_and(holder.kind = 'interaction')
           `,
-        ),
-      undefined,
-      "none",
-    );
-    for (const row of rows) {
-      const last = row.last_activity_at ? new Date(row.last_activity_at).getTime() : Number.NaN;
-      counts[
-        interactionOnlyIdleBucket(Number.isFinite(last) ? Math.max(0, nowMs - last) : Infinity)
-      ] += 1;
+          ),
+        undefined,
+        "none",
+      );
+      for (const row of rows) {
+        const last = row.last_activity_at ? new Date(row.last_activity_at).getTime() : Number.NaN;
+        counts[
+          interactionOnlyIdleBucket(Number.isFinite(last) ? Math.max(0, nowMs - last) : Infinity)
+        ] += 1;
+      }
     }
   }
   return counts;

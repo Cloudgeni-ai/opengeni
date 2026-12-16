@@ -184,6 +184,31 @@ describe("newest model versions only", () => {
     );
   });
 
+  test("keeps a saved alias visible as its model while the choice is an unsaved draft", () => {
+    const rows = projectPickerRows(
+      t,
+      [
+        model("codex/gpt-6.2-sol", "GPT-6.2 Sol", { aliases: ["codex/gpt-6.1-sol"] }),
+        model("codex/gpt-6.3-sol", "GPT-6.3 Sol", { newerVersionOf: ["codex/gpt-6.2-sol"] }),
+      ],
+      { newestModelVersionsOnly: true },
+    );
+    const view = modelPickerMenuView(
+      t,
+      {
+        rows,
+        model: "codex/gpt-6.3-sol",
+        keepVisible: ["codex/gpt-6.1-sol"],
+        effort: "medium",
+        latencyMode: "standard",
+      },
+      "",
+    );
+    expect(view.groups.flatMap((group) => group.rows.map((row) => row.id))).toContain(
+      "codex/gpt-6.2-sol",
+    );
+  });
+
   test("a model never hides itself", () => {
     const selfListed = [
       model("codex/gpt-6-terra", "GPT-6 Terra", { newerVersionOf: ["codex/gpt-6-terra"] }),

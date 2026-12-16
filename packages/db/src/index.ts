@@ -1,3 +1,4 @@
+export * from "./orchestrator-jobs";
 export * from "./billing-credit-notifications";
 export {
   agentRepositoriesToAttach,
@@ -7,9 +8,16 @@ export {
   withAgentRepositoryResources,
 } from "./agent-session-repositories";
 export * from "./account-denial";
+export {
+  approvalReviewTitles,
+  readableApprovalToolName,
+  sessionInputWaitReason,
+} from "./session-input-wait-reason";
+import { sessionInputWaitFacts } from "./session-input-wait-reason";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
+import { withoutRepeatedTurnFinalAnswersTx } from "./session-turn-final-answer";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -70,6 +78,11 @@ import {
   syncGitHubEventRoutes,
   wakeScheduledTaskEventSubscriptions,
 } from "./event-triggers";
+import { enqueueScheduledTaskScheduleReconciliation } from "./scheduled-task-lifecycle";
+import {
+  ObsoleteScheduledTaskFire,
+  requireCurrentScheduledTaskClock,
+} from "./scheduled-task-fire-state";
 export {
   listExhaustedScheduledTasks,
   retireExhaustedScheduledTask,
@@ -77,6 +90,8 @@ export {
   enqueueScheduledTaskScheduleReconciliation,
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
+  pendingScheduledTaskScheduleReconciliationId,
+  discardScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
 export * from "./scheduled-task-run-summaries";
@@ -291,7 +306,11 @@ import {
   type ModelAllowlist,
 } from "@opengeni/contracts";
 import { workspaceModelAllowlists } from "./workspace-model-allowlists";
-import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
+import {
+  API_CREDITS_REQUIRED_MESSAGE,
+  grantManagesWorkspaceMembers,
+  WORKSPACE_OWNER_PERMISSIONS,
+} from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
 import {
   agentRepositoriesToAttach,
@@ -424,6 +443,7 @@ import {
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
+import { isRetiredSandboxBackend } from "@opengeni/contracts";
 import {
   SessionLinkList as SessionLinkListSchema,
   SessionLink as SessionLinkSchema,
@@ -788,7 +808,9 @@ export {
 } from "./scheduled-task-start-pacing";
 export {
   claimScheduledTaskFire,
+  ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,
+  readScheduledTaskClockRevision,
   SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
   type ScheduledTaskFireClaim,
 } from "./scheduled-task-fire-state";
@@ -1180,6 +1202,7 @@ import {
   OPENGENI_SANDBOX_PROVIDER_INSTANCE_ID_FIELD,
   SANDBOX_PROVIDER_INSTANCE_ID_FIELDS_BY_BACKEND,
   parseWorkspaceArchiveDescriptor,
+  parseWorkspaceArchiveObjectKey,
   parseWorkspaceArchiveObjectRef,
   validateWorkspaceArchiveObjectRef,
   workspaceArchivePayloadPresent,
@@ -1601,6 +1624,16 @@ export * from "./capacity-wait-attention";
 export * from "./capacity-wait-release";
 export * from "./session-queue-commands";
 export { WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT } from "./machine-owner-wait";
+export {
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_MODEL_CONTEXT,
+  TURN_ADDITION_TARGET_METADATA_KEY,
+} from "./turn-additions";
+import {
+  pendingTurnAdditions,
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_MODEL_CONTEXT,
+} from "./turn-additions";
 export * from "./session-realtime";
 export * from "./session-realtime-context";
 export * from "./session-realtime-ledger";
@@ -1773,6 +1806,9 @@ import {
 export {
   createDb,
   sessionListChangesFor,
+  databaseListenConnectionFor,
+  dedicatedDatabasePoolFor,
+  type DatabaseListenConnection,
   databasePoolOptions,
   databaseReconnectBackoffSeconds,
   DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS,
@@ -1781,6 +1817,7 @@ export {
   warmDatabaseConnectionIntervalMs,
   defaultDatabasePreparedStatements,
   isTransactionHandle,
+  prewarmDatabaseConnections,
   registerDbBinding,
   retrySessionActivityRls,
   rlsContextForWorkspace,
@@ -4251,6 +4288,11 @@ export class WorkspaceMemberManagementError extends Error {
  * The SECURITY DEFINER candidate check runs after the fence is held, so a
  * concurrent lifecycle transition cannot invalidate authority between the
  * check and the membership write.
+ *
+ * Changing your own grant is refused unless `selfAsOrganizationAdministrator`
+ * is set and the actor is, under that same fence, an active owner or admin of
+ * the organization (`changesOwnWorkspaceAccess`). The last member who manages
+ * people stays one either way.
  */
 export async function upsertWorkspaceMemberAsWorkspaceManager(
   db: Database,
@@ -4260,6 +4302,7 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     actorSubjectId: string;
     targetSubjectId: string;
     mode: "add" | "update";
+    selfAsOrganizationAdministrator?: boolean;
     subjectLabel?: string;
     role: string;
     permissions: Permission[];
@@ -4274,7 +4317,20 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     );
     await assertWorkspaceMemberManagementCandidate(tx, input);
     if (input.targetSubjectId === input.actorSubjectId) {
-      throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_SELF_UPDATE");
+      if (input.mode !== "update" || !input.selfAsOrganizationAdministrator) {
+        throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_SELF_UPDATE");
+      }
+      // Re-derives the organization role under the fence held above (42501
+      // when it was lost in the meantime).
+      await withOrganizationSharedWorkspaceAdministration(
+        tx,
+        {
+          organizationId: input.accountId,
+          workspaceId: input.workspaceId,
+          actorSubjectId: input.actorSubjectId,
+        },
+        async () => undefined,
+      );
     }
     if (!input.targetSubjectId.startsWith("user:")) {
       throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_NOT_FOUND");
@@ -4296,10 +4352,8 @@ export async function upsertWorkspaceMemberAsWorkspaceManager(
     if (input.mode === "update" && !target) {
       throw new WorkspaceMemberManagementError("WORKSPACE_MEMBER_NOT_FOUND");
     }
-    const administers = (permissions: unknown): boolean => {
-      const normalized = normalizeWorkspaceMembershipPermissions(permissions);
-      return normalized.includes("workspace:admin") || normalized.includes("members:manage");
-    };
+    const administers = (permissions: unknown): boolean =>
+      grantManagesWorkspaceMembers(normalizeWorkspaceMembershipPermissions(permissions));
     if (
       target &&
       administers(target.permissions) &&
@@ -8556,6 +8610,8 @@ export type CreateScheduledTaskInput = {
 };
 
 export type UpdateScheduledTaskInput = Partial<{
+  /** The explicit access refresh never synchronizes a Temporal schedule. */
+  accessRefreshOnly: true;
   name: string;
   vaultPolicy: import("@opengeni/contracts").VaultPolicy;
   status: ScheduledTaskStatus;
@@ -22222,6 +22278,7 @@ export async function createScheduledTask(
       ]);
 
       await input.captureLinkAuthority?.(scopedDb, mapScheduledTask(row));
+      await enqueueScheduledTaskScheduleReconciliation(scopedDb, row.workspaceId, row.id);
       return mapScheduledTask(row);
     },
   );
@@ -22623,7 +22680,17 @@ export async function updateScheduledTask(
         mapped,
         input.clonePersonalResourceAuthorityFromRevision ?? previousLinkRevision.authorityRevision,
       );
-
+    // Every save, including a prompt-only edit or compensation, has its own
+    // receipt. Access-only refreshes never write Temporal fields.
+    if (
+      !input.accessRefreshOnly ||
+      input.name !== undefined ||
+      input.schedule !== undefined ||
+      input.status !== undefined ||
+      input.overlapPolicy !== undefined
+    ) {
+      await enqueueScheduledTaskScheduleReconciliation(scopedDb, workspaceId, taskId);
+    }
     return mapped;
   });
 }
@@ -22649,6 +22716,37 @@ export async function getScheduledTask(
   });
 }
 
+/** Read the exact clock and pending write with its task in one MVCC snapshot. */
+export async function getScheduledTaskForTemporalSync(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+) {
+  return withWorkspaceRls(db, workspaceId, async (tx) => {
+    const task = schema.scheduledTasks;
+    const pending = schema.scheduledTaskScheduleOutbox;
+    const [row] = await tx
+      .select({
+        task,
+        receiptId: pending.id,
+        clockRevision: sql<number>`coalesce((select clock_revision from scheduled_task_fire_state
+        where task_id = ${task.id}), 0)`,
+      })
+      .from(task)
+      .leftJoin(pending, eq(pending.taskId, task.id))
+      .where(and(eq(task.workspaceId, workspaceId), eq(task.id, taskId)))
+      .limit(1);
+    return row
+      ? {
+          task: mapScheduledTask(row.task),
+          deleted: row.task.deletedAt !== null,
+          clockRevision: row.clockRevision,
+          receiptId: row.receiptId,
+        }
+      : null;
+  });
+}
+
 /** Internal delete-recovery lookup; public list/get surfaces hide tombstones. */
 export async function getScheduledTaskIncludingDeleted(
   db: Database,
@@ -22670,6 +22768,37 @@ export async function getScheduledTaskIncludingDeleted(
       ? {
           ...mapScheduledTask(row),
           deletedAt: row.deletedAt?.toISOString() ?? null,
+        }
+      : null;
+  });
+}
+
+/**
+ * `getScheduledTaskIncludingDeleted` with the task's clock revision read in
+ * the same statement, so the revision is the one of the schedule read: a
+ * timing edit raises both in one transaction.
+ */
+export async function getScheduledTaskWithClockIncludingDeleted(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<(ScheduledTask & { deletedAt: string | null; clockRevision: number }) | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const task = schema.scheduledTasks;
+    const [row] = await scopedDb
+      .select({
+        task,
+        clockRevision: sql<number>`coalesce((select clock_revision from scheduled_task_fire_state
+        where task_id = ${task.id}), 0)`,
+      })
+      .from(task)
+      .where(and(eq(task.workspaceId, workspaceId), eq(task.id, taskId)))
+      .limit(1);
+    return row
+      ? {
+          ...mapScheduledTask(row.task),
+          deletedAt: row.task.deletedAt?.toISOString() ?? null,
+          clockRevision: Number(row.clockRevision),
         }
       : null;
   });
@@ -23496,6 +23625,7 @@ export async function recordScheduledTaskAdmissionFailure(
     taskId: string;
     taskAuthorityRevision: number;
     taskExecutionDigest: string;
+    clockRevision?: number;
     triggerType: ScheduledTaskTriggerType;
     producerKey: string;
     scheduledAt?: Date | null;
@@ -23537,6 +23667,7 @@ export async function recordScheduledTaskAdmissionFailure(
     };
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
+    await requireCurrentScheduledTaskClock(tx, task.id, input.clockRevision);
     if (
       task.status !== "active" ||
       task.deletedAt ||
@@ -23593,6 +23724,7 @@ export type ScheduledTaskAdmissionRefusalReason =
 export const SCHEDULED_TASK_DISPATCH_EXHAUSTED = "scheduled_dispatch_exhausted";
 
 type ScheduledTaskRefusalIdentity = {
+  clockRevision?: number;
   workspaceId: string;
   taskId: string;
   producerKey: string;
@@ -23679,6 +23811,7 @@ export async function recordScheduledTaskAdmissionRefusal(
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
     if (dispatchExhausted && (task.status !== "active" || task.deletedAt)) return null;
+    await requireCurrentScheduledTaskClock(tx, task.id, input.clockRevision);
     if (
       !dispatchExhausted &&
       (task.status !== "active" ||
@@ -23726,6 +23859,7 @@ export async function createScheduledTaskRun(
   db: Database,
   input: {
     runId?: string;
+    clockRevision?: number;
     workspaceId: string;
     taskId: string;
     /** Exact task snapshot read by the dispatching worker. */
@@ -23886,6 +24020,12 @@ export async function createScheduledTaskRun(
             ${JSON.stringify(acceptedExecutionSnapshot)}::jsonb
           ) as id`,
         );
+        // SQL admission takes the task lock and checks the execution digest.
+        // Check the clock in its transaction, with a fresh post-lock snapshot,
+        // before any usage, session or handoff. A mismatch rolls back the run.
+        // Do not take the lock earlier: a competing cold producer must still be
+        // able to bind a reusable session before this snapshot is submitted.
+        await requireCurrentScheduledTaskClock(scopedDb, taskRow.id, input.clockRevision);
         if (created) {
           [inserted] = await scopedDb
             .select()
@@ -23894,6 +24034,17 @@ export async function createScheduledTaskRun(
             .limit(1);
         }
       } else {
+        // Direct inserts (including App sync) have no SQL admission routine.
+        if (input.clockRevision !== undefined) {
+          const [locked] = await scopedDb
+            .select({ id: schema.scheduledTasks.id })
+            .from(schema.scheduledTasks)
+            .where(taskFilter)
+            .for("update")
+            .limit(1);
+          if (!locked) throw new ObsoleteScheduledTaskFire();
+          await requireCurrentScheduledTaskClock(scopedDb, locked.id, input.clockRevision);
+        }
         [inserted] = input.producerKey
           ? await scopedDb
               .insert(schema.scheduledTaskRuns)
@@ -38055,10 +38206,11 @@ async function withCurrentSessionInputWait<Row extends SessionRow>(
 
 /**
  * Who each chat waits on now. An open question or approval waits on the
- * person its turn works for; otherwise the agent's own `set_waiting_on` holds
- * while the chat is idle and the turn that said it is still its latest, so a
- * reply, an approval or the agent continuing clears it without a write. Two
- * bounded queries, only for rows that could be waiting.
+ * person its turn works for, with what its card asks of them as the reason;
+ * otherwise the agent's own `set_waiting_on` holds while the chat is idle and
+ * the turn that said it is still its latest, so a reply, an approval or the
+ * agent continuing clears it without a write. Two bounded queries, only for
+ * rows that could be waiting.
  */
 async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   db: Database,
@@ -38074,22 +38226,7 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   if (inputTurnIds.length === 0 && agentCandidates.length === 0) {
     return rows.map((row) => ({ ...row, currentWaitingOn: null }));
   }
-  const initiators = new Map<string, string | null>();
-  if (inputTurnIds.length > 0) {
-    const turns = await db
-      .select({
-        id: schema.sessionTurns.id,
-        subjectId: schema.sessionTurns.initiatingHumanSubjectId,
-      })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          anyOf(schema.sessionTurns.id, [...new Set(inputTurnIds)]),
-        ),
-      );
-    for (const turn of turns) initiators.set(turn.id, turn.subjectId ?? null);
-  }
+  const inputWaits = await sessionInputWaitFacts(db, workspaceId, inputTurnIds);
   const latestTurnBySession = new Map<string, string>();
   if (agentCandidates.length > 0) {
     const latest = db
@@ -38122,26 +38259,35 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   return rows.map((row) => ({
     ...row,
     currentWaitingOn: currentSessionWaitingOn(row, {
-      initiatorSubjectId: row.activeTurnId ? (initiators.get(row.activeTurnId) ?? null) : null,
+      initiatorSubjectId: row.activeTurnId
+        ? (inputWaits.get(row.activeTurnId)?.subjectId ?? null)
+        : null,
       latestTurnId: latestTurnBySession.get(row.id) ?? null,
+      inputReason: row.activeTurnId ? (inputWaits.get(row.activeTurnId)?.reason ?? null) : null,
     }),
   }));
 }
 
 /**
- * Who one chat waits on, from its row and two facts read for it: the subject
- * its active turn works for and its latest turn. Exported for tests.
+ * Who one chat waits on, from its row and the facts read for it: the subject
+ * its active turn works for, what that turn's open card asks of them, and its
+ * latest turn. Exported for tests.
  */
 export function currentSessionWaitingOn(
   row: Pick<SessionRow, "status" | "activeTurnId" | "waitingOn" | "updatedAt">,
-  facts: { initiatorSubjectId: string | null; latestTurnId: string | null },
+  facts: {
+    initiatorSubjectId: string | null;
+    latestTurnId: string | null;
+    /** What the open approval or question asks, from its card; null when unknown. */
+    inputReason?: string | null | undefined;
+  },
 ): SessionWaitingOn | null {
   if (row.status === "requires_action" && row.activeTurnId) {
     return {
       source: "input",
       person: null,
       subjectId: facts.initiatorSubjectId,
-      reason: null,
+      reason: facts.inputReason ?? null,
       since: row.updatedAt.toISOString(),
     };
   }
@@ -38681,6 +38827,30 @@ export async function sessionTreeStatsForSessions(
       `Session tree stats projection exceeds ${SESSION_TREE_STATS_MAX_ROOTS} roots`,
     );
   }
+  // Most chats have no sub-chats, and a root without a child (no session
+  // names it as parent) has empty stats: every count below reads only
+  // descendants. The stats statement costs about 100 ms to plan without row
+  // security and several times that with it, against well under a
+  // millisecond to run, and the plan cache keeps re-planning it for a single
+  // root. One child probe per root through sessions_parent_idx (planned in
+  // well under a millisecond) leaves it only for roots that have children.
+  // A root on a legacy parent cycle has a child (the cycle's edge back to it)
+  // and keeps the full statement, which reports it as truncated. Callers read
+  // a missing root as empty.
+  const parentRows = await rawRows<{ id: string }>(
+    db,
+    sql`
+      select listed.id
+      from unnest(${new Param(uniqueRootIds)}::uuid[]) as listed(id)
+      where exists (
+        select 1 from ${schema.sessions} child
+        where child.workspace_id = ${workspaceId}
+          and child.parent_session_id = listed.id
+      )
+    `,
+  );
+  if (parentRows.length === 0) return new Map();
+  const parentRootIds = parentRows.map((row) => row.id);
   const rows = await rawRows<SessionTreeStatsRow>(
     db,
     sql`
@@ -38758,6 +38928,7 @@ export async function sessionTreeStatsForSessions(
           input_wait_until,
           input_wait_turn_id,
           awaiting_connection_since,
+          admission_blocked,
           last_sequence,
           effective_pause_revision,
           depth
@@ -38770,6 +38941,7 @@ export async function sessionTreeStatsForSessions(
             root.input_wait_until,
             root.input_wait_turn_id,
             root.awaiting_connection_since,
+            root.admission_block is not null,
             root_cursor.last_meaningful_sequence,
             greatest(
               case
@@ -38800,6 +38972,7 @@ export async function sessionTreeStatsForSessions(
             child.input_wait_until,
             child.input_wait_turn_id,
             child.awaiting_connection_since,
+            child.admission_block is not null,
             child_cursor.last_meaningful_sequence,
             greatest(
               case
@@ -38834,7 +39007,7 @@ export async function sessionTreeStatsForSessions(
           -- PostgreSQL evaluates the recursive producer only as far as this
           -- unsorted LIMIT is consumed. One extra descendant is lookahead.
           select id, parent_session_id, status, active_turn_id, input_wait_until,
-            input_wait_turn_id, awaiting_connection_since, last_sequence,
+            input_wait_turn_id, awaiting_connection_since, admission_blocked, last_sequence,
             effective_pause_revision, depth
           from descendants
           limit ${SESSION_TREE_STATS_MAX_DESCENDANTS + 2}
@@ -38869,7 +39042,9 @@ export async function sessionTreeStatsForSessions(
                 sql`numbered.id`,
                 sql`numbered.parent_session_id`,
               )} else false end as failure_handled,
-            case when numbered.status = 'requires_action' then not ${sessionQuestionsWithAgentSql(
+            -- An admission block reads as Stuck with its own Retry, not as a
+            -- question for the person (the client's awaitsPerson).
+            case when numbered.status = 'requires_action' and not numbered.admission_blocked then not ${sessionQuestionsWithAgentSql(
               workspaceId,
               sql`numbered.id`,
             )} else false end as awaits_person
@@ -38920,12 +39095,15 @@ export async function sessionTreeStatsForSessions(
               or ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
           )::int as "attentionDescendants",
           count(*) filter (where effective_pause_revision is not null)::int as "pausedDescendants",
+          -- A prompt an admission block holds under Pause is paused work, as
+          -- sessionActivity() reads it.
           count(*) filter (
             where effective_pause_revision is not null
-              and status not in ('requires_action', 'cancelled', 'failed')
+              and status not in ('cancelled', 'failed')
+              and (status <> 'requires_action' or admission_blocked)
               and (
                 active_turn_id is not null
-                or status in ('running', 'recovering', 'queued', 'waiting_capacity')
+                or status in ('running', 'recovering', 'queued', 'waiting_capacity', 'requires_action')
               )
           )::int as "pausedWorkDescendants",
           count(*) filter (where status = 'failed')::int as "failedDescendants",
@@ -38982,7 +39160,7 @@ export async function sessionTreeStatsForSessions(
         from counted
       ) stats
       where root.workspace_id = ${workspaceId}
-        and ${anyOf(sql`root.id`, uniqueRootIds, "uuid")}
+        and ${anyOf(sql`root.id`, parentRootIds, "uuid")}
     `,
   );
   return new Map(
@@ -39128,12 +39306,17 @@ function sessionRelatedListScope(scope: SessionAuthorizationListScope | undefine
   return sessionAuthorizationRootScopeFilter(scope, false);
 }
 
-/** Exact target grants never imply visibility of relatives. */
+/**
+ * Exact target grants never imply visibility of relatives. A chat an
+ * admission block holds reads as Stuck with its own Retry, not as a question
+ * for the person (the client's awaitsPerson).
+ */
 function sessionNeedsYouSql(scope: SessionAuthorizationListScope | undefined): SQL {
   return sql`(
     ${schema.sessions.status} = 'failed'
     or (
       ${schema.sessions.status} = 'requires_action'
+      and ${schema.sessions.admissionBlock} is null
       and not ${sessionQuestionsWithAgentSql(sql`${schema.sessions.workspaceId}`, sql`${schema.sessions.id}`)}
     )
     or ${sessionAwaitsConnectionSql(schema.sessions.status, schema.sessions.awaitingConnectionSince)}
@@ -39141,18 +39324,21 @@ function sessionNeedsYouSql(scope: SessionAuthorizationListScope | undefined): S
       ${schema.sessions.parentSessionId} is null
       and ${sessionRelatedListScope(scope)}
       and exists (
-        with recursive attention_tree(id, status, awaiting_connection_since) as (
-          select child.id, child.status, child.awaiting_connection_since
+        with recursive attention_tree(id, status, awaiting_connection_since, admission_blocked) as (
+          select child.id, child.status, child.awaiting_connection_since,
+            child.admission_block is not null
           from ${schema.sessions} child
           where child.workspace_id = ${schema.sessions.workspaceId}
             and child.parent_session_id = ${schema.sessions.id}
           union
-          select child.id, child.status, child.awaiting_connection_since from attention_tree parent
+          select child.id, child.status, child.awaiting_connection_since,
+            child.admission_block is not null
+          from attention_tree parent
           join ${schema.sessions} child on child.parent_session_id = parent.id
           where child.workspace_id = ${schema.sessions.workspaceId}
         )
         select 1 from attention_tree
-        where (status = 'requires_action'
+        where (status = 'requires_action' and not admission_blocked
             and not ${sessionQuestionsWithAgentSql(sql`${schema.sessions.workspaceId}`, sql`attention_tree.id`)})
           or ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
       )
@@ -39300,7 +39486,9 @@ async function sessionListTotalsInScope(
         ${schema.sessions.inputWaitUntil} as input_wait_until,
         ${schema.sessions.inputWaitTurnId} as input_wait_turn_id,
         ${schema.sessions.awaitingConnectionSince} as awaiting_connection_since,
+        ${schema.sessions.admissionBlock} is not null as admission_blocked,
         ${schema.sessions.siteId} as site_id,
+        ${schema.sessions.scheduledTaskId} as scheduled_task_id,
         ${schema.sessions.siteAccessRootId} is not null as site_conversation,
         ${schema.sessions.createdAt} as created_at,
         ${schema.sessions.metadata}->'_opengeniSiteOrigin'->>'title' as origin_title,
@@ -39321,6 +39509,7 @@ async function sessionListTotalsInScope(
       -- multiply base-table or personal-state scans.
       select child.id, child.parent_session_id, child.account_id, child.status, child.active_turn_id,
         child.input_wait_until, child.input_wait_turn_id, child.awaiting_connection_since,
+        child.admission_block is not null as admission_blocked,
         child.subtree_run_override_revision,
         child.direct_control_state, child.direct_pause_revision,
         coalesce(personal.pinned, false) as pinned,
@@ -39334,11 +39523,11 @@ async function sessionListTotalsInScope(
       where child.workspace_id = ${workspaceId} and child.parent_session_id is not null
         and exists (select 1 from roots root where root.related and root.id = child.root_session_id)
     ), nodes(root_id, channel_id, id, parent_session_id, account_id, status, active_turn_id,
-        input_wait_until, input_wait_turn_id, awaiting_connection_since, pause_revision,
-        pinned_path, related, acknowledged_sequence, actively_working) as (
+        input_wait_until, input_wait_turn_id, awaiting_connection_since, admission_blocked,
+        pause_revision, pinned_path, related, acknowledged_sequence, actively_working) as (
       select root.id, root.channel_id, root.id, null::uuid, root.account_id, root.status,
         root.active_turn_id, root.input_wait_until, root.input_wait_turn_id,
-        root.awaiting_connection_since,
+        root.awaiting_connection_since, root.admission_blocked,
         greatest(
           case when control.workspace_state = 'paused' and
             (root.subtree_run_override_revision is null or
@@ -39353,7 +39542,7 @@ async function sessionListTotalsInScope(
       select parent.root_id, parent.channel_id, child.id, child.parent_session_id,
         child.account_id, child.status,
         child.active_turn_id, child.input_wait_until, child.input_wait_turn_id,
-        child.awaiting_connection_since,
+        child.awaiting_connection_since, child.admission_blocked,
         greatest(
           case when child.subtree_run_override_revision is null or
               child.subtree_run_override_revision <= parent.pause_revision
@@ -39367,12 +39556,13 @@ async function sessionListTotalsInScope(
       where parent.related
     ), attention_roots as (
       select root_id, bool_or(case when status = 'requires_action'
-        then not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
+        then not admission_blocked and not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
         else ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)} end) as attention
       from nodes group by root_id
     ), root_attention as materialized (
       select root.id, not root.archived and (
-        root.status in ('requires_action', 'failed')
+        root.status = 'failed'
+        or (root.status = 'requires_action' and not root.admission_blocked)
         or ${sessionAwaitsConnectionSql(sql`root.status`, sql`root.awaiting_connection_since`)}
         or coalesce(attention.attention, false)
       ) as needs_you
@@ -39382,6 +39572,7 @@ async function sessionListTotalsInScope(
         root.site_conversation as root_site_conversation, root.site_id as root_site_id,
         root.created_at as root_created_at,
         root.origin_title as root_origin_title,
+        root.scheduled_task_id as root_scheduled_task_id,
         cursor.last_meaningful_sequence > nodes.acknowledged_sequence as unread,
         -- Probed only for unread failures, the only ones it changes.
         case when nodes.status = 'failed'
@@ -39399,7 +39590,7 @@ async function sessionListTotalsInScope(
         ) when ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
           then nodes.awaiting_connection_since end as attention_since,
         case when nodes.status = 'requires_action'
-          then not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
+          then not nodes.admission_blocked and not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
           else ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
           end as needs_person,
         nodes.status = 'idle' and nodes.active_turn_id is null
@@ -39440,6 +39631,16 @@ async function sessionListTotalsInScope(
         }
     ), grouped as (
       select channel_id as "channelId", count(*)::int as total,
+        -- Top-level chats alone: the rows a project's own page lists.
+        count(*) filter (where parent_session_id is null)::int as chats,
+        -- A page that folds automation runs lists each automation's runs as
+        -- one row: those rows, counted only for such a read.
+        ${
+          options.scheduledRuns === "group"
+            ? sql`count(distinct coalesce('runs:' || root_scheduled_task_id, id::text))
+                filter (where parent_session_id is null)::int as "foldedChats",`
+            : sql``
+        }
         count(*) filter (where needs_person)::int as attention,
         min(attention_since) filter (where needs_person) as "attentionSince",
         count(*) filter (where status = 'failed' and unread and not failure_handled)::int as failed,
@@ -40002,6 +40203,9 @@ function scheduledRunFoldPage(input: {
  * runs themselves: each automation's first matching run in `order`, kept when
  * `withinPage` admits it (runs are in page order, so an automation whose first
  * matching run lies beyond the page has none within it).
+ * The `sessions` run check repeats the source's (the cursor copies it) so a
+ * project page can find its runs on `sessions_channel_scheduled_task_idx`
+ * instead of reading every chat in the project.
  */
 function scheduledRunMatchingHeads(input: {
   workspaceId: string;
@@ -40015,6 +40219,7 @@ function scheduledRunMatchingHeads(input: {
     from ${input.source.from}
     where ${input.source.workspaceId} = ${input.workspaceId}::uuid
       and ${input.source.taskId} is not null
+      and ${sessionScheduledTaskIdSql} is not null
       and ${input.matching}
       and ${input.withinPage}
     order by ${input.source.taskId}, ${sql.join([...input.order], sql`, `)}`;
@@ -41058,6 +41263,9 @@ async function readSessionListForSubject(
         // over all of them. A date window keeps the walk: a recent one ("from")
         // matches the newest runs, which the walk reaches first, and an upper
         // bound ("before") skips the newer runs inside the run index.
+        // A project page is one of these: few runs are filed in a project, so
+        // a walk would step over every automation's runs to find none of them.
+        // Chats outside any project (`channelId: null`) keep the walk.
         const foldSelective = Boolean(
           options.mineOnly ||
           options.needsYouOnly ||
@@ -41066,6 +41274,7 @@ async function readSessionListForSubject(
           options.sessionIds ||
           options.originSiteId ||
           options.siteAccessId ||
+          (options.channelId !== undefined && options.channelId !== null) ||
           // A scoped caller sees few runs: take heads from those, not from
           // every automation row security lets the walk visit.
           options.authorizationScope?.kind === "scoped" ||
@@ -51091,6 +51300,180 @@ export async function hasPendingSteerForTurn(
   );
 }
 
+/**
+ * Whether a message sent with `add_or_send` waits for this running turn's
+ * next model step (`turn-additions.ts`). Separate from the Steer read: a
+ * pending addition never cuts a model request short or replaces the turn.
+ * This unlocked read uses the same predicate as `absorbPendingTurnAdditions`,
+ * so a turn that finds one can take it in.
+ */
+export async function hasPendingTurnAdditionForTurn(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+): Promise<boolean> {
+  return await withSessionActivityRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => (await pendingTurnAdditions(scopedDb, input)).length > 0,
+  );
+}
+
+/**
+ * Take the messages waiting to be added to this running turn into its
+ * history, at a model-step boundary, under the exact attempt's write fence.
+ * Each message is appended after everything the turn already recorded (so
+ * the cached prompt prefix is unchanged) with `TURN_ADDITION_MODEL_CONTEXT`,
+ * and its own queued turn ends `superseded` with `targetTurnId` naming this
+ * turn: the same history rows and receipt a message merged into a turn at
+ * claim gets. The running turn is not touched. Returns how many were taken
+ * (0 when none waits any more or the attempt lost its fence) and the ids of
+ * the events written, for the caller to publish after the commit.
+ */
+export async function absorbPendingTurnAdditions(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    executionGeneration: number;
+    attemptId: string;
+  },
+): Promise<{ absorbed: number; fenced: boolean; eventIds: string[] }> {
+  return await retryRlsPersistence(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    { stage: "turn_addition_absorb", correlationId: input.attemptId },
+    async (tx) => {
+      const allowed = await lockTurnAttemptWriteFenceTx(tx, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        executionGeneration: input.executionGeneration,
+        attemptId: input.attemptId,
+      });
+      if (!allowed.allowed) return { absorbed: 0, fenced: true, eventIds: [] };
+      if (allowed.turn.status !== "running") return { absorbed: 0, fenced: false, eventIds: [] };
+      const session = allowed.session;
+      const carriers = await pendingTurnAdditions(tx, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        lock: true,
+      });
+      if (carriers.length === 0) return { absorbed: 0, fenced: false, eventIds: [] };
+      const [historyEnd] = await tx
+        .select({
+          maxPosition: sql<number | null>`max(${schema.sessionHistoryItems.position})`,
+        })
+        .from(schema.sessionHistoryItems)
+        .where(
+          and(
+            eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+            eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          ),
+        );
+      const firstPosition =
+        historyEnd?.maxPosition === null || historyEnd?.maxPosition === undefined
+          ? 0
+          : Math.floor(Number(historyEnd.maxPosition)) + 1;
+      const now = new Date();
+      await tx.insert(schema.sessionHistoryItems).values(
+        carriers.map((carrier, index) =>
+          withLosslessContentWriteVersion(
+            {
+              accountId: session.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              // The message's own turn owns its row, as for a message merged
+              // at claim, so forking at that message keeps working.
+              turnId: carrier.id,
+              position: firstPosition + index,
+              item: omitOutputOnlyHistoryItemFields(
+                durableUserHistoryItem(
+                  fromPostgresLosslessText(carrier.prompt, carrier.promptCodecVersion),
+                  [],
+                  TimelineAnnotations.parse(carrier.annotations),
+                  [TURN_ADDITION_MODEL_CONTEXT, carrier.modelContext?.trim()]
+                    .filter(Boolean)
+                    .join("\n\n"),
+                  // The running turn already carries the goal; repeating it
+                  // per message would only add tokens.
+                  undefined,
+                  // Acceptance time: the message keeps the moment it was sent.
+                  carrier.createdAt,
+                  humanTurnSenderLabel(carrier),
+                  messageTimeZoneFromTurnMetadata(carrier.metadata),
+                ),
+              ),
+            },
+            "item",
+            "itemCodecVersion",
+          ),
+        ),
+      );
+      await tx
+        .update(schema.sessionTurns)
+        .set({
+          status: "superseded",
+          version: sql`${schema.sessionTurns.version} + 1`,
+          finishedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessionTurns.workspaceId, input.workspaceId),
+            eq(schema.sessionTurns.sessionId, input.sessionId),
+            inArray(
+              schema.sessionTurns.id,
+              carriers.map((carrier) => carrier.id),
+            ),
+          ),
+        );
+      // The receipt of a message merged into another turn before it started
+      // (as at claim), so existing readers already show it in place.
+      const events: SessionEventInsertWithPayload[] = carriers.map((carrier, index) => ({
+        accountId: session.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: carrier.id,
+        sequence: session.lastSequence + index + 1,
+        type: "turn.superseded",
+        payload: {
+          reason: "steer",
+          targetTurnId: input.turnId,
+          beforeAttempt: true,
+          delivery: TURN_ADDITION_DELIVERY,
+        },
+        occurredAt: now,
+      }));
+      const inserted = await tx
+        .insert(schema.sessionEvents)
+        .values(withLosslessContentWriteVersion(events, "payload", "payloadCodecVersion"))
+        .returning({ id: schema.sessionEvents.id });
+      await tx
+        .update(schema.sessions)
+        .set({
+          queueVersion: session.queueVersion + 1,
+          lastSequence: session.lastSequence + events.length,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessions.workspaceId, input.workspaceId),
+            eq(schema.sessions.id, input.sessionId),
+          ),
+        );
+      return {
+        absorbed: carriers.length,
+        fenced: false,
+        eventIds: inserted.map((row) => row.id),
+      };
+    },
+  );
+}
+
 /** The single predicate for a Steer waiting for a running turn's next model step. */
 async function pendingSteerExists(
   db: Database,
@@ -51339,6 +51722,161 @@ export async function nextSessionHistoryPosition(
       );
     const max = row?.maxPosition;
     return max === null || max === undefined ? 0 : Math.floor(Number(max)) + 1;
+  });
+}
+
+/**
+ * The newest history items one turn recorded, oldest first: at most `limit`,
+ * of the given item `types` when set. Reads the turn's tail by position, so it
+ * stays cheap however long the session is.
+ */
+export async function getSessionTurnHistoryTail(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    limit: number;
+    types?: readonly string[];
+  },
+): Promise<Array<Record<string, unknown>>> {
+  return (await getSessionTurnHistoryPage(db, input)).map((row) => row.item);
+}
+
+/**
+ * Like `getSessionTurnHistoryTail`, with each item's position, and only items
+ * before `beforePosition` when set: page backwards through a turn's items by
+ * passing the oldest position of the previous page.
+ */
+export async function getSessionTurnHistoryPage(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    limit: number;
+    types?: readonly string[];
+    beforePosition?: number;
+  },
+): Promise<Array<{ position: number; item: Record<string, unknown> }>> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const rows = await scopedDb
+      .select({
+        position: schema.sessionHistoryItems.position,
+        item: schema.sessionHistoryItems.item,
+        itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+      })
+      .from(schema.sessionHistoryItems)
+      .where(
+        and(
+          eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+          eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          eq(schema.sessionHistoryItems.turnId, input.turnId),
+          ...(input.beforePosition === undefined
+            ? []
+            : [lt(schema.sessionHistoryItems.position, input.beforePosition)]),
+          ...(input.types
+            ? [
+                or(
+                  ...input.types.map(
+                    (type) => sql`${schema.sessionHistoryItems.item}->>'type' = ${type}`,
+                  ),
+                ),
+              ]
+            : []),
+        ),
+      )
+      .orderBy(desc(schema.sessionHistoryItems.position))
+      .limit(Math.max(0, Math.floor(input.limit)));
+    return rows.reverse().map((row) => ({
+      position: Number(row.position),
+      item: fromPostgresLosslessJson(row.item, row.itemCodecVersion) as Record<string, unknown>,
+    }));
+  });
+}
+
+/**
+ * How many of the session's newest finished turns other than `excludeTurnId`,
+ * in a row, sent an agent message whose `messageId` starts with
+ * `messageIdPrefix` and a colon. Reads at most `limit` turns, through the
+ * session_events (workspace, turn, type) index.
+ */
+export async function countLatestTurnsWithMessagePrefix(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    excludeTurnId: string;
+    messageIdPrefix: string;
+    limit: number;
+    /**
+     * Count only turns that finished after the session's goal was last set or
+     * resumed, so turns from before the current goal (or before a person
+     * resumed it) never count toward pausing it.
+     */
+    sinceGoalActivated?: boolean;
+  },
+): Promise<number> {
+  const limit = Math.max(0, Math.floor(input.limit));
+  if (limit === 0) return 0;
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    let finishedAfter: Date | null = null;
+    if (input.sinceGoalActivated) {
+      const [activation] = await scopedDb
+        .select({ createdAt: schema.sessionEvents.createdAt })
+        .from(schema.sessionEvents)
+        .where(
+          and(
+            eq(schema.sessionEvents.workspaceId, input.workspaceId),
+            eq(schema.sessionEvents.sessionId, input.sessionId),
+            inArray(schema.sessionEvents.type, ["goal.set", "goal.resumed"]),
+          ),
+        )
+        .orderBy(desc(schema.sessionEvents.sequence))
+        .limit(1);
+      // A goal with no activation on record (older rows): count every turn.
+      finishedAfter = activation?.createdAt ?? null;
+    }
+    const turns = await scopedDb
+      .select({ id: schema.sessionTurns.id })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, input.workspaceId),
+          eq(schema.sessionTurns.sessionId, input.sessionId),
+          ne(schema.sessionTurns.id, input.excludeTurnId),
+          sql`${schema.sessionTurns.finishedAt} is not null`,
+          ...(finishedAfter === null ? [] : [gt(schema.sessionTurns.finishedAt, finishedAfter)]),
+        ),
+      )
+      .orderBy(
+        desc(schema.sessionTurns.finishedAt),
+        desc(schema.sessionTurns.position),
+        desc(schema.sessionTurns.createdAt),
+      )
+      .limit(limit);
+    if (turns.length === 0) return 0;
+    const matched = await scopedDb
+      .selectDistinct({ turnId: schema.sessionEvents.turnId })
+      .from(schema.sessionEvents)
+      .where(
+        and(
+          eq(schema.sessionEvents.workspaceId, input.workspaceId),
+          inArray(
+            schema.sessionEvents.turnId,
+            turns.map((turn) => turn.id),
+          ),
+          eq(schema.sessionEvents.type, "agent.message.completed"),
+          sql`starts_with(${schema.sessionEvents.payload} ->> 'messageId', ${`${input.messageIdPrefix}:`})`,
+        ),
+      );
+    const ids = new Set(matched.map((row) => row.turnId));
+    let count = 0;
+    for (const turn of turns) {
+      if (!ids.has(turn.id)) break;
+      count += 1;
+    }
+    return count;
   });
 }
 
@@ -55962,6 +56500,21 @@ async function acquireLeaseOnce(
         }
 
         const liveness = row.liveness;
+        // Only the selected chat's turn creator owns a renewable warming
+        // lease and the durable Modal create intent. In particular, a viewer
+        // must not win this election or join an unpublished replacement.
+        if (portableSelectionId(row) !== null) {
+          const copy =
+            liveness === "cold" && kind === "turn" && backend === "modal"
+              ? await portableSelection(tx, row)
+              : null;
+          if (!copy || copy.sessionId !== subjectId)
+            return {
+              role: "blocked" as const,
+              code: "restore_degraded" as const,
+              lease: mapLeaseRow(row),
+            };
+        }
         // Existing browser control and suspension must remain possible after a
         // deployment changes the image for new boxes. Check under the lease lock
         // before any holder, re-arm, billing admission or cold-spawner election.
@@ -55978,6 +56531,31 @@ async function acquireLeaseOnce(
           };
         }
         const existingSnapshot = warmBillingSnapshot(row);
+        // A live box on a removed backend (OpenSandbox) can no longer be
+        // reached by this deployment. Hand it over like an image rotation:
+        // fence this arrival and expire the lease so the reaper settles it
+        // (its provider is missing) and the next arrival restores the saved
+        // /workspace on the current backend.
+        if (
+          row.backend !== backend &&
+          liveness !== "cold" &&
+          isRetiredSandboxBackend(row.backend)
+        ) {
+          const rotating = await tx.execute<LeaseRow>(sql`
+          update sandbox_leases set
+            rotation_requested_at = coalesce(rotation_requested_at, now()),
+            rotation_reason = coalesce(rotation_reason, 'operator'),
+            expires_at = least(expires_at, now()),
+            updated_at = now()
+          where id = ${row.id}
+          returning *
+        `);
+          return {
+            role: "fenced" as const,
+            reason: "rotation_in_progress" as const,
+            lease: mapLeaseRow(rotating[0] ?? row),
+          };
+        }
         // The accepted session route selects a replacement backend, not the
         // backend label of a box that was drained before a deployment move.
         // Never retarget an existing instance or an outcome-unknown create.
@@ -56715,6 +57293,7 @@ async function acquireLeaseOnce(
             // Missing/unverified archives and generation gaps need an explicit
             // recovery decision; never silently substitute an older archive.
             !canRevalidateCurrentWorkspaceArchive(row) &&
+            portableSelectionId(row) === null &&
             ((recovery.restore.status === "degraded" && recovery.restore.retryable !== true) ||
               recovery.restore.status === "unrecoverable") &&
             (await authorizedHistoricalArchiveGeneration(tx, row)) === null
@@ -56758,14 +57337,21 @@ async function acquireLeaseOnce(
                   planLimit.runningBoxesPerOrganization + 1e-9),
           );
           const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
-          const casRows = await tx.execute<{ id: string }>(sql`
-          update sandbox_leases set
-            liveness = 'warming',
-            backend = ${backend},
-            compute_unpaid = ${unpaidBox},
-            ${
-              input.warmBilling
-                ? sql`resume_state = coalesce(resume_state, '{}'::jsonb) ||
+          // Cold transitions can select the retained archive again, even after
+          // a failed empty create. Bind this election to the empty spawner's
+          // null identity, without dropping the archive or its failure verdict.
+          let warmingState =
+            freshWorkspaceRecoveryId !== null &&
+            recovery.restore.status !== "restoring" &&
+            recovery.restore.status !== "verifying" &&
+            (recovery.restore.selectedRevision !== null ||
+              recovery.restore.rematerializationId !== null)
+              ? sql`jsonb_set(resume_state, '{opengeniRecovery,restore}',
+                  (resume_state #> '{opengeniRecovery,restore}') ||
+                  '{"rematerializationId":null,"selectedRevision":null}'::jsonb)`
+              : undefined;
+          if (input.warmBilling) {
+            warmingState = sql`coalesce(${warmingState ?? sql`resume_state`}, '{}'::jsonb) ||
               jsonb_build_object('opengeniWarmBilling', ${JSON.stringify({
                 mode: warmPolicy.mode,
                 rateMicrosPerSecond: warmPolicy.rateMicrosPerSecond,
@@ -56773,9 +57359,14 @@ async function acquireLeaseOnce(
                 workspaceId,
                 attribution: await resolveAdmittedAttribution(),
                 ...(admittedLarge ? { sizeAdmitted: "large" } : {}),
-              })}::jsonb),`
-                : sql``
-            }
+              })}::jsonb)`;
+          }
+          const casRows = await tx.execute<{ id: string }>(sql`
+          update sandbox_leases set
+            liveness = 'warming',
+            backend = ${backend},
+            compute_unpaid = ${unpaidBox},
+            ${warmingState ? sql`resume_state = ${warmingState},` : sql``}
             ${image !== null ? sql`image = ${image},` : sql``}
             ${rigVersionId !== null ? sql`rig_version_id = ${rigVersionId},` : sql``}
             updated_at = now()
@@ -56800,7 +57391,8 @@ async function acquireLeaseOnce(
               ...mapLeaseRow(updated),
               historicalRecoveryAuthorized:
                 freshWorkspaceRecoveryId === null &&
-                (await authorizedHistoricalArchiveGeneration(tx, updated)) !== null,
+                (portableSelectionId(updated) !== null ||
+                  (await authorizedHistoricalArchiveGeneration(tx, updated)) !== null),
               ...(freshWorkspaceRecoveryId ? { freshWorkspaceRecoveryId } : {}),
             },
           };
@@ -57200,6 +57792,8 @@ export type BeginSandboxRematerializationResult =
   | {
       status: "started";
       lease: LeaseSnapshot;
+      /** Hydration input only. Never serialize this as the lease's managed archive. */
+      portableCopy?: PortableHydration;
       /** Null is the explicit compatibility path for a verified legacy archive
        * that predates the checkpoint ledger. Newly published native snapshots
        * always carry this exact provider-ownership receipt. */
@@ -57311,6 +57905,8 @@ export async function sessionEffectiveSandboxRecoveryBlocked(
   if (!row) return false;
   if ((row.public_recovery as Record<string, unknown> | null)?.status === "accepted") return true;
   if (row.liveness !== "cold") return false;
+  if (portableSelectionId(row) !== null)
+    return (await portableSelection(tx, row))?.sessionId !== session.id;
   // A failed turn may be explicitly retried into a system recovery lane: the
   // latest verified checkpoint, or a new empty workspace when none survived a
   // definitive loss. Retry itself restores and replays nothing; the next
@@ -57422,6 +58018,7 @@ async function currentWorkspaceRecoveryProjection(
   });
   if (row.liveness !== "cold" || row.instance_id !== null || Number(row.refcount) !== 0)
     return blocked("lease_not_quiescent");
+  if (portableSelectionId(row) !== null) return blocked("automatic_recovery_pending");
   if (row.archive_capture_id !== null || row.provider_create_attempt?.instanceId === null)
     return blocked("execution_unresolved");
   if (
@@ -57434,21 +58031,7 @@ async function currentWorkspaceRecoveryProjection(
     workspaceId: input.workspaceId,
     sandboxGroupId: row.sandbox_group_id,
   });
-  const blockers = await sandboxGroupRecoveryBlockersTx(tx, {
-    row,
-    sessionId: session.id,
-    attemptId: null,
-  });
-  const [queued] = await withCompleteSandboxGroupScope(tx, () =>
-    rawRows<{ present: boolean }>(
-      tx,
-      sql`select exists(select 1 from session_turns turn join sessions member on member.id = turn.session_id
-      where member.workspace_id = ${input.workspaceId} and member.sandbox_group_id = ${row.sandbox_group_id}
-        and turn.status in ('queued','running','recovering','requires_action','waiting_capacity')) as present`,
-    ),
-  );
-  if (blockers.lease || blockers.current || blockers.others || queued?.present)
-    return blocked("execution_unresolved");
+  if (!(await recoveryGroupIdle(tx, row, session.id))) return blocked("execution_unresolved");
   let controlsGroup = operator;
   if (!controlsGroup && input.canControlMember && members.length > 0) {
     controlsGroup = true;
@@ -57582,6 +58165,19 @@ async function withCompleteSandboxGroupScope<T>(tx: Database, fn: () => Promise<
   }
   await restore();
   return result;
+}
+
+async function recoveryGroupIdle(tx: Database, row: LeaseRow, sessionId: string) {
+  const blockers = await sandboxGroupRecoveryBlockersTx(tx, { row, sessionId, attemptId: null });
+  const [queued] = await withCompleteSandboxGroupScope(tx, () =>
+    rawRows<{ present: boolean }>(
+      tx,
+      sql`select exists(select 1 from session_turns turn join sessions member on member.id = turn.session_id
+      where member.workspace_id = ${row.workspace_id} and member.sandbox_group_id = ${row.sandbox_group_id}
+        and turn.status in ('queued','running','recovering','requires_action','waiting_capacity')) as present`,
+    ),
+  );
+  return !blockers.lease && !blockers.current && !blockers.others && queued?.present === false;
 }
 
 type SandboxGroupMember = { id: string; activeEpoch: number; authorityEpoch: number };
@@ -57875,6 +58471,8 @@ async function automaticRecoveryLaneTx(
   row: LeaseRow,
   session: typeof schema.sessions.$inferSelect,
 ): Promise<AutomaticRecoveryLane> {
+  if (portableSelectionId(row) !== null)
+    return { kind: "unavailable", reason: "authorization_pending" };
   if (
     session.sandboxGroupId !== row.sandbox_group_id ||
     (session.activeSandboxId !== null && session.activeSandboxId !== row.sandbox_group_id) ||
@@ -59231,6 +59829,474 @@ export async function getSandboxRecoveryDiscontinuity(
   });
 }
 
+// A copy made concurrently is evidence, not a managed save. The existing
+// historical pointer survives every cold reset (including the SQL reaper).
+// Tag it so neither a historical UUID nor an automatic decision can consume
+// it, even after a failed creation has advanced the epoch.
+const PORTABLE_SELECTION = "sandbox.portable_copy.selected";
+const PORTABLE_PREFIX = "portable:";
+function portableSelectionId(row: LeaseRow): string | null {
+  const value = row.resume_state?.opengeniHistoricalArchiveRecoveryId;
+  return typeof value === "string" && value.startsWith(PORTABLE_PREFIX)
+    ? value.slice(PORTABLE_PREFIX.length)
+    : null;
+}
+
+const portableDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+const portableScope = z.strictObject({
+  accountId: z.uuid(),
+  workspaceId: z.uuid(),
+  sessionId: z.uuid(),
+  subjectId: z.string().trim().min(1).max(512),
+});
+const portableDecision = portableScope.extend({
+  operationId: z.uuid(),
+  reason: z.string().trim().min(1).max(2000),
+  target: SandboxRecoveryTarget,
+  members: z
+    .array(
+      z.strictObject({
+        id: z.uuid(),
+        activeEpoch: z.int().nonnegative(),
+        authorityEpoch: z.int().positive(),
+      }),
+    )
+    .nonempty(),
+});
+const portableRequest = portableDecision.extend({
+  action: z.literal("select"),
+  acceptConcurrentGap: z.literal(true),
+  verifiedReadback: z.literal(true),
+  compatibleReaders: z.literal(true),
+  /** The exact pending automatic empty-workspace decision this selection
+   * replaces, from preview. Required while one is pending, absent otherwise. */
+  supersedesFreshWorkspaceOperationId: z.uuid().optional(),
+  source: z.strictObject({
+    leaseId: z.uuid(),
+    leaseEpoch: z.int().nonnegative(),
+    instanceId: z.string().min(1),
+    workspaceGeneration: z.int().nonnegative(),
+  }),
+  versionTokenSha256: portableDigest,
+  ref: z.strictObject({
+    schema: z.literal("sandbox_archive_object_v1"),
+    key: z.string(),
+    backend: z.enum(["azure-blob", "aws-s3", "s3-compatible", "gcs"]),
+    bytes: z.int().positive(),
+    sha256: portableDigest,
+  }),
+  descriptor: z.strictObject({
+    version: z.literal(1),
+    revision: z.string(),
+    capturedAt: z.iso.datetime(),
+    archiveSha256: portableDigest,
+    archiveBytes: z.int().positive(),
+    workspace: z.strictObject({
+      algorithm: z.literal("sha256"),
+      sha256: portableDigest,
+      entryCount: z.int().nonnegative(),
+      fileCount: z.int().nonnegative(),
+      totalFileBytes: z.int().nonnegative(),
+    }),
+  }),
+});
+const portableCommand = z.discriminatedUnion("action", [
+  portableRequest,
+  portableDecision.extend({
+    action: z.literal("withdraw"),
+    selectedOperationId: z.uuid(),
+    acceptResumeNormalRecovery: z.literal(true),
+  }),
+]);
+type PortableRequest = z.infer<typeof portableRequest>;
+type PortableHydration = Pick<
+  PortableRequest,
+  "operationId" | "ref" | "descriptor" | "versionTokenSha256"
+> & { lostInstanceId: string };
+
+function requirePortable(value: unknown): asserts value {
+  if (!value)
+    throw new SandboxRecoveryConflictError(
+      "Portable recovery evidence or target changed; preview again",
+    );
+}
+
+/** A pending empty-workspace decision the system made on its own, which an
+ * operator selection of a verified independent copy may replace before any
+ * empty box was published. Never a person's explicit decision. */
+async function supersedableFreshWorkspaceRecoveryTx(
+  tx: Database,
+  row: LeaseRow,
+): Promise<FreshWorkspaceRecoveryMarker | null> {
+  const marker = pendingFreshWorkspaceRecovery(row.resume_state);
+  if (!marker || marker.source === "explicit" || marker.abandonedRevision) return null;
+  if ((await freshWorkspaceAuthorizationTx(tx, row))?.operationId !== marker.operationId)
+    return null;
+  const [audit] = await tx
+    .select({ subjectId: schema.auditEvents.subjectId, metadata: schema.auditEvents.metadata })
+    .from(schema.auditEvents)
+    .where(
+      and(
+        eq(schema.auditEvents.id, marker.operationId),
+        eq(schema.auditEvents.accountId, row.account_id),
+        eq(schema.auditEvents.workspaceId, row.workspace_id),
+        eq(schema.auditEvents.targetId, row.sandbox_group_id),
+        eq(schema.auditEvents.action, FRESH_WORKSPACE_RECOVERY_ACTION),
+      ),
+    );
+  return audit?.subjectId === AUTOMATIC_SANDBOX_RECOVERY_SUBJECT &&
+    audit.metadata.reason !== "restore_abandoned"
+    ? marker
+    : null;
+}
+
+function withoutFreshWorkspaceRecovery(row: LeaseRow): LeaseRow {
+  const { [FRESH_WORKSPACE_RECOVERY_KEY]: _, ...resumeState } = row.resume_state ?? {};
+  return { ...row, resume_state: resumeState };
+}
+
+function matchesPortableSource(row: LeaseRow, request: PortableRequest): boolean {
+  const { source, target, descriptor, ref } = request;
+  const recovery = recoveryStateFromLeaseRow(row);
+  const loss = providerLossRecord(row.resume_state);
+  const prior = recovery.archive.current;
+  return (
+    row.account_id === request.accountId &&
+    row.workspace_id === request.workspaceId &&
+    row.backend === "modal" &&
+    (row.resume_backend_id ?? row.backend) === "modal" &&
+    row.id === target.leaseId &&
+    row.sandbox_group_id === target.sandboxGroupId &&
+    Number(row.lease_epoch) === target.leaseEpoch &&
+    Number(row.workspace_generation) === target.workspaceGeneration &&
+    target.archiveGeneration !== null &&
+    row.archive_generation !== null &&
+    Number(row.archive_generation) === target.archiveGeneration &&
+    target.archiveGeneration < target.workspaceGeneration &&
+    recovery.archive.status === "available" &&
+    prior?.version === 1 &&
+    prior.revision === target.revision &&
+    !currentWorkspaceArchiveWasAbandoned(row) &&
+    !row.current_checkpoint_artifact_id &&
+    !row.public_recovery &&
+    !recovery.continuity &&
+    !row.archive_capture_id &&
+    !row.archive_capture_concurrent_capture_id &&
+    !row.archive_tar_reader_id &&
+    !row.reaper_hold_id &&
+    !pendingFreshWorkspaceRecovery(row.resume_state) &&
+    !row.resume_state?.opengeniWorkspaceRecoveryRequest &&
+    automaticCheckpointMarker(row.resume_state)?.status !== "accepted" &&
+    loss?.leaseId === row.id &&
+    source.leaseId === row.id &&
+    source.instanceId === loss.instanceId &&
+    (recovery.provider.status !== "missing" ||
+      !recovery.provider.instanceId ||
+      recovery.provider.instanceId === source.instanceId) &&
+    source.leaseEpoch === loss.lostEpoch &&
+    loss.lostEpoch < target.leaseEpoch &&
+    source.workspaceGeneration === loss.workspaceGeneration &&
+    loss.workspaceGeneration === target.workspaceGeneration &&
+    Date.parse(descriptor.capturedAt) > Date.parse(prior.capturedAt) &&
+    Date.parse(descriptor.capturedAt) <= Date.parse(loss.observedAt) &&
+    !!parseWorkspaceArchiveObjectKey(ref.key)?.uploadId &&
+    !!validateWorkspaceArchiveObjectRef(ref, { ...request, sandboxGroupId: row.sandbox_group_id })
+  );
+}
+
+// A resolved creation may name the lost box or an unpublished replacement
+// whose termination was already recorded. Never adopt a different successor.
+function portableCreateSettled(row: LeaseRow, request: PortableRequest) {
+  const prior = row.provider_create_attempt;
+  const { provider } = recoveryStateFromLeaseRow(row);
+  return (
+    !prior ||
+    (!!prior.instanceId &&
+      ((prior.instanceId === request.source.instanceId &&
+        prior.leaseEpoch < request.source.leaseEpoch) ||
+        (prior.leaseEpoch > request.source.leaseEpoch &&
+          prior.leaseEpoch < request.target.leaseEpoch &&
+          prior.instanceId === provider.instanceId &&
+          provider.diagnostic === REPLACEMENT_FAILED_DIAGNOSTIC)))
+  );
+}
+
+async function portableSelection(tx: Database, row: LeaseRow): Promise<PortableRequest | null> {
+  const id = portableSelectionId(row);
+  if (!id || !z.uuid().safeParse(id).success) return null;
+  const [audit] = await tx
+    .select()
+    .from(schema.auditEvents)
+    .where(
+      and(
+        eq(schema.auditEvents.id, id),
+        eq(schema.auditEvents.accountId, row.account_id),
+        eq(schema.auditEvents.workspaceId, row.workspace_id),
+        eq(schema.auditEvents.action, PORTABLE_SELECTION),
+        eq(schema.auditEvents.targetType, "sandbox_group"),
+        eq(schema.auditEvents.targetId, row.sandbox_group_id),
+      ),
+    );
+  const parsed = portableRequest.safeParse(audit?.metadata.request);
+  if (!audit || !parsed.success) return null;
+  const request = parsed.data;
+  const recovery = recoveryStateFromLeaseRow(row);
+  if (
+    request.operationId !== id ||
+    request.subjectId !== audit.subjectId ||
+    audit.metadata.requestHash !== canonicalSessionCommandHash(request) ||
+    !matchesPortableSource(row, request) ||
+    (row.resume_state?.opengeniRecovery as Record<string, unknown> | undefined)
+      ?.lateArchiveCapture != null ||
+    canonicalSessionCommandHash(audit.metadata.loss ?? null) !==
+      canonicalSessionCommandHash(providerLossRecord(row.resume_state)) ||
+    canonicalSessionCommandHash(audit.metadata.prior ?? null) !==
+      canonicalSessionCommandHash(recovery.archive.current)
+  )
+    return null;
+  const members = await sandboxGroupMembersTx(tx, {
+    ...request,
+    sandboxGroupId: row.sandbox_group_id,
+  });
+  const session = members.find((m) => m.id === request.sessionId);
+  if (
+    !session ||
+    canonicalSessionCommandHash(members) !== canonicalSessionCommandHash(request.members)
+  )
+    return null;
+  if (row.liveness === "cold") {
+    if (
+      row.instance_id !== null ||
+      Number(row.refcount) !== 0 ||
+      !portableCreateSettled(row, request) ||
+      !(await providerLossEvidenceTx(tx, row, recovery)) ||
+      canonicalSessionCommandHash(request.target) !==
+        canonicalSessionCommandHash(recoveryTargetForSession(row, session))
+    )
+      return null;
+  } else {
+    if (row.liveness !== "warming" || Number(row.turn_holders) !== 1 || Number(row.refcount) !== 1)
+      return null;
+    const [holder] = await tx.execute<{ subject_id: string }>(
+      sql`select holder.subject_id from sandbox_lease_holders holder
+        where holder.lease_id=${row.id} and holder.kind='turn'
+          and holder.holder_id like 'turn-attempt:%' and ${LIVE_CANONICAL_TURN_HOLDER_PREDICATE}`,
+    );
+    if (holder?.subject_id !== session.id) return null;
+  }
+  return request;
+}
+
+/** Operator-only preview. No storage or provider access. */
+export async function previewPortableWorkspaceRecovery(db: Database, raw: unknown) {
+  const input = portableScope.parse(raw);
+  return withRlsContext(db, input, async (tx) => {
+    const [session] = await tx
+      .select()
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.accountId, input.accountId),
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      );
+    if (!session) return null;
+    const [row] = await tx.execute<LeaseRow>(
+      sql`select * from sandbox_leases where workspace_id=${input.workspaceId} and sandbox_group_id=${session.sandboxGroupId}`,
+    );
+    if (!row) return null;
+    return {
+      target: recoveryTargetForSession(row, session),
+      members: await sandboxGroupMembersTx(tx, session),
+      loss: providerLossRecord(row.resume_state),
+      selectedOperationId: portableSelectionId(row),
+      /** A pending empty-workspace decision; only an automatic one can be
+       * replaced, by naming it in supersedesFreshWorkspaceOperationId. */
+      pendingFreshWorkspace: (() => {
+        const marker = pendingFreshWorkspaceRecovery(row.resume_state);
+        return marker
+          ? { operationId: marker.operationId, source: marker.source ?? "automatic" }
+          : null;
+      })(),
+      liveness: row.liveness,
+    };
+  });
+}
+
+async function lockPortableGroup(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; sandboxGroupId: string },
+) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${input.accountId}`},0))`,
+  );
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`session-tenancy:${input.workspaceId}`},0))`,
+  );
+  await lockWorkspaceInferenceControl(tx, input.workspaceId, "update");
+  const members = await sandboxGroupMembersTx(tx, input);
+  const locks = await withCompleteSandboxGroupScope(tx, () =>
+    lockSessionEventWriteRows(tx, {
+      workspaceId: input.workspaceId,
+      controlLock: "none",
+      sessionIds: members.map((m) => m.id),
+    }),
+  );
+  requirePortable(
+    members.length > 0 &&
+      locks.sessions.length === members.length &&
+      locks.sessions.every(
+        (s) => s.accountId === input.accountId && s.sandboxGroupId === input.sandboxGroupId,
+      ),
+  );
+  await lockSandboxLeaseAdmission(tx, input.workspaceId, input.sandboxGroupId);
+  return locks.sessions;
+}
+
+/** Direct database access is the operator boundary, not the subject string.
+ * Neither action schedules work or changes a managed archive generation. */
+export async function decidePortableWorkspaceRecovery(db: Database, raw: unknown) {
+  const request = portableCommand.parse(raw);
+  const scope = {
+    accountId: request.accountId,
+    workspaceId: request.workspaceId,
+    sandboxGroupId: request.target.sandboxGroupId,
+  };
+  const requestHash = canonicalSessionCommandHash(request);
+  const action =
+    request.action === "select" ? PORTABLE_SELECTION : "sandbox.portable_copy.withdrawn";
+  return withRlsContext(
+    db,
+    scope,
+    async (tx) => {
+      const sessions = await lockPortableGroup(tx, scope);
+      const [existing] = await tx
+        .select()
+        .from(schema.auditEvents)
+        .where(eq(schema.auditEvents.id, request.operationId));
+      if (existing) {
+        requirePortable(
+          existing.action === action &&
+            existing.subjectId === request.subjectId &&
+            existing.metadata.requestHash === requestHash &&
+            existing.targetId === scope.sandboxGroupId,
+        );
+        return { operationId: request.operationId, outcome: "replayed" };
+      }
+      const session = sessions.find((s) => s.id === request.sessionId);
+      const [row] = await tx.execute<LeaseRow>(
+        sql`select * from sandbox_leases where workspace_id=${scope.workspaceId} and sandbox_group_id=${scope.sandboxGroupId} for update`,
+      );
+      requirePortable(
+        session &&
+          row &&
+          row.liveness === "cold" &&
+          !row.instance_id &&
+          Number(row.refcount) === 0 &&
+          row.provider_create_attempt?.instanceId !== null &&
+          !row.archive_capture_id &&
+          !row.reaper_hold_id &&
+          canonicalSessionCommandHash(request.target) ===
+            canonicalSessionCommandHash(recoveryTargetForSession(row, session)) &&
+          canonicalSessionCommandHash(request.members) ===
+            canonicalSessionCommandHash(await sandboxGroupMembersTx(tx, scope)) &&
+          sessions.every((s) => !s.activeTurnId) &&
+          (await recoveryGroupIdle(tx, row, session.id)) &&
+          !(await hasSandboxGroupAttemptActivityTx(tx, { ...scope, idleGraceMs: 0 })),
+      );
+      const recovery = recoveryStateFromLeaseRow(row);
+      const late = recovery.lateArchiveCapture;
+      let superseded: FreshWorkspaceRecoveryMarker | null = null;
+      if (request.action === "select") {
+        // Selecting the copy replaces a pending automatic empty-workspace
+        // decision in this transaction, before any empty box was published.
+        // It must be named exactly, so a selection prepared before a newer
+        // decision can never silently replace it.
+        if (
+          pendingFreshWorkspaceRecovery(row.resume_state) ||
+          request.supersedesFreshWorkspaceOperationId !== undefined
+        ) {
+          superseded = await supersedableFreshWorkspaceRecoveryTx(tx, row);
+          requirePortable(
+            superseded && superseded.operationId === request.supersedesFreshWorkspaceOperationId,
+          );
+        }
+        requirePortable(
+          !row.resume_state?.opengeniHistoricalArchiveRecoveryId &&
+            matchesPortableSource(superseded ? withoutFreshWorkspaceRecovery(row) : row, request) &&
+            sessions.every(
+              (s) =>
+                s.sandboxBackend === "modal" &&
+                (!s.activeSandboxId || s.activeSandboxId === scope.sandboxGroupId),
+            ) &&
+            (recovery.restore.status === "degraded" ||
+              recovery.restore.status === "unrecoverable" ||
+              recovery.restore.status === "pending") &&
+            (await providerLossEvidenceTx(tx, row, recovery)) &&
+            portableCreateSettled(row, request),
+        );
+        const rawRecovery = row.resume_state?.opengeniRecovery as
+          | Record<string, unknown>
+          | undefined;
+        requirePortable(rawRecovery?.lateArchiveCapture == null || late);
+        if (late)
+          requirePortable(
+            z.iso.datetime().safeParse(late.recordedAt).success &&
+              z.uuid().safeParse(late.captureId).success &&
+              z.uuid().safeParse(late.providerRequestId).success &&
+              late.sourceLeaseId === request.source.leaseId &&
+              late.sourceLeaseEpoch === request.source.leaseEpoch &&
+              late.sourceInstanceId === request.source.instanceId &&
+              late.sourceWorkspaceGeneration === request.source.workspaceGeneration &&
+              (await transactionNow(tx)).getTime() >=
+                Date.parse(late.recordedAt) + LATE_CAPTURE_DECISION_DELAY_MS,
+          );
+      } else requirePortable(portableSelectionId(row) === request.selectedOperationId);
+      await tx.insert(schema.auditEvents).values(
+        withLosslessContentWriteVersion(
+          {
+            id: request.operationId,
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            subjectId: request.subjectId,
+            action,
+            targetType: "sandbox_group",
+            targetId: scope.sandboxGroupId,
+            metadata: {
+              version: 1,
+              requestHash,
+              request,
+              loss: providerLossRecord(row.resume_state),
+              prior: recovery.archive.current,
+              ...(late && request.action === "select" ? { retiredLate: late } : {}),
+              ...(superseded ? { supersededFreshWorkspaceRecovery: superseded } : {}),
+            },
+          },
+          "metadata",
+          "metadataCodecVersion",
+        ),
+      );
+      const base = superseded
+        ? sql`(resume_state - ${FRESH_WORKSPACE_RECOVERY_KEY}::text)`
+        : sql`resume_state`;
+      const next =
+        request.action === "select"
+          ? sql`jsonb_set(${base} #- '{opengeniRecovery,lateArchiveCapture}','{opengeniHistoricalArchiveRecoveryId}',to_jsonb(${PORTABLE_PREFIX + request.operationId}::text))`
+          : sql`resume_state - 'opengeniHistoricalArchiveRecoveryId'`;
+      await tx.execute(
+        sql`update sandbox_leases set resume_state=${next},updated_at=now() where id=${row.id}`,
+      );
+      return {
+        operationId: request.operationId,
+        outcome: request.action === "select" ? "selected" : "withdrawn",
+      };
+    },
+    undefined,
+    "none",
+  );
+}
+
 /** Operator-only authorization for an exact historical checkpoint. Direct
  * database access is the authority boundary; subjectId records attribution.
  * This never resumes a turn or changes the archive/workspace generations. */
@@ -59268,6 +60334,7 @@ export async function authorizeHistoricalSandboxCheckpointRecovery(
       !row ||
       row.backend !== "modal" ||
       row.liveness !== "cold" ||
+      portableSelectionId(row) !== null ||
       row.instance_id !== null ||
       Number(row.lease_epoch) !== input.expectedEpoch ||
       Number(row.refcount) !== 0 ||
@@ -59587,9 +60654,33 @@ export async function beginSandboxRematerialization(
             importedArchiveGeneration = true;
           }
         }
+        const selection = await portableSelection(tx, workingRow);
+        if (
+          portableSelectionId(row) !== null &&
+          (!selection ||
+            legacyNativeArchive ||
+            row.instance_id ||
+            row.provider_create_attempt?.instanceId === null)
+        )
+          return {
+            status: "blocked" as const,
+            code: "attempt_conflict" as const,
+            lease: mapLeaseRow(row),
+          };
+        const portableCopy = selection
+          ? {
+              operationId: selection.operationId,
+              ref: selection.ref,
+              descriptor: selection.descriptor,
+              versionTokenSha256: selection.versionTokenSha256,
+              lostInstanceId: selection.source.instanceId,
+            }
+          : undefined;
         const historicalGeneration = await authorizedHistoricalArchiveGeneration(tx, workingRow);
         const archiveComplete =
-          hasCompleteWorkspaceArchive(workingRow) || historicalGeneration !== null;
+          hasCompleteWorkspaceArchive(workingRow) ||
+          historicalGeneration !== null ||
+          !!portableCopy;
         if (
           current.archive.status !== "available" ||
           !current.archive.current ||
@@ -59792,6 +60883,7 @@ export async function beginSandboxRematerialization(
           return {
             status: "started" as const,
             lease: mapLeaseRow(row),
+            ...(portableCopy ? { portableCopy } : {}),
             checkpointArtifact,
           };
         }
@@ -59806,7 +60898,7 @@ export async function beginSandboxRematerialization(
           restore: {
             status: "restoring",
             rematerializationId: input.rematerializationId,
-            selectedRevision: current.archive.current.revision,
+            selectedRevision: portableCopy?.descriptor.revision ?? current.archive.current.revision,
             startedAt,
             completedAt: null,
           },
@@ -59834,6 +60926,7 @@ export async function beginSandboxRematerialization(
           ? {
               status: "started" as const,
               lease: mapLeaseRow(updated[0]),
+              ...(portableCopy ? { portableCopy } : {}),
               checkpointArtifact,
             }
           : {
@@ -60109,6 +61202,7 @@ export async function commitWarmingToWarm(
     rematerialization?: {
       id: string;
       verifiedRevision: string;
+      portableOperationId?: string;
     };
     /** Exact durable same-workspace receipt returned by the elected provider
      * continuity recovery. Mutually exclusive with archive hydration. */
@@ -60137,12 +61231,14 @@ export async function commitWarmingToWarm(
     | "fresh_workspace_required"
     | "fresh_workspace_mismatch";
 }> {
+  const portableId = input.rematerialization?.portableOperationId;
   const result = await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await scopedDb.transaction(async (txRaw) => {
         const tx = txRaw as unknown as Database;
+        const members = portableId ? await lockPortableGroup(tx, input) : null;
         const rows = await tx.execute<LeaseRow>(sql`
           select * from sandbox_leases
           where workspace_id = ${input.workspaceId}
@@ -60239,9 +61335,36 @@ export async function commitWarmingToWarm(
             reason: "rematerialization_mismatch" as const,
           };
         }
+        const copy = portableId ? await portableSelection(tx, row) : null;
+        if (portableId || portableSelectionId(row) !== null) {
+          const intent = row.provider_create_attempt;
+          if (
+            !copy ||
+            copy.operationId !== portableId ||
+            !rematerialization ||
+            !members?.every(
+              (s) =>
+                s.sandboxBackend === "modal" &&
+                (!s.activeSandboxId || s.activeSandboxId === row.sandbox_group_id),
+            ) ||
+            row.instance_id !== input.instanceId ||
+            input.instanceId === copy.source.instanceId ||
+            input.resumeBackendId !== "modal" ||
+            intent?.instanceId !== input.instanceId ||
+            intent.leaseEpoch !== input.expectedEpoch ||
+            intent.rematerializationId !== rematerialization.id ||
+            intent.selectedRevision !== copy.descriptor.revision
+          )
+            return {
+              committed: false,
+              lease: mapLeaseRow(row),
+              reason: "rematerialization_mismatch" as const,
+            };
+        }
         if (
           rematerialization &&
-          current.archive.current?.revision !== rematerialization.verifiedRevision
+          (copy?.descriptor.revision ?? current.archive.current?.revision) !==
+            rematerialization.verifiedRevision
         ) {
           return {
             committed: false,
@@ -60251,6 +61374,7 @@ export async function commitWarmingToWarm(
         }
         if (
           rematerialization &&
+          !copy &&
           !hasCompleteWorkspaceArchive(row) &&
           (await authorizedHistoricalArchiveGeneration(tx, row)) === null
         ) {
@@ -60372,6 +61496,33 @@ export async function commitWarmingToWarm(
           recovery,
         );
         if (automaticVerified) delete completedResumeState.opengeniHistoricalArchiveRecoveryId;
+        if (copy) {
+          delete completedResumeState.opengeniHistoricalArchiveRecoveryId;
+          await tx.insert(schema.auditEvents).values(
+            withLosslessContentWriteVersion(
+              {
+                id: crypto.randomUUID(),
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                subjectId: copy.subjectId,
+                action: "sandbox.portable_copy.verified",
+                targetType: "sandbox_group",
+                targetId: input.sandboxGroupId,
+                metadata: {
+                  version: 1,
+                  operationId: copy.operationId,
+                  rematerializationId: rematerialization!.id,
+                  instanceId: input.instanceId,
+                  revision: copy.descriptor.revision,
+                  workspaceGeneration: copy.target.workspaceGeneration + 1,
+                  concurrent: true,
+                },
+              },
+              "metadata",
+              "metadataCodecVersion",
+            ),
+          );
+        }
         // A verified warm box ends the lost lineage; its loss evidence cannot
         // describe any later loss of this new provider object.
         delete completedResumeState[PROVIDER_LOSS_KEY];
@@ -60402,10 +61553,10 @@ export async function commitWarmingToWarm(
             controller_data_plane_url = null,
             resume_backend_id = ${input.resumeBackendId ?? null},
             resume_state      = ${resumeStateJson}::jsonb,
-            -- Publishing an explicitly empty filesystem is a new generation,
+            -- An imported or explicitly empty filesystem is a new generation,
             -- even before its first command. Its retained old archive must not
             -- become a current recovery source if this replacement is lost.
-            workspace_generation = workspace_generation + ${freshWorkspace && pendingFresh?.source === "explicit" ? 1 : 0},
+            workspace_generation = workspace_generation + ${copy || (freshWorkspace && pendingFresh?.source === "explicit") ? 1 : 0},
             lease_epoch       = lease_epoch + 1,
             reaper_hold_id    = null,
             reaper_hold_until = null,
@@ -60426,6 +61577,8 @@ export async function commitWarmingToWarm(
         }
         return { committed: true, lease: mapLeaseRow(updated[0]), restoredNotice };
       }),
+    undefined,
+    portableId ? "none" : "shared",
   );
   const { restoredNotice, ...outcome } = result as typeof result & {
     restoredNotice?: Record<string, unknown> | null;
@@ -60870,6 +62023,21 @@ export async function recordWarmingSandboxCreated(
         }
         if (current.restore.rematerializationId !== (input.rematerializationId ?? null)) {
           return { recorded: false, lease: mapLeaseRow(row) };
+        }
+        if (portableSelectionId(row) !== null) {
+          const selection = await portableSelection(tx, row);
+          if (
+            !selection ||
+            !createAttempt ||
+            !input.rematerializationId ||
+            row.instance_id !== null ||
+            createAttempt.instanceId !== null ||
+            input.instanceId === selection.source.instanceId ||
+            input.resumeBackendId !== "modal" ||
+            createAttempt.rematerializationId !== input.rematerializationId ||
+            createAttempt.selectedRevision !== selection.descriptor.revision
+          )
+            return { recorded: false, lease: mapLeaseRow(row) };
         }
         if (input.continuityRecovery) {
           const candidateRow: LeaseRow = {
@@ -66503,6 +67671,39 @@ export async function listMeterableWarmLeases(db: Database): Promise<MeterableWa
   }));
 }
 
+/**
+ * Of one workspace's listed warm leases, the groups whose box is asleep with
+ * its awake time before the sleep already metered: {@link accrueWarmSeconds}
+ * bounds a tick at `compute_asleep_since`, so for these it would lock the row
+ * and return nothing. Waking moves the cursor (recordComputeSandboxPower), so
+ * a group leaves this set when its box runs again. The 999 ms bound keeps
+ * every group that could still have a whole second to meter, including the
+ * millisecond its timestamps lose in JavaScript. One read, no row lock.
+ */
+export async function listAsleepMeteredWarmLeaseGroups(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sandboxGroupIds: readonly string[] },
+): Promise<Set<string>> {
+  if (input.sandboxGroupIds.length === 0) return new Set();
+  const rows = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      await rawRows<{ sandbox_group_id: string }>(
+        scopedDb,
+        sql`
+        select sandbox_group_id
+        from sandbox_leases
+        where workspace_id = ${input.workspaceId}
+          and sandbox_group_id = any(${`{${input.sandboxGroupIds.join(",")}}`}::uuid[])
+          and compute_asleep_since is not null
+          and last_meter_at > compute_asleep_since - interval '999 milliseconds'
+      `,
+      ),
+  );
+  return new Set(rows.map((row) => String(row.sandbox_group_id)));
+}
+
 /** Workspaces whose durable viewer-drain admission intent must be reevaluated
  * even after every affected sandbox lease has become cold. */
 export async function listSandboxViewerForceDrainWorkspaceIds(db: Database): Promise<string[]> {
@@ -68088,6 +69289,42 @@ async function sessionMayAwaitQuiescence(
   const [row] = await db.execute<{ possible: boolean }>(
     sql`select ${sessionMayAwaitQuiescenceSql(scope)} as possible`,
   );
+  return row?.possible === true;
+}
+
+/**
+ * False when the session has no closed, unquiesced attempt among its
+ * quiescence candidates, or when `sessionMayAwaitQuiescenceSql` is false.
+ * `nextSessionAttemptAwaitingQuiescence` can only return a closed, unquiesced
+ * candidate that awaits its receipt, and each test is necessary for that, so a
+ * false answer gives the same result without its exact query.
+ *
+ * The closed-attempt test is added there because a workspace mutation is
+ * settled while its own admission is still unsettled: that admission makes the
+ * session's running attempt a pending writer, so the writer test alone was true
+ * on every settlement and every shell command paid the exact query's planning
+ * cost (tens of milliseconds under row security). A running attempt is not
+ * closed, so it no longer passes. Closed attempts without writers,
+ * interruptions or recovery debt still skip the exact query, as before.
+ */
+export async function sessionMayHaveClosedAttemptAwaitingQuiescence(
+  db: Database,
+  scope: { workspaceId: string; sessionId: string },
+): Promise<boolean> {
+  const [row] = await db.execute<{ possible: boolean }>(sql`
+    select case
+      when exists (
+        select 1
+        from ${sessionQuiescenceCandidateAttemptIdsSql(scope)} as candidate(id)
+        join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
+        where closed_attempt.workspace_id = ${scope.workspaceId}
+          and closed_attempt.session_id = ${scope.sessionId}
+          and closed_attempt.state = 'closed'
+          and closed_attempt.quiesced_at is null
+      ) then ${sessionMayAwaitQuiescenceSql(scope)}
+      else false
+    end as possible
+  `);
   return row?.possible === true;
 }
 
@@ -71246,6 +72483,91 @@ export type WorkspaceArchiveCaptureClaim = {
    * or release/re-arm. */
   publishedAt: Date | null;
 };
+
+/**
+ * Whether a box on a removed sandbox backend (OpenSandbox) may still be running
+ * work whose outcome is not settled. Opengeni can no longer reach such a box,
+ * so being unable to find it proves nothing: an older worker kept renewing its
+ * TTL while a holder of the lease heartbeated, and the box can outlive the
+ * last renewal by up to `maxLifetimeMs`. Until that bound passes on the
+ * database clock, its open requests, supervised commands and terminals must
+ * stay unsettled. A lease with none of them has nothing that could be settled
+ * wrongly. The bound is measured from the latest holder change or heartbeat,
+ * which is never earlier than the last renewal, plus a grace for a renewal
+ * still in flight.
+ */
+export async function retiredSandboxBoxMayStillRunWriters(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    expectedEpoch: number;
+    expectedInstanceId: string;
+    maxLifetimeMs: number;
+  },
+): Promise<{ mayStillRun: boolean; writers: boolean; mayRunUntil: Date | null }> {
+  const boundMs = Math.max(0, Math.trunc(input.maxLifetimeMs)) + PROVIDER_CREATE_DEADLINE_GRACE_MS;
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const rows = await scopedDb.execute<{
+        writers: boolean;
+        may_run_until: Date | string | null;
+        may_still_run: boolean | null;
+      }>(sql`
+        with lease as (
+          select l.*,
+            greatest(
+              l.holders_changed_at,
+              l.provider_created_at,
+              (select max(h.last_heartbeat_at) from sandbox_lease_holders h where h.lease_id = l.id)
+            ) + (${boundMs}::bigint * interval '1 millisecond') as may_run_until
+          from sandbox_leases l
+          where l.account_id = ${input.accountId}
+            and l.workspace_id = ${input.workspaceId}
+            and l.sandbox_group_id = ${input.sandboxGroupId}
+            and l.lease_epoch = ${input.expectedEpoch}
+            and l.instance_id = ${input.expectedInstanceId}
+        )
+        select
+          (
+            coalesce(cardinality(lease.unobservable_command_drain_ids), 0) > 0
+            or lease.untracked_writer_since is not null
+            or exists (
+              select 1 from sandbox_retained_processes p
+              where p.lease_id = lease.id and p.lease_epoch = lease.lease_epoch
+                and p.provider_instance_id = lease.instance_id and p.state = 'active'
+            )
+            or exists (
+              select 1 from sandbox_workspace_mutation_admissions a
+              where a.lease_id = lease.id and a.lease_epoch = lease.lease_epoch
+                and a.provider_instance_id = lease.instance_id and a.settled_at is null
+            )
+            or exists (
+              select 1 from sandbox_pty_sessions t
+              where t.lease_id = lease.id and t.lease_epoch = lease.lease_epoch
+                and t.provider_instance_id = lease.instance_id and t.status = 'open'
+            )
+          ) as writers,
+          lease.may_run_until,
+          coalesce(lease.may_run_until > now(), true) as may_still_run
+        from lease
+      `);
+      const row = rows[0];
+      // A changed lease is decided by the caller's own fenced commit.
+      if (!row) return { mayStillRun: false, writers: false, mayRunUntil: null };
+      return {
+        writers: row.writers === true,
+        mayStillRun: row.writers === true && row.may_still_run !== false,
+        mayRunUntil: timestampIso(row.may_run_until)
+          ? new Date(timestampIso(row.may_run_until)!)
+          : null,
+      };
+    },
+  );
+}
 
 /** Read the authoritative takeover clock for one exact unpublished capture.
  * Provider recovery must never compare a Postgres deadline with an application
@@ -74784,6 +76106,47 @@ export async function readLease(
     `);
     return rows[0] ? mapLeaseRow(rows[0]) : null;
   });
+}
+
+/**
+ * Run a short box write from outside a turn (background command credentials)
+ * while holding the lease row shared. An archive capture claim, a rotation
+ * request and a box replacement all update this row, so none can start until
+ * `write` returns, and `write` decides on a lease that cannot change under
+ * it. It advances no workspace generation. "locked" when the row stays
+ * locked longer than `lockTimeoutMs`; the caller tries again later.
+ */
+export async function withSandboxLeaseWriteFence<T>(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sandboxGroupId: string;
+    lockTimeoutMs?: number;
+    /** PostgreSQL ends the transaction if the caller stops for this long. */
+    idleTimeoutMs?: number;
+  },
+  write: (lease: LeaseSnapshot | null) => Promise<T>,
+): Promise<{ status: "held"; value: T } | { status: "locked" }> {
+  const lockTimeoutMs = Math.max(1, Math.trunc(input.lockTimeoutMs ?? 5_000));
+  const idleTimeoutMs = Math.max(1, Math.trunc(input.idleTimeoutMs ?? 120_000));
+  try {
+    return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+      await scopedDb.execute(
+        sql`select set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true),
+          set_config('idle_in_transaction_session_timeout', ${`${idleTimeoutMs}ms`}, true)`,
+      );
+      const rows = await scopedDb.execute<LeaseRow>(sql`
+        select * from sandbox_leases
+        where workspace_id = ${input.workspaceId} and sandbox_group_id = ${input.sandboxGroupId}
+        limit 1
+        for share
+      `);
+      return { status: "held" as const, value: await write(rows[0] ? mapLeaseRow(rows[0]) : null) };
+    });
+  } catch (error) {
+    if (nestedPostgresSqlState(error) === "55P03") return { status: "locked" };
+    throw error;
+  }
 }
 
 /** The session's sandbox group's latest save when it deliberately left
@@ -90693,6 +92056,53 @@ export async function reconcileSessionAttemptQuiescence(
 }
 
 /**
+ * The decision an interruption settlement already applied for this exact
+ * attempt (its interruption rows are `settled`; only a settlement sets that),
+ * when no interruption for it is still live: `paused` or `continue` as the
+ * settlement answers, else null. Read-only. A Postgres session loop that
+ * re-attaches to a still-running turn after the loop that settled its
+ * interruption stopped before cancelling the turn reads this when its own
+ * settlement answers `stale`, and still cancels, as a Temporal run replays the
+ * settlement's result from history.
+ */
+export async function appliedSessionAttemptInterruptionDecision(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  attemptId: string,
+): Promise<"paused" | "continue" | null> {
+  return await withWorkspaceSessionActivityRls(db, workspaceId, async (scopedDb) =>
+    scopedDb.transaction(async (tx) => {
+      const rows = await tx
+        .select({ state: schema.sessionAttemptInterruptions.state })
+        .from(schema.sessionAttemptInterruptions)
+        .where(
+          and(
+            eq(schema.sessionAttemptInterruptions.workspaceId, workspaceId),
+            eq(schema.sessionAttemptInterruptions.sessionId, sessionId),
+            eq(schema.sessionAttemptInterruptions.attemptId, attemptId),
+            inArray(schema.sessionAttemptInterruptions.state, [
+              "pending",
+              "delivered",
+              "acknowledged",
+              "settled",
+            ]),
+          ),
+        );
+      if (!rows.some((row) => row.state === "settled")) return null;
+      // A live interruption is the settlement's to apply, not a replay.
+      if (rows.some((row) => row.state !== "settled")) return null;
+      const effectiveControl = await evaluateSessionControl(
+        tx as unknown as Database,
+        workspaceId,
+        sessionId,
+      );
+      return effectiveControl.state === "paused" ? "paused" : "continue";
+    }),
+  );
+}
+
+/**
  * Settle every durable interruption cause for one exact first-class attempt.
  * Steer wins the logical-turn fate when causes coexist; effective control after
  * settlement independently decides whether the workflow holds or continues.
@@ -91176,7 +92586,7 @@ export async function settleSessionAttemptInterruptions(
   );
 }
 
-export { isSessionDefinitivelyDeleted } from "./session-deletion";
+export { definitivelyDeletedSessions, isSessionDefinitivelyDeleted } from "./session-deletion";
 
 export type SessionWorkPeek =
   | { kind: "unavailable" }
@@ -91256,10 +92666,70 @@ async function nextSessionAttemptAwaitingQuiescence(
   workspaceId: string,
   sessionId: string,
   writerMode: "physical" | "inference" = "physical",
+  settling?: TurnEndSettlingAttempt,
 ): Promise<{
   attemptId: string;
 } | null> {
-  if (!(await sessionMayAwaitQuiescence(db, { workspaceId, sessionId }))) return null;
+  if (!(await sessionMayHaveClosedAttemptAwaitingQuiescence(db, { workspaceId, sessionId }))) {
+    return null;
+  }
+  // The attempt's own outcome-unknown writes its quiesced release settles
+  // (`releaseLeaseHolder` with `workspaceWritersQuiesced`).
+  const ownTurnWriteSettledAtRelease = settling?.ownTurnWritesSettleIn
+    ? (admission: SQL) => sql`(${admission}.actor_kind = 'turn'
+        and ${admission}.holder_kind = 'turn'
+        and ${admission}.holder_id = ${`turn-attempt:${settling.attemptId}`}
+        and ${admission}.sandbox_group_id = ${settling.ownTurnWritesSettleIn}
+        and ${admission}.provider_outcome is null)`
+    : undefined;
+  // The settling attempt's open processes are closed with its tools after
+  // the turn-end review; only what that close does not settle holds it: an
+  // admission of its own still unsettled (an unknown provider outcome its
+  // release does not settle) or a settled interruption still owing its
+  // receipt. After the close (`strict`) its writers all count, except what
+  // its release settles.
+  const settlingExclusion =
+    settling && settling.writers === "settling"
+      ? sql`(${schema.sessionTurnAttempts.id} <> ${settling.attemptId} or exists (
+          select 1 from sandbox_workspace_mutation_admissions admission
+          where admission.workspace_id = ${workspaceId}
+            and admission.session_id = ${sessionId}
+            and admission.settled_at is null
+            and admission.attempt_id = ${settling.attemptId}
+            and admission.actor_kind <> 'process'
+            ${ownTurnWriteSettledAtRelease ? sql`and not ${ownTurnWriteSettledAtRelease(sql`admission`)}` : sql``}
+            and not exists (
+              select 1 from sandbox_retained_processes process
+              where process.workspace_id = ${workspaceId}
+                and process.session_id = ${sessionId}
+                and process.parent_admission_id = admission.id
+                and (process.state = 'active' or exists (
+                  select 1 from session_background_commands command
+                  where command.retained_process_id = process.id
+                    and command.state in ('running', 'stopping')
+                ))
+            )
+        ) or exists (
+          select 1 from session_attempt_interruptions interruption
+          where interruption.workspace_id = ${workspaceId}
+            and interruption.session_id = ${sessionId}
+            and interruption.attempt_id = ${settling.attemptId}
+            and interruption.state in ('settled', 'rejected_stale')
+        ))`
+      : settling && ownTurnWriteSettledAtRelease
+        ? sql`(${schema.sessionTurnAttempts.id} <> ${settling.attemptId}
+            or ${schema.sessionTurnAttempts.outcome} = 'interrupted_recoverable'
+            or ${sessionAttemptPendingWritersSql(sql`${schema.sessionTurnAttempts}`, writerMode, {
+              ignoreAdmission: ownTurnWriteSettledAtRelease,
+            })}
+            or exists (
+              select 1 from session_attempt_interruptions interruption
+              where interruption.workspace_id = ${workspaceId}
+                and interruption.session_id = ${sessionId}
+                and interruption.attempt_id = ${settling.attemptId}
+                and interruption.state in ('settled', 'rejected_stale')
+            ))`
+        : undefined;
   const [row] = await db
     .select({
       attemptId: schema.sessionTurnAttempts.id,
@@ -91271,6 +92741,7 @@ async function nextSessionAttemptAwaitingQuiescence(
         eq(schema.sessionTurnAttempts.sessionId, sessionId),
         eq(schema.sessionTurnAttempts.state, "closed"),
         isNull(schema.sessionTurnAttempts.quiescedAt),
+        settlingExclusion,
         // Only rows that can satisfy the predicate below; without this every
         // closed attempt in the session's history runs its subqueries.
         sql`${schema.sessionTurnAttempts.id} in ${sessionQuiescenceCandidateAttemptIdsSql({
@@ -91596,6 +93067,295 @@ async function pendingSystemUpdateWakeClassesTx(
     else immediate = true;
   }
   return { immediate, deferred, command };
+}
+
+/**
+ * Whether a session workflow acting on this peek starts a turn: runnable work,
+ * an answered approval, an input wait whose deadline passed (its timeout is
+ * the next turn), or a deadline-bound approval wait whose deadline passed (the
+ * workflow expires it, and the expiry answer resumes the turn). A held wait,
+ * an approval or capacity wait before its deadline, a pause or an admission
+ * block starts nothing.
+ */
+export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek, nowMs = Date.now()): boolean {
+  if (peek.kind === "approval-wait") {
+    // The workflows' own condition for timing this wait out.
+    return Boolean(
+      (peek.humanInputRequestId || peek.interactionInterventionId || peek.scheduledRunTimeout) &&
+      peek.expiresAt &&
+      Date.parse(peek.expiresAt) <= nowMs,
+    );
+  }
+  return (
+    peek.kind === "runnable" ||
+    peek.kind === "approval-pending" ||
+    (peek.kind === "input-wait" && peek.disposition === "timeout")
+  );
+}
+
+/**
+ * The attempt whose turn just settled while its finalization still runs, and
+ * which of its writers a peek ignores (`peekSessionWork`): `settling` before
+ * finalization closes the attempt's tools, `strict` after.
+ * `ownTurnWritesSettleIn`, a sandbox group, says the attempt's quiesced
+ * release will settle its own outcome-unknown writes on that group (its
+ * writer drain covers them), so they do not hold the next turn either.
+ */
+export type TurnEndSettlingAttempt = {
+  attemptId: string;
+  writers: "settling" | "strict";
+  ownTurnWritesSettleIn?: string;
+};
+
+type TurnEndWaiting = {
+  /** Changes when what may start a turn changes. */
+  structural: string;
+  /** The event cursor while a turn is open (an answer to it), else null. */
+  events: string | null;
+  goalArmed: boolean;
+  /** Nothing but an armed goal continuation may start a turn. */
+  goalOnly: boolean;
+  /** Nothing but a compaction request may start a turn. */
+  compactionOnly: boolean;
+};
+
+/**
+ * What may start this session's next turn besides `turnId`: other unfinished
+ * turns, pending machine input, a turn still open (waiting on a person or
+ * recovering), a passed wait deadline the wait's deciding turn still owns (a
+ * superseded wait is cleared, not timed out), a compaction request or, with
+ * `goal`, an armed goal continuation. Null when none of these holds. One
+ * statement over the session row, the queue and pending-update indexes.
+ */
+async function sessionInputWaitingBesideTurn(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+  options: { goal: boolean },
+): Promise<TurnEndWaiting | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb.execute<{
+      turns: number | string;
+      updates: number | string;
+      newest: string | Date | null;
+      open_turn: boolean;
+      wait_due: boolean;
+      compact: boolean;
+      goal_armed: boolean;
+      sequence: number | string | null;
+    }>(sql`select
+      (select count(*) from ${schema.sessionTurns}
+        where ${schema.sessionTurns.workspaceId} = ${workspaceId}
+          and ${schema.sessionTurns.sessionId} = ${sessionId}
+          and ${schema.sessionTurns.status} in ('queued', 'running', 'requires_action')
+          and ${schema.sessionTurns.id} <> ${turnId}) as turns,
+      pending.updates,
+      pending.newest,
+      ${schema.sessions.activeTurnId} is not null as open_turn,
+      case when ${schema.sessions.inputWaitTurnId} is not null
+          and ${schema.sessions.inputWaitUntil} <= now()
+        then coalesce(${schema.sessions.inputWaitTurnId} = (
+          select deciding.id from ${schema.sessionTurns} deciding
+          where deciding.workspace_id = ${workspaceId} and deciding.session_id = ${sessionId}
+            and deciding.finished_at is not null
+            and ${sessionInputWaitDecidingTurnSql(
+              {
+                id: sql`deciding.id`,
+                source: sql`deciding.source`,
+                workspaceId: sql`deciding.workspace_id`,
+                sessionId: sql`deciding.session_id`,
+                finishedAt: sql`deciding.finished_at`,
+                metadata: sql`deciding.metadata`,
+              },
+              sql`${schema.sessions.inputWaitTurnId}`,
+            )}
+          order by deciding.finished_at desc, deciding.position desc, deciding.created_at desc
+          limit 1
+        ), false)
+        else false end as wait_due,
+      ${schema.sessions.compactRequested} as compact,
+      ${
+        options.goal
+          ? sql`exists (select 1 from ${schema.sessionGoals} goal
+              where goal.workspace_id = ${workspaceId} and goal.session_id = ${sessionId}
+                and goal.status = 'active'
+                and goal.continuation_wake_revision > goal.continuation_observed_revision)`
+          : sql`false`
+      } as goal_armed,
+      case when ${schema.sessions.activeTurnId} is not null then
+        (select ${schema.sessionEventCursors.lastSequence} from ${schema.sessionEventCursors}
+          where ${schema.sessionEventCursors.accountId} = ${schema.sessions.accountId}
+            and ${schema.sessionEventCursors.workspaceId} = ${workspaceId}
+            and ${schema.sessionEventCursors.sessionId} = ${sessionId})
+      end as sequence
+      from ${schema.sessions}
+      cross join (select count(*) as updates, max(${schema.sessionSystemUpdates.createdAt}) as newest
+        from ${schema.sessionSystemUpdates}
+        where ${schema.sessionSystemUpdates.workspaceId} = ${workspaceId}
+          and ${schema.sessionSystemUpdates.sessionId} = ${sessionId}
+          and ${schema.sessionSystemUpdates.state} = 'pending') pending
+      where ${schema.sessions.workspaceId} = ${workspaceId}
+        and ${schema.sessions.id} = ${sessionId}`);
+    if (!row) return null;
+    const turns = Number(row.turns);
+    const updates = Number(row.updates);
+    const besideGoal = turns > 0 || updates > 0 || row.open_turn || row.wait_due || row.compact;
+    if (!besideGoal && !row.goal_armed) return null;
+    const newest = row.newest instanceof Date ? row.newest.toISOString() : String(row.newest);
+    return {
+      structural: [
+        turns,
+        updates,
+        newest,
+        row.open_turn,
+        row.wait_due,
+        row.compact,
+        row.goal_armed,
+      ].join(":"),
+      events: row.sequence === null ? null : String(row.sequence),
+      goalArmed: row.goal_armed,
+      goalOnly: !besideGoal,
+      compactionOnly:
+        row.compact &&
+        turns === 0 &&
+        updates === 0 &&
+        !row.open_turn &&
+        !row.wait_due &&
+        !row.goal_armed,
+    };
+  });
+}
+
+/**
+ * The session workflow's goal step (`maybeContinueGoal`), run from turn-end
+ * review work when only an armed goal continuation is left, so its next turn
+ * does not wait for that work. The step is the workflow's own: when it later
+ * runs again it finds the continuation already materialized. Paced
+ * (`deferred`) it is not run again before its deadline; once it decided
+ * nothing (none, paused) or failed it is not run again by this review.
+ */
+export type TurnEndGoalContinuation = {
+  due: (nowMs: number) => boolean;
+  /** True when the step materialized a continuation (or found one queued). */
+  run: () => Promise<boolean>;
+};
+
+export function createTurnEndGoalContinuation(
+  step: () => Promise<{ action: string; notBefore?: Date | string | null }>,
+  onError?: (error: unknown) => void,
+): TurnEndGoalContinuation {
+  let retryAt = 0;
+  return {
+    due: (nowMs) => nowMs >= retryAt,
+    run: async () => {
+      try {
+        const result = await step();
+        if (result.action === "continue") {
+          retryAt = 0;
+          return true;
+        }
+        if (result.action === "queue") {
+          // Work beside the goal holds it; the peek sees that work itself.
+          retryAt = Date.now() + 2_000;
+          return true;
+        }
+        const notBefore =
+          result.action === "deferred" && result.notBefore
+            ? new Date(result.notBefore).getTime()
+            : Number.NaN;
+        retryAt = Number.isFinite(notBefore) ? notBefore : Number.POSITIVE_INFINITY;
+        return false;
+      } catch (error) {
+        retryAt = Number.POSITIVE_INFINITY;
+        onError?.(error);
+        return false;
+      }
+    },
+  };
+}
+
+/**
+ * A probe for the turn-end work (workspace capture, recovery snapshot) of
+ * `settling.attemptId`: true when the session peek would start the next turn
+ * (`peekSessionWork`, `sessionWorkPeekStartsTurn`), so the work does not
+ * delay ready work and does not give way to input that will only wait.
+ * `writers` says which of the attempt's writers the peek ignores
+ * (`TurnEndSettlingAttempt`). With `goal`, an armed goal continuation is
+ * materialized here once the peek finds nothing else to do
+ * (`TurnEndGoalContinuation`). The probe is polled while the work runs: one
+ * indexed statement reads what may start a turn, and only then does the full
+ * peek run, again when that changes or after `recheckMs` (the peek also
+ * follows the clock: holds, retry backoff). New events matter only while a
+ * turn is open (an answer to it) and re-peek at most every `eventCoalesceMs`.
+ * A remembered approval wait is judged against the clock on every poll, so
+ * its deadline is seen at once. With `compaction: false` a compaction request
+ * alone does not count: that turn compacts the context without the sandbox.
+ */
+export function createTurnEndNextTurnProbe(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  settling: { turnId: string; attemptId: string },
+  options: {
+    recheckMs?: number;
+    eventCoalesceMs?: number;
+    writers?: TurnEndSettlingAttempt["writers"];
+    ownTurnWritesSettleIn?: string;
+    goal?: TurnEndGoalContinuation;
+    compaction?: boolean;
+  } = {},
+): () => Promise<boolean> {
+  const recheckMs = options.recheckMs ?? 2_000;
+  const eventCoalesceMs = options.eventCoalesceMs ?? 500;
+  const goal = options.goal;
+  const target: TurnEndSettlingAttempt = {
+    attemptId: settling.attemptId,
+    writers: options.writers ?? "settling",
+    ...(options.ownTurnWritesSettleIn
+      ? { ownTurnWritesSettleIn: options.ownTurnWritesSettleIn }
+      : {}),
+  };
+  const peek = async () =>
+    await peekSessionWork(db, workspaceId, sessionId, false, undefined, target);
+  let last: {
+    structural: string;
+    events: string | null;
+    at: number;
+    peek: SessionWorkPeek;
+  } | null = null;
+  return async () => {
+    const waiting = await sessionInputWaitingBesideTurn(
+      db,
+      workspaceId,
+      sessionId,
+      settling.turnId,
+      { goal: goal !== undefined },
+    );
+    const at = Date.now();
+    if (
+      waiting === null ||
+      (waiting.goalOnly && !goal?.due(at)) ||
+      (waiting.compactionOnly && options.compaction === false)
+    ) {
+      last = null;
+      return false;
+    }
+    if (
+      last &&
+      last.structural === waiting.structural &&
+      at - last.at < recheckMs &&
+      (last.events === waiting.events || at - last.at < eventCoalesceMs)
+    ) {
+      return sessionWorkPeekStartsTurn(last.peek, at);
+    }
+    let observed = await peek();
+    if (observed.kind === "idle" && waiting.goalArmed && goal?.due(Date.now())) {
+      if (await goal.run()) observed = await peek();
+    }
+    last = { structural: waiting.structural, events: waiting.events, at, peek: observed };
+    return sessionWorkPeekStartsTurn(observed, Date.now());
+  };
 }
 
 /**
@@ -92009,7 +93769,22 @@ export async function peekSessionWork(
   sessionId: string,
   includeAdmissionFence = false,
   observerAccountId?: string,
+  /**
+   * The attempt whose turn just settled and whose finalization is still
+   * running (turn-end review work). Peek as the session workflow will once
+   * that work is done: a wait a later turn superseded counts as cleared, as
+   * the workflow settles it before it peeks again. With `writers: "settling"`
+   * (a bare attempt id) the attempt's open processes, which finalization
+   * closes with its tools, do not count as awaiting quiescence; with
+   * `"strict"` (after that close) nothing of the attempt is excluded.
+   */
+  settlingAttempt?: string | TurnEndSettlingAttempt,
 ): Promise<SessionWorkPeek> {
+  const settling: TurnEndSettlingAttempt | undefined =
+    typeof settlingAttempt === "string"
+      ? { attemptId: settlingAttempt, writers: "settling" }
+      : settlingAttempt;
+  const settlingAttemptId = settling?.attemptId;
   const observe = async (scopedDb: Database): Promise<SessionWorkPeek> => {
     // An observer cannot distinguish absent rows from rows hidden by RLS.
     // Do not infer deletion or settle business state from either condition.
@@ -92146,6 +93921,7 @@ export async function peekSessionWork(
       workspaceId,
       sessionId,
       "inference",
+      settling,
     );
     if (awaitingQuiescence) {
       return {
@@ -92464,7 +94240,11 @@ export async function peekSessionWork(
       sources: ["user", "api"],
     });
     if (queued || session.compactRequested) return runnable;
-    const waitState = await sessionInputWaitStateTx(scopedDb, workspaceId, sessionId, session);
+    const observedWait = await sessionInputWaitStateTx(scopedDb, workspaceId, sessionId, session);
+    const waitState =
+      settlingAttemptId && observedWait.disposition === "superseded"
+        ? ({ disposition: "none" } as const)
+        : observedWait;
     const inputWaitPeek =
       session.inputWaitTurnId && session.inputWaitUntil && waitState.disposition !== "none"
         ? ({
@@ -94933,6 +96713,87 @@ export async function settleSessionIdleWithParentOutbox(
   });
 }
 
+/**
+ * A child's idle result can be settled at its turn's end, before that turn's
+ * finalization appends its last events (the workspace revision it captured).
+ * Those events move the episode key (`settleSessionIdleWithParentOutbox`), so
+ * the workflow's own idle settlement would report the same episode again.
+ * Move the row to the key that settlement now computes; it then finds the
+ * row and sends nothing more. Returns the new key, or null when there was
+ * nothing to move (same key, no such row, or the new key already taken).
+ */
+export async function moveChildIdleResultToCurrentEpisode(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  episodeKey: string,
+): Promise<string | null> {
+  const persistence = {
+    stage: "session_lifecycle_outbox.move_idle_episode",
+    eventTypes: ["child_terminal_result"],
+    maxAttempts: 3,
+  };
+  return await retrySessionActivityRls(db, workspaceId, persistence, async (scopedDb) => {
+    return await scopedDb.transaction(async (tx) => {
+      const [{ episodeSequence } = { episodeSequence: 0 }] = await tx
+        .select({
+          episodeSequence: sql<number>`coalesce(max(${schema.sessionEvents.sequence}), 0)::int`,
+        })
+        .from(schema.sessionEvents)
+        .where(
+          and(
+            eq(schema.sessionEvents.workspaceId, workspaceId),
+            eq(schema.sessionEvents.sessionId, sessionId),
+            ne(schema.sessionEvents.type, "session.status.changed"),
+          ),
+        );
+      const currentKey = String(Number(episodeSequence));
+      if (currentKey === episodeKey) return null;
+      const from = `child-completion:${sessionId}:${episodeKey}`;
+      const to = `child-completion:${sessionId}:${currentKey}`;
+      const moved = await tx
+        .update(schema.sessionSystemUpdateOutbox)
+        .set({ dedupeKey: to })
+        .where(
+          and(
+            eq(schema.sessionSystemUpdateOutbox.workspaceId, workspaceId),
+            eq(schema.sessionSystemUpdateOutbox.sourceSessionId, sessionId),
+            eq(schema.sessionSystemUpdateOutbox.dedupeKey, from),
+            sql`not exists (
+              select 1 from ${schema.sessionSystemUpdateOutbox} taken
+              where taken.workspace_id = ${workspaceId} and taken.dedupe_key = ${to}
+            )`,
+          ),
+        )
+        .returning({ id: schema.sessionSystemUpdateOutbox.id });
+      return moved.length > 0 ? currentKey : null;
+    });
+  });
+}
+
+/** The session's parent (null for a top-level or absent session) and the
+ * turn whose input wait it still holds, if any. */
+export async function sessionParentAndInputWait(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<{ parentSessionId: string | null; inputWaitTurnId: string | null }> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({
+        parentSessionId: schema.sessions.parentSessionId,
+        inputWaitTurnId: schema.sessions.inputWaitTurnId,
+      })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+      .limit(1);
+    return {
+      parentSessionId: row?.parentSessionId ?? null,
+      inputWaitTurnId: row?.inputWaitTurnId ?? null,
+    };
+  });
+}
+
 /** How many of the child's newest turn outcomes the final answer may walk
  * back through past goal-continuation turns before giving up. */
 const CHILD_FINAL_ANSWER_OUTCOME_WINDOW = 16;
@@ -95734,9 +97595,14 @@ export type ApplySessionTurnSettlementInput = {
   /**
    * Pause an active goal atomically with a recoverable non-failure stop: an
    * allowance stop (default reason `allowance`) or a reached per-task usage
-   * limit (`session_usage_limit`).
+   * limit (`session_usage_limit`), or a turn the harness stopped because its
+   * tool calls kept failing (`continuation_failed`). That pause, like a failed
+   * continuation's, is skipped while directed input is already waiting.
    */
-  allowanceGoalPause?: { rationale: string; reason?: "allowance" | "session_usage_limit" };
+  allowanceGoalPause?: {
+    rationale: string;
+    reason?: "allowance" | "session_usage_limit" | typeof CONTINUATION_FAILED_GOAL_PAUSED_REASON;
+  };
   events: AppendEventInput[];
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
@@ -96968,13 +98834,20 @@ export async function applySessionTurnSettlement(
         failedPayload !== undefined
           ? turnFailureRecoveryHint(failedPayload, { sessionFailed })
           : null;
+      // A settlement that repeats the answer the stream already completed (or a
+      // retried settlement after a lost commit acknowledgement) writes it once.
+      const answeredInputEvents = await withoutRepeatedTurnFinalAnswersTx(
+        tx,
+        { workspaceId, sessionId: input.sessionId, turnId: input.turnId },
+        inputEvents,
+      );
       const stampedInputEvents = recoveryHint
-        ? inputEvents.map((event) =>
+        ? answeredInputEvents.map((event) =>
             event.type === "turn.failed" && event.payload && typeof event.payload === "object"
               ? { ...event, payload: { ...(event.payload as object), recoveryHint } }
               : event,
           )
-        : inputEvents;
+        : answeredInputEvents;
       // A failure pause applies only while the goal still points at this turn
       // as its latest continuation. Resuming, setting the goal again or
       // clearing it mid-turn resets that pointer, so a stale failure never
@@ -97066,10 +98939,18 @@ export async function applySessionTurnSettlement(
           }
         }
       }
+      const completedPause =
+        input.allowanceGoalPause && input.turnStatus === "completed"
+          ? {
+              reason: input.allowanceGoalPause.reason ?? "allowance",
+              rationale: input.allowanceGoalPause.rationale,
+            }
+          : null;
       // Directed input already waiting (a person's prompt, an Agent message
       // or Steer) continues the goal: it would have resumed this pause had it
       // arrived after it, so the failure does not pause the goal under it.
-      if (failurePause) {
+      let skipCompletedPause = false;
+      if (failurePause || completedPause?.reason === CONTINUATION_FAILED_GOAL_PAUSED_REASON) {
         const promptWaiting = await runnableQueuedTurnExists(tx as unknown as Database, {
           accountId: session.accountId,
           workspaceId,
@@ -97093,15 +98974,16 @@ export async function applySessionTurnSettlement(
                 ),
               )
               .limit(1);
-        if (agentInputWaiting) failurePause = null;
+        if (agentInputWaiting) {
+          failurePause = null;
+          skipCompletedPause = true;
+        }
       }
-      const goalPause =
-        input.allowanceGoalPause && input.turnStatus === "completed"
-          ? {
-              reason: input.allowanceGoalPause.reason ?? "allowance",
-              rationale: input.allowanceGoalPause.rationale,
-            }
-          : failurePause;
+      const goalPause = completedPause
+        ? skipCompletedPause
+          ? null
+          : completedPause
+        : failurePause;
       let goalPauseEvent: AppendEventInput | null = null;
       if (goalPause) {
         const [pausedGoal] = await tx
@@ -104639,6 +106521,28 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                   canonicalStartupMilestones: [],
                 };
               }
+              // A turn's answer is written once: a write retried after its
+              // commit acknowledgement was lost (a database restart) or a
+              // recovered attempt's repeat of the committed answer is dropped
+              // here, under the session lock every timeline append takes.
+              const appendInputs = fence.allowed
+                ? await withoutRepeatedTurnFinalAnswersTx(
+                    tx as unknown as Database,
+                    { workspaceId, sessionId, turnId },
+                    inputs,
+                  )
+                : inputs;
+              if (appendInputs.length === 0) {
+                if (mutate && typeof mutate !== "function") {
+                  await mutate.project?.(tx, fence, []);
+                }
+                return {
+                  events: [],
+                  accepted: true,
+                  mutationApplied: true,
+                  canonicalStartupMilestones: [],
+                };
+              }
               let sequence = session.lastSequence;
               const now = new Date();
               const usageSourceKey = (input: AppendEventInput): string | null => {
@@ -104654,7 +106558,9 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
               };
               const incomingUsageKeys = [
                 ...new Set(
-                  inputs.map(usageSourceKey).filter((value): value is string => value !== null),
+                  appendInputs
+                    .map(usageSourceKey)
+                    .filter((value): value is string => value !== null),
                 ),
               ];
               const existingUsageRows = await runSessionEventAppendPhase(
@@ -104692,7 +106598,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                   canonicalUsageIds.set(value, row.id);
                 }
               }
-              const values = inputs.map((input) => {
+              const values = appendInputs.map((input) => {
                 const id = timeOrderedUuid();
                 if (!fence.allowed) {
                   return {
@@ -107108,6 +109014,7 @@ export * from "./session-unattended";
 export * from "./codemode-operations";
 export * from "./codemode-approvals";
 export * from "./tool-action-reviews";
+export * from "./session-tool-event-bindings";
 export * from "./browser-sessions";
 export * from "./browser-deadline-checkpoints";
 export * from "./sandbox-interaction-idle";
@@ -107155,6 +109062,7 @@ export * from "./feedback";
 export * from "./console";
 export * from "./console-roles";
 export * from "./session-final-reply";
+export * from "./session-turn-final-answer";
 export * from "./knowledge-entries";
 
 export * from "./knowledge-indexing";

@@ -6,15 +6,15 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "aa1c199e94b24fb231251e142795c8608b77a748934cdef26258ccf30a0d563c"
+      "sha256": "34a0b40d34d40342d5ef97e478e15b0bc220d6a2776f8ea6f35df01b0fae793f"
     },
     {
       "path": ".github/workflows/agent-release.yml",
-      "sha256": "e88c844eac1d645dbea47fbfc187057adaac784eec14c55d93e8ef65567c86fb"
+      "sha256": "3cd67a1a863904380fa4a18b00d054815e8ac95ebf58315a710f4f30e38386ce"
     },
     {
       "path": ".github/workflows/agent-windows-arm64.yml",
-      "sha256": "9cf56550fe86632a51aa2d1b5a73ee9802cc08bd277a85e0b0359b8d17d8ff79"
+      "sha256": "85511804af1c38410b729719a30e455176551728a022999827d45ff0b3402c0f"
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
@@ -34,27 +34,31 @@
     },
     {
       "path": ".github/workflows/ci-browser-acceptance.yml",
-      "sha256": "456935898465ea4a1a98aad3929896a15a5b4dd36c392b6b914cc9944709adbd"
+      "sha256": "437f1fc8d918036c2512e860cf7dca5b5024af9a57eb9cb0932e85fecaf27925"
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "5ad1818a166b0a547f695b12c1b7c3e9e41fb158e53550372ad53555eb491df2"
+      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
+    },
+    {
+      "path": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
+      "sha256": "5d81e7a6bcb11eadbe4cfc4909fdbed04f04085f238d1cc97a317034549c9c7a"
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "3572f6d3f4cf61ce59570de55e990ca62d38bf1cf27d927396aa517db3f048a4"
+      "sha256": "7d0ef2ce6739b19219054a0ecb21aa92a4afa993be64f666a5442aadb7ee21c2"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
-      "sha256": "7cf343998d6f88e1aa97129adc54c7a16203aecc2a615a1a7c14dae948cc1268"
+      "sha256": "79e62308e7addd3147835abe9a6c5c874ac7e6fe4dac5933c09e9ebbd94b35fa"
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "d3a29ba592f94da3b7f2ae1bc3003d2177a5daba7244f3fa7e428d57ea9cff99"
+      "sha256": "f22047244443d9d3685b0652b912cd26f7181d220e56b9e8123952a9e3ed0ddb"
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "b103537b899f7ad71406acd9aec66bd92bb5f82af67872b9e3752a3373cd7463"
+      "sha256": "327be8b115bf15a8928526ca044ed9a60b51806568741e6c4ba1344a426650cd"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
@@ -66,7 +70,7 @@
     },
     {
       "path": ".github/workflows/local-startup.yml",
-      "sha256": "1c8f519eb50c28383ea7c441995e956f44b51b04648676b81dc3fa8c558b81a7"
+      "sha256": "6116a294acb71bdffef3a3c60beebe300f7bce526f2f5f5512673b57e456cdf2"
     },
     {
       "path": ".github/workflows/main-approval-superseded.yml",
@@ -89,12 +93,16 @@
       "sha256": "ec011c2b75f39230a2c0b3b3378a8c675a76a59f82fa5ec872ff8b534f1d6f51"
     },
     {
+      "path": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "sha256": "cda488d01ef84cdd20af4514af5a0198f820a491fdc15f0f87d2528aa0a5db3f"
+    },
+    {
       "path": ".github/workflows/pr-ci-superseded.yml",
       "sha256": "89b35f88bb99976eccbd38ffcee341a141546ae912b9be335bcaf48dee123318"
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "ecb92066e70b04337d5c9f6fed14de2d4fdbc0012d3a11a23eed4fbe44b0bbf8"
+      "sha256": "1afb595803e5e04e761f765a9165c2150f5e6d230ba30f8ec01cfaf6e5b1d54b"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -204,11 +212,11 @@
   "actions": [
     {
       "path": ".github/actions/docker-build-retry/action.yml",
-      "sha256": "02305616a377277af507215b08212bbfdeba9a454887fd585d084067a51601bc"
+      "sha256": "e64d9b8e71e655f301023088ab1d46329c894f476ba9ce8cf8274f963e539fe9"
     },
     {
       "path": ".github/actions/playwright-browsers/action.yml",
-      "sha256": "d62e0daff3104b2e98508bf43079cd36400c5390b3fb933b16748d8f8ba4e042"
+      "sha256": "c0b2c176f2afc8fa1848903c735c504937d3f432bd3b6da6099b45cf0c7be33a"
     },
     {
       "path": ".github/actions/public-oci-login/action.yml",
@@ -220,7 +228,7 @@
     },
     {
       "path": ".github/actions/test-tools/action.yml",
-      "sha256": "f2efbe1d8b86efaebb994107acdb49e659b5641cb0bed261d73217250ece2e3c"
+      "sha256": "a730ac2be22fbf0075ed1e2f8827bff9f6889cb91360a0a92f36c4768fd2e17b"
     }
   ],
   "generatedLocalTargets": [
@@ -269,7 +277,7 @@
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "cua-macos",
       "step": "Check what the CUA worker build left",
-      "sha256": "57cdbc69c87ab2e7666186599e692ab196250f480b18a6182019832f25d88e97"
+      "sha256": "8a3006816bba1bfa4930d9efaea89e0fdd12113b437bd91ba6935b3bdf18a410"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
@@ -782,6 +790,12 @@
       "sha256": "f880bd06b2fb5833118fdd73f78bb2e7bce378946e9170b3404978b53a2de8b9"
     },
     {
+      "workflow": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
+      "job": "integration-shards-postgres-orchestrator",
+      "step": "Install dependencies",
+      "sha256": "9486c868fb6f28bf42db2ac860f162f4e7a9d59673018c33bc4db50e590af47c"
+    },
+    {
       "workflow": ".github/workflows/ci.yml",
       "job": "api-agent-bake",
       "step": "Bake exact-SHA canary agent",
@@ -1011,6 +1025,12 @@
     },
     {
       "workflow": ".github/workflows/ci.yml",
+      "job": "orchestrator-fault-injection",
+      "step": "Install dependencies",
+      "sha256": "8b3fd9adc5d09c154aed76790043d6dfa2a495ec11024a9949ce9fcf731dce17"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
       "job": "package-contracts",
       "step": "Build React demo harness",
       "sha256": "70903471db4d7508f1e7e3e60e06259d1a936bc290469ed38f117692e45d548e"
@@ -1127,7 +1147,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "53096579de0c2091f7c2c7ce6a508e42244c9a6ff2288bab63e22699839bde7c"
+      "sha256": "35a42403ab27cb83e7bbea0752ac44833416fd0ec57fc9641e4c1b0f822e49a3"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1139,7 +1159,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "release-image-validation",
       "step": "Require every non-image CI lane",
-      "sha256": "b0cc0dbc591f57b81c04a923b0a62ab12e59283acbe22e6c75c97000a4052e22"
+      "sha256": "525a6e673a6f6e874838a1bd1c876ba2fc7ffd6445fae59abff57a4752bdd7a2"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1193,7 +1213,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "test",
       "step": "Require every split CI lane",
-      "sha256": "aed0b05bb1764cf3c4a20e9b056211f13f3772b254f059b7a69ed2a594f1716d"
+      "sha256": "c0cc21103b94e30d58613c8c02c10e5bfae1848129f41b4b050ec95b8d70c76f"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1670,6 +1690,24 @@
       "sha256": "2f3cbebfa070c23adcaf5e3225846728d14008e1c2f007e5863805be2f78241c"
     },
     {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "fault-injection",
+      "step": "Install dependencies",
+      "sha256": "18f4d691d7c0acc34996ab2508518b1d4e9aaad7d8caa50510abc2ef84769f43"
+    },
+    {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "fault-injection",
+      "step": "Run the short fault-injection profile",
+      "sha256": "fbece4c333863c063d2e3103f89f97f3ed737a2a6b017630c4decff239b21100"
+    },
+    {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "report",
+      "step": "Open, update or close the failure issue",
+      "sha256": "8e2c71d1b5a6ed7f8e2523ddb75fb71802398cb8997701fb17bc702fc370fa83"
+    },
+    {
       "workflow": ".github/workflows/pr-ci-superseded.yml",
       "job": "superseded",
       "step": "Cancel only superseded PR heads",
@@ -1719,6 +1757,12 @@
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
+      "job": "fault-injection",
+      "step": "Install dependencies",
+      "sha256": "5f0bd31243ed52e94af116559e5de271cce28359c073d802f7d9f6c5ecfd24f0"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Bind current exact PR head, docs-only and agent paths",
       "sha256": "8fcb6716e74fbdd0ba2834b5ae3d556ba3339459a9d8536011b91bdadf85d25a"
@@ -1727,7 +1771,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Plan all affected files",
-      "sha256": "85630dbf71c0250afed732b6d1997f283f121de2d9233370fa4b234dac46e356"
+      "sha256": "e8660efb3e02d939e0ed980a16f9445058a77590fdbc41230865ceb332920ff9"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
@@ -1745,7 +1789,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "6315355b0ad7d0857b6fdc38f727259133006cf72c367247cea4cf0a7c8ceda8"
+      "sha256": "e3da2c4a4651bb6bc21b40b50b2e6514a702d5e9b5e7bc50a593cfa94b40c0d5"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",

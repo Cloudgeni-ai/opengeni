@@ -15,6 +15,7 @@
  * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
+import type { SessionPromptEpoch } from "@opengeni/db";
 import { storedToolResultView } from "@opengeni/runtime";
 import {
   INITIAL_STATE,
@@ -264,6 +265,44 @@ function systemPrompt(request: CapturedRequest) {
 
 for (const wire of WIRES) {
   describe(`${wire.name}: a request repeats the previous request's prefix`, () => {
+    if (wire.name === "anthropic") {
+      test("a fresh worker with new instructions preserves Claude's system blocks through retry, resume and checkpoint", async () => {
+        const first = Bun.spawn(
+          [process.execPath, `${import.meta.dir}/fixtures/anthropic-first-request.ts`],
+          {
+            stdout: "pipe",
+            stderr: "inherit",
+          },
+        );
+        const [data, code] = await Promise.all([new Response(first.stdout).text(), first.exited]);
+        expect(code).toBe(0);
+        const { epochs, system } = JSON.parse(data) as {
+          epochs: Array<[string, SessionPromptEpoch]>;
+          system: Array<{ text: string; cache_control?: unknown }>;
+        };
+        expect(epochs).toHaveLength(1);
+        expect(system[0]!.text).toContain("Earlier release 🧭");
+        expect(system[0]!.cache_control).toBeDefined();
+        expect(system[1]!.text).toContain(INITIAL_STATE.sessionInstructions!);
+        expect(epochs[0]![1].anthropicSystemSplit).toBe(system[0]!.text.length);
+        const chat = prefixChat(wire, { epochs: new Map(epochs) });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { checkpoint: true });
+        expect(chat.requests).toHaveLength(3);
+        for (const request of chat.requests) {
+          const blocks = request.body.system as typeof system;
+          expect(blocks.map((block) => block.text.length)).toEqual(
+            system.map((block) => block.text.length),
+          );
+          expect(JSON.stringify(blocks)).toBe(JSON.stringify(system));
+        }
+        chat.compact();
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        expect(systemPrompt(chat.requests.at(-1)!)).not.toContain("Earlier release 🧭");
+      }, 60_000);
+    }
     for (const transition of TRANSITIONS) {
       const known = expectedBreak(`${wire.name}: ${transition.name}`, transition.name);
       const run = known ? test.failing : test;

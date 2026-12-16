@@ -277,6 +277,37 @@ blocked by I/O flushes when it settles; fast reads keep the normal cadence.
 More than 512 dirty IDs becomes the existing
 content-free reconcile-all hint; reconnect generations still discard stale reads.
 
+Session-list hints stay out of the writers' transactions (migration 2018). A
+transaction that calls `pg_notify` takes a database-wide lock at commit and
+holds it until its commit record is flushed, so notifying in every list write
+made all such commits in the cluster run one at a time: the first limit on
+turns per second for both orchestrators. While a listener drains (an
+unexpired row in `session_list_hint_pumps`), `notify_session_list_change()`
+queues the hint in the unlogged `session_list_hint_outbox` instead. Every
+API process's listener drains it about once a second
+(`SESSION_LIST_HINT_PUMP_INTERVAL_MS`) in one autocommit statement that
+renews its registration (10 s) and sends each distinct queued hint, unchanged,
+on `opengeni_session_lists`, so every listener, including older binaries',
+gets the same payloads one commit later; streams still batch them every 15
+seconds. A listener drains at once when it connects. A transaction that
+queued a hint checks again as it commits, once (the deferred constraint
+trigger `session_list_hint_outbox_commit_check`): with no live pump left, it
+sends what is queued, its own hints included, itself. A stopping API process
+leaves the pumps first, then waits (up to
+`SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS`) until no transaction ID assigned
+before it left is still running, then drains. A writer that commits after the
+pump left sends its own hints; one whose commit check still saw the pump is
+one the pump waits for. So the last pump to leave, for example in a rollback,
+leaves nothing committed behind. Without a live pump (older binaries only, no
+listener, every API process gone) the trigger notifies in the transaction as
+before, and the
+first such write sends whatever an expired pump left queued; a crash or
+failover that empties the unlogged tables also reconnects every listener,
+which reconciles every list. Draft, app-badge and inbox hints still notify in
+their own transactions. On PostgreSQL 17, 32 writers committing list-visible
+writes went from 658-789 to 1,803-1,843 commits a second (2,152-2,172 for
+unlisted writes; `scripts/operator/bench-session-list-hints.ts`).
+
 SSE replays/backfills Postgres and subscribes to fanout. Reads byte-bound prefixes
 before transfer; oversized events travel intact/alone. Short pages never prove
 EOF. NATS restarts affect delivery/reachability, never history/queued obligations.
@@ -433,7 +464,8 @@ Each live history and model of a session sends one stored system prompt and
 tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
 applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
 as appended history items, and compaction or a model switch starts the next
-epoch.
+epoch. Claude Messages epochs also keep the instruction block boundary, so
+the shared cache breakpoint survives worker restarts and renderer changes.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
@@ -566,16 +598,6 @@ native sessions preserve exact stream bytes and require original-command exit
 plus both stream EOFs; lossy native log projections are not completion proof.
 Routing awaits retryable namespace cleanup only after durable output settlement.
 Session deletion or absence cannot prove cancellation or output completeness.
-
-OpenSandbox's `sandbox/providers/opensandbox-command-stream.ts` validates the
-original SSE/NDJSON frames before SDK projection and records invocation-local
-dispatch evidence at the bound transport. The adapter pins the first execution
-identity and launch client. Its control-only observer can reconcile physical
-exit after output loss without reading or acknowledging retained output.
-Attempted dispatch without an authenticated execution identity remains unknown
-and joined; absent headers, ambiguous HTTP errors or a missing ID cannot create
-terminal proof. Only a genuinely bound, unchanged default SDK command path that
-failed before command transport grants local non-dispatch proof.
 
 `wait_for_input` retains its turn/deadline until input/timeout; acknowledgment
 cannot strand eligible input/due waits. `Session.inputWait` drives working/recheck
@@ -745,7 +767,11 @@ sessions, files, credentials, integrations, or other content. A shared workspace
 Members page is narrower: `members:manage` may add an already-active
 same-organization human and change or revoke access only there. Personal or
 cross-organization targets, self-demotion, and removing the final administrator
-fail closed. Candidate inventory shows only active same-organization humans
+fail closed. The one exception: an organization owner or administrator may
+change their own grant there, since their organization role keeps them in
+control; the database re-checks that role under the organization fence. The
+same authority lists and decides Slack requests to join the workspace.
+Candidate inventory shows only active same-organization humans
 lacking access, not their other workspace grants.
 
 Managed browser login slots are explicit session-set actors, not tenant hints.
@@ -1071,6 +1097,11 @@ every quiescent member (or operator authority), retains archives and records a
 permanent notice/warning for every member. The supported operator entry point is
 `scripts/operator/sandbox-recovery.ts`; see
 [current workspace recovery](run-lifecycle.md#current-workspace-retry-and-deliberate-empty-continuation).
+For [an independent concurrent tar](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy),
+an operator may bind an audited one-use hydration source to a specific lost
+Modal lineage. Only the selected session's normal worker can restore it to a
+new box. The copy never becomes a managed checkpoint; verified publication
+starts a new unsaved generation without replacing either archive slot.
 
 Opengeni compute (`compute`) is a managed sandbox whose provider session is the
 machine agent: leases, groups, setup and usage follow the managed path, while
@@ -1271,6 +1302,13 @@ and `scripts/public-api/`.
 narrow. `/session-proxy` adds grants, transactional source authorization, session-bound
 tickets, bounded streaming, and `toolServer` tokens for `/tool-auth`
 ([embedding](embedding.md)).
+Its optional [text choices](embedding.md#public-text-choices) contract uses
+`text-choice-routes.ts` for route admission, `text-choices.ts` for server-owned
+policy and responses, and `text-choice-event.ts` for both history and streams.
+`text-choice-tools.ts` projects optional host effects after a server-only
+event read (`packages/db/src/session-tool-event-bindings.ts`) matches the
+accepted connection and the exact attempt's catalog, including resumed approvals.
+Only `text-choice-fetch.ts` adapts this wire format for the existing composer.
 
 ### 3.11 Work discovery remains advisory and permission-first
 
@@ -1615,8 +1653,8 @@ stops nothing that outlives a turn: processes adopted as session background
 commands (servers, builds and long commands on Modal, Connected Machines and
 other remote backends) keep running after the handover. A turn-scoped process
 stops at the handover exactly as it stops at the end of any turn, which its
-tool result already says: a worker-local handle on local, Docker or
-OpenSandbox (an in-memory table on one worker, while the next turn may run on
+tool result already says: a worker-local handle on local or Docker (an
+in-memory table on one worker, while the next turn may run on
 another) or a bare interactive shell on a managed backend (it never exits on
 its own, so adopting it would keep the box warm). Making those outlive a turn
 is a process-lifetime change for every turn end, not a Steer rule; see
@@ -1674,6 +1712,23 @@ paused one queues without being resumed. Only the resolved `steer` or `send` is
 recorded on the event, turn and routing; the request hash keeps `steer_or_send`,
 so an exact retry replays the first decision and the same key with another
 delivery is refused.
+
+`delivery: "add_or_send"` (Steer route only, Send's permission, receipt action
+and limits) adds a message to the running turn without replacing it. It is
+admitted as a queued Send that never steers or takes over a wait; under the
+same locks, `turnAdditionTargetInTransaction` (`packages/db/src/turn-additions.ts`)
+marks the carrier turn `delivery: "add"` with `addToTurnId` when the running
+turn may read it as its own sender's input: same initiator, reserved context,
+billing origin, connections, effective execution policy and grants, no
+resources of its own, and nothing runnable queued ahead of it. Model-call
+admission reads pending additions next to a pending Steer (a Steer wins) and
+ends the stream at the step boundary; the worker makes the step durable,
+`absorbPendingTurnAdditions` appends the messages after the history under the
+attempt's write fence and settles each carrier `turn.superseded`
+`{reason: "steer", targetTurnId, beforeAttempt: true, delivery: "add"}`, and the
+same turn continues. Nothing is interrupted and no approval or question is
+closed; while a question is open, additions wait. A carrier the turn never
+reads (it ended first, or an older worker runs it) runs as its own next turn.
 
 Active compaction is the other exception: while a claimed standalone
 compaction is running, or an ordinary attempt's latest compaction landmark is
@@ -1793,10 +1848,12 @@ explicit. Narrow message edits and server-owned retargeting preserve omitted dat
 execution-digest comparisons guard concurrent edits. See
 [scheduling messages and editing destinations](scheduled-task-access.md#scheduling-a-message-in-a-chat).
 
-`apps/api/src/temporal-schedule-sync.ts` serializes Temporal schedule writes and
-deletion cleanup across API replicas, reading the current task after acquiring
-the lock. Failed writes compensate only the exact saved task; concurrent edits
-remain intact. Transport failures can still have an unknown remote outcome.
+Schedule saves commit a reconciliation receipt with the task. Under the same
+per-schedule lock as deletion, `apps/api/src/temporal-schedule-sync.ts` reads
+the task, clock revision and receipt together. It retires only that receipt.
+Failed writes compensate only the exact saved task; transport failures can
+still have an unknown remote outcome. Fresh clock admission checks the
+revision under the task lock; accepted producer replay keeps its snapshot.
 
 Pre-admission refusals are immutable [run receipts](scheduled-admission-diagnostics.md); key-created schedules are ownerless; see [runs waiting on a person](scheduled-task-access.md#runs-waiting-on-a-person).
 
@@ -1918,7 +1975,9 @@ exact name whenever the turn has the search router for other tools, and keep
 them in the request when it does not, so they never bring the router on their
 own. From revision 2, `tool_result_read` (the reader of tool results too large
 to show whole) is in every request instead of behind search; earlier sessions
-keep it deferred. Authorized first-party harness control
+keep it deferred. `repository_skill_read` comes with the chat's repositories;
+when the first one arrives mid-chat, the reader stays behind tool search so the
+tool list does not change ([prompt epochs](prompt-epochs.md)). Authorized first-party harness control
 tools (`opengeni__goal_*` lifecycle, `opengeni__command_read`/`command_wait`,
 `opengeni__wait_for_input`) are also always visible; the `opengeni` server then
 joins the first-request barrier. Other non-MCP functions/non-eager MCP schemas require search.
@@ -2296,6 +2355,7 @@ behind a generic 500, so its session lookups run through
 | `packages/jev` | `@opengeni/jev` | Existing Jev client, adapter to the shared decision-model interface, and provider-neutral `code_search` engine |
 | `packages/core` | `@opengeni/core` | Framework-neutral access, domain, billing, and dependency seams |
 | `packages/db` | `@opengeni/db` | Drizzle schema, scoped repositories, migrations, RLS posture, and role provisioning |
+| `packages/orchestrator` | `@opengeni/orchestrator` | PostgreSQL orchestrator engine: fenced session leases, turn dispatch, wake-ups, pg-boss jobs, scheduled tasks, and cutover between engines; the apps define the workflows on top |
 | `packages/runtime` | `@opengeni/runtime` | Agent construction, model routing, tool execution, history projection, and sandbox abstraction |
 | `packages/events` | `@opengeni/events` | NATS event bus, auth callout/JWT support, fanout, and SSE formatting helpers |
 | `packages/storage` | `@opengeni/storage` | Object-storage abstraction for files, recordings, and retained bytes |
@@ -3307,6 +3367,13 @@ image updates. Admission locks and checks provider identity; replacements and
 capture/rotation bypasses are forbidden. New work enforces the deployment image.
 See `docs/run-lifecycle.md` for rotation and capture ordering.
 
+Background commands still running at turn end keep their attempt's renewable
+Azure/GCP identity files. The finalizer writes a narrowed generation (in-box
+compare-and-set, so a successor attempt's generation wins) and starts one
+workflow per attempt on `-background-credentials-v1` (control worker). It
+renews them on the exact leased box until no background command runs there,
+then removes them ([credentials.md](credentials.md#cloud-identities)).
+
 Retained Modal commands own authenticated task-router byte offsets. Output/cursor
 commit atomically under expected-cursor fences; losing readers reread without
 duplicating output or settling uncaptured tails. Router credentials remain in
@@ -3362,7 +3429,15 @@ Canonical: `packages/runtime/src/sandbox/`,
 
 ---
 
-Turn-end review capture yields to queued turns and fences late commits. Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
+Turn-end review capture and the turn-end recovery snapshot give way when the session peek would start the next turn (`createTurnEndNextTurnProbe`: `peekSessionWork` through `sessionWorkPeekStartsTurn`), and the capture fences late commits. Queued or machine input that starts a turn, an answer to the turn's question, a passed wait or question deadline or a compaction request stops it; input that will only wait, and a superseded wait past its deadline, do not.
+
+Before tools close the peek ignores only the settling attempt's open processes (`TurnEndSettlingAttempt`, `settling`); a write of its own that nothing settles still holds the next turn, unless its quiesced release settles it (`ownTurnWritesSettleIn`). A capture that gave way is run again after the close when a process outlived it (`strict`), so the revision is not lost to a turn that still waits.
+
+A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
+
+The snapshot is skipped only when the next turn starts at once and takes the box (a compaction-only turn does not): there is no idle window to protect, and that turn holds the same box under the periodic snapshot's interval bound.
+
+Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
 
 ## 9. Data and storage
 
@@ -3370,8 +3445,9 @@ Turn-end review capture yields to queued turns and fences late commits. Its canc
 | --- | --- | --- |
 | Postgres | Sessions, turns, attempts, events, authority, configuration, ledgers, goals, usage, and workflow obligations | Durable system of record |
 | Temporal | Long-lived orchestration and activity dispatch | Reconstructs behavior from workflow history plus Postgres activities |
+| Postgres orchestrator (`OPENGENI_ORCHESTRATOR=postgres`, default off) | Replaces Temporal for the same orchestration: session leases, turn dispatch, timers, pg-boss jobs and user schedules, in Postgres tables; Temporal can then be absent | Coordination state only; recovers from leases, dispatch rows and Postgres obligations. See [`postgres-orchestrator.md`](postgres-orchestrator.md) |
 | NATS Core | Live fanout, invalidation, request/reply, and Connected Machine transport | Reconnect and rebuild from durable truth |
-| Object storage | Files, generated media, recordings, exports, retained evidence, and portable sandbox archives | Provider durability plus Postgres ownership receipts |
+| Object storage | Files, generated media, recordings, exports, retained evidence, archived chats and portable sandbox archives | Provider durability, Postgres ownership receipts and [independent object backups](backups.md#archived-chats-need-object-storage) |
 | Sandbox/provider storage | Live workspace and optional native checkpoints | Must be fenced and represented by durable lease/checkpoint evidence |
 | Search indexes | Canonical Knowledge retrieval projections | Rebuildable from authorized source records |
 
@@ -3556,6 +3632,7 @@ Topics: [`README.md`](README.md).
 | Change area | Canonical source | Read first |
 | --- | --- | --- |
 | Session workflow, wake delivery, or `continueAsNew` | `apps/worker/src/workflows/session.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
+| Postgres orchestrator (session coordinator, turn dispatch, jobs, schedules, cutover between engines) | `packages/orchestrator/` (engine), `apps/worker/src/orchestrator/` and `apps/api/src/orchestrator/` (workflows and wiring) | [`postgres-orchestrator.md`](postgres-orchestrator.md), [`deployment.md`](deployment.md) |
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |

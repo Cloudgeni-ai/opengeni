@@ -1,5 +1,210 @@
 # @opengeni/api-router
 
+## 6.56.1
+
+### Patch Changes
+
+- Updated dependencies [5888465]
+  - @opengeni/db@6.56.1
+  - @opengeni/runtime@6.56.1
+  - @opengeni/core@6.56.1
+  - @opengeni/documents@6.56.1
+  - @opengeni/events@6.56.1
+  - @opengeni/codemode@6.56.1
+  - @opengeni/agent-proto@6.56.1
+  - @opengeni/artifact-tool@6.56.1
+  - @opengeni/capabilities@6.56.1
+  - @opengeni/codex@6.56.1
+  - @opengeni/config@6.56.1
+  - @opengeni/contracts@6.56.1
+  - @opengeni/decisions@6.56.1
+  - @opengeni/github@6.56.1
+  - @opengeni/interaction@6.56.1
+  - @opengeni/network@6.56.1
+  - @opengeni/observability@6.56.1
+  - @opengeni/storage@6.56.1
+  - @opengeni/tool-gateway@6.56.1
+  - @opengeni/vaults@6.56.1
+  - @opengeni/vaults-bitwarden@6.56.1
+  - @opengeni/vaults-keeper@6.56.1
+  - @opengeni/vaults-onepassword@6.56.1
+  - @opengeni/vaults-protonpass@6.56.1
+  - @opengeni/xai-subscription@6.56.1
+
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.56.0
+- @opengeni/artifact-tool@6.56.0
+- @opengeni/capabilities@6.56.0
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/core@6.56.0
+- @opengeni/db@6.56.0
+- @opengeni/decisions@6.56.0
+- @opengeni/documents@6.56.0
+- @opengeni/events@6.56.0
+- @opengeni/github@6.56.0
+- @opengeni/interaction@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/runtime@6.56.0
+- @opengeni/storage@6.56.0
+- @opengeni/tool-gateway@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/vaults-bitwarden@6.56.0
+- @opengeni/vaults-keeper@6.56.0
+- @opengeni/vaults-onepassword@6.56.0
+- @opengeni/vaults-protonpass@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
+## 6.55.1
+
+### Patch Changes
+
+- Updated dependencies [4303499]
+- Updated dependencies [f9b4ca2]
+  - @opengeni/contracts@6.55.1
+  - @opengeni/db@6.55.1
+  - @opengeni/artifact-tool@6.55.1
+  - @opengeni/capabilities@6.55.1
+  - @opengeni/codemode@6.55.1
+  - @opengeni/codex@6.55.1
+  - @opengeni/config@6.55.1
+  - @opengeni/core@6.55.1
+  - @opengeni/decisions@6.55.1
+  - @opengeni/documents@6.55.1
+  - @opengeni/events@6.55.1
+  - @opengeni/github@6.55.1
+  - @opengeni/interaction@6.55.1
+  - @opengeni/observability@6.55.1
+  - @opengeni/runtime@6.55.1
+  - @opengeni/storage@6.55.1
+  - @opengeni/tool-gateway@6.55.1
+  - @opengeni/vaults@6.55.1
+  - @opengeni/vaults-bitwarden@6.55.1
+  - @opengeni/vaults-keeper@6.55.1
+  - @opengeni/vaults-onepassword@6.55.1
+  - @opengeni/vaults-protonpass@6.55.1
+  - @opengeni/agent-proto@6.55.1
+  - @opengeni/network@6.55.1
+  - @opengeni/xai-subscription@6.55.1
+
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/db@6.55.0
+  - @opengeni/codemode@6.55.0
+  - @opengeni/runtime@6.55.0
+  - @opengeni/artifact-tool@6.55.0
+  - @opengeni/capabilities@6.55.0
+  - @opengeni/codex@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/core@6.55.0
+  - @opengeni/decisions@6.55.0
+  - @opengeni/documents@6.55.0
+  - @opengeni/events@6.55.0
+  - @opengeni/github@6.55.0
+  - @opengeni/interaction@6.55.0
+  - @opengeni/observability@6.55.0
+  - @opengeni/storage@6.55.0
+  - @opengeni/tool-gateway@6.55.0
+  - @opengeni/vaults@6.55.0
+  - @opengeni/vaults-bitwarden@6.55.0
+  - @opengeni/vaults-keeper@6.55.0
+  - @opengeni/vaults-onepassword@6.55.0
+  - @opengeni/vaults-protonpass@6.55.0
+  - @opengeni/agent-proto@6.55.0
+  - @opengeni/network@6.55.0
+  - @opengeni/xai-subscription@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- cd13eab: An agent chat using a browser or Desktop that another chat opened on a Connected Machine (a child given its parent's, say) now reaches it through its own chat whenever its own chat works on that machine, even while the opening chat works there too. Before, its requests went through the opening chat, where a personal (Only me) machine refused the agent's attempt and the agent was told the machine was offline. When the agent's own chat works elsewhere and the machine is connected, it now gets the existing answer that names the machine and says to switch to it, instead of "offline".
+- db7b80e: Session events carry assistant answers without the private-use web-search citation handles (U+E200 `cite` ... U+E201, or an unclosed one that a space or line break ends) that Codex and ChatGPT-subscription models can emit with no annotations to resolve them, and without the tracking hosted web search adds to the links it returns (`utm_source=openai` or a ChatGPT value, with its `_t_q`); every other part of a link stays byte for byte. Completed message text and `turn.completed` output and reply are cleaned where events are written, and streamed message deltas are cleaned in the worker even when a handle or a link is split across fragments, so `GET /v1/sessions/:id/events`, live subscriptions, published app viewers and integrations read clean text. Model history keeps the provider's exact bytes, so prompt caching and Responses WebSocket continuation are unaffected. The new `@opengeni/contracts/provider-answer-text` exports `withoutProviderAnswerMarkup`, `withoutProviderAnswerMarkupInEventPayload`, `ProviderAnswerMarkupStream` and `ProviderAnswerMarkupDeltaFilter`; `provider-citation-handles` adds `ProviderCitationHandleStream` and `citation-urls` adds `ProviderTrackingStream`. Integrators can use `withoutProviderAnswerMarkup` for events stored by earlier releases.
+- 7462905: The realtime voice's instructions cover two cases it got wrong. When speech recognition turns the agent's name into a similar-sounding one, the voice now treats it as being addressed and just answers, instead of saying that isn't its name. A request that seems to reach beyond the conversation, such as passing feedback to the developers, is now explicitly passed on like any other: the voice never says it can't do something it passes on, and may say it is passing it on. Only the voice's own fixed instructions change; a call's instructions stay constant for that call.
+- ed72afc: The session_queue_message and session_steer tool descriptions now tell agents to message another agent only when it needs to act or answer, and to quote a person's own words when relaying their direction. The session_events description says how to reread a whole conversation: page through the default view and keep notes outside the context.
+- Updated dependencies [50d660f]
+- Updated dependencies [7dbe138]
+- Updated dependencies [f433c7e]
+- Updated dependencies [cc0e031]
+- Updated dependencies [e93f90b]
+- Updated dependencies [c02efe0]
+- Updated dependencies [793550d]
+- Updated dependencies [6f41c83]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [53a8436]
+- Updated dependencies [6a5dc12]
+  - @opengeni/runtime@6.54.0
+  - @opengeni/config@6.54.0
+  - @opengeni/core@6.54.0
+  - @opengeni/contracts@6.54.0
+  - @opengeni/db@6.54.0
+  - @opengeni/storage@6.54.0
+  - @opengeni/observability@6.54.0
+  - @opengeni/tool-gateway@6.54.0
+  - @opengeni/documents@6.54.0
+  - @opengeni/github@6.54.0
+  - @opengeni/artifact-tool@6.54.0
+  - @opengeni/capabilities@6.54.0
+  - @opengeni/codemode@6.54.0
+  - @opengeni/codex@6.54.0
+  - @opengeni/decisions@6.54.0
+  - @opengeni/events@6.54.0
+  - @opengeni/interaction@6.54.0
+  - @opengeni/vaults@6.54.0
+  - @opengeni/vaults-bitwarden@6.54.0
+  - @opengeni/vaults-keeper@6.54.0
+  - @opengeni/vaults-onepassword@6.54.0
+  - @opengeni/vaults-protonpass@6.54.0
+  - @opengeni/agent-proto@6.54.0
+  - @opengeni/network@6.54.0
+  - @opengeni/xai-subscription@6.54.0
+
+## 6.53.1
+
+### Patch Changes
+
+- 0ff0917: Send the full context for an outgoing voice call before prompting the voice to speak once. Ask it to introduce itself by name or role, explain the purpose and check conflicting verification details before asking the person to act.
+- Updated dependencies [17a3720]
+- Updated dependencies [4f0231a]
+- Updated dependencies [01fc90c]
+- Updated dependencies [0ff0917]
+  - @opengeni/db@6.53.1
+  - @opengeni/core@6.53.1
+  - @opengeni/runtime@6.53.1
+  - @opengeni/documents@6.53.1
+  - @opengeni/events@6.53.1
+  - @opengeni/codemode@6.53.1
+  - @opengeni/agent-proto@6.53.1
+  - @opengeni/artifact-tool@6.53.1
+  - @opengeni/capabilities@6.53.1
+  - @opengeni/codex@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/decisions@6.53.1
+  - @opengeni/github@6.53.1
+  - @opengeni/interaction@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/observability@6.53.1
+  - @opengeni/storage@6.53.1
+  - @opengeni/tool-gateway@6.53.1
+  - @opengeni/vaults@6.53.1
+  - @opengeni/vaults-bitwarden@6.53.1
+  - @opengeni/vaults-keeper@6.53.1
+  - @opengeni/vaults-onepassword@6.53.1
+  - @opengeni/vaults-protonpass@6.53.1
+  - @opengeni/xai-subscription@6.53.1
+
 ## 6.53.0
 
 ### Patch Changes

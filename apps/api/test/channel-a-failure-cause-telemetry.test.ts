@@ -7,17 +7,23 @@ import { createObservability } from "@opengeni/observability";
 import { SandboxOrganizationBoxLimitError, SandboxPaidComputeAdmissionError } from "@opengeni/db";
 import {
   BrowserControlRequestError,
+  BrowserControlTransportError,
   SynchronousCommandOutcomeUnknownError,
 } from "@opengeni/runtime/sandbox";
 import {
+  machineControllerTracker,
   mapChannelAError,
   observeChannelAOperationFailure,
+  runChannelAReadWithFreshHandleRetry,
   type ChannelAServices,
 } from "../src/sandbox/channel-a";
 
 function observedLines(
   error: unknown,
   operation = "browser.resume",
+  route: { backend: string; machineControllerFailures?: WeakSet<Error> } = {
+    backend: "selfhosted",
+  },
 ): { warnings: Record<string, unknown>[]; metrics: () => Promise<string> } {
   const observed: string[] = [];
   const warn = console.warn;
@@ -38,7 +44,7 @@ function observedLines(
     observeChannelAOperationFailure({ observability: obs } as unknown as ChannelAServices, {
       workspaceId: "1f9c9a34-0c7f-4f8f-9d64-0f2f7f4f2f11",
       sandboxGroupId: "2f9c9a34-0c7f-4f8f-9d64-0f2f7f4f2f22",
-      backend: "selfhosted",
+      ...route,
       operation,
       durationMs: 498,
       error,
@@ -100,6 +106,68 @@ describe("Channel-A failure cause telemetry", () => {
       'backend="selfhosted",op="computer.read",reason="request_rejected",status="409"',
     );
     expect(failures[0]).toEndWith(" 1");
+  });
+
+  for (const operation of ["computer.read", "browser.read"]) {
+    test(`${operation} attributes a refused read to the selected controller, not the chat's home`, async () => {
+      const refusal = new BrowserControlRequestError(503, {
+        code: "resource_unavailable",
+        message: "private window name",
+        retryable: true,
+      });
+      const route = { backend: "modal", machineControllerFailures: new WeakSet<Error>() };
+      const checkpoint = () => {};
+      const track = machineControllerTracker(
+        async (run) => await run(checkpoint),
+        route.machineControllerFailures,
+      );
+      await expect(
+        track(async (check) => {
+          expect(check).toBe(checkpoint);
+          throw refusal;
+        }),
+      ).rejects.toBe(refusal);
+      for (const [error, backend] of [
+        [refusal, "selfhosted"],
+        [new BrowserControlRequestError(503, refusal.error), "modal"],
+      ] as const) {
+        const { warnings, metrics } = observedLines(error, operation, route);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toMatchObject({ backend, op: operation, causeStatus: 503 });
+        expect(JSON.stringify(warnings)).not.toContain("private window name");
+        const failures = (await metrics())
+          .split("\n")
+          .filter((line) => line.startsWith("opengeni_channel_a_operation_failures_total{"));
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toContain(`backend="${backend}",op="${operation}"`);
+      }
+    });
+  }
+
+  test("a failed handle refresh does not inherit the first controller's backend", async () => {
+    const route = { backend: "modal", machineControllerFailures: new WeakSet<Error>() };
+    const track = machineControllerTracker(
+      async (run) => await run(() => {}),
+      route.machineControllerFailures,
+    );
+    const lost = new BrowserControlTransportError("endpoint rotated");
+    const refresh = new Error("could not refresh");
+    await expect(
+      runChannelAReadWithFreshHandleRetry(
+        () =>
+          track(async () => {
+            throw lost;
+          }),
+        async () => {
+          throw refresh;
+        },
+        { retryableError: (error) => error === lost },
+      ),
+    ).rejects.toBe(refresh);
+    expect(route.machineControllerFailures.has(lost)).toBe(true);
+    expect(observedLines(refresh, "computer.read", route).warnings[0]).toMatchObject({
+      backend: "modal",
+    });
   });
 
   test("an unexpected browser resume failure names the controller refusal", () => {

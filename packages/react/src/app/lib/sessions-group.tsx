@@ -9,7 +9,7 @@ import { awaitingPersonSince, awaitsPerson } from "./needs-you";
 import { failureHandledByAgent, needsFailureReview } from "./session-failure";
 import { sessionInputWait } from "./session-rail";
 import { sessionSiteOrigin, type SessionSiteOrigin } from "./session-site-origin";
-import type { SessionListTotals, SiteConversationGroup } from "@opengeni/sdk";
+import { sessionActivity, type SessionListTotals, type SiteConversationGroup } from "@opengeni/sdk";
 import type { RailSession as Session } from "./session-list-entry";
 
 // The flat list rules are shared with native renderers through the pure
@@ -23,6 +23,8 @@ import {
   recencyGroupFor,
   SESSION_GROUP_LABELS,
   SESSION_GROUP_ORDER,
+  scheduledRunsOf,
+  scheduledTaskIdOf,
   sessionActivityTime,
   type SessionRecencyGroup,
 } from "../../session-list-model";
@@ -39,6 +41,8 @@ export {
   relativeTimeLabel,
   SESSION_GROUP_LABELS,
   SESSION_GROUP_ORDER,
+  scheduledRunsOf,
+  scheduledTaskIdOf,
   sessionActivityTime,
   type GroupedSessions,
   type SessionRecencyBucket,
@@ -196,17 +200,14 @@ function ownRailStatusCounts(
  * Matches the server's `treeStats.pausedWorkDescendants`.
  */
 function hasPausedWork(session: Session): boolean {
-  return (
-    !hasActiveEffectiveControl(session) &&
-    session.status !== "requires_action" &&
-    session.status !== "cancelled" &&
-    session.status !== "failed" &&
-    (Boolean(session.activeTurnId) ||
-      session.status === "running" ||
-      session.status === "recovering" ||
-      session.status === "queued" ||
-      session.status === "waiting_capacity")
-  );
+  const activity = sessionActivity(session);
+  // A paused idle chat that reads `waiting` waits on a connection card.
+  const paused =
+    activity === "paused" ||
+    (activity === "waiting" &&
+      session.status === "idle" &&
+      session.effectiveControl?.state === "paused");
+  return paused && (Boolean(session.activeTurnId) || session.status !== "idle");
 }
 
 function addRailStatusCounts(target: RailStatusCounts, source: RailStatusCounts): void {
@@ -856,36 +857,10 @@ export function nodeIsActive(node: SessionTreeNode): boolean {
 }
 
 /** Bucket already-built roots using the rail's activity and recency rules. */
-/**
- * The scheduled task a session is a run of, or null: by the server's rule,
- * only a chat the scheduler started is a run. Anyone can write the metadata
- * key, so it alone never groups a chat. List entries carry the automation id
- * (from older servers and unfolded reads, the metadata value); a full Session
- * must also name the automation in the scheduler's own creation context.
- */
-export function scheduledTaskIdOf(session: Session): string | null {
-  const { createdBy, createdByContext } = session as Partial<
-    Pick<Extract<Session, { createdByContext: unknown }>, "createdBy" | "createdByContext">
-  >;
-  if (createdBy?.kind !== "service" || createdBy.subjectId !== "scheduler") return null;
-  if ("scheduledTaskId" in session) return session.scheduledTaskId;
-  const value = (session.metadata as Record<string, unknown> | undefined)?.scheduledTaskId;
-  if (typeof value !== "string" || value.length === 0) return null;
-  const startedBy = (createdByContext as Record<string, unknown> | undefined)?.scheduledTaskId;
-  return startedBy === value ? value : null;
-}
-
 /** The rail row a root session folds into: runs of one scheduled task share a row. */
 export function scheduledRunRowKey(session: Session): string {
   const taskId = scheduledTaskIdOf(session);
   return taskId === null ? session.id : `scheduled-task:${taskId}`;
-}
-
-/** How many runs a row of a folded list read stands for, itself included. */
-export function scheduledRunsOf(
-  session: Session,
-): { count: number; truncated?: true | undefined } | null {
-  return "scheduledRuns" in session && session.scheduledRuns ? session.scheduledRuns : null;
 }
 
 /**

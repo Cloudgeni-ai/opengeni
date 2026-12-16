@@ -570,13 +570,15 @@ export const UpcomingMeeting = /* @__PURE__ */ defineSchema(() =>
     service: z.string(),
     /** The caller hasn't answered the invitation. */
     unanswered: z.boolean(),
+    /** The calendar it was read from; `unread` names calendars the same way. */
+    source: z.string().optional(),
   }),
 );
 export type UpcomingMeeting = z.infer<typeof UpcomingMeeting>;
 
 /**
  * `GET /v1/workspaces/:workspaceId/upcoming-meetings`: the caller's meetings
- * with a join link that start in the next 20 minutes or started in the last 5,
+ * with a join link that start in the next 20 minutes or started in the last 15,
  * soonest first. `calendar` is `none` when the caller has no calendar this
  * deployment can read (Google Calendar or Outlook, connected as themselves).
  */
@@ -588,6 +590,12 @@ export const UpcomingMeetingsResponse = /* @__PURE__ */ defineSchema(() =>
      * missing meetings, so a reminder already showing stays.
      */
     complete: z.boolean().optional(),
+    /**
+     * With `complete: false`, the calendars (each meeting's `source`) that
+     * couldn't be read in time; the others' meetings are all listed. Absent:
+     * any of them may be missing meetings.
+     */
+    unread: z.array(z.string()).optional(),
     meetings: z.array(UpcomingMeeting),
   }),
 );
@@ -1312,9 +1320,17 @@ export type ListRecordingModelsResponse = z.infer<typeof ListRecordingModelsResp
  * `input_audio_buffer.speech_started`/`speech_stopped` (with `audio_start_ms`
  * and `audio_end_ms`) and
  * `conversation.item.input_audio_transcription.delta`/`completed` events.
+ *
+ * `aws.transcribe_streaming`: Amazon Transcribe's streaming WebSocket API.
+ * `url` is presigned (AWS Signature Version 4, valid for a minute to
+ * connect). Messages are binary AWS event-stream frames: the client sends
+ * `AudioEvent`s whose payload is PCM at `audio.sampleRate`, and an empty one
+ * to finish; the provider answers with `TranscriptEvent`s whose JSON results
+ * are partial (`IsPartial`) or final, timed in seconds from the stream's
+ * start, and with `exception` messages.
  */
 export const RecordingLiveProtocol = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["elevenlabs.scribe_realtime", "openai.realtime"]),
+  z.enum(["elevenlabs.scribe_realtime", "openai.realtime", "aws.transcribe_streaming"]),
 );
 export type RecordingLiveProtocol = z.infer<typeof RecordingLiveProtocol>;
 
@@ -1338,8 +1354,9 @@ export type CreateRecordingLiveSessionRequest = z.infer<typeof CreateRecordingLi
 /**
  * A grant to stream one track to a live model. Connect before `expiresAt`,
  * and ask for a new session to reconnect. For `elevenlabs.scribe_realtime`,
- * `url` carries the single-use credential and the audio format; for
- * `openai.realtime`, the credential is `token` (see {@link RecordingLiveProtocol}).
+ * `url` carries the single-use credential and the audio format, and for
+ * `aws.transcribe_streaming` its short-lived presigned signature; for `openai.realtime`,
+ * the credential is `token` (see {@link RecordingLiveProtocol}).
  */
 export const RecordingLiveSession = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -1636,15 +1653,26 @@ export type RecordingEventType = (typeof RECORDING_EVENT_TYPES)[number];
  * The `data` of a recording webhook event. Events carry ids, states and
  * numbers only, never a title, audio or transcript text, so a receiver reads
  * the recording through the API with its own authority.
+ *
+ * It names every key a recording event's data can carry: the database
+ * writes events only through this type, and "This workspace" event triggers
+ * refuse a condition on any other `data` field, since it could never match.
  */
 export type RecordingEventData = {
   recordingId: string;
   ownerSubjectId: string;
   visibility: RecordingVisibility;
   externalRef: string | null;
-  state: RecordingState;
+  purpose: RecordingPurpose;
+  /** `deleting` on `recording.deleted`. */
+  state: RecordingState | "deleting";
+  /** `recording.started`: when it started and how many tracks it records. */
+  startedAt?: string;
+  trackCount?: number;
   durationMilliseconds?: number;
-  versionId?: string;
+  /** `recording.finished`: null, with `interrupted`, when no audio reached the server. */
+  versionId?: string | null;
+  interrupted?: boolean;
   versionNumber?: number;
   providerId?: string;
   model?: string;

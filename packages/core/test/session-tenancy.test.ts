@@ -1049,6 +1049,29 @@ describe("managed-human session tenancy application service", () => {
     );
     expect(forked).toMatchObject({ replay: false });
     expect(await countSessions()).toBe(before + 1);
+    // A chat stored on the removed OpenSandbox backend forks where it runs now:
+    // on the deployment's backend.
+    const legacy = await createSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "fork me off OpenSandbox",
+      resources: [],
+      metadata: {},
+      createdBy: { kind: "subject", subjectId },
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "opensandbox",
+    });
+    const legacyFork = await forkManagedHumanSession(
+      { db: client.db, bus: new MemoryEventBus(), sessionAuthorization, settings: cloud },
+      authorization,
+      grant.workspaceId,
+      legacy.id,
+      { ...request, idempotencyKey: `fork-legacy-${crypto.randomUUID()}` },
+    );
+    expect(legacyFork).toMatchObject({ replay: false });
+    expect(await countSessions()).toBe(before + 3);
   }, 180_000);
 
   test("a chat with an Only me agent cannot be shared", async () => {

@@ -33,6 +33,7 @@ history generation and model:
 | `generation` | The live history's lowest active position. Compaction and clearing move it above every earlier position. |
 | `model_key` | `promptEpochModelKey`: provider, upstream model and wire API. |
 | `instructions` | The exact system instructions the epoch sends (null: none). |
+| `anthropic_system_split` | Claude Messages only: where the first instruction block ends, in UTF-16 code units of `instructions` (including any SDK preamble). Zero fixes one block. Null means the epoch predates this field or uses another wire. |
 | `tools` | JSON of the epoch's tools: type and name, and for function tools the description and parameters. It grows during the epoch: a request that sends a tool fresh (new since the epoch, or with parameters of a new shape) adds it (`extendSessionPromptEpochTools`), so later requests keep the bytes it sent. Text already in the list never changes otherwise. |
 | `session_instructions` | The session's own instructions the epoch's system prompt carries. |
 | `history_projection_revision` | How the epoch projects stored history (see below). |
@@ -51,7 +52,13 @@ at the one place every request passes after its tools are filtered and
 before it is remembered for compaction and sent, so the compaction checkpoint
 extends exactly what ordinary requests sent:
 
-- the epoch's system instructions replace the fresh ones;
+- the epoch's system instructions replace the fresh ones, including their
+  block boundary on Claude Messages. The first request locates its own
+  agent's shared prefix in the final SDK instructions before freezing them.
+  A later render, another session or a restart cannot move the boundary.
+  Prepared checkpoints carry it along with the ordinary request. Context
+  channels still follow as separate blocks, and cache settings control the
+  markers, not a stored boundary;
 - tools the epoch holds come first, in the epoch's order. A function tool
   whose parameters have the epoch's shape (equal without annotations:
   descriptions, titles, examples and comments, removed only where a schema
@@ -88,6 +95,19 @@ accept is always the current turn's.
 | Tool set and parameter shapes | Sent as the turn has them: the one remaining change inside an epoch. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. |
 | History projection | The epoch records its revision; see below. |
 
+When a chat's first repository arrives mid-chat, `repository_skill_read` is
+not added to an epoch that began without it
+(`apps/worker/src/activities/agent-turn/repository-skill-reader.ts`): it stays
+behind the turn's tool search, or, with no search that turn, is left out and
+the repository Skill index says to read SKILL.md with file tools. The worker
+decides from the chat's newest epoch on the model
+(`readLatestSessionPromptEpoch`): after a compaction, the previous history's
+epoch until the new history's first request settles, so the tool list stays
+byte-identical across a compaction, inside a turn or in a separate compaction
+turn. Only a chat with no epoch on the model (a new chat or a model switch)
+lists it. In a configured agent's chat with nothing deferred, the GitHub API
+tools that come with the repository still change the tool list once.
+
 ## History projection
 
 How stored history becomes model input is also part of the prefix.
@@ -115,6 +135,20 @@ until it compacts.
 During a rolling deploy, a worker without this code renders afresh and
 appends full Skill indexes, as before. A session that moves between old and
 new workers may miss the cache once, as any release does today.
+
+### Upgrading Claude Messages epochs
+
+Older workers recorded only the joined text. The original split cannot be
+deduced from that text: identical instructions could be sent in one or two
+blocks. The rolling migration adds a nullable column without backfilling it.
+The first upgraded request with a live attempt fence pins the layout it
+will send: it uses its own current shared block only if the frozen text
+starts with that exact block and has a nonblank remainder. Otherwise it
+pins one block. It never changes the stored text, tools or generation.
+This transition can miss the cache if the previous worker chose differently.
+Old workers ignore the new column and can still change the layout during a
+mixed-version rollout. Once all workers use the stored choice, a restart or
+release alone no longer causes that miss.
 
 ## Tests
 

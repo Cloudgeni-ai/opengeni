@@ -254,6 +254,14 @@ impl Sandbox {
         DiskSpace::save(self.size.save)
     }
 
+    /// A restore clears `memory_saved` as soon as the guest runs. Its pager
+    /// still owns the full image booking until the fill ends, even if the
+    /// agent found that fill after a restart.
+    pub(super) fn fetch_space(&self) -> DiskSpace {
+        let memory = self.state.memory_saved || self.local_disk.hydrating;
+        DiskSpace::save(self.size.for_fetch(memory).fetch)
+    }
+
     /// What it books on local disk now: its next save while its VM holds
     /// state no copy has; what its disk may grow by while it is awake or
     /// waking or being fetched; and what a wake from object storage still
@@ -291,7 +299,7 @@ impl Sandbox {
             booked = booked.add(DiskSpace::bytes(self.disk_headroom(whole_disk)));
         }
         if self.local_disk.hydrating || (self.reserves() && self.state.level == Level::Remote) {
-            booked = booked.add(DiskSpace::save(self.size.fetch));
+            booked = booked.add(self.fetch_space());
         }
         booked
     }
@@ -316,7 +324,7 @@ impl Sandbox {
             awake = awake.add(self.save_space());
         }
         if self.local_disk.hydrating || self.state.level == Level::Remote {
-            awake = awake.add(DiskSpace::save(self.size.fetch));
+            awake = awake.add(self.fetch_space());
         }
         awake.saturating_sub(self.disk_booking())
     }

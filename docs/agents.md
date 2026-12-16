@@ -858,6 +858,24 @@ whole.
   then Allow, Ask first or Block. Rules for connections not listed (another
   person's, or not set up yet) still show, named by their key, and can be
   changed or removed.
+- **Cloud identities** (`cloudIdentities`, migration `1999`:
+  `agents.cloud_identities`): for each cloud whose workspace has more than one
+  [cloud identity](credentials.md#more-than-one-identity-per-cloud), Can use
+  shows a row to pick **Workspace default** or one of them by name
+  (`{ aws?, azure?, gcp? }`, identity ids; `{}` by default, and older servers
+  return none). A chat uses exactly one identity per cloud: its nearest
+  agent's choice (its own agent, else the nearest chat above it with one, so
+  workers use their agent's choice), else the workspace default; an agent set
+  to Workspace default gets the default even when the chat that called it
+  chose another. When the choice can't be read, the turn runs without cloud
+  identities rather than with the default. A choice must name an identity
+  of that cloud in the agent's workspace (otherwise 400); a choice whose
+  identity was later removed is kept, so other edits still save, and its chats
+  use the default meanwhile. `GET /agents/cloud-identities` (`sessions:read`;
+  SDK `listAgentCloudIdentities`) lists the workspace's identities by name,
+  each cloud's default first, with no cloud settings. This is a convenience,
+  not a security boundary: anyone who can edit an agent can pick any of the
+  workspace's identities, and a separate workspace is the boundary.
 - **Memory**: **Learn from chats** plus the entries of the agent's
   Memory collection, each editable and removable (Knowledge entry save and
   archive).
@@ -903,7 +921,7 @@ Opengeni's own GitHub tools) and suggested triggers:
 | --- | --- | --- | --- |
 | Triage | Sorts new issues and reports | Bug fixer | A GitHub issue opens; a new message in a Slack channel; a Linear issue is created |
 | Bug fixer | Reproduces and fixes a bug in a pull request | PR reviewer | An issue is labelled `bug` |
-| PR reviewer | Reviews pull requests with the bundled `code-review` Skill, and again after new commits | None | A pull request opens, is ready for review, is reopened or gets new commits, one run per pull request after 120 quiet seconds; someone on the team mentions it on a pull request (one click) |
+| PR reviewer | Reviews pull requests with the bundled `code-review` Skill, and again after new commits. Posts a "Reviewing" comment when it starts and edits it into a one-line result | None | A pull request opens, is ready for review, is reopened or gets new commits, one run per pull request after 30 quiet seconds; someone on the team mentions it on a pull request (one click) |
 | CVE scanner | Checks lockfiles and container images against known advisories (GitHub advisories, or osv-scanner or trivy in its sandbox), ranks by reachability and severity, fixes safe upgrades in one pull request, reports the rest | PR reviewer | Every Monday at 08:00; a pull request opens or is ready for review |
 | Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the likely cause and a mitigation | Bug fixer | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |

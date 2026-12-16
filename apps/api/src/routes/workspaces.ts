@@ -178,6 +178,7 @@ import {
   addExternalWorkspaceMemberForRequest,
   requireAccessGrant,
   requireAccessGrantAuthorization,
+  requestChangesOwnWorkspaceAccess,
   requireWorkspaceMemberManagementAuthority,
   requireWorkspaceContributorGrant,
   requireWorkspaceSettingsGrant,
@@ -2037,11 +2038,17 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (!current) {
       throw new HTTPException(404, { message: "member not found" });
     }
+    // An organization owner or admin changes their own grant like anyone
+    // else's: their organization role keeps them in control.
+    const changesOwnAccess =
+      subjectId === grant.subjectId &&
+      (await requestChangesOwnWorkspaceAccess(c, deps, workspaceId));
     assertWorkspaceMemberUpdateAllowed({
       members: existing,
       subjectId,
       callerSubjectId: grant.subjectId,
       nextPermissions: payload.permissions,
+      callerChangesOwnAccess: changesOwnAccess,
     });
     try {
       await upsertWorkspaceMemberAsWorkspaceManager(deps.db, {
@@ -2050,6 +2057,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         actorSubjectId: grant.subjectId,
         targetSubjectId: subjectId,
         mode: "update",
+        ...(changesOwnAccess ? { selfAsOrganizationAdministrator: true } : {}),
         ...(current.subjectLabel ? { subjectLabel: current.subjectLabel } : {}),
         role: payload.role ?? current.role,
         permissions: payload.permissions,

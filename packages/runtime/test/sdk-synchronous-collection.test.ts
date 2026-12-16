@@ -16,6 +16,10 @@ import { installModalCommandSession } from "../src/sandbox/providers/modal-comma
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
 import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
 import { withNativeSynchronousCommandCollection } from "../src/sandbox/native-synchronous-collection";
+import {
+  readRemoteWorkspaceContentManifest,
+  verifyRestoredWorkspace,
+} from "../src/sandbox/workspace-archive";
 
 function deferred() {
   let resolve!: () => void;
@@ -140,6 +144,118 @@ test.each([
       expect(admission).toBe(0);
     } finally {
       release.resolve();
+      await sdk.close();
+    }
+  },
+);
+
+test.each(["fingerprint", "manifest", "nonzero", "lost"] as const)(
+  "a yielded Modal workspace probe waits for its original terminal proof (%s)",
+  async (mode) => {
+    const finish = deferred();
+    const sha256 = "d".repeat(64);
+    const manifest = mode === "manifest";
+    const marker = manifest
+      ? "OPENGENI_WORKSPACE_CONTENTS_V1"
+      : "OPENGENI_WORKSPACE_FINGERPRINT_V1";
+    const line = `${marker} ${sha256} 4 3 57\n`;
+    // A digest may straddle observations, or reach stdout before a failing exit.
+    const split = mode === "nonzero" || mode === "lost" ? line.length : 32;
+    let starts = 0;
+    let reads = 0;
+    const sdk = installOpenGeniModalSnapshotPolicy(
+      new ModalSandboxSession({
+        state: {
+          sandboxId: "sb-probe",
+          manifest: new Manifest({ root: "/workspace" }),
+          environment: {},
+          workspacePersistence: "tar",
+        },
+        ownsSandbox: false,
+        sandbox: {
+          terminate: async () => 0,
+          poll: async () => 0,
+          exec: async () => {
+            starts++;
+            return {
+              stdout: new ReadableStream<string>({
+                start(controller) {
+                  controller.enqueue(line.slice(0, split));
+                  void finish.promise.then(() => {
+                    if (split < line.length) controller.enqueue(line.slice(split));
+                    controller.close();
+                  });
+                },
+              }),
+              stderr: new ReadableStream<string>({ start: (controller) => controller.close() }),
+              wait: async () => {
+                await finish.promise;
+                return mode === "nonzero" ? 1 : 0;
+              },
+            };
+          },
+        },
+        modal: { version: () => "0.9.0" },
+        app: {},
+      } as never),
+    );
+    const session = sdk as ChannelASession;
+    const forbidden = async () => {
+      throw new Error("Workspace probes are not admitted shell commands");
+    };
+    installModalCommandSession(session, {
+      start: forbidden,
+      read: forbidden,
+      readProbe: forbidden,
+      write: forbidden,
+    });
+    let handle: number | null = null;
+    const exec = session.execCommand!.bind(session);
+    const read = session.writeStdin!.bind(session);
+    session.execCommand = async (args) => {
+      expect(args.yieldTimeMs).toBe(manifest ? 300_000 : 120_000);
+      const page = await exec({ ...args, yieldTimeMs: 1 });
+      handle = parseExecBannerSessionId(page);
+      expect(handle).toBeGreaterThan(2_147_483_647);
+      return page;
+    };
+    session.writeStdin = async (args) => {
+      expect(args.sessionId).toBe(handle!);
+      expect(args.chars).toBe("");
+      reads++;
+      if (reads === 2) finish.resolve();
+      if (mode === "lost") throw new Error("Observation lost");
+      return await read({ ...args, yieldTimeMs: reads === 1 ? 1 : 1_000 });
+    };
+    try {
+      const workspace = {
+        algorithm: "sha256" as const,
+        sha256,
+        entryCount: 4,
+        fileCount: 3,
+        totalFileBytes: 57,
+      };
+      const result = manifest
+        ? readRemoteWorkspaceContentManifest(session)
+        : verifyRestoredWorkspace(session, {
+            version: 1,
+            revision: `wa1:1900000000002:${sha256}`,
+            archiveSha256: sha256,
+            archiveBytes: 32,
+            capturedAt: new Date(1_900_000_000_002).toISOString(),
+            workspace,
+          });
+      if (mode === "nonzero" || mode === "lost") {
+        await expect(result).rejects.toMatchObject({ code: "workspace_fingerprint_unavailable" });
+      } else {
+        await expect(result).resolves.toEqual(
+          manifest ? { sha256, directoryCount: 4, fileCount: 3, totalFileBytes: 57 } : workspace,
+        );
+      }
+      expect(starts).toBe(1);
+      expect(reads).toBe(mode === "lost" ? 1 : 2);
+    } finally {
+      finish.resolve();
       await sdk.close();
     }
   },

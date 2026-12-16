@@ -313,6 +313,27 @@ opened, and every change is mirrored to the counterpart, including a reset.
 So flipping a connector to Nango and back never resets "Ask first" or "Always
 allow". An unverified account never takes another's choices.
 
+### Event sources
+
+Event sources resolve a connector exactly as the owner's chats do
+(`ownerMcpServers`, built on `settingsWithEnabledCapabilityMcpServers`, the
+backend switch included), and bind only the owner's own sign-ins to it. So a
+Gmail account connected through Nango is offered and used as a Gmail source,
+and its mailbox is read through the Nango proxy, like the Gmail tools.
+
+A Gmail source follows its mailbox across backends. After a flip, a source
+set up with a native connection keeps reading with it, exactly as before the
+flip, until the owner connects the same mailbox through Nango; from then on
+it reads with that connection (its profile is checked before any mail is
+read, and again hourly). Flipping back reads with its own connection again.
+A source whose own connection is gone, with no connection of its mailbox
+that chats use, says "Reconnect Gmail". Another person's connection is never
+used. New sources are offered only the connections chats use.
+
+A Nango-backed connector has no MCP events endpoint, so it is not offered as
+an MCP event source, and an existing MCP source on it says it doesn't offer
+events.
+
 ## Operator runbook
 
 ### Configure
