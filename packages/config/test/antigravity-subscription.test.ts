@@ -20,7 +20,9 @@ const env = {
   OPENGENI_ANTIGRAVITY_SUBSCRIPTION_ENABLED: "true",
   OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID: "fixture-client",
   OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET: "fixture-secret",
-  OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI: `${origin}/v1/antigravity/connect/callback`,
+  OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI: "https://auth.example.test/oauth-callback",
+  OPENGENI_ANTIGRAVITY_CLIENT_VERSION: "1.2.3",
+  OPENGENI_ANTIGRAVITY_CLIENT_BUILD: "1000000001",
   OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS: "gemini-test, gemini-other,gemini-test",
 };
 const modelId = "antigravity/gemini-test";
@@ -78,23 +80,35 @@ test("deployment and personal catalog intersection is stable and carries no cred
   ).toThrow();
 });
 
-test("opt-in requires a managed client, exact callback, encryption and a Gemini model", () => {
+test("opt-in requires a managed client, a valid redirect, client identity, encryption and a Gemini model", () => {
   getSettings(env);
   for (const key of [
     "OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID",
     "OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET",
     "OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI",
+    "OPENGENI_ANTIGRAVITY_CLIENT_VERSION",
+    "OPENGENI_ANTIGRAVITY_CLIENT_BUILD",
     "OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS",
     "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
   ]) {
     expect(() => getSettings({ ...env, [key]: undefined })).toThrow();
   }
   for (const bad of [
-    "https://other.example/v1/antigravity/connect/callback",
-    `${origin}/other`,
-    `${env.OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI}?state=foo`,
+    "http://auth.example.test/oauth-callback",
+    "https://user:pass@auth.example.test/oauth-callback",
+    "https://auth.example.test/oauth-callback#fragment",
   ]) {
     expect(() => getSettings({ ...env, OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI: bad })).toThrow();
+  }
+  getSettings({
+    ...env,
+    OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI: "http://localhost:4567/auth/callback",
+  });
+  for (const [key, bad] of [
+    ["OPENGENI_ANTIGRAVITY_CLIENT_VERSION", "latest"],
+    ["OPENGENI_ANTIGRAVITY_CLIENT_BUILD", "build-1"],
+  ] as const) {
+    expect(() => getSettings({ ...env, [key]: bad })).toThrow();
   }
   expect(() =>
     getSettings({ ...env, OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS: "other-api" }),

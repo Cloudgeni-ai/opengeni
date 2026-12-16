@@ -1833,6 +1833,9 @@ const SettingsSchema = z.object({
   antigravityOAuthClientId: z.string().trim().min(1).optional(),
   antigravityOAuthClientSecret: z.string().trim().min(1).optional(),
   antigravityOAuthRedirectUri: z.url().optional(),
+  /** The CLI release this deployment presents itself as (for example 1.2.3) and its build number. */
+  antigravityClientVersion: z.string().trim().min(1).optional(),
+  antigravityClientBuild: z.string().trim().min(1).optional(),
   antigravitySubscriptionModels: z.array(z.string().regex(ANTIGRAVITY_GEMINI_SLUG)).default([]),
   claudeSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED
   // Offers "Claude Code (API key)" in Connect provider: the Anthropic API key
@@ -7776,6 +7779,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     antigravityOAuthClientId: optional("OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID"),
     antigravityOAuthClientSecret: optional("OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET"),
     antigravityOAuthRedirectUri: optional("OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI"),
+    antigravityClientVersion: optional("OPENGENI_ANTIGRAVITY_CLIENT_VERSION"),
+    antigravityClientBuild: optional("OPENGENI_ANTIGRAVITY_CLIENT_BUILD"),
     antigravitySubscriptionModels: [
       ...new Set(splitCsv(optional("OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS") ?? "")),
     ],
@@ -17144,10 +17149,20 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       !settings.antigravityOAuthClientId ||
       !settings.antigravityOAuthClientSecret ||
       !settings.antigravityOAuthRedirectUri ||
+      !settings.antigravityClientVersion ||
+      !settings.antigravityClientBuild ||
       settings.antigravitySubscriptionModels.length === 0
     ) {
       throw new Error(
-        "Google Antigravity requires OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID, OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET, OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI and OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS",
+        "Google Antigravity requires OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID, OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET, OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI, OPENGENI_ANTIGRAVITY_CLIENT_VERSION, OPENGENI_ANTIGRAVITY_CLIENT_BUILD and OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS",
+      );
+    }
+    if (
+      !/^\d+\.\d+\.\d+$/u.test(settings.antigravityClientVersion) ||
+      !/^\d{1,20}$/u.test(settings.antigravityClientBuild)
+    ) {
+      throw new Error(
+        "OPENGENI_ANTIGRAVITY_CLIENT_VERSION must look like 1.2.3 and OPENGENI_ANTIGRAVITY_CLIENT_BUILD must be a number",
       );
     }
     if (settings.productAccessMode !== "managed" || !settings.environmentsEncryptionKey) {
@@ -17155,21 +17170,18 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
         "Google Antigravity requires managed mode and OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
       );
     }
+    // The sign-in page of the OAuth client shows the code to paste, so the redirect is
+    // whatever page the client is registered with, not an Opengeni route.
     const callback = new URL(settings.antigravityOAuthRedirectUri);
-    const loopback =
-      ["localhost", "127.0.0.1", "[::1]"].includes(callback.hostname) &&
-      ["test", "local"].includes(settings.environment);
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(callback.hostname);
     if (
-      callback.origin !== canonicalPublicOrigin(settings.publicBaseUrl) ||
       (callback.protocol !== "https:" && !(callback.protocol === "http:" && loopback)) ||
       callback.username ||
       callback.password ||
-      callback.search ||
-      callback.hash ||
-      callback.pathname !== "/v1/antigravity/connect/callback"
+      callback.hash
     ) {
       throw new Error(
-        "OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI must be an HTTPS URL ending in /v1/antigravity/connect/callback",
+        "OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI must be an HTTPS URL (or a loopback HTTP URL) without credentials or fragment",
       );
     }
   }

@@ -1,4 +1,15 @@
 import { randomUUID } from "node:crypto";
+import {
+  antigravityConversationIds,
+  antigravityFetchModels,
+  antigravityHeaders,
+  antigravityLabels,
+  antigravityModelFacts,
+  antigravityRequestId,
+  antigravityThinkingLevel,
+  antigravityTurnPreamble,
+  type AntigravityClientIdentity,
+} from "./agy";
 import { ANTIGRAVITY_BASE_URL } from "./constants";
 import { antigravityRequest } from "./request";
 import { antigravityResponse } from "./response";
@@ -6,9 +17,11 @@ import {
   AntigravitySubscriptionReloginRequired,
   antigravitySubscriptionRequestStorage,
   type AntigravityProviderRequestSettlement,
+  type AntigravitySubscriptionRequestContext,
 } from "./request-context";
 
 const MARKER = "x-opengeni-antigravity-subscription";
+export const ANTIGRAVITY_GENERATE_URL = `${ANTIGRAVITY_BASE_URL}/v1internal:streamGenerateContent?alt=sse`;
 type Outcome = AntigravityProviderRequestSettlement["outcome"];
 
 export function isAntigravitySubscriptionTransportError(error: unknown): boolean {
@@ -80,12 +93,56 @@ function settledStream(response: Response, settle: (outcome: Outcome) => Promise
 
 type Transport = {
   models: ReadonlySet<string>;
+  /** The CLI version and build this deployment presents itself as. */
+  identity: AntigravityClientIdentity;
   source: (body: RequestInit["body"]) => unknown;
   encode: (body: unknown) => ReadableStream<Uint8Array>;
   /** The runtime checks residency and checkpoints the actual provider request,
-   * then calls admit as the last awaited step before handing it to fetch. */
+   * then calls admit as the last awaited step before handing it to fetch. The
+   * fetch it hands to must be `antigravityWireFetch`, which gzips the body. */
   send: (url: string, init: RequestInit, admit: () => Promise<void>) => Promise<Response>;
 };
+
+/** Each request context (one turn, or one title) is one CLI invocation. */
+const preambled = new WeakSet<AntigravitySubscriptionRequestContext>();
+
+/**
+ * A generate request as the official CLI writes it, field for field and in its
+ * order. One Opengeni conversation is one CLI conversation: its ids derive from
+ * the session (titles from their own seed) so every turn names the same one.
+ */
+export function antigravityGenerateBody(input: {
+  projected: ReturnType<typeof antigravityRequest>;
+  projectId: string;
+  seed: string;
+  modelEnum: string;
+  maxOutputTokens: number;
+  now: number;
+}) {
+  const { projected } = input;
+  const ids = antigravityConversationIds(input.seed);
+  const level = antigravityThinkingLevel(projected.model);
+  return {
+    project: input.projectId,
+    requestId: antigravityRequestId(ids, projected.contents, input.now),
+    request: {
+      contents: projected.contents,
+      ...(projected.systemInstruction ? { systemInstruction: projected.systemInstruction } : {}),
+      ...(projected.tools ? { tools: projected.tools } : {}),
+      ...(projected.toolConfig ? { toolConfig: projected.toolConfig } : {}),
+      labels: antigravityLabels(ids, projected.contents, input.modelEnum),
+      generationConfig: {
+        maxOutputTokens: input.maxOutputTokens,
+        thinkingConfig: { includeThoughts: true, ...(level ? { thinkingLevel: level } : {}) },
+        ...projected.responseFormat,
+      },
+      sessionId: ids.sessionId,
+    },
+    model: projected.model,
+    userAgent: "antigravity",
+    requestType: "agent",
+  };
+}
 
 /** Operates on an application OAuth grant, never a CLI login or an API key. */
 export function antigravitySubscriptionFetch(transport: Transport): typeof fetch {
@@ -101,14 +158,40 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
       throw new Error("Unexpected Antigravity route");
     const signal = init.signal;
     signal?.throwIfAborted();
-    const { model, request, stream } = antigravityRequest(
-      transport.source(init.body),
-      transport.models,
-      ctx.sessionId,
-    );
-    const endpoint = `${ANTIGRAVITY_BASE_URL}/v1internal:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
+    const projected = antigravityRequest(transport.source(init.body), transport.models);
+    const { model, stream } = projected;
     const requestId = ctx.nextRequestId?.() ?? randomUUID();
     const first = await ctx.getToken();
+    const seed = ctx.conversation === "title" ? `${ctx.sessionId}:title` : ctx.sessionId;
+    const ids = antigravityConversationIds(seed);
+    const call = {
+      identity: transport.identity,
+      accessToken: first.accessToken,
+      projectId: first.projectId,
+      ...(signal ? { signal } : {}),
+    };
+    if (!first.accessToken?.trim() || !first.projectId?.trim())
+      throw new AntigravitySubscriptionReloginRequired();
+    // A title is generated beside the turn that already made these calls.
+    if (ctx.conversation !== "title" && !preambled.has(ctx)) {
+      preambled.add(ctx);
+      await antigravityTurnPreamble({
+        ...call,
+        trajectoryId: ids.trajectoryId,
+        newConversation: !projected.contents.some((content) => content.role === "model"),
+      });
+    }
+    if (!antigravityModelFacts(model)) await antigravityFetchModels(call);
+    const facts = antigravityModelFacts(model);
+    if (!facts) throw new Error("Gemini model is unavailable on this Antigravity connection");
+    const body = antigravityGenerateBody({
+      projected,
+      projectId: first.projectId,
+      seed,
+      modelEnum: facts.modelEnum,
+      maxOutputTokens: facts.maxOutputTokens,
+      now: Date.now(),
+    });
     for (const transportAttempt of [1, 2]) {
       signal?.throwIfAborted();
       const token = transportAttempt === 1 ? first : await ctx.refresh();
@@ -143,19 +226,13 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
           redirect: "error" as const,
           duplex: "half",
           ...(signal ? { signal } : {}),
-          headers: {
-            "content-type": "application/json",
-            accept: stream ? "text/event-stream" : "application/json",
-            authorization: `Bearer ${token.accessToken}`,
-          },
-          body: transport.encode({
-            model,
-            project: token.projectId,
-            user_prompt_id: requestId,
-            request,
+          headers: antigravityHeaders(transport.identity, token.accessToken, {
+            json: true,
+            gzip: true,
           }),
+          body: transport.encode(body),
         };
-        response = await transport.send(endpoint, options, admit);
+        response = await transport.send(ANTIGRAVITY_GENERATE_URL, options, admit);
         if (!response.ok) {
           await response.body?.cancel().catch(() => undefined);
           await settle(

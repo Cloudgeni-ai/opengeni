@@ -1,6 +1,7 @@
 import type { SubscriptionAccountSummary } from "@opengeni/sdk";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { UnplugIcon } from "lucide-react";
+import { reserveBrowserConnectNavigation } from "@opengeni/connect";
 import { toast } from "sonner";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
@@ -21,13 +22,16 @@ import {
   apiErrorFacts,
   userFacingError,
 } from "@opengeni/react/ui/api-error";
+import { Button } from "@opengeni/react/ui/button";
 import { DetailPage, DetailPageHeader } from "@opengeni/react/ui/detail-page";
 import { DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
+import { Field, FieldStack } from "@opengeni/react/ui/field";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { SecretInput } from "@/components/ui/secret-field";
 import { SubscriptionAccountRow } from "./subscription-account-ui";
 import { subscriptionPoolQueryPrefix } from "./use-subscription-account-pool";
 
@@ -132,6 +136,13 @@ export function AntigravityPage({
 }) {
   const listLabel = useModelsListLabel();
   const [disconnecting, setDisconnecting] = useState(false);
+  // Google's sign-in page shows a code; it is pasted back here to finish.
+  const [attempt, setAttempt] = useState<{
+    connectToken: string;
+    authorizationUrl: string;
+  } | null>(null);
+  const [code, setCode] = useState("");
+  const [signInError, setSignInError] = useState<string | null>(null);
   const mounted = useMemo(
     () => ({ client: pool.client, workspaceId: pool.workspaceId, accountId, current: false }),
     [pool.client, pool.workspaceId, accountId],
@@ -170,21 +181,82 @@ export function AntigravityPage({
         }
         backLabel={account ? nameOf(account) : "Connect provider"}
         onClose={onClose}
-        submitLabel="Sign in with Google"
-        pendingLabel="Opening Google…"
+        submitLabel={attempt ? "Complete sign-in" : "Sign in with Google"}
+        pendingLabel={attempt ? "Connecting…" : "Opening Google…"}
+        submitDisabled={Boolean(attempt) && !code.trim()}
         onSubmit={async () => {
-          try {
-            const { authorizationUrl } = await pool.client.antigravityConnectStart(
-              pool.workspaceId,
-              accountId,
-            );
-            if (mounted.current) window.location.assign(authorizationUrl);
-          } catch (error) {
-            throw userFacingError(error, `Couldn't start Google sign-in. ${apiErrorAdvice(error)}`);
+          setSignInError(null);
+          if (!attempt) {
+            const navigation = reserveBrowserConnectNavigation(window);
+            try {
+              const started = await pool.client.antigravityConnectStart(
+                pool.workspaceId,
+                accountId,
+              );
+              if (!mounted.current) {
+                navigation.close();
+                return false;
+              }
+              setAttempt(started);
+              navigation.navigation.openPopup(started.authorizationUrl);
+              return false;
+            } catch (error) {
+              navigation.close();
+              throw userFacingError(
+                error,
+                `Couldn't start Google sign-in. ${apiErrorAdvice(error)}`,
+              );
+            }
           }
+          try {
+            await pool.client.antigravityConnectComplete(pool.workspaceId, {
+              connectToken: attempt.connectToken,
+              code: code.trim(),
+            });
+          } catch (error) {
+            setSignInError(`Couldn't connect Google Antigravity. ${apiErrorAdvice(error)}`);
+            return false;
+          }
+          setAttempt(null);
+          setCode("");
+          await notifyModelConnectionsChanged(pool.client);
+          await pool.refresh();
+          return true;
         }}
+        onSubmitted={onClose}
       >
         {planNote}
+        <FieldStack>
+          <Field
+            label="Sign-in code"
+            hint={
+              attempt
+                ? "Approve access on Google's page, then paste the code it shows."
+                : "Start sign-in to get a code."
+            }
+            aside={
+              attempt ? (
+                <Button asChild variant="link" size="sm">
+                  <a href={attempt.authorizationUrl} target="_blank" rel="noopener noreferrer">
+                    Open Google sign-in
+                  </a>
+                </Button>
+              ) : null
+            }
+          >
+            <SecretInput
+              value={code}
+              autoComplete="off"
+              aria-label="Google sign-in code"
+              disabled={!attempt}
+              onChange={(event) => {
+                setCode(event.target.value);
+                setSignInError(null);
+              }}
+            />
+          </Field>
+          {signInError ? <ErrorMessage variant="inline" announce title={signInError} /> : null}
+        </FieldStack>
         <p className="m-0 text-sm leading-5 text-fg-muted">
           Only you can use this subscription. Choose Gemini under Google Antigravity in the app’s
           model picker.

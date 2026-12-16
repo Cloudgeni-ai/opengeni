@@ -14,21 +14,50 @@ import {
 const settings: AntigravitySettings = {
   antigravitySubscriptionEnabled: true,
   antigravitySubscriptionModels: ["gemini-3-pro"],
-  antigravityOAuthClientId: "operator-web-client",
+  antigravityOAuthClientId: "operator-client",
   antigravityOAuthClientSecret: "operator-secret",
-  antigravityOAuthRedirectUri: "https://app.example.test/v1/antigravity/connect/callback",
+  antigravityOAuthRedirectUri: "https://auth.example.test/oauth-callback",
+  antigravityClientVersion: "1.2.3",
+  antigravityClientBuild: "1000000001",
 };
 const current = {
-  accessToken: "access-token",
+  accessToken: "token-service-2",
   refreshToken: "refresh-token",
-  projectId: "existing-project",
+  projectId: "shared-project",
 };
-const normal = [
-  { access_token: "access-token", refresh_token: "refresh-token", expires_in: 3600 },
-  { sub: "user", email: "owner@example.test", email_verified: true },
-  { cloudaicompanionProject: { id: "existing-project" } },
-  { models: { "gemini-3-pro": {} } },
-];
+const AUTH = "https://www.googleapis.com/auth/";
+const ACCOUNT_SCOPE = ["cloud-platform", "userinfo.email", "userinfo.profile"];
+
+type Call = { url: string; method: string; headers: Headers; body: string };
+function fixture(override: Record<number, unknown> = {}) {
+  const calls: Call[] = [];
+  const normal: unknown[] = [
+    { access_token: "token-grant", refresh_token: "refresh-token", expires_in: 3599 },
+    { access_token: "token-account", expires_in: 3599, token_type: "Bearer" },
+    { access_token: "token-service-1", expires_in: 3599, token_type: "Bearer" },
+    { id: "1234", email: "owner@example.test", verified_email: true },
+    {},
+    { cloudaicompanionProject: "shared-project", currentTier: { id: "free-tier" } },
+    { access_token: "token-service-2", expires_in: 3599, token_type: "Bearer" },
+    {
+      cloudaicompanionProject: "shared-project",
+      currentTier: { id: "free-tier" },
+      paidTier: { id: "paid-tier" },
+    },
+    { models: { "gemini-3-pro": { model: "MODEL_PLACEHOLDER_M1" } } },
+  ];
+  const send = async (url: string, init: RequestInit) => {
+    const index = calls.length;
+    calls.push({
+      url,
+      method: init.method ?? "GET",
+      headers: new Headers(init.headers),
+      body: String(init.body ?? ""),
+    });
+    return Response.json(index in override ? override[index] : normal[index]);
+  };
+  return { calls, send };
+}
 
 describe("operator OAuth and verified Antigravity entitlement", () => {
   test("disabled or incomplete settings cannot mint an authorization URL or exchange a code", async () => {
@@ -38,6 +67,8 @@ describe("operator OAuth and verified Antigravity entitlement", () => {
       { antigravityOAuthClientId: "" },
       { antigravityOAuthClientSecret: "" },
       { antigravityOAuthRedirectUri: "" },
+      { antigravityClientVersion: "" },
+      { antigravityClientBuild: "not-a-number" },
       { antigravitySubscriptionModels: [] },
     ]) {
       const unavailable = { ...settings, ...override };
@@ -51,41 +82,140 @@ describe("operator OAuth and verified Antigravity entitlement", () => {
     }
     expect(calls).toBe(0);
   });
-  test("fails closed on incomplete identity, project, entitlement or offline authorization", async () => {
-    for (const [index, replacement] of [
-      [0, { ...normal[0], refresh_token: null }],
-      [1, { ...normal[1], email_verified: false }],
-      [2, { currentTier: { id: "free" }, allowedTiers: [{ id: "paid" }] }],
-      [2, { cloudaicompanionProject: "../invented" }],
-      [3, { models: { "gemini-other": {} } }],
-      [3, { models: { "gemini-3-pro": { disabled: true } } }],
-      [3, { models: { "gemini-3-pro": { isCreditOnly: true } } }],
-      [3, { models: { "gemini-3-pro": null } }],
-    ] as const) {
-      let calls = 0;
-      await expect(
-        exchangeAntigravityCode(settings, { code: "code", verifier: "verifier" }, async () => {
-          const position = calls++;
-          return Response.json(position === index ? replacement : normal[position]);
-        }),
-      ).rejects.toThrow("Google Antigravity sign-in is unavailable.");
-      expect(calls).toBe(index + 1);
-    }
-    let position = 0;
+
+  test("the consent page asks for the one flexible-api scope, keys in the CLI's order", () => {
+    const url = new URL(
+      antigravityAuthorizationUrl(settings, "state-22-characters-x", "challenge"),
+    );
+    expect(url.origin + url.pathname).toBe("https://accounts.google.com/o/oauth2/auth");
+    expect([...url.searchParams.keys()]).toEqual([
+      "access_type",
+      "client_id",
+      "code_challenge",
+      "code_challenge_method",
+      "prompt",
+      "redirect_uri",
+      "response_type",
+      "scope",
+      "state",
+    ]);
+    expect(url.searchParams.get("scope")).toBe(`${AUTH}flexible-api`);
+    expect(url.searchParams.get("prompt")).toBe("consent");
+    expect(url.searchParams.get("access_type")).toBe("offline");
+    expect(url.searchParams.get("redirect_uri")).toBe("https://auth.example.test/oauth-callback");
+  });
+
+  test("sign-in makes the CLI's calls in its order with its tokens, headers and forms", async () => {
+    const { calls, send } = fixture();
     const result = await exchangeAntigravityCode(
       settings,
       { code: "code", verifier: "verifier" },
-      async () => Response.json(normal[position++]),
+      send,
     );
-    expect(result.tokens).toEqual(current);
-    expect(result.modelIds).toEqual(["antigravity/gemini-3-pro"]);
+    expect(
+      calls.map((call) => `${call.method} ${new URL(call.url).host}${new URL(call.url).pathname}`),
+    ).toEqual([
+      "POST oauth2.googleapis.com/token",
+      "POST oauth2.googleapis.com/token",
+      "POST oauth2.googleapis.com/token",
+      "GET www.googleapis.com/oauth2/v2/userinfo",
+      "GET businessaicode.googleapis.com/v1beta:fetchLicenses",
+      "POST daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+      "POST oauth2.googleapis.com/token",
+      "POST daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+      "POST daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+    ]);
+    const form = (call: Call) => new URLSearchParams(call.body);
+    // Code grant: Go's url.Values order (sorted keys), form encoding, Go's User-Agent.
+    expect([...form(calls[0]!).keys()]).toEqual([
+      "client_id",
+      "client_secret",
+      "code",
+      "code_verifier",
+      "grant_type",
+      "redirect_uri",
+    ]);
+    for (const index of [0, 1, 2, 6]) {
+      expect(calls[index]!.headers.get("user-agent")).toBe("Go-http-client/1.1");
+      expect(calls[index]!.headers.get("content-type")).toBe("application/x-www-form-urlencoded");
+    }
+    // Refresh grants name their audience's scopes; the second adds the AI Code scope.
+    const account = form(calls[1]!).get("scope")!.split(" ");
+    const service = form(calls[2]!).get("scope")!.split(" ");
+    expect([...form(calls[1]!).keys()]).toEqual([
+      "client_id",
+      "client_secret",
+      "grant_type",
+      "refresh_token",
+      "scope",
+    ]);
+    expect(account.slice(0, 3)).toEqual(ACCOUNT_SCOPE.map((name) => AUTH + name));
+    expect(service).toEqual([...account, `${AUTH}aicode`]);
+    expect(form(calls[6]!).get("scope")).toBe(form(calls[2]!).get("scope"));
+    // The account-level token reads the profile and licenses; the service token does the rest.
+    expect(calls[3]!.headers.get("authorization")).toBe("Bearer token-account");
+    expect(calls[3]!.headers.get("user-agent")).toBe("Go-http-client/1.1");
+    expect(calls[4]!.headers.get("authorization")).toBe("Bearer token-account");
+    expect(calls[5]!.headers.get("authorization")).toBe("Bearer token-service-1");
+    expect(calls[7]!.headers.get("authorization")).toBe("Bearer token-service-2");
+    expect(calls[8]!.headers.get("authorization")).toBe("Bearer token-service-2");
+    for (const index of [4, 5, 7, 8]) {
+      expect(calls[index]!.headers.get("user-agent")).toMatch(
+        /^antigravity\/cli\/1\.2\.3 \(aidev_client; os_type=\w+; arch=\w+; cl=1000000001\)$/u,
+      );
+      expect(calls[index]!.headers.get("x-aicode-account-track")).toBe("consumer");
+    }
+    expect(JSON.parse(calls[5]!.body)).toEqual({ metadata: { ideType: "ANTIGRAVITY" } });
+    expect(JSON.parse(calls[8]!.body)).toEqual({ project: "shared-project" });
+    expect(result).toMatchObject({
+      tokens: current,
+      subject: "1234",
+      email: "owner@example.test",
+      plan: "paid-tier",
+      modelIds: ["antigravity/gemini-3-pro"],
+    });
+  });
+
+  test("fails closed on incomplete identity, project, entitlement or offline authorization", async () => {
+    for (const [index, replacement] of [
+      [0, { access_token: "token-grant", expires_in: 3599 }],
+      [3, { id: "1234", email: "owner@example.test", verified_email: false }],
+      [3, { email: "owner@example.test", verified_email: true }],
+      [7, { currentTier: { id: "free" }, allowedTiers: [{ id: "paid" }] }],
+      [7, { cloudaicompanionProject: "../invented" }],
+      [8, { models: { "gemini-other": {} } }],
+      [8, { models: { "gemini-3-pro": { disabled: true } } }],
+      [8, { models: { "gemini-3-pro": { isCreditOnly: true } } }],
+      [8, { models: { "gemini-3-pro": null } }],
+    ] as const) {
+      const { calls, send } = fixture({ [index]: replacement });
+      await expect(
+        exchangeAntigravityCode(settings, { code: "code", verifier: "verifier" }, send),
+      ).rejects.toThrow("Google Antigravity sign-in is unavailable.");
+      expect(calls.length).toBe(index + 1);
+    }
     expect(antigravityVerifiedModelIds({})).toEqual([]);
     expect(
       antigravityVerifiedModelIds({
         modelIds: [null, "other/model", "antigravity/claude", "antigravity/gemini-3-pro"],
       }),
-    ).toEqual(result.modelIds);
+    ).toEqual(["antigravity/gemini-3-pro"]);
   });
+
+  test("a license lookup that fails does not stop sign-in", async () => {
+    const { send } = fixture();
+    let index = 0;
+    const result = await exchangeAntigravityCode(
+      settings,
+      { code: "code", verifier: "verifier" },
+      async (url, init) => {
+        const answer = await send(url, init);
+        return index++ === 4 ? new Response("denied", { status: 403 }) : answer;
+      },
+    );
+    expect(result.email).toBe("owner@example.test");
+  });
+
   test("credit routes are absent; malformed secrets, revoked and transient responses are distinguished without echoing credentials", async () => {
     const { adapter } = subscriptionCoreAntigravityProvider(settings);
     expect(adapter.capabilities).toMatchObject({
@@ -108,9 +238,13 @@ describe("operator OAuth and verified Antigravity entitlement", () => {
         throw new Error("unredacted-secret");
       }),
     ).rejects.toThrow("Google Antigravity sign-in is unavailable.");
-    const rotated = await refreshAntigravityTokens(settings, current, async () =>
-      Response.json({ access_token: "new-token", expires_in: 3600 }),
-    );
+    const bodies: string[] = [];
+    const rotated = await refreshAntigravityTokens(settings, current, async (_url, init) => {
+      bodies.push(String(init.body));
+      return Response.json({ access_token: "new-token", expires_in: 3600 });
+    });
     expect(rotated.credential).toEqual({ ...current, accessToken: "new-token" });
+    // A steady-state refresh asks for the service audience's scopes, as sign-in did.
+    expect(new URLSearchParams(bodies[0]).get("scope")!.split(" ").at(-1)).toBe(`${AUTH}aicode`);
   });
 });

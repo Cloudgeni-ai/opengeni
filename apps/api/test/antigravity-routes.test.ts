@@ -25,7 +25,7 @@ import { registerAntigravityRoutes } from "../src/routes/antigravity";
 setDefaultTimeout(180_000);
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const origin = "https://app.example.test";
-const callback = "/v1/antigravity/connect/callback";
+const redirect_uri = "https://auth.example.test/oauth-callback";
 const model = "antigravity/gemini-3-pro";
 const settings = testSettings({
   productAccessMode: "managed",
@@ -37,7 +37,9 @@ const settings = testSettings({
   antigravitySubscriptionModels: ["gemini-3-pro", "gemini-3-flash"],
   antigravityOAuthClientId: "operator-web-client",
   antigravityOAuthClientSecret: "operator-secret",
-  antigravityOAuthRedirectUri: origin + callback,
+  antigravityOAuthRedirectUri: redirect_uri,
+  antigravityClientVersion: "1.2.3",
+  antigravityClientBuild: "1000000001",
 });
 let shared: SharedTestDatabase | null = null;
 let client: ReturnType<typeof createDb> | null = null;
@@ -51,32 +53,36 @@ const subjectId = `user:${userId}`;
 let signedIn = true;
 let googleSubject = "google-user-id";
 let exchanges = 0;
+let tokens = 0;
 let challenge = "";
 
 const send: AntigravityFetch = async (url, init) => {
-  expect(init.redirect).toBe("error");
   if (url === "https://oauth2.googleapis.com/token") {
-    exchanges++;
-    const body = init.body as URLSearchParams;
-    expect(Object.fromEntries(body)).toMatchObject({
-      grant_type: "authorization_code",
-      code: "fixture-code",
-      client_id: "operator-web-client",
-      client_secret: "operator-secret",
-      redirect_uri: origin + callback,
-    });
-    challenge = createHash("sha256").update(body.get("code_verifier")!).digest("base64url");
+    const form = new URLSearchParams(String(init.body));
+    if (form.get("grant_type") === "authorization_code") {
+      exchanges++;
+      expect(Object.fromEntries(form)).toMatchObject({
+        code: "fixture-code",
+        client_id: "operator-web-client",
+        client_secret: "operator-secret",
+        redirect_uri,
+      });
+      challenge = createHash("sha256").update(form.get("code_verifier")!).digest("base64url");
+    } else expect(form.get("refresh_token")).toBe("fixture-refresh");
+    tokens++;
     return Response.json({
-      access_token: `fixture-access-${exchanges}`,
+      access_token: `fixture-access-${tokens}`,
       refresh_token: "fixture-refresh",
       expires_in: 3600,
     });
   }
-  expect(new Headers(init.headers).get("authorization")).toBe(`Bearer fixture-access-${exchanges}`);
-  if (url === "https://openidconnect.googleapis.com/v1/userinfo")
-    return Response.json({ sub: googleSubject, email: "owner@example.test", email_verified: true });
+  expect(new Headers(init.headers).get("authorization")).toStartWith("Bearer fixture-access-");
+  if (url === "https://www.googleapis.com/oauth2/v2/userinfo")
+    return Response.json({ id: googleSubject, email: "owner@example.test", verified_email: true });
+  if (url === "https://businessaicode.googleapis.com/v1beta:fetchLicenses")
+    return Response.json({});
   if (url === "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist") {
-    expect(JSON.parse(String(init.body))).toEqual({ metadata: {} });
+    expect(JSON.parse(String(init.body))).toEqual({ metadata: { ideType: "ANTIGRAVITY" } });
     return Response.json({
       cloudaicompanionProject: "verified-project",
       currentTier: { id: "standard" },
@@ -150,17 +156,22 @@ async function start(id = workspaceId, reconnectId?: string) {
   expect(text).not.toMatch(
     /operator-secret|fixture-access|fixture-refresh|code_verifier|verified-project/u,
   );
-  const url = new URL(JSON.parse(text).authorizationUrl);
+  const { authorizationUrl, connectToken } = JSON.parse(text);
+  const url = new URL(authorizationUrl);
   expect(url.origin).toBe("https://accounts.google.com");
   expect(Object.fromEntries(url.searchParams)).toMatchObject({
     response_type: "code",
     client_id: "operator-web-client",
-    redirect_uri: origin + callback,
+    redirect_uri,
     code_challenge_method: "S256",
     access_type: "offline",
+    prompt: "consent",
+    scope: "https://www.googleapis.com/auth/flexible-api",
   });
+  expect(url.searchParams.get("state")).toMatch(/^[A-Za-z0-9_-]{22}$/u);
   return {
-    state: url.searchParams.get("state")!,
+    state: connectToken as string,
+    oauthState: url.searchParams.get("state")!,
     challenge: url.searchParams.get("code_challenge")!,
   };
 }
@@ -200,7 +211,10 @@ test("disabled start, reconnect, callback, list and removal fail before auth, di
       })
     ).status,
   ).toBe(404);
-  expect((await request(callback + "?code=fixture-code")).status).toBe(404);
+  expect(
+    (await request(path + "/connect/complete", "POST", { connectToken: "x", code: "fixture-code" }))
+      .status,
+  ).toBe(404);
   expect((await request(path + "/accounts")).status).toBe(404);
   expect((await request(path + "/accounts/invalid", "DELETE")).status).toBe(404);
   expect(exchanges).toBe(0);
@@ -248,11 +262,18 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     expect(
       (await request(path, "POST", { scope: "user", accountId: crypto.randomUUID() })).status,
     ).toBe(404);
-    const { state } = await start();
-    expect((await request(`${callback}?state=${state}x&code=fixture-code`)).status).toBe(400);
+    const { state, oauthState } = await start();
+    const complete = (token: string, code: string, id = workspaceId) =>
+      request(`${root(id)}/connect/complete`, "POST", { connectToken: token, code });
+    expect((await complete(`${state}x`, "fixture-code")).status).toBe(400);
+    // The pasted callback address must carry this sign-in's own state.
     expect(
-      (await request(`${callback}?state=${state}&error=access_denied`)).headers.get("location"),
-    ).toEndWith("antigravity=denied");
+      (await complete(state, `${redirect_uri}?code=fixture-code&state=wrong-state-xxxxxxxxxx`))
+        .status,
+    ).toBe(400);
+    // Another workspace cannot finish this sign-in.
+    expect((await complete(state, "fixture-code", sharedWorkspaceId)).status).toBe(400);
+    expect(oauthState).toHaveLength(22);
     signedIn = false;
     try {
       expect((await request(`${root()}/accounts`)).status).toBe(401);
@@ -260,9 +281,7 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
       expect((await request(`${root()}/accounts/${crypto.randomUUID()}`, "DELETE")).status).toBe(
         401,
       );
-      expect(
-        (await request(`${callback}?state=${state}&code=fixture-code`)).headers.get("location"),
-      ).toEndWith("antigravity=failed");
+      expect((await complete(state, "fixture-code")).status).toBe(401);
     } finally {
       signedIn = true;
     }
@@ -313,15 +332,22 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
         },
       ),
     ).toMatchObject({ allowed: false, code: "subscription_unavailable" });
-    const finish = async (state: string) => {
-      const result = await request(`${callback}?state=${state}&code=fixture-code`);
-      expect(result.status).toBe(303);
-      return result.headers.get("location");
+    const finish = async (state: string, id = workspaceId, code = "fixture-code") => {
+      const result = await request(`${root(id)}/connect/complete`, "POST", {
+        connectToken: state,
+        code,
+      });
+      return (await result.json()).outcome as string;
     };
     const auth = await start(sharedWorkspaceId);
-    expect(await finish(auth.state)).toBe(
-      `${origin}/workspaces/${sharedWorkspaceId}/organization?section=models&workspace=${sharedWorkspaceId}&antigravity=connected`,
-    );
+    // The person may paste the code or the whole callback address.
+    expect(
+      await finish(
+        auth.state,
+        sharedWorkspaceId,
+        `${redirect_uri}?code=fixture-code&state=${auth.oauthState}`,
+      ),
+    ).toBe("connected");
     expect(challenge).toBe(auth.challenge);
     const listing = await request(root() + "/accounts");
     const body = await listing.text();
@@ -404,11 +430,11 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     });
     const stale = await start(workspaceId, activeAccountId);
     googleSubject = "another-user";
-    expect(await finish(stale.state)).toEndWith("antigravity=failed");
+    expect(await finish(stale.state)).toBe("failed");
     googleSubject = "google-user-id";
     const reconnect = await start(workspaceId, activeAccountId);
-    expect(await finish(reconnect.state)).toEndWith("antigravity=connected");
-    expect(await finish(stale.state)).toEndWith("antigravity=failed");
+    expect(await finish(reconnect.state)).toBe("connected");
+    expect(await finish(stale.state)).toBe("failed");
     expect((await (await request(root() + "/accounts")).json()).accounts).toHaveLength(1);
     expect((await request(`${root()}/accounts/${activeAccountId}`, "DELETE")).status).toBe(200);
     expect(await ids()).toEqual([]);

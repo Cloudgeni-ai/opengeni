@@ -1,7 +1,8 @@
 import { ANTIGRAVITY_GEMINI_SLUG } from "./constants";
+import { geminiSchema } from "./schema";
 
 type RecordValue = Record<string, unknown>;
-type Content = { role: "user" | "model"; parts: RecordValue[] };
+export type AntigravityContent = { role: "user" | "model"; parts: RecordValue[] };
 
 function record(value: unknown): RecordValue {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -14,6 +15,13 @@ function name(value: unknown): string {
   if (typeof value !== "string" || !value)
     throw new Error("Missing Antigravity function name or id");
   return value;
+}
+
+/** Gemini's thought signature as the chat history keeps it on a replayed item. */
+function signatureOf(item: RecordValue): string | undefined {
+  const signature = (item.extra_content as { google?: { thought_signature?: unknown } } | undefined)
+    ?.google?.thought_signature;
+  return typeof signature === "string" && signature ? signature : undefined;
 }
 
 function parts(value: unknown): RecordValue[] {
@@ -34,6 +42,28 @@ function parts(value: unknown): RecordValue[] {
   });
 }
 
+/**
+ * A model turn's text the way the CLI replays it: one text part carrying the
+ * thought signature Gemini returned with it.
+ */
+function modelText(value: unknown): RecordValue[] {
+  if (value == null || value === "") return [];
+  if (typeof value === "string") return [{ text: value }];
+  if (!Array.isArray(value)) throw new Error("Invalid Antigravity content");
+  let text = "";
+  let signature: string | undefined;
+  for (const item of value) {
+    const part = record(item);
+    if (part.type === "refusal") continue;
+    if (part.type !== "text" || typeof part.text !== "string")
+      throw new Error("Antigravity model history holds text only");
+    text += part.text;
+    signature = signatureOf(part) ?? signature;
+  }
+  if (!text && !signature) return [];
+  return [{ text, ...(signature ? { thoughtSignature: signature } : {}) }];
+}
+
 function argumentsObject(value: unknown): RecordValue {
   try {
     return record(typeof value === "string" ? JSON.parse(value || "{}") : value);
@@ -43,23 +73,25 @@ function argumentsObject(value: unknown): RecordValue {
 }
 
 /** Project a fresh request, never editing SDK history. Only contiguous parallel
- * calls and their replies belong together. A later instruction stays in place. */
+ * calls and their replies belong together. A later instruction stays in place.
+ * Like the CLI, every message is its own content and a tool's reply is sent
+ * back in a `model` content. */
 function conversation(messages: unknown[]) {
   const system: RecordValue[] = [];
-  const contents: Content[] = [];
+  const contents: AntigravityContent[] = [];
   const pending = new Map<string, string>();
   let replies: RecordValue[] | undefined;
   for (const [index, item] of messages.entries()) {
     const message = record(item);
-    const content = parts(message.content);
     if (message.role === "tool") {
+      const content = parts(message.content);
       const id = name(message.tool_call_id);
       const functionName = pending.get(id);
       if (!functionName) throw new Error("Antigravity tool result has no matching call");
       pending.delete(id);
       if (!replies) {
         replies = [];
-        contents.push({ role: "user", parts: replies });
+        contents.push({ role: "model", parts: replies });
       }
       const images = content.filter((part) => part.inlineData);
       const output = content.map((part) => part.text ?? "").join("");
@@ -76,6 +108,7 @@ function conversation(messages: unknown[]) {
     replies = undefined;
     if (pending.size) throw new Error("Antigravity tool call is missing its result");
     if (message.role === "assistant") {
+      const content = modelText(message.content);
       if (Array.isArray(message.tool_calls)) {
         for (const raw of message.tool_calls) {
           const call = record(raw);
@@ -84,12 +117,10 @@ function conversation(messages: unknown[]) {
           const functionName = name(fn.name);
           if (pending.has(id)) throw new Error("Repeated Antigravity tool call id");
           pending.set(id, functionName);
-          const signature = (
-            call.extra_content as { google?: { thought_signature?: unknown } } | undefined
-          )?.google?.thought_signature;
+          const signature = signatureOf(call);
           content.push({
             functionCall: { id, name: functionName, args: argumentsObject(fn.arguments) },
-            ...(typeof signature === "string" && signature ? { thoughtSignature: signature } : {}),
+            ...(signature ? { thoughtSignature: signature } : {}),
           });
         }
       }
@@ -99,6 +130,7 @@ function conversation(messages: unknown[]) {
       message.role === "system" ||
       message.role === "developer"
     ) {
+      const content = parts(message.content);
       // Only the fixed leading instruction belongs to the system prefix.
       // Compaction may replace later updates even before the first user message.
       if (index === 0 && message.role !== "user") system.push(...content);
@@ -106,10 +138,18 @@ function conversation(messages: unknown[]) {
     } else throw new Error("Unsupported Antigravity message role");
   }
   if (pending.size || !contents.length) throw new Error("Incomplete Antigravity conversation");
-  return { ...(system.length ? { systemInstruction: { parts: system } } : {}), contents };
+  return {
+    contents,
+    ...(system.length ? { systemInstruction: { role: "user" as const, parts: system } } : {}),
+  };
 }
 
-function declarations(body: RecordValue) {
+type Declarations = {
+  tools?: { functionDeclarations: RecordValue[] }[];
+  toolConfig?: { functionCallingConfig: { mode: string; allowedFunctionNames?: string[] } };
+};
+
+function declarations(body: RecordValue): Declarations {
   if (body.tools == null || (Array.isArray(body.tools) && !body.tools.length)) return {};
   if (!Array.isArray(body.tools)) throw new Error("Invalid Antigravity tools");
   const functionDeclarations = body.tools.map((raw: unknown) => {
@@ -119,29 +159,36 @@ function declarations(body: RecordValue) {
     const fn = record(tool.function);
     return {
       name: name(fn.name),
-      description: fn.description,
-      parametersJsonSchema: fn.parameters,
+      ...(typeof fn.description === "string" ? { description: fn.description } : {}),
+      parameters: geminiSchema(fn.parameters ?? { type: "object", properties: {} }),
     };
   });
   const choice = body.tool_choice;
   const selected =
     typeof choice === "object" && choice ? name(record(record(choice).function).name) : undefined;
+  // The CLI sends no tool config; one is added only when a caller forces or forbids calls.
+  const mode = selected || choice === "required" ? "ANY" : choice === "none" ? "NONE" : undefined;
   return {
     tools: [{ functionDeclarations }],
-    toolConfig: {
-      functionCallingConfig: {
-        mode: selected || choice === "required" ? "ANY" : choice === "none" ? "NONE" : "AUTO",
-        ...(selected ? { allowedFunctionNames: [selected] } : {}),
-      },
-    },
+    ...(mode
+      ? {
+          toolConfig: {
+            functionCallingConfig: {
+              mode,
+              ...(selected ? { allowedFunctionNames: [selected] } : {}),
+            },
+          },
+        }
+      : {}),
   };
 }
 
-export function antigravityRequest(
-  source: unknown,
-  models: ReadonlySet<string>,
-  sessionId: string,
-) {
+/**
+ * The conversation and tool part of a CLI generate request. Sampling settings
+ * (temperature, top_p, stop, token limits) are not sent: the CLI sends none
+ * and its output limit comes from the model's own reported maximum.
+ */
+export function antigravityRequest(source: unknown, models: ReadonlySet<string>) {
   const body = record(source);
   const model = body.model;
   if (typeof model !== "string" || !ANTIGRAVITY_GEMINI_SLUG.test(model) || !models.has(model)) {
@@ -155,26 +202,15 @@ export function antigravityRequest(
   return {
     model,
     stream: body.stream === true,
-    request: {
-      ...conversation(body.messages),
-      ...declarations(body),
-      generationConfig: {
-        ...(body.temperature != null ? { temperature: body.temperature } : {}),
-        ...(body.top_p != null ? { topP: body.top_p } : {}),
-        ...(body.max_completion_tokens != null || body.max_tokens != null
-          ? { maxOutputTokens: body.max_completion_tokens ?? body.max_tokens }
-          : {}),
-        ...(body.stop != null
-          ? { stopSequences: typeof body.stop === "string" ? [body.stop] : body.stop }
-          : {}),
-        ...(json
-          ? {
-              responseMimeType: "application/json",
-              ...(schema ? { responseJsonSchema: schema } : {}),
-            }
-          : {}),
-      },
-      session_id: sessionId,
-    },
+    ...conversation(body.messages),
+    ...declarations(body),
+    ...(json
+      ? {
+          responseFormat: {
+            responseMimeType: "application/json",
+            ...(schema ? { responseJsonSchema: schema } : {}),
+          },
+        }
+      : {}),
   };
 }

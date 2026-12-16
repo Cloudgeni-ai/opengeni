@@ -14,6 +14,8 @@ export type AntigravityProviderRequestSettlement = AntigravityProviderRequestIde
 export type AntigravitySubscriptionRequestContext = {
   sessionId: string;
   turnId: string;
+  /** Title requests are their own CLI conversation; turns of a session share one. */
+  conversation?: "main" | "title";
   getToken: () => Promise<AntigravitySubscriptionTokenSnapshot>;
   refresh: () => Promise<AntigravitySubscriptionTokenSnapshot>;
   nextRequestId?: () => string;

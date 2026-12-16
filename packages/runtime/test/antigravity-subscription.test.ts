@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Agent, Runner, tool } from "@openai/agents";
 import { z } from "zod";
+import { gunzipSync } from "node:zlib";
 import {
   antigravitySubscriptionRequestStorage,
+  antigravityWire,
   isAntigravitySubscriptionTransportError,
   type AntigravitySubscriptionRequestContext,
+  type WireRequest,
 } from "@opengeni/antigravity-subscription";
 import {
   getSettings,
@@ -12,7 +15,6 @@ import {
   withAntigravitySubscriptionCatalogProvider,
 } from "@opengeni/config";
 import { MultiProviderModelProvider } from "../src/model-provider-routing";
-import { requestBodyText } from "../src/replayable-json-body";
 
 const model = "gemini-fixture";
 const product = `antigravity/${model}`;
@@ -22,16 +24,36 @@ const settings = withAntigravitySubscriptionCatalogProvider(
     ...base,
     antigravitySubscriptionEnabled: true,
     antigravitySubscriptionModels: [model, "gemini-not-connected"],
+    antigravityClientVersion: "1.2.3",
+    antigravityClientBuild: "1000000001",
   },
   [model],
 );
-const original = globalThis.fetch;
+const original = antigravityWire.request;
 afterEach(() => {
-  globalThis.fetch = original;
+  antigravityWire.request = original;
 });
 
+const generateUrl =
+  "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+const discovery = (url: string) =>
+  url.includes("loadCodeAssist")
+    ? { currentTier: { id: "free-tier" }, cloudaicompanionProject: "fixture-project" }
+    : url.includes("fetchAvailableModels")
+      ? { models: { [model]: { model: "MODEL_PLACEHOLDER_M1", maxOutputTokens: 4096 } } }
+      : url.includes("userinfo")
+        ? { id: "1", picture: "https://lh3.googleusercontent.com/a/fixture" }
+        : {};
+
 function harness(reply: (count: number) => Response) {
-  const requests: { url: string; headers: Headers; body: Record<string, any> }[] = [];
+  const requests: {
+    url: string;
+    headers: Headers;
+    headerNames: string[];
+    raw: Uint8Array;
+    body: Record<string, any>;
+  }[] = [];
+  const preamble: WireRequest[] = [];
   const events: string[] = [];
   const usage: unknown[] = [];
   const context: AntigravitySubscriptionRequestContext = {
@@ -52,16 +74,22 @@ function harness(reply: (count: number) => Response) {
       usage.push(counters);
     },
   };
-  globalThis.fetch = (async (input, init) => {
-    expect(init?.redirect).toBe("error");
+  antigravityWire.request = async (request) => {
+    if (request.url !== generateUrl) {
+      preamble.push(request);
+      return Response.json(discovery(request.url));
+    }
     events.push("send");
+    const raw = request.body!;
     requests.push({
-      url: String(input),
-      headers: new Headers(init?.headers),
-      body: JSON.parse(await requestBodyText(init?.body)),
+      url: request.url,
+      headers: new Headers(request.headers),
+      headerNames: Object.keys(request.headers),
+      raw,
+      body: JSON.parse(new TextDecoder().decode(gunzipSync(raw))),
     });
     return reply(requests.length);
-  }) as typeof fetch;
+  };
   const binding = new MultiProviderModelProvider(settings).resolveBinding(product);
   const call = () =>
     binding.client.chat.completions.create({
@@ -71,6 +99,7 @@ function harness(reply: (count: number) => Response) {
   return {
     context,
     requests,
+    preamble,
     events,
     usage,
     binding,
@@ -132,7 +161,7 @@ describe("Antigravity subscription transport", () => {
               ]
             : [{ text: "Five Å" }],
         );
-        return stream ? sse(value) : Response.json(value);
+        return sse(value);
       });
       const result = await antigravitySubscriptionRequestStorage.run(h.context, async () => {
         const agent = new Agent({
@@ -161,16 +190,80 @@ describe("Antigravity subscription transport", () => {
         "response_received:1",
       ]);
       expect(h.requests).toHaveLength(2);
-      const [first, second] = h.requests;
-      expect(first!.url).toBe(
-        `https://daily-cloudcode-pa.googleapis.com/v1internal:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`,
+      // The CLI's calls before a turn are made once, not again for the tool loop.
+      expect(h.preamble.filter((request) => request.url.endsWith("loadCodeAssist"))).toHaveLength(
+        3,
       );
+      expect(h.preamble.at(-1)!.url).toMatch(/loadCodeAssist$/u);
+      const [first, second] = h.requests;
+      expect(first!.url).toBe(generateUrl);
+      expect(first!.headerNames).toEqual([
+        "user-agent",
+        "authorization",
+        "content-encoding",
+        "content-type",
+        "x-aicode-account-track",
+      ]);
+      expect(first!.headers.get("user-agent")).toMatch(
+        /^antigravity\/cli\/1\.2\.3 \(aidev_client; os_type=\w+; arch=\w+; cl=1000000001; auth_method=consumer\)$/u,
+      );
+      expect(first!.headers.get("x-aicode-account-track")).toBe("consumer");
+      expect(first!.headers.get("content-encoding")).toBe("gzip");
+      // Gzip as Go writes it: no timestamp, unknown OS.
+      expect([...first!.raw.subarray(0, 10)]).toEqual([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]);
+      expect(Object.keys(first!.body)).toEqual([
+        "project",
+        "requestId",
+        "request",
+        "model",
+        "userAgent",
+        "requestType",
+      ]);
       expect(first!.body).toMatchObject({
         model,
         project: "fixture-project",
-        request: { session_id: "fixture-session" },
+        userAgent: "antigravity",
+        requestType: "agent",
       });
-      expect(first!.body.request.tools[0].functionDeclarations[0].name).toBe("lookup");
+      expect(first!.body.requestId).toMatch(/^agent\/[0-9a-f-]{36}\/\d{13}\/[0-9a-f-]{36}\/1$/u);
+      expect(second!.body.requestId.split("/").slice(0, 2)).toEqual(
+        first!.body.requestId.split("/").slice(0, 2),
+      );
+      expect(second!.body.requestId.split("/")[3]).toBe(first!.body.requestId.split("/")[3]);
+      expect(second!.body.requestId.endsWith("/3")).toBe(true);
+      expect(Object.keys(first!.body.request)).toEqual([
+        "contents",
+        "systemInstruction",
+        "tools",
+        "labels",
+        "generationConfig",
+        "sessionId",
+      ]);
+      expect(first!.body.request.systemInstruction).toEqual({
+        role: "user",
+        parts: [{ text: "Use the tool." }],
+      });
+      expect(first!.body.request.generationConfig).toEqual({
+        maxOutputTokens: 4096,
+        thinkingConfig: { includeThoughts: true },
+      });
+      expect(first!.body.request.sessionId).toMatch(/^-\d{1,19}$/u);
+      expect(first!.body.request.sessionId).toBe(second!.body.request.sessionId);
+      expect(first!.body.request.labels).toMatchObject({
+        last_step_index: "0",
+        model_enum: "MODEL_PLACEHOLDER_M1",
+        trajectory_source: "CORTEX_TRAJECTORY_SOURCE_CLI",
+        used_claude: "false",
+      });
+      expect(Object.keys(first!.body.request.labels)).toEqual(
+        Object.keys(first!.body.request.labels).sort(),
+      );
+      expect(second!.body.request.labels.last_step_index).toBe("2");
+      const declaration = first!.body.request.tools[0].functionDeclarations[0];
+      expect(declaration.name).toBe("lookup");
+      expect(declaration).toHaveProperty("parameters");
+      expect(declaration).not.toHaveProperty("parametersJsonSchema");
+      expect(first!.body.request).not.toHaveProperty("toolConfig");
       expect(first!.headers.get("authorization")).toBe("Bearer fixture");
       expect(first!.headers.has("openai-organization")).toBe(false);
       expect(first!.body).not.toHaveProperty("enabled_credit_types");
@@ -181,6 +274,7 @@ describe("Antigravity subscription transport", () => {
         functionCall: { name: "lookup", args: { value: 4 } },
         thoughtSignature: "opaque",
       });
+      expect(second!.body.request.contents[2].role).toBe("model");
       expect(second!.body.request.contents[2].parts[0].functionResponse).toEqual({
         name: "lookup",
         id: call.functionCall.id,
@@ -190,9 +284,74 @@ describe("Antigravity subscription transport", () => {
       expect(h.usage).toEqual(Array(2).fill({ inputTokens: 30, outputTokens: 8, totalTokens: 38 }));
     });
 
+  for (const stream of [true, false] as const)
+    test(`a model text turn replays its thought signature on the next request, stream=${stream}`, async () => {
+      const h = harness((count) =>
+        count === 1
+          ? sse(
+              answer([{ text: "Hello" }], ""),
+              answer([{ thoughtSignature: "text-signature", text: "" }], "STOP"),
+              { response: {} },
+            )
+          : sse(answer([{ text: "Again" }])),
+      );
+      const result = await antigravitySubscriptionRequestStorage.run(h.context, async () => {
+        const agent = new Agent({
+          name: "fixture",
+          model: h.binding.model,
+          instructions: "Reply.",
+        });
+        const runner = new Runner({ tracingDisabled: true });
+        const run = async (input: Parameters<typeof runner.run>[1]) => {
+          if (!stream) return await runner.run(agent, input);
+          const streamed = await runner.run(agent, input, { stream: true });
+          for await (const _event of streamed) {
+            /* drain SDK */
+          }
+          await streamed.completed;
+          return streamed;
+        };
+        const first = await run("Hi");
+        return await run([...first.history, { role: "user", content: "More" }]);
+      });
+      expect(result.finalOutput).toBe("Again");
+      const replay = h.requests[1]!.body.request.contents;
+      expect(replay.map((content: { role: string }) => content.role)).toEqual([
+        "user",
+        "model",
+        "user",
+      ]);
+      expect(replay[1].parts).toEqual([{ text: "Hello", thoughtSignature: "text-signature" }]);
+      // A new user turn is an inbound edge of the CLI's step graph.
+      expect(h.requests[1]!.body.request.labels.inbound_edges).toBe("2=");
+      expect(h.requests[1]!.body.request.labels).toHaveProperty("last_execution_id");
+      expect(h.requests[0]!.body.request.labels).not.toHaveProperty("inbound_edges");
+    });
+
+  test("a title request is its own conversation and makes none of the turn's CLI calls", async () => {
+    const h = harness(() => sse(answer([{ text: "Title" }])));
+    await antigravitySubscriptionRequestStorage.run(h.context, async () => await h.call());
+    const mainIds = h.requests[0]!.body.requestId.split("/");
+    const preambleCount = h.preamble.length;
+    expect(preambleCount).toBeGreaterThan(8);
+    const title = { ...h.context, conversation: "title" as const };
+    await antigravitySubscriptionRequestStorage.run(
+      title,
+      async () =>
+        await h.binding.client.chat.completions.create({
+          model,
+          messages: [{ role: "user", content: "hello" }],
+        }),
+    );
+    expect(h.preamble).toHaveLength(preambleCount);
+    const titleIds = h.requests[1]!.body.requestId.split("/");
+    expect(titleIds[1]).not.toBe(mainIds[1]);
+    expect(h.requests[1]!.body.request.sessionId).not.toBe(h.requests[0]!.body.request.sessionId);
+  });
+
   test("only an explicit 401 permits one new dispatch with the same payload", async () => {
     const h = harness((n) =>
-      n === 1 ? new Response(null, { status: 401 }) : Response.json(answer([{ text: "yes" }])),
+      n === 1 ? new Response(null, { status: 401 }) : sse(answer([{ text: "yes" }])),
     );
     expect((await h.call()).usage?.prompt_tokens_details?.cached_tokens).toBe(20);
     expect(h.events).toEqual([
@@ -306,7 +465,7 @@ describe("Antigravity subscription transport", () => {
     }
   });
   test("abort during admission settles once before any network call", async () => {
-    const h = harness(() => Response.json(answer([{ text: "unexpected" }])));
+    const h = harness(() => sse(answer([{ text: "unexpected" }])));
     const controller = new AbortController();
     h.context.beforeProviderDispatch = () => {
       controller.abort();
@@ -324,7 +483,7 @@ describe("Antigravity subscription transport", () => {
     expect(h.events).toEqual(["refused:1"]);
   });
   test("parallel function calls preserve call ids, signatures and user image parts", async () => {
-    const h = harness(() => Response.json(answer([{ text: "ok" }])));
+    const h = harness(() => sse(answer([{ text: "ok" }])));
     const messages = [
       { role: "system", content: "Fixed" },
       { role: "developer", content: "Update" },

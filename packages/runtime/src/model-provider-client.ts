@@ -86,6 +86,8 @@ import { bedrockChatFetch } from "./bedrock";
 import {
   ANTIGRAVITY_BASE_URL,
   antigravitySubscriptionFetch,
+  antigravityWireFetch,
+  isAntigravityClientIdentity,
   AntigravitySubscriptionReloginRequired,
 } from "@opengeni/antigravity-subscription";
 import {
@@ -750,6 +752,10 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
       provider.baseUrl?.replace(/\/$/u, "") !== ANTIGRAVITY_BASE_URL
     )
       throw new AntigravitySubscriptionReloginRequired();
+    const identity = {
+      version: settings.antigravityClientVersion ?? "",
+      build: settings.antigravityClientBuild ?? "",
+    };
     // Per-catalog client: different signed-in accounts may expose different models.
     // An SDK credential is required for construction but is never forwarded.
     const models = new Set(
@@ -761,8 +767,10 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
         )
         .map((model) => model.upstreamModelId),
     );
+    if (!isAntigravityClientIdentity(identity)) throw new AntigravitySubscriptionReloginRequired();
     const transport = antigravitySubscriptionFetch({
       models,
+      identity,
       source: (body) => replayableJsonBodySource(body)?.source,
       encode: (body) => new ReplayableJsonBody(body).createStream(),
       send: (url, init, admit) =>
@@ -775,7 +783,9 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
               refuseModelTransport(error);
             }
             recordModelTransportDispatched(performance.now());
-            return globalThis.fetch(input, options);
+            // The wire client writes the request as the official CLI does and
+            // compresses the body after the checks above have read it.
+            return antigravityWireFetch(input, options);
           }) as typeof fetch,
           true,
           residency,

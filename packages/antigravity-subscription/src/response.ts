@@ -51,8 +51,20 @@ function chatUsage(usage: Usage) {
   };
 }
 
+type Delta = {
+  role?: "assistant";
+  content?: string;
+  tool_calls?: Record<string, unknown>[];
+  extra_content?: { google: { thought_signature: string } };
+};
+
+/** The thought signature in the place the chat history keeps it for replay. */
+const signed = (signature: string) => ({ google: { thought_signature: signature } });
+
 /** No tool is complete on EOF alone. Release the finish marker only after
- * Gemini's explicit STOP and any trailing usage have both been processed. */
+ * Gemini's explicit STOP and any trailing usage have both been processed.
+ * The service always answers as a server-sent event stream (the CLI only
+ * streams); a caller that did not ask for a stream gets it as one completion. */
 export async function antigravityResponse(
   response: Response,
   model: string,
@@ -71,7 +83,7 @@ export async function antigravityResponse(
   let usage: ReturnType<typeof chatUsage> | undefined;
   let first = true;
   const seen = new Set<string>();
-  function read(data: string) {
+  function read(data: string): Delta | undefined {
     const value = decode(data);
     if (value.usageMetadata) usage = chatUsage(value.usageMetadata);
     const candidate = value.candidates?.find((item) => (item.index ?? 0) === 0);
@@ -79,11 +91,16 @@ export async function antigravityResponse(
     if (finish) throw new Error("Unexpected Gemini data after completion");
     const tool_calls = [];
     let content = "";
+    let signature: string | undefined;
     for (const part of candidate.content?.parts ?? []) {
       if (part.thought) continue;
-      if (typeof part.text === "string") content += part.text;
       const fn = part.functionCall;
-      if (!fn) continue;
+      if (!fn) {
+        if (typeof part.text === "string") content += part.text;
+        if (typeof part.thoughtSignature === "string" && part.thoughtSignature)
+          signature = part.thoughtSignature;
+        continue;
+      }
       if (
         !fn.name ||
         typeof fn.name !== "string" ||
@@ -99,9 +116,7 @@ export async function antigravityResponse(
         id: callId,
         type: "function",
         function: { name: fn.name, arguments: JSON.stringify(fn.args ?? {}) },
-        ...(part.thoughtSignature
-          ? { extra_content: { google: { thought_signature: part.thoughtSignature } } }
-          : {}),
+        ...(part.thoughtSignature ? { extra_content: signed(part.thoughtSignature) } : {}),
       });
       calls++;
     }
@@ -110,14 +125,15 @@ export async function antigravityResponse(
       else if (candidate.finishReason === "MAX_TOKENS" && !calls) finish = "length";
       else throw new Error("Gemini stopped before completing its response");
     }
-    if (!content && !tool_calls.length) return;
-    const message = {
-      ...(first ? { role: "assistant" } : {}),
-      ...(content ? { content } : stream ? {} : { content: null }),
+    if (!content && !tool_calls.length && !signature) return;
+    const delta: Delta = {
+      ...(first ? { role: "assistant" as const } : {}),
+      ...(content ? { content } : {}),
       ...(tool_calls.length ? { tool_calls } : {}),
+      ...(signature ? { extra_content: signed(signature) } : {}),
     };
     first = false;
-    return message;
+    return delta;
   }
   function end() {
     if (stream && !finish) {
@@ -134,16 +150,35 @@ export async function antigravityResponse(
       });
     return finish;
   }
+  if (!response.body) throw new Error("Missing Gemini stream");
+  const decoder = new TextDecoder();
   if (!stream) {
-    const message = read(await response.text());
+    let content = "";
+    let signature: string | undefined;
+    const tool_calls: Record<string, unknown>[] = [];
+    const parser = createParser({
+      onEvent({ data }) {
+        const delta = read(data);
+        if (!delta) return;
+        content += delta.content ?? "";
+        tool_calls.push(...(delta.tool_calls ?? []));
+        signature = delta.extra_content?.google.thought_signature ?? signature;
+      },
+    });
+    parser.feed((await response.text()) + "\n\n");
+    const finish_reason = end();
+    const message = {
+      role: "assistant",
+      content: content || null,
+      ...(tool_calls.length ? { tool_calls } : {}),
+      ...(signature ? { extra_content: signed(signature) } : {}),
+    };
     return Response.json({
       ...base,
-      choices: [{ index: 0, message, finish_reason: end() }],
+      choices: [{ index: 0, message, finish_reason }],
       usage,
     });
   }
-  if (!response.body) throw new Error("Missing Gemini stream");
-  const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const event = (choices: unknown[], counters?: typeof usage) =>
     encoder.encode(`data: ${JSON.stringify({ ...base, choices, usage: counters })}\n\n`);

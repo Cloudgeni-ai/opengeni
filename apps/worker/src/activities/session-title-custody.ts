@@ -282,6 +282,7 @@ export async function withSessionTitleCustody<T>(
         {
           sessionId: operation.sessionId,
           turnId: operation.sourceTurnId,
+          conversation: "title",
           getToken: async () => map(await token.getToken()),
           refresh: async () => map(await token.refresh()),
           nextRequestId,

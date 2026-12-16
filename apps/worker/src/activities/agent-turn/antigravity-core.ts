@@ -181,6 +181,7 @@ export function antigravityRequestContexts(input: {
     return {
       sessionId: core.identity.sessionId,
       turnId: core.identity.turnId,
+      conversation: main ? "main" : "title",
       getToken: () => load(resolver.getToken),
       refresh: () => load(resolver.refresh),
       nextRequestId: () => `${requestIdPrefix}:antigravity:${main ? "" : "title:"}${++sequence}`,

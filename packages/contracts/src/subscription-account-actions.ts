@@ -60,6 +60,17 @@ export const AntigravityConnectStartRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type AntigravityConnectStartRequest = z.infer<typeof AntigravityConnectStartRequest>;
 
+/** The code (or the whole callback address) Google's sign-in page showed, with the token from connect/start. */
+export const AntigravityConnectCompleteRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      connectToken: z.string().min(1).max(16_384),
+      code: z.string().trim().min(1).max(4_096),
+    })
+    .strict(),
+);
+export type AntigravityConnectCompleteRequest = z.infer<typeof AntigravityConnectCompleteRequest>;
+
 /**
  * A started device sign-in (Codex or SuperGrok): the person enters userCode at
  * verificationUri (or opens verificationUriComplete), then the caller polls

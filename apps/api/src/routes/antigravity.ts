@@ -1,6 +1,10 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
-import { AntigravityConnectStartRequest, SubscriptionAccountSummary } from "@opengeni/contracts";
+import {
+  AntigravityConnectCompleteRequest,
+  AntigravityConnectStartRequest,
+  SubscriptionAccountSummary,
+} from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
   antigravityAuthorizationUrl,
@@ -32,6 +36,8 @@ const State = z
     subjectId: z.string().min(1),
     personalOwnerVerified: z.literal(true),
     from: z.string().uuid(),
+    /** The OAuth `state` the sign-in page was opened with; the pasted callback must carry it. */
+    oauthState: z.string().regex(/^[A-Za-z0-9_-]{22}$/u),
     reconnect: z
       .object({ connectionId: z.string().uuid(), expectedVersion: z.number().int().positive() })
       .optional(),
@@ -52,10 +58,29 @@ function encryptionKey(deps: ApiRouteDeps) {
   return key;
 }
 
-// The signed state's random nonce makes each S256 verifier unique. Only the
-// server can derive it; neither the state nor the browser stores a verifier.
-function verifier(key: Uint8Array, state: string) {
-  return createHmac("sha256", key).update("antigravity-pkce-v1:").update(state).digest("base64url");
+// The signed token's random nonce makes each S256 verifier unique. Only the
+// server can derive it; neither the token nor the browser stores a verifier.
+function verifier(key: Uint8Array, connectToken: string) {
+  return createHmac("sha256", key)
+    .update("antigravity-pkce-v1:")
+    .update(connectToken)
+    .digest("base64url");
+}
+
+/** What the person pastes: the code itself, or the whole callback URL that carries it. */
+function pastedCode(input: string): { code: string; state?: string } | null {
+  const text = input.trim();
+  if (!text || text.length > 4096) return null;
+  if (/^https?:\/\//iu.test(text)) {
+    try {
+      const url = new URL(text);
+      const code = url.searchParams.get("code");
+      return code ? { code, state: url.searchParams.get("state") ?? "" } : null;
+    } catch {
+      return null;
+    }
+  }
+  return /^[\x21-\x7e]+$/u.test(text) ? { code: text } : null;
 }
 
 async function owner(c: Context, deps: ApiRouteDeps, from: string) {
@@ -146,7 +171,8 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (accountId && !reconnect?.version)
       throw new HTTPException(404, { message: "Antigravity account not found" });
     const key = encryptionKey(deps);
-    const state = createSignedState(deps.githubStateSecret, {
+    const oauthState = randomBytes(16).toString("base64url");
+    const connectToken = createSignedState(deps.githubStateSecret, {
       kind: "antigravity",
       antigravity: encryptEnvironmentValue(
         key,
@@ -154,6 +180,7 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
           State.parse({
             ...connectOwnerStateFields(scope, true),
             from,
+            oauthState,
             ...(reconnect
               ? { reconnect: { connectionId: reconnect.id, expectedVersion: reconnect.version } }
               : {}),
@@ -161,20 +188,27 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
         ),
       ),
     });
-    const challenge = createHash("sha256").update(verifier(key, state)).digest("base64url");
+    const challenge = createHash("sha256").update(verifier(key, connectToken)).digest("base64url");
     c.header("Cache-Control", "no-store");
     return c.json({
-      authorizationUrl: antigravityAuthorizationUrl(deps.settings, state, challenge),
+      authorizationUrl: antigravityAuthorizationUrl(deps.settings, oauthState, challenge),
+      connectToken,
     });
   });
 
-  app.get("/v1/antigravity/connect/callback", async (c) => {
+  // The sign-in page of the OAuth client shows a code; the person pastes it here.
+  app.post(`${path}/connect/complete`, async (c) => {
     requireEnabled(deps);
+    requireSameOriginBrowserMutation(c, deps);
     c.header("Cache-Control", "no-store");
-    c.header("Referrer-Policy", "no-referrer");
-    const state = c.req.query("state") ?? "";
-    const signed = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(state)
-      ? readSignedState(state, deps.githubStateSecret)
+    const from = c.req.param("workspaceId");
+    const { connectToken, code: pasted } = parseRequestBody(
+      AntigravityConnectCompleteRequest,
+      await c.req.json().catch(() => null),
+      { status: 400, message: "Paste the code Google showed you" },
+    );
+    const signed = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(connectToken)
+      ? readSignedState(connectToken, deps.githubStateSecret)
       : null;
     const key = encryptionKey(deps);
     let claims: z.infer<typeof State>;
@@ -185,17 +219,9 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
     } catch {
       throw new HTTPException(400, { message: "Antigravity sign-in expired or is invalid" });
     }
-    const { from, reconnect } = claims;
-    const redirect = (outcome: "connected" | "failed" | "denied") => {
-      const base = (deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl ?? "").replace(
-        /\/+$/u,
-        "",
-      );
-      return c.redirect(
-        `${base}/workspaces/${from}/organization?section=models&workspace=${from}&antigravity=${outcome}`,
-        303,
-      );
-    };
+    if (claims.from !== from)
+      throw new HTTPException(400, { message: "Antigravity sign-in expired or is invalid" });
+    const { reconnect } = claims;
     const checkOwner = async () => {
       const scope = await owner(c, deps, from);
       if (
@@ -206,14 +232,14 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
         throw new HTTPException(403);
       return scope;
     };
+    await checkOwner();
+    const grant = pastedCode(pasted);
+    if (!grant || (grant.state !== undefined && grant.state !== claims.oauthState))
+      throw new HTTPException(400, { message: "That code isn't valid. Start the sign-in again." });
     try {
-      await checkOwner();
-      if (c.req.query("error")) return redirect("denied");
-      const code = c.req.query("code");
-      if (!code) return redirect("failed");
       const signIn = await exchangeAntigravityCode(
         deps.settings,
-        { code, verifier: verifier(key, state) },
+        { code: grant.code, verifier: verifier(key, connectToken) },
         deps.antigravityFetch,
       );
       const scope = await checkOwner();
@@ -223,7 +249,7 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
         signIn,
         ...(reconnect ? { reconnect } : {}),
       });
-      if (result.kind !== "connected") return redirect("failed");
+      if (result.kind !== "connected") return c.json({ outcome: "failed" }, 409);
       await deliverPoolCoreWake(deps, core, result.wake);
       if (!reconnect && result.isNew && from !== scope.workspaceId)
         await turnOnOwnSubscriptionWhereAdded(deps.db, {
@@ -231,10 +257,11 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
           workspaceId: from,
           connectionId: result.id,
         });
-      return redirect("connected");
-    } catch {
-      // No OAuth code, state, provider body or token in logs or browser URLs.
-      return redirect("failed");
+      return c.json({ outcome: "connected" });
+    } catch (error) {
+      if (error instanceof HTTPException) throw error;
+      // No OAuth code, token, provider body or URL in logs or responses.
+      return c.json({ outcome: "failed" }, 502);
     }
   });
 

@@ -4079,11 +4079,7 @@ const routeLabelPatterns: Array<{
     label: "/v1/organizations/:organizationId/codex/accounts/:accountId",
   },
   {
-    pattern: /^\/v1\/antigravity\/connect\/callback$/,
-    label: "/v1/antigravity/connect/callback",
-  },
-  {
-    pattern: /^\/v1\/workspaces\/[^/]+\/antigravity\/(accounts|connect\/start)$/,
+    pattern: /^\/v1\/workspaces\/[^/]+\/antigravity\/(accounts|connect\/(?:start|complete))$/,
     label: (match) => `/v1/workspaces/:workspaceId/antigravity/${match[1]}`,
   },
   {
