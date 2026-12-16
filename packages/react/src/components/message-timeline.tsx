@@ -244,6 +244,8 @@ import { LazyPart } from "./lazy-part";
 import { MessageAttachments } from "./message-attachments";
 import { LoadFailureNotice } from "./load-failure-notice";
 import { AuthNeededRow, type AuthNeededRecoveryHandler } from "./auth-needed-row";
+import { ToolDisplayRow } from "./tool-display-row";
+import { useToolDisplayHost, withDrawableToolDisplays } from "../tool-display-model";
 
 const TimelineAnnotationSelection = lazy(() => import("./timeline-annotation-selection"));
 const TimelineAnnotationMarkers = lazy(() => import("./timeline-annotation-markers"));
@@ -796,18 +798,30 @@ export function MessageTimeline({
   const showPurchasePrompts = useShowPurchasePrompts();
   const formatError = useErrorMessage();
   const agentSignals = resolveAgentSignals(agentSignalsProp).turnDetail;
+  const toolDisplayComponents = useToolDisplayHost()?.components;
   const resolvedItems = useMemo(() => {
     const builtItems = items ?? buildTimeline(t, events ?? [], { showPurchasePrompts });
     // A person who never sees the agent's work reads an automation run as
     // its line and its answer only.
-    const projectedItems = agentSignals ? builtItems : automationRunOutcomesOnly(builtItems);
+    const projectedItems = withDrawableToolDisplays(
+      agentSignals ? builtItems : automationRunOutcomesOnly(builtItems),
+      toolDisplayComponents,
+    );
     if (!shouldRenderAuthNeeded) {
       return projectedItems;
     }
     return projectedItems.filter(
       (item) => item.kind !== "auth-needed" || shouldRenderAuthNeeded(item),
     );
-  }, [items, events, shouldRenderAuthNeeded, agentSignals, showPurchasePrompts, t]);
+  }, [
+    items,
+    events,
+    shouldRenderAuthNeeded,
+    agentSignals,
+    showPurchasePrompts,
+    t,
+    toolDisplayComponents,
+  ]);
   const latestAgentMessageId = useMemo(() => latestReplyId(resolvedItems), [resolvedItems]);
   const searchItem = searchTarget
     ? resolvedItems.find((item) => isTimelineSearchTarget(item, searchTarget))
@@ -4633,6 +4647,8 @@ export function TimelineRow({
       return <CompactionRow item={item} />;
     case "turn-steps":
       return <TurnStepsAction steps={item} />;
+    case "tool-display":
+      return <ToolDisplayRow item={item} />;
     case "auth-needed":
       return (
         renderAuthNeeded?.(item) ?? (

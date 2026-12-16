@@ -495,6 +495,27 @@ export {
   isSessionModelResponsePhase,
 } from "@opengeni/contracts/session-history";
 export { parseToolDisplayMetadata } from "./tool-display-metadata";
+export {
+  TOOL_CALL_DISPLAY_EVENT_TYPE,
+  TOOL_RESULT_DISPLAY_COMPONENT_MAX_LENGTH,
+  TOOL_RESULT_DISPLAY_FALLBACK_LABEL_MAX_LENGTH,
+  TOOL_RESULT_DISPLAY_FALLBACK_URL_MAX_LENGTH,
+  TOOL_RESULT_DISPLAY_META_KEY,
+  TOOL_RESULT_DISPLAY_PROPS_MAX_BYTES,
+  parseToolCallDisplayEventPayload,
+  parseToolResultDisplay,
+  readToolResultDisplay,
+  toolCallDisplayEventPayload,
+  withoutToolResultDisplay,
+} from "@opengeni/contracts/tool-result-display";
+export type {
+  ToolCallDisplayEventPayload,
+  ToolResultDisplay,
+  ToolResultDisplayFallback,
+  ToolResultDisplayRead,
+  ToolResultDisplayRefusal,
+  ToolResultDisplayRefusalReason,
+} from "@opengeni/contracts/tool-result-display";
 export type {
   PluginDiscoveryItem,
   PluginDiscoveryPage,

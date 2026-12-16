@@ -6,6 +6,7 @@ import {
   InteractiveAnswerProvider,
   MessageTimeline,
   OpenGeniLinkProvider,
+  ToolDisplayProvider,
   type OpenGeniLinkResolver,
 } from "@opengeni/react";
 import { ChatInteractiveBlock, type SiteSnapshotClient } from "@opengeni/react/artifacts";
@@ -13,6 +14,7 @@ import { labScenarios, type LabScenarioId } from "@opengeni/react/testing";
 import { useCallback, useMemo } from "react";
 
 import { PhoneFrame } from "./composer-chrome/phone-frame";
+import { labDisplayComponents } from "./dev-tool-display-examples";
 
 function param(name: string): string | null {
   return new URLSearchParams(window.location.search).get(name);
@@ -46,14 +48,17 @@ export function DevSessionTimelineRoute() {
     // Picks in interactive answers "send" without leaving the lab.
     <OpenGeniLinkProvider resolveLink={labLinks}>
       <InteractiveAnswerProvider send={labSend} scope={`lab-${scenario.id}`}>
-        <MessageTimeline
-          className="h-full"
-          events={scenario.events}
-          key={scenario.id}
-          renderInteractiveBlock={renderInteractiveBlock}
-          status={scenario.running ? "running" : "idle"}
-          turnSummary={{ rolling: true }}
-        />
+        {/* Tool result display blocks draw the example components (?scenario=cards). */}
+        <ToolDisplayProvider components={labDisplayComponents} send={labSend}>
+          <MessageTimeline
+            className="h-full"
+            events={scenario.events}
+            key={scenario.id}
+            renderInteractiveBlock={renderInteractiveBlock}
+            status={scenario.running ? "running" : "idle"}
+            turnSummary={{ rolling: true }}
+          />
+        </ToolDisplayProvider>
       </InteractiveAnswerProvider>
     </OpenGeniLinkProvider>
   );

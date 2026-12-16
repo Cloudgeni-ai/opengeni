@@ -45,6 +45,16 @@ export type {
 } from "./theme";
 export { AttachmentChips, NativeSessionScreen } from "./session-screen";
 export type { NativeSessionScreenProps } from "./session-screen";
+export { NativeToolDisplayRow } from "./tool-display-row";
+// Tool result display: the same registry shape and props as @opengeni/react.
+export {
+  ToolDisplayProvider,
+  type ToolDisplayComponent,
+  type ToolDisplayComponentProps,
+  type ToolDisplayComponents,
+  type ToolDisplaySend,
+  type ToolDisplaySendOptions,
+} from "@opengeni/react/tool-display-model";
 export {
   defaultNativeTimelineMessages,
   NativeTimelineMessagesProvider,

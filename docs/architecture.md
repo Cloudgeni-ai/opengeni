@@ -2504,6 +2504,19 @@ Capabilities define integration/tool shapes. Connections bind credentials and
 ownership. Session policy selects authorized tools.
 MCP/Codemode execute tools; neither grants authority.
 
+A tool result's display block (`_meta["opengeni/display"]`, see
+`packages/contracts/src/tool-result-display.ts`) is never model input. MCP
+`_meta` never reaches the model: the SDK hands the model only `content` and
+`structuredContent`, and the SDK history item that replay, compaction, child
+sessions and stored tool-output reads are built from is that same model output.
+The full result with `_meta` is kept only as the `agent.toolCall.output` event's
+output, and `packages/runtime/src/run-events.ts` adds one
+`agent.toolCall.display` event (props capped at 32 KiB, refused with a reason
+above it) that stays in the conversation for every reader. Agent-facing event
+reads (MCP session events, attempt-scoped SSE and session event routes) and
+Codemode settlements strip the block, so no agent reads it back as text either.
+Results without a block project exactly as before.
+
 Agent-prepared API-key MCP setup uses the native Connect attempt lifecycle, not
 a parallel credential store. `apps/api/src/prepared-mcp-actor.ts` fences the
 exact causal owner and frozen/live permissions; the core

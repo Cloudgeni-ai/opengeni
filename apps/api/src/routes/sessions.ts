@@ -31,7 +31,11 @@ import { GoalStoppedWithFailedChatError } from "@opengeni/db";
 import { listSessionEventSlices } from "@opengeni/db/session-event-slices";
 import * as sessionPreviewSchema from "@opengeni/db/schema";
 import { and, eq, sql } from "drizzle-orm";
-import { SessionMessageSearchRequest, sessionAgentFieldNamesOrgAgent } from "@opengeni/contracts";
+import {
+  SessionMessageSearchRequest,
+  sessionAgentFieldNamesOrgAgent,
+  sessionEventWithoutToolResultDisplay,
+} from "@opengeni/contracts";
 import {
   GitHubRepositoryUnavailableError,
   ModelPolicyRefusedError,
@@ -4687,8 +4691,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
     if (signal.aborted) return new Response(null, { status: 499 });
     const { dbPage, bookkeeping } = read;
-    const events =
+    const readEvents =
       bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
+    // An agent (the Codemode SDK) reads tool outputs without their display
+    // block: data for the host's chat UI, never model input.
+    const events =
+      grant.principalKind === "agent_attempt"
+        ? readEvents.map(sessionEventWithoutToolResultDisplay)
+        : readEvents;
     if (resultMode === "compact") {
       const event = events[0];
       c.header("X-OpenGeni-Event-Result-Mode", "compact");
@@ -4871,6 +4881,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       liveStreamSignal(c),
       {
         ...browserSseDeliveryOptions(c.req.query("transport")),
+        ...(grant.principalKind === "agent_attempt"
+          ? { projectEvent: sessionEventWithoutToolResultDisplay }
+          : {}),
         observability: deps.observability,
         actorEpoch: getManagedAuthRequestActorEpoch(c.req.raw) ?? undefined,
         reauthorizeAfterMs:

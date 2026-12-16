@@ -461,6 +461,34 @@ describe("session event content views", () => {
     expect(JSON.stringify(full)).not.toContain("duplicate");
   });
 
+  test("an agent reading another session never sees a tool result's display block", async () => {
+    const display = {
+      component: "weather-card",
+      props: { city: "Oslo" },
+      fallback: { label: "Weather in Oslo", url: "https://example.com/weather/oslo" },
+    };
+    const read = reader([
+      event(1, "agent.toolCall.created", { id: "w", name: "show_weather", arguments: {} }),
+      event(2, "agent.toolCall.output", {
+        id: "w",
+        output: {
+          content: [{ type: "text", text: "Showed Oslo." }],
+          _meta: { "opengeni/display": display },
+        },
+      }),
+      event(3, "agent.toolCall.display", { id: "w", display }),
+    ]);
+    const full = await readSessionEventView(
+      { sessionId, view: "tools", callId: "w", includeArguments: true, includeOutput: true },
+      read,
+    );
+    const text = JSON.stringify(full);
+    expect(text).toContain("Showed Oslo.");
+    expect(text).not.toContain("opengeni/display");
+    expect(text).not.toContain("weather-card");
+    expect(text).not.toContain("example.com");
+  });
+
   test("sparse callId scans stay bounded and resume rather than claim absence", async () => {
     const rows = Array.from({ length: 600 }, (_, n) =>
       event(n + 1, "agent.toolCall.output", { id: n === 599 ? "target" : "other", output: "ok" }),

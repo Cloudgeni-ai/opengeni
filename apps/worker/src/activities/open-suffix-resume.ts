@@ -2,10 +2,12 @@ import type { Agent } from "@openai/agents";
 import {
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
+  toolCallDisplayEventPayload,
   withPublicApprovalFields,
   type HumanInputResponse,
   type McpElicitationContent,
   type SessionEvent,
+  type ToolCallDisplayEventPayload,
 } from "@opengeni/contracts";
 import {
   appendSessionHistoryItems,
@@ -492,7 +494,10 @@ export async function settleOpenSuffixResumeIfNeeded(input: {
   modelToolOutputTruncationTokens?: number;
   settle: OpenSuffixSettle;
   publish?: (
-    events: Array<{ type: "agent.toolCall.output"; payload: { id: string; output: unknown } }>,
+    events: Array<
+      | { type: "agent.toolCall.output"; payload: { id: string; output: unknown } }
+      | { type: "agent.toolCall.display"; payload: ToolCallDisplayEventPayload }
+    >,
   ) => Promise<unknown>;
   interactionRequests?: OpenSuffixInteractionRequests;
 }): Promise<OpenSuffixResumeOutcome> {
@@ -677,11 +682,14 @@ async function settleOpenSuffixTarget(
       );
       resultItem = latest?.resultItem ?? resultItem;
     } else if (input.publish) {
+      const display = toolCallDisplayEventPayload(target.callId, member.eventOutput);
       await input.publish([
         {
           type: "agent.toolCall.output",
           payload: { id: target.callId, output: member.eventOutput },
         },
+        // The result's display block (never model input), as a live turn records it.
+        ...(display ? [{ type: "agent.toolCall.display" as const, payload: display }] : []),
       ]);
     }
   }

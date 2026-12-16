@@ -195,6 +195,14 @@ function NativeSessionViewBody({
     [t, labelOverrides],
   );
   const listRef = useRef<FlatList<TimelineGroup>>(null);
+  // Tool result display blocks are drawn by NativeSessionScreen with
+  // `displayComponents`; this view has no display registry, so it shows none.
+  const timelineGroups = useMemo(() => {
+    const groups = controller.timelineGroups;
+    return groups.some((group) => group.kind === "item" && group.item.kind === "tool-display")
+      ? groups.filter((group) => group.kind !== "item" || group.item.kind !== "tool-display")
+      : groups;
+  }, [controller.timelineGroups]);
   const followTail = useRef(true);
   const humanInputRequests = controller.humanInput.requests;
   const humanInputRequestKey = humanInputRequests.map((request) => request.id).join("|");
@@ -236,9 +244,9 @@ function NativeSessionViewBody({
                 contentContainerStyle={[
                   styles.timelineContent,
                   renderComposer ? styles.timelineContentNativeComposer : null,
-                  controller.timelineGroups.length === 0 && styles.emptyTimeline,
+                  timelineGroups.length === 0 && styles.emptyTimeline,
                 ]}
-                data={controller.timelineGroups}
+                data={timelineGroups}
                 keyboardDismissMode="interactive"
                 keyboardShouldPersistTaps="handled"
                 keyExtractor={timelineGroupKey}
@@ -945,6 +953,7 @@ function timelineTitle(
     case "notice":
     case "machine-input-batch":
     case "auth-needed":
+    case "tool-display":
       return labels.activity;
   }
 }
@@ -1207,6 +1216,7 @@ function timelineSummary(
     case "turn-end":
       return item.failureText ?? nativeTimelineStatusLabel(item.outcome, labels);
     case "turn-steps":
+    case "tool-display":
       return "";
   }
 }

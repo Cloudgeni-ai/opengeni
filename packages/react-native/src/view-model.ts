@@ -440,6 +440,7 @@ export function timelineAccessibilityLabel(
     case "worker-completion":
       return item.text;
     case "turn-steps":
+    case "tool-display":
       return labels.activity;
   }
 }

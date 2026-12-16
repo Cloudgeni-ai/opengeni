@@ -321,7 +321,10 @@ export async function sseSessionStream(
     );
     return finiteSseBatchResponse(
       compactProjection.events.map((event) =>
-        formatSessionEventSse(event, coverage.get(event.sequence) ?? event.sequence),
+        formatSessionEventSse(
+          options.projectEvent ? options.projectEvent(event) : event,
+          coverage.get(event.sequence) ?? event.sequence,
+        ),
       ),
       options,
     );
@@ -417,7 +420,12 @@ export async function sseSessionStream(
       );
       for (const projected of compactProjection.events) {
         const coveredThrough = coverage.get(projected.sequence) ?? projected.sequence;
-        await writeFrame(formatSessionEventSse(projected, coveredThrough));
+        await writeFrame(
+          formatSessionEventSse(
+            options.projectEvent ? options.projectEvent(projected) : projected,
+            coveredThrough,
+          ),
+        );
         lastSent = coveredThrough;
       }
       if (lastSent <= previousLastSent) {
@@ -1265,7 +1273,10 @@ async function collectFiniteSseBatch(
   return bytes.buffer;
 }
 
-export type SessionSseDeliveryOptions = SseDeliveryOptions;
+export type SessionSseDeliveryOptions = SseDeliveryOptions & {
+  /** How this reader sees each delivered event (an agent reader's display-free copy). */
+  projectEvent?: (event: SessionEvent) => SessionEvent;
+};
 
 function sseObservationReporter(
   stream: SseStreamKind,

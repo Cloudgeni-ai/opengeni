@@ -175,6 +175,7 @@ export function createRuntimeBatcher<Mutation = never>(
     "terminal.pty.output.delta",
     "agent.toolCall.created",
     "agent.toolCall.output",
+    "agent.toolCall.display",
     "agent.message.completed",
     "tool.auth_needed",
     "credential.auth_needed",

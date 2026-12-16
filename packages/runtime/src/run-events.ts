@@ -19,6 +19,8 @@ import {
   parsePromptCacheObservation,
   sessionEventMediaPreview,
   sessionEventMediaPreviewFromDataUrl,
+  TOOL_CALL_DISPLAY_EVENT_TYPE,
+  toolCallDisplayEventPayload,
   type AssistantMessagePhase,
   type SessionEventMediaPreview,
   type SessionEventType,
@@ -661,6 +663,20 @@ export function normalizeSdkEvent(
         ? { retainedOutputEvidence: options.retainedOutputEvidence }
         : {}),
     });
+    // A display block in the result's `_meta` (never model input) is also
+    // recorded on its own, right after the output, so the conversation keeps
+    // it without the turn's steps. A worker override replaces the output, so
+    // it shows no block. Results without a block add nothing here.
+    const display =
+      "toolOutputOverride" in options
+        ? null
+        : toolCallDisplayEventPayload(
+            toolCallIdFromSdkItem(item.rawItem) ?? item.id ?? null,
+            retainedMcpResult,
+          );
+    if (display) {
+      pushProtocolEvent({ type: TOOL_CALL_DISPLAY_EVENT_TYPE, payload: display });
+    }
   } else if (item.type === "tool_search_call_item") {
     // Progressive connector disclosure: surface the model's tool search as a
     // regular tool-call event so the session stream shows the step (parity with

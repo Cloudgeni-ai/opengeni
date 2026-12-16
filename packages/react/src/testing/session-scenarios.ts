@@ -19,7 +19,9 @@ export type LabScenarioId =
   | "writing-options"
   | "updates"
   | "connect"
-  | "questions";
+  | "questions"
+  | "cards"
+  | "cards-live";
 
 export interface LabScenario {
   id: LabScenarioId;
@@ -457,6 +459,94 @@ function links(): LabScenario {
   return { id: "links", title: "Links", events: r.events, running: false };
 }
 
+/**
+ * Example display blocks for the lab's example host components: a weather
+ * card, an order list the person can filter and pick from, and a forecast map
+ * no host registers (drawn as its fallback link).
+ */
+const LAB_TOOL_DISPLAYS = {
+  weather: {
+    component: "weather-card",
+    props: {
+      city: "Oslo",
+      summary: "Cloudy, light wind",
+      celsius: 4,
+      hourly: [
+        { hour: "12", celsius: 4 },
+        { hour: "13", celsius: 5 },
+        { hour: "14", celsius: 5 },
+        { hour: "15", celsius: 3 },
+      ],
+    },
+    fallback: { label: "Weather in Oslo", url: "https://example.com/weather/oslo" },
+  },
+  orders: {
+    component: "order-list",
+    props: {
+      orders: [
+        { id: "A-1042", item: "Desk lamp", status: "open", total: 49 },
+        { id: "A-1043", item: "Monitor arm", status: "shipped", total: 89 },
+        { id: "A-1051", item: "USB-C hub", status: "open", total: 35 },
+        { id: "A-1058", item: "Keyboard", status: "open", total: 120 },
+      ],
+    },
+  },
+  map: {
+    component: "forecast-map",
+    props: { region: "Oslo" },
+    fallback: { label: "Open the forecast map", url: "https://example.com/weather/oslo/map" },
+  },
+} as const;
+
+function cardsRecorder(sessionId: string, live: boolean): LabScenario {
+  const r = recorder(sessionId);
+  const t = `turn-${sessionId}`;
+  r.push(
+    "user.message",
+    { text: "What's the weather in Oslo, and which of my orders are still open?" },
+    t,
+  );
+  r.push("turn.started", {}, t, 400);
+  const shown = (id: string, name: string, args: unknown, text: string, display: unknown) => {
+    r.tool(t, id, name, args, {
+      content: [{ type: "text", text }],
+      _meta: { "opengeni/display": display },
+    });
+    r.push("agent.toolCall.display", { id, display }, t, 10);
+  };
+  shown(
+    "call-weather",
+    "weather__show_weather",
+    { city: "Oslo" },
+    "Showed the person a weather card for Oslo: 4 °C, cloudy, light wind.",
+    LAB_TOOL_DISPLAYS.weather,
+  );
+  if (live) {
+    r.tool(t, "call-orders", "shop__list_orders", { status: "any" });
+    return { id: "cards-live", title: "Cards (live)", events: r.events, running: true };
+  }
+  shown(
+    "call-orders",
+    "shop__list_orders",
+    { status: "any" },
+    "Showed the person their 4 recent orders; 3 are open: A-1042, A-1051, A-1058.",
+    LAB_TOOL_DISPLAYS.orders,
+  );
+  shown(
+    "call-map",
+    "weather__show_map",
+    { region: "Oslo" },
+    "Showed the person a forecast map link for Oslo.",
+    LAB_TOOL_DISPLAYS.map,
+  );
+  const text =
+    "It's 4 °C and cloudy in Oslo. Three of your orders are still open; pick the ones you want me to chase and send them.";
+  r.push("agent.message.delta", { text }, t, 2_000);
+  r.push("agent.message.completed", { text }, t, 300);
+  r.push("turn.completed", { output: text }, t, 200);
+  return { id: "cards", title: "Cards", events: r.events, running: false };
+}
+
 /** A request spoken in a realtime voice call, then the call's handoff when it ends. */
 function voice(): LabScenario {
   const r = recorder("lab-voice");
@@ -608,6 +698,8 @@ export function labScenarios(): LabScenario[] {
     updates(),
     connect(),
     questions(),
+    cardsRecorder("lab-cards", false),
+    cardsRecorder("lab-cards-live", true),
   ];
 }
 

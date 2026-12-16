@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   assistantMessagePhase,
+  sessionEventWithoutToolResultDisplay,
   type SessionEvent,
   type SessionEventType,
 } from "@opengeni/contracts";
@@ -292,9 +293,14 @@ export function resolveSessionEventView(input: SessionEventViewInput) {
   return { selection, continuation, notice };
 }
 
-function project(event: SessionEvent, selection: Selection): Item | null {
-  if (event.duplicateOfEventId || (event.turnAssociation && event.turnAssociation !== "current"))
+function project(rawEvent: SessionEvent, selection: Selection): Item | null {
+  if (
+    rawEvent.duplicateOfEventId ||
+    (rawEvent.turnAssociation && rawEvent.turnAssociation !== "current")
+  )
     return null;
+  // Display blocks are data for the host's chat UI, never model input.
+  const event = sessionEventWithoutToolResultDisplay(rawEvent);
   const p = record(event.payload);
   const base = { sequence: event.sequence, ...(event.turnId ? { turnId: event.turnId } : {}) };
   if (selection.view === "conversation") {

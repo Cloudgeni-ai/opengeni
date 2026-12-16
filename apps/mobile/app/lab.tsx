@@ -4,6 +4,7 @@
 import { labScenarios, type LabScenarioId } from "@opengeni/react/testing";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { InteractiveAnswerProvider } from "@opengeni/react/interactive-answer-model";
+import { ToolDisplayProvider } from "@opengeni/react/tool-display-model";
 import {
   AnnotationsChip,
   AnnotationsSheet,
@@ -37,6 +38,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppThemeProvider } from "@/theme";
+import { labDisplayComponents } from "@/lab-tool-display-examples";
 
 type Params = { scenario?: LabScenarioId; scheme?: "light" | "dark"; chrome?: string };
 
@@ -257,28 +259,31 @@ function LabBody({ params, scheme }: { params: Params; scheme: "light" | "dark" 
       ) : null}
       {/* Picks in interactive answers "send" without leaving the lab. */}
       <InteractiveAnswerProvider send={labSend} scope={`lab-${scenario.id}`}>
-        <MessageTimeline
-          key={scenario.id}
-          events={scenario.events}
-          status={scenario.running ? "running" : "idle"}
-          renderMarkdown={renderMarkdown}
-          onCopy={(text) => void copyText(text)}
-          contentInsetTop={showChrome ? 16 : 64 - insets.top}
-          onAnnotate={addAnnotation}
-          draftAnnotations={annotations}
-          onDraftAnnotationSelect={selectAnnotation}
-          annotationRevealRef={reveal}
-          renderAuthNeeded={renderAuthNeeded}
-          trailing={
-            questions.length > 0 ? (
-              <HumanInputCard
-                requests={questions}
-                renderMarkdown={renderMarkdown}
-                onSubmit={() => undefined}
-              />
-            ) : undefined
-          }
-        />
+        {/* Tool result display blocks draw the example components (scenario=cards). */}
+        <ToolDisplayProvider components={labDisplayComponents} send={labSend}>
+          <MessageTimeline
+            key={scenario.id}
+            events={scenario.events}
+            status={scenario.running ? "running" : "idle"}
+            renderMarkdown={renderMarkdown}
+            onCopy={(text) => void copyText(text)}
+            contentInsetTop={showChrome ? 16 : 64 - insets.top}
+            onAnnotate={addAnnotation}
+            draftAnnotations={annotations}
+            onDraftAnnotationSelect={selectAnnotation}
+            annotationRevealRef={reveal}
+            renderAuthNeeded={renderAuthNeeded}
+            trailing={
+              questions.length > 0 ? (
+                <HumanInputCard
+                  requests={questions}
+                  renderMarkdown={renderMarkdown}
+                  onSubmit={() => undefined}
+                />
+              ) : undefined
+            }
+          />
+        </ToolDisplayProvider>
       </InteractiveAnswerProvider>
       {annotations.length > 0 ? (
         <View style={{ padding: 12, paddingBottom: insets.bottom + 12 }}>

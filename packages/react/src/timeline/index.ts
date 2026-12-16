@@ -61,6 +61,7 @@ export type {
   TimelineAnnotationSourceDescriptor,
   TurnEndItem,
   TurnStepsItem,
+  ToolDisplayItem,
   TurnStepsState,
   ToolCallItem,
   ToolOutputPreview,

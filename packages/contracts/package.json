@@ -322,6 +322,10 @@
       "types": "./src/session-final-reply.ts",
       "default": "./src/session-final-reply.ts"
     },
+    "./tool-result-display": {
+      "types": "./src/tool-result-display.ts",
+      "default": "./src/tool-result-display.ts"
+    },
     "./session-history": {
       "types": "./src/session-history.ts",
       "default": "./src/session-history.ts"

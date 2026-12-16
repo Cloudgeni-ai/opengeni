@@ -52,6 +52,8 @@ import {
   type TurnSummaryFacetConfiguration,
   type TurnSummaryLiveMarkState,
 } from "@opengeni/react/timeline-model";
+import { useToolDisplayHost, withDrawableToolDisplays } from "@opengeni/react/tool-display-model";
+import { NativeToolDisplayRow } from "./tool-display-row";
 import {
   useCallback,
   useEffect,
@@ -339,12 +341,17 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   const t = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
   const turnDetail = resolveAgentSignals(props.agentSignals).turnDetail;
+  const toolDisplayComponents = useToolDisplayHost()?.components;
   const items = useMemo(() => {
     const built = props.items ?? buildTimeline(t, props.events ?? [], { showPurchasePrompts });
     // A person who never sees the agent's work reads an automation run as
-    // its line and its answer only.
-    return turnDetail ? built : automationRunOutcomesOnly(built);
-  }, [t, props.items, props.events, turnDetail, showPurchasePrompts]);
+    // its line and its answer only. Display blocks that would draw nothing
+    // (no host component and no fallback) are left out, as on web.
+    return withDrawableToolDisplays(
+      turnDetail ? built : automationRunOutcomesOnly(built),
+      toolDisplayComponents,
+    );
+  }, [t, props.items, props.events, turnDetail, showPurchasePrompts, toolDisplayComponents]);
   const pauses = useTimelinePauses(props.events, props.pause);
   const groups = useMemo(
     () => groupTimeline(t, items, { readableTurns: true, pauses }),
@@ -1498,6 +1505,8 @@ function TimelineRow({ item, context }: { item: TimelineItem; context: GroupCont
       return <NativeCompactionRow item={item} />;
     case "notice":
       return <NoticeRow item={item} />;
+    case "tool-display":
+      return <NativeToolDisplayRow item={item} />;
     case "goal":
       return <NativeGoalRow item={item} />;
     case "worker-completion":
