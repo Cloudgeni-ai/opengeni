@@ -331,7 +331,11 @@ impl<S: Store> Service<S> {
                 self.store
                     .request_capacity(
                         "build",
-                        Some(crate::store::CapacityNeed { base: 1, slots: 0 }),
+                        Some(crate::store::CapacityNeed {
+                            base: 1,
+                            host_mib: 0,
+                            memory_mib: 0,
+                        }),
                     )
                     .await?;
                 let left = end.saturating_duration_since(tokio::time::Instant::now());

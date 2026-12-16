@@ -622,6 +622,7 @@ mod tests {
             .pem()
             .unwrap();
         let app=Router::new().route(&format!("{path}/virtualMachines/3"),get(move ||async move {Json(replacement)}))
+            .route(&format!("{path}/virtualMachines/3/powerOff"),axum::routing::post(||async { StatusCode::ACCEPTED }))
             .route(&format!("{path}/virtualMachines/3/runCommand"),axum::routing::post(move |Json(body):Json<Value>| {
                 let unavailable = first.swap(false, Ordering::SeqCst);
                 async move {
@@ -683,6 +684,9 @@ mod tests {
         let mut successor = Azure::new(Client::new(), path, store.clone()).unwrap();
         successor.endpoint = azure.endpoint.clone();
         super::super::issue(&successor, &issuer, &vm).await.unwrap();
+        successor.power(&vm, false).await.unwrap();
+        assert!(store.claim_slot("3", &vm.name, "start").await.unwrap());
+        assert!(!store.claim_slot("3", &vm.name, "powerOff").await.unwrap());
         server.abort();
     }
 

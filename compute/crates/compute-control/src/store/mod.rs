@@ -11,6 +11,8 @@
 //! host; [`PostgresStore`] is the store a fleet runs on. Both decide with
 //! the same rules ([`admits`] and [`rule`]).
 
+mod capacity;
+use capacity::combined_floor;
 mod lost;
 mod memory;
 mod pointers;
@@ -51,30 +53,13 @@ pub enum StoreError {
 pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// A pending placement in units of the group's configured usable memory.
-/// `base` is the live capacity already tried. A slots value of zero is a
-/// floor only, for an image build or a host warming its base image.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `base` is the live capacity already tried. Zero memory signals a
+/// floor only, for an image build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CapacityNeed {
     pub base: u32,
-    pub slots: u32,
-}
-
-/// Combine contemporaneous misses against the same observed live size.
-/// Count a partially filled last VM once, including across replicas. Older
-/// observations set an absolute floor, never an increment on a newer one.
-fn combined_floor(counts: impl IntoIterator<Item = (u32, u32, u64)>) -> u32 {
-    let mut floors = std::collections::BTreeMap::<u32, u64>::new();
-    for (base, slots, count) in counts {
-        let total = floors.entry(base).or_default();
-        if slots != 0 {
-            *total = total.saturating_add(count.div_ceil(u64::from(slots)));
-        }
-    }
-    floors
-        .into_iter()
-        .map(|(base, extra)| base.saturating_add(u32::try_from(extra).unwrap_or(u32::MAX)))
-        .max()
-        .unwrap_or(0)
+    pub host_mib: u64,
+    pub memory_mib: u64,
 }
 
 /// Placement signals and guarded E2B admission across replicas.

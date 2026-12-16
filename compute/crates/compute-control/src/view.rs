@@ -759,10 +759,10 @@ impl View {
         } else {
             largest
         };
-        let slots = shape / demand.memory_mib.max(1);
-        (slots > 0).then_some(crate::store::CapacityNeed {
+        (shape >= demand.memory_mib.max(1)).then_some(crate::store::CapacityNeed {
             base: live.saturating_sub(building),
-            slots: u32::try_from(slots).unwrap_or(u32::MAX),
+            host_mib: shape,
+            memory_mib: demand.memory_mib.max(1),
         })
     }
 

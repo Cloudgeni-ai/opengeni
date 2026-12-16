@@ -131,7 +131,8 @@ enough to cover VM boot time. Outside the window, or without one, `min` applies.
 
 At a zero floor, spare settings alone cannot wake the fleet. A placement miss
 signals the leader across replicas. Distinct waiting sandboxes contribute
-to the number of hosts needed, based on whole guest slots per host. For
+to the number of hosts needed. Control packs waiting guests into usable
+memory largest first, sharing spare space across different sizes. For
 example, 256 waiting 4 GiB guests at six slots per VM ask for 43 hosts,
 subject to the configured cap and counting boots already in progress.
 Retries of the same sandbox don't add demand. Set the host memory value

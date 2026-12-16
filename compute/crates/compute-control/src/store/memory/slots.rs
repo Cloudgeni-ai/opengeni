@@ -37,6 +37,15 @@ impl crate::store::SlotClaims for MemoryStore {
                 return Ok(false);
             }
         }
+        // Only a legacy non-destructive enrollment can be superseded.
+        if action != "runCommand"
+            && inner
+                .slots
+                .get(slot)
+                .is_some_and(|c| c.action == "runCommand")
+        {
+            inner.slots.remove(slot);
+        }
         if let std::collections::hash_map::Entry::Vacant(entry) = inner.slots.entry(slot.to_owned())
         {
             entry.insert(Claim {

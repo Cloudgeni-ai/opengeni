@@ -1844,7 +1844,11 @@ fn lifecycle(team: &str, state: State, end_ms: u64) -> LifecycleRow {
 
 async fn burst_capacity<S: Store>(stores: &[S]) {
     use compute_control::store::CapacityNeed;
-    let need = Some(CapacityNeed { base: 0, slots: 6 });
+    let need = Some(CapacityNeed {
+        base: 0,
+        host_mib: 24576,
+        memory_mib: 4096,
+    });
     for i in 0..256 {
         stores[i % stores.len()]
             .request_capacity(&i.to_string(), need)
@@ -2062,6 +2066,30 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     let row = sandbox(host);
     assert_eq!(stores[0].insert(&row).await.unwrap(), Write::Done);
     burst_capacity(&stores).await;
+    slot_interlocks(&stores).await;
+    drop(stores);
+    let again = PostgresStore::connect(&scoped, None, 2).await.unwrap();
+    assert_eq!(again.sandbox(row.id).await.unwrap(), Some(row));
+    let version: i32 = client
+        .query_one(&format!("select version from {schema}.compute_schema"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(version, 14);
+    drop(again);
+    client
+        .batch_execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+}
+
+async fn slot_interlocks(stores: &[PostgresStore]) {
+    assert!(
+        stores[0]
+            .claim_slot("7", "original", "runCommand")
+            .await
+            .unwrap()
+    );
     let (original, _) = registered(&stores[0], &register("original", random(), Vec::new())).await;
     assert!(
         !stores[0]
@@ -2117,20 +2145,6 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
             .unwrap()
     );
     stores[1].release_slot("7", "replacement").await.unwrap();
-    drop(stores);
-    let again = PostgresStore::connect(&scoped, None, 2).await.unwrap();
-    assert_eq!(again.sandbox(row.id).await.unwrap(), Some(row));
-    let version: i32 = client
-        .query_one(&format!("select version from {schema}.compute_schema"), &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(version, 14);
-    drop(again);
-    client
-        .batch_execute(&format!("drop schema {schema} cascade"))
-        .await
-        .unwrap();
 }
 
 /// A replica of an older build, still running during a rollout, refuses

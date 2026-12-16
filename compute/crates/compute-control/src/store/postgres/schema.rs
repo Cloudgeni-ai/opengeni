@@ -37,7 +37,8 @@ create table if not exists compute_slot_claims (
 create table if not exists compute_capacity_requests (
     demand_key text primary key,
     base bigint not null,
-    slots bigint not null,
+    host_mib bigint not null,
+    memory_mib bigint not null,
     expires timestamptz not null
 );
 create index if not exists compute_capacity_expiry on compute_capacity_requests(expires);

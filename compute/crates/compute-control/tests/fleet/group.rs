@@ -452,6 +452,29 @@ async fn burst_at_zero_grows_in_parallel_before_first_registration() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mixed_size_cold_creates_share_the_first_vm() {
+    let (fleet, compute) = cold_fleet(8192, 4).await;
+    let create = |memory| fleet.post("/v1/sandboxes", json!({"vcpus":1,"memory_mib":memory}));
+    let register = async {
+        until(Duration::from_secs(5), "a boot", async || {
+            compute.target_size.load(Ordering::SeqCst) > 0
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(compute.target_size.load(Ordering::SeqCst), 1);
+        compute
+            .instances
+            .lock()
+            .unwrap()
+            .insert("hosts-mixed".into(), "RUNNING".into());
+        fleet.host("hosts-mixed").await
+    };
+    let (large, small, _host) = tokio::join!(create(4096), create(2048), register);
+    assert_eq!((large.0, small.0), (201, 201));
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 1);
+}
+
 async fn cold_creates(building: bool) {
     let (fleet, compute) = cold_fleet(65536, 3).await;
     let fixed = FakeHost::start(

@@ -5,7 +5,9 @@ use super::{LEADER_LOCK, PostgresLead, PostgresStore, Result, corrupt, database}
 impl crate::store::SlotClaims for PostgresStore {
     async fn claim_slot(&self, slot: &str, host: &str, action: &str) -> Result<bool> {
         let statement = "insert into compute_slot_claims (slot,host,action)
-                         values ($1,$2,$3) on conflict do nothing";
+                         values ($1,$2,$3) on conflict (slot) do update
+                         set host=excluded.host,action=excluded.action,operation=null,started=now()
+                         where compute_slot_claims.action='runCommand' and excluded.action <> 'runCommand'";
         let mut client = self.client().await?;
         let tx = client.transaction().await.map_err(database)?;
         // Serialize with set_state_marked. Never dispatch a deletion on
@@ -122,15 +124,21 @@ impl crate::store::PlacementStore for PostgresStore {
     ) -> Result<()> {
         let client = self.client().await?;
         if let Some(need) = need {
-            let statement="insert into compute_capacity_requests as pending (demand_key, base, slots, expires)
-             values ($1,$2,$3,now()+interval '30 seconds')
-             on conflict (demand_key) do update set base=excluded.base,slots=excluded.slots,
+            let statement="insert into compute_capacity_requests as pending (demand_key, base, host_mib, memory_mib, expires)
+             values ($1,$2,$3,$4,now()+interval '30 seconds')
+             on conflict (demand_key) do update set base=excluded.base,host_mib=excluded.host_mib,memory_mib=excluded.memory_mib,
              expires=greatest(pending.expires,excluded.expires)
-             where pending.expires <= now()+interval '20 seconds' or pending.base <> excluded.base or pending.slots <> excluded.slots";
+             where pending.expires <= now()+interval '20 seconds' or pending.base <> excluded.base
+             or pending.host_mib <> excluded.host_mib or pending.memory_mib <> excluded.memory_mib";
             client
                 .execute(
                     statement,
-                    &[&key, &i64::from(need.base), &i64::from(need.slots)],
+                    &[
+                        &key,
+                        &i64::from(need.base),
+                        &i64::try_from(need.host_mib).map_err(corrupt)?,
+                        &i64::try_from(need.memory_mib).map_err(corrupt)?,
+                    ],
                 )
                 .await
                 .map_err(database)?;
@@ -148,7 +156,7 @@ impl crate::store::PlacementStore for PostgresStore {
 
     async fn capacity_floor(&self) -> Result<u32> {
         let statement="with expired as (delete from compute_capacity_requests where expires <= now())
-            select base,slots,count(*) from compute_capacity_requests where expires > now() group by base,slots";
+            select base,host_mib,memory_mib,count(*) from compute_capacity_requests where expires > now() group by base,host_mib,memory_mib";
         let rows = self
             .client()
             .await?
@@ -158,9 +166,12 @@ impl crate::store::PlacementStore for PostgresStore {
         let mut counts = Vec::new();
         for row in rows {
             counts.push((
-                u32::try_from(row.get::<_, i64>(0)).map_err(corrupt)?,
-                u32::try_from(row.get::<_, i64>(1)).map_err(corrupt)?,
-                u64::try_from(row.get::<_, i64>(2)).map_err(corrupt)?,
+                crate::store::CapacityNeed {
+                    base: u32::try_from(row.get::<_, i64>(0)).map_err(corrupt)?,
+                    host_mib: u64::try_from(row.get::<_, i64>(1)).map_err(corrupt)?,
+                    memory_mib: u64::try_from(row.get::<_, i64>(2)).map_err(corrupt)?,
+                },
+                u64::try_from(row.get::<_, i64>(3)).map_err(corrupt)?,
             ));
         }
         Ok(crate::store::combined_floor(counts))

@@ -23,13 +23,9 @@ impl Pending {
         waiting.retain(|_, (_, at)| at.elapsed().as_secs() < 30);
         let mut counts = HashMap::new();
         for (need, _) in waiting.values() {
-            *counts.entry((need.base, need.slots)).or_insert(0u64) += 1;
+            *counts.entry(*need).or_insert(0u64) += 1;
         }
-        combined_floor(
-            counts
-                .into_iter()
-                .map(|((base, slots), count)| (base, slots, count)),
-        )
+        combined_floor(counts)
     }
 }
 
