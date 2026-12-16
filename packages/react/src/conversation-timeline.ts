@@ -72,7 +72,9 @@ export function conversationTimeline(
               ...(message.retryable !== false && composer.retryOptimisticMessage
                 ? { onRetry: () => composer.retryOptimisticMessage?.(message.clientEventId) }
                 : {}),
-              ...(message.retryable === false && composer.restoreOptimisticMessage
+              ...(message.retryable === false &&
+              message.canRestore !== false &&
+              composer.restoreOptimisticMessage
                 ? { onEdit: () => composer.restoreOptimisticMessage?.(message.clientEventId) }
                 : {}),
               onRemove: () => composer.removeOptimisticMessage?.(message.clientEventId),

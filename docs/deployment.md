@@ -1730,6 +1730,33 @@ cutover with SQLSTATE `55000`; a lock timeout or guard failure rolls back the
 whole migration. After commit, never restart a pre-0197 image or attempt a
 mixed-version rolling rollback—remain in maintenance and fix forward.
 
+### Connection names
+
+Every PostgreSQL connection is named (`application_name`, shown in
+`pg_stat_activity`, server logs and PgBouncer's `SHOW CLIENTS`) after the
+service that opened it: `PGAPPNAME` when the deployment sets it, otherwise
+the process's own name. Since migration 2028:
+
+| Connection | `application_name` |
+| --- | --- |
+| API pool | `api [opengeni-writer-v2]` |
+| Control and turn worker pools (and their readiness probe) | `worker-control [opengeni-writer-v2]`, `worker-turn [opengeni-writer-v2]` |
+| Artifact services | `artifact-materializer [opengeni-writer-v2]`, `artifact-outbox-dispatcher [opengeni-writer-v2]`, `artifact-pdf-converter [opengeni-writer-v2]` |
+| Session-list LISTEN connection (it also drains list hints) | `<service>:session-list [opengeni-writer-v2]` |
+| Orchestrator LISTEN connection | `<service>:orchestrator-listen` |
+| Migration runner | `<service>:migrate` (`opengeni:migrate` without `PGAPPNAME`) |
+| Operator scripts using `createDb` | the script's file name, then ` [opengeni-writer-v2]` |
+
+The ` [opengeni-writer-v2]` suffix is the writer receipt: it tells the
+database that a connection speaks the current content protocols, which the
+legacy content fence, the sessions protocol policy and credit spend stamping
+check. Keep it when renaming connections some other way; `PGAPPNAME` only
+replaces the service part. Names are cut to PostgreSQL's 63 bytes from the
+service part, never from the suffix. Releases before 2028 connect as
+`opengeni-lossless-v1-session-variable-sets-v1`, which the database still
+accepts, so both run side by side during a rolling deploy. The suffix is a
+protocol version, not a credential.
+
 ### Rotating the runtime database password
 
 PostgreSQL keeps one password per role, and every runtime pool keeps opening

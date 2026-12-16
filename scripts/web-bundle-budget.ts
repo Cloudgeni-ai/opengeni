@@ -110,17 +110,16 @@ export type PageGraph = Readonly<{
  * the Google Antigravity subscription (its name, payer text and Gemini mark).
  * Against main then that adds about 0.8 KB gzip to each of them; the other
  * pages stay inside their headroom.
- * The first load and sign-in page were measured again on 16 Dec 2026 (main
- * plus #9019), when the workspace's "Send while the agent works" resolver
- * moved out of the contracts index into its own light entry point so the
- * phone app can read the setting too. No code is added; the moved module
- * shifts the entry-aware split of the shared workspace chunks (pinning it to a
- * leaf group did not avoid that), which adds about 5.4 KB raw (1.7 KB gzip)
- * and no file to both pages, on main's 2.37 MB and 2.40 MB raw then. The
- * other pages stay inside their headroom.
+ * The first load, sign-in page and those four Console pages were measured
+ * again on 16 Dec 2026 (main plus #8975), when the composer learned to keep
+ * host model context frozen with a message through submission and every
+ * retry, including after a restart. Against main then that adds about 2.9 KB
+ * raw (0.9 KB gzip) to the first load and sign-in page and about 2.7 KB raw
+ * (0.8 KB gzip) to each of those Console pages, with no new files; the chat
+ * pages stay inside their headroom.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_377_650, gzip: 634_809, files: 54 } },
+  { name: "first load", routes: [], measured: { raw: 2_375_185, gzip: 634_041, files: 54 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
@@ -138,27 +137,27 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_401_914, gzip: 644_712, files: 61 },
+    measured: { raw: 2_399_449, gzip: 643_945, files: 61 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_787_189, gzip: 775_498, files: 84 },
+    measured: { raw: 2_790_183, gzip: 776_419, files: 84 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_786_816, gzip: 775_385, files: 83 },
+    measured: { raw: 2_789_810, gzip: 776_306, files: 83 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_807_309, gzip: 782_504, files: 85 },
+    measured: { raw: 2_810_178, gzip: 783_393, files: 85 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_829_413, gzip: 790_737, files: 88 },
+    measured: { raw: 2_832_278, gzip: 791_657, files: 88 },
   },
   {
     name: "Console members or usage opened directly",

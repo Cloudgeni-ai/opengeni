@@ -15,7 +15,7 @@ import { createObservability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../../../packages/db/src/lossless-json";
+import { writerApplicationName } from "../../../packages/db/src/application-name";
 import { createApp } from "../src/app";
 
 let shared: SharedTestDatabase | null;
@@ -31,7 +31,7 @@ beforeAll(async () => {
   }
   driver = postgres(shared.appUrl, {
     prepare: false,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
     debug: (_connection, query, parameters) => {
       // Observe attempted SQL, not just HTTP status: a guard used to swallow 22P02.
       if (parameters.includes("external") || parameters.includes("not-a-uuid"))

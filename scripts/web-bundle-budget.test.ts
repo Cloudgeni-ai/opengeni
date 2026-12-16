@@ -67,11 +67,9 @@ describe("web bundle budget", () => {
   test("the measured build passes and the pre-round-19 build fails", () => {
     expect(checkBudgets({ pages: measuredPages(), ...files })).toEqual([]);
     // Main before this change: the first load carried YAML and the Console
-    // carried the chat. YAML weighed 39,249 bytes raw (10,610 gzip) on the
-    // first load then (2,389,342 against the 2,350,093 measured without it);
-    // the first load carrying it again must still fail after re-measurements.
+    // carried the chat.
     const before = measuredPages();
-    const firstLoad = before.get("first load")!;
+    const firstLoad = PAGE_GRAPHS[0]!.measured;
     before.set("first load", {
       raw: firstLoad.raw + 39_249,
       gzip: firstLoad.gzip + 10_610,
