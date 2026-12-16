@@ -1,6 +1,7 @@
 ---
 "@opengeni/vaults": patch
 "@opengeni/runtime": patch
+"@opengeni/tool-gateway": patch
 "@opengeni/capabilities": patch
 "@opengeni/db": patch
 "@opengeni/worker-bundle": patch

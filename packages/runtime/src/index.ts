@@ -56,7 +56,6 @@ export {
 import {
   installToolOutputSecretRedaction,
   redactingAttemptToolDefinitions,
-  secretRedactingExecute,
   type ToolOutputSecretRedaction,
 } from "./tool-output-secret-redaction";
 import { agentToolViewResolver } from "./agent-tool-view";
@@ -8452,29 +8451,26 @@ async function prepareAttemptToolEnvironment(
   );
   const definitions = installAttemptConnectorActionGatewayLifecycle(
     [
-      ...prepared.definitions
-        .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
-        .map((definition) => {
-          const server = serversByRegistryId.get(definition.identity.serverId);
-          const toolName = definition.identity.toolName;
-          return {
-            ...definition,
-            execute: wrapAttemptToolExecute(
-              secretRedactingExecute(
-                async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
-                  await definition.execute(argumentsValue, context),
-                options.toolOutputSecretRedaction,
-                definition.identity,
-              ),
-              options.modelToolResultStore,
-              definition.identity,
-              server?.hasModelToolResultProjection()
-                ? (result) =>
-                    server.projectModelToolResult(toolName, result, modelToolOutputBudget())
-                : undefined,
-            ),
-          };
-        }),
+      ...redactingAttemptToolDefinitions(
+        prepared.definitions
+          .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
+          .map((definition) => ({ ...definition, execute: definition.execute.bind(definition) })),
+        options.toolOutputSecretRedaction,
+      ).map((definition) => {
+        const server = serversByRegistryId.get(definition.identity.serverId);
+        const toolName = definition.identity.toolName;
+        return {
+          ...definition,
+          execute: wrapAttemptToolExecute(
+            definition.execute,
+            options.modelToolResultStore,
+            definition.identity,
+            server?.hasModelToolResultProjection()
+              ? (result) => server.projectModelToolResult(toolName, result, modelToolOutputBudget())
+              : undefined,
+          ),
+        };
+      }),
       ...wrapAttemptToolDefinitions(
         redactingAttemptToolDefinitions(
           options.attemptToolDefinitions ?? [],

@@ -763,7 +763,16 @@ export class SecretOutputRedactor {
   private redactValue(
     value: unknown,
     depth: number,
-    scope?: "result" | "content" | "block" | "resource" | "bounded",
+    scope?:
+      | "result"
+      | "content"
+      | "block"
+      | "resource"
+      | "bounded"
+      | "annotations"
+      | "icons"
+      | "icon"
+      | "sizes",
   ): unknown {
     if (typeof value === "string") {
       return MEDIA_DATA_URL.test(value) ? value : this.redactText(value);
@@ -774,11 +783,18 @@ export class SecretOutputRedactor {
     if (Array.isArray(value)) {
       let copy: unknown[] | null = null;
       for (let index = 0; index < value.length; index += 1) {
-        const next = this.redactValue(
+        let next = this.redactValue(
           value[index],
           depth + 1,
-          scope === "content" ? "block" : undefined,
+          scope === "content" ? "block" : scope === "icons" ? "icon" : undefined,
         );
+        if (
+          scope === "sizes" &&
+          typeof next === "string" &&
+          next !== value[index] &&
+          next.length > 64
+        )
+          next = "[redacted secret]";
         if (next !== value[index]) {
           copy ??= value.slice();
           copy[index] = next;
@@ -806,11 +822,36 @@ export class SecretOutputRedactor {
       let childScope: typeof scope;
       if (scope === "result" && field === "content") childScope = "content";
       if (scope === "result" && field === "structuredContent") childScope = "bounded";
+      if (scope === "block" && field === "annotations") childScope = "annotations";
+      if (scope === "block" && record.type === "resource_link" && field === "icons")
+        childScope = "icons";
+      if (scope === "icon" && field === "sizes") childScope = "sizes";
       if (scope === "block" && record.type === "resource" && field === "resource")
         childScope = "resource";
       if ((scope === "result" || scope === "block" || scope === "resource") && field === "_meta")
         childScope = "bounded";
-      const next = this.redactValue(child, depth + 1, childScope);
+      let next = this.redactValue(child, depth + 1, childScope);
+      // Only replace an entire bounded MCP field when expansion would make
+      // delivery invalid. Never truncate a marker or constrain nested JSON.
+      if (next !== child && typeof next === "string") {
+        let limit = Infinity;
+        if (scope === "block" && record.type === "resource_link") {
+          if (field === "title" || field === "name") limit = 1024;
+          if (field === "description") limit = 32768;
+          if (field === "uri") limit = 16384;
+          if (field === "mimeType") limit = 128;
+        }
+        if (scope === "resource" && field === "uri") limit = 16384;
+        if (scope === "icon" && field === "src") limit = 8192;
+        if (
+          (scope === "resource" ||
+            scope === "icon" ||
+            (scope === "block" && (record.type === "audio" || record.type === "image"))) &&
+          field === "mimeType"
+        )
+          limit = 128;
+        if (next.length > limit) next = "[redacted secret]";
+      }
       // Keep ordinary schema keys intact. Only newly supported complete
       // formats in property names qualify; do not infer secrets from names.
       const masked = replaceSecretRedactionSpans(
@@ -826,7 +867,7 @@ export class SecretOutputRedactor {
             reserved,
             masked,
             (suffixes ??= new Map()),
-            scope === "bounded",
+            scope === "bounded" ? 512 : scope === "annotations" ? 256 : Infinity,
           );
         }
       }
@@ -890,11 +931,11 @@ export class SecretOutputRedactor {
     reserved: Set<string>,
     masked: string,
     suffixes: Map<string, number>,
-    bounded = false,
+    limit = Infinity,
   ): string {
-    // The gateway allows 512 UTF-16 units. Reserve room for a numbered
+    // Reserve room for a numbered
     // collision without truncating through a marker or a surrogate pair.
-    if (bounded && (masked.length > 512 || (masked.length > 492 && reserved.has(masked))))
+    if (masked.length > limit || (masked.length > limit - 20 && reserved.has(masked)))
       masked = "[redacted secret: key]";
     let name = masked,
       suffix = suffixes.get(masked) ?? 1;

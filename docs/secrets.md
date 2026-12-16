@@ -512,6 +512,12 @@ and field, never the value, and has no braces, so it can never resolve again.
   and a matching six-character CRC32 checksum. Not arbitrary token prefixes,
   public certificates, encrypted keys or partial data.
 
+For model calls, the gateway validates the original MCP result against its
+declared schema before redaction. The model receives a projection, not the
+original typed value. If a marker would overflow a bounded MCP field or key,
+the entire field or key becomes a short marker. Nested JSON paths remain intact
+apart from the matched text. The projected envelope still has to be valid MCP.
+
 OpenAPI also replaces literal echoes of the credentials placed on the request
 (including a retried request) in decoded response text and JSON, including
 provider error bodies. Short values under eight characters must be separate

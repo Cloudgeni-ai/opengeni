@@ -252,7 +252,16 @@ export function secretRedactingExecute<A, C, R>(
       }
     }
     try {
-      return await redaction.redact(await execute(args, context), call);
+      // Consume the trusted gateway callback here. Never forward it to a
+      // provider or let an executor choose a different value to validate.
+      const validate = (context as ValidationContext<R> | null)?.[validateBeforeProjection];
+      let providerContext = context;
+      if (validate) {
+        providerContext = { ...context };
+        delete (providerContext as ValidationContext<R>)[validateBeforeProjection];
+      }
+      const original = await execute(args, providerContext);
+      return await redaction.redact(validate ? validate(original) : original, call);
     } catch (error) {
       throw await redactedThrow(redaction, error, call);
     }
@@ -264,6 +273,9 @@ function isCodemodeCaller(context: unknown): boolean {
   return caller?.kind === "codemode";
 }
 
+const validateBeforeProjection = Symbol.for("opengeni.validate-before-model-projection.v1");
+type ValidationContext<R> = { [validateBeforeProjection]?: (original: R) => R };
+
 /** Attempt tool definitions with results redacted for the model. */
 export function redactingAttemptToolDefinitions(
   definitions: readonly AttemptToolDefinition[],
@@ -272,6 +284,7 @@ export function redactingAttemptToolDefinitions(
   if (!redaction) return [...definitions];
   return definitions.map((definition) => ({
     ...definition,
+    [validateBeforeProjection]: !isPlaintextSecretReadIdentity(definition.identity),
     execute: secretRedactingExecute(definition.execute, redaction, definition.identity),
   }));
 }

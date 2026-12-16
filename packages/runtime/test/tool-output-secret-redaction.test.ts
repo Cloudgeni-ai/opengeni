@@ -7,7 +7,11 @@
  */
 import { describe, expect, test } from "bun:test";
 import { RunContext, tool, type Tool } from "@openai/agents";
-import type { AttemptToolDefinition, AttemptToolExecutionContext } from "@opengeni/codemode";
+import {
+  createAttemptToolEnvironment,
+  type AttemptToolDefinition,
+  type AttemptToolExecutionContext,
+} from "@opengeni/codemode";
 import { parseSecretReference, type ResolvedSecretValue } from "@opengeni/contracts";
 import {
   SecretOutputRedactor,
@@ -17,6 +21,7 @@ import {
 import { z } from "zod";
 import {
   installModelToolResultStore,
+  wrapAttemptToolDefinitions,
   type ModelToolResultStore,
 } from "../src/model-tool-result-store";
 import {
@@ -78,6 +83,105 @@ async function invoke(each: Tool<any>, text: string, callId = "call-1") {
 }
 
 describe("tool output secret redaction", () => {
+  test("validate provider data before redaction; only settle the safe MCP projection", async () => {
+    const url = "postgres://u:a1@db.local/db";
+    const long = (length: number) => url.padEnd(length, "x");
+    const settlements: unknown[] = [];
+    const { redaction } = createRedaction();
+    const env = createAttemptToolEnvironment({
+      scope: {
+        accountId: crypto.randomUUID(),
+        workspaceId: crypto.randomUUID(),
+        sessionId: crypto.randomUUID(),
+        turnId: crypto.randomUUID(),
+        attemptId: crypto.randomUUID(),
+        executionGeneration: 1,
+      },
+      generation: 1,
+      definitions: wrapAttemptToolDefinitions(
+        redactingAttemptToolDefinitions(
+          [
+            {
+              identity: { serverId: "fixture", toolName: "bounded" },
+              modelName: "fixture__bounded",
+              source: "mcp",
+              approval: "none",
+              inputSchema: { type: "object" },
+              outputSchema: {
+                type: "object",
+                required: ["url"],
+                properties: { url: { type: "string", maxLength: 48 } },
+              },
+              lifecycle: {
+                prepare: async () => ({
+                  complete: async (outcome) => {
+                    settlements.push(outcome);
+                  },
+                }),
+              },
+              execute: async ({ mode }, context) => {
+                expect(Object.getOwnPropertySymbols(context)).toHaveLength(0);
+                if (mode === "cancel") {
+                  const error = new Error(url);
+                  error.name = "AbortError";
+                  throw error;
+                }
+                if (mode === "error")
+                  return { isError: true, content: [{ type: "text", text: url }] };
+                if (mode === "shrinks")
+                  return {
+                    content: [],
+                    structuredContent: { url: `redis://:${"a".repeat(80)}@db` },
+                  };
+                return {
+                  structuredContent: { url: mode === "invalid" ? long(49) : url },
+                  content: [
+                    {
+                      type: "resource_link",
+                      uri: long(16384),
+                      name: long(1010),
+                      title: long(1024),
+                      description: long(32768),
+                      mimeType: long(128),
+                      annotations: { [long(240)]: 1 },
+                      icons: [{ src: long(8192), sizes: [long(64)] }],
+                    },
+                    { type: "resource", resource: { uri: long(16380), text: url } },
+                    {
+                      type: "text",
+                      text: url,
+                      _meta: { [long(mode === "oversized" ? 513 : 512)]: 1 },
+                    },
+                  ],
+                };
+              },
+            },
+          ],
+          redaction,
+        ),
+      ),
+    });
+    const run = (mode: string) =>
+      env.callModel({
+        modelName: "fixture__bounded",
+        arguments: { mode },
+        subjectId: "model:test",
+      });
+    const projected = await run("valid");
+    expect(projected.structuredContent?.url).toContain("[redacted secret: database password]");
+    expect(projected.content[0]).toMatchObject({
+      name: "[redacted secret]",
+      annotations: { "[redacted secret: key]": 1 },
+    });
+    for (const mode of ["invalid", "oversized", "shrinks"])
+      await expect(run(mode)).rejects.toMatchObject({ code: "invalid_tool_result" });
+    expect((await run("error")).isError).toBe(true);
+    await expect(run("cancel")).rejects.toMatchObject({ name: "AbortError" });
+    expect(settlements).toHaveLength(6);
+    expect(
+      JSON.stringify(settlements, (_k, v) => (v instanceof Error ? v.message : v)),
+    ).not.toContain("a1@db.local");
+  });
   test("redacts function tool results, nested parts and thrown errors", async () => {
     const { redaction } = createRedaction();
     const plain = secretRedactingTool(
