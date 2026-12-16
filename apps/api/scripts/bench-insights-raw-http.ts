@@ -20,7 +20,7 @@ import {
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
 import { provisionRoles } from "../../../packages/db/src/provision-roles";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../../../packages/db/src/lossless-json";
+import { writerApplicationName } from "../../../packages/db/src/application-name";
 import { acquireOwnerMigratedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { requireAccessGrant, type ApiRouteDeps } from "@opengeni/core";
@@ -66,7 +66,7 @@ if (exists) {
   url.pathname = `/${fixture.database}`;
   admin = postgres(url.toString(), {
     max: 2,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
   });
   url.username = "opengeni_app";
   url.password = "local-test";
@@ -85,7 +85,7 @@ if (exists) {
   const url = new URL(acquired.adminUrl);
   admin = postgres(url.toString(), {
     max: 2,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
   });
   url.username = "opengeni_app";
   url.password = acquired.appPassword;

@@ -36,7 +36,7 @@ processes or all of them:
 - `pause`: SIGSTOP, mostly longer than the turn and session leases (a zombie
   whose late writes must be fenced), sometimes shorter; then SIGCONT.
 - `listen_reset`: reset only the process's LISTEN connection
-  (`application_name` `opengeni-orchestrator-listen`): hints sent while it
+  (`application_name` `<service>:orchestrator-listen`): hints sent while it
   reconnects are lost.
 - `notify_drop`: drop NOTIFY deliveries to a process for a while, the LISTEN
   connection staying up (silently lost wakes).

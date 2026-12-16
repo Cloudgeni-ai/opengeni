@@ -193,6 +193,7 @@ async function main(): Promise<void> {
   const settings = getSettings();
   const searchPath = dbSearchPath(settings);
   const client: DbClient = createDb(settings.databaseUrl, {
+    serviceName: "sweep-organization-retention",
     ...(searchPath ? { searchPath } : {}),
     rlsStrategy: settings.rlsStrategy,
     max: 2,
