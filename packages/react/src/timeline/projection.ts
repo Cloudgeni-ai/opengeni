@@ -48,7 +48,7 @@ import {
   tryParseJson,
   type CreditRefusalKind,
 } from "../lib/format";
-import { subscriptionCapacityWaitText } from "../lib/subscription-failure-text";
+import { ACTION_CAPACITY_WAIT_CODE, capacityWaitText } from "../lib/subscription-failure-text";
 import { mcpToolLeaf, toolMatchesLeaf } from "./tool-display-name";
 import { invokedTool } from "./invoked-tool";
 import { presentTurnFailureText } from "./compaction-copy";
@@ -1634,7 +1634,7 @@ export function buildTimeline(
 
       case "codex.capacity.waiting":
       case "turn.capacity_waiting": {
-        const capacityWait = capacityWaitPresentation(t, event.type, payload, turnId);
+        const capacityWait = capacityWaitPresentation(t, payload, turnId);
         const item: NoticeItem = {
           kind: "notice",
           id: event.id,
@@ -5106,13 +5106,6 @@ const ACTION_CAPACITY_WAIT_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Recorded wait codes, for any subscription provider, that a person must
- * resolve: every account disabled for allocation, or the serving account
- * needing reconnection or refusing the request. None of them is a limit.
- */
-const ACTION_CAPACITY_WAIT_CODE = /_(?:allocator_disabled|relogin_required|account_forbidden)$/;
-
-/**
  * A quota or capacity wait reads as "Waiting for capacity" with one plain
  * line: the message is answered as soon as there is room (the waiting turn
  * stays queued and resumes by itself when an account can serve it), or
@@ -5120,12 +5113,11 @@ const ACTION_CAPACITY_WAIT_CODE = /_(?:allocator_disabled|relogin_required|accou
  * time current. Named rate limits and waits that a person must resolve
  * keep their explanation, and so does a wait on the account the chat is
  * pinned to: another model would not help it, automatic account choice does.
- * A known `waitReason` is worded in the host's language; any other keeps the
- * recorded text.
+ * Every explanation is worded in the host's language from the recorded
+ * reason or code; the recorded English text is never shown.
  */
 function capacityWaitPresentation(
   t: OpenGeniText,
-  type: string,
   payload: Record<string, unknown>,
   turnId: string | null,
 ): { turnId: string | null; label: string; detail: string; text: string } {
@@ -5134,19 +5126,11 @@ function capacityWaitPresentation(
     payload.waitReason === "pinned_account_unavailable" ||
     payload.waitReason === "codex_rate_limited" ||
     payload.waitReason === "api_key_credits_exhausted" ||
+    // A reason newer than this client that the server says needs a person.
+    payload.actionRequired === true ||
     ACTION_CAPACITY_WAIT_CODE.test(stringValue(payload.code))
   ) {
-    // Claude/SuperGrok waits record the readable sentence as `error` and an
-    // internal note as `detail`; Codex waits keep their recorded order.
-    const [first, second] =
-      type === "turn.capacity_waiting"
-        ? [payload.error, payload.detail]
-        : [payload.detail, payload.error];
-    const detail =
-      subscriptionCapacityWaitText(t, payload) ||
-      stringValue(first) ||
-      stringValue(second) ||
-      t("timeline.projection.waitingForAnAccount");
+    const detail = capacityWaitText(t, payload);
     return {
       turnId,
       label:
