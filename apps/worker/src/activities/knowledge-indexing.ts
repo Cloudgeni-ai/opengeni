@@ -325,14 +325,25 @@ async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined)
  *
  * Which of the two happened first decides, and nothing read afterwards. A call
  * that settled before the stop keeps its own outcome: its result is returned
- * and its error is thrown as it is, even if the stop follows at once. A call
- * still pending when the pass stops is over for the pass: this rejects with
- * the signal's reason, the pass's own `KnowledgeIndexPassStopped`, and
+ * and its error is thrown as it is, even if the stop follows in the same turn.
+ * A call still pending when the pass stops is over for the pass: this rejects
+ * with the signal's reason, the pass's own `KnowledgeIndexPassStopped`, and
  * whatever the call still returns or throws is discarded. That holds for a
  * provider client that drops its HTTP request on the signal (whatever error it
  * then raises) and for a call that ignores the signal (a token source, another
- * embedder). "Settled" is the call's promise settling: an answer the client is
- * still reading or parsing when the pass stops has not arrived.
+ * embedder). "Settled" is the settling of the promise the embedder returned:
+ * an answer the client is still reading or parsing when the pass stops has not
+ * arrived.
+ *
+ * The order is exact because both sides reach the race without a step in
+ * between. The race is on the very promise `call` returned and on a promise
+ * rejected inside the abort listener itself, so each side's reaction is queued
+ * at the moment it settles and the two run in that order. Nothing may be put
+ * between either promise and the race (no `async` wrapper around the call, no
+ * `.then`): one added step on the call's side lets a stop that came after the
+ * answer overtake it. The call's promise is listed first, so it also wins when
+ * both had settled before the race began, which takes the embedder returning
+ * an already settled promise during whose making the signal aborted.
  *
  * The stop is listened for before the call is made. Listeners run in the order
  * they were added, so on an abort this one rejects before any listener of the
@@ -346,8 +357,13 @@ async function unlessStopped<T>(signal: AbortSignal, call: () => Promise<T>): Pr
     onStop = () => reject(signal.reason);
     signal.addEventListener("abort", onStop, { once: true });
   });
+  // Handled from the start, for the case that the race below is never
+  // reached. A second reaction; it adds no step before the race's own.
+  stoppedFirst.catch(() => undefined);
   let request: Promise<T> | undefined;
   try {
+    // A call that throws instead of returning a promise has its outcome
+    // already: the throw leaves here as it is, whatever the signal shows.
     request = call();
     return await Promise.race([request, stoppedFirst]);
   } finally {
@@ -785,9 +801,9 @@ export function createKnowledgeIndexingActivities(
               // does not wait for a call that ignores the signal. From here on
               // the call's own outcome decides, unless the pass cuts it short.
               sending(chunks.length);
-              const vectors = await unlessStopped(
-                stopSignal,
-                async () => await embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
+              // (The embedder's own promise goes to the race: see there.)
+              const vectors = await unlessStopped(stopSignal, () =>
+                embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
               );
               if (vectors.length !== chunks.length)
                 throw new Error("Incomplete Knowledge embeddings");

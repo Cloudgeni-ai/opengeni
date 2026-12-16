@@ -1022,80 +1022,173 @@ test("a budget above the limit is held to it", async () => {
   expect(ended()).toEqual(["budget"]);
 }, 180_000);
 
-// The reviewed defect: a request the provider rejected with HTTP 429 just
+// The reviewed defects. A request the provider rejected with HTTP 429 just
 // before the hard stop was judged by the clock read after its transaction had
-// rolled back, past the stop. It was released as if the pass had aborted it:
-// due at once, attempt count cleared, no provider failure recorded. What
-// happened to the request decides, whatever comes immediately after it. The
-// same holds for cancellation, and for a response that arrives just in time.
+// rolled back, past the stop, and released as if the pass had aborted it: due
+// at once, attempt count cleared, no provider failure recorded. Then the race
+// that replaced the clock put one step between the embedder's promise and the
+// race, so a stop in the same turn as the answer, right after it, still won.
+//
+// What happened first decides, exactly. The embedder here returns a promise
+// the test settles itself, and the answer and the stop happen back to back in
+// one turn, in either order, with nothing in between. The same for
+// cancellation and for the hard stop, and for a response as for a rejection.
 for (const stop of ["hard stop", "cancellation"] as const) {
   for (const answer of ["a 429", "vectors"] as const) {
-    test(`a request answered with ${answer} just before ${stop} keeps its own outcome`, async () => {
-      const saved = await fourOrganizations(`Answered before ${stop} with ${answer}`);
-      const start = 1_700_000_000_000;
-      let clock = start;
-      const shutdown = new AbortController();
-      let hardStop: (() => void) | undefined;
-      /** The stop arrives: the clock passes the hard stop and its timer fires, or the activity is cancelled. */
-      const arrive = () => {
-        if (stop === "cancellation") return shutdown.abort();
-        clock = start + KNOWLEDGE_INDEX_HARD_STOP_MS + 5;
-        hardStop?.();
-      };
-      const { worker, requests, ended, warnings, counter } = harness(
-        { knowledgeIndexChunksPerRequest: 8, knowledgeIndexMaxChunksPerMinute: 0 },
-        {
-          embedMany: async (texts) => {
-            clock = start + KNOWLEDGE_INDEX_HARD_STOP_MS - 5;
-            // The answer first, then the stop on the next turn of the event
-            // loop: the pass has the answer, and its transaction has not yet
-            // rolled back or stored anything (both need the database).
-            setImmediate(arrive);
-            if (answer === "a 429") throw Object.assign(new Error("rate limited"), { status: 429 });
-            return texts.map(() => [1, 0, 0]);
-          },
-          activity: {
-            now: () => clock,
-            cancellationSignal: shutdown.signal,
-            hardStopTimer: (_ms, fire) => {
-              hardStop = fire;
-              return () => {};
+    for (const first of ["answer", "stop"] as const) {
+      const title =
+        first === "answer"
+          ? `a request answered with ${answer} and then stopped by ${stop} in the same turn keeps its own outcome`
+          : `a request stopped by ${stop} and then answered with ${answer} in the same turn is the pass's stop`;
+      test(
+        title,
+        async () => {
+          const saved = await fourOrganizations(`${first} first, ${stop}, ${answer}`);
+          const start = 1_700_000_000_000;
+          let clock = start;
+          const shutdown = new AbortController();
+          let hardStop: (() => void) | undefined;
+          /** The stop: the clock passes the hard stop and its timer fires, or the activity is cancelled. */
+          const arrive = () => {
+            if (stop === "cancellation") return shutdown.abort();
+            clock = start + KNOWLEDGE_INDEX_HARD_STOP_MS + 5;
+            hardStop?.();
+          };
+          const requests: number[] = [];
+          const { worker, ended, warnings, counter } = harness(
+            { knowledgeIndexChunksPerRequest: 8, knowledgeIndexMaxChunksPerMinute: 0 },
+            {
+              embedder: {
+                model: "knowledge-index-pass-test",
+                dimensions: 3,
+                embedQuery: async () => [1, 0, 0],
+                // Not an async function: the pass gets this very promise.
+                embedMany: (texts) => {
+                  requests.push(texts.length);
+                  return new Promise<number[][]>((resolve, reject) => {
+                    const settle = () =>
+                      answer === "a 429"
+                        ? reject(Object.assign(new Error("rate limited"), { status: 429 }))
+                        : resolve(texts.map(() => [1, 0, 0]));
+                    // One turn, some time into the request: both, back to back.
+                    setTimeout(() => {
+                      if (first === "answer") {
+                        settle();
+                        arrive();
+                      } else {
+                        arrive();
+                        settle();
+                      }
+                    }, 20);
+                  });
+                },
+              },
+              activity: {
+                now: () => clock,
+                cancellationSignal: shutdown.signal,
+                hardStopTimer: (_ms, fire) => {
+                  hardStop = fire;
+                  return () => {};
+                },
+              },
             },
+          );
+          const result = await worker.indexKnowledge();
+          // One request was sent. The three jobs behind it were never started.
+          expect(requests).toEqual([8]);
+          const jobs = await Promise.all(saved.map(async (item) => await job(item.revisionId)));
+          const stopLabel = stop === "hard stop" ? "hard_stop" : "cancelled";
+          if (first === "stop") {
+            // Cut short by the pass: all four jobs are given back, and the
+            // answer that came in the same turn counts for nothing.
+            expect(result).toEqual({ completed: 0, advanced: 0, deferred: 0, unavailable: 0 });
+            expect(warnings).toEqual([]);
+            expect(ended()).toEqual([stopLabel]);
+            expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(4);
+            for (const row of jobs)
+              expect(row).toMatchObject({ state: "pending", attempts: 0, due: true, vectors: 0 });
+            return;
+          }
+          expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(3);
+          const unstarted = jobs.filter((row) => row.attempts === 0 && row.next_index === 0);
+          expect(unstarted).toHaveLength(3);
+          for (const row of unstarted) expect(row).toMatchObject({ state: "pending", due: true });
+          const answered = jobs.find((row) => !unstarted.includes(row));
+          if (answer === "a 429") {
+            // A provider failure: logged, the pass ends on it, and the job keeps
+            // its attempt and waits for its backoff.
+            expect(result).toEqual({ completed: 0, advanced: 0, deferred: 1, unavailable: 0 });
+            expect(warnings).toEqual([
+              {
+                errorClass: "KnowledgeIndexOperationError",
+                errorCode: "knowledge_index_embedding_failed",
+                origin: "worker",
+                status: 429,
+              },
+            ]);
+            expect(ended()).toEqual(["provider_failure"]);
+            expect(answered).toMatchObject({
+              state: "pending",
+              attempts: 1,
+              due: false,
+              vectors: 0,
+            });
+          } else {
+            // Stored as always: the stop came after the response.
+            expect(result).toEqual({ completed: 0, advanced: 1, deferred: 0, unavailable: 0 });
+            expect(warnings).toEqual([]);
+            expect(ended()).toEqual([stopLabel]);
+            expect(answered).toMatchObject({
+              state: "pending",
+              next_index: 8,
+              due: true,
+              vectors: 8,
+            });
+          }
+        },
+        180_000,
+      );
+    }
+  }
+}
+
+// A promise that had already settled when the embedder returned it is the
+// call's outcome as well, and so is a call that throws instead of returning.
+for (const outcome of ["an already rejected promise", "a throw"] as const) {
+  test(`${outcome} from the embedder is a provider failure even when the stop comes in the same turn`, async () => {
+    const context = await organization(`Embedder returns ${outcome}`);
+    const saved = await entry(context, "One note", "A note of one chunk.");
+    const shutdown = new AbortController();
+    const refusal = () => Object.assign(new Error("rate limited"), { status: 429 });
+    const { worker, ended, warnings } = harness(
+      { knowledgeIndexMaxChunksPerMinute: 0 },
+      {
+        embedder: {
+          model: "knowledge-index-pass-test",
+          dimensions: 3,
+          embedQuery: async () => [1, 0, 0],
+          embedMany: () => {
+            // Cancellation in the next step after the outcome exists.
+            queueMicrotask(() => shutdown.abort());
+            if (outcome === "a throw") throw refusal();
+            return Promise.reject(refusal());
           },
         },
-      );
-      const result = await worker.indexKnowledge();
-      // One request was sent. The three jobs behind it were never started.
-      expect(requests).toEqual([8]);
-      expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(3);
-      const jobs = await Promise.all(saved.map(async (item) => await job(item.revisionId)));
-      const unstarted = jobs.filter((row) => row.attempts === 0 && row.next_index === 0);
-      expect(unstarted).toHaveLength(3);
-      for (const row of unstarted) expect(row).toMatchObject({ state: "pending", due: true });
-      const answered = jobs.find((row) => !unstarted.includes(row));
-      if (answer === "a 429") {
-        // A provider failure: logged, the pass ends on it, and the job keeps
-        // its attempt and waits for its backoff.
-        expect(result).toEqual({ completed: 0, advanced: 0, deferred: 1, unavailable: 0 });
-        expect(warnings).toEqual([
-          {
-            errorClass: "KnowledgeIndexOperationError",
-            errorCode: "knowledge_index_embedding_failed",
-            origin: "worker",
-            status: 429,
-          },
-        ]);
-        expect(ended()).toEqual(["provider_failure"]);
-        expect(answered).toMatchObject({ state: "pending", attempts: 1, due: false, vectors: 0 });
-      } else {
-        // Stored as always: the stop came after the response.
-        expect(result).toEqual({ completed: 0, advanced: 1, deferred: 0, unavailable: 0 });
-        expect(warnings).toEqual([]);
-        expect(ended()).toEqual([stop === "hard stop" ? "hard_stop" : "cancelled"]);
-        expect(answered).toMatchObject({ state: "pending", next_index: 8, due: true, vectors: 8 });
-      }
-    }, 180_000);
-  }
+        activity: { cancellationSignal: shutdown.signal },
+      },
+    );
+    const result = await worker.indexKnowledge();
+    expect(result).toEqual({ completed: 0, advanced: 0, deferred: 1, unavailable: 0 });
+    expect(warnings).toMatchObject([
+      { errorCode: "knowledge_index_embedding_failed", status: 429 },
+    ]);
+    expect(ended()).toEqual(["provider_failure"]);
+    expect(await job(saved.revisionId)).toMatchObject({
+      state: "pending",
+      attempts: 1,
+      due: false,
+    });
+  }, 180_000);
 }
 
 // The other direction: a request the pass cut short is the pass's doing,
