@@ -389,6 +389,12 @@ describe("Azure CLI sign-in directory", () => {
         expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
         expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
       }
+      // Also when the box's environment sets CDPATH, which makes `cd` to a
+      // relative path print where it went.
+      const withCdpath = run(loginCommand(), { env: { AZURE_CONFIG_DIR: ".azure", CDPATH: "." } });
+      expect(withCdpath.status).toBe(AZURE_CLI_SIGN_IN_REFUSAL.directoryInsideWorkspace);
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
       // Another directory inside the workspace is refused too. The earlier
       // release's copy in `.azure` is not the selected directory, so it is
       // still cleaned up first.
@@ -423,6 +429,10 @@ describe("Azure CLI sign-in directory", () => {
       expect(refused(".azure")).toContain("is not an absolute path");
       // `..` after a directory that does not exist yet cannot be resolved.
       expect(refused(`${root}/missing/../workspace/azure`)).toContain("cannot be checked");
+      // A link whose target does not exist yet, pointing into the workspace.
+      symlinkSync(join(workspace, "later"), join(root, "dangling"));
+      expect(refused(join(root, "dangling"))).toContain("cannot be checked");
+      expect(refused(join(root, "dangling", "azure"))).toContain("cannot be checked");
       // And when HOME is somewhere else, the workspace is still what is saved.
       mkdirSync(join(root, "other-home"));
       expect(refused(join(workspace, "azure"), { HOME: join(root, "other-home") })).toContain(

@@ -257,6 +257,9 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
     .join(" ");
   return [
     "set +x",
+    // The path checks below read what `cd ... && pwd -P` prints. With CDPATH
+    // set, `cd` to a relative path can go elsewhere and prints where it went.
+    "unset CDPATH",
     'export HOME="${HOME:-/workspace}"',
     'CLIENT_ID="${AZURE_CLIENT_ID:-${ARM_CLIENT_ID:-}}"',
     'CLIENT_SECRET="${AZURE_CLIENT_SECRET:-${ARM_CLIENT_SECRET:-}}"',
@@ -370,12 +373,12 @@ function legacyWorkspaceSignInCleanupLines(): string[] {
   const names = AZURE_CLI_SIGN_IN_FILES.map((name) => `-name ${shellQuote(name)}`).join(" -o ");
   return [
     "azure_home_is_workspace=0",
-    'if [ "$(cd -P "$HOME" 2>/dev/null && pwd -P)" = "$(pwd -P)" ]; then azure_home_is_workspace=1; fi',
+    'if [ "$(cd -P "$HOME" >/dev/null 2>&1 && pwd -P)" = "$(pwd -P)" ]; then azure_home_is_workspace=1; fi',
     'azure_legacy_dir="$HOME/.azure"',
     // Whether the box's environment selected that same directory, however it
     // writes the path (a trailing slash, a relative path, a link).
     "azure_selected_legacy=0",
-    'if [ -n "${AZURE_CONFIG_DIR:-}" ] && [ -d "$AZURE_CONFIG_DIR" ] && [ "$(cd -P "$AZURE_CONFIG_DIR" 2>/dev/null && pwd -P)" = "$(cd -P "$azure_legacy_dir" 2>/dev/null && pwd -P)" ]; then azure_selected_legacy=1; fi',
+    'if [ -n "${AZURE_CONFIG_DIR:-}" ] && [ -d "$AZURE_CONFIG_DIR" ] && [ "$(cd -P "$AZURE_CONFIG_DIR" >/dev/null 2>&1 && pwd -P)" = "$(cd -P "$azure_legacy_dir" >/dev/null 2>&1 && pwd -P)" ]; then azure_selected_legacy=1; fi',
     'if [ "$azure_home_is_workspace" = 1 ] && [ "$azure_selected_legacy" != 1 ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && { grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/service_principal_entries.json" 2>/dev/null || grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/accessTokens.json" 2>/dev/null; }; then',
     // A `find` that fails prints nothing, and the files are then removed.
     `  if [ -z "$(find "$azure_legacy_dir" -maxdepth 1 -type f \\( ${names} \\) -mmin -${LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES} 2>/dev/null)" ]; then`,
@@ -414,15 +417,19 @@ function selectedDirectoryOutsideWorkspaceLines(): string[] {
     `  *) ${refuse("is not an absolute path, so it would follow each command into the workspace, which is saved")} ;;`,
     "esac",
     // Walk up to the last directory that exists; the rest does not exist yet.
+    // A link on the way that leads nowhere yet could lead into the workspace
+    // once its target exists, so it cannot be checked either.
+    "azure_selected_unresolved=0",
     'while [ -n "$azure_selected" ] && [ ! -d "$azure_selected" ]; do',
+    '  if [ -L "$azure_selected" ]; then azure_selected_unresolved=1; fi',
     '  azure_selected_rest="/${azure_selected##*/}$azure_selected_rest"',
     '  azure_selected="${azure_selected%/*}"',
     "done",
     // `cd -P`: a plain `cd` resolves `..` in the text before following links,
     // which is not how the file system, and so the Azure CLI, reads the path.
-    'azure_selected="$(cd -P "${azure_selected:-/}" 2>/dev/null && pwd -P)"',
-    'case "$azure_selected_rest/" in */../*) azure_selected= ;; esac',
-    'if [ -z "$azure_selected" ]; then',
+    'azure_selected="$(cd -P "${azure_selected:-/}" >/dev/null 2>&1 && pwd -P)"',
+    'case "$azure_selected_rest/" in */../*) azure_selected_unresolved=1 ;; esac',
+    'if [ -z "$azure_selected" ] || [ "$azure_selected_unresolved" = 1 ]; then',
     `  ${refuse("cannot be checked against the workspace, which is saved")}`,
     "fi",
     'if [ "$azure_selected" = / ]; then azure_selected=; fi',
