@@ -33,6 +33,7 @@ struct Host {
 
 #[derive(Debug, Default)]
 struct Inner {
+    slots: HashMap<u32, slots::Claim>,
     hosts: BTreeMap<HostId, Host>,
     by_name: HashMap<String, HostId>,
     sandboxes: BTreeMap<Id, SandboxRow>,
@@ -150,7 +151,6 @@ impl Inner {
 pub struct MemoryStore {
     inner: Arc<Mutex<Inner>>,
     leader: Arc<AtomicBool>,
-    slots: Arc<Mutex<HashMap<u32, slots::Claim>>>,
     capacity: Arc<Mutex<std::collections::BTreeMap<u32, tokio::time::Instant>>>,
     calls: Arc<Calls>,
 }
@@ -489,6 +489,9 @@ impl MemoryStore {
         taken_back_ms: Option<u64>,
     ) -> bool {
         let mut inner = self.lock();
+        if to == HostState::Live && inner.deleting(host) {
+            return false;
+        }
         let changed = inner.changes + 1;
         let Some(entry) = inner.hosts.get_mut(&host) else {
             return false;

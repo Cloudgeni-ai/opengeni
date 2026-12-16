@@ -4,51 +4,81 @@ use super::{MemoryStore, Result};
 pub(super) struct Claim {
     host: String,
     action: String,
+    operation: Option<String>,
+}
+impl Claim {
+    fn deleting(&self) -> bool {
+        matches!(self.action.as_str(), "delete" | "delete_accepted")
+    }
+}
+
+impl super::Inner {
+    pub(super) fn deleting(&self, host: compute_fleet::HostId) -> bool {
+        self.slots
+            .values()
+            .any(|c| c.deleting() && self.by_name.get(&c.host) == Some(&host))
+    }
 }
 
 #[async_trait::async_trait]
 impl crate::store::SlotClaims for MemoryStore {
     async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool> {
-        let mut slots = self
-            .slots
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let std::collections::hash_map::Entry::Vacant(entry) = slots.entry(slot) {
+        let mut inner = self.lock();
+        if action == "delete" {
+            let Some(id) = inner.by_name.get(host) else {
+                return Ok(false);
+            };
+            if inner.hosts[id].row.state != compute_fleet::HostState::Draining
+                || inner
+                    .sandboxes
+                    .values()
+                    .any(|s| s.ownership.owner == Some(*id))
+            {
+                return Ok(false);
+            }
+        }
+        if let std::collections::hash_map::Entry::Vacant(entry) = inner.slots.entry(slot) {
             entry.insert(Claim {
                 host: host.into(),
                 action: action.into(),
+                operation: None,
             });
             return Ok(true);
         }
         Ok(false)
     }
-    async fn accept_delete(&self, slot: u32, host: &str) -> Result<()> {
-        let mut slots = self
-            .slots
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(claim) = slots.get_mut(&slot)
+    async fn accept_delete(&self, slot: u32, host: &str, operation: Option<&str>) -> Result<()> {
+        if let Some(claim) = self.lock().slots.get_mut(&slot)
             && claim.host == host
             && claim.action == "delete"
         {
             claim.action = "delete_accepted".into();
+            claim.operation = operation.map(str::to_owned);
         }
         Ok(())
     }
-    async fn accepted_deletes(&self) -> Result<Vec<String>> {
-        Ok(self
+    async fn failed_delete(&self, host: &str, operation: &str) -> Result<()> {
+        self.lock()
             .slots
+            .retain(|_, claim| claim.host != host || claim.operation.as_deref() != Some(operation));
+        Ok(())
+    }
+    async fn deletions(&self) -> Result<Vec<crate::store::Deletion>> {
+        Ok(self
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .slots
             .values()
-            .filter(|claim| claim.action == "delete_accepted")
-            .map(|claim| claim.host.clone())
+            .filter(|claim| claim.deleting())
+            .map(|claim| crate::store::Deletion {
+                host: claim.host.clone(),
+                accepted: claim.action == "delete_accepted",
+                operation: claim.operation.clone(),
+            })
             .collect())
     }
     async fn release_slot(&self, slot: u32, host: &str) -> Result<()> {
-        self.slots
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.lock()
+            .slots
             .retain(|key, value| *key != slot || value.host != host);
         Ok(())
     }

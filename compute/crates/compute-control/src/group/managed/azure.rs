@@ -262,16 +262,48 @@ impl Azure {
         if action == "delete" && response.status().is_success() {
             // Return on acceptance as for other providers. Membership
             // refreshes (including a future leader's) finish the deletion.
-            self.claims.accept_delete(slot, name).await?;
+            let operation = response
+                .headers()
+                .get("azure-asyncoperation")
+                .or_else(|| response.headers().get("location"))
+                .and_then(|v| v.to_str().ok())
+                .filter(|url| url.starts_with("https://management.azure.com/"));
+            self.claims.accept_delete(slot, name, operation).await?;
             return Ok(response);
         }
         self.claims.release_slot(slot, name).await?;
         Ok(response.error_for_status()?)
     }
 
-    async fn reconcile_deletes(&self, members: &[Member]) -> Result<()> {
-        for name in self.claims.accepted_deletes().await? {
-            if members.iter().any(|m| m.name == name) {
+    async fn terminal_failure(&self, url: &str) -> Result<bool> {
+        let response = self.get(url).await?.error_for_status()?;
+        if response.status() != StatusCode::OK {
+            return Ok(false);
+        }
+        let result = response.json::<Value>().await?;
+        Ok(matches!(
+            result["status"].as_str(),
+            Some("Failed" | "Canceled" | "Cancelled")
+        ))
+    }
+
+    async fn reconcile_deletes(&self, members: &mut [Member]) -> Result<()> {
+        for deletion in self.claims.deletions().await? {
+            let name = deletion.host;
+            if let Some(vm) = members.iter_mut().find(|m| m.name == name) {
+                // ARM can keep reporting Succeeded while it acts. Never
+                // take this drain back, including before acknowledgement.
+                vm.leaving = true;
+                if let Some(url) = deletion.operation
+                    && self.terminal_failure(&url).await.unwrap_or(false)
+                {
+                    // Match this exact operation: a slower replica must not
+                    // release a later retry on the same VM.
+                    self.claims.failed_delete(&name, &url).await?;
+                }
+                continue;
+            }
+            if !deletion.accepted {
                 continue;
             }
             // Require both a complete list and a fresh slot read. A
@@ -356,7 +388,7 @@ impl Provider for Azure {
             }
             next = page["nextLink"].as_str().map(str::to_owned);
         }
-        self.reconcile_deletes(&members).await?;
+        self.reconcile_deletes(&mut members).await?;
         Ok(members)
     }
     async fn grow(&self, to: u32) -> Result<()> {
@@ -437,6 +469,91 @@ fn command_output(result: &Value) -> Result<String> {
 mod tests {
     use super::*;
 
+    async fn drained(store: &crate::store::MemoryStore, name: &str) -> compute_fleet::HostId {
+        use crate::store::{Admission, Store};
+        use compute_protocol::fleet::{HostInfo, Register};
+        let Admission::Registered { host, .. } = store
+            .register(&Register {
+                host: None,
+                attempt: 1,
+                held: vec![],
+                capacity: compute_protocol::fleet::Capacity::default(),
+                info: HostInfo {
+                    name: name.into(),
+                    address: "127.0.0.1:1".into(),
+                    zone: "test".into(),
+                    profile: "nested".into(),
+                    cpu_template: "none".into(),
+                    memory_mib: 4096,
+                    cpu_millis: 4000,
+                    disk_mib: 4096,
+                    offers: vec![],
+                    boot: None,
+                    keeps_memory: false,
+                },
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("host not admitted")
+        };
+        assert!(store.drain_to_remove(host, 1).await.unwrap());
+        host
+    }
+
+    #[tokio::test]
+    async fn pending_delete_blocks_takeback_until_arm_reports_failure() {
+        use crate::store::{MemoryStore, SlotClaims, Store};
+        use axum::{Json, Router, routing::get};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let body = json!({"instanceId":"3","properties":{"provisioningState":"Succeeded","vmId":"01234567-abcd-4567-9000-0123456789ab","instanceView":{"statuses":[{"code":"PowerState/running"}]}}});
+        let listed = body.clone();
+        let vm = member(&body).unwrap();
+        let path = "/subscriptions/s/resourceGroups/r/providers/Microsoft.Compute/virtualMachineScaleSets/v";
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = finished.clone();
+        let app = Router::new()
+            .route(
+                &format!("{path}/virtualMachines"),
+                get(move || async move { Json(json!({"value":[listed]})) }),
+            )
+            .route(
+                &format!("{path}/virtualMachines/3"),
+                get(move || async move { Json(body) }).delete(|| async {
+                    (
+                        StatusCode::ACCEPTED,
+                        [(
+                            "azure-asyncoperation",
+                            "https://management.azure.com/operations/delete1",
+                        )],
+                    )
+                }),
+            )
+            .route(
+                "/operations/delete1",
+                get(move || {
+                    let done = flag.load(Ordering::SeqCst);
+                    async move { Json(json!({"status":if done {"Failed"}else{"InProgress"}})) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let store = Arc::new(MemoryStore::default());
+        let host = drained(&store, &vm.name).await;
+        let mut azure = Azure::new(Client::new(), path, store.clone()).unwrap();
+        azure.endpoint = Some(format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        azure.remove(&vm).await.unwrap();
+        let next = azure.clone();
+        assert!(next.members().await.unwrap()[0].leaving);
+        assert!(!store.take_back_slow(host, 2).await.unwrap());
+        finished.store(true, Ordering::SeqCst);
+        next.members().await.unwrap();
+        assert!(!next.members().await.unwrap()[0].leaving);
+        assert_eq!(store.deletions().await.unwrap().len(), 0);
+        next.remove(&vm).await.unwrap();
+        server.abort();
+    }
+
     #[tokio::test]
     async fn accepted_delete_survives_throttling_and_leader_change() {
         use crate::store::{MemoryStore, SlotClaims};
@@ -479,9 +596,10 @@ mod tests {
             azure.endpoint = Some(endpoint.clone());
             azure
         };
+        drained(&store, &vm.name).await;
         leader().remove(&vm).await.unwrap();
         leader().members().await.unwrap();
-        assert_eq!(store.accepted_deletes().await.unwrap(), [vm.name]);
+        assert_eq!(store.deletions().await.unwrap()[0].host, vm.name);
         assert!(!store.claim_slot(3, "replacement", "start").await.unwrap());
         leader().members().await.unwrap();
         assert!(store.claim_slot(3, "replacement", "start").await.unwrap());
@@ -508,7 +626,11 @@ mod tests {
         let mut azure = Azure::new(Client::new(), path, store.clone()).unwrap();
         azure.endpoint = Some(format!("http://{}", listener.local_addr().unwrap()));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        drained(&store, &old.name).await;
         assert!(store.claim_slot(3, &old.name, "delete").await.unwrap());
+        let mut stale = [old.clone()];
+        azure.reconcile_deletes(&mut stale).await.unwrap();
+        assert!(stale[0].leaving);
         for error in [
             azure.remove(&vm).await.unwrap_err(),
             azure.power(&vm, false).await.unwrap_err(),
@@ -516,15 +638,9 @@ mod tests {
         ] {
             assert!(error.to_string().contains("pending operation"));
         }
-        store.accept_delete(3, &old.name).await.unwrap();
-        azure
-            .reconcile_deletes(std::slice::from_ref(&vm))
-            .await
-            .unwrap();
-        assert_eq!(
-            store.accepted_deletes().await.unwrap(),
-            Vec::<String>::new()
-        );
+        store.accept_delete(3, &old.name, None).await.unwrap();
+        azure.reconcile_deletes(&mut [vm.clone()]).await.unwrap();
+        assert_eq!(store.deletions().await.unwrap().len(), 0);
         assert!(
             azure
                 .remove(&old)

@@ -436,6 +436,26 @@ fn the_quiet_period_counts_from_the_first_pass_that_held() {
     );
 }
 
+#[test]
+fn a_new_leader_never_takes_back_a_member_pending_deletion_to_grow() {
+    let mut group = draining();
+    group
+        .members
+        .iter_mut()
+        .find(|m| m.name == "h-b")
+        .unwrap()
+        .leaving = true;
+    assert_eq!(
+        plan(
+            &mut Shrinker::default(),
+            Instant::now(),
+            ScaleDecision::Grow { to: 3 },
+            &group
+        ),
+        Step::Hold
+    );
+}
+
 /// A take-back is asked again until it holds: one that failed (a store
 /// error) does not leave the host draining, to be removed later as if
 /// someone else had drained it.

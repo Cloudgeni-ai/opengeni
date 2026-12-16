@@ -50,13 +50,22 @@ pub enum StoreError {
 /// A result of the store.
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// A pending VM deletion, including requests whose outcome is unknown.
+#[derive(Debug)]
+pub struct Deletion {
+    pub host: String,
+    pub accepted: bool,
+    pub operation: Option<String>,
+}
+
 /// A durable interlock between replicas for cloud APIs addressed by a
 /// reusable slot. No timeout: an ambiguous write must not admit a race.
 #[async_trait::async_trait]
 pub trait SlotClaims: Send + Sync {
     async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool>;
-    async fn accept_delete(&self, slot: u32, host: &str) -> Result<()>;
-    async fn accepted_deletes(&self) -> Result<Vec<String>>;
+    async fn accept_delete(&self, slot: u32, host: &str, operation: Option<&str>) -> Result<()>;
+    async fn deletions(&self) -> Result<Vec<Deletion>>;
+    async fn failed_delete(&self, host: &str, operation: &str) -> Result<()>;
     async fn release_slot(&self, slot: u32, host: &str) -> Result<()>;
 }
 

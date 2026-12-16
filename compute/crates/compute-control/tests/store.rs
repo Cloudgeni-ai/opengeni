@@ -2007,6 +2007,9 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     let row = sandbox(host);
     assert_eq!(stores[0].insert(&row).await.unwrap(), Write::Done);
     stores[0].request_capacity(2).await.unwrap();
+    let (original, _) = registered(&stores[0], &register("original", random(), Vec::new())).await;
+    assert!(!stores[0].claim_slot(7, "original", "delete").await.unwrap());
+    assert!(stores[0].drain_to_remove(original, 1).await.unwrap());
     assert!(stores[0].claim_slot(7, "original", "delete").await.unwrap());
     assert!(
         !stores[1]
@@ -2016,13 +2019,27 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     );
     stores[1].release_slot(7, "replacement").await.unwrap();
     assert!(!stores[2].claim_slot(7, "original", "delete").await.unwrap());
-    assert_eq!(
-        stores[1].accepted_deletes().await.unwrap(),
-        Vec::<String>::new()
+    assert!(!stores[1].deletions().await.unwrap()[0].accepted);
+    assert!(
+        !stores[1]
+            .set_state(original, HostState::Draining, HostState::Live)
+            .await
+            .unwrap()
     );
-    stores[0].accept_delete(7, "original").await.unwrap();
-    assert_eq!(stores[2].accepted_deletes().await.unwrap(), ["original"]);
-    stores[0].release_slot(7, "original").await.unwrap();
+    stores[0]
+        .accept_delete(7, "original", Some("operation"))
+        .await
+        .unwrap();
+    stores[2]
+        .failed_delete("original", "earlier")
+        .await
+        .unwrap();
+    assert!(!stores[2].take_back_slow(original, 2).await.unwrap());
+    stores[0]
+        .failed_delete("original", "operation")
+        .await
+        .unwrap();
+    assert!(stores[2].take_back_slow(original, 3).await.unwrap());
     assert!(
         stores[1]
             .claim_slot(7, "replacement", "start")

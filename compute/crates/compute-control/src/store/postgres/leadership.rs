@@ -6,32 +6,78 @@ impl crate::store::SlotClaims for PostgresStore {
     async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool> {
         let statement = "insert into compute_slot_claims (slot,host,action)
                          values ($1,$2,$3) on conflict do nothing";
-        let inserted = self
-            .client()
-            .await?
+        let mut client = self.client().await?;
+        let tx = client.transaction().await.map_err(database)?;
+        // Serialize with set_state_marked. Never dispatch a deletion on
+        // the strength of an earlier leader's stale drain observation.
+        if action == "delete" {
+            let Some(row) = tx
+                .query_opt(
+                    "select id from compute_hosts where name=$1 and state='draining' for update",
+                    &[&host],
+                )
+                .await
+                .map_err(database)?
+            else {
+                return Ok(false);
+            };
+            if tx
+                .query_opt(
+                    "select 1 from compute_sandboxes where owner=$1 limit 1",
+                    &[&row.get::<_, i64>(0)],
+                )
+                .await
+                .map_err(database)?
+                .is_some()
+            {
+                return Ok(false);
+            }
+        }
+        let inserted = tx
             .execute(statement, &[&i64::from(slot), &host, &action])
             .await
             .map_err(database)?;
+        tx.commit().await.map_err(database)?;
         Ok(inserted == 1)
     }
-    async fn accept_delete(&self, slot: u32, host: &str) -> Result<()> {
-        self.client().await?.execute(
-            "update compute_slot_claims set action='delete_accepted' where slot=$1 and host=$2 and action='delete'",
-            &[&i64::from(slot), &host],
-        ).await.map_err(database)?;
+    async fn accept_delete(&self, slot: u32, host: &str, operation: Option<&str>) -> Result<()> {
+        let statement = "update compute_slot_claims set action='delete_accepted', operation=$3 \
+                         where slot=$1 and host=$2 and action='delete'";
+        self.client()
+            .await?
+            .execute(statement, &[&i64::from(slot), &host, &operation])
+            .await
+            .map_err(database)?;
         Ok(())
     }
-    async fn accepted_deletes(&self) -> Result<Vec<String>> {
+    async fn failed_delete(&self, host: &str, operation: &str) -> Result<()> {
+        let statement = "delete from compute_slot_claims where host=$1 \
+                         and action='delete_accepted' and operation=$2";
+        self.client()
+            .await?
+            .execute(statement, &[&host, &operation])
+            .await
+            .map_err(database)?;
+        Ok(())
+    }
+    async fn deletions(&self) -> Result<Vec<crate::store::Deletion>> {
         let rows = self
             .client()
             .await?
             .query(
-                "select host from compute_slot_claims where action='delete_accepted'",
+                "select host,action='delete_accepted',operation from compute_slot_claims where action in ('delete','delete_accepted')",
                 &[],
             )
             .await
             .map_err(database)?;
-        Ok(rows.iter().map(|row| row.get(0)).collect())
+        Ok(rows
+            .iter()
+            .map(|row| crate::store::Deletion {
+                host: row.get(0),
+                accepted: row.get(1),
+                operation: row.get(2),
+            })
+            .collect())
     }
     async fn release_slot(&self, slot: u32, host: &str) -> Result<()> {
         self.client()
