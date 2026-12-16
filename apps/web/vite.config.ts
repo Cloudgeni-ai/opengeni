@@ -1089,7 +1089,9 @@ const config = defineConfig({
         {
           name: "Console agent opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-          allowanceBytes: 164 * 1024,
+          // Raised from 164 KiB: the model picker's shared modules, which this page loads
+          // without using, name the Google Antigravity subscription (about 600 bytes).
+          allowanceBytes: 165 * 1024,
         },
         {
           name: "Console members or usage opened directly",
