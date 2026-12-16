@@ -435,7 +435,8 @@ test("Edit only restores a refused selection when the host can reattach its exac
     expect(edit()).toBeDefined();
     await actRun(() => edit()!.click());
     expect(chat.composer.value).toBe("Compare records");
-    expect(selected).toBe("A");
+    // Restoration sets it from a callback, which control-flow narrowing cannot see.
+    expect(selected as string | undefined).toBe("A");
     expect(chat.composer.optimisticMessages).toHaveLength(0);
     await actRun(() => chat.composer.setValue("Compare totals"));
     await actRun(() => chat.composer.send());
