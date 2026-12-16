@@ -18,6 +18,7 @@ export async function runRuntimePostureCli(): Promise<void> {
   const settings = getSettings();
   const searchPath = dbSearchPath(settings);
   const client = createDb(settings.databaseUrl, {
+    serviceName: "runtime-posture",
     ...(searchPath ? { searchPath } : {}),
     rlsStrategy: settings.rlsStrategy,
     max: 1,

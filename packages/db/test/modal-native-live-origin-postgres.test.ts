@@ -27,7 +27,7 @@ import { rawRows, withRlsContext, type Database } from "../src/database";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 import { nestedPostgresSqlState } from "../src/persistence-errors";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 import {
   inspectRuntimeDatabasePosture,
   evaluateRuntimeDatabasePosture,
@@ -782,7 +782,7 @@ describe("inert LIVE native origin projection under restricted FORCE RLS", () =>
     const f = await seed();
     const owner = postgres(fixture.ownerUrl, {
       max: 1,
-      connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+      connection: { application_name: writerApplicationName("test") },
     });
     try {
       await owner.begin(async (tx) => {

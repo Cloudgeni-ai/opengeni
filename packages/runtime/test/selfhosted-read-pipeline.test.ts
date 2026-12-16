@@ -63,7 +63,7 @@ function rangedRpc(
   return { rpc, stats };
 }
 
-function session(rpc: ControlRpc, onAdmit?: () => void) {
+function session(rpc: ControlRpc, onAdmit?: () => void, revoked?: () => boolean) {
   return new SelfhostedSession({
     workspaceId: WS,
     agentId: AGENT,
@@ -73,6 +73,7 @@ function session(rpc: ControlRpc, onAdmit?: () => void) {
     workspaceRoot: "/workspace",
     resolveOperationAdmission: async () => {
       onAdmit?.();
+      if (revoked?.()) return null;
       return {
         connectionInstanceId: INSTANCE,
         workspaceRoot: "/workspace",
@@ -89,33 +90,42 @@ function session(rpc: ControlRpc, onAdmit?: () => void) {
   });
 }
 
-test("a large read keeps several chunks in flight and admits every chunk", async () => {
+test("revocation while the penultimate chunk is in flight prevents the final request", async () => {
+  const bytes = fileOf(5 * CHUNK);
+  let replies = 0;
+  const { rpc, stats } = rangedRpc(() => {
+    replies += 1;
+    return bytes;
+  });
+  const reader = session(rpc, undefined, () => replies >= 4);
+  await expect(reader.readFile({ path: "/workspace/big.bin" })).rejects.toMatchObject({
+    name: "SelfhostedControlError",
+  });
+  expect(stats.offsets).toEqual([0, CHUNK, 2 * CHUNK, 3 * CHUNK]);
+});
+
+test("a large read completes each chunk before admitting the next", async () => {
   const latencyMs = 40;
   const bytes = fileOf(10 * CHUNK + 1234);
-  let fastestMs = Number.POSITIVE_INFINITY;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const { rpc, stats } = rangedRpc(() => bytes, { latencyMs });
     let admissions = 0;
-    const startedAt = performance.now();
-    const read = await session(rpc, () => (admissions += 1)).readFile({
+    const read = await session(rpc, () => {
+      expect(stats.inFlight).toBe(0);
+      expect(stats.offsets.length).toBe(admissions);
+      admissions += 1;
+    }).readFile({
       path: "/workspace/big.bin",
     });
-    fastestMs = Math.min(fastestMs, performance.now() - startedAt);
     expect(read).toEqual(bytes);
     // Authorization is unchanged: each physical chunk request is admitted.
     expect(admissions).toBe(11);
-    expect(stats.maxInFlight).toBeGreaterThan(1);
-    expect(stats.maxInFlight).toBeLessThanOrEqual(4);
-    expect([...stats.offsets].sort((a, b) => a - b)).toEqual(
-      Array.from({ length: 11 }, (_, index) => index * CHUNK),
-    );
+    expect(stats.maxInFlight).toBe(1);
+    expect(stats.offsets).toEqual(Array.from({ length: 11 }, (_, index) => index * CHUNK));
   }
-  // 11 sequential round trips can never take less than 11 x latency (440 ms);
-  // the window needs about 3-4 round trips.
-  expect(fastestMs).toBeLessThan(11 * latencyMs * 0.75);
 });
 
-test("maxBytes bounds the prefetch and the result", async () => {
+test("maxBytes bounds the requests and the result", async () => {
   const bytes = fileOf(6 * CHUNK);
   const { rpc, stats } = rangedRpc(() => bytes);
   const read = await session(rpc).readFile({
@@ -126,7 +136,7 @@ test("maxBytes bounds the prefetch and the result", async () => {
   expect(Math.max(...stats.offsets)).toBe(2 * CHUNK);
 });
 
-test("a short chunk drops the prefetched chunks and continues from the real offset", async () => {
+test("a short chunk continues from the real offset", async () => {
   const bytes = fileOf(5 * CHUNK);
   const { rpc } = rangedRpc(() => bytes, { shortAt: CHUNK });
   const read = await session(rpc).readFile({ path: "/workspace/big.bin" });
@@ -146,7 +156,7 @@ test("a file that grows during the read is read to its new end", async () => {
   expect(read).toEqual(grown);
 });
 
-test("a failed prefetched chunk fails the read once, without an unhandled rejection", async () => {
+test("a failed chunk fails the read once, without an unhandled rejection", async () => {
   const bytes = fileOf(6 * CHUNK);
   const { rpc } = rangedRpc(() => bytes, { failAt: 4 * CHUNK });
   const unhandled: unknown[] = [];

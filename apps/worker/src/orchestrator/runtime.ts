@@ -375,6 +375,7 @@ async function createActiveOrchestratorWorkerRuntime(
       : undefined;
   if (listen) {
     notifications = createOrchestratorNotificationSource(listen.databaseUrl, {
+      serviceName: listen.serviceName,
       ...(listen.searchPath ? { searchPath: listen.searchPath } : {}),
       ...(listen.credential ? { credential: listen.credential } : {}),
     });

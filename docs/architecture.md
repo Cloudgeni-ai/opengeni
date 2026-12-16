@@ -3221,6 +3221,12 @@ composer hooks, never a replacement Send/Steer validator. Observer failures do
 not change accepted delivery. The lazy embedded voice entry reuses
 `SessionRealtimeControl` and its catalog rather than owning another call flow.
 
+Native `prepareModelContext` is opt-in. The foreground composer starts the
+optional read only on fresh submission. The existing pending operation stores
+the base input first, then the final input, never a callback. Both open and
+closed chat delivery require confirmation of that saved record before sending
+it. A restart uses whichever snapshot survived; Retry never samples again.
+
 `OpenGeniChat` uses the reusable `useNewConversation`/`NewConversationView`
 pair (`NewConversation` is the standalone assembled component), keeping the
 controller above its view switch: from Send until creation settles it renders

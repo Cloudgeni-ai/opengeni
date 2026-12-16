@@ -48,7 +48,7 @@ import {
   type Database,
   type DbClient,
 } from "../src/index";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
 
 const BARRIER_CLASS = 630_063;
@@ -1380,7 +1380,7 @@ describe("event-ordering invariant canonical session-event lock order", () => {
     const connection = postgres(shared.appUrl, {
       max: 1,
       prepare: false,
-      connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+      connection: { application_name: writerApplicationName("test") },
     });
     const observedDb = drizzle(connection, {
       schema,
