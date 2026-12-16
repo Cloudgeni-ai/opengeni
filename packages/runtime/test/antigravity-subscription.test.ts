@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Agent, Runner, tool } from "@openai/agents";
 import { z } from "zod";
 import { gunzipSync } from "node:zlib";
@@ -247,7 +247,7 @@ describe("Antigravity subscription transport", () => {
         maxOutputTokens: 4096,
         thinkingConfig: { includeThoughts: true },
       });
-      expect(first!.body.request.sessionId).toMatch(/^-\d{1,19}$/u);
+      expect(first!.body.request.sessionId).toMatch(/^-?\d{1,19}$/u);
       expect(first!.body.request.sessionId).toBe(second!.body.request.sessionId);
       expect(first!.body.request.labels).toMatchObject({
         last_step_index: "0",
@@ -347,6 +347,25 @@ describe("Antigravity subscription transport", () => {
     const titleIds = h.requests[1]!.body.requestId.split("/");
     expect(titleIds[1]).not.toBe(mainIds[1]);
     expect(h.requests[1]!.body.request.sessionId).not.toBe(h.requests[0]!.body.request.sessionId);
+  });
+
+  test("the CLI's once-a-minute configuration read is owed to a turn that waited", async () => {
+    const h = harness(() => sse(answer([{ text: "ok" }])));
+    const reads = () => h.preamble.filter((request) => request.url.endsWith("v1alpha:fetchConfig"));
+    await h.call();
+    expect(reads()).toHaveLength(2);
+    // Within a minute nothing is owed, and a title adds nothing of its own.
+    await h.call();
+    expect(reads()).toHaveLength(2);
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(now + 150_000);
+    try {
+      await h.call();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(reads()).toHaveLength(4);
+    expect(reads().every((request) => request.method === "GET" && !request.body)).toBe(true);
   });
 
   test("only an explicit 401 permits one new dispatch with the same payload", async () => {

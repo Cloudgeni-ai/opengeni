@@ -3,8 +3,10 @@ import {
   antigravityConversationIds,
   antigravityFetchModels,
   antigravityHeaders,
+  ANTIGRAVITY_CONFIG_POLL_MS,
   antigravityLabels,
   antigravityModelFacts,
+  antigravityPollConfig,
   antigravityRequestId,
   antigravityThinkingLevel,
   antigravityTurnPreamble,
@@ -21,6 +23,7 @@ import {
 } from "./request-context";
 
 const MARKER = "x-opengeni-antigravity-subscription";
+const MAX_OWED_CONFIG_POLLS = 5;
 export const ANTIGRAVITY_GENERATE_URL = `${ANTIGRAVITY_BASE_URL}/v1internal:streamGenerateContent?alt=sse`;
 type Outcome = AntigravityProviderRequestSettlement["outcome"];
 
@@ -104,7 +107,7 @@ type Transport = {
 };
 
 /** Each request context (one turn, or one title) is one CLI invocation. */
-const preambled = new WeakSet<AntigravitySubscriptionRequestContext>();
+const preambled = new WeakMap<AntigravitySubscriptionRequestContext, { configAt: number }>();
 
 /**
  * A generate request as the official CLI writes it, field for field and in its
@@ -173,13 +176,26 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
     if (!first.accessToken?.trim() || !first.projectId?.trim())
       throw new AntigravitySubscriptionReloginRequired();
     // A title is generated beside the turn that already made these calls.
-    if (ctx.conversation !== "title" && !preambled.has(ctx)) {
-      preambled.add(ctx);
-      await antigravityTurnPreamble({
-        ...call,
-        trajectoryId: ids.trajectoryId,
-        newConversation: !projected.contents.some((content) => content.role === "model"),
-      });
+    if (ctx.conversation !== "title") {
+      const state = preambled.get(ctx);
+      if (!state) {
+        preambled.set(ctx, { configAt: Date.now() });
+        await antigravityTurnPreamble({
+          ...call,
+          trajectoryId: ids.trajectoryId,
+          newConversation: !projected.contents.some((content) => content.role === "model"),
+        });
+        preambled.get(ctx)!.configAt = Date.now();
+      } else {
+        // The CLI re-reads its configuration once a minute for as long as it runs. A
+        // turn that spent minutes in a tool owes the reads it would have made.
+        const due = Math.min(
+          Math.floor((Date.now() - state.configAt) / ANTIGRAVITY_CONFIG_POLL_MS),
+          MAX_OWED_CONFIG_POLLS,
+        );
+        state.configAt = Date.now();
+        for (let poll = 0; poll < due; poll++) await antigravityPollConfig(call);
+      }
     }
     if (!antigravityModelFacts(model)) await antigravityFetchModels(call);
     const facts = antigravityModelFacts(model);

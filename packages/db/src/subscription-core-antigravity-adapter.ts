@@ -89,7 +89,9 @@ export function subscriptionCoreAntigravityProvider(
       format: () => "antigravity_oauth_v1",
     },
     refresh: {
-      windowMs: 5 * 60_000,
+      // The CLI's Go OAuth library treats a token as expired ten seconds early and
+      // refreshes only then, once, with the model-service scopes.
+      windowMs: 10_000,
       fallbackMs: 50 * 60_000,
       async rotate(current) {
         if (!settings?.antigravitySubscriptionEnabled)

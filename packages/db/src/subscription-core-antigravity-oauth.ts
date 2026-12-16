@@ -55,8 +55,8 @@ const ACCOUNT_SCOPES = [
   "cloud-platform",
   "userinfo.email",
   "userinfo.profile",
-  "experimentsandconfigs",
   "cclog",
+  "experimentsandconfigs",
 ];
 /** ...then with the AI Code scope, which the model service needs. */
 const SERVICE_SCOPES = [...ACCOUNT_SCOPES, "aicode"];

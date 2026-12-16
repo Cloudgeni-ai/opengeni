@@ -47,7 +47,8 @@ test("conversation ids are stable per seed, distinct between seeds and shaped li
   expect(a.cascadeId).toMatch(
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
   );
-  expect(a.sessionId).toMatch(/^-[1-9]\d{0,18}$/u);
+  expect(a.sessionId).toMatch(/^-?[1-9]\d{0,18}$/u);
+  expect(BigInt.asIntN(64, BigInt(a.sessionId))).toBe(BigInt(a.sessionId));
 });
 
 test("the request id numbers the step after the last one", () => {
@@ -98,7 +99,8 @@ test("labels follow the step graph: edges from the second user turn, sorted keys
 
 test("the thinking level is the model slug's own suffix", () => {
   expect(antigravityThinkingLevel("gemini-x-neon-high")).toBe("HIGH");
-  expect(antigravityThinkingLevel("gemini-x-xhigh")).toBe("XHIGH");
+  expect(antigravityThinkingLevel("gemini-x-xhigh")).toBe(100);
+  expect(antigravityThinkingLevel("gemini-x-medium")).toBe("MEDIUM");
   expect(antigravityThinkingLevel("gemini-3-flash")).toBeUndefined();
 });
 

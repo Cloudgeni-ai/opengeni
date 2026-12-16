@@ -26,7 +26,13 @@ const current = {
   projectId: "shared-project",
 };
 const AUTH = "https://www.googleapis.com/auth/";
-const ACCOUNT_SCOPE = ["cloud-platform", "userinfo.email", "userinfo.profile"];
+const ACCOUNT_SCOPE = [
+  "cloud-platform",
+  "userinfo.email",
+  "userinfo.profile",
+  "cclog",
+  "experimentsandconfigs",
+];
 
 type Call = { url: string; method: string; headers: Headers; body: string };
 function fixture(override: Record<number, unknown> = {}) {
@@ -149,7 +155,7 @@ describe("operator OAuth and verified Antigravity entitlement", () => {
       "refresh_token",
       "scope",
     ]);
-    expect(account.slice(0, 3)).toEqual(ACCOUNT_SCOPE.map((name) => AUTH + name));
+    expect(account).toEqual(ACCOUNT_SCOPE.map((name) => AUTH + name));
     expect(service).toEqual([...account, `${AUTH}aicode`]);
     expect(form(calls[6]!).get("scope")).toBe(form(calls[2]!).get("scope"));
     // The account-level token reads the profile and licenses; the service token does the rest.

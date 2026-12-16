@@ -28,7 +28,9 @@ const settings = testSettings({
   antigravitySubscriptionModels: ["gemini-3-pro", "gemini-3-flash"],
   antigravityOAuthClientId: "operator",
   antigravityOAuthClientSecret: "operator-secret",
-  antigravityOAuthRedirectUri: "https://example.test/v1/antigravity/connect/callback",
+  antigravityOAuthRedirectUri: "https://auth.example.test/oauth-callback",
+  antigravityClientVersion: "1.2.3",
+  antigravityClientBuild: "1000000001",
 });
 let shared: SharedTestDatabase | null = null;
 let client: ReturnType<typeof createDb> | null = null;
@@ -197,7 +199,7 @@ describe.skipIf(!realDb)("Antigravity accepted-turn authority and credential cus
       modelId: model,
       fetch: async (url, init) => {
         expect(url).toBe("https://oauth2.googleapis.com/token");
-        expect((init.body as URLSearchParams).get("refresh_token")).toBe("refresh");
+        expect(new URLSearchParams(String(init.body)).get("refresh_token")).toBe("refresh");
         return Response.json({ access_token: "rotated", expires_in: 3600 });
       },
     });

@@ -78,10 +78,13 @@ export function antigravityDerivedUuid(seed: string, label: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** The CLI's per-conversation session id: a negative signed 64-bit decimal. */
+/**
+ * The CLI's per-conversation session id: a signed 64-bit integer written in decimal. Its sign and
+ * magnitude are uniformly random there (positive and negative, 18 or 19 digits); this one is
+ * stable for its seed.
+ */
 export function antigravityDerivedSessionId(seed: string): string {
-  const value = digest(seed, "session").readBigUInt64BE(0) & ((1n << 63n) - 1n);
-  return `-${value === 0n ? 1n : value}`;
+  return BigInt.asIntN(64, digest(seed, "session").readBigUInt64BE(0)).toString();
 }
 
 export type AntigravityConversationIds = {
@@ -194,9 +197,18 @@ export function antigravityModelFacts(slug: string): AntigravityModelFacts | und
   return modelFacts.get(slug);
 }
 
-/** `gemini-…-low|medium|high|xhigh` is the CLI's thinking level for that model. */
-export function antigravityThinkingLevel(slug: string): string | undefined {
-  return /-(low|medium|high|xhigh)$/u.exec(slug)?.[1]?.toUpperCase();
+/**
+ * `gemini-…-low|medium|high|xhigh` is the CLI's thinking level for that model. The service
+ * names three levels; the CLI sends the fourth as the number 100 (observed for every
+ * `-xhigh` model).
+ */
+export function antigravityThinkingLevel(
+  slug: string,
+): "LOW" | "MEDIUM" | "HIGH" | 100 | undefined {
+  const suffix = /-(low|medium|high|xhigh)$/u.exec(slug)?.[1];
+  return suffix === "xhigh"
+    ? 100
+    : (suffix?.toUpperCase() as "LOW" | "MEDIUM" | "HIGH" | undefined);
 }
 
 type Call = { method: "GET" | "POST"; url: string; body?: unknown; go?: boolean; auth?: boolean };
@@ -297,6 +309,30 @@ export async function antigravityTurnPreamble(input: {
   if (input.newConversation)
     await send(cloud("writeTrajectoryAcls", { trajectoryId: input.trajectoryId }));
   await send(load);
+}
+
+/** How often the CLI re-reads its AI Code configuration while it runs. */
+export const ANTIGRAVITY_CONFIG_POLL_MS = 60_000;
+
+/** One AI Code configuration read, as the CLI's background poll makes it. */
+export async function antigravityPollConfig(input: {
+  identity: AntigravityClientIdentity;
+  accessToken: string;
+  signal?: AbortSignal;
+}) {
+  try {
+    await drain(
+      await antigravityWire.request({
+        method: "GET",
+        url: `${ANTIGRAVITY_AICODE_URL}/v1alpha:fetchConfig`,
+        headers: antigravityHeaders(input.identity, input.accessToken),
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+    );
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    void error;
+  }
 }
 
 /** The model list alone, when a request needs model facts no turn has fetched yet. */

@@ -9,7 +9,11 @@
 import { createHash } from "node:crypto";
 import { spyOn } from "bun:test";
 import type { AgentInputItem } from "@openai/agents";
-import { antigravitySubscriptionRequestStorage } from "@opengeni/antigravity-subscription";
+import {
+  antigravitySubscriptionRequestStorage,
+  antigravityWire,
+} from "@opengeni/antigravity-subscription";
+import { gunzipSync } from "node:zlib";
 import {
   CODEX_MODEL_ID_PREFIX,
   canonicalizePersistedHistoryItem,
@@ -357,6 +361,8 @@ export const WIRES: readonly Wire[] = [
       ...testSettings({ sandboxBackend: "none", webSearchEnabled: false }),
       antigravitySubscriptionEnabled: true,
       antigravitySubscriptionModels: ["gemini-3-flash", "gemini-3-pro"],
+      antigravityClientVersion: "1.2.3",
+      antigravityClientBuild: "1000000001",
     }),
     respond: (_body, n) => sse([{
       response: {
@@ -404,6 +410,27 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
   if (!providerHandler) throw new Error(`unexpected provider request to ${url}`);
   return await providerHandler(url, init);
 }) as typeof fetch;
+
+// Antigravity requests leave through its own HTTP client, not `fetch`. Its generate
+// request is handed to the same handler (decompressed); the CLI's other calls get
+// the answers a deployment would.
+antigravityWire.request = async (request) => {
+  if (request.url.includes("streamGenerateContent")) {
+    if (!providerHandler) throw new Error(`unexpected provider request to ${request.url}`);
+    const text = new TextDecoder().decode(gunzipSync(request.body!));
+    return await providerHandler(request.url, { method: request.method, body: text });
+  }
+  if (request.url.endsWith("fetchAvailableModels"))
+    return Response.json({
+      models: Object.fromEntries(
+        ["gemini-3-flash", "gemini-3-pro"].map((slug, index) => [
+          slug,
+          { model: `MODEL_PLACEHOLDER_M${index + 1}`, maxOutputTokens: 4096 },
+        ]),
+      ),
+    });
+  return Response.json({});
+};
 
 // ---------------------------------------------------------------------------
 // Chat state

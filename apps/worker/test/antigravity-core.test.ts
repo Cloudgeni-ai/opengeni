@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   AntigravitySubscriptionReloginRequired,
   antigravitySubscriptionRequestStorage,
+  antigravityWire,
 } from "@opengeni/antigravity-subscription";
 import {
   resolveTurnExecutionPolicyV1,
@@ -54,7 +55,29 @@ const settings = withAntigravitySubscriptionCatalogProvider({
   ...testSettings(),
   antigravitySubscriptionEnabled: true,
   antigravitySubscriptionModels: ["gemini-3-flash"],
+  antigravityClientVersion: "1.2.3",
+  antigravityClientBuild: "1000000001",
 });
+
+/** Stands in for the network: the CLI's calls before a turn get fixture answers, and `reply`
+ * answers each generate request (counted from 1). Returns the mock of the generate requests. */
+function mockWire(reply: (call: number) => Response) {
+  const generate = mock((call: number) => reply(call));
+  let calls = 0;
+  spyOn(antigravityWire, "request").mockImplementation(async (request) => {
+    if (request.url.includes("streamGenerateContent")) return generate(++calls);
+    if (request.url.endsWith("fetchAvailableModels"))
+      return Response.json({
+        models: { "gemini-3-flash": { model: "MODEL_PLACEHOLDER_M1", maxOutputTokens: 4096 } },
+      });
+    return Response.json({});
+  });
+  return generate;
+}
+const sse = (value: unknown) =>
+  new Response(`data: ${JSON.stringify(value)}\r\n\r\n`, {
+    headers: { "content-type": "text/event-stream" },
+  });
 const policy = resolveTurnExecutionPolicyV1(settings, {
   modelId: productModelId,
   requestedModelId: null,
@@ -391,24 +414,23 @@ describe("Antigravity request custody", () => {
     const { deps, contexts, reserve, finish, refresh, turns, leases } = fixture();
     await selectAntigravityTurnCapacity(deps);
     const { main } = contexts();
-    const network = spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response(null, { status: 401 }))
-      .mockResolvedValueOnce(
-        Response.json({
-          response: {
-            candidates: [
-              { content: { role: "model", parts: [{ text: "done" }] }, finishReason: "STOP" },
-            ],
-            usageMetadata: {
-              promptTokenCount: 80,
-              cachedContentTokenCount: 30,
-              candidatesTokenCount: 4,
-              totalTokenCount: 84,
+    const network = mockWire((call) =>
+      call === 1
+        ? new Response(null, { status: 401 })
+        : sse({
+            response: {
+              candidates: [
+                { content: { role: "model", parts: [{ text: "done" }] }, finishReason: "STOP" },
+              ],
+              usageMetadata: {
+                promptTokenCount: 80,
+                cachedContentTokenCount: 30,
+                candidatesTokenCount: 4,
+                totalTokenCount: 84,
+              },
             },
-          },
-        }),
-      )
-      .mockRejectedValue(new Error("unexpected request"));
+          }),
+    );
     const model = resolveTurnModel(settings, productModelId)!;
     const result = await antigravitySubscriptionRequestStorage.run(
       main,
@@ -536,12 +558,7 @@ describe("Antigravity request custody", () => {
     const part = {
       response: { candidates: [{ content: { role: "model", parts: [{ text: "partial" }] } }] },
     };
-    spyOn(globalThis, "fetch").mockImplementation(
-      async () =>
-        new Response(`data: ${JSON.stringify(part)}\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        }),
-    );
+    mockWire(() => sse(part));
     const model = resolveTurnModel(settings, productModelId)!;
     const error = await antigravitySubscriptionRequestStorage.run(main, async () => {
       try {
@@ -728,8 +745,8 @@ describe("Antigravity refusal settlement", () => {
       const { deps, settle, contexts, count, refresh } = fixture();
       await selectAntigravityTurnCapacity(deps);
       const { main } = contexts();
-      const network = spyOn(globalThis, "fetch").mockImplementation(
-        async () => new Response(null, { status, headers: { "retry-after": "12" } }),
+      const network = mockWire(
+        () => new Response(null, { status, headers: { "retry-after": "12" } }),
       );
       const model = resolveTurnModel(settings, productModelId)!;
       const error = await antigravitySubscriptionRequestStorage.run(

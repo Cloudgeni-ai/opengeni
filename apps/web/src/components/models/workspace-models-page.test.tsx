@@ -121,8 +121,14 @@ const client = {
     async (_workspaceId: string): Promise<unknown> => ({ accounts: [] }),
   ),
   antigravityConnectStart: mock(async (_workspaceId: string, _accountId?: string) => ({
-    authorizationUrl: "#google-consent",
+    authorizationUrl: "https://accounts.example.test/consent",
+    connectToken: "connect-token",
   })),
+  antigravityConnectComplete: mock(
+    async (_workspaceId: string, _input: { connectToken: string; code: string }) => ({
+      outcome: "connected" as const,
+    }),
+  ),
   disconnectAntigravityAccount: mock(async (_workspaceId: string, _accountId: string) => ({
     ok: true,
   })),
@@ -751,6 +757,21 @@ async function pickScope(container: HTMLElement, label?: string): Promise<HTMLEl
   return options;
 }
 
+/** Types into a controlled input the way React reads it. */
+async function typeIntoField(input: HTMLInputElement, value: string): Promise<void> {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    const reactPropsKey = Object.keys(input).find((key) => key.startsWith("__reactProps$"));
+    const props = (
+      input as unknown as Record<
+        string,
+        { onChange?: (event: { target: HTMLInputElement }) => void }
+      >
+    )[reactPropsKey ?? ""];
+    props?.onChange?.({ target: input });
+  });
+}
+
 function button(container: HTMLElement, text: string | RegExp): HTMLButtonElement | undefined {
   return [...container.querySelectorAll<HTMLButtonElement>("button")].find((candidate) =>
     typeof text === "string"
@@ -820,7 +841,8 @@ describe("Personal Google Antigravity", () => {
     }
   });
 
-  test("an admin connects only for themselves and can retry a failed redirect", async () => {
+  test("an admin connects only for themselves, retries a failed start and pastes Google's code", async () => {
+    const originalOpen = window.open;
     context.accessContext = person;
     context.clientConfig.antigravitySubscriptionEnabled = true;
     asOrganizationAdmin();
@@ -835,17 +857,45 @@ describe("Personal Google Antigravity", () => {
       await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
       expect(lastNavigation?.search.view).toBe("connect:antigravity");
       expect(view.container.textContent).toContain("Only you");
-      expect(view.container.querySelector("input,select,[role=combobox]")).toBeNull();
+      // Only the sign-in code field, and it waits until Google's page has been opened.
+      const fields = view.container.querySelectorAll<HTMLInputElement>(
+        "input,select,[role=combobox]",
+      );
+      expect(fields).toHaveLength(1);
+      expect(fields[0]!.disabled).toBe(true);
       client.antigravityConnectStart.mockRejectedValueOnce(new Error("Sign-in unavailable"));
+      const opened: string[] = [];
+      window.open = ((url: string) => {
+        opened.push(url);
+        return {
+          opener: {},
+          closed: false,
+          location: { replace: (next: string) => opened.push(next) },
+          close() {},
+        };
+      }) as unknown as typeof window.open;
       await act(async () => button(view.container, "Sign in with Google")!.click());
       await flush();
       expect(view.container.textContent).toContain("Couldn't start Google sign-in");
       await act(async () => button(view.container, "Sign in with Google")!.click());
       await flush();
       expect(client.antigravityConnectStart).toHaveBeenCalledWith("workspace-a", undefined);
-      expect(window.location.hash).toBe("#google-consent");
+      // Google's page opens in its own window and shows a code to paste back.
+      expect(opened).toContain("https://accounts.example.test/consent");
+      const code = view.container.querySelector<HTMLInputElement>(
+        "input[aria-label='Google sign-in code']",
+      )!;
+      expect(code.disabled).toBe(false);
+      expect(button(view.container, "Complete sign-in")!.disabled).toBe(true);
+      await typeIntoField(code, "fixture-code");
+      await act(async () => button(view.container, "Complete sign-in")!.click());
+      await flush();
+      expect(client.antigravityConnectComplete).toHaveBeenCalledWith("workspace-a", {
+        connectToken: "connect-token",
+        code: "fixture-code",
+      });
     } finally {
-      window.location.hash = "";
+      window.open = originalOpen;
       context.accessContext = null;
       delete context.clientConfig.antigravitySubscriptionEnabled;
       await cleanup(view);
@@ -853,6 +903,7 @@ describe("Personal Google Antigravity", () => {
   });
 
   test("reconnect binds the account; disconnect requires confirmation", async () => {
+    const originalOpen = window.open;
     context.accessContext = person;
     context.clientConfig.antigravitySubscriptionEnabled = true;
     client.listAntigravityAccounts.mockResolvedValueOnce({
@@ -881,6 +932,12 @@ describe("Personal Google Antigravity", () => {
       expect(view.container.textContent).toContain("Only you");
       expect(view.container.textContent).toContain("same Google account");
       await act(async () => button(view.container, "Sign in again")!.click());
+      window.open = (() => ({
+        opener: {},
+        closed: false,
+        location: { replace() {} },
+        close() {},
+      })) as unknown as typeof window.open;
       await act(async () => button(view.container, "Sign in with Google")!.click());
       await flush();
       expect(client.antigravityConnectStart).toHaveBeenCalledWith("workspace-a", "google-1");
@@ -895,7 +952,7 @@ describe("Personal Google Antigravity", () => {
       expect(client.listAntigravityAccounts.mock.calls.length).toBeGreaterThan(1);
       expect(view.container.textContent).not.toContain("personal@example.test");
     } finally {
-      window.location.hash = "";
+      window.open = originalOpen;
       context.accessContext = null;
       delete context.clientConfig.antigravitySubscriptionEnabled;
       await cleanup(view);
