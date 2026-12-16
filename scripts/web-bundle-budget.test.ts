@@ -69,7 +69,12 @@ describe("web bundle budget", () => {
     // Main before this change: the first load carried YAML and the Console
     // carried the chat.
     const before = measuredPages();
-    before.set("first load", { raw: 2_389_342, gzip: 636_724, files: 53 });
+    const firstLoad = PAGE_GRAPHS[0]!.measured;
+    before.set("first load", {
+      raw: firstLoad.raw + 39_249,
+      gzip: firstLoad.gzip + 10_610,
+      files: 53,
+    });
     before.set("Console opened directly", { raw: 4_662_994, gzip: 1_349_443, files: 106 });
     const failures = checkBudgets({ pages: before, ...files });
     expect(failures.some((line) => line.startsWith("first load raw bytes"))).toBe(true);
