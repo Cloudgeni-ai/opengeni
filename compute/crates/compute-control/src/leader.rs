@@ -74,6 +74,7 @@ const AGE_READS: usize = 4;
 
 mod hours;
 mod members;
+mod term;
 pub use hours::WorkingHours;
 
 /// How the leader sizes a host group.
@@ -194,10 +195,10 @@ pub async fn lead<S: Store>(
             shrinker: Shrinker::default(),
             shrinking: None,
             ages: Ages::default(),
-            enrollments: scaling.as_ref().and_then(members::Pool::new),
+            enrollments: None,
         };
-        led(
-            &store,
+        term::run(
+            store.as_ref(),
             &view,
             leading,
             scaling.as_ref(),
@@ -208,43 +209,6 @@ pub async fn lead<S: Store>(
         .await;
         metrics.leads(false);
         tracing::warn!("this replica no longer leads");
-    }
-}
-
-async fn led<S: Store>(
-    store: &Arc<S>,
-    view: &View,
-    mut leading: Leading<S>,
-    scaling: Option<&Scaling>,
-    mut sizing: Sizing<S>,
-    metrics: &Arc<Metrics>,
-    mut lead: S::Lead,
-) {
-    let mut tick = tokio::time::interval(EVERY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut scaled: Option<Instant> = None;
-    loop {
-        tick.tick().await;
-        if !store.leads(&mut lead).await {
-            return;
-        }
-        leading.tick(view).await;
-        metrics.still(leading.still());
-        if let Some(scaling) = scaling
-            && scaled.is_none_or(|when| when.elapsed() >= scaling.every)
-        {
-            scaled = Some(Instant::now());
-            match scale(scaling, view, &mut sizing).await {
-                Ok((prefix, seen)) => {
-                    leading.prefix = Some(prefix);
-                    metrics.group(seen);
-                }
-                Err(error) => {
-                    metrics.group_failed();
-                    tracing::warn!(%error, "sizing the host group failed");
-                }
-            }
-        }
     }
 }
 

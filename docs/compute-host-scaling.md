@@ -171,8 +171,9 @@ memory largest first, sharing spare space across different sizes. For
 example, 256 waiting 4 GiB guests at six slots per VM ask for 43 hosts,
 subject to the configured cap and counting boots already in progress.
 Retries of the same sandbox don't add demand. Set the host memory value
-to usable guest capacity, not physical RAM. A request too large for that
-size and any observed larger group member does not trigger a resize.
+to usable guest capacity, not physical RAM. Only requests that fit the new
+VM profile and size trigger growth. A larger or differently configured old
+host can still take work, but its presence cannot justify incompatible boots.
 Before raising the cap check regional and VM-family quotas, subnet space,
 provider group limits and headroom for draining or replacement hosts. Raise
 the provider limit first; roll back the control limit first and wait for

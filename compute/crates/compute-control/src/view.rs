@@ -741,20 +741,18 @@ impl View {
         huge_pages: bool,
         demand: &Demand,
     ) -> Option<crate::store::CapacityNeed> {
+        // Existing machines may have a different size or profile. Their
+        // placement eligibility says nothing about the next VM we can buy.
+        let required = demand.memory_on(huge_pages).max(1);
+        if required > memory {
+            return None;
+        }
         let view = self.read();
         let mut live = 0u32;
         let mut building = 0u32;
-        let required = demand.memory_on(huge_pages).max(1);
-        let mut fallback = None;
         for (id, host) in &view.hosts {
             if host.state == HostState::Live && host.target.name.starts_with(prefix) {
                 live = live.saturating_add(1);
-                // Match a larger observed shape with its own profile;
-                // never combine one host's RAM with another's overcommit.
-                let on_host = demand.memory_on(host.info.profile == "nested").max(1);
-                if host.info.memory_mib >= on_host {
-                    fallback = fallback.max(Some((host.info.memory_mib, on_host)));
-                }
                 building += u32::from(
                     view.full
                         .get(id)
@@ -763,16 +761,10 @@ impl View {
                 );
             }
         }
-        // A larger outlier should not reduce ordinary burst provisioning.
-        let (host_mib, memory_mib) = if required <= memory {
-            (memory, required)
-        } else {
-            fallback?
-        };
         Some(crate::store::CapacityNeed {
             base: live.saturating_sub(building),
-            host_mib,
-            memory_mib,
+            host_mib: memory,
+            memory_mib: required,
         })
     }
 
@@ -976,7 +968,8 @@ mod tests {
             view.place(&guest, &[], &HashSet::new()).unwrap().host,
             HostId(2)
         );
-        let need = view.capacity_need("host-", 8192, true, &guest).unwrap();
+        assert!(view.capacity_need("host-", 8192, true, &guest).is_none());
+        let need = view.capacity_need("host-", 8192, false, &guest).unwrap();
         assert_eq!((need.host_mib, need.memory_mib), (8192, 4096));
         assert!(view.capacity_need("other-", 8192, true, &guest).is_none());
     }

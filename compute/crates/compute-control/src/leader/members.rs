@@ -5,7 +5,7 @@ use std::{
     collections::{HashSet, VecDeque},
     time::Duration,
 };
-use tokio::{sync::watch, task::JoinHandle, time::Instant};
+use tokio::{sync::watch, time::Instant};
 
 /// A stopped member still live in the view is started only once it is
 /// given up on. Failure on one VM does not prevent the others from starting.
@@ -35,38 +35,11 @@ pub(super) async fn reconcile(
         }
     }
     if let Some(pool) = pool {
-        pool.latest.send_replace(enrolling);
+        pool.send_replace(enrolling);
     }
 }
 
-/// One queue per leadership. Drop outstanding futures on loss of the
-/// lease: the successor rechecks membership and may repeat enrollment.
-pub(super) struct Pool {
-    latest: watch::Sender<Vec<Member>>,
-    task: JoinHandle<()>,
-}
-
-impl Drop for Pool {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-impl Pool {
-    pub(super) fn new(scaling: &Scaling) -> Option<Self> {
-        let group = scaling.group.clone();
-        let limit = usize::try_from(group.enrollment_concurrency()).ok()?;
-        if limit == 0 {
-            return None;
-        }
-        let (latest, rx) = watch::channel(Vec::new());
-        let task = tokio::spawn(drive(rx, limit, move |member| {
-            let group = group.clone();
-            async move { group.enroll(&member).await }
-        }));
-        Some(Self { latest, task })
-    }
-}
+pub(super) type Pool = watch::Sender<Vec<Member>>;
 
 #[derive(Default)]
 struct Queue {
@@ -112,19 +85,26 @@ impl Queue {
 
 /// Keep only the latest snapshot and at most `limit` provider futures.
 /// Completing an attempt immediately frees its place for another member.
-async fn drive<F: Future<Output = anyhow::Result<()>>>(
+pub(super) async fn drive<F: Future<Output = anyhow::Result<()>>, L: Future<Output = bool>>(
     mut latest: watch::Receiver<Vec<Member>>,
     limit: usize,
+    leads: impl Fn() -> L,
     issue: impl Fn(Member) -> F,
 ) {
     let mut queue = Queue::default();
     let mut running = FuturesUnordered::new();
+    let mut heartbeat = tokio::time::interval(super::EVERY);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Bound launch pressure even when a provider rejects every call immediately.
     let mut starts = VecDeque::<Instant>::new();
     loop {
         let next = starts.front().copied().unwrap_or_else(Instant::now);
         tokio::select! {
             biased;
+            _ = heartbeat.tick(), if !running.is_empty() => {
+                if !leads().await { return; }
+                heartbeat.reset();
+            },
             changed = latest.changed() => {
                 if changed.is_err() { return; }
                 queue.refresh(&latest.borrow_and_update());
@@ -136,6 +116,16 @@ async fn drive<F: Future<Output = anyhow::Result<()>>>(
         while starts.front().is_some_and(|at| *at <= now) {
             starts.pop_front();
         }
+        // Never start a new wave on the strength of the last scan or
+        // heartbeat. A blocked cloud scan must not hide a lost DB lock.
+        if running.len() < limit
+            && starts.len() < limit
+            && !queue.pending.is_empty()
+            && !leads().await
+        {
+            return;
+        }
+        let now = Instant::now();
         while running.len() < limit && starts.len() < limit {
             let Some(vm) = queue.pending.pop_front() else {
                 break;

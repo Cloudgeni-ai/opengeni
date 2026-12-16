@@ -439,6 +439,66 @@ async fn oversized_create_never_buys_small_hosts_but_can_use_a_large_fixed_host(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn full_old_profile_cannot_trigger_incompatible_boots() {
+    let (fleet, compute) = cold_fleet(8192, 4).await;
+    compute
+        .instances
+        .lock()
+        .unwrap()
+        .insert("hosts-old".into(), "RUNNING".into());
+    compute.target_size.store(1, Ordering::SeqCst);
+    let host = FakeHost::start(
+        &fleet,
+        "hosts-old",
+        Capacity {
+            memory_free_mib: 0,
+            ..roomy()
+        },
+    )
+    .await;
+    host.restarts_in_place_as(|info| {
+        info.profile = "bare-metal".into();
+        info.memory_mib = 8192;
+    });
+    host.behave(super::lifecycle::refuse_creates);
+    fleet.sees(&host).await;
+    until(Duration::from_secs(4), "old host profile", async || {
+        fleet
+            .running
+            .service
+            .view()
+            .hosts()
+            .iter()
+            .any(|h| h.info.profile == "bare-metal")
+    })
+    .await;
+    let guest = json!({"vcpus":1,"memory_mib":12288,"memory_request_mib":4096});
+    let (status, body) = fleet.post("/v1/sandboxes", guest.clone()).await;
+    assert!(matches!(status, 429 | 503), "{status}: {body}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 1);
+    host.behave(|_| Act::Ordinary);
+    host.set_capacity(Capacity {
+        memory_free_mib: 8192,
+        sandboxes: 1,
+        ..roomy()
+    });
+    until(Duration::from_secs(4), "old host free", async || {
+        fleet
+            .running
+            .service
+            .view()
+            .hosts()
+            .iter()
+            .any(|h| h.capacity.memory_free_mib == 8192)
+    })
+    .await;
+    let (status, body) = fleet.post("/v1/sandboxes", guest).await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(body["host"], "hosts-old");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_profile_counts_the_same_slots_as_placement() {
     for (nested, expected) in [(true, 43), (false, 11)] {
         let (fleet, compute) = cold_profile(24576, 64, nested).await;
