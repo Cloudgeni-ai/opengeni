@@ -66,10 +66,10 @@ config:
   # agent starts.
   #
   # This file sets the backend because the chart default is modal, a hosted
-  # provider outside this cluster. none runs no sandbox; opensandbox keeps
-  # sandboxes in the cluster (docs/deployment.md, "Optional OpenSandbox
-  # Kubernetes provider"). desktop.imageRef is only ever passed to Modal, so it
-  # is unused here.
+  # provider outside this cluster. none runs no sandbox; compute runs them on
+  # Opengeni compute hosts and selfhosted on Connected Machines
+  # (docs/self-hosting.md, "Sandboxes"). desktop.imageRef is only ever passed
+  # to Modal, so it is unused here.
   OPENGENI_SANDBOX_BACKEND: none
   OPENGENI_SANDBOX_PREPARATION_PROFILES: none
   # The address machines and browsers reach this deployment at. Connected

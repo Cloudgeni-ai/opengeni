@@ -264,7 +264,6 @@ function historicalProbe(status: HistoricalStatus, probed: string[] = []) {
 async function runReaper(status: HistoricalStatus, probed: string[] = []) {
   const activities = createSandboxLeaseActivities(services(), {
     sweepModalOrphans: async () => 0,
-    inspectOpenSandboxKubernetesInventory: async () => null as never,
     inspectHistoricalModalSandbox: historicalProbe(status, probed),
   });
   await activities.maintainSandboxLeaseSweep({

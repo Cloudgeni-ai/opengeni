@@ -35,6 +35,11 @@ import {
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
 import { useAppBadge } from "@opengeni/react/app/lib/app-badges";
+import {
+  APP_DRAG_TYPE,
+  APP_HREF_DRAG_TYPE,
+  SESSION_WORKSPACE_DRAG_TYPE,
+} from "@opengeni/react/app/lib/workbench";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { cn } from "@opengeni/react/app/lib/utils";
 import {
@@ -547,7 +552,21 @@ function AppRow({
         aria-label={badge ? countBadgeAriaLabel(label, badge.count, badge.dot) : undefined}
         className={cn(ROW, menu && "pr-8", indent && "pl-4")}
         onClick={() => rail.setDrawerOpen(false)}
-        draggable={false}
+        // Dragged onto the canvas, the app opens beside what's there; the
+        // row around it adds where it goes in the sidebar.
+        draggable
+        data-app-drag={appId}
+        data-app-href={
+          location.splat || location.at ? `/${location.splat}${location.at ?? ""}` : undefined
+        }
+        onDragStart={(event) => {
+          event.dataTransfer.setData(APP_DRAG_TYPE, appId);
+          // An entry for one of the app's pages opens that page in a pane too.
+          const page = `/${location.splat}${location.at ?? ""}`;
+          if (page !== "/") event.dataTransfer.setData(APP_HREF_DRAG_TYPE, page);
+          event.dataTransfer.setData(SESSION_WORKSPACE_DRAG_TYPE, workspaceId);
+          event.dataTransfer.effectAllowed = "move";
+        }}
       >
         <SidebarIcon name={icon} fallback={AppWindowIcon} />
         <span className="min-w-0 flex-1 truncate">{label}</span>

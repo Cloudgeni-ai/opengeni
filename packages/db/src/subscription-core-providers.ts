@@ -14,6 +14,7 @@ import type { SubscriptionCoreProvider } from "./subscription-core/provider";
 import { SUBSCRIPTION_CORE_CLAUDE } from "./subscription-core-claude-adapter";
 import { SUBSCRIPTION_CORE_CODEX } from "./subscription-core-codex-adapter";
 import { SUBSCRIPTION_CORE_XAI } from "./subscription-core-xai-adapter";
+import { SUBSCRIPTION_CORE_ANTIGRAVITY } from "./subscription-core-antigravity-adapter";
 
 // Private: callers read through the functions below, so the registry cannot
 // be changed at runtime. Initialize on first use, not module evaluation:
@@ -23,6 +24,7 @@ let bindings: ReadonlyMap<string, SubscriptionCoreProvider> | undefined;
 function registeredBindings(): ReadonlyMap<string, SubscriptionCoreProvider> {
   if (!bindings) {
     const registered: readonly SubscriptionCoreProvider[] = Object.freeze([
+      SUBSCRIPTION_CORE_ANTIGRAVITY as SubscriptionCoreProvider,
       SUBSCRIPTION_CORE_CODEX as SubscriptionCoreProvider,
       SUBSCRIPTION_CORE_XAI as SubscriptionCoreProvider,
       SUBSCRIPTION_CORE_CLAUDE as SubscriptionCoreProvider,

@@ -19,6 +19,7 @@ import {
   ensureSessionTurnContextSnapshots,
   extendSessionPromptEpochTools,
   readActiveSessionHistory,
+  readLatestSessionPromptEpoch,
   readSessionPromptEpoch,
   settleSessionPromptEpoch,
   submitHumanPromptInTransaction,
@@ -180,6 +181,13 @@ async function fixture() {
       sessionId: session.id,
       modelKey,
     });
+  const readLatest = (modelKey = MODEL) =>
+    readLatestSessionPromptEpoch(client.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      sessionId: session.id,
+      modelKey,
+    });
   const compact = (turn: Turn) =>
     applyContextCompaction(client.db, {
       ...identity(turn),
@@ -197,7 +205,7 @@ async function fixture() {
       expectedTools: input.expectedTools,
       tools: input.tools,
     });
-  return { claim, settle, history, snapshot, epoch, read, compact, extend };
+  return { claim, settle, history, snapshot, epoch, read, readLatest, compact, extend };
 }
 
 test("an epoch keeps its first prompt until compaction; each model has its own", async () => {
@@ -230,6 +238,28 @@ test("an epoch keeps its first prompt until compaction; each model has its own",
   // Epochs of the earlier live history are gone, for every model.
   expect(await f.read(OTHER_MODEL)).toBeNull();
   await f.settle(second);
+});
+
+test("the latest epoch on a model outlives a compaction until the new history's first request", async () => {
+  const f = await fixture();
+  const first = await f.claim();
+  await f.snapshot(first, { catalog: catalog(["a", "A"]) });
+  expect(await f.readLatest()).toBeNull();
+  const started = await f.epoch(first, { instructions: "Prompt v1" });
+  await f.epoch(first, { instructions: "Other", modelKey: OTHER_MODEL });
+  expect((await f.readLatest())?.generation).toBe(started!.generation);
+  expect((await f.compact(first)).applied).toBe(true);
+  // The new live history has no epoch yet: the latest is the previous one's.
+  expect(await f.read()).toBeNull();
+  expect((await f.readLatest())?.instructions).toBe("Prompt v1");
+  expect((await f.readLatest(OTHER_MODEL))?.instructions).toBe("Other");
+  // Its first request starts the new epoch and removes the earlier ones.
+  const next = await f.epoch(first, { instructions: "Prompt v2" });
+  expect(next!.generation).toBeGreaterThan(started!.generation);
+  expect((await f.readLatest())?.generation).toBe(next!.generation);
+  // A model with no epoch on the live history then has none at all (a switch).
+  expect(await f.readLatest(OTHER_MODEL)).toBeNull();
+  await f.settle(first);
 });
 
 const CLAUDE = JSON.stringify(["provider", "claude", "anthropic-messages"]);

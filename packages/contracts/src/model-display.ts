@@ -209,6 +209,7 @@ export function modelVendor(input: ModelDisplayInput): ModelVendor | null {
     const lower = id.trim().toLowerCase();
     if (lower.startsWith("codex/")) return "openai";
     if (lower.startsWith("supergrok/")) return "xai";
+    if (lower.startsWith("antigravity/gemini-")) return "google";
     const vendor = vendorFromSlug(modelSlug(lower));
     if (vendor) return vendor;
     const segment = lower.split("/").filter(Boolean).at(-2);

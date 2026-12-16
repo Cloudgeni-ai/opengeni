@@ -118,12 +118,28 @@ console.log(members.length); // WorkspaceMember[]
 | `afterForward`            | Sees Opengeni's answer to every forwarded request first, to record what your product keeps beside it; return a `Response` to answer instead, or nothing to pass the answer on                                                                                                  |
 | `toolServer`              | Attaches your MCP endpoint to each chat with a short-lived per-user token                                                                                                                                                                                                      |
 | `modelSelection`          | Defaults to `true`: the browser may choose model, reasoning, and latency. `false` removes those choices. Stock UIs show the model picker only when you pass `true` explicitly; the component's `modelPicker` prop overrides this either way                                    |
+| `textChoices`             | With `createSession`, replaces `modelSelection` on a dedicated text-only relay. The server supplies public choices and projects replies, live events and history. Use `createTextChoiceFetch` from `@opengeni/sdk/browser` on the client.                                      |
 | `visitorUploads`          | `true` lets anonymous visitors (`visitor: true` from `resolve`) upload files                                                                                                                                                                                                   |
 | `editableLiveUrl`         | Overrides the editor's live socket URL the client config reports                                                                                                                                                                                                               |
 | `interactionViewerOrigin` | Exact origin of the same-origin browser/computer viewer and proxy. Must also be listed in the API deployment's `OPENGENI_INTERACTION_VIEWER_ORIGINS`. See [Live browser and desktop viewers](/integrate/proxy-from-any-backend#live-browser-and-desktop-viewers).              |
 | `maxBodyBytes`            | Limit for request bodies the proxy reads. Defaults to 1 MiB                                                                                                                                                                                                                    |
 | `heartbeatMs`             | Event-stream heartbeat interval. Defaults to 5 seconds, under Bun.serve's default 10-second `idleTimeout`                                                                                                                                                                      |
 | `basePath`                | Mount prefix. Defaults to everything before the first `/v1/`                                                                                                                                                                                                                   |
+
+### Public choices for a text conversation
+
+Use `textChoices` with `createSession` on a separate mount. Supply `catalog`,
+`resolve` and `identify` on the server to list public choices, authorize a
+selection and recover the original choice for a saved chat, turn or draft.
+Keep historical mappings and retry receipts in your product. Use the same
+base URL for the client and `createTextChoiceFetch`. Don't mount an
+unrestricted proxy beside it for the same readers.
+
+`admissionCodes` lets the product name safe refusal codes. `approvalServerIds`
+selects the approval controls to expose. Optional `toolPresentation` checks
+the product's trusted connections before showing its own labels, approval
+targets or refresh hints. It needs the matching API release. The text relay
+doesn't handle voice or hide text people or agents wrote in the chat.
 
 ### Framework adapters
 

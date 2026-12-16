@@ -175,6 +175,17 @@ export type RecordingTranscriptionProvider = {
     request: RecordingLiveSessionRequest,
     credentials: RecordingTranscriptionCredentials | null,
   ): Promise<RecordingLiveSessionGrant>;
+  /**
+   * The origins a client connects to for this provider's live sessions
+   * (`wss://host:port`, or `https://host` for a WebRTC offer), which a
+   * browser's Content-Security-Policy allows.
+   */
+  liveOrigins?: readonly string[];
+  /**
+   * The protocol its live sessions speak. The server serves a live model
+   * only to a client that says it speaks this protocol.
+   */
+  liveProtocol?: RecordingLiveProtocol;
 };
 
 export type RecordingTranscriptionErrorCode =
@@ -1219,6 +1230,8 @@ export function createElevenLabsRecordingTranscriptionProvider(
     id: "elevenlabs",
     name: "ElevenLabs",
     funding: "workspace_key",
+    liveOrigins: [new URL(ELEVENLABS_REALTIME_URL).origin],
+    liveProtocol: "elevenlabs.scribe_realtime",
     models: [
       {
         model: "scribe_v2",

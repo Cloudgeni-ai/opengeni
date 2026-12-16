@@ -406,6 +406,18 @@ test("AC07/AC10: a root's active goal pauses through the real continuation path 
   ]);
   await runTurn(ctx, child.id, childModel);
   expect(await usage(ctx, root.id)).toMatchObject({ usedMicros: 300, status: "reached" });
+  // The finished child reported its result to the root at its turn end. This
+  // test is about the root's goal step, so that result is taken out of the
+  // way (a root turn for it would pause the goal itself, at its own stop).
+  expect(
+    (await listOutstandingSessionSystemUpdates(app.db, ctx.workspaceId, root.id)).map(
+      (update) => update.kind,
+    ),
+  ).toEqual(["child_terminal_result"]);
+  await shared.admin`update ${shared.admin(shared.schema)}.session_system_updates
+      set state = 'cancelled'
+      where session_id = ${root.id} and kind = 'child_terminal_result' and state = 'pending'`;
+  expect(await listOutstandingSessionSystemUpdates(app.db, ctx.workspaceId, root.id)).toEqual([]);
 
   const services = {
     db: app.db,
@@ -1192,3 +1204,100 @@ for (const leave of ["fenced", "overdue"] as const) {
     expect(timeline).toContain("turn.completed");
   });
 }
+
+test("between model calls, a database error in the credit check enters the database recovery lane and the retried attempt answers (bug a, the activity path both engines run)", async () => {
+  // A connection lost while the between-calls credit check reads (a Postgres
+  // restart or network cut) used to be wrapped as a budget stop: the turn
+  // completed with no answer and nothing retried it. The activity must
+  // instead hand the exact attempt to the workflow's database recovery lane
+  // (the Temporal session workflow and the Postgres session loop both drive
+  // it through failSessionAttempt), and the replacement attempt answers.
+  resetSessionUsageReceiptCustodyForTests();
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  await setLimit(ctx, session.id, 1_000_000);
+  const scripted = new ScriptedModel([
+    paidToolCall(`between-${session.id}`),
+    { inputTokens: 100, output: [assistantMessage("answered after recovery")] },
+    { inputTokens: 100, output: [assistantMessage("must never be requested")] },
+  ]);
+  const activities = createActivityTestHarness({
+    settings: settingsFor("priced"),
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime: scriptedRuntime(scripted),
+  });
+  const original = opengeniDb.checkSessionUsageLimitAdmission;
+  let failures = 0;
+  // Only the check between the first response and the next request fails.
+  const check = spyOn(opengeniDb, "checkSessionUsageLimitAdmission").mockImplementation(
+    async (db, input) => {
+      if (input.sessionId === session.id && scripted.calls === 1 && failures === 0) {
+        failures++;
+        throw connectionClosed();
+      }
+      return await original(db, input);
+    },
+  );
+  const attemptId = crypto.randomUUID();
+  let thrown: unknown;
+  let result: unknown;
+  try {
+    result = await activities.runAgentTurn({
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      trigger: { kind: "next" },
+    });
+  } catch (error) {
+    thrown = error;
+  } finally {
+    check.mockRestore();
+  }
+  expect(failures).toBe(1);
+  expect(scripted.calls).toBe(1);
+  // Not a budget stop that settles the turn with no answer.
+  expect(result).toBeUndefined();
+  expect((thrown as { type?: string } | undefined)?.type).toBe(
+    POST_CLAIM_DATABASE_RECOVERY_FAILURE_TYPE,
+  );
+  const stopped = (await events(ctx, session.id)).filter(
+    (event) =>
+      event.type === "turn.completed" &&
+      (event.payload as { segmentLimit?: string }).segmentLimit === "budget_exhausted",
+  );
+  expect(stopped).toHaveLength(0);
+  const detail = (thrown as { details?: unknown[] }).details?.[0];
+  const recovered = await activities.failSessionAttempt({
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: session.id,
+    attemptId,
+    workflowId: `session-${session.id}`,
+    retryDelayMs: 1_000,
+    postClaimDatabaseRecovery: detail as never,
+    trigger: { kind: "next" },
+    error: "post-claim database recovery",
+  });
+  expect((recovered as { action?: string }).action).toBe("recovering");
+  const retried = await activities.runAgentTurn({
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  expect(retried.status).toBe("idle");
+  // The kept first response is not replayed: exactly one more request.
+  expect(scripted.calls).toBe(2);
+  const timeline = await events(ctx, session.id);
+  expect(timeline.some((event) => event.type === "turn.failed")).toBe(false);
+  const completed = timeline.filter((event) => event.type === "turn.completed");
+  expect(completed).toHaveLength(1);
+  expect(JSON.stringify(completed[0]!.payload)).toContain("answered after recovery");
+});

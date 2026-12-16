@@ -291,6 +291,29 @@ describe("the lookup", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  test("a meeting chosen on a slow calendar gets no name, never another calendar's event", async () => {
+    const graph = connection({
+      providerDomain: "graph.microsoft.com",
+      grantedScopes: ["Calendars.Read"],
+    });
+    const title = await meetingCalendarTitle(
+      lookup({
+        timeoutMs: 50,
+        listConnections: async () => [connection(), graph],
+        // Google answers with an event under way; Outlook, where the chosen
+        // meeting is, doesn't answer in time.
+        fetch: ((url: string, init: RequestInit) =>
+          url.startsWith("https://graph.microsoft.com/")
+            ? new Promise((_resolve, reject) => {
+                init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+              })
+            : Promise.resolve(Response.json(googleBody))) as unknown as typeof fetch,
+      }).value,
+      { subjectId: owner, at, event: { provider: "microsoft", id: "chosen" } },
+    );
+    expect(title).toBeNull();
+  });
+
   test("both calendars are asked, and the nearest event wins", async () => {
     const graph = connection({
       providerDomain: "graph.microsoft.com",
@@ -507,6 +530,8 @@ describe("meetings about to start", () => {
           start: inMinutes(-3),
           end: inMinutes(27),
         },
+        // Started 10 minutes ago: someone who waits to join may still want it.
+        { ...base, ...link, id: "late", title: "Late", start: inMinutes(-10), end: inMinutes(20) },
         { ...base, ...link, id: "old", title: "Old", start: inMinutes(-20), end: inMinutes(10) },
         { ...base, ...link, id: "far", title: "Far", start: inMinutes(30), end: inMinutes(60) },
         {
@@ -542,6 +567,7 @@ describe("meetings about to start", () => {
       now,
     );
     expect(listed.map((meeting) => meeting.id)).toEqual([
+      "late",
       "running",
       "short",
       "accepted",
@@ -549,7 +575,7 @@ describe("meetings about to start", () => {
       "secret",
       "later",
     ]);
-    expect(listed[1]).toEqual({
+    expect(listed[2]).toEqual({
       id: "short",
       provider: "google",
       title: "Short",
@@ -610,8 +636,10 @@ describe("meetings about to start", () => {
       { subjectId: owner, now },
     );
     expect(none).toEqual({ calendar: "none", complete: true, meetings: [] });
+    expect(result).not.toHaveProperty("unread");
 
-    // One calendar failing leaves the others' meetings, and says the list may miss some.
+    // One calendar failing leaves the others' meetings, and says the list may
+    // miss some: that calendar's.
     const failing = await upcomingMeetings(
       {
         ...value,
@@ -623,7 +651,137 @@ describe("meetings about to start", () => {
       { subjectId: owner, now },
     );
     expect(failing.complete).toBe(false);
+    expect(failing.unread).toEqual([graph.id]);
     expect(failing.meetings.map((meeting) => meeting.title)).toEqual(["Weekly sync"]);
+  });
+
+  test("names each calendar not read, so a second account on the same service isn't mistaken for it", async () => {
+    const work = connection();
+    const personal = connection();
+    const result = await upcomingMeetings(
+      {
+        listConnections: async () => [work, personal],
+        credentialHeaders: async (target) => ({ Authorization: `Bearer ${target.id}` }),
+        fetch: (async (_url: string, init: RequestInit) =>
+          (init.headers as Record<string, string>).Authorization === `Bearer ${personal.id}`
+            ? new Response("busy", { status: 503 })
+            : Response.json({
+                items: [
+                  {
+                    id: "evt-1",
+                    summary: "Weekly sync",
+                    hangoutLink: "https://meet.google.com/abc-defg-hij",
+                    start: { dateTime: "2026-10-30T13:00:00Z" },
+                    end: { dateTime: "2026-10-30T13:30:00Z" },
+                  },
+                ],
+              })) as unknown as typeof fetch,
+        googleCalendarEnabled: true,
+      },
+      { subjectId: owner, now },
+    );
+    expect(result.complete).toBe(false);
+    expect(result.unread).toEqual([personal.id]);
+    expect(result.meetings.map((meeting) => [meeting.title, meeting.source])).toEqual([
+      ["Weekly sync", work.id],
+    ]);
+  });
+
+  test("a calendar with more events than one page is listed as far as read, and still unread", async () => {
+    const google = connection();
+    const graph = connection({
+      providerDomain: "graph.microsoft.com",
+      grantedScopes: ["Calendars.Read"],
+    });
+    const outlookPage = {
+      value: [
+        {
+          id: "evt-o",
+          subject: "Outlook sync",
+          isAllDay: false,
+          isCancelled: false,
+          showAs: "busy",
+          start: { dateTime: "2026-10-30T13:00:00.0000000" },
+          end: { dateTime: "2026-10-30T13:30:00.0000000" },
+          onlineMeeting: { joinUrl: "https://teams.microsoft.com/l/meetup-join/abc" },
+        },
+      ],
+      "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?$skip=25",
+    };
+    const read = (googleAnswer: () => Response) =>
+      upcomingMeetings(
+        {
+          listConnections: async () => [google, graph],
+          credentialHeaders: async () => ({ Authorization: "Bearer calendar-token" }),
+          fetch: (async (url: string) =>
+            url.startsWith("https://graph.microsoft.com/")
+              ? Response.json(outlookPage)
+              : googleAnswer()) as unknown as typeof fetch,
+          googleCalendarEnabled: true,
+        },
+        { subjectId: owner, now },
+      );
+    // Google fails, and Outlook has a second page: neither is a full read.
+    const failing = await read(() => new Response("busy", { status: 503 }));
+    expect(failing.complete).toBe(false);
+    expect(failing.unread).toEqual([google.id, graph.id]);
+    expect(failing.meetings.map((meeting) => [meeting.title, meeting.source])).toEqual([
+      ["Outlook sync", graph.id],
+    ]);
+    // Alone, a second page still makes the read incomplete; Google's too.
+    expect((await read(() => Response.json({ items: [] }))).unread).toEqual([graph.id]);
+    const googlePaged = await upcomingMeetings(
+      {
+        listConnections: async () => [google],
+        credentialHeaders: async () => ({ Authorization: "Bearer calendar-token" }),
+        fetch: (async () =>
+          Response.json({ items: [], nextPageToken: "page-2" })) as unknown as typeof fetch,
+        googleCalendarEnabled: true,
+      },
+      { subjectId: owner, now },
+    );
+    expect(googlePaged.unread).toEqual([google.id]);
+  });
+
+  test("at the time limit, the calendars read in time count and the slow one is unread", async () => {
+    const google = connection();
+    const graph = connection({
+      providerDomain: "graph.microsoft.com",
+      grantedScopes: ["Calendars.Read"],
+    });
+    const result = await upcomingMeetings(
+      {
+        listConnections: async () => [google, graph],
+        credentialHeaders: async () => ({ Authorization: "Bearer calendar-token" }),
+        fetch: ((url: string, init: RequestInit) =>
+          url.startsWith("https://graph.microsoft.com/")
+            ? new Promise((_resolve, reject) => {
+                init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+              })
+            : Promise.resolve(
+                Response.json({
+                  items: [
+                    {
+                      id: "evt-1",
+                      summary: "Weekly sync",
+                      hangoutLink: "https://meet.google.com/abc-defg-hij",
+                      start: { dateTime: "2026-10-30T13:00:00Z" },
+                      end: { dateTime: "2026-10-30T13:30:00Z" },
+                    },
+                  ],
+                }),
+              )) as unknown as typeof fetch,
+        googleCalendarEnabled: true,
+        timeoutMs: 50,
+      },
+      { subjectId: owner, now },
+    );
+    expect(result.calendar).toBe("connected");
+    expect(result.complete).toBe(false);
+    expect(result.unread).toEqual([graph.id]);
+    expect(result.meetings.map((meeting) => [meeting.title, meeting.source])).toEqual([
+      ["Weekly sync", google.id],
+    ]);
   });
 });
 

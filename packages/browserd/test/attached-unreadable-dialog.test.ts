@@ -40,6 +40,9 @@ class UnansweredTabBridge implements AttachedBrowserBridgeTransport {
   focusedWindow = 1;
   /** Called after the agent's tab switch, as a person clicking a tab then. */
   afterActivate: ((tabId: string) => void) | null = null;
+  /** A controller of another workspace also debugs the tabs, so the agent
+   * keeps Chrome's attachment when this one releases it. */
+  heldElsewhere = false;
   active = new Map<number, string>();
   private created = 0;
 
@@ -75,6 +78,7 @@ class UnansweredTabBridge implements AttachedBrowserBridgeTransport {
         this.attached.add(tabId);
         return { attached: true } as T;
       case "debugger.detach":
+        if (this.heldElsewhere) return { detached: false, heldElsewhere: true } as T;
         this.attached.delete(tabId);
         return { detached: true } as T;
       case "debugger.poll":
@@ -441,6 +445,34 @@ test("in a window not in front, another of its tabs is shown, never one Chrome u
     ]);
     expect(bridge.active.get(1)).toBe("7");
     expect(bridge.active.get(2)).toBe("5");
+  } finally {
+    await driver.close().catch(() => undefined);
+    connection.close();
+  }
+});
+
+test("a tab another workspace's controller also debugs is not hidden, since its dialog would stay", async () => {
+  const bridge = new UnansweredTabBridge([
+    { id: "7", windowId: 1 },
+    { id: "8", windowId: 1 },
+  ]);
+  bridge.heldElsewhere = true;
+  const { connection, driver } = attachedDriver(bridge);
+  try {
+    await failure(driver.observe("7"));
+    const error = await failure(driver.dispatch(dismiss(await driver.targetState("7"))));
+    expect(error).toMatchObject({
+      code: "tab_not_responding",
+      message: DIALOG_NOT_CANCELLABLE_MESSAGE,
+    });
+    // The person's tab stays in front; only the blank tab came and went.
+    expect(bridge.switches()).toEqual([
+      "tabs.create about:blank",
+      "debugger.detach 7",
+      "tabs.close 101",
+    ]);
+    expect(bridge.active.get(1)).toBe("7");
+    expect(bridge.blocked).toBe(true);
   } finally {
     await driver.close().catch(() => undefined);
     connection.close();

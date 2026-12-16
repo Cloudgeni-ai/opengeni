@@ -51,6 +51,10 @@ export class FakeBrowserWindow extends EventEmitter {
     return Promise.resolve();
   }
   setAlwaysOnTop(): void {}
+  contentProtected = false;
+  setContentProtection(on: boolean): void {
+    this.contentProtected = on;
+  }
   setVisibleOnAllWorkspaces(): void {}
   isDestroyed(): boolean {
     return this.destroyed;
@@ -91,6 +95,7 @@ export const electronStub = {
   clipboard: {},
   ClipboardItem: FakeClipboardItem,
   contextBridge: { exposeInMainWorld: (_key: string, _api: unknown): void => {} },
+  desktopCapturer: { getSources: async (): Promise<unknown[]> => [] },
   globalShortcut: {},
   ipcMain: new EventEmitter(),
   ipcRenderer: new EventEmitter(),

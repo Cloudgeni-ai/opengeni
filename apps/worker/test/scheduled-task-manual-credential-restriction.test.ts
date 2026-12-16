@@ -92,6 +92,12 @@ describe("scheduled manual caller ceiling forwarding", () => {
       triggerType: "scheduled",
     });
     expect(scheduledTaskRunExecutionPolicy(ordinaryPolicy, scheduled)).toBe(ordinaryPolicy);
+    expect(
+      scheduledTaskDispatchInput(
+        { ...scope, triggerType: "scheduled", clockRevision: 4 },
+        "scheduled-producer",
+      ),
+    ).toEqual({ ...scheduled, clockRevision: 4 });
     expect(scheduledTaskRunExecutionPolicy(ordinaryPolicy, manualInput)).toBe(ordinaryPolicy);
   });
 
@@ -414,6 +420,20 @@ describe("worker scheduled occurrence credential restriction acceptance", () => 
     expect(() =>
       scheduledSessionExecutionPolicyMetadata({ credentialRestriction: "developer_setup" }),
     ).toThrow();
+  });
+
+  test("an unavailable personal subscription never starts a paid scheduled turn", async () => {
+    await acceptanceFixture(
+      { admissionDenial: "subscription_unavailable" },
+      async ({ dispatch, acceptedOrNull }) => {
+        expect(await dispatch()).toMatchObject({
+          action: "blocked",
+          reason: "scheduled_model_unavailable",
+          refusal: { version: 1, reason: "scheduled_model_unavailable", retryable: false },
+        });
+        expect(acceptedOrNull()).toBeNull();
+      },
+    );
   });
 
   test("a denied organization's occurrence is skipped before any chat or turn starts", async () => {

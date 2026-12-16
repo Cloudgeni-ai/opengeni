@@ -1,8 +1,15 @@
-export const SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS = 5 * 60_000;
-export const SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS = 5 * 60_000;
-export const SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS = 65 * 60_000;
+// Shared with the Postgres orchestrator's step policies.
+export {
+  SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
+  SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS,
+  SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
+  SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS,
+} from "@opengeni/core/workflow-activity-options";
+import {
+  SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
+  SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS,
+} from "@opengeni/core/workflow-activity-options";
 export const SANDBOX_DRAIN_SETTLEMENT_MARGIN_MS = 60_000;
-export const SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS = 20_000;
 export const SANDBOX_REAPER_ACTIVITY_HEARTBEAT_INTERVAL_MS = 5_000;
 // Backoff between FULL drain snapshot attempts after a settled failure of the
 // same lease epoch: 30 s, doubling, capped at 10 min. Retries that only find an

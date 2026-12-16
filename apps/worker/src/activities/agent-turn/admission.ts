@@ -503,9 +503,12 @@ export async function ensureRunAllowedBetweenModelCalls(input: {
       input.ownSubscription,
     );
   } catch (limitError) {
-    // An unreadable usage state blocks the request as an infrastructure
-    // failure; it is never presented as a credit or usage-limit stop.
-    if (limitError instanceof SessionUsageLimitUnavailableError) throw limitError;
+    // Only an actual refusal is a budget stop. An unreadable usage state, a
+    // lost database connection or any other failure of the checks themselves
+    // is an infrastructure failure: it surfaces unchanged so the database
+    // recovery lane retries the turn, and is never presented as a credit or
+    // usage-limit stop that would settle the turn with no answer.
+    if (!isAdmissionRefusal(limitError)) throw limitError;
     let serializedRunState: string | null = null;
     try {
       serializedRunState = input.serializedRunState?.() ?? null;
@@ -519,6 +522,15 @@ export async function ensureRunAllowedBetweenModelCalls(input: {
       limitError instanceof SessionUsageLimitReachedError ? limitError.refusal : null,
     );
   }
+}
+
+function isAdmissionRefusal(error: unknown): boolean {
+  return (
+    error instanceof AllowanceExhaustedError ||
+    error instanceof SessionUsageLimitReachedError ||
+    error instanceof TurnAdmissionRefusedError ||
+    error instanceof HostEntitlementDeniedError
+  );
 }
 
 // Exported for unit testing the external-billing bypass (codex-billing.test.ts); not

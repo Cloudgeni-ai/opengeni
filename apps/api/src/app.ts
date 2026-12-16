@@ -224,6 +224,7 @@ import {
   missingPermissionHttpError,
   sessionMissingHttpError,
   scheduledTaskTargetAccessHttpError,
+  scheduledTaskSyncHttpError,
   sessionUsageLimitHttpError,
   workspaceControlBusyHttpError,
 } from "./http/api-error";
@@ -428,6 +429,7 @@ import { registerSecretRedactionRoutes } from "./routes/secret-redactions";
 import { registerOrganizationIntegrationPolicyRoutes } from "./routes/organization-integration-policy";
 import { registerOrganizationConnectorRoutes } from "./routes/organization-connectors";
 import { registerSuperGrokRoutes } from "./routes/supergrok";
+import { registerAntigravityRoutes } from "./routes/antigravity";
 import { registerConnectionRoutes } from "./routes/connections";
 import { registerNangoRoutes } from "./routes/nango";
 import { registerWorkspaceModelKeyPriceRoutes } from "./routes/workspace-model-key-prices";
@@ -577,6 +579,7 @@ import { registerTeamsBotRoutes } from "./integrations/teams-bot";
 import { registerSlackInteractionRoutes } from "./integrations/slack-interactions";
 import { resolveSignedStateSecret } from "./signed-state-secret";
 import { githubAppBoundReader } from "./github-access";
+import { createMessageNamedRepositoryResolver } from "./message-named-repositories";
 
 export { allowedCorsOrigin } from "./http/cors";
 
@@ -913,6 +916,11 @@ export function createAppComposition(
         : deps.decisions,
     ...(sandboxClient ? { sandboxClient } : {}),
     resumeBoxById,
+    // Repositories a person's message names are attached with it.
+    messageRepositories:
+      deps.messageRepositories !== undefined
+        ? deps.messageRepositories
+        : createMessageNamedRepositoryResolver(() => routeDeps),
   };
   // Every readiness check (routes, Opengeni's own tools, app sync, an admin's
   // resume) reads the GitHub App as the GitHub integration page does.
@@ -1889,6 +1897,9 @@ export function createAppComposition(
             settings: deps.settings,
             ...(catalogSettings ? { catalogSettings } : {}),
             objectStorage: routeDeps.objectStorage,
+            liveTranscriptionOrigins: [...speechToText.registry.values()].flatMap(
+              (provider) => provider.liveOrigins ?? [],
+            ),
           }),
         );
       consoleContentSecurity = { expiresAt: now + 60_000, value };
@@ -2083,6 +2094,10 @@ export function createAppComposition(
       ClientConfig.parse({
         deploymentRevision: deps.settings.deploymentRevision,
         claudeSubscriptionEnabled: deps.settings.claudeSubscriptionEnabled,
+        ...(deps.settings.antigravitySubscriptionEnabled &&
+        deps.settings.productAccessMode === "managed"
+          ? { antigravitySubscriptionEnabled: true }
+          : {}),
         ...(deps.settings.claudeCodeApiKeyEnabled ? { claudeCodeApiKeyEnabled: true } : {}),
         ...(azureOpenAIDeploymentIdentityAvailable(deps.settings)
           ? { azureOpenAIDeploymentIdentity: true }
@@ -3197,6 +3212,7 @@ export function createAppComposition(
   registerOrganizationConnectorRoutes(app, routeDeps);
   registerModelConnectionAccessRoutes(app, routeDeps);
   registerSuperGrokRoutes(app, routeDeps);
+  registerAntigravityRoutes(app, routeDeps);
   registerClaudeSubscriptionAccountRoutes(app, routeDeps);
   registerSubscriptionUsagePoolRoutes(app, routeDeps);
   registerTranscriptionRoutes(app, routeDeps);
@@ -3266,6 +3282,7 @@ export function createAppComposition(
             workspaceControlBusyHttpError(rawError) ??
             regionRestrictedHttpError(rawError) ??
             scheduledTaskTargetAccessHttpError(rawError) ??
+            scheduledTaskSyncHttpError(rawError) ??
             agentConfigHttpError(rawError) ??
             modelUnavailableHttpError(rawError) ??
             modelPolicyRefusedHttpError(rawError) ??
@@ -3894,9 +3911,11 @@ function boundedCorrelationId(value: string | undefined): string | null {
   return value;
 }
 
-type ReadinessCheckName = "db" | "nats" | "temporal";
 type ReadinessCheck = () => Promise<void> | void;
-type ReadinessChecks = Record<ReadinessCheckName, ReadinessCheck>;
+// `temporal` is absent only in Postgres-only mode, `orchestrator` present only
+// when the Postgres orchestrator runs: default-mode output is unchanged.
+type ReadinessChecks = Record<"db" | "nats", ReadinessCheck> &
+  Partial<Record<"temporal" | "orchestrator", ReadinessCheck>>;
 type ReadinessCheckResult = { ok: boolean; error?: string };
 
 function readinessChecks(deps: AppDependencies): ReadinessChecks {
@@ -3920,12 +3939,26 @@ function readinessChecks(deps: AppDependencies): ReadinessChecks {
         }
       }
     },
-    temporal:
-      deps.readinessChecks?.temporal ??
-      deps.workflowClient.check ??
-      (() => {
-        throw new Error("Temporal readiness check unavailable");
-      }),
+    ...readinessWorkflowChecks(deps),
+  };
+}
+
+function readinessWorkflowChecks(
+  deps: AppDependencies,
+): Partial<Record<"temporal" | "orchestrator", ReadinessCheck>> {
+  const client = deps.workflowClient;
+  const unavailable = () => {
+    throw new Error("Temporal readiness check unavailable");
+  };
+  if (!client.orchestratorCheck) {
+    return { temporal: deps.readinessChecks?.temporal ?? client.check ?? unavailable };
+  }
+  // The Postgres orchestrator runs: report it on its own, and Temporal only
+  // when this process uses Temporal.
+  const temporal = deps.readinessChecks?.temporal ?? client.temporalCheck;
+  return {
+    ...(temporal ? { temporal } : {}),
+    orchestrator: client.orchestratorCheck,
   };
 }
 
@@ -4044,6 +4077,14 @@ const routeLabelPatterns: Array<{
     pattern:
       /^\/v1\/organizations\/[^/]+\/codex\/accounts\/[^/]+(?:\/(activate|allocator|extra-credits))?$/,
     label: "/v1/organizations/:organizationId/codex/accounts/:accountId",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/antigravity\/(accounts|connect\/(?:start|complete))$/,
+    label: (match) => `/v1/workspaces/:workspaceId/antigravity/${match[1]}`,
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/antigravity\/accounts\/[^/]+$/,
+    label: "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
   },
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/supergrok\/connect\/(start|poll)$/,

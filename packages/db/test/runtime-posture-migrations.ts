@@ -24,6 +24,8 @@ export interface RuntimePostureTableCounts {
   readOnly?: number;
   /** SELECT and UPDATE. */
   readUpdate?: number;
+  /** SELECT, UPDATE and DELETE (an operator inserts). */
+  readUpdateDelete?: number;
   /** SELECT and INSERT. */
   readInsert?: number;
   /** SELECT, INSERT and UPDATE. */
@@ -53,6 +55,7 @@ const PRIVILEGE_CLASSES = [
   "fullDml",
   "readOnly",
   "readUpdate",
+  "readUpdateDelete",
   "readInsert",
   "readInsertUpdate",
   "protectedNoDml",

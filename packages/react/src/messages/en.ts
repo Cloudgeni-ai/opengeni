@@ -87,6 +87,7 @@ export const englishMessages = {
   "artifacts.artifactChrome.itMayHaveBeenRemoved":
     "It may have been removed, or you may not have access.",
   "artifacts.artifactChrome.live": "Live",
+  "artifacts.artifactChrome.liveOffline": "Offline",
   "artifacts.artifactChrome.liveReconnecting": "Reconnecting",
   "artifacts.artifactChrome.liveUpdating": "Updating",
   "artifacts.artifactChrome.loadingSite": "Loading app…",
@@ -2441,8 +2442,14 @@ export const englishMessages = {
     "This session is tied to a provider that has no capacity right now. It continues automatically when an account is available.",
   "lib.transientRetry.actionMayNotHaveGoneThrough":
     "{product} is updating, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.actionOffline":
+    "You're offline, so that may not have gone through. Try again once you're back online.",
+  "lib.transientRetry.actionUnreachable":
+    "Couldn't reach {product}, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.offline": "You're offline. We'll reconnect when you're back online.",
   "lib.transientRetry.opengeniIsUpdatingWeLl":
     "{product} is updating. We'll reconnect automatically.",
+  "lib.transientRetry.reconnecting": "Reconnecting…",
   "list.loading": "Loading {label}",
   "loadFailure.didNotLoad": "This didn't load. Check your connection, then reload.",
   "loadFailure.partDidNotLoad": "This part didn't load.",
@@ -2903,7 +2910,7 @@ export const englishMessages = {
   "meetings.detailPage.theAudioIsOnThe":
     "The rest of the audio is on the device that recorded it. If it's still recording, the transcript starts when it stops. If not, open Opengeni on that device to finish the upload.",
   "meetings.detailPage.theAudioWasDeletedOn":
-    "The audio was deleted on {formatAbsoluteTime}, as this workspace's retention setting says. The transcript stays.",
+    "The audio was deleted on {formatAbsoluteTime}. The transcript stays.",
   "meetings.detailPage.their": "their",
   "meetings.detailPage.theNewVersionReplacesThis":
     "The new version replaces this one when it's ready.",
@@ -3313,6 +3320,23 @@ export const englishMessages = {
   "meetings.recordings.unknownSpeaker": "Unknown speaker",
   /** A new recording's title until someone names it: "Meeting, Oct 23, 14:05". */
   "meetings.recordings.defaultTitle": "Meeting, {date}, {time}",
+  /** The window or screen's label: "Add a screenshot of Safari: Pricing". */
+  "meetings.screenPicker.addScreenshotOf": "Add a screenshot of {name}",
+  /** {product} is the app's name. */
+  "meetings.screenPicker.allowScreenRecording":
+    "Allow Screen Recording so {product} can show your windows and screens.",
+  "meetings.screenPicker.cancel": "Cancel",
+  "meetings.screenPicker.chooseFile": "Choose a file…",
+  "meetings.screenPicker.couldntList": "Couldn't list your windows and screens.",
+  "meetings.screenPicker.description":
+    "Click a window or screen to add a screenshot of it to the meeting at this moment.",
+  "meetings.screenPicker.gone": "That window or screen is gone. Pick another one.",
+  "meetings.screenPicker.loading": "Finding your windows and screens…",
+  "meetings.screenPicker.noWindows": "No other app's windows are open.",
+  "meetings.screenPicker.screens": "Screens",
+  "meetings.screenPicker.title": "Add an image",
+  "meetings.screenPicker.tryAgain": "Try again",
+  "meetings.screenPicker.windows": "Windows",
   "meetings.screenshots.addedAt": "Screenshot added to the meeting at {time}",
   "meetings.screenshots.allow": "Allow",
   "meetings.screenshots.allowAccessibility":
@@ -3595,6 +3619,7 @@ export const englishMessages = {
     "Conversation history compacted · ~{before} → ~{after} estimated history tokens",
   "messageTimeline.copyAnswer": "Copy answer",
   "messageTimeline.copyMessage": "Copy message",
+  "messageTimeline.attachedRepository": "Attached {repository}",
   "messageTimeline.couldnTLoadLaterActivity": "Couldn’t load later activity. {message}",
   "messageTimeline.couldnTStart": "Couldn't start",
   "messageTimeline.details": "Details",
@@ -3716,6 +3741,7 @@ export const englishMessages = {
   "modelPickerModel.billedToTheOrganizationProvider": "Billed to the organization provider account",
   "modelPickerModel.billedToTheWorkspaceProvider": "Billed to the workspace provider account",
   "modelPickerModel.chatgptCodexPlan": "ChatGPT / Codex plan",
+  "modelPickerModel.antigravityPlan": "Google Antigravity plan",
   "modelPickerModel.claudePlan": "Claude plan",
   "modelPickerModel.codexOnlySession": "Codex-only session",
   "modelPickerModel.connectAModel": "Connect a model",
@@ -3755,10 +3781,13 @@ export const englishMessages = {
   "modelPolicy.billedToTheWorkspaceProvider": "Billed to the workspace provider account",
   "modelPolicy.billedToTheWorkspaceVercel": "Billed to the workspace Vercel account",
   "modelPolicy.blockedByWorkspacePolicy": "Blocked by workspace policy",
+  "modelPolicy.antigravitySubscriptionExternalBilling":
+    "Google Antigravity subscription · external billing",
   "modelPolicy.claudeSubscription": "Claude",
   "modelPolicy.claudeSubscriptionExternalBilling": "Claude subscription · external billing",
   "modelPolicy.codex": "Codex",
   "modelPolicy.codexSubscriptionExternalBilling": "Codex subscription · external billing",
+  "modelPolicy.connectedAntigravitySubscription": "Your Google Antigravity subscription",
   "modelPolicy.connectedClaudeSubscription": "Connected Claude subscription",
   "modelPolicy.connectedCodexSubscription": "Connected Codex subscription",
   "modelPolicy.connectedSupergrokSubscription": "Connected SuperGrok subscription",
@@ -5226,6 +5255,10 @@ export const englishMessages = {
   "sessionChrome.moveQueuedPromptIndexUp": "Move queued prompt {index} up",
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
+  "sessionChrome.needsYouAnswer": "Needs your answer",
+  "sessionChrome.needsYouApproval": "Needs your approval",
+  "sessionChrome.needsYouMore": "{title} (+{count} more)",
+  "sessionChrome.needsYouLabel": "{label}: {title}",
   "sessionChrome.noAgentDetails": "No agent details.",
   "sessionChrome.noConnectedPlanIncludesThisGoalModel":
     "No connected account's plan includes this goal's model. Choose another model or account, then resume.",

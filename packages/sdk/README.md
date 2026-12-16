@@ -1560,12 +1560,40 @@ and list the others in `together` (`{ turnId, expectedTurnVersion }`). They keep
 their queue order and the agent reads them together, with no extra
 interruption; any that already left the queue are skipped.
 
+To add information to the work in progress without replacing it (a service
+posting a new PR comment or work-item update into a review that is already
+running), send with `steerMessage(..., { delivery: "add_or_send" })`. It needs
+only Send's permission and is accepted as a Send: the running turn reads it at
+its next model step, after the step in flight finishes, and keeps going with
+its pending approvals and questions untouched. Nothing is cut short. The
+response's `turn` is the message's own turn. When the running turn reads it,
+that turn ends `superseded` with `targetTurnId` (also in
+`turn.metadata.addToTurnId`) naming the running turn, whose answer covers the
+message, so follow that turn instead. Otherwise it runs as its own turn like
+a Send, except that it never steers and never replaces a wait: when nothing is
+running, when the running turn was started by someone else or with other
+settings, when the message brings its own resources, when other messages are
+already waiting ahead of it, or when the running turn ends before its next
+model step. Servers older than this option refuse it (422 naming `delivery`,
+or 404 for a caller without Steer permission); send the message with
+`sendMessage` then.
+
 ```ts
 // Queue (default): stacks behind the running turn.
 await client.sendMessage(workspaceId, sessionId, {
   text: "Also check the nginx config",
   clientEventId: crypto.randomUUID(),
 });
+
+// Add: the running turn reads it at its next step and keeps going.
+const added = await client.steerMessage(
+  workspaceId,
+  sessionId,
+  { text: "New review comment on line 42", clientEventId: crypto.randomUUID() },
+  { delivery: "add_or_send" },
+);
+// If `added.turn` ends `superseded` with a `targetTurnId`, its answer is
+// that turn's; otherwise it ran as its own turn.
 
 // Steer: send + promote to the queue front; read within seconds.
 const steered = await client.steerMessage(workspaceId, sessionId, {

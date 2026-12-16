@@ -604,12 +604,24 @@ const config = defineConfig({
               priority: 21,
             },
             {
+              // Add a card: the chat's row, failed-turn banner and dialog,
+              // all loaded on demand, and the Console's Billing page offer
+              // it. Left to entry-aware grouping the button sat in a chat
+              // chunk, and the Console pages downloaded the chat (about
+              // 3 MB). A leaf of its own keeps the button, and the card glyph
+              // it draws, off a chat opened directly.
+              name: "add-card",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/](?:add-card-button|card-verification-row)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
               // Model marks: the chat's composer and timeline draw them, and so
               // does the Console's Usage page (which models credits cover).
               // Left to the session group they sat in a chat chunk, and the
               // Usage and Members pages downloaded the chat (about 1.5 MB).
               name: "model-marks",
-              test: /packages[\\/]react[\\/]src[\\/](?:app[\\/]components[\\/]model-identity\.tsx|components[\\/](?:model-mark|claude-mark|grok-mark)\.tsx|model-mark-paths\.ts)$/,
+              test: /packages[\\/]react[\\/]src[\\/](?:app[\\/]components[\\/]model-identity\.tsx|components[\\/](?:model-mark|claude-mark|gemini-mark|grok-mark)\.tsx|model-mark-paths\.ts)$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -1029,6 +1041,15 @@ const config = defineConfig({
     // that allowance grew by 8 KB.
     // Main alone then measured 194,934 unused bytes for those pages, over
     // its own 176 KB; this branch measured 193,338, so it grew to 192 KB.
+    // On 14 Dec 2026 (#8959) the shared access list and role select learned
+    // that your own row can be yours to change (self-addressed confirm, the
+    // row's lock covering Reset and Custom permissions). The API keys and
+    // Members and Usage pages load those primitives but don't render them:
+    // 137 and 662 bytes over, so both allowances grew by 8 KB.
+    // The workbench's split panes (#8962) then reshuffled the settings
+    // group's entry-aware merge so a 1.3 KB settings hook
+    // (use-focus-on-navigation) shares the chunk with line-tabs, which
+    // People loads; that stays within the same 200 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1058,7 +1079,7 @@ const config = defineConfig({
         {
           name: "Console API keys opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-          allowanceBytes: 240 * 1024,
+          allowanceBytes: 248 * 1024,
         },
         {
           name: "Console session opened directly",
@@ -1068,12 +1089,14 @@ const config = defineConfig({
         {
           name: "Console agent opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-          allowanceBytes: 164 * 1024,
+          // Raised from 164 KiB: the model picker's shared modules, which this page loads
+          // without using, name the Google Antigravity subscription (about 600 bytes).
+          allowanceBytes: 165 * 1024,
         },
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 192 * 1024,
+          allowanceBytes: 200 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,

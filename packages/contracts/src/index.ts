@@ -43,6 +43,7 @@ import { CONNECTION_LABEL_MAX_LENGTH } from "./connection-account-label";
 import { SessionAvatar, SessionDescription } from "./bots";
 import { secretValue } from "./secret-value";
 export * from "./session-target";
+export * from "./github-repository-reference";
 export * from "./session-links";
 export {
   SESSION_ACTIVITIES,
@@ -195,6 +196,7 @@ import { OrganizationApiKeyPreset } from "./api-key-presets";
 import { OrganizationAccessPolicy, OrganizationWorkspaceScope } from "./organization-access";
 export * from "./organization-access";
 export * from "./api-key-delegation";
+export * from "./workspace-member-management";
 import { ScopedKnowledgeScope } from "./scoped-knowledge";
 export { siteSessionPath, SiteSessionPathError } from "./site-session-http";
 import {
@@ -434,9 +436,9 @@ export {
 // `packages/sdk/test/contract-parity.test.ts`. Every member is ADDITIVE AT THE
 // END (the parity test pins positions): the original four, then the six cloud
 // backends, then `selfhosted` (bring-your-own-compute — a user's own machine
-// enrolled as a first-class sandbox), then `opensandbox` (an optional
-// Kubernetes-native provisioned sandbox provider), then `compute` (Opengeni's
-// own microVM sandboxes; every box runs the Connected Machine agent).
+// enrolled as a first-class sandbox), then `opensandbox` (RETIRED: see
+// RETIRED_SANDBOX_BACKENDS), then `compute` (Opengeni's own microVM sandboxes;
+// every box runs the Connected Machine agent).
 export const SandboxBackend = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "docker",
@@ -455,6 +457,24 @@ export const SandboxBackend = /* @__PURE__ */ defineSchema(() =>
   ]),
 );
 export type SandboxBackend = z.infer<typeof SandboxBackend>;
+
+/**
+ * Backends Opengeni no longer runs. The value stays in `SandboxBackend` only so
+ * stored sessions, turns, schedules and sandbox leases that name it still
+ * parse and list. Nothing creates a box on a retired backend: a deployment may
+ * not select one, a create request may not choose one, and every stored route
+ * that names one continues on the deployment's current backend. A box such a
+ * route left behind is unreachable, so it is treated as lost and the chat's
+ * saved /workspace is restored through the ordinary sandbox recovery path.
+ */
+export const RETIRED_SANDBOX_BACKENDS = ["opensandbox"] as const;
+export type RetiredSandboxBackend = (typeof RETIRED_SANDBOX_BACKENDS)[number];
+/** A backend a deployment can still run. */
+export type ActiveSandboxBackend = Exclude<SandboxBackend, RetiredSandboxBackend>;
+
+export function isRetiredSandboxBackend(backend: unknown): backend is RetiredSandboxBackend {
+  return (RETIRED_SANDBOX_BACKENDS as readonly unknown[]).includes(backend);
+}
 
 // Opengeni-owned identity carried beside the provider's opaque SDK envelope.
 // Provider serializers intentionally use different keys (`sandboxId`,
@@ -898,11 +918,10 @@ export const CAPABILITY_DESCRIPTORS: Record<SandboxBackend, CapabilityDescriptor
     persistable: false,
     supportsRunAs: false,
   },
-  // Optional Kubernetes-native provisioned sandbox through OpenSandbox.
-  // Desktop-class when the box image includes ttyd/browserd/Xvfb: PTY over ttyd,
-  // noVNC and browserd over signed URI-mode ingress. Opengeni owns persistence
-  // through its portable tar checkpoint path in object storage; native
-  // OpenSandbox pause/resume and snapshots are deliberately not used.
+  // RETIRED (see RETIRED_SANDBOX_BACKENDS). Kept only to describe stored rows
+  // that still name it: its boxes were desktop-class and persisted /workspace
+  // as portable tar archives in object storage, which any current backend
+  // restores. No deployment runs it.
   opensandbox: {
     backend: "opensandbox",
     backendId: "opensandbox",
@@ -3402,13 +3421,13 @@ export function organizationModelCompactionThreshold(
 export const WorkspaceBusySend = /* @__PURE__ */ defineSchema(() => z.enum(["queue", "steer"]));
 export type WorkspaceBusySend = z.infer<typeof WorkspaceBusySend>;
 
-/** The workspace's busy-Send preference; absent or invalid is `queue`. */
+/** The workspace's busy-Send preference; absent or invalid is `steer`. */
 export function resolveWorkspaceBusySend(settings: unknown): WorkspaceBusySend {
   const value =
     settings !== null && typeof settings === "object"
       ? (settings as { busySend?: unknown }).busySend
       : undefined;
-  return value === "steer" ? "steer" : "queue";
+  return value === "queue" ? "queue" : "steer";
 }
 
 /** Realtime voice models a voice conversation can run on. */
@@ -4648,7 +4667,8 @@ export const TurnInitiatorContext = /* @__PURE__ */ defineSchema(() =>
 );
 export type TurnInitiatorContext = z.infer<typeof TurnInitiatorContext>;
 
-const reservedServiceTurnInitiatorContextKeys = new Set([
+/** Initiator context keys only Opengeni writes; they carry provenance and authority. */
+export const reservedServiceTurnInitiatorContextKeys: ReadonlySet<string> = new Set([
   "backfill",
   "credentialRestriction",
   "label",
@@ -7610,6 +7630,17 @@ export type GitHubAppApiPort = {
     page: number;
     limit: number;
   }) => Promise<GitHubAppRepositoryBranchPage>;
+  /**
+   * The longest of `candidates` that is a branch of one exact repository, or
+   * null when none is. Same credential rules as `listRepositoryBranches`.
+   */
+  findRepositoryBranch?: (input: {
+    installationId: number;
+    repositoryId: number;
+    candidates: readonly string[];
+    /** Aborted when the caller stops waiting (a message send's time limit). */
+    signal?: AbortSignal | undefined;
+  }) => Promise<string | null>;
   /**
    * Where the App sends its webhooks (null when it has no webhook URL) and the
    * webhook events it is subscribed to. Read when a workspace adds a GitHub
@@ -11507,6 +11538,12 @@ export function renderTimelineAnnotationsForModel(
 export const MODEL_CONTEXT_LABEL = "[Application context attached to this user message]" as const;
 export const SESSION_GOAL_CONTEXT_LABEL =
   "[Session goal frozen when this turn was accepted]" as const;
+/**
+ * Marks the user-role checkpoint item a context compaction writes in place of
+ * the history it summarized. It is the agent's own summary of earlier work,
+ * never words the person said.
+ */
+export const COMPACTION_SUMMARY_MARKER = "opengeni_context_summary" as const;
 
 const MODEL_CONTEXT_WEEKDAYS = [
   "Sunday",
@@ -11999,6 +12036,26 @@ export const SessionPromptDelivery = /* @__PURE__ */ defineSchema(() =>
   z.enum(["send", "steer", "steer_or_send"]),
 );
 export type SessionPromptDelivery = z.infer<typeof SessionPromptDelivery>;
+
+/**
+ * Deliveries the Steer route accepts. Besides Steer's own two, `add_or_send`
+ * adds the message to the running turn without replacing it: the message is
+ * accepted as an ordinary queued Send (same permission, same receipt action)
+ * that the running turn reads at its next model step, after the step in
+ * flight finishes. The running turn keeps going, with its pending approvals
+ * and questions untouched. The response's `turn` is the message's own turn:
+ * when the running turn reads it, that turn ends `superseded` with
+ * `targetTurnId` naming the running turn (and `metadata.delivery: "add"`,
+ * `metadata.addToTurnId`); when the running turn ends first, the message runs
+ * as its own next turn, exactly like a Send. With no running turn, or when
+ * the running turn was started by someone else or with other settings,
+ * resources or authority, it is an ordinary Send. It never steers, resumes a
+ * paused chat or takes over a wait.
+ */
+export const SteerSessionMessageDelivery = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["steer", "steer_or_send", "add_or_send"]),
+);
+export type SteerSessionMessageDelivery = z.infer<typeof SteerSessionMessageDelivery>;
 
 /**
  * Submit one exact established-session draft. Content is repeated only as an
@@ -12514,7 +12571,7 @@ export const ChildWaitingCapacityPayload = /* @__PURE__ */ defineSchema(() =>
       type: z.literal("child_waiting_capacity"),
       childSessionId: primitives.uuid,
       childTurnId: primitives.uuid,
-      provider: z.enum(["codex", "xai", "claude", "api_key"]),
+      provider: z.enum(["codex", "xai", "claude", "antigravity", "api_key"]),
       nextCheckAt: primitives.nullableString,
       /** When capacity is expected back; null when nothing says. Absent from older rows. */
       resetsAt: primitives.nullableString.optional(),
@@ -14079,7 +14136,69 @@ export const ScheduledTaskAction = /* @__PURE__ */ /* @__PURE__ */ defineSchema(
 );
 export type ScheduledTaskAction = z.infer<typeof ScheduledTaskAction>;
 
-export const ScheduledTaskScheduleSpec = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
+/**
+ * Day-of-month fields callers send for a monthly schedule. No schedule runs on
+ * a day of the month yet: neither the Temporal spec nor the Postgres
+ * orchestrator reads one, so an unknown key would be dropped and the schedule
+ * would run every day. A value that restricts the days is refused; one that
+ * means every day (null, an empty list, "*", or all of 1 to 31 as numbers or
+ * Temporal ranges) is what the schedule does anyway, so it is still accepted.
+ */
+const SCHEDULE_DAY_OF_MONTH_FIELDS = ["daysOfMonth", "dayOfMonth"] as const;
+
+/** Whether a day-of-month value means every day: no restriction at all. */
+function everyDayOfMonth(days: unknown): boolean {
+  if (days === null || days === "*") return true;
+  const items = Array.isArray(days) ? days : [days];
+  if (items.length === 0) return true;
+  const covered = new Set<number>();
+  for (const item of items) {
+    const range =
+      typeof item === "number"
+        ? { start: item, end: item, step: 1 }
+        : item && typeof item === "object"
+          ? (item as { start?: unknown; end?: unknown; step?: unknown })
+          : null;
+    const start = range?.start;
+    const end = range?.end ?? start;
+    // Temporal reads a step below 1 (or none) as 1.
+    const step =
+      range?.step === undefined || (Number.isInteger(range.step) && (range.step as number) < 1)
+        ? 1
+        : range.step;
+    // Only a plain, in-range value can mean every day; anything else is refused.
+    if (
+      ![start, end, step].every(Number.isInteger) ||
+      (start as number) < 1 ||
+      (end as number) < (start as number) ||
+      (end as number) > 31 ||
+      (step as number) < 1
+    )
+      return false;
+    for (let day = start as number; day <= (end as number); day += step as number) covered.add(day);
+  }
+  for (let day = 1; day <= 31; day += 1) if (!covered.has(day)) return false;
+  return true;
+}
+
+function refuseScheduleDayOfMonth(value: unknown, context: z.RefinementCtx): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  for (const field of SCHEDULE_DAY_OF_MONTH_FIELDS) {
+    const days: unknown = (value as Record<string, unknown>)[field];
+    if (days === undefined || everyDayOfMonth(days)) continue;
+    context.addIssue({
+      code: "custom",
+      path: [field],
+      message: `Schedules can't run on days of the month yet, so ${field} can't be saved. Use daysOfWeek for a weekly schedule, or an interval.`,
+      // Not fatal: inside a union (the create request) the branch the caller
+      // meant is still the one reported, with this message.
+      continue: true,
+    });
+  }
+  return value;
+}
+
+const ScheduledTaskScheduleSpecShapes = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("type", [
     z.object({ type: z.literal("manual") }).strict(),
     z.object({
@@ -14107,7 +14226,20 @@ export const ScheduledTaskScheduleSpec = /* @__PURE__ */ /* @__PURE__ */ defineS
     }),
   ]),
 );
+
+/**
+ * When an automation runs. Read as the shapes above; a day of the month is
+ * refused with a clear issue instead of being dropped (see
+ * SCHEDULE_DAY_OF_MONTH_FIELDS). The published JSON Schema is the shapes'.
+ */
+export const ScheduledTaskScheduleSpec = /* @__PURE__ */ defineSchema(() =>
+  z.preprocess<unknown, typeof ScheduledTaskScheduleSpecShapes, ScheduledTaskScheduleSpecInput>(
+    refuseScheduleDayOfMonth,
+    ScheduledTaskScheduleSpecShapes,
+  ),
+);
 export type ScheduledTaskScheduleSpec = z.infer<typeof ScheduledTaskScheduleSpec>;
+type ScheduledTaskScheduleSpecInput = z.input<typeof ScheduledTaskScheduleSpecShapes>;
 
 export const IncidentTelemetryExecutionClass = /* @__PURE__ */ defineSchema(() =>
   z.literal("incident_telemetry"),
@@ -19045,6 +19177,10 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "sandbox.operation.completed",
     "sandbox.operation.failed",
     "sandbox.recovery.selected",
+    // A tool was refused because the organization has no verified card: the
+    // chat shows Add a card at that step, also when it is opened again later
+    // ({toolName}).
+    "sandbox.card_required",
     "session.command.backgrounded",
     "session.command.finished",
     "session.wait.started",
@@ -23239,9 +23375,11 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
       /**
        * `steer` (absent) always steers. `steer_or_send` steers only while a
        * turn runs or is about to start, and otherwise sends; see
-       * `SessionPromptDelivery`.
+       * `SessionPromptDelivery`. `add_or_send` adds the message to the
+       * running turn without replacing it, and otherwise sends; see
+       * `SteerSessionMessageDelivery`.
        */
-      delivery: z.enum(["steer", "steer_or_send"]).optional(),
+      delivery: SteerSessionMessageDelivery.optional(),
     })
     .strict()
     .superRefine(requireMessageTextOrAnnotations)
@@ -24879,7 +25017,7 @@ export const ModelCredentialSourceV1 =
       z
         .object({
           kind: z.literal("connected_subscription"),
-          provider: z.enum(["codex", "xai", "claude"]),
+          provider: z.enum(["codex", "xai", "claude", "antigravity"]),
         })
         .strict(),
       z
@@ -25211,7 +25349,7 @@ export const ClientModel = /* @__PURE__ */ defineModelContractSchema(() =>
     providerLabel: primitives.string,
     api: z.enum(["responses", "chat", "anthropic-messages"]),
     source: z
-      .enum(["opengeni", "codex", "supergrok", "workspace_gateway", "openrouter"])
+      .enum(["opengeni", "codex", "supergrok", "antigravity", "workspace_gateway", "openrouter"])
       .optional(),
     contextWindowTokens: z.number().int().positive().optional(),
     // Additive normalized definition metadata. Optional so older server payloads
@@ -25480,6 +25618,7 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     // same major are supported; evolution is additive within a major.
     serverVersion: z.string().optional(),
     claudeSubscriptionEnabled: primitives.optionalBoolean,
+    antigravitySubscriptionEnabled: primitives.optionalBoolean,
     // Whether Connect provider offers "Claude Code (API key)". Absent on older
     // servers and when not offered.
     claudeCodeApiKeyEnabled: primitives.optionalBoolean,

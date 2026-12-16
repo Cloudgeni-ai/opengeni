@@ -223,7 +223,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "adoptBrowserSessionWorkingCopy",
@@ -292,6 +293,30 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "McpConnectionDecision"
     ],
     "response": []
+  },
+  {
+    "id": "antigravityConnectComplete",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/antigravity/connect/complete",
+    "request": [
+      "AntigravityConnectCompleteRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser",
+    "secretFields": [
+      "request.code",
+      "request.connectToken"
+    ]
+  },
+  {
+    "id": "antigravityConnectStart",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/antigravity/connect/start",
+    "request": [
+      "AntigravityConnectStartRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
   },
   {
     "id": "appendArchivedSessionEvents",
@@ -2404,6 +2429,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "OrganizationRecoveryMutationResponse"
     ],
     "browserOnly": "organization recovery is for when someone can't sign in, so each step is proven by that person's own browser sign-in"
+  },
+  {
+    "id": "disconnectAntigravityAccount",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
+    "request": [],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
   },
   {
     "id": "disconnectClaudeSubscriptionAccount",
@@ -5891,6 +5924,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:read"
   },
   {
+    "id": "listAntigravityAccounts",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts",
+    "request": [],
+    "response": [
+      "SubscriptionAccountSummary",
+      "SubscriptionPoolSettings"
+    ],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+  },
+  {
     "id": "listApiIntegrations",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/integrations",
@@ -7452,7 +7496,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMemberCandidatesResponse",
       "WorkspaceMemberCandidate"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "listWorkspaceMembers",
@@ -7462,7 +7507,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMembersResponse",
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listWorkspaceOpenRouterCustomModels",
@@ -9691,7 +9737,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId",
     "request": [],
-    "response": []
+    "response": [],
+    "permission": "members:manage"
   },
   {
     "id": "removeWorkspaceSkill",
@@ -12148,7 +12195,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "updateWorkspaceModelAccessPolicy",

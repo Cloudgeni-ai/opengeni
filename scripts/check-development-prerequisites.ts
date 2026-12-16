@@ -263,7 +263,12 @@ export async function collectDevelopmentPrerequisites(
         `NATS server 2.10+ (2.x) is required for auth callout. ${nativeInstall.nats}`,
         /\bv2\.(?:1\d|[2-9]\d)\.\d+/u,
       );
-    if (requireCommand("temporal", nativeInstall.temporal))
+    // Postgres-only stacks (OPENGENI_ORCHESTRATOR=postgres) start no Temporal
+    // unless they explicitly drain it (scripts/dev-stack-backend.sh).
+    const localTemporal =
+      environment.OPENGENI_ORCHESTRATOR !== "postgres" ||
+      environment.OPENGENI_ORCHESTRATOR_DRAIN === "true";
+    if (localTemporal && requireCommand("temporal", nativeInstall.temporal))
       await requireProbe(
         "temporal",
         ["server", "start-dev", "--help"],
@@ -410,6 +415,9 @@ function requiresLocalRelay(environment: NodeJS.ProcessEnv): boolean {
   }
 }
 
+/** How long an overrunning probe has to exit after SIGTERM before SIGKILL. */
+const PROBE_STOP_GRACE_MS = 1_000;
+
 /** Fixed per-command and whole-preflight budgets; captured output never enters diagnostics. */
 export function createPrerequisiteHost(
   environment: NodeJS.ProcessEnv,
@@ -440,6 +448,8 @@ export function createPrerequisiteHost(
         const chunks: Buffer[] = [];
         let size = 0;
         let settled = false;
+        let stopping = false;
+        let escalation: ReturnType<typeof setTimeout> | undefined;
         const child = spawn(command, args, {
           cwd,
           env: { ...environment, RUSTUP_AUTO_INSTALL: "0" },
@@ -449,24 +459,37 @@ export function createPrerequisiteHost(
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          if (!ok) child.kill("SIGKILL");
+          clearTimeout(escalation);
           child.stdout.destroy();
           child.stderr.destroy();
           resolveResult({ ok, stdout: ok ? Buffer.concat(chunks).toString("utf8") : "" });
         };
-        const timer = setTimeout(() => finish(false), Math.min(3_000, remaining));
+        // An overrunning probe gets SIGTERM first: a command that runs helpers
+        // stops them on the way out (the Docker CLI runs compose and buildx
+        // as plugin processes), where SIGKILL would orphan them. SIGKILL only
+        // if it has not exited after a short grace.
+        const stop = () => {
+          if (stopping || settled) return;
+          stopping = true;
+          child.kill("SIGTERM");
+          escalation = setTimeout(() => {
+            child.kill("SIGKILL");
+            finish(false);
+          }, PROBE_STOP_GRACE_MS);
+        };
+        const timer = setTimeout(stop, Math.min(3_000, remaining));
         child.stdout.on("data", (chunk: Buffer) => {
-          if (settled) return;
+          if (stopping) return;
           size += chunk.length;
-          if (size > 64 * 1024) finish(false);
+          if (size > 64 * 1024) stop();
           else chunks.push(chunk);
         });
         child.stderr.on("data", (chunk: Buffer) => {
           size += chunk.length;
-          if (size > 64 * 1024) finish(false);
+          if (size > 64 * 1024) stop();
         });
         child.on("error", () => finish(false));
-        child.on("close", (code) => finish(code === 0));
+        child.on("close", (code) => finish(!stopping && code === 0));
       });
     },
   };

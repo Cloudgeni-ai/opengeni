@@ -20,6 +20,8 @@ export interface Live {
   secrets?: Record<string, string[]>;
   /** The live ConfigMap tells agents to refuse unsigned control requests. */
   controlSignaturesEnforced?: boolean;
+  /** Keys of live Secrets and ConfigMaps, by "<Kind>/<name>", as plain values. */
+  objects?: Record<string, Record<string, string>>;
 }
 
 /** Replaces a helper's body; a chart without it (an older chart) is left as is. */
@@ -51,6 +53,7 @@ export async function helmTemplate(args: string[], live: Live = {}, chart: strin
         "natsLivePods",
         "liveSecretKeys",
         "liveControlSignaturesEnforced",
+        "liveObjectKey",
       ]) {
         expect(helpers).toContain(`{{- define "opengeni.${name}" -}}`);
       }
@@ -69,6 +72,17 @@ export async function helmTemplate(args: string[], live: Live = {}, chart: strin
       helpers,
       "opengeni.liveControlSignaturesEnforced",
       "{{- if .Values.testLiveControlSignaturesEnforced -}}true{{- end -}}",
+    );
+    helpers = replaceDefine(
+      helpers,
+      "opengeni.liveObjectKey",
+      [
+        "{{- $objects := .root.Values.testLiveObjects | default dict -}}",
+        '{{- $name := printf "%s/%s" .kind .name -}}',
+        "{{- $data := index $objects $name | default dict -}}",
+        '{{- if hasKey $data .key -}}{{- dict "found" true "exists" true "value" (index $data .key) | toJson -}}',
+        '{{- else -}}{{- dict "found" false "exists" (hasKey $objects $name) | toJson -}}{{- end -}}',
+      ].join("\n"),
     );
     helpers = replaceDefine(
       helpers,
@@ -97,6 +111,7 @@ export async function helmTemplate(args: string[], live: Live = {}, chart: strin
         testRuntimeSecretKeys: live.secretKeys ?? null,
         testSecretKeys: live.secrets ?? {},
         testLiveControlSignaturesEnforced: live.controlSignaturesEnforced ?? false,
+        testLiveObjects: live.objects ?? {},
       }),
     );
     const process = Bun.spawn([helm, "template", "t", copy, ...args, "-f", valuesPath], {

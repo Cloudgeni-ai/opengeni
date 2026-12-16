@@ -93,9 +93,16 @@ export function promotedAgentVersion(
     : stableAgentVersion(settings);
 }
 
-/** Older Mac updaters replace a single file inside a sealed app. They must
- * bootstrap once through the official whole-app installer, never an RPC swap. */
-export function machineUpdateBlockedReason(os: string, version: string | null): string | null {
+/** One decision for the dashboard, Update now and automatic promotion. */
+export function machineUpdateBlockedReason({
+  os,
+  agentVersion: version,
+  agentCapabilities,
+}: Pick<EnrollmentRecord, "os" | "agentVersion" | "agentCapabilities">): string | null {
+  if (os === "windows" && agentCapabilities.appManagedUpdate === true) {
+    return "This agent is part of a Windows app. Update the app to update the agent.";
+  }
+  // Older Mac updaters replace a single file inside a sealed app.
   if (os !== "macos") return null;
   const order = version ? compareAgentVersions(version, "0.1.29") : null;
   return order !== null && order >= 0
@@ -154,7 +161,7 @@ function runtimeFor(settings: Settings, enrollment: EnrollmentRecord): MachineVi
     updateChannel: enrollment.agentUpdateChannel,
     desiredVersion,
     versionState,
-    updateBlockedReason: machineUpdateBlockedReason(enrollment.os, enrollment.agentVersion),
+    updateBlockedReason: machineUpdateBlockedReason(enrollment),
     capabilities: {
       exec: capability("exec"),
       filesystem: capability("filesystem"),

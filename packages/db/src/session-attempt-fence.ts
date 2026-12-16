@@ -1,4 +1,3 @@
-import { and, eq, inArray } from "drizzle-orm";
 import type { Database } from "./database";
 import * as schema from "./schema";
 import {
@@ -86,6 +85,10 @@ export async function lockTurnAttemptWriteFenceTx(
     sessionIds: [input.sessionId],
     turnIds: [input.turnId],
     attemptIds: [input.attemptId],
+    // Sent in the same flight as the last lock statements. The server still
+    // runs it after every lock above is held, with its own READ COMMITTED
+    // snapshot, as when it was awaited separately afterwards.
+    pendingInterruptionProbe: { sessionId: input.sessionId, attemptId: input.attemptId },
   });
   const workspace = locks.workspace;
   const session = locks.sessions.find((row) => row.id === input.sessionId) ?? null;
@@ -149,19 +152,7 @@ export async function lockTurnAttemptWriteFenceTx(
   if (!sessionAuthoritySnapshotMatchesSession(authoritySnapshot, session)) {
     return { allowed: false, reason: "attempt_changed", ...base };
   }
-  const [interruption] = await tx
-    .select({ id: schema.sessionAttemptInterruptions.id })
-    .from(schema.sessionAttemptInterruptions)
-    .where(
-      and(
-        eq(schema.sessionAttemptInterruptions.workspaceId, input.workspaceId),
-        eq(schema.sessionAttemptInterruptions.sessionId, input.sessionId),
-        eq(schema.sessionAttemptInterruptions.attemptId, input.attemptId),
-        inArray(schema.sessionAttemptInterruptions.state, ["pending", "delivered", "acknowledged"]),
-      ),
-    )
-    .limit(1);
-  if (interruption) {
+  if (locks.pendingInterruptionId) {
     return { allowed: false, reason: "pending_control", ...base };
   }
   if (!["running", "requires_action"].includes(turn.status)) {

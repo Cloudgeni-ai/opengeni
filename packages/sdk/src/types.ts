@@ -3227,6 +3227,7 @@ export const SESSION_EVENT_TYPES = [
   "sandbox.operation.completed",
   "sandbox.operation.failed",
   "sandbox.recovery.selected",
+  "sandbox.card_required",
   "session.command.backgrounded",
   "session.command.finished",
   "session.wait.started",
@@ -5146,7 +5147,7 @@ export type ModelCapabilitiesV1 = {
 
 export type ModelCredentialSourceV1 =
   | { kind: "deployment"; mechanism: "api_key" | "azure_ad_bearer" | "aws_iam" }
-  | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" }
+  | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" | "antigravity" }
   | { kind: "workspace_connection"; mechanism: "api_key" }
   | { kind: "organization_connection"; mechanism: "api_key" };
 
@@ -5192,7 +5193,14 @@ export type ClientModel = {
   provider: string;
   providerLabel: string;
   api: "responses" | "chat" | "anthropic-messages";
-  source?: "opengeni" | "codex" | "supergrok" | "workspace_gateway" | "openrouter" | undefined;
+  source?:
+    | "opengeni"
+    | "codex"
+    | "supergrok"
+    | "antigravity"
+    | "workspace_gateway"
+    | "openrouter"
+    | undefined;
   contextWindowTokens?: number | undefined;
   schemaVersion?: 1 | undefined;
   aliases?: string[] | undefined;
@@ -6162,6 +6170,13 @@ export type OrganizationPrivacySettings = {
    * no limit. Work paid by their own model plans or keys doesn't count.
    */
   personalWorkspaceMonthlyCredits: number | null;
+  /**
+   * How usage that spends no Opengeni credits (own model plans or keys, or
+   * models the deployment pays for where credits aren't billed) counts in a
+   * Personal workspace without a budget of its own: "list_price" at list
+   * price, "ignore" credits only. Older servers omit it: credits only.
+   */
+  personalWorkspaceUnbilledUsage?: "ignore" | "list_price";
   /** Whether admins see that other people's Only me schedules exist, and can pause them. */
   adminsSeePrivateSchedules: boolean;
   limits: {
@@ -6184,6 +6199,8 @@ export type UpdateOrganizationPrivacySettingsRequest = {
   personalWorkspaces?: boolean;
   /** USD micros a month per person; null removes the limit. */
   personalWorkspaceMonthlyCredits?: number | null;
+  /** "list_price" also counts usage that spends no credits; "ignore" counts only credits. */
+  personalWorkspaceUnbilledUsage?: "ignore" | "list_price";
 };
 
 /**
@@ -6759,6 +6776,8 @@ export type ClientConfig = {
   apiContractRevision: string;
   serverVersion?: string | undefined;
   claudeSubscriptionEnabled?: boolean | undefined;
+  /** Personal Google sign-in is offered only when explicitly enabled. */
+  antigravitySubscriptionEnabled?: boolean | undefined;
   /** Connect provider offers "Claude Code (API key)". Absent when not offered. */
   claudeCodeApiKeyEnabled?: boolean | undefined;
   /**

@@ -62,6 +62,7 @@
     "@opengeni/interaction": "workspace:*",
     "@opengeni/network": "workspace:*",
     "@opengeni/observability": "workspace:*",
+    "@opengeni/orchestrator": "workspace:*",
     "@opengeni/runtime": "workspace:*",
     "@opengeni/storage": "workspace:*",
     "@opengeni/tool-gateway": "workspace:*",

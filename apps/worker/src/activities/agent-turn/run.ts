@@ -29,6 +29,7 @@ import {
   setSessionLastInputTokensForTurnAttempt,
   getMaterializedSandboxFileResources,
   markSandboxFileResourcesMaterialized,
+  getSessionResourcesForAuthority,
 } from "@opengeni/db";
 import {
   sandboxOperationMetricObserver,
@@ -76,6 +77,8 @@ import {
   type XaiSubscriptionRequestContext,
 } from "@opengeni/xai-subscription";
 import { xaiTurnRequestContext, type XaiTurnRequestContextOptions } from "../xai-auth";
+import { antigravitySubscriptionRequestStorage } from "@opengeni/antigravity-subscription";
+import { antigravityRequestContexts, selectAntigravityTurnCapacity } from "./antigravity-core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { currentActivityContext } from "../streaming";
 import type {
@@ -99,7 +102,13 @@ import {
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { ToolResultStore } from "./tool-result-store";
 import { attendanceChangeNote } from "./unattended";
-import { createEagerOwnedSandboxSetup, hasEagerOwnedSandboxSetup } from "./owned-sandbox-setup";
+import {
+  createEagerOwnedSandboxSetup,
+  deliveredSandboxDirectories,
+  eagerSandboxIdentity,
+  hasEagerOwnedSandboxSetup,
+  type DeliveredSandboxDirectories,
+} from "./owned-sandbox-setup";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { createTurnHistorySink } from "./history-sink";
@@ -131,6 +140,7 @@ import {
 import { waitForTurnOperation } from "./sandbox-provision";
 import { createTurnContext, type EventingState } from "./turn-context";
 import { finalizeTurnAttempt } from "./finalization";
+import { createTurnEndGoalStep } from "../goals";
 import { settleTurnFailure } from "./failure-settlement";
 import { runTurnStreamAttempt } from "./stream-attempt";
 import { claimTurnAttempt } from "./claim";
@@ -174,7 +184,8 @@ import { prepareRunCredentials } from "./run-credentials";
 import { prepareTurnToolPolicy, prepareTurnToolRuntime } from "./tool-environment";
 import { applyTurnGitHubRepositoryBindings } from "./github-repository-bindings";
 import { dropUnavailableOptionalRepositories } from "./optional-repositories";
-import { buildTurnAgent } from "./agent-build";
+import { buildTurnAgent, type BuildTurnAgentOk } from "./agent-build";
+import { createSameTurnRepositoryAttach } from "./same-turn-repository-attach";
 import { createPromptEpochBinding, promptEpochSkillVersions } from "./prompt-epoch";
 import { assertTurnSandboxBackendServed, shouldDeferRepositorySkillIndex } from "./sandbox-route";
 import { runAuxiliaryProviderDispatch } from "../auxiliary-provider-dispatch";
@@ -285,6 +296,8 @@ export function sessionTitleXaiRequestContext(
 /** Lifecycle orchestrator: claim → capacity → governance → sandbox → tools → stream. */
 export function createRunAgentTurnActivity(services: () => Promise<ActivityServices>) {
   const modelCheckpointMemoryCollector = createModelCheckpointMemoryCollector();
+  // The session workflow's goal step, run at a turn's end (finalization).
+  const turnEndGoalStep = createTurnEndGoalStep(services);
   // Keep a distinct cooldown for terminal collection. A collection at the
   // final model checkpoint happens while the activity still owns its complete
   // turn graph and must not suppress collection after that graph is released.
@@ -745,6 +758,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               if ("exit" in codexCapacity) return codexCapacity.exit;
               const xaiCapacity = await selectXaiTurnCapacity(capacityDeps);
               if ("exit" in xaiCapacity) return xaiCapacity.exit;
+              const antigravityCapacity = await selectAntigravityTurnCapacity(capacityDeps);
+              if ("exit" in antigravityCapacity) return antigravityCapacity.exit;
               const claudeCapacity = await selectClaudeTurnCapacity(capacityDeps);
               if ("exit" in claudeCapacity) return claudeCapacity.exit;
             }
@@ -1208,6 +1223,24 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               ),
             );
           }
+          if (
+            billingState.isAntigravityTurn !==
+            (resolvedModel?.provider.kind === "antigravity-subscription")
+          )
+            throw new Error("Antigravity subscription route does not match the accepted turn");
+          const antigravity = billingState.isAntigravityTurn
+            ? antigravityRequestContexts({
+                db,
+                settings: runSettings,
+                core: providerTurn.antigravitySubscriptionCore,
+                lease: leases.antigravity,
+                execution: {
+                  attemptId: input.attemptId,
+                  executionGeneration: attempt.executionGeneration!,
+                },
+                requestIdPrefix,
+              })
+            : null;
           let xaiCoreAuthorization: XaiCoreRequestAuthorization | null = null;
           if (resolvedModel?.provider.kind === "xai-subscription") {
             const xaiCore = providerTurn.xaiSubscriptionCore;
@@ -1481,7 +1514,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               withClaudeUsage(() =>
                 providerTurn.xaiRequestContext
                   ? xaiSubscriptionRequestStorage.run(providerTurn.xaiRequestContext, fn)
-                  : withCodex(fn),
+                  : antigravity
+                    ? antigravitySubscriptionRequestStorage.run(antigravity.main, fn)
+                    : withCodex(fn),
               ),
             );
           let codexSessionTitleRequestSequence = 0;
@@ -1507,7 +1542,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   ? xaiSubscriptionRequestStorage.run(xaiSessionTitleContext, fn)
                   : codexSessionTitleContext
                     ? codexRequestStorage.run(codexSessionTitleContext, fn)
-                    : fn(),
+                    : antigravity
+                      ? antigravitySubscriptionRequestStorage.run(antigravity.title, fn)
+                      : fn(),
               ),
             );
           const withCodexRemoteCompaction = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -1802,6 +1839,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             initialGitCredentials,
             startRunGitCredentialsMint,
             attachGitCredentialRenewal,
+            mintGitCredentialsForAttachedRepository,
             prepareCodemodeTokenSeed,
             attachCodemodeTokenRenewal,
             attachRunCredentialRenewal,
@@ -2014,7 +2052,34 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             mcpAvailabilityNote,
           } = toolRuntime;
 
+          // A repository a person approves attaching mid-turn is cloned into
+          // this turn's sandbox once the attach tool returns.
+          let sameTurnAttachAgent: BuildTurnAgentOk["agent"] | null = null;
+          const sameTurnRepositoryAttach = createSameTurnRepositoryAttach({
+            sessionId: input.sessionId,
+            liveResources: () =>
+              getSessionResourcesForAuthority(db, input.workspaceId, input.sessionId),
+            agent: () => sameTurnAttachAgent,
+            sandbox: () => sandboxState.resolvedSandbox,
+            startingSandbox: () => {
+              const provisioner = sandboxState.turnSandboxProvisioner;
+              return provisioner?.hasStarted() ? provisioner.get().catch(() => null) : null;
+            },
+            setupSession: (sandbox) =>
+              (!sandboxState.lazyOwnedSandbox && sandboxState.setupBoxSession) ||
+              sandbox.established.session,
+            sandboxEnvironment,
+            commandFence: () => eventing.toolCancellationFenceRef.current,
+            mintGitCredentials: mintGitCredentialsForAttachedRepository,
+            attachGitCredentialRenewal,
+            runWorkspaceMutationForSandbox,
+            publish: async (event) => {
+              await eventing.publish?.([{ type: event.type, payload: event.payload }], true);
+            },
+            warn: (message, fields) => observability.warn(message, fields),
+          });
           const builtAgent = await buildTurnAgent({
+            toolResultFollowUp: sameTurnRepositoryAttach,
             vaultAccess,
             skillCatalog: toolRuntime.skillCatalog,
             mcpServers: toolRuntime.mcpServers,
@@ -2087,6 +2152,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolRouterInHistory: toolRuntime.toolRouterInHistory,
             toolRouterExpected: toolRuntime.toolRouterExpected,
             firstRequestToolsRevision: toolRuntime.firstRequestToolsRevision,
+            repositorySkillReader: toolRuntime.repositorySkillReader,
             videoGenerationAcceptancesByCallId,
             activeSandboxBackend,
             groupBoxBackend,
@@ -2103,6 +2169,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolsStepStartedAt: toolRuntime.toolsStepStartedAt,
           });
           const { agent, modelVisibleSkillCatalogText, postAgentPreparationStartedAt } = builtAgent;
+          sameTurnAttachAgent = agent;
           // Every model request of this attempt sends the session's prompt
           // epoch: the system prompt and tool texts its live history started
           // with (docs/prompt-epochs.md).
@@ -2303,6 +2370,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           try {
             let fileMaterializationFailures: SandboxFileDownloadFailure[] = [];
             let fileDownloadsMaterializedForRun = false;
+            let deliveredFileDirectories: DeliveredSandboxDirectories | undefined;
             if (
               sandboxState.resolvedSandbox &&
               sandboxState.setupBoxSession &&
@@ -2313,6 +2381,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               let fileMaterializationCache: "hit" | "miss" = "miss";
               try {
                 const boxInstanceId = sandboxState.resolvedSandbox.established.instanceId;
+                const deliveryBox = eagerSandboxIdentity(sandboxState);
                 // A successful transfer is durable for this exact filesystem instance.
                 // Do not turn later model startup into an integrity scan. If an owner or
                 // agent removes the file, it can be restored explicitly through the
@@ -2368,6 +2437,11 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   const succeededFileIds = downloadsToMaterialize
                     .map((download) => download.fileId)
                     .filter((fileId) => !failedFileIds.has(fileId));
+                  deliveredFileDirectories = deliveredSandboxDirectories(
+                    deliveryBox,
+                    downloadsToMaterialize,
+                    failedFileIds,
+                  );
                   if (succeededFileIds.length > 0) {
                     await markSandboxFileResourcesMaterialized(db, {
                       accountId: input.accountId,
@@ -2470,6 +2544,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               modelUsageDispatchId,
               workerPreparationStartedAt,
               fileDownloadsMaterializedForRun,
+              ...(deliveredFileDirectories ? { deliveredFileDirectories } : {}),
               eagerOwnedSandboxSetup,
               unavailableSandboxFilesNote,
               runCredentialsNote,
@@ -2559,6 +2634,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       await finalizeTurnAttempt({
         turnFinalizationTimeoutMs,
         requestWorkerDrain,
+        continueGoal: turnEndGoalStep,
         input,
         settings,
         db,

@@ -1,3 +1,4 @@
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import { describe, expect, test } from "bun:test";
 import { sandboxArchiveCaptureTimeoutMs, sandboxLifecycleTransitionWaitMs } from "@opengeni/config";
 import { createObservability } from "@opengeni/observability";
@@ -252,6 +253,12 @@ describe("sandbox reaper per-box timeout contract", () => {
       fileURLToPath(new URL("../src/index.ts", import.meta.url)),
       "utf8",
     );
+    // The non-session starts live beside the worker entry, shared with the
+    // Postgres orchestrator's job starter.
+    const startsSource = readFileSync(
+      fileURLToPath(new URL("../src/workflow-starts.ts", import.meta.url)),
+      "utf8",
+    );
     const maintenanceSource = readFileSync(
       fileURLToPath(new URL("../src/internal-maintenance.ts", import.meta.url)),
       "utf8",
@@ -264,36 +271,31 @@ describe("sandbox reaper per-box timeout contract", () => {
     expect(SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS).toBe(5 * 60_000);
     expect(SANDBOX_REAPER_ACTIVITY_HEARTBEAT_INTERVAL_MS).toBe(5_000);
     expect(SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS).toBe(20_000);
-    expect(workflowSource).toContain(
-      "startToCloseTimeout: SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS",
+    // The proxies use the options both engines share.
+    const sweep = WORKFLOW_ACTIVITY_OPTIONS.prepareSandboxLeaseSweep;
+    expect(workflowSource).toContain("...WORKFLOW_ACTIVITY_OPTIONS.prepareSandboxLeaseSweep,");
+    expect(sweep.startToCloseTimeout).toBe(SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS);
+    expect(sweep.heartbeatTimeout).toBe(SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS);
+    expect(sweep.retry).toMatchObject({ initialInterval: 1_000 });
+    expect(sweep.retry).not.toHaveProperty("maximumAttempts");
+    expect(workflowSource).toContain("...WORKFLOW_ACTIVITY_OPTIONS.maintainSandboxLeaseSweep,");
+    expect(WORKFLOW_ACTIVITY_OPTIONS.maintainSandboxLeaseSweep.retry.maximumAttempts).toBe(1);
+    expect(workflowSource).toContain("await drainActivity(input.timeoutClass)");
+    expect(workflowSource).toContain("? WORKFLOW_ACTIVITY_OPTIONS.drainSandboxLeaseFast");
+    expect(workflowSource).toContain(": WORKFLOW_ACTIVITY_OPTIONS.drainSandboxLeaseExtended");
+    for (const drain of [
+      WORKFLOW_ACTIVITY_OPTIONS.drainSandboxLeaseFast,
+      WORKFLOW_ACTIVITY_OPTIONS.drainSandboxLeaseExtended,
+    ]) {
+      expect(drain.retry).toMatchObject({ initialInterval: 1_000, maximumInterval: 30_000 });
+      expect(drain.retry).not.toHaveProperty("maximumAttempts");
+    }
+    expect(WORKFLOW_ACTIVITY_OPTIONS.drainSandboxLeaseFast.startToCloseTimeout).toBe(
+      SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS,
     );
-    expect(workflowSource).toContain(
-      "heartbeatTimeout: SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS",
+    expect(WORKFLOW_ACTIVITY_OPTIONS.drainSandboxLeaseExtended.startToCloseTimeout).toBe(
+      SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
     );
-    const sweepProxySource = workflowSource.slice(
-      workflowSource.indexOf("function sweepActivities("),
-      workflowSource.indexOf("function maintenanceActivity("),
-    );
-    expect(sweepProxySource).toContain('initialInterval: "1 second"');
-    expect(sweepProxySource).not.toContain("maximumAttempts");
-    const maintenanceProxySource = workflowSource.slice(
-      workflowSource.indexOf("function maintenanceActivity("),
-      workflowSource.indexOf("function drainActivity("),
-    );
-    expect(maintenanceProxySource).toContain("maximumAttempts: 1");
-    expect(workflowSource).toMatch(
-      /drainActivity\(\s*SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS,?\s*\)/,
-    );
-    expect(workflowSource).toMatch(
-      /drainActivity\(\s*SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,?\s*\)/,
-    );
-    const drainProxySource = workflowSource.slice(
-      workflowSource.indexOf("function drainActivity("),
-      workflowSource.indexOf("// This proxy and workflow deliberately preserve"),
-    );
-    expect(drainProxySource).toContain('initialInterval: "1 second"');
-    expect(drainProxySource).toContain('maximumInterval: "30 seconds"');
-    expect(drainProxySource).not.toContain("maximumAttempts");
     expect(workflowSource).toContain("operationId: uuid4()");
     expect(workflowSource).toContain("taskQueue: lifecycleTaskQueue()");
     expect(workflowSource).toContain("export async function sandboxReaperWorkflowV2()");
@@ -318,12 +320,19 @@ describe("sandbox reaper per-box timeout contract", () => {
     expect(workerFactoryValidation).toBeLessThan(temporalConnection);
     expect(workerSource).toContain("taskQueue: settings.temporalTaskQueue");
     expect(workerSource).toContain("sandboxLifecycleTaskQueue(settings.temporalTaskQueue)");
+    expect(startsSource).toContain("sandboxLifecycleTaskQueue(settings.temporalTaskQueue)");
     expect(workerSource).toContain("combineWorkerRunTargets(ownedWorkers)");
     expect(workerSource).toContain(
       "browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue)",
     );
-    expect(workerSource).toContain('temporal.workflow.start("sandboxReaperWorkflowV2"');
-    expect(workerSource).toContain("workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID");
+    expect(startsSource).toContain(
+      "browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue)",
+    );
+    expect(workerSource).toContain(
+      "...createWorkerWorkflowStarts(\n      settings,\n      orchestratorTemporalFallbackStarter(temporal.workflow,",
+    );
+    expect(startsSource).toContain('workflow.start("sandboxReaperWorkflowV2"');
+    expect(startsSource).toContain("workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID");
     // The per-tick reaper Schedule is replaced by a work-checked cadence that
     // starts the same fixed-id router on the lifecycle queue and deletes the
     // legacy Schedule at startup.
@@ -376,7 +385,7 @@ describe("sandbox reaper per-box timeout contract", () => {
     expect(sweepSource).toContain("workflowId: sandboxIdleCheckpointWorkflowId(target)");
     expect(sweepSource).toContain("parentClosePolicy: ParentClosePolicy.ABANDON");
     expect(sweepSource).toContain("if (alreadyRunningChild(error)) return;");
-    expect(workerSource).toContain('temporal.workflow.start("sandboxIdleCheckpointSweepWorkflow"');
-    expect(workerSource).toContain("workflowId: SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID");
+    expect(startsSource).toContain('workflow.start("sandboxIdleCheckpointSweepWorkflow"');
+    expect(startsSource).toContain("workflowId: SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID");
   });
 });

@@ -355,4 +355,36 @@ describe("scheduled sandbox backend", () => {
       ).resolves.toBeNull();
     }
   });
+
+  test("a saved schedule on the removed OpenSandbox backend runs and edits on the current one", async () => {
+    const agentConfig = { ...baseConfig, sandboxBackend: "opensandbox" as const };
+    // Run now and edits that keep the saved setting: judged as the backend it runs on.
+    await expect(
+      validateScheduledTaskMachineTarget({
+        settings: cloud,
+        db: {} as never,
+        grant: manageOnly,
+        runMode: "new_session_per_run",
+        agentConfig,
+        savedSandboxBackend: "opensandbox",
+        requireOnline: true,
+      }),
+    ).resolves.toBeNull();
+    // Choosing it anew is refused with the removal message.
+    for (const savedSandboxBackend of [undefined, "modal" as const]) {
+      await expect(
+        validateScheduledTaskMachineTarget({
+          settings: cloud,
+          db: {} as never,
+          grant: manageOnly,
+          runMode: "new_session_per_run",
+          agentConfig,
+          savedSandboxBackend,
+        }),
+      ).rejects.toMatchObject({
+        status: 422,
+        message: expect.stringContaining('sandboxBackend "opensandbox" was removed from Opengeni'),
+      });
+    }
+  });
 });

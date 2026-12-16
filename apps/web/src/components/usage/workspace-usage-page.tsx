@@ -55,6 +55,8 @@ export function WorkspaceUsagePage({
   const selfOnly = !(shared && isAdmin) || budget.rosterDenied;
   const summary = useMemo(() => (usage ? summarizeUsage(usage, viewer) : null), [usage, viewer]);
   const config = budget.allowance.value?.config ?? null;
+  // Older servers omit it and count only credits.
+  const countsUnbilled = usage?.unbilledUsage === "list_price";
 
   const manageBudget =
     isOwner && shared ? (
@@ -100,7 +102,9 @@ export function WorkspaceUsagePage({
           title="Your usage"
           description={
             !shared
-              ? `Your Personal workspace uses ${personalOrganizationLabel}'s credits with no monthly limit.`
+              ? countsUnbilled
+                ? "Your Personal workspace has no monthly limit."
+                : `Your Personal workspace uses ${personalOrganizationLabel}'s credits with no monthly limit.`
               : `No usage limits here: work in ${workspaceName} uses the organization's credits with no monthly budget. ${
                   isOwner
                     ? "Set a budget to cap what this workspace spends each month."
@@ -120,7 +124,11 @@ export function WorkspaceUsagePage({
       <SectionStack>
         <Section
           title="Your usage"
-          description={`What your Personal workspace can spend from ${personalOrganizationLabel}'s credits each month. Your own model plans and keys don't count.`}
+          description={
+            countsUnbilled
+              ? "What your Personal workspace can spend each month, including usage not paid with credits, at list price."
+              : `What your Personal workspace can spend from ${personalOrganizationLabel}'s credits each month. Your own model plans and keys don't count.`
+          }
         >
           <div className="py-1">
             <UsageMeterView

@@ -37,7 +37,7 @@ export const SHARED_CORE_MODULES = [
 
 /** Provider and vendor names a shared module must not contain (any case). */
 const PROVIDER_NAMES =
-  /codex|openai|chatgpt|fedramp|wham|claude|anthropic|grok|openrouter|vercel|(?<![a-z])xai(?![a-z])/i;
+  /codex|openai|chatgpt|fedramp|wham|claude|anthropic|grok|antigravity|gemini|google|openrouter|vercel|(?<![a-z])xai(?![a-z])/i;
 /** The xAI vendor name in its other spellings (case-sensitive: `maxAiTokens` is not one). */
 const XAI_NAME = /(?<![A-Za-z])xAI|Xai(?![a-z])|(?<![A-Z])XAI(?![A-Z])/;
 /** An expression that names a provider id (`provider`, `providerId`, `row.provider`, `provider_id`). */

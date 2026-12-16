@@ -60,6 +60,7 @@ const clip = (text: string, max: number) => (text.length <= max ? text : text.sl
 
 export type AppServerRunStart = {
   id: string;
+  syncRunId?: string;
   siteId: string;
   versionId: string;
   trigger: AppServerTrigger;
@@ -118,9 +119,9 @@ export async function startAppServerRun(
     await rawRows(
       tx,
       sql`insert into app_server_runs (id, account_id, workspace_id, site_id, version_id, trigger,
-          target, status, duration_ms, viewer_subject_id)
+          target, status, duration_ms, viewer_subject_id, sync_run_id)
         values (${run.id}, ${scope.accountId}, ${scope.workspaceId}, ${run.siteId}, ${run.versionId},
-          ${run.trigger}, ${clip(run.target, 600)}, 'running', 0, ${run.viewerSubjectId})`,
+          ${run.trigger}, ${clip(run.target, 600)}, 'running', 0, ${run.viewerSubjectId}, ${run.syncRunId ?? null})`,
     );
     return "started";
   });

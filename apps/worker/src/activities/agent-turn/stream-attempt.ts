@@ -10,6 +10,9 @@ import {
 } from "@opengeni/observability";
 import {
   appendSessionHistoryItems,
+  countLatestTurnsWithMessagePrefix,
+  getSessionTurnHistoryPage,
+  getSessionTurnHistoryTail,
   sessionTurnFinalReplyFacts,
   sessionTurnHasFinalReplyNudge,
   getSessionEvent,
@@ -33,17 +36,24 @@ import {
   isSessionCompactionRequested,
   sessionCompactionRequestTrigger,
   hasPendingSteerForTurn,
+  hasPendingTurnAdditionForTurn,
+  absorbPendingTurnAdditions,
   nextSessionHistoryPosition,
   persistModelContextSnapshot,
   ModelContextSnapshotContentCache,
   updateSessionTitleWithEvent,
   withDatabaseQueryCancellation,
+  approvalReviewTitles,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { handOverWaitToSteer } from "./waiting-steer";
 import { withRetainedResultRedaction } from "./secret-output-redaction";
 import { withAppActionApprovalTitle } from "./app-action-confirmation";
-import { withApprovalDisplayTitle } from "./approval-display-title";
+import {
+  approvalCallId,
+  withApprovalDisplayTitle,
+  withApprovalReviewTitle,
+} from "./approval-display-title";
 import { startSteerWatch, type SteerWatch } from "./steer-watch";
 import { logContextCompactionFailure, logContextCompactionRequest } from "./compaction-diagnostics";
 import { recordProviderRecoveryOutcome } from "./provider-recovery-metrics";
@@ -84,6 +94,10 @@ import {
   queueSandboxSetupNotice,
   softSetupFailureNotice,
   type SoftSetupFailure,
+  TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
+  readToolFailureHistory,
+  seedToolFailureLoopGuard,
+  toolFailureStopMessage,
   withoutAppendedCommandCompletions,
 } from "@opengeni/runtime";
 import {
@@ -128,6 +142,7 @@ import {
   turnLifecycleMetricsFor,
   type ModelRequestPreDispatchStage,
 } from "../../observability-metrics";
+import { AgentStepTiming } from "./agent-step-timing";
 import {
   compactRetainedScreenshotHistory,
   inlineImagesFromToolResultItem,
@@ -166,6 +181,8 @@ import {
   type InteractionPauseCall,
 } from "./interaction-pause";
 import {
+  CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+  goalContinuationFailedRationale,
   modelCallProcessingResidency,
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
@@ -187,7 +204,10 @@ import {
   type ResponseItemBundle,
 } from "./model-call-admission";
 import { isCoreSourceLifecycleError } from "./subscription-core-capacity";
-import { revalidatePlacedSubscriptionCore } from "./subscription-core-placed";
+import {
+  placedSubscriptionCore,
+  revalidatePlacedSubscriptionCore,
+} from "./subscription-core-placed";
 
 import {
   assertWorkspaceHumanInputAllowed,
@@ -256,9 +276,17 @@ import {
   inputWaitReplyMessage,
   inputWaitReplyRefusal,
   latestDurableTurnMessageText,
+  isToolFailureStopHistoryItem,
+  TOOL_FAILURE_STOP_MESSAGE_ID,
+  toolFailureStopHistoryItem,
+  toolFailureStopReplyMessage,
 } from "./input-wait-reply";
 import { waitForTurnOperation } from "./sandbox-provision";
-import { createEagerOwnedSandboxSetup, type EagerOwnedSandboxSetup } from "./owned-sandbox-setup";
+import {
+  createEagerOwnedSandboxSetup,
+  type DeliveredSandboxDirectories,
+  type EagerOwnedSandboxSetup,
+} from "./owned-sandbox-setup";
 import { finalReplyNudge, needsFinalReply } from "./final-reply";
 import { ProviderAnswerMarkupDeltaFilter } from "@opengeni/contracts/provider-answer-text";
 
@@ -364,6 +392,8 @@ export type TurnStreamAttemptDeps = {
   modelUsageDispatchId: string;
   workerPreparationStartedAt: number;
   fileDownloadsMaterializedForRun: boolean;
+  /** File-download directories the worker delivered into the eager box. */
+  deliveredFileDirectories?: DeliveredSandboxDirectories;
   /** Eager owned-box platform setup, possibly already started by the worker. */
   eagerOwnedSandboxSetup?: EagerOwnedSandboxSetup;
   unavailableSandboxFilesNote: string | undefined;
@@ -833,6 +863,34 @@ export async function runTurnStreamAttempt(
         },
       });
       runInput = prepared.input;
+      // A retried or resumed attempt keeps the turn's failed tool calls
+      // (tool-failure-loop-guard.ts), read back far enough to cover every
+      // response the guard still counts. Replayed once per attempt; optional:
+      // a failed read, or its warning, only loses the earlier counts.
+      await (async () =>
+        seedToolFailureLoopGuard(
+          agent,
+          await readToolFailureHistory(
+            async (beforePosition, limit) =>
+              await getSessionTurnHistoryPage(db, {
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                turnId: activeTurnId,
+                limit,
+                types: ["function_call", "function_call_result"],
+                ...(beforePosition === undefined ? {} : { beforePosition }),
+              }),
+          ),
+        ))().catch((error: unknown) => {
+        try {
+          observability.warn("tool failure history read failed", {
+            ...safeErrorDiagnostic(error),
+            origin: "worker",
+          });
+        } catch {
+          // Diagnostics only.
+        }
+      });
       historySink.providerArtifactCandidates = prepared.providerArtifactCandidates;
       historySink.seedHistoryFootprint(prepared.historyFootprint, prepared.historyRecovery);
       if (prepared.historyRecovery) {
@@ -1001,6 +1059,14 @@ export async function runTurnStreamAttempt(
   // Set when the stream ended for a Steer, at a step boundary or by cutting
   // the model request short; the stream is then settled as a handover.
   let steerHandover = false;
+  // Set when the stream ended at a model-step boundary because a message
+  // sent with `add_or_send` waits for this turn: it is taken into the history
+  // below and the same turn continues. Nothing is cut short for it.
+  let additionHandover = false;
+  // Set when taking additions in found none (they were withdrawn or moved in
+  // between): the next model request goes out before additions are read
+  // again, so a stale read can never keep the turn from sampling.
+  let skipNextAdditionRead = false;
   // Set when the stream ended because a model response had no text and no
   // tool call; the turn then gets one reply reminder, never a re-sample loop.
   let contentlessResponseHandover = false;
@@ -1013,12 +1079,14 @@ export async function runTurnStreamAttempt(
     // lost, or between claim and the first request, is read before any
     // further inference.
     const checkSteer = options.yieldToSteer === true && yieldsToSteer;
+    const checkAdditions = checkSteer && !skipNextAdditionRead;
+    if (checkSteer) skipNextAdditionRead = false;
     // The checks are independent, so they run together; this sits on the
     // critical path of every model call. All of them settle before any outcome
     // is reported, and failures surface in the original order (durable
     // history, subscription source, usage, then a pending Steer), so a refusal
     // is the same one the sequential checks would have produced.
-    const [history, source, usage, pendingSteer] = await Promise.allSettled([
+    const [history, source, usage, pendingSteer, pendingAddition] = await Promise.allSettled([
       historySink.reconcileConversationTruth({ requireDurable: true }),
       revalidatePlacedSubscriptionCore(db, providerTurn),
       ensureRunAllowedBetweenModelCalls({
@@ -1039,6 +1107,14 @@ export async function runTurnStreamAttempt(
       }),
       checkSteer
         ? hasPendingSteerForTurn(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: activeTurnId,
+          })
+        : Promise.resolve(false),
+      checkAdditions
+        ? hasPendingTurnAdditionForTurn(db, {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
             sessionId: input.sessionId,
@@ -1071,6 +1147,13 @@ export async function runTurnStreamAttempt(
       steerHandover = true;
       throw new ModelStepHandover("steer");
     }
+    if (pendingAddition.status === "rejected") throw pendingAddition.reason;
+    if (pendingAddition.value) {
+      // Same boundary as a Steer, but the turn keeps going: the waiting
+      // messages are appended to its history and the next request reads them.
+      additionHandover = true;
+      throw new ModelStepHandover("addition");
+    }
     // The watch noticed a Steer that, read again just now, no longer waits
     // (withdrawn, or the automation run that steered was paused). Listen
     // again, or every later request would be cut short at once.
@@ -1081,11 +1164,17 @@ export async function runTurnStreamAttempt(
   );
   const runStreamAttempt = async (options: {
     requireTerminalModelResponse: boolean;
-  }): Promise<RunAgentTurnResult | "reply_nudge" | "resume_after_withdrawn_handover"> => {
+  }): Promise<
+    | RunAgentTurnResult
+    | "reply_nudge"
+    | "resume_after_withdrawn_handover"
+    | "resume_after_turn_addition"
+  > => {
     if (!runInput) {
       throw new Error("Run input was not prepared");
     }
     steerHandover = false;
+    additionHandover = false;
     contentlessResponseHandover = false;
     let compactionHandover: Error | undefined;
     // Keep the fence in step with a Steer the watch already noticed.
@@ -1210,6 +1299,8 @@ export async function runTurnStreamAttempt(
     const streamTiming = new StreamTimingMetrics(observability, {
       provider: streamProvider,
     });
+    // Where each step goes between a response and the next dispatch.
+    const stepTiming = new AgentStepTiming(observability);
     // A title or other auxiliary request shares the transport but is never the
     // main request's preparation.
     const enterModelRequestStage = (stage: ModelRequestPreDispatchStage) => {
@@ -1357,10 +1448,13 @@ export async function runTurnStreamAttempt(
       // heartbeat capture. Lazy setup already runs under the same wrapper in
       // its first-operation provisioner above. The first stream may join a
       // setup the worker started alongside file delivery and input preparation.
-      await eagerOwnedSandboxSetup.beforeModelStream({
-        preparedInput: runInput!,
-        fileDownloadsMaterialized: fileDownloadsMaterializedForRun,
-      });
+      await eagerOwnedSandboxSetup.beforeModelStream(
+        {
+          preparedInput: runInput!,
+          fileDownloadsMaterialized: fileDownloadsMaterializedForRun,
+        },
+        deps.deliveredFileDirectories,
+      );
       // Conservative request boundary: once control enters runStream, the
       // provider may have accepted work even if no response/event follows.
       // Escaped MCP setup timeouts are automatically recoverable only
@@ -1406,6 +1500,7 @@ export async function runTurnStreamAttempt(
           },
           beforeModelRequest: (point) => {
             streamTiming.onModelRequestEntry(point);
+            stepTiming.onModelEntry(point);
             const admitted = modelCallAdmission.beforeModelRequest(point);
             // A transport recheck joins the call's admission; only the model
             // entry's own admission ends before the request is built.
@@ -1414,6 +1509,7 @@ export async function runTurnStreamAttempt(
               : admitted.then(() => enterModelRequestStage("request_build"));
           },
           onModelResponse: (event) => {
+            stepTiming.onModelResponse();
             responseCreditPolicyRevisions.add(creditPolicyRevision);
             return modelCallAdmission.onModelResponse(event);
           },
@@ -1422,6 +1518,7 @@ export async function runTurnStreamAttempt(
           // event. The consumer commits them with the response's usage
           // (see openResponseItems below).
           beforeToolExecution: async (items) => {
+            stepTiming.onToolGateEnter();
             // The producer may get here before the consumer has read the
             // response's end (the consumer lags while it awaits a write). The
             // claim then picks these items up. Keep them for it even when the
@@ -1437,7 +1534,9 @@ export async function runTurnStreamAttempt(
                 return call ? [call.callId] : [];
               }),
             );
+            stepTiming.onToolGateRelease();
           },
+          onToolCallTiming: (event) => stepTiming.onToolCall(event),
           onContentlessModelResponse: () => {
             contentlessResponseHandover = true;
           },
@@ -1578,6 +1677,7 @@ export async function runTurnStreamAttempt(
             startIndependentTitleAdmission();
             eventing.preparedTools?.startDeferredPreparation?.();
             streamTiming.onProviderDispatch();
+            stepTiming.onDispatch();
             eventing.initialModelWireDispatch.record(
               { provider: streamProvider, dispatchId },
               clock,
@@ -1614,6 +1714,7 @@ export async function runTurnStreamAttempt(
     if (leases.xai.lost) {
       throw new Error("xAI credential lease expired before the model run");
     }
+    if (billingState.isAntigravityTurn) leases.antigravity.assertUsable();
     try {
       eventing.stream = await withProviderRequestContext(runStreamOnce);
       const stream = eventing.stream;
@@ -1848,11 +1949,19 @@ export async function runTurnStreamAttempt(
           onUsageCommitted: () => markUsageCommitted(),
           ...(responseLatencyFailure === undefined
             ? {
-                checkpoint: (persist) =>
-                  historySink.reconcileConversationTruth({
+                checkpoint: async (persist) => {
+                  // The response's items commit with its usage (below), so
+                  // its history items commit there too: a reply is never
+                  // shown without being in conversation history. The SDK
+                  // adds them to its history only after this commit.
+                  const items = claimedResponseItems;
+                  if (items) await items.closed;
+                  return await historySink.reconcileConversationTruth({
                     requireDurable: true,
                     persist,
-                  }),
+                    responseItems: items?.streamedItems() ?? null,
+                  });
+                },
               }
             : {}),
           contextContributions: eventing.companyBrainContextContributions,
@@ -2344,6 +2453,7 @@ export async function runTurnStreamAttempt(
         // A model-written copy of a search record is never shown as chat text.
         let toolCallCollected = false;
         for (const event of providerAnswerMarkup.filter(evidenceEchoGuard.filter(normalized))) {
+          let outputFamily: AgentToolMetricFamily = "other";
           if (event.type === "agent.toolCall.created") {
             const preparedServers = eventing.preparedTools?.mcpServers ?? [];
             // Display metadata and the content-free analytics family are
@@ -2360,23 +2470,24 @@ export async function runTurnStreamAttempt(
               toolFamily?: unknown;
             };
             if (typeof created.id === "string") {
-              toolCallMetricStarts.set(created.id, {
-                family: agentToolMetricFamily(
-                  typeof created.toolFamily === "string" ? created.toolFamily : null,
-                  typeof created.name === "string"
-                    ? created.name
-                    : typeof created.toolName === "string"
-                      ? created.toolName
-                      : null,
-                ),
-                startedAtMs: performance.now(),
-              });
+              const family = agentToolMetricFamily(
+                typeof created.toolFamily === "string" ? created.toolFamily : null,
+                typeof created.name === "string"
+                  ? created.name
+                  : typeof created.toolName === "string"
+                    ? created.toolName
+                    : null,
+              );
+              toolCallMetricStarts.set(created.id, { family, startedAtMs: performance.now() });
+              // The payload id is the SDK call id: one family per call.
+              stepTiming.noteToolCallFamily(created.id, family);
             }
           }
           if (event.type === "agent.toolCall.output") {
             const id = (event.payload as { id?: unknown }).id;
             const started = typeof id === "string" ? toolCallMetricStarts.get(id) : undefined;
             if (typeof id === "string") toolCallMetricStarts.delete(id);
+            if (started) outputFamily = started.family;
             recordAgentToolCall(observability, {
               family: started?.family ?? "other",
               outcome: agentToolCallOutcome(event.payload),
@@ -2412,6 +2523,7 @@ export async function runTurnStreamAttempt(
                 latestAssistantMessageText = message.text;
               }
             }
+            const outputPersistenceStartedAt = performance.now();
             await withMcpCallIdentity((event.payload as { id: string }).id, () =>
               measureMcpPhase("event_persistence", async () => {
                 if (checkpoint && stableToolCallIdsToClear) {
@@ -2431,6 +2543,10 @@ export async function runTurnStreamAttempt(
                   await batcher.push(event, checkpoint);
                 }
               }),
+            );
+            stepTiming.onOutputPersisted(
+              outputFamily,
+              performance.now() - outputPersistenceStartedAt,
             );
           } else if (responseItems) {
             // Committed with the response's usage (closed below).
@@ -2626,8 +2742,10 @@ export async function runTurnStreamAttempt(
       options.requireTerminalModelResponse &&
       !eventing.preparedTools?.inputWaitYield?.yielded &&
       // A handover to a Steer deliberately ends this stream before its
-      // first request; it is settled below, not recovered.
+      // first request; it is settled below, not recovered. So does taking in
+      // an added message.
       !steerHandover &&
+      !additionHandover &&
       eventing.stream.interruptions.length === 0 &&
       modelResponseState.responseCount === responseCountBeforeStream
     ) {
@@ -2910,6 +3028,19 @@ export async function runTurnStreamAttempt(
       // History plus the exact approval suffix now own the complete response.
       await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
       await finishParallelSessionTitle();
+      // What each approval's card asks, so the inbox and the phone push say
+      // it too. Presentation only; without it they keep the tool's label.
+      const reviewTitles = await (async () =>
+        await approvalReviewTitles(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+          approvalIds: requestedApprovals.flatMap((approval) => {
+            const id = approvalCallId(approval);
+            return id ? [id] : [];
+          }),
+        }))().catch(() => new Map<string, string>());
       // Held task-usage receipts are durable before the attempt waits on a
       // person (the resume may run in another worker process).
       await flushHeldSessionUsageReceipts(db, input.sessionId);
@@ -2926,9 +3057,12 @@ export async function runTurnStreamAttempt(
                         withPublicApprovalFields(
                           withApprovalDisplayTitle(
                             withAppActionApprovalTitle(
-                              withMcpToolDisplayMetadata(
-                                eventing.preparedTools?.mcpServers ?? [],
-                                approval,
+                              withApprovalReviewTitle(
+                                withMcpToolDisplayMetadata(
+                                  eventing.preparedTools?.mcpServers ?? [],
+                                  approval,
+                                ),
+                                reviewTitles,
                               ),
                               {
                                 workspaceId: input.workspaceId,
@@ -3058,13 +3192,88 @@ export async function runTurnStreamAttempt(
       control.activityStatus = "idle";
       return claimedResult({ status: "idle" });
     }
+    if (additionHandover) {
+      // Model-call admission found messages sent with `add_or_send` waiting
+      // for this turn and ended the stream before the next request left the
+      // worker; every event of the completed step was consumed above. Make
+      // the step durable as the Steer handover does, then append the messages
+      // after it (the cached prefix is unchanged) and continue the same turn.
+      // Its approvals, questions and status are untouched.
+      await historySink.reconcileConversationTruth({ requireDurable: true });
+      await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
+      await finalizeTurnOpStreamOps();
+      await flushHeldSessionUsageReceipts(db, input.sessionId);
+      const taken = await absorbPendingTurnAdditions(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        executionGeneration: attempt.executionGeneration,
+        attemptId: input.attemptId,
+      });
+      if (taken.fenced) throw new TurnAttemptFencedError("turn ended before adding a message");
+      if (taken.absorbed === 0) skipNextAdditionRead = true;
+      // Live readers (the queue, the chat and callers following the message's
+      // own turn) learn now that it joined this turn. The events are durable,
+      // so a failed publish is caught up by their next read.
+      if (bus && taken.eventIds.length > 0) {
+        try {
+          const events = (
+            await Promise.all(
+              taken.eventIds.map((eventId) => getSessionEvent(db, input.workspaceId, eventId)),
+            )
+          ).filter((event): event is SessionEvent => Boolean(event));
+          await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events);
+        } catch (error) {
+          observability.warn("turn addition event publish failed", {
+            ...safeErrorDiagnostic(error),
+            errorClass: "TurnAdditionEventPublishError",
+            errorCode: "turn_addition_event_publish_failed",
+            origin: "worker",
+          });
+        }
+      }
+      await prepareRunAttemptInput();
+      return "resume_after_turn_addition";
+    }
     // A goal completion that carried a reply ends the turn at the tool
     // boundary like a wait, but that reply is the turn's final answer: it
     // settles exactly like an answered turn, never as a wait.
-    const completionReply =
+    // So does a turn the harness stopped because its tool calls kept
+    // failing: its notice is the final answer. An active goal keeps going on
+    // its paced continuations, and pauses only when this is the
+    // TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS-th stopped turn in a row.
+    const toolFailureStop =
       eventing.preparedTools?.inputWaitYield?.yielded === true
+        ? eventing.preparedTools.inputWaitYield.toolFailureStop
+        : null;
+    const completionReply = toolFailureStop
+      ? toolFailureStopMessage(toolFailureStop, {
+          suggestAnotherModel: billingState.isByokTurn === true,
+        })
+      : eventing.preparedTools?.inputWaitYield?.yielded === true
         ? (eventing.preparedTools.inputWaitYield.finalReply ?? null)
         : null;
+    if (toolFailureStop) {
+      observability.warn("turn stopped after repeated failing tool calls", {
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        tool: toolFailureStop.toolName,
+        rule: toolFailureStop.rule,
+        failures: toolFailureStop.failures,
+      });
+    }
+    const pauseGoalForToolFailures =
+      toolFailureStop !== null &&
+      (await countLatestTurnsWithMessagePrefix(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        excludeTurnId: activeTurnId,
+        messageIdPrefix: TOOL_FAILURE_STOP_MESSAGE_ID,
+        limit: TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS - 1,
+        sinceGoalActivated: true,
+      }).catch(() => 0)) >=
+        TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS - 1;
     const inputWaitYielded =
       eventing.preparedTools?.inputWaitYield?.yielded === true && completionReply === null;
     const streamFinalOutput =
@@ -3159,6 +3368,33 @@ export async function runTurnStreamAttempt(
         }),
     });
     await historySink.reconcileConversationTruth({ requireDurable: true });
+    // The harness's notice ends a stopped turn in history too, so the model's
+    // next turn sees how this one ended.
+    if (toolFailureStop) {
+      const [last] = await getSessionTurnHistoryTail(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        limit: 1,
+      });
+      if (!isToolFailureStopHistoryItem(last, finalOutput)) {
+        const appended = await appendSessionHistoryItems(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+          expectedExecutionGeneration: attempt.executionGeneration,
+          expectedAttemptId: input.attemptId,
+          items: [
+            {
+              position: await nextSessionHistoryPosition(db, input.workspaceId, input.sessionId),
+              item: toolFailureStopHistoryItem(finalOutput),
+            },
+          ],
+        });
+        if (!appended) return claimedResult({ status: "cancelled" });
+      }
+    }
     // Op-stream durability fence: the tool outputs are now durably in the
     // history store (a redispatch would NOT re-execute them), so this
     // turn's settled ops may advance their acked frontier — journal persist
@@ -3182,7 +3418,9 @@ export async function runTurnStreamAttempt(
                   payload:
                     completionReply === null
                       ? { text: finalOutput }
-                      : goalCompleteReplyMessage(finalOutput, input.attemptId),
+                      : toolFailureStop
+                        ? toolFailureStopReplyMessage(finalOutput, input.attemptId)
+                        : goalCompleteReplyMessage(finalOutput, input.attemptId),
                 },
               ]),
           ...(waitReplyMessage
@@ -3201,6 +3439,21 @@ export async function runTurnStreamAttempt(
         turnStatus: "completed",
         sessionStatus: "idle",
         activeTurnId: null,
+        // A live voice call hears the wait's reply from any turn, including
+        // one that placed the call: `reply` above is recorded only for a turn
+        // that answers a person's message.
+        ...(inputWaitYielded && waitReply?.trim() ? { inputWaitReply: waitReply } : {}),
+        ...(pauseGoalForToolFailures
+          ? {
+              allowanceGoalPause: {
+                reason: CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+                rationale: goalContinuationFailedRationale(
+                  { error: finalOutput },
+                  { sessionFailed: false },
+                ),
+              },
+            }
+          : {}),
       }))
     ) {
       return claimedResult({ status: "cancelled" });
@@ -3376,7 +3629,7 @@ export async function runTurnStreamAttempt(
     ) {
       beginIndependentTitleAdmission = () =>
         (async () => {
-          const subscription = subscriptionCoreTurnOf(providerTurn);
+          const subscription = placedSubscriptionCore(providerTurn);
           await admitIndependentSessionTitle({
             db,
             settings: runSettings,
@@ -3392,14 +3645,8 @@ export async function runTurnStreamAttempt(
             policy: turnExecutionPolicy,
             prompt: sessionTitlePrompt,
             titleInstructions: sessionTitleInstructions,
-            subscriptionConnectionId: subscription?.connectionId ?? null,
-            subscriptionProvider: providerTurn.codexSubscriptionCore
-              ? "codex"
-              : providerTurn.xaiSubscriptionCore
-                ? "xai"
-                : providerTurn.claudeSubscriptionCore
-                  ? "claude"
-                  : null,
+            subscriptionConnectionId: subscription?.core.connectionId ?? null,
+            subscriptionProvider: subscription?.provider.id ?? null,
             expectedTitle: deps.sessionTitleExpectedCurrent ?? { title: null, source: null },
             creditPolicyRevision: titleCreditPolicyRevision,
             externallyBilled: billingState.isExternallyBilledTurn,
@@ -3474,7 +3721,13 @@ export async function runTurnStreamAttempt(
         const result = await runStreamAttempt({
           requireTerminalModelResponse: retriedAfterCompaction,
         });
-        if (result === "reply_nudge" || result === "resume_after_withdrawn_handover") continue;
+        if (
+          result === "reply_nudge" ||
+          result === "resume_after_withdrawn_handover" ||
+          result === "resume_after_turn_addition"
+        ) {
+          continue;
+        }
         if (retriedAfterCompaction) {
           observability.info("context compaction recovery succeeded after in-activity retry", {
             sessionId: input.sessionId,

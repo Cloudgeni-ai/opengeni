@@ -35,10 +35,42 @@ index 33b24b8e0dce87c2336ede2cb3fbe3580e871b78..76e97ecd5213c06a983da0dbc25380e4
  export { webSearchTool, fileSearchTool, codeInterpreterTool, programmaticToolCallingTool, toolSearchTool, imageGenerationTool, } from "./tools.mjs";
  export { OpenAIConversationsSession, startOpenAIConversationsSession, } from "./memory/openaiConversationsSession.mjs";
 diff --git a/dist/openaiChatCompletionsStreaming.js b/dist/openaiChatCompletionsStreaming.js
-index cec565f3cc5a04aa58f4c988e1acb400ceb619a1..4116a1a31ab39af067ce6f05b1caa677bddbf64a 100644
+index cec565f3cc5a04aa58f4c988e1acb400ceb619a1..f403bece81acb5e2e9bb27ffa1f27e7754c8bcf5 100644
 --- a/dist/openaiChatCompletionsStreaming.js
 +++ b/dist/openaiChatCompletionsStreaming.js
-@@ -111,7 +111,12 @@ async function* convertChatCompletionsStreamToResponses(response, stream, option
+@@ -82,7 +82,10 @@ async function* convertChatCompletionsStreamToResponses(response, stream, option
+                 state.text_content = {
+                     text: '',
+                     type: 'output_text',
+-                    providerData: { annotations: [] },
++                    providerData: {
++                        annotations: [],
++                        ...(state.text_extra ? { extra_content: state.text_extra } : {}),
++                    },
+                 };
+                 state.messageItemId =
+                     response.id && response.id !== openaiChatCompletionsModel_1.FAKE_ID ? response.id : undefined;
+@@ -97,6 +100,19 @@ async function* convertChatCompletionsStreamToResponses(response, stream, option
+             };
+             state.text_content.text += delta.content;
+         }
++        // Keep the provider's own fields on the message text (for example
++        // Gemini's `extra_content` thought signature), which may arrive in
++        // the same chunk as the text or in a later one, so a replayed text
++        // part carries them.
++        if (delta.extra_content && typeof delta.extra_content === 'object') {
++            state.text_extra = { ...state.text_extra, ...delta.extra_content };
++            if (state.text_content) {
++                state.text_content.providerData = {
++                    ...state.text_content.providerData,
++                    extra_content: state.text_extra,
++                };
++            }
++        }
+         if ('reasoning' in delta &&
+             delta.reasoning &&
+             typeof delta.reasoning === 'string') {
+@@ -111,7 +127,12 @@ async function* convertChatCompletionsStreamToResponses(response, stream, option
          }
          // Handle tool calls
          if (delta.tool_calls) {
@@ -52,7 +84,7 @@ index cec565f3cc5a04aa58f4c988e1acb400ceb619a1..4116a1a31ab39af067ce6f05b1caa677
                  if (state.ignored_tool_call_indexes.has(tc_delta.index)) {
                      continue;
                  }
-@@ -138,6 +143,19 @@ async function* convertChatCompletionsStreamToResponses(response, stream, option
+@@ -138,6 +159,19 @@ async function* convertChatCompletionsStreamToResponses(response, stream, option
                  if (tc_delta.id && !state.function_calls[tc_delta.index].callId) {
                      state.function_calls[tc_delta.index].callId = tc_delta.id;
                  }
@@ -72,7 +104,7 @@ index cec565f3cc5a04aa58f4c988e1acb400ceb619a1..4116a1a31ab39af067ce6f05b1caa677
              }
          }
      }
-@@ -219,6 +237,41 @@ async function* convertChatCompletionsStreamToResponses(response, stream, option
+@@ -219,6 +253,41 @@ async function* convertChatCompletionsStreamToResponses(response, stream, option
      };
      yield finalEvent;
  }
@@ -115,10 +147,42 @@ index cec565f3cc5a04aa58f4c988e1acb400ceb619a1..4116a1a31ab39af067ce6f05b1caa677
      const toolCalls = Object.entries(state.function_calls)
          .sort(([left], [right]) => Number(left) - Number(right))
 diff --git a/dist/openaiChatCompletionsStreaming.mjs b/dist/openaiChatCompletionsStreaming.mjs
-index a09ff7c37dae74f2a50ba577269a36942ac900df..587c5b9f5beedaf0d8a0df50fcb7332992cd754d 100644
+index a09ff7c37dae74f2a50ba577269a36942ac900df..7e81d14245a2faec80ec7f0332c349f30fbe5fe1 100644
 --- a/dist/openaiChatCompletionsStreaming.mjs
 +++ b/dist/openaiChatCompletionsStreaming.mjs
-@@ -105,7 +105,12 @@ export async function* convertChatCompletionsStreamToResponses(response, stream,
+@@ -76,7 +76,10 @@ export async function* convertChatCompletionsStreamToResponses(response, stream,
+                 state.text_content = {
+                     text: '',
+                     type: 'output_text',
+-                    providerData: { annotations: [] },
++                    providerData: {
++                        annotations: [],
++                        ...(state.text_extra ? { extra_content: state.text_extra } : {}),
++                    },
+                 };
+                 state.messageItemId =
+                     response.id && response.id !== FAKE_ID ? response.id : undefined;
+@@ -91,6 +94,19 @@ export async function* convertChatCompletionsStreamToResponses(response, stream,
+             };
+             state.text_content.text += delta.content;
+         }
++        // Keep the provider's own fields on the message text (for example
++        // Gemini's `extra_content` thought signature), which may arrive in
++        // the same chunk as the text or in a later one, so a replayed text
++        // part carries them.
++        if (delta.extra_content && typeof delta.extra_content === 'object') {
++            state.text_extra = { ...state.text_extra, ...delta.extra_content };
++            if (state.text_content) {
++                state.text_content.providerData = {
++                    ...state.text_content.providerData,
++                    extra_content: state.text_extra,
++                };
++            }
++        }
+         if ('reasoning' in delta &&
+             delta.reasoning &&
+             typeof delta.reasoning === 'string') {
+@@ -105,7 +121,12 @@ export async function* convertChatCompletionsStreamToResponses(response, stream,
          }
          // Handle tool calls
          if (delta.tool_calls) {
@@ -132,7 +196,7 @@ index a09ff7c37dae74f2a50ba577269a36942ac900df..587c5b9f5beedaf0d8a0df50fcb73329
                  if (state.ignored_tool_call_indexes.has(tc_delta.index)) {
                      continue;
                  }
-@@ -132,6 +137,19 @@ export async function* convertChatCompletionsStreamToResponses(response, stream,
+@@ -132,6 +153,19 @@ export async function* convertChatCompletionsStreamToResponses(response, stream,
                  if (tc_delta.id && !state.function_calls[tc_delta.index].callId) {
                      state.function_calls[tc_delta.index].callId = tc_delta.id;
                  }
@@ -152,7 +216,7 @@ index a09ff7c37dae74f2a50ba577269a36942ac900df..587c5b9f5beedaf0d8a0df50fcb73329
              }
          }
      }
-@@ -213,6 +231,41 @@ export async function* convertChatCompletionsStreamToResponses(response, stream,
+@@ -213,6 +247,41 @@ export async function* convertChatCompletionsStreamToResponses(response, stream,
      };
      yield finalEvent;
  }

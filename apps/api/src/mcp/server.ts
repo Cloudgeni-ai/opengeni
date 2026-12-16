@@ -238,7 +238,11 @@ import {
   setSessionProfileFromTool,
 } from "./session-profile-tools";
 import { normalizeObjectSchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
-import { ApiHttpError, scheduledTaskTargetAccessHttpError } from "../http/api-error";
+import {
+  ApiHttpError,
+  scheduledTaskSyncHttpError,
+  scheduledTaskTargetAccessHttpError,
+} from "../http/api-error";
 import { assertDescribedToolInput, contractToolInput } from "./contract-input";
 import { registerSiteDataTools } from "./site-data-tools";
 import { registerAppSyncTools } from "./app-sync-tools";
@@ -2029,7 +2033,7 @@ export function buildOpenGeniMcpServer(
       GITHUB_REPOSITORY_ATTACH_TOOL_NAME,
       {
         description:
-          "Ask to attach a repository the workspace GitHub App offers to this chat. A person approves it in the chat; once approved it joins this chat's repositories from the next turn, with this chat's GitHub App access. Find it with github_repositories_list.",
+          "Ask to attach a repository the workspace GitHub App offers to this chat. A person approves it in the chat; once approved it joins this chat's repositories, with this chat's GitHub App access. Find it with github_repositories_list.",
         inputSchema: {
           repository: z4
             .string()
@@ -2718,15 +2722,30 @@ export function buildOpenGeniMcpServer(
           eventSourceFetch: deps.eventSourceFetch,
           githubPersonalFetch: deps.githubPersonalFetch,
         });
+        let registration: Awaited<ReturnType<typeof syncCreatedScheduledTask>>;
         try {
-          await syncCreatedScheduledTask({
+          registration = await syncCreatedScheduledTask({
             db: deps.db,
             workflowClient: deps.workflowClient,
             task,
           });
         } catch (error) {
-          if (!(error instanceof ScheduledTaskSyncError) || error.persistenceRestored) {
-            throw error;
+          if (!(error instanceof ScheduledTaskSyncError)) throw error;
+          if (error.persistenceRestored) {
+            // Nothing was saved: say why, as the HTTP API does.
+            const failure = scheduledTaskSyncHttpError(error);
+            if (!failure) throw error;
+            return {
+              isError: true,
+              ...json({
+                error: {
+                  code: failure.code,
+                  message: failure.message,
+                  retryable: failure.retryable,
+                  details: failure.details,
+                },
+              }),
+            };
           }
           return json(
             scheduledTaskReceipt("scheduled_tasks_create", task, "partial_failure", true, {
@@ -2740,6 +2759,13 @@ export function buildOpenGeniMcpServer(
         }
         return json(
           scheduledTaskReceipt("scheduled_tasks_create", task, "created", true, {
+            ...(registration.schedule === "pending"
+              ? {
+                  warnings: [
+                    "The scheduler did not answer; the schedule is registered automatically once it does. Don't create the task again.",
+                  ],
+                }
+              : {}),
             ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
           }),
         );
@@ -3111,6 +3137,7 @@ export function buildOpenGeniMcpServer(
             runMode: task.runMode,
             reusableSessionId: task.reusableSessionId,
             agentConfig: task.agentConfig,
+            savedSandboxBackend: task.agentConfig.sandboxBackend,
             requireOnline: true,
           });
           const taskAuthoritySubjectId = await getScheduledTaskRevisionAuthoritySubject(deps.db, {

@@ -15,6 +15,9 @@ import {
   assertDescriptorRegistryInvariants,
   assertProviderRegistryInvariants,
   createSandboxClient,
+  createSandboxClientForBackend,
+  isProviderSandboxGoneDuringRoutedOperation,
+  isRetiredSandboxBackendError,
   negotiateCapabilities,
   prepareProviderForTeardownAfterCapture,
   providerSupportsImmutableImageBuild,
@@ -28,10 +31,6 @@ import {
   dockerContinuityResumeStateForImage,
   dockerInspectProvesMissing,
 } from "../src/sandbox/providers/docker";
-import {
-  OPENSANDBOX_DIRECT_RESOURCE_LIMITS,
-  OPENSANDBOX_DIRECT_RESOURCE_REQUESTS,
-} from "../src/sandbox/providers/opensandbox";
 import { BlaxelSandboxSession } from "@openai/agents-extensions/sandbox/blaxel";
 import { CloudflareSandboxSession } from "@openai/agents-extensions/sandbox/cloudflare";
 import { DaytonaSandboxSession } from "@openai/agents-extensions/sandbox/daytona";
@@ -41,7 +40,8 @@ import { RunloopSandboxSession } from "@openai/agents-extensions/sandbox/runloop
 import { VercelSandboxSession } from "@openai/agents-extensions/sandbox/vercel";
 import { DockerSandboxSession, UnixLocalSandboxSession } from "@openai/agents/sandbox/local";
 import { ComputeSandboxSession } from "../src/sandbox/compute/session";
-import { OpenSandboxSession } from "../src/sandbox/providers/opensandbox-adapter";
+import { RetiredSandboxClient } from "../src/sandbox/providers/retired";
+import { isProviderSandboxNotFoundError } from "../src/sandbox/provider-errors";
 import { SelfhostedSession } from "../src/sandbox/selfhosted/session";
 
 // Per-provider credential stubs so build() can run without real creds. Only the
@@ -60,12 +60,8 @@ const CREDS: Record<SandboxBackendType, Record<string, unknown>> = {
   // selfhosted needs no per-box creds (the user's own machine over the agent's
   // enrollment) — validateCredentials is a no-op.
   selfhosted: {},
-  opensandbox: {
-    openSandboxBaseUrl: "https://opensandbox.example.test",
-    openSandboxApiKey: "k",
-    openSandboxImage:
-      "registry.example.com/opengeni@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  },
+  // Removed backend: no settings; its client only reports old boxes as gone.
+  opensandbox: {},
   // compute needs the control service, its agent gateway and the relay its agents use.
   compute: {
     computeApiUrl: "https://compute.example.test",
@@ -107,18 +103,18 @@ describe("provider registry — descriptor invariants + backendId assertion", ()
     }
   });
 
-  test("renewal metrics classify one exact OpenSandbox throttle without changing failure semantics", async () => {
-    const original = PROVIDER_REGISTRY.opensandbox.renewExpiration;
+  test("renewal metrics classify one exact provider throttle without changing failure semantics", async () => {
+    const original = PROVIDER_REGISTRY.docker.renewExpiration;
     const renewals: Array<{ backend: string; outcome: "completed" | "failed" }> = [];
     const throttles: Array<{ backend: string; operation: "create" | "renew" }> = [];
     try {
-      PROVIDER_REGISTRY.opensandbox.renewExpiration = async () => {
+      PROVIDER_REGISTRY.docker.renewExpiration = async () => {
         throw { statusCode: 429 };
       };
       await expect(
         renewSandboxProviderExpiration({
-          backend: "opensandbox",
-          settings: testSettings(CREDS.opensandbox),
+          backend: "docker",
+          settings: testSettings(CREDS.docker),
           instanceId: "sandbox-1",
           metrics: {
             onSandboxTtlRenewal: (input) => renewals.push(input),
@@ -127,11 +123,31 @@ describe("provider registry — descriptor invariants + backendId assertion", ()
         }),
       ).rejects.toMatchObject({ statusCode: 429 });
     } finally {
-      PROVIDER_REGISTRY.opensandbox.renewExpiration = original;
+      PROVIDER_REGISTRY.docker.renewExpiration = original;
     }
 
-    expect(renewals).toEqual([{ backend: "opensandbox", outcome: "failed" }]);
-    expect(throttles).toEqual([{ backend: "opensandbox", operation: "renew" }]);
+    expect(renewals).toEqual([{ backend: "docker", outcome: "failed" }]);
+    expect(throttles).toEqual([{ backend: "docker", operation: "renew" }]);
+  });
+
+  test("the removed OpenSandbox backend reports every stored box as unreachable, not gone", async () => {
+    const client = createSandboxClientForBackend("opensandbox", testSettings({})) as unknown;
+    expect(client).toBeInstanceOf(RetiredSandboxClient);
+    const retired = client as RetiredSandboxClient;
+    expect(retired.backendId).toBe("opensandbox");
+    const state = { sandboxId: "old-box", workspacePersistence: "tar" };
+    expect(await retired.deserializeSessionState(state)).toEqual(state);
+    const error = await retired.resume().catch((caught: unknown) => caught);
+    // Unreachable is not proof the box stopped: an older version may still
+    // renew it, so no generic loss path may settle its open work. The reaper
+    // alone decides when it can no longer be running.
+    expect(isRetiredSandboxBackendError(error)).toBe(true);
+    expect(isProviderSandboxNotFoundError("opensandbox", error)).toBe(false);
+    expect(isProviderSandboxGoneDuringRoutedOperation("opensandbox", error)).toBe(false);
+    await expect(retired.resumeExact()).rejects.toMatchObject({ code: "SANDBOX_BACKEND_RETIRED" });
+    await expect(retired.delete()).resolves.toBeUndefined();
+    expect(Object.hasOwn(retired, "create")).toBe(false);
+    expect((retired as { create?: unknown }).create).toBeUndefined();
   });
 
   test("product and SDK backend identities round-trip through one canonical mapping", () => {
@@ -192,6 +208,8 @@ describe("provider registry — descriptor invariants + backendId assertion", ()
     }
     expect(providerWorkspaceCapturePolicy("none", {})).toBeNull();
     expect(providerWorkspaceCapturePolicy("selfhosted", {})).toBeNull();
+    // The removed backend's boxes saved portable tars; the policy is kept so
+    // drain sees the box missing and records the loss.
     expect(providerWorkspaceCapturePolicy("opensandbox", {})).toEqual({
       takeover: "parallel_read",
       strategy: "portable_tar",
@@ -231,7 +249,7 @@ describe("provider registry — descriptor invariants + backendId assertion", ()
       daytona: live(DaytonaSandboxSession, {
         sandbox: { process: { createPty: () => undefined } },
       }),
-      opensandbox: live(OpenSandboxSession),
+      opensandbox: false,
       selfhosted: live(SelfhostedSession),
       compute: live(ComputeSandboxSession),
       none: false,
@@ -244,7 +262,7 @@ describe("provider registry — descriptor invariants + backendId assertion", ()
     }
     // The person's terminal is a separate capability: these backends give the
     // person a PTY but run agent commands without stdin.
-    for (const backend of ["compute", "selfhosted", "opensandbox"] as const) {
+    for (const backend of ["compute", "selfhosted"] as const) {
       expect(CAPABILITY_DESCRIPTORS[backend].capabilities.Terminal.pty).toBe(true);
       expect(PROVIDER_REGISTRY[backend].sessionSupportsPty).toBe(false);
     }
@@ -647,26 +665,6 @@ describe("createSandboxClient — browser controller port merge", () => {
     ) as { options?: { exposedPorts?: number[] } };
     expect(client.options?.exposedPorts).toBeUndefined();
   });
-
-  test("OpenSandbox stays on-demand and does not pre-declare 6080 or 7682", () => {
-    const client = createSandboxClient(
-      testSettings({
-        sandboxBackend: "opensandbox",
-        ...CREDS.opensandbox,
-        sandboxDesktopEnabled: true,
-      }),
-    ) as {
-      options?: {
-        exposedPorts?: number[];
-        resourceLimits?: Record<string, string>;
-        resourceRequests?: Record<string, string>;
-      };
-    };
-    expect(client.options?.exposedPorts ?? []).not.toContain(DESKTOP_STREAM_PORT);
-    expect(client.options?.exposedPorts ?? []).not.toContain(BROWSER_CONTROL_PORT);
-    expect(client.options?.resourceLimits).toEqual(OPENSANDBOX_DIRECT_RESOURCE_LIMITS);
-    expect(client.options?.resourceRequests).toEqual(OPENSANDBOX_DIRECT_RESOURCE_REQUESTS);
-  });
 });
 
 describe("negotiateCapabilities — coherent doc, degrades as a value", () => {
@@ -714,17 +712,6 @@ describe("negotiateCapabilities — coherent doc, degrades as a value", () => {
     expect(caps.Recording.available).toBe(true);
     expect(caps.Recording.modes).toEqual(["manual", "on-verify"]);
     expect(caps.Terminal.transport).toBe("pty-ws"); // modal has real pty
-  });
-
-  test("opensandbox warm+desktop: ttyd pty-ws + vnc-ws, tar-only persistence", () => {
-    const caps = negotiateCapabilities({ ...base, backend: "opensandbox" });
-    expect(caps.DesktopStream.transport).toBe("vnc-ws");
-    expect(caps.DesktopStream.client).toBe("novnc");
-    expect(caps.DesktopStream.reason).toBeNull();
-    expect(caps.Recording.available).toBe(true);
-    expect(caps.Recording.modes).toEqual(["manual", "on-verify"]);
-    expect(caps.Terminal.transport).toBe("pty-ws");
-    expect(caps.Git.available).toBe(true);
   });
 
   test("headless backend → desktop unavailable with tier_headless reason", () => {

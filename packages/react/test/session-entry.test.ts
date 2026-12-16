@@ -259,7 +259,13 @@ describe("session-only entry", () => {
     );
     // Stop shows "stopping" until the run is seen to end (React only, no imports).
     expect(reactSources.some((id) => id.endsWith("/src/hooks/use-settling-stop.ts"))).toBe(true);
-    expect(reactSources.length).toBe(75);
+    // The headless Steer action and its queue membership rules, without the views.
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-steer-all-queued.ts"))).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/queued-turns.ts"))).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/queue-presentation-model.ts"))).toBe(false);
+    // Pure reader for a tool refused for a missing verified card (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/card-required.ts"))).toBe(true);
+    expect(reactSources.length).toBe(78);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

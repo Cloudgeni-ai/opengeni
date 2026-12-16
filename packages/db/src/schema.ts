@@ -5336,6 +5336,11 @@ export const organizationPrivacyPreferences = pgTable("organization_privacy_pref
   personalWorkspaceMonthlyCredits: bigint("personal_workspace_monthly_credits", {
     mode: "number",
   }),
+  // How usage that spends no credits counts there (2027): "list_price" counts
+  // it at list price, null or "ignore" counts only credits.
+  personalWorkspaceUnbilledUsage: text("personal_workspace_unbilled_usage").$type<
+    "ignore" | "list_price"
+  >(),
   updatedBySubjectId: text("updated_by_subject_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -6012,6 +6017,11 @@ export const sessions = pgTable(
     scheduledTaskCreated: index("sessions_scheduled_task_created_idx")
       .on(table.workspaceId, table.scheduledTaskId, table.createdAt.desc(), table.id.desc())
       .where(sql`${table.scheduledTaskId} is not null`),
+    // Migration 2012 (concurrent): automation runs filed in a project, so a
+    // folded project page finds its runs without reading the project's chats.
+    channelScheduledTask: index("sessions_channel_scheduled_task_idx")
+      .on(table.workspaceId, table.channelId, table.scheduledTaskId)
+      .where(sql`${table.channelId} is not null and ${table.scheduledTaskId} is not null`),
     // Migration 1244 (NOT VALID; enforced for new and changed rows).
     agentPromptRevisionValid: check(
       "sessions_agent_prompt_revision_check",

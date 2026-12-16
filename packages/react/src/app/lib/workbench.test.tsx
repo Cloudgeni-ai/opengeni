@@ -12,27 +12,35 @@ import {
 } from "./session-focus";
 import { createPaneScopedStore } from "./pane-scoped-store";
 import {
+  APP_DRAG_TYPE,
+  APP_HREF_DRAG_TYPE,
+  PANE_DRAG_TYPE,
   SESSION_DRAG_TYPE,
   SESSION_WORKSPACE_DRAG_TYPE,
-  SIDE_PANE_DEFAULT_WIDTH,
-  SIDE_PANE_MIN_WIDTH,
   WorkbenchProvider,
   canOpenToSide,
-  dragCarriesChat,
-  readWorkbenchLayout,
+  dragCarriesWorkbenchItem,
+  pageCanSplit,
   readSessionDrag,
-  sidePaneWidth,
-  useSideOpener,
-  useWorkbench,
+  readStoredWorkbench,
+  readWorkbenchDrag,
   rememberSideReturn,
+  routeAtOf,
+  routeItemOf,
   takeSideReturn,
-  useSideArrival,
-  type SideChat,
+  useWorkbench,
+  useWorkbenchRoute,
   type Workbench,
 } from "./workbench";
+import { PAGE_PANE_ID, leaves, type LayoutNode } from "./workbench-layout";
 
 const WORKSPACE = "0d9f1c2b-3a4e-4f5a-8b6c-7d8e9f0a1b2c";
+const OTHER_WORKSPACE = "5e6f7a8b-9c0d-4e5f-8a6b-7c8d9e0f1a2b";
 const CHAT_A = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+const CHAT_B = "2b3c4d5e-6f7a-4b2c-9d3e-4f5a6b7c8d9e";
+const CHAT_C = "3c4d5e6f-7a8b-4c3d-8e4f-5a6b7c8d9e0f";
+const APP = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f1a";
+const ROOM = { width: 1400, height: 900 };
 
 beforeAll(() => {
   GlobalRegistrator.register();
@@ -47,9 +55,25 @@ afterAll(() => {
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 
-async function mountWorkbench(children?: React.ReactNode) {
+/** The arrangement's shape in short: page `P`, chats and apps by their first characters. */
+function shape(node: LayoutNode): string {
+  if (node.type === "pane") {
+    if (node.id === PAGE_PANE_ID) return "P";
+    return node.item?.kind === "chat"
+      ? node.item.sessionId.slice(0, 2)
+      : `app:${node.item?.appId.slice(0, 2)}`;
+  }
+  return `${node.direction === "row" ? "row" : "col"}(${node.children.map(shape).join(",")})`;
+}
+
+async function mountWorkbench(options?: {
+  subjectId?: string | null;
+  workspaceId?: string;
+  room?: { width: number; height: number } | null;
+}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -58,25 +82,25 @@ async function mountWorkbench(children?: React.ReactNode) {
     seen.current = useWorkbench();
     return null;
   }
-  await act(async () =>
-    root.render(
-      <WorkbenchProvider subjectId={null}>
-        <Probe />
-        {children}
-      </WorkbenchProvider>,
-    ),
-  );
+  const draw = (workspaceId: string) =>
+    act(async () =>
+      root.render(
+        <WorkbenchProvider subjectId={options?.subjectId ?? null} workspaceId={workspaceId}>
+          <Probe />
+        </WorkbenchProvider>,
+      ),
+    );
+  await draw(options?.workspaceId ?? WORKSPACE);
+  const room = options?.room === undefined ? ROOM : options.room;
+  await act(async () => {
+    seen.current!.setRoom(room);
+    seen.current!.setSplitShown(true);
+  });
   return {
     workbench: () => seen.current!,
-    rerender: async (next?: React.ReactNode) =>
-      act(async () =>
-        root.render(
-          <WorkbenchProvider subjectId={null}>
-            <Probe />
-            {next}
-          </WorkbenchProvider>,
-        ),
-      ),
+    /** Runs a workbench action and lets it settle. */
+    run: (action: (workbench: Workbench) => void) => act(async () => action(seen.current!)),
+    switchWorkspace: (workspaceId: string) => draw(workspaceId),
     unmount: async () => {
       await act(async () => root.unmount());
       container.remove();
@@ -84,129 +108,437 @@ async function mountWorkbench(children?: React.ReactNode) {
   };
 }
 
-describe("the workbench layout", () => {
-  test("keeps the side pane's width within the room there is", () => {
-    expect(sidePaneWidth(100, 900)).toBe(SIDE_PANE_MIN_WIDTH);
-    expect(sidePaneWidth(600, 900)).toBe(600);
-    expect(sidePaneWidth(1200, 700)).toBe(700);
-    // With less room than the minimum, the minimum still holds.
-    expect(sidePaneWidth(500, 200)).toBe(SIDE_PANE_MIN_WIDTH);
+describe("the workbench", () => {
+  test("opens a pane at any edge of any pane, nested, and focuses it", async () => {
+    const view = await mountWorkbench();
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    const first = leaves(view.workbench().layout)[1]!.id;
+    expect(view.workbench().focused).toBe(first);
+    await view.run((workbench) => workbench.open({ kind: "app", appId: APP }, first, "bottom"));
+    expect(shape(view.workbench().layout)).toBe("row(P,col(1a,app:4d))");
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, PAGE_PANE_ID, "top"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(col(2b,P),col(1a,app:4d))");
+    // At a pane's centre, the chat takes that pane's place.
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_C }, first, "center"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(col(2b,P),col(3c,app:4d))");
+    // Something already open moves there instead of opening twice.
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, PAGE_PANE_ID, "bottom"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(col(P,2b),col(3c,app:4d))");
+    await view.unmount();
   });
 
-  test("reads anything unreadable as the default", () => {
-    expect(readWorkbenchLayout("person")).toEqual({
-      side: null,
-      swapped: false,
-      width: SIDE_PANE_DEFAULT_WIDTH,
+  test("an open app dropped from an entry for one of its pages shows that page", async () => {
+    const view = await mountWorkbench();
+    await view.run((workbench) =>
+      workbench.open({ kind: "app", appId: APP }, PAGE_PANE_ID, "right"),
+    );
+    const pane = leaves(view.workbench().layout)[1]!.id;
+    const appAt = () => leaves(view.workbench().layout).find((each) => each.id === pane)!.item;
+    // Onto itself: same pane, now at that page.
+    await view.run((workbench) =>
+      workbench.open({ kind: "app", appId: APP, href: "/reports" }, pane, "center"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,app:4d)");
+    expect(appAt()).toEqual({ kind: "app", appId: APP, href: "/reports" });
+    // Onto another pane's edge: moved there, at that page.
+    await view.run((workbench) =>
+      workbench.open({ kind: "app", appId: APP, href: "/team?tab=2" }, PAGE_PANE_ID, "left"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");
+    expect(appAt()).toEqual({ kind: "app", appId: APP, href: "/team?tab=2" });
+    // From the app's own entry: moved, at its root, as clicking that entry opens it.
+    await view.run((workbench) =>
+      workbench.open({ kind: "app", appId: APP }, PAGE_PANE_ID, "right"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,app:4d)");
+    expect(appAt()).toEqual({ kind: "app", appId: APP });
+    await view.unmount();
+  });
+
+  test("makes no split the room can't hold", async () => {
+    const view = await mountWorkbench({ room: { width: 700, height: 900 } });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    // 3 × 320px don't fit in 700px; top/bottom still does.
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, PAGE_PANE_ID, "left"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, PAGE_PANE_ID, "bottom"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(col(P,2b),1a)");
+    await view.unmount();
+  });
+
+  test("in a smaller window it shows the panes that fit, and splitting still works there", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const first = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "right"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,1a,2b)");
+    // Arranged on a big monitor, opened on a laptop: the last pane waits.
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    expect(canOpenToSide(view.workbench())).toBe(true);
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_C }, PAGE_PANE_ID, "bottom"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(col(P,3c),1a)");
+    // The pane the smaller window hides is kept for when it widens again.
+    expect(shape(readStoredWorkbench("me").byWorkspace[WORKSPACE]!)).toBe("row(col(P,3c),1a,2b)");
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(col(P,3c),1a,2b)");
+    await view.unmount();
+  });
+
+  test("in a smaller window, a hidden chat dropped on a pane's centre moves there, never in two panes", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const first = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "right"),
+    );
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "center"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    // Open to the side without room: the same.
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_C }, PAGE_PANE_ID, "left"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(3c,P,2b)");
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(3c,P)");
+    await view.run((workbench) => workbench.focusPane(PAGE_PANE_ID));
+    await view.run((workbench) =>
+      workbench.openToSide({ workspaceId: WORKSPACE, sessionId: CHAT_B }),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(2b,P)");
+    const stored = readStoredWorkbench("me").byWorkspace[WORKSPACE]!;
+    expect(
+      leaves(stored).filter((each) => each.item?.kind === "chat" && each.item.sessionId === CHAT_B),
+    ).toHaveLength(1);
+    await view.unmount();
+  });
+
+  test("resizing in a smaller window keeps the panes it hides", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const first = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "right"),
+    );
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    const shown = view.workbench().layout;
+    expect(shape(shown)).toBe("row(P,1a)");
+    await view.run((workbench) => workbench.resize(shown.id, [0.4, 0.6]));
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a,2b)");
+    await view.unmount();
+  });
+
+  test("closing a pane in a smaller window keeps the panes it hides", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const first = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "right"),
+    );
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    await view.run((workbench) => workbench.closePane(first));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    // Closing the page: its neighbour on screen takes its place, the hidden pane stays.
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_C }, PAGE_PANE_ID, "right"),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,3c,2b)");
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(P,3c)");
+    let promoted: unknown = null;
+    await view.run((workbench) => {
+      promoted = workbench.closePagePane();
     });
-    window.localStorage.setItem("opengeni.workbench:person", "{not json");
-    expect(readWorkbenchLayout("person").side).toBeNull();
-    window.localStorage.setItem(
-      "opengeni.workbench:person",
-      JSON.stringify({ side: { workspaceId: 1, sessionId: "s" }, swapped: "yes", width: 10 }),
+    expect(promoted).toEqual({ kind: "chat", sessionId: CHAT_C });
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.unmount();
+  });
+
+  test("two windows keep each other's workspaces' arrangements", async () => {
+    const other = await mountWorkbench({ subjectId: "me", workspaceId: OTHER_WORKSPACE });
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
     );
-    expect(readWorkbenchLayout("person")).toEqual({
-      side: null,
-      swapped: false,
-      width: SIDE_PANE_MIN_WIDTH,
+    await other.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, PAGE_PANE_ID, "bottom"),
+    );
+    const stored = readStoredWorkbench("me").byWorkspace;
+    expect(shape(stored[WORKSPACE]!)).toBe("row(P,1a)");
+    expect(shape(stored[OTHER_WORKSPACE]!)).toBe("col(P,2b)");
+    await other.unmount();
+    await view.unmount();
+  });
+
+  test("open to the side splits beside the pane in use, shows a chat already open, and reuses a pane without room", async () => {
+    const view = await mountWorkbench({ room: { width: 700, height: 900 } });
+    expect(canOpenToSide(view.workbench())).toBe(true);
+    await view.run((workbench) =>
+      workbench.openToSide({ workspaceId: WORKSPACE, sessionId: CHAT_A }),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    const beside = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) => workbench.focusPane(PAGE_PANE_ID));
+    await view.run((workbench) =>
+      workbench.openToSide({ workspaceId: WORKSPACE, sessionId: CHAT_A }),
+    );
+    expect(view.workbench().focused).toBe(beside);
+    // No room for a third: the chat beside gives its place.
+    await view.run((workbench) =>
+      workbench.openToSide({ workspaceId: WORKSPACE, sessionId: CHAT_B }),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    // Another workspace's chat doesn't open here.
+    await view.run((workbench) =>
+      workbench.openToSide({ workspaceId: OTHER_WORKSPACE, sessionId: CHAT_C }),
+    );
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.unmount();
+  });
+
+  test("closing a pane gives its room to its neighbour; closing the page's hands the page to its neighbour", async () => {
+    const view = await mountWorkbench();
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const a = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) => workbench.open({ kind: "chat", sessionId: CHAT_B }, a, "bottom"));
+    const b = leaves(view.workbench().layout)[2]!.id;
+    expect(view.workbench().focused).toBe(b);
+    await view.run((workbench) => workbench.closePane(b));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a)");
+    // The closed pane was in use: the page's is now.
+    expect(view.workbench().focused).toBe(PAGE_PANE_ID);
+    let promoted: unknown = null;
+    await view.run((workbench) => {
+      promoted = workbench.closePagePane();
     });
-    // Stored ids go into API paths, so only id-shaped ones are read.
+    expect(promoted).toEqual({ kind: "chat", sessionId: CHAT_A });
+    expect(shape(view.workbench().layout)).toBe("P");
+    await view.unmount();
+  });
+
+  test("resizes and moves panes", async () => {
+    const view = await mountWorkbench();
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const layout = view.workbench().layout;
+    if (layout.type !== "split") throw new Error("expected a split");
+    await view.run((workbench) => workbench.resize(layout.id, [0.7, 0.3]));
+    const resized = view.workbench().layout;
+    expect(resized.type === "split" ? resized.sizes : null).toEqual([0.7, 0.3]);
+    const a = leaves(resized)[1]!.id;
+    await view.run((workbench) => workbench.movePane(a, PAGE_PANE_ID, "top"));
+    expect(shape(view.workbench().layout)).toBe("col(1a,P)");
+    await view.unmount();
+  });
+
+  test("is remembered per person and per workspace, and reads the first version's layout", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "bottom"),
+    );
+    await view.unmount();
+    expect(Object.keys(readStoredWorkbench("me").byWorkspace)).toEqual([WORKSPACE]);
+    expect(readStoredWorkbench("someone else").byWorkspace).toEqual({});
+    const again = await mountWorkbench({ subjectId: "me" });
+    expect(shape(again.workbench().layout)).toBe("col(P,1a)");
+    // Another workspace has its own arrangement.
+    await again.switchWorkspace(OTHER_WORKSPACE);
+    expect(shape(again.workbench().layout)).toBe("P");
+    await again.switchWorkspace(WORKSPACE);
+    expect(shape(again.workbench().layout)).toBe("col(P,1a)");
+    // Closing the last pane forgets the workspace's arrangement.
+    await again.run((workbench) => workbench.closePane(leaves(workbench.layout)[1]!.id));
+    expect(readStoredWorkbench("me").byWorkspace).toEqual({});
+    await again.unmount();
+
     window.localStorage.setItem(
-      "opengeni.workbench:person",
-      JSON.stringify({ side: { workspaceId: WORKSPACE, sessionId: "../admin" } }),
+      "opengeni.workbench:old",
+      JSON.stringify({
+        side: { workspaceId: WORKSPACE, sessionId: CHAT_B },
+        swapped: false,
+        width: 520,
+      }),
     );
-    expect(readWorkbenchLayout("person").side).toBeNull();
+    const migrated = await mountWorkbench({ subjectId: "old" });
+    expect(shape(migrated.workbench().layout)).toBe("row(P,2b)");
+    await migrated.unmount();
   });
 
-  test("opening to the side is remembered, `at` picks the side, and closing focuses the page's chat", async () => {
-    const mounted = await mountWorkbench();
-    const chat: SideChat = { workspaceId: WORKSPACE, sessionId: CHAT_A };
-    await act(async () => mounted.workbench().openToSide(chat));
-    expect(mounted.workbench().layout.side).toEqual(chat);
-    expect(mounted.workbench().layout.swapped).toBe(false);
-    expect(mounted.workbench().focused).toBe("side");
-    expect(readWorkbenchLayout(null).side).toEqual(chat);
+  test("a chat opens to the side only where panes can show", async () => {
+    const view = await mountWorkbench({ room: null });
+    // A page that can't be split (settings) or a phone has no room reported.
+    expect(canOpenToSide(view.workbench())).toBe(false);
+    await view.run((workbench) => workbench.setRoom({ width: 500, height: 900 }));
+    // Too narrow for two panes.
+    expect(canOpenToSide(view.workbench())).toBe(false);
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(canOpenToSide(view.workbench())).toBe(true);
+    await view.unmount();
+  });
+});
 
-    await act(async () => mounted.workbench().openToSide(chat, { at: "left" }));
-    expect(mounted.workbench().layout.swapped).toBe(true);
-    await act(async () => mounted.workbench().swap());
-    expect(mounted.workbench().layout.swapped).toBe(false);
-    await act(async () => mounted.workbench().setWidth(611.6));
-    expect(readWorkbenchLayout(null).width).toBe(612);
-
-    await act(async () => mounted.workbench().closeSide());
-    expect(mounted.workbench().layout.side).toBeNull();
-    expect(mounted.workbench().focused).toBe("main");
-    await mounted.unmount();
+describe("dragging onto the workbench", () => {
+  const drop = (data: Record<string, string>) => ({
+    types: Object.keys(data),
+    getData: (type: string) => data[type] ?? "",
   });
 
-  test("a page with its own side takes chats opened to the side while it is shown, newest first", async () => {
-    const opened: string[] = [];
-    function Page(props: { name: string; on: boolean }) {
-      useSideOpener(props.on ? (chat) => opened.push(`${props.name}:${chat.sessionId}`) : null);
-      return null;
-    }
-    const mounted = await mountWorkbench(<Page name="app" on />);
-    expect(mounted.workbench().pageHasSide).toBe(true);
-    await mounted.rerender(
-      <>
-        <Page name="app" on />
-        <Page name="panel" on />
-      </>,
-    );
-    await act(async () => mounted.workbench().openToSide({ workspaceId: "w", sessionId: "a" }));
-    expect(opened).toEqual(["panel:a"]);
-    // The newer one gone, the older takes over; the layout never changed.
-    await mounted.rerender(<Page name="app" on />);
-    await act(async () => mounted.workbench().openToSide({ workspaceId: "w", sessionId: "b" }));
-    expect(opened).toEqual(["panel:a", "app:b"]);
-    expect(mounted.workbench().layout.side).toBeNull();
-    await mounted.rerender(<Page name="app" on={false} />);
-    expect(mounted.workbench().pageHasSide).toBe(false);
-    await mounted.unmount();
-  });
-
-  test("only a chat's drag carries a chat", () => {
+  test("carries chats, apps, Site rows and panes, nothing else", () => {
     const transfer = (types: string[]) => ({ types }) as unknown as DataTransfer;
-    expect(dragCarriesChat(transfer([SESSION_DRAG_TYPE, "text/plain"]))).toBe(true);
-    expect(dragCarriesChat(transfer(["Files"]))).toBe(false);
-    expect(dragCarriesChat(null)).toBe(false);
+    expect(dragCarriesWorkbenchItem(transfer([SESSION_DRAG_TYPE, "text/plain"]))).toBe(true);
+    expect(dragCarriesWorkbenchItem(transfer([APP_DRAG_TYPE]))).toBe(true);
+    expect(dragCarriesWorkbenchItem(transfer(["application/x-opengeni-site"]))).toBe(true);
+    expect(dragCarriesWorkbenchItem(transfer([PANE_DRAG_TYPE]))).toBe(true);
+    expect(dragCarriesWorkbenchItem(transfer(["Files"]))).toBe(false);
+    expect(dragCarriesWorkbenchItem(null)).toBe(false);
   });
 
-  test("a drop opens only an id-shaped chat, in its own workspace when it names one", () => {
-    const drop = (data: Record<string, string>) => ({
-      getData: (type: string) => data[type] ?? "",
-    });
+  test("a drop opens only id-shaped chats and apps, in their own workspace when they name one", () => {
     expect(readSessionDrag(drop({ [SESSION_DRAG_TYPE]: CHAT_A }))).toEqual({
       sessionId: CHAT_A,
       workspaceId: null,
     });
     expect(
-      readSessionDrag(
+      readWorkbenchDrag(
         drop({ [SESSION_DRAG_TYPE]: CHAT_A, [SESSION_WORKSPACE_DRAG_TYPE]: WORKSPACE }),
       ),
-    ).toEqual({ sessionId: CHAT_A, workspaceId: WORKSPACE });
-    expect(readSessionDrag(drop({ [SESSION_DRAG_TYPE]: "x/../y" }))).toBeNull();
+    ).toEqual({ kind: "item", item: { kind: "chat", sessionId: CHAT_A }, workspaceId: WORKSPACE });
+    expect(readWorkbenchDrag(drop({ [SESSION_DRAG_TYPE]: "x/../y" }))).toBeNull();
+    expect(readWorkbenchDrag(drop({ [APP_DRAG_TYPE]: APP }))).toEqual({
+      kind: "item",
+      item: { kind: "app", appId: APP },
+      workspaceId: null,
+    });
     expect(
-      readSessionDrag(drop({ [SESSION_DRAG_TYPE]: CHAT_A, [SESSION_WORKSPACE_DRAG_TYPE]: "w?" })),
-    ).toEqual({ sessionId: CHAT_A, workspaceId: null });
+      readWorkbenchDrag(
+        drop({ "application/x-opengeni-site": JSON.stringify({ siteId: APP, title: "x" }) }),
+      ),
+    ).toEqual({ kind: "item", item: { kind: "app", appId: APP }, workspaceId: null });
+    expect(readWorkbenchDrag(drop({ "application/x-opengeni-site": "{" }))).toBeNull();
+    // A sidebar entry for one of the app's pages carries that page.
+    expect(
+      readWorkbenchDrag(
+        drop({ [APP_DRAG_TYPE]: APP, [APP_HREF_DRAG_TYPE]: "/reports?tab=monthly" }),
+      ),
+    ).toEqual({
+      kind: "item",
+      item: { kind: "app", appId: APP, href: "/reports?tab=monthly" },
+      workspaceId: null,
+    });
+    // Anything but an app-relative path opens the app at its root.
+    for (const href of [
+      "https://evil.example/",
+      "//evil.example",
+      "/\\evil",
+      "reports",
+      "/a\nb",
+      "/",
+    ])
+      expect(readWorkbenchDrag(drop({ [APP_DRAG_TYPE]: APP, [APP_HREF_DRAG_TYPE]: href }))).toEqual(
+        {
+          kind: "item",
+          item: { kind: "app", appId: APP },
+          workspaceId: null,
+        },
+      );
+    expect(readWorkbenchDrag(drop({ [PANE_DRAG_TYPE]: "p1" }))).toEqual({
+      kind: "pane",
+      paneId: "p1",
+    });
+    expect(readWorkbenchDrag(drop({ [PANE_DRAG_TYPE]: "<script>" }))).toBeNull();
   });
 
-  test("a chat opens to the side only where a side can show it", async () => {
-    function App() {
-      useSideOpener(() => undefined);
-      return null;
-    }
-    const mounted = await mountWorkbench();
-    // A page without a chat, or too narrow for two, has no side.
-    expect(canOpenToSide(mounted.workbench())).toBe(false);
-    await act(async () => mounted.workbench().setSideRoom(true));
-    expect(canOpenToSide(mounted.workbench())).toBe(true);
-    await act(async () => mounted.workbench().setSideRoom(false));
-    // An app's own chat panel is a side too.
-    await mounted.rerender(<App />);
-    expect(canOpenToSide(mounted.workbench())).toBe(true);
-    await mounted.unmount();
+  test("chats and apps share the canvas; other pages fill it", () => {
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/sessions/${CHAT_A}`)).toEqual({
+      kind: "chat",
+      sessionId: CHAT_A,
+    });
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/apps/${APP}/releases`)).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/releases",
+    });
+    // An app page keeps its own page, so moved into a pane it opens there.
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/apps/${APP}/reports`, "?tab=monthly")).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/reports?tab=monthly",
+    });
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/apps/${APP}`, "not-a-rest")).toEqual({
+      kind: "app",
+      appId: APP,
+    });
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/sites/${APP}`)).toEqual({
+      kind: "app",
+      appId: APP,
+    });
+    // The Site view keeps its page too, checked like any app address.
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/sites/${APP}`, "/reports?tab=2")).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/reports?tab=2",
+    });
+    expect(routeItemOf(`/workspaces/${WORKSPACE}/sites/${APP}`, "//evil.example")).toEqual({
+      kind: "app",
+      appId: APP,
+    });
+    const appPath = `/workspaces/${WORKSPACE}/apps/${APP}/reports`;
+    const sitePath = `/workspaces/${WORKSPACE}/sites/${APP}`;
+    expect(routeAtOf(appPath, { at: "?tab=2" })).toBe("?tab=2");
+    expect(routeAtOf(sitePath, { page: "/reports" })).toBe("/reports");
+    // Each route reads only its own key, whatever else the address carries.
+    expect(routeAtOf(sitePath, { page: "/reports", at: "?tab=old" })).toBe("/reports");
+    expect(routeAtOf(appPath, { page: "/admin", at: "?tab=2" })).toBe("?tab=2");
+    expect(
+      routeAtOf(`/workspaces/${WORKSPACE}/sessions/${CHAT_A}`, { at: "?tab=2", page: "/x" }),
+    ).toBeUndefined();
+    expect(routeAtOf(sitePath, { page: 3 })).toBeUndefined();
+    expect(routeAtOf(sitePath, undefined)).toBeUndefined();
+    expect(pageCanSplit(`/workspaces/${WORKSPACE}/sessions`)).toBe(true);
+    expect(pageCanSplit(`/workspaces/${WORKSPACE}/sites/${APP}`)).toBe(true);
+    expect(pageCanSplit(`/workspaces/${WORKSPACE}/settings/general`)).toBe(false);
   });
 });
 
@@ -323,7 +655,7 @@ describe("pane event targets", () => {
   });
 });
 
-describe("the page as the chat beside sees it", () => {
+describe("the page as a chat in a pane sees it", () => {
   test("its address is its own chat's, and it never reads the page's returns", () => {
     let replaced = 0;
     const page = {
@@ -344,7 +676,7 @@ describe("the page as the chat beside sees it", () => {
     expect(replaced).toBe(0);
   });
 
-  test("leaving the page from the chat beside puts the page's chat back beside it on return", () => {
+  test("leaving the page from a pane's chat puts what the page showed back beside it on return", () => {
     const assigned: string[] = [];
     let left = 0;
     const page = {
@@ -364,88 +696,145 @@ describe("the page as the chat beside sees it", () => {
     pageBesideAt({ ...page, opensBeside: true }, "/x", () => left++).assign("https://idp.example");
     expect(left).toBe(1);
 
-    rememberSideReturn({ workspaceId: WORKSPACE, pageChatId: CHAT_A, sideChatId: "side" });
+    const pageItem = { kind: "app" as const, appId: APP };
+    rememberSideReturn({ workspaceId: WORKSPACE, page: pageItem, sideChatId: CHAT_B });
     // Only the chat that left takes it, once.
-    expect(takeSideReturn(WORKSPACE, "other")).toBeNull();
-    rememberSideReturn({ workspaceId: WORKSPACE, pageChatId: CHAT_A, sideChatId: "side" });
-    expect(takeSideReturn(WORKSPACE, "side")).toBe(CHAT_A);
-    expect(takeSideReturn(WORKSPACE, "side")).toBeNull();
+    expect(takeSideReturn(WORKSPACE, CHAT_C)).toBeNull();
+    rememberSideReturn({ workspaceId: WORKSPACE, page: pageItem, sideChatId: CHAT_B });
+    expect(takeSideReturn(WORKSPACE, CHAT_B)).toEqual(pageItem);
+    expect(takeSideReturn(WORKSPACE, CHAT_B)).toBeNull();
   });
 });
 
-describe("arriving back on the chat beside after a sign-in", () => {
-  const SIDE = "9f8e7d6c-5b4a-4392-8a1b-0c9d8e7f6a5b";
-
-  async function arrive(props: { routeChatId: string; sideIsPageChat: boolean; calls: string[] }) {
+describe("the panes follow the page", () => {
+  async function arrive(subjectId: string, initialPath: string, initialAt?: string) {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    const workbench = {
-      openToSide: (chat: SideChat) => props.calls.push(`open ${chat.sessionId}`),
-      closeSide: () => props.calls.push("close"),
-    };
-    function Probe({
-      routeChatId,
-      sideIsPageChat,
-    }: {
-      routeChatId: string;
-      sideIsPageChat: boolean;
-    }) {
-      useSideArrival({ workbench, workspaceId: WORKSPACE, routeChatId, sideIsPageChat });
+    const seen: { current: Workbench | null } = { current: null };
+    function Probe({ pathname, at }: { pathname: string; at?: string | undefined }) {
+      const workbench = useWorkbench();
+      seen.current = workbench;
+      useWorkbenchRoute({ workbench, pathname, at });
       return null;
     }
-    await act(async () =>
-      root.render(
-        <StrictMode>
-          <Probe routeChatId={props.routeChatId} sideIsPageChat={props.sideIsPageChat} />
-        </StrictMode>,
-      ),
-    );
-    return {
-      rerender: (next: { routeChatId: string; sideIsPageChat: boolean }) =>
-        act(async () =>
-          root.render(
-            <StrictMode>
-              <Probe {...next} />
-            </StrictMode>,
-          ),
+    const draw = (pathname: string, at?: string) =>
+      act(async () =>
+        root.render(
+          <StrictMode>
+            <WorkbenchProvider subjectId={subjectId} workspaceId={WORKSPACE}>
+              <Probe pathname={pathname} at={at} />
+            </WorkbenchProvider>
+          </StrictMode>,
         ),
+      );
+    await draw(initialPath, initialAt);
+    return {
+      workbench: () => seen.current!,
+      navigate: draw,
       unmount: async () => {
         await act(async () => root.unmount());
         container.remove();
       },
     };
   }
+  const chatPath = (id: string) => `/workspaces/${WORKSPACE}/sessions/${id}`;
+  const store = (tree: LayoutNode) =>
+    window.localStorage.setItem(
+      "opengeni.workbench:me",
+      JSON.stringify({ v: 2, byWorkspace: { [WORKSPACE]: tree } }),
+    );
+  const beside = (id: string): LayoutNode => ({
+    type: "split",
+    id: "s1",
+    direction: "row",
+    children: [
+      { type: "pane", id: PAGE_PANE_ID, item: null },
+      { type: "pane", id: "p1", item: { kind: "chat", sessionId: id } },
+    ],
+    sizes: [0.5, 0.5],
+  });
 
-  test("under StrictMode the page's chat goes back beside, once, and the side isn't closed", async () => {
-    window.sessionStorage.clear();
-    rememberSideReturn({ workspaceId: WORKSPACE, pageChatId: CHAT_A, sideChatId: SIDE });
-    const calls: string[] = [];
-    const view = await arrive({ routeChatId: SIDE, sideIsPageChat: true, calls });
-    expect(calls).toEqual([`open ${CHAT_A}`]);
-    // The layout catching up (CHAT_A now beside) changes nothing more.
-    await view.rerender({ routeChatId: SIDE, sideIsPageChat: false });
-    expect(calls).toEqual([`open ${CHAT_A}`]);
+  test("opening on the page the chat beside swaps the two, under StrictMode once", async () => {
+    store(beside(CHAT_B));
+    const view = await arrive("me", chatPath(CHAT_A));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.navigate(chatPath(CHAT_B));
+    // Chat B stays where it was on screen, now as the page; chat A takes the page's place.
+    expect(shape(view.workbench().layout)).toBe("row(1a,P)");
     await view.unmount();
   });
 
-  test("restores even when the saved layout no longer has the returning chat beside", async () => {
-    window.sessionStorage.clear();
-    rememberSideReturn({ workspaceId: WORKSPACE, pageChatId: CHAT_A, sideChatId: SIDE });
-    const calls: string[] = [];
-    const view = await arrive({ routeChatId: SIDE, sideIsPageChat: false, calls });
-    expect(calls).toEqual([`open ${CHAT_A}`]);
+  test("a chat a narrow window hides beside the page, opened on the page, isn't shown twice once it widens", async () => {
+    store(beside(CHAT_B));
+    const view = await arrive("me", chatPath(CHAT_A));
+    await act(async () => view.workbench().setRoom({ width: 500, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("P");
+    await view.navigate(chatPath(CHAT_B));
+    await act(async () => view.workbench().setRoom({ width: 1400, height: 900 }));
+    expect(shape(view.workbench().layout)).toBe("row(1a,P)");
     await view.unmount();
   });
 
-  test("without a note, the page's own chat leaves the side; another arrival drops a stale note", async () => {
-    window.sessionStorage.clear();
-    rememberSideReturn({ workspaceId: WORKSPACE, pageChatId: CHAT_A, sideChatId: SIDE });
-    const calls: string[] = [];
-    // Arriving on a different chat first reads (and forgets) the note.
-    const view = await arrive({ routeChatId: CHAT_A, sideIsPageChat: false, calls });
-    await view.rerender({ routeChatId: SIDE, sideIsPageChat: true });
-    expect(calls).toEqual(["close"]);
+  test("arriving fresh on the chat beside closes its pane", async () => {
+    store(beside(CHAT_B));
+    const view = await arrive("me", chatPath(CHAT_B));
+    expect(shape(view.workbench().layout)).toBe("P");
     await view.unmount();
+  });
+
+  test("an app the page showed at one of its pages keeps that page in the pane it moves to", async () => {
+    store(beside(CHAT_B));
+    const view = await arrive("me", `/workspaces/${WORKSPACE}/apps/${APP}`);
+    // Within the app, from page to page: nothing moves.
+    await view.navigate(`/workspaces/${WORKSPACE}/apps/${APP}/reports`, "?tab=2");
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.navigate(chatPath(CHAT_B));
+    expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");
+    expect(leaves(view.workbench().layout)[0]!.item).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/reports?tab=2",
+    });
+    await view.unmount();
+  });
+
+  test("a Site view the page showed at one of its pages keeps that page in the pane it moves to", async () => {
+    store(beside(CHAT_B));
+    const sitePath = `/workspaces/${WORKSPACE}/sites/${APP}`;
+    const view = await arrive("me", sitePath);
+    // An extra `at` the Site view ignores doesn't change its page.
+    await view.navigate(sitePath, routeAtOf(sitePath, { page: "/reports?tab=2", at: "?tab=old" }));
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
+    await view.navigate(chatPath(CHAT_B));
+    expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");
+    expect(leaves(view.workbench().layout)[0]!.item).toEqual({
+      kind: "app",
+      appId: APP,
+      href: "/reports?tab=2",
+    });
+    await view.unmount();
+  });
+
+  test("back from a pane's sign-in, what the page showed returns beside it, even when the arrangement is gone", async () => {
+    store(beside(CHAT_B));
+    rememberSideReturn({
+      workspaceId: WORKSPACE,
+      page: { kind: "chat", sessionId: CHAT_A },
+      sideChatId: CHAT_B,
+    });
+    const view = await arrive("me", chatPath(CHAT_B));
+    expect(shape(view.workbench().layout)).toBe("row(1a,P)");
+    await view.unmount();
+
+    window.localStorage.clear();
+    rememberSideReturn({
+      workspaceId: WORKSPACE,
+      page: { kind: "chat", sessionId: CHAT_A },
+      sideChatId: CHAT_B,
+    });
+    const fresh = await arrive("me", chatPath(CHAT_B));
+    expect(shape(fresh.workbench().layout)).toBe("row(P,1a)");
+    await fresh.unmount();
   });
 });

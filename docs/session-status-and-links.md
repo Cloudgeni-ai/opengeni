@@ -36,8 +36,13 @@ nobody is waited on) is derived on read:
 
 - `source: "input"`: the chat has an open approval or question
   (`requires_action`). The person is the one the turn works for
-  (`initiatingHumanSubjectId`). It clears when they answer, approve or the
-  turn moves on, exactly as `requires_action` does
+  (`initiatingHumanSubjectId`). `reason` says what the pause asks, from its
+  card: the first undecided approval's display title (or its tool name as
+  words) with its connector and account, plus "(+N more)", or the newest
+  question's first prompt (`packages/db/src/session-input-wait-reason.ts`).
+  A later pause of the same turn that names its remaining approvals without
+  display keeps the title the call first showed. It clears when they answer,
+  approve or the turn moves on, exactly as `requires_action` does
   (see [human-input.md](human-input.md)).
 - `source: "agent"`: the agent called `set_waiting_on` with a person (a
   workspace member, matched by name or email, or any free-text name) and a

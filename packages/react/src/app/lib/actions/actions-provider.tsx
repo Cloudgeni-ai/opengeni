@@ -29,7 +29,8 @@ import { requestSessionSearch } from "../session-search-route";
 import { requestSessionComposerFocus } from "../session-focus";
 import { useSessionUiFeature } from "../session-ui-features";
 import { useUiEventTarget } from "../ui-events";
-import { useWorkbench } from "../workbench";
+import { PAGE_PANE_ID, useWorkbench } from "../workbench";
+import { findLeaf, paneBeside, paneMoveSides, type Edge } from "../workbench-layout";
 import { t } from "../console-text";
 import { isPersonalWorkspace, navigableWorkspaces } from "../managed-self-context";
 import { workspacesByOrganization } from "../org";
@@ -74,6 +75,8 @@ import {
 } from "./registry";
 
 const CommandMenu = lazy(() => import("../../components/command-menu/command-menu"));
+
+const NO_PANE_SIDES: readonly Edge[] = [];
 const ShortcutSheet = lazy(() => import("../../components/command-menu/shortcut-sheet"));
 const loadChatSwitcher = () => import("../../components/command-menu/chat-switcher");
 const ChatSwitcher = lazy(loadChatSwitcher);
@@ -197,22 +200,37 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const routeMeetingId = /\/meetings\/([^/]+)/.exec(pathname)?.[1] ?? null;
   const meetingOnScreen = useMeetingOnScreen(uiEvents);
   const toggleModelPicker = useComposerModelPicker(uiEvents);
-  // With two chats side by side, chat actions act on the one the person
-  // works in (lib/workbench.tsx).
+  // With chats side by side, chat actions act on the one the person works
+  // in (lib/workbench.tsx).
   const workbench = useWorkbench();
+  const workbenchRef = useRef(workbench);
+  workbenchRef.current = workbench;
+  const paneLayout = workbench?.splitShown ? workbench.layout : null;
+  const focusedPane = workbench?.focused ?? PAGE_PANE_ID;
+  const paneRoom = workbench?.room ?? null;
+  const paneSides = useMemo(
+    () => (paneLayout ? paneMoveSides(paneLayout, focusedPane, paneRoom) : NO_PANE_SIDES),
+    [paneLayout, focusedPane, paneRoom],
+  );
+  const focusedLeaf =
+    workbench?.splitShown && workbench.focused !== PAGE_PANE_ID
+      ? findLeaf(workbench.layout, workbench.focused)
+      : null;
+  const focusedSession = focusedLeaf ? workbench?.paneSessions[focusedLeaf.id] : null;
   const sideChat =
-    workbench?.sideShown &&
-    workbench.focused === "side" &&
-    workbench.sideSession &&
-    workbench.sideSession.id === workbench.layout.side?.sessionId &&
-    workbench.sideSession.workspaceId === workspaceId
-      ? workbench.sideSession
+    focusedLeaf?.item?.kind === "chat" &&
+    focusedSession &&
+    focusedSession.id === focusedLeaf.item.sessionId &&
+    focusedSession.workspaceId === workspaceId
+      ? focusedSession
       : null;
   const pageChat =
     app.session && app.session.id === routeChatId && app.session.workspaceId === workspaceId
       ? app.session
       : null;
-  const currentChat = sideChat ?? pageChat;
+  // An app pane in use has no chat: chat actions then act on none, never on
+  // the page's chat the person isn't working in.
+  const currentChat = focusedLeaf ? sideChat : pageChat;
 
   // Every workspace open to the person, in the workspace picker's order (so
   // not a Personal one the organization turned off, unless the person is in it).
@@ -476,6 +494,14 @@ export function ActionsProvider(props: { children: ReactNode }) {
       },
       sidebarOrder: () => readChatDirectory(subjectId, workspaceId).sidebarOrder,
       pinnedOrder: () => readChatDirectory(subjectId, workspaceId).pinnedOrder,
+      paneSides,
+      movePane: (side) => {
+        const bench = workbenchRef.current;
+        if (!bench?.splitShown || !bench.room) return;
+        const id = bench.focusedPaneRef();
+        const target = paneBeside(bench.layout, id, side, bench.room);
+        if (target) bench.movePane(id, target, side);
+      },
     }),
     [
       workspaceId,
@@ -483,6 +509,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       platform,
       currentChat,
       pageChat,
+      paneSides,
       routeSiteId,
       routeChatId,
       ops,

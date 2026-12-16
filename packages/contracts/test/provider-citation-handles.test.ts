@@ -102,8 +102,28 @@ describe("ProviderCitationHandleStream", () => {
 
   function streamed(fragments: readonly string[]): string {
     const stream = new ProviderCitationHandleStream();
-    return fragments.map((fragment) => stream.push(fragment)).join("");
+    return fragments.map((fragment) => stream.push(fragment)).join("") + stream.finish();
   }
+
+  test("finishes plain text and bare references without leaking prefixes", () => {
+    for (const text of [
+      "file",
+      "cite",
+      "We cite",
+      "fileciteturn9",
+      "Excited.\n  ",
+      "citeturn2search",
+    ]) {
+      expect(streamed([...text])).toBe(text);
+    }
+    const stream = new ProviderCitationHandleStream();
+    expect(stream.push("Look here. fileci")).toBe("Look here.");
+    expect(stream.push("teturn1search1")).toBe("");
+    expect(stream.push("22turn4vie")).toBe("");
+    expect(stream.push("w1! Please cite")).toBe("! Please");
+    expect(stream.finish()).toBe(" cite");
+    expect(stream.finish()).toBe("");
+  });
 
   test("joined fragments are the cleaned text, wherever the text is split", () => {
     expect(withoutProviderCitationHandles(texts[3]!)).toBe(

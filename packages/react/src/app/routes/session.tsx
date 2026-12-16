@@ -40,6 +40,14 @@ import {
 import { turnRatingsFromFeedback } from "../../session-feedback-model";
 import { PersonalResourceAttachmentSurface } from "../components/personal-resource-attachment-surface";
 import { useReadSessionInbox } from "../lib/inbox";
+import {
+  NO_APPROVAL_TITLES,
+  approvalTitle,
+  isWaitingReview,
+  needsYouApproval,
+  withApprovalTitle,
+  type ApprovalTitles,
+} from "../lib/needs-you-approval";
 import { appViewerKey } from "../lib/viewer-key";
 import { useWorkspaceMachines } from "../lib/use-workspace-machines";
 import {
@@ -56,13 +64,15 @@ import type {
   AuthNeededRecoveryResult,
 } from "../../components/auth-needed-row";
 import { FailureRecoveryBoundary } from "../components/session/failure-recovery-boundary";
+import { useCardContinueWanted } from "../lib/card-verification";
+import { CardRequiredPresentationProvider } from "../../timeline/card-required-row";
 import { useMessageSenderRenderer } from "../components/session/message-senders";
 import {
   createFailedSessionRetry,
   type FailedSessionRetryInput,
 } from "../lib/failed-session-retry";
 import { useSessionStartupTimeline } from "../../lib/session-startup-timeline";
-import { useComposerWithStreamState } from "../../lib/use-calm-service-failure";
+import { useComposerWithStreamState, withConnectionWait } from "../../lib/use-calm-service-failure";
 import {
   chatComposerPlaceholder,
   detailBeyondHeadline,
@@ -147,6 +157,7 @@ import {
   MessageTimeline,
   ToolReviewHistoryProvider,
   SessionChrome,
+  type SessionChromeNeedsYou,
   KnowledgeActivityProvider,
   LearningRefusalActionsProvider,
   OpenGeniLinkProvider,
@@ -235,6 +246,7 @@ import {
 import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
+import { useMessageRepositoriesShown } from "../lib/message-repositories-shown";
 import { sessionViewReady, useSessionOpening } from "../lib/session-opening";
 import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
 import { keepSessionOpenReads } from "../lib/session-open-prefetch";
@@ -304,6 +316,7 @@ import {
 import { startMcpOAuthWithTimeout } from "../lib/mcp-oauth";
 import { useSessionRouteMemory } from "../lib/last-session-memory";
 import {
+  canConnectAntigravity,
   canConnectWorkspaceMcpFromChat,
   hasAccountPermission,
   hasWorkspacePermission,
@@ -393,9 +406,11 @@ import { resolveWorkspaceBusySend, stableJson } from "@opengeni/contracts";
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
 import { findConnectRecoveryTarget } from "../lib/connect-recovery-account";
 import type { CardStepUpOutcome } from "../lib/connection-step-up";
-import type {
-  ApprovalSurfaceProps,
-  ToolReviewAccessNeeded,
+import {
+  approvalCardTitle,
+  approvalReviewTitle,
+  type ApprovalSurfaceProps,
+  type ToolReviewAccessNeeded,
 } from "../../components/approval-surface";
 import { useFollowUpRepositories } from "../lib/use-follow-up-repositories";
 import type { ChatSendContext } from "../components/capabilities/session-github-repositories";
@@ -424,6 +439,8 @@ import type {
 } from "@opengeni/sdk";
 import type { ConnectionMetadata, Session, SessionEvent } from "../types";
 import { PaneEventTarget } from "../lib/pane-ui-events";
+import { PAGE_PANE_ID } from "../lib/workbench";
+import { usePaneChrome } from "../lib/workbench-pane";
 import { useUiEventTarget } from "../lib/ui-events";
 import { FORK_CURRENT_CHAT_EVENT } from "../lib/actions/events";
 import { usePortalContainer } from "../../ui/portal-container";
@@ -490,6 +507,20 @@ const SubagentTree = lazy(() =>
 const LazyFailedSessionBanner = lazy(() =>
   import("../components/session/failed-session-banner").then((module) => ({
     default: module.FailedSessionBanner,
+  })),
+);
+
+// Only a chat refused for a missing card shows them (Add a card at the
+// refused step, and what continues the chat once the card is verified), so
+// they stay out of the direct session bundle.
+const LazySessionCardRequiredRow = lazy(() =>
+  import("../components/session/session-card-required-row").then((module) => ({
+    default: module.SessionCardRequiredRow,
+  })),
+);
+const LazySessionCardContinue = lazy(() =>
+  import("../components/session/session-card-required-row").then((module) => ({
+    default: module.SessionCardContinue,
   })),
 );
 
@@ -653,6 +684,7 @@ export function SessionRoute({
     jumpToLatest,
     jumpToSequence,
     error: streamError,
+    serviceUpdating: streamServiceUpdating,
   } = useSessionEvents(sessionId);
   // Consented funnel telemetry: a session this page started reached its first
   // completed turn. Only event types are inspected.
@@ -1953,6 +1985,7 @@ export function SessionRoute({
       onOpenAgentSettings={dockEnabled ? openAgentSettings : undefined}
       onOpenUsageLimit={dockEnabled ? openUsageLimit : undefined}
       connectionState={connectionState}
+      serviceUpdating={streamServiceUpdating === true}
     />
   );
 
@@ -2816,8 +2849,11 @@ function SessionChatPane(props: {
   /** The usage limit notice's Change limit: open the Settings tab at Usage limit. */
   onOpenUsageLimit: (() => void) | undefined;
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
+  /** The stream's reconnects are answered with the maintenance marker. */
+  serviceUpdating: boolean;
 }) {
   const chatPaneNavigate = useNavigate();
+  const showMessageRepositories = useMessageRepositoriesShown();
   const findEvents = useUiEventTarget("document");
   // Beside another chat, the page's key events reach this chat only while
   // it is the pane the person works in (lib/ui-events.tsx).
@@ -2855,7 +2891,11 @@ function SessionChatPane(props: {
     openMeeting,
   );
   const hostMessageContext = useHostMessageContext();
-  const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";
+  // A chat in a workbench pane is laid out as on its own page, so every pane
+  // reads the same; a narrow panel beside another view gets narrower gutters.
+  const workbenchPane = usePaneChrome() !== null;
+  const narrowPanel = props.placement === "panel" && !workbenchPane;
+  const gutter = narrowPanel ? "px-3" : "px-4 sm:px-6";
   // On a phone the jump buttons and the goal and Activity chips float over the
   // conversation instead of taking rows above the composer.
   const phoneTouch = usePhoneTouchLayout();
@@ -2936,12 +2976,12 @@ function SessionChatPane(props: {
     props.searchTarget.matchOffset,
     openFind,
   ]);
-  // The side chat of a workbench is a pane of its own: it takes the find
+  // A chat in a workbench pane is a pane of its own: it takes the find
   // shortcut while it is the focused pane, wherever focus sits in it (its
   // header included). A chat beside an app keeps the element-scoped find.
   // Each pane takes the key only while it is the focused one, also where
   // both listen on an embed's root.
-  const sidePane = paneWindow instanceof PaneEventTarget && paneWindow.pane === "side";
+  const sidePane = paneWindow instanceof PaneEventTarget && paneWindow.pane !== PAGE_PANE_ID;
   const findHears = useMemo(
     () =>
       paneWindow instanceof PaneEventTarget ? (event: Event) => paneWindow.hears(event) : undefined,
@@ -3144,9 +3184,30 @@ function SessionChatPane(props: {
     path: string;
     origin?: string | undefined;
   } | null>(null);
+  // The title each approval's card shows once its review loads, so the
+  // status row says what the card says (no second read). Scoped to the turn
+  // the review was read in: a later turn can reuse a call id.
+  const [reviewTitles, setReviewTitles] = useState<ApprovalTitles>(NO_APPROVAL_TITLES);
+  const activeTurnIdRef = useRef(props.session.activeTurnId);
+  activeTurnIdRef.current = props.session.activeTurnId;
   const loadToolReview = useCallback(
-    (approval: PendingApproval) =>
-      context.client.getToolActionReview(props.session.workspaceId, props.session.id, approval.id),
+    async (approval: PendingApproval) => {
+      const readTurnId = activeTurnIdRef.current;
+      const review = await context.client.getToolActionReview(
+        props.session.workspaceId,
+        props.session.id,
+        approval.id,
+      );
+      // Only the waiting action's own review names it: a reused call id can
+      // return an earlier turn's, and the card's fallback stays meanwhile.
+      const title = isWaitingReview(review) ? approvalReviewTitle(t, review) : null;
+      if (title) {
+        setReviewTitles((current) =>
+          withApprovalTitle(current, activeTurnIdRef.current, readTurnId, approval, title),
+        );
+      }
+      return review;
+    },
     [context.client, props.session.workspaceId, props.session.id],
   );
   const loadRecordedToolReview = useCallback(
@@ -3228,6 +3289,124 @@ function SessionChatPane(props: {
       }
     },
     [approvalPending, approvalSettled, props],
+  );
+  // What the chat waits on the person for, in the composer's status row: the
+  // first waiting approval's card title (or the open question), which opens
+  // that card. The sidebar says the same from `waitingOn.reason`; the inbox
+  // and phone push from the pause's display title.
+  const timelineNodeRef = useRef<HTMLElement | null>(null);
+  const [timelineNode, setTimelineNode] = useState<HTMLElement | null>(null);
+  const timelineRef = useCallback(
+    (node: HTMLElement | null) => {
+      timelineNodeRef.current = node;
+      setTimelineNode(node);
+      timelineBoxRef(node);
+    },
+    [timelineBoxRef],
+  );
+  const waitingApprovals = approvalsDecidable(props.session.status)
+    ? props.approvals.filter((approval) => !approvalSettled[approvalDecisionKey(approval)])
+    : [];
+  // The approval the card shows, so the row names what opening it focuses.
+  const firstWaitingApproval = needsYouApproval(waitingApprovals, selectedApprovalId);
+  const firstQuestion =
+    props.session.status === "requires_action"
+      ? props.humanInput.requests[0]?.questions[0]
+      : undefined;
+  const needsYouTitle = firstWaitingApproval
+    ? (approvalTitle(reviewTitles, props.session.activeTurnId, firstWaitingApproval) ??
+      approvalCardTitle(t, firstWaitingApproval))
+    : firstQuestion
+      ? (firstQuestion.label ?? firstQuestion.prompt)
+      : null;
+  const needsYouKind: SessionChromeNeedsYou["kind"] | null = firstWaitingApproval
+    ? "approval"
+    : firstQuestion
+      ? "question"
+      : null;
+  const needsYouCount = firstWaitingApproval
+    ? waitingApprovals.length
+    : props.humanInput.requests.length;
+  const needsYouCardSelector =
+    needsYouKind === "approval"
+      ? "[data-og-approval-surface]"
+      : needsYouKind === "question"
+        ? "[data-human-input-timeline-surface]"
+        : null;
+  // The row speaks only while the card itself is out of view (scrolled
+  // away), so it never repeats a card the person is looking at. Unknown
+  // until the card is measured, so it doesn't flash on open.
+  const [needsYouCardInView, setNeedsYouCardInView] = useState<boolean | null>(null);
+  useEffect(() => {
+    const root = timelineNode;
+    if (!needsYouCardSelector || !root) {
+      setNeedsYouCardInView(null);
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      setNeedsYouCardInView(false);
+      return;
+    }
+    let observed: Element | null = null;
+    const visibility = new IntersectionObserver(
+      (entries) => {
+        const latest = entries[entries.length - 1];
+        if (latest) setNeedsYouCardInView(latest.isIntersecting);
+      },
+      { threshold: 0.2 },
+    );
+    const attach = () => {
+      const card = root.querySelector(needsYouCardSelector);
+      if (card === observed) return;
+      if (observed) visibility.unobserve(observed);
+      observed = card;
+      if (card) visibility.observe(card);
+      else setNeedsYouCardInView(null);
+    };
+    attach();
+    const changes = new MutationObserver(attach);
+    changes.observe(root, { childList: true, subtree: true });
+    return () => {
+      changes.disconnect();
+      visibility.disconnect();
+    };
+  }, [needsYouCardSelector, timelineNode]);
+  const namedApprovalId = needsYouKind === "approval" ? (firstWaitingApproval?.id ?? null) : null;
+  const needsYou = useMemo(
+    () =>
+      needsYouKind && needsYouCardSelector && needsYouTitle !== null && needsYouCardInView === false
+        ? {
+            kind: needsYouKind,
+            title: needsYouTitle,
+            count: needsYouCount,
+            onOpen: () => {
+              const card =
+                timelineNodeRef.current?.querySelector<HTMLElement>(needsYouCardSelector);
+              if (!card) return;
+              // Show the approval the row named, so focus lands on that card.
+              if (namedApprovalId !== null) setSelectedApprovalId(namedApprovalId);
+              // Centered, so its buttons clear the composer below the list.
+              card.scrollIntoView({ block: "center", behavior: "smooth" });
+              // The card's title (an approval's h3, a question's h2), never
+              // one of its buttons, so Enter can't decide or collapse it.
+              const focusTitle = () =>
+                card.querySelector<HTMLElement>("h2[tabindex], h3[tabindex]")?.focus({
+                  preventScroll: true,
+                });
+              focusTitle();
+              // After the card re-renders for the selection.
+              if (namedApprovalId !== null) requestAnimationFrame(focusTitle);
+            },
+          }
+        : null,
+    [
+      needsYouKind,
+      needsYouCardSelector,
+      needsYouTitle,
+      needsYouCount,
+      needsYouCardInView,
+      namedApprovalId,
+    ],
   );
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.
@@ -3625,7 +3804,7 @@ function SessionChatPane(props: {
         : connectionAccounts.accessDenied
           ? "denied"
           : connectionAccounts.unavailable
-            ? "updating"
+            ? "reconnecting"
             : "failed",
   };
   const composerSendBlocker = () => sendGate.blocker(sendState);
@@ -3725,12 +3904,23 @@ function SessionChatPane(props: {
     reviseRefusedAccounts: (error, input) =>
       connectionAccounts.reviseRefusedAccounts(error, input.connectionAccounts),
   });
-  // A dropped event stream (an update or brief outage) reads as "updating" in
-  // the composer while it reconnects.
+  // A dropped event stream, or the chat's accounts read failing the same way,
+  // shows the composer's one connection line while it reconnects; it says
+  // "updating" only when Opengeni signals an update.
+  const accountsReconnecting = sendState.loadFailed === "reconnecting";
+  const accountsMaintenance = connectionAccounts.maintenance;
+  const composerWithAccounts = useMemo(
+    () =>
+      withConnectionWait(composer, [
+        { unavailable: accountsReconnecting, maintenance: accountsMaintenance },
+      ]),
+    [accountsMaintenance, accountsReconnecting, composer],
+  );
   const composerView = useComposerWithStreamState(
-    composer,
+    composerWithAccounts,
     props.connectionState,
     props.initialLoading,
+    props.serviceUpdating,
   );
   const queuedRecall = useQueuedPromptRecall({
     queue: props.queue,
@@ -3919,6 +4109,53 @@ function SessionChatPane(props: {
       .find((grant) => grant.workspaceId === props.session.workspaceId)
       ?.permissions.includes("sessions:control"),
   );
+  // The agent was refused for a missing verified card: Add a card at that
+  // step. A host that shows no purchase prompts keeps the timeline's plain row.
+  const renderCardRequired = useCallback(
+    (item: { text: string }) => {
+      if (!showPurchasePrompts) return null;
+      // The plain notice shows while the row's chunk loads, or if it fails.
+      const plain = (
+        <p role="status" className="px-1.5 text-sm text-fg-muted">
+          {item.text}
+        </p>
+      );
+      return (
+        <FailureRecoveryBoundary key={props.session.id} fallback={plain}>
+          <Suspense fallback={plain}>
+            <LazySessionCardRequiredRow
+              client={context.client}
+              accountId={workspaceAccountId}
+              sessionId={props.session.id}
+              opensBeside={page.opensBeside}
+            />
+          </Suspense>
+        </FailureRecoveryBoundary>
+      );
+    },
+    [showPurchasePrompts, context.client, workspaceAccountId, props.session.id, page.opensBeside],
+  );
+  // The card added from this chat is verified: the chat continues from the
+  // row above the composer, whatever the conversation shows (a chat opened
+  // again on the way back from adding the card may not show the refused step,
+  // or anything at all). Loaded only for a chat that has something to
+  // continue.
+  const cardContinueWanted = useCardContinueWanted(props.session.id);
+  const cardContinue =
+    showPurchasePrompts && cardContinueWanted ? (
+      <FailureRecoveryBoundary key={props.session.id} fallback={null}>
+        <Suspense fallback={null}>
+          <LazySessionCardContinue
+            key={props.session.id}
+            client={context.client}
+            workspaceId={props.session.workspaceId}
+            sessionId={props.session.id}
+            canMessage={canControlSession && !terminal}
+            sendContext={readChatSendContext}
+          />
+        </Suspense>
+      </FailureRecoveryBoundary>
+    ) : null;
   const composerPolicyValid = Boolean(
     composerPolicy &&
     (catalogComboValid || (matchesFrozenSessionPolicy && !composerModelUnavailable)),
@@ -3941,6 +4178,7 @@ function SessionChatPane(props: {
     () =>
       composerModelUnavailable || sessionModelUnavailable
         ? unavailableModelReplacement({
+            selectedModel: model,
             rows: modelCatalog.rows,
             defaultSelection: modelCatalog.defaultSelection,
             latencyMode,
@@ -3949,6 +4187,7 @@ function SessionChatPane(props: {
     [
       composerModelUnavailable,
       sessionModelUnavailable,
+      model,
       modelCatalog.rows,
       modelCatalog.defaultSelection,
       latencyMode,
@@ -4807,6 +5046,7 @@ function SessionChatPane(props: {
         <Suspense fallback={failureFallback}>
           <LazyFailedSessionBanner
             key={props.session.id}
+            sessionId={props.session.id}
             failure={props.failure}
             shownInTimeline={timelineShowsFailure(timelineWithStartup, {
               failureEventId: props.failure.failureEventId,
@@ -5008,232 +5248,242 @@ function SessionChatPane(props: {
           {
             <>
               <div
-                ref={timelineBoxRef}
+                ref={timelineRef}
                 data-testid="session-timeline"
                 className="min-h-0 min-w-0 flex-1"
               >
-                <LearningRefusalActionsProvider onOpen={props.onLearningRefusalOpen}>
-                  <KnowledgeActivityProvider
-                    onInspect={props.onMemoryClick}
-                    onRetryFile={(fileId) =>
-                      composer.send(
-                        `Retry searchable source preparation for attached file ${fileId}. Use knowledge_retain_file and report its result.`,
-                      )
-                    }
-                    retryDisabled={
-                      composer.hasDraftContent() ||
-                      composer.sending ||
-                      composer.draftLoading ||
-                      !hasComposerPolicy
-                    }
-                  >
-                    <ToolReviewHistoryProvider
-                      events={props.events}
-                      load={loadRecordedToolReview}
-                      onViewDetails={viewToolReviewDetails}
+                <CardRequiredPresentationProvider render={renderCardRequired}>
+                  <LearningRefusalActionsProvider onOpen={props.onLearningRefusalOpen}>
+                    <KnowledgeActivityProvider
+                      onInspect={props.onMemoryClick}
+                      onRetryFile={(fileId) =>
+                        composer.send(
+                          `Retry searchable source preparation for attached file ${fileId}. Use knowledge_retain_file and report its result.`,
+                        )
+                      }
+                      retryDisabled={
+                        composer.hasDraftContent() ||
+                        composer.sending ||
+                        composer.draftLoading ||
+                        !hasComposerPolicy
+                      }
                     >
-                      <InteractiveAnswerProvider
-                        send={composer.send}
-                        scope={props.session.id}
-                        store={answerStore}
-                        readOnly={terminal}
+                      <ToolReviewHistoryProvider
+                        events={props.events}
+                        load={loadRecordedToolReview}
+                        onViewDetails={viewToolReviewDetails}
                       >
-                        <TimelineStoppingProvider value={timelineStopping}>
-                          <MessageTimeline
-                            resolveLink={resolveLink}
-                            followOwnSend={props.followOwnSend}
-                            artifactScope={{
-                              client: context.client,
-                              workspaceId: props.session.workspaceId,
-                              sessionId: props.session.id,
-                            }}
-                            renderMessageSender={renderMessageSender}
-                            allowanceExhaustedLabels={CONSOLE_TIMELINE_ALLOWANCE_LABELS}
-                            presentedFailureEventIds={
-                              failureRecovery ? bannerFailureIds : undefined
-                            }
-                            trailingState={
-                              <>
-                                {/* Recovery follows the failed request, only in the latest history window.
+                        <InteractiveAnswerProvider
+                          send={composer.send}
+                          scope={props.session.id}
+                          store={answerStore}
+                          readOnly={terminal}
+                        >
+                          <TimelineStoppingProvider value={timelineStopping}>
+                            <MessageTimeline
+                              resolveLink={resolveLink}
+                              followOwnSend={props.followOwnSend}
+                              showMessageRepositories={showMessageRepositories}
+                              artifactScope={{
+                                client: context.client,
+                                workspaceId: props.session.workspaceId,
+                                sessionId: props.session.id,
+                              }}
+                              renderMessageSender={renderMessageSender}
+                              allowanceExhaustedLabels={CONSOLE_TIMELINE_ALLOWANCE_LABELS}
+                              presentedFailureEventIds={
+                                failureRecovery ? bannerFailureIds : undefined
+                              }
+                              trailingState={
+                                <>
+                                  {/* Recovery follows the failed request, only in the latest history window.
                         Credit exhaustion also surfaces on idle sessions. */}
-                                {failureRecovery}
-                                {/* The pause's other approvals stay up while a decision
+                                  {failureRecovery}
+                                  {/* The pause's other approvals stay up while a decision
                         resumes the turn: deciding them never waits for it. */}
-                                {pinnedConnectionCard ? (
-                                  <div className="pb-1" data-pinned-connection-card="">
-                                    {renderAuthNeeded(pinnedConnectionCard) ?? (
-                                      <AuthNeededRow
-                                        item={pinnedConnectionCard}
-                                        onReconnect={props.onReconnect}
-                                        resolveProviderLogo={props.connectionLogos.forDomain}
+                                  {pinnedConnectionCard ? (
+                                    <div className="pb-1" data-pinned-connection-card="">
+                                      {renderAuthNeeded(pinnedConnectionCard) ?? (
+                                        <AuthNeededRow
+                                          item={pinnedConnectionCard}
+                                          onReconnect={props.onReconnect}
+                                          resolveProviderLogo={props.connectionLogos.forDomain}
+                                        />
+                                      )}
+                                    </div>
+                                  ) : null}
+                                  {props.approvals.length > 0 &&
+                                    approvalsDecidable(props.session.status) && (
+                                      <ApprovalSurface
+                                        approvals={props.approvals}
+                                        selectedApprovalId={selectedApprovalId}
+                                        onSelectedApprovalChange={setSelectedApprovalId}
+                                        loadReview={loadToolReview}
+                                        onViewDetails={viewToolReviewDetails}
+                                        onAllowAccess={props.onAllowAccess}
+                                        onApprove={(approval, answer) =>
+                                          decideApproval(approval.id, "approve", answer)
+                                        }
+                                        onReject={(approval) =>
+                                          decideApproval(approval.id, "reject")
+                                        }
                                       />
                                     )}
-                                  </div>
-                                ) : null}
-                                {props.approvals.length > 0 &&
-                                  approvalsDecidable(props.session.status) && (
-                                    <ApprovalSurface
-                                      approvals={props.approvals}
-                                      selectedApprovalId={selectedApprovalId}
-                                      onSelectedApprovalChange={setSelectedApprovalId}
-                                      loadReview={loadToolReview}
-                                      onViewDetails={viewToolReviewDetails}
-                                      onAllowAccess={props.onAllowAccess}
-                                      onApprove={(approval, answer) =>
-                                        decideApproval(approval.id, "approve", answer)
-                                      }
-                                      onReject={(approval) => decideApproval(approval.id, "reject")}
+                                  <LazyPart fallback={null}>
+                                    <SessionSkillReviews
+                                      key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
+                                      context={context}
+                                      workspaceId={props.session.workspaceId}
+                                      sessionId={props.session.id}
+                                      events={props.events}
                                     />
-                                  )}
-                                <LazyPart fallback={null}>
-                                  <SessionSkillReviews
-                                    key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
-                                    context={context}
-                                    workspaceId={props.session.workspaceId}
-                                    sessionId={props.session.id}
-                                    events={props.events}
-                                  />
-                                </LazyPart>
-                                <LazyPart fallback={null}>
-                                  <SessionPersonalInstructions
-                                    key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
-                                    context={context}
-                                    workspaceId={props.session.workspaceId}
-                                    events={props.events}
-                                    onOpenInstructions={() =>
-                                      void chatPaneNavigate({
-                                        to: "/workspaces/$workspaceId/state",
-                                        params: { workspaceId: props.session.workspaceId },
-                                        search: { view: "instructions", instructions: "personal" },
-                                      })
+                                  </LazyPart>
+                                  <LazyPart fallback={null}>
+                                    <SessionPersonalInstructions
+                                      key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
+                                      context={context}
+                                      workspaceId={props.session.workspaceId}
+                                      events={props.events}
+                                      onOpenInstructions={() =>
+                                        void chatPaneNavigate({
+                                          to: "/workspaces/$workspaceId/state",
+                                          params: { workspaceId: props.session.workspaceId },
+                                          search: {
+                                            view: "instructions",
+                                            instructions: "personal",
+                                          },
+                                        })
+                                      }
+                                    />
+                                  </LazyPart>
+                                  {props.humanInput.requests.length > 0 &&
+                                  props.session.status === "requires_action" ? (
+                                    <div className="pb-1" data-human-input-timeline-surface="">
+                                      <LazyPart
+                                        fallback={<LoadingPanel label="Loading questions…" />}
+                                      >
+                                        <HumanInputSurface
+                                          loadSkillReview={loadSkillReview}
+                                          allowedSaveTo={secretSaveTargets(
+                                            context.accessContext,
+                                            props.session.workspaceId,
+                                          )}
+                                          requests={props.humanInput.requests}
+                                          respondingRequestId={props.humanInput.respondingRequestId}
+                                          error={props.humanInput.mutationError?.message}
+                                          onSubmit={async (requestId, response) => {
+                                            // A failed send resolves null. Reject so the card
+                                            // keeps what was typed (including a secret) to retry.
+                                            if (
+                                              !(await props.humanInput.respond(requestId, response))
+                                            ) {
+                                              throw new Error(
+                                                "Your answer wasn't sent. Try again.",
+                                              );
+                                            }
+                                          }}
+                                        />
+                                      </LazyPart>
+                                    </div>
+                                  ) : null}
+                                </>
+                              }
+                              turnSummary={{ rolling: true }}
+                              key={props.session.id}
+                              className="h-full"
+                              floatingControls={phoneTouch}
+                              items={timelineItems}
+                              searchTarget={activeSearchTarget}
+                              focusSequence={momentSequence}
+                              events={props.events}
+                              status={props.session.status}
+                              pause={timelineLivePause(admissionControl)}
+                              computeLabel={computeLabel}
+                              renderMessageText={renderMessageText}
+                              renderMessageActions={renderMessageActions}
+                              onAnnotate={composer.addAnnotation}
+                              draftAnnotations={composer.annotations}
+                              onDraftAnnotationSelect={composer.requestAnnotationReview}
+                              onOpenSession={props.onOpenSession}
+                              resolveSessionTitle={props.resolveSessionTitle}
+                              onMemoryClick={props.onMemoryClick}
+                              onReconnect={props.onReconnect}
+                              renderAuthNeeded={renderAuthNeeded}
+                              resolveProviderLogo={props.connectionLogos.forDomain}
+                              loadRetainedScreenshot={loadRetainedScreenshot}
+                              loadRetainedArtifact={loadRetainedArtifact}
+                              loadVideoArtifactPlayback={loadVideoArtifactPlayback}
+                              hasOlder={props.hasOlder}
+                              loadingOlder={props.loadingOlder}
+                              onLoadOlder={props.onLoadOlder}
+                              hasNewer={props.hasNewer}
+                              loadingNewer={props.loadingNewer}
+                              onLoadNewer={props.onLoadNewer}
+                              loadingOldest={props.loadingOldest}
+                              onJumpToStart={async () => {
+                                await props.onJumpToStart();
+                              }}
+                              onJumpToLatest={props.onJumpToLatest}
+                              emptyState={
+                                // Clear view hides history, not the retained failure or retry operation.
+                                failureRecovery ??
+                                (props.queue.stoppingPreviousAttempt ? (
+                                  <EmptyState
+                                    className="min-h-[24rem]"
+                                    icon={
+                                      <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
+                                    }
+                                    title={
+                                      props.queue.effectiveControl?.state === "paused"
+                                        ? "Stopping current work"
+                                        : "Stopping previous work"
+                                    }
+                                    description={
+                                      props.queue.effectiveControl?.state === "paused"
+                                        ? "Waiting for the current command to stop safely. Queued work stays saved."
+                                        : "Your direction is saved. It starts after the previous command stops safely."
                                     }
                                   />
-                                </LazyPart>
-                                {props.humanInput.requests.length > 0 &&
-                                props.session.status === "requires_action" ? (
-                                  <div className="pb-1" data-human-input-timeline-surface="">
-                                    <LazyPart
-                                      fallback={<LoadingPanel label="Loading questions…" />}
-                                    >
-                                      <HumanInputSurface
-                                        loadSkillReview={loadSkillReview}
-                                        allowedSaveTo={secretSaveTargets(
-                                          context.accessContext,
-                                          props.session.workspaceId,
-                                        )}
-                                        requests={props.humanInput.requests}
-                                        respondingRequestId={props.humanInput.respondingRequestId}
-                                        error={props.humanInput.mutationError?.message}
-                                        onSubmit={async (requestId, response) => {
-                                          // A failed send resolves null. Reject so the card
-                                          // keeps what was typed (including a secret) to retry.
-                                          if (
-                                            !(await props.humanInput.respond(requestId, response))
-                                          ) {
-                                            throw new Error("Your answer wasn't sent. Try again.");
-                                          }
-                                        }}
-                                      />
-                                    </LazyPart>
+                                ) : props.initialLoading ? (
+                                  <div className="flex min-h-[24rem]">
+                                    <LoadingPanel />
                                   </div>
-                                ) : null}
-                              </>
-                            }
-                            turnSummary={{ rolling: true }}
-                            key={props.session.id}
-                            className="h-full"
-                            floatingControls={phoneTouch}
-                            items={timelineItems}
-                            searchTarget={activeSearchTarget}
-                            focusSequence={momentSequence}
-                            events={props.events}
-                            status={props.session.status}
-                            pause={timelineLivePause(admissionControl)}
-                            computeLabel={computeLabel}
-                            renderMessageText={renderMessageText}
-                            renderMessageActions={renderMessageActions}
-                            onAnnotate={composer.addAnnotation}
-                            draftAnnotations={composer.annotations}
-                            onDraftAnnotationSelect={composer.requestAnnotationReview}
-                            onOpenSession={props.onOpenSession}
-                            resolveSessionTitle={props.resolveSessionTitle}
-                            onMemoryClick={props.onMemoryClick}
-                            onReconnect={props.onReconnect}
-                            renderAuthNeeded={renderAuthNeeded}
-                            resolveProviderLogo={props.connectionLogos.forDomain}
-                            loadRetainedScreenshot={loadRetainedScreenshot}
-                            loadRetainedArtifact={loadRetainedArtifact}
-                            loadVideoArtifactPlayback={loadVideoArtifactPlayback}
-                            hasOlder={props.hasOlder}
-                            loadingOlder={props.loadingOlder}
-                            onLoadOlder={props.onLoadOlder}
-                            hasNewer={props.hasNewer}
-                            loadingNewer={props.loadingNewer}
-                            onLoadNewer={props.onLoadNewer}
-                            loadingOldest={props.loadingOldest}
-                            onJumpToStart={async () => {
-                              await props.onJumpToStart();
-                            }}
-                            onJumpToLatest={props.onJumpToLatest}
-                            emptyState={
-                              // Clear view hides history, not the retained failure or retry operation.
-                              failureRecovery ??
-                              (props.queue.stoppingPreviousAttempt ? (
-                                <EmptyState
-                                  className="min-h-[24rem]"
-                                  icon={
-                                    <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
-                                  }
-                                  title={
-                                    props.queue.effectiveControl?.state === "paused"
-                                      ? "Stopping current work"
-                                      : "Stopping previous work"
-                                  }
-                                  description={
-                                    props.queue.effectiveControl?.state === "paused"
-                                      ? "Waiting for the current command to stop safely. Queued work stays saved."
-                                      : "Your direction is saved. It starts after the previous command stops safely."
-                                  }
-                                />
-                              ) : props.initialLoading ? (
-                                <div className="flex min-h-[24rem]">
-                                  <LoadingPanel />
-                                </div>
-                              ) : props.historyReloadFailed ? (
-                                <ProblemPanel
-                                  title="Conversation couldn't be loaded"
-                                  description="Your saved messages are unchanged. Try loading them again."
-                                  action={
-                                    <Button
-                                      variant="outline"
-                                      onClick={() => void props.onJumpToLatest()}
-                                    >
-                                      Retry conversation
-                                    </Button>
-                                  }
-                                />
-                              ) : (
-                                <EmptyState
-                                  className="min-h-[24rem]"
-                                  icon={
-                                    props.session.status === "running" ||
-                                    props.session.status === "recovering" ? (
-                                      <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
-                                    ) : (
-                                      <MessagesSquareIcon className="size-4" />
-                                    )
-                                  }
-                                  title={timelineEmptyStateCopy.title}
-                                  description={timelineEmptyStateCopy.description}
-                                />
-                              ))
-                            }
-                          />
-                        </TimelineStoppingProvider>
-                      </InteractiveAnswerProvider>
-                    </ToolReviewHistoryProvider>
-                  </KnowledgeActivityProvider>
-                </LearningRefusalActionsProvider>
+                                ) : props.historyReloadFailed ? (
+                                  <ProblemPanel
+                                    title="Conversation couldn't be loaded"
+                                    description="Your saved messages are unchanged. Try loading them again."
+                                    action={
+                                      <Button
+                                        variant="outline"
+                                        onClick={() => void props.onJumpToLatest()}
+                                      >
+                                        Retry conversation
+                                      </Button>
+                                    }
+                                  />
+                                ) : (
+                                  <EmptyState
+                                    className="min-h-[24rem]"
+                                    icon={
+                                      props.session.status === "running" ||
+                                      props.session.status === "recovering" ? (
+                                        <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
+                                      ) : (
+                                        <MessagesSquareIcon className="size-4" />
+                                      )
+                                    }
+                                    title={timelineEmptyStateCopy.title}
+                                    description={timelineEmptyStateCopy.description}
+                                  />
+                                ))
+                              }
+                            />
+                          </TimelineStoppingProvider>
+                        </InteractiveAnswerProvider>
+                      </ToolReviewHistoryProvider>
+                    </KnowledgeActivityProvider>
+                  </LearningRefusalActionsProvider>
+                </CardRequiredPresentationProvider>
               </div>
             </>
           }
@@ -5264,6 +5514,9 @@ function SessionChatPane(props: {
             <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
               {/* On a phone the retry notice joins the row, so the chips float above it. */}
               {phoneTouch ? modelRecoveryNotice : null}
+              {/* Here, not in the conversation: it continues (and offers
+              Continue) even while the conversation shows nothing. */}
+              {cardContinue}
               <SessionAdmissionNotice
                 key={`${props.session.workspaceId}:${props.session.id}`}
                 session={props.session}
@@ -5394,6 +5647,7 @@ function SessionChatPane(props: {
               ) : null}
               <SessionChrome
                 sessionStatus={props.session.status}
+                needsYou={needsYou}
                 // Same rule as the header's Waiting badge, plus the merged admission control.
                 wait={admissionControl.state === "active" ? sessionInputWait(props.session) : null}
                 onOpenSession={props.onOpenSession}
@@ -5434,7 +5688,7 @@ function SessionChatPane(props: {
             data-read-only-composer={readOnlyArchive ? "hidden" : undefined}
             className={cn(
               "shrink-0",
-              props.placement === "panel" ? "pb-3" : "pb-4",
+              narrowPanel ? "pb-3" : "pb-4",
               gutter,
               readOnlyArchive && "hidden",
             )}
@@ -5704,6 +5958,10 @@ function SessionChatPane(props: {
                         connectModelsHref={`/workspaces/${encodeURIComponent(props.session.workspaceId)}/settings?section=models`}
                         claudeSubscriptionAvailable={
                           context.clientConfig.claudeSubscriptionEnabled === true
+                        }
+                        antigravitySubscriptionAvailable={
+                          context.clientConfig.antigravitySubscriptionEnabled === true &&
+                          canConnectAntigravity(context.accessContext, props.session.workspaceId)
                         }
                         onModelChange={(modelId) => {
                           composer.setModel(modelId);

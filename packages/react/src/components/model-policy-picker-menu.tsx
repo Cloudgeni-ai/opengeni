@@ -57,7 +57,7 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
   };
   const modelRow = (row: ClientPickerModelRow) => {
     const hint = row.unavailableReason ?? row.fundingHint;
-    const checked = !inheriting && row.id === props.model;
+    const checked = !inheriting && row.id === (selected?.id ?? props.model);
     return (
       <PickerNavRow
         key={row.id}
@@ -239,6 +239,7 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
               <ConnectModelsPanel
                 href={props.connectModelsHref}
                 claude={props.claudeSubscriptionAvailable === true}
+                antigravity={props.antigravitySubscriptionAvailable === true}
                 messages={messages}
               />
             ) : (
@@ -271,11 +272,13 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
 const CONNECT_MODEL_OPTIONS = (
   t: OpenGeniText,
   claude: boolean,
+  antigravity: boolean,
 ): Array<{
   billingClass:
     | "codex_subscription"
     | "claude_subscription"
     | "supergrok_subscription"
+    | "antigravity_subscription"
     | "byok"
     | "external";
   title: string;
@@ -296,6 +299,15 @@ const CONNECT_MODEL_OPTIONS = (
       ]
     : []),
   { billingClass: "supergrok_subscription", title: "SuperGrok", detail: "xAI" },
+  ...(antigravity
+    ? [
+        {
+          billingClass: "antigravity_subscription" as const,
+          title: "Gemini",
+          detail: "Antigravity",
+        },
+      ]
+    : []),
   {
     billingClass: "byok",
     title: t("modelPolicyPickerMenu.aiGateway"),
@@ -307,6 +319,7 @@ const CONNECT_MODEL_OPTIONS = (
 function ConnectModelsPanel(props: {
   href: string | undefined;
   claude: boolean;
+  antigravity: boolean;
   messages: ReturnType<typeof defaultModelPolicyPickerMessages>;
 }) {
   const t = useOpenGeniText();
@@ -321,7 +334,7 @@ function ConnectModelsPanel(props: {
         </p>
       </div>
       <div className="grid grid-cols-2 gap-1">
-        {CONNECT_MODEL_OPTIONS(t, props.claude).map((option) => {
+        {CONNECT_MODEL_OPTIONS(t, props.claude, props.antigravity).map((option) => {
           const content = (
             <>
               <span className="flex size-8 shrink-0 items-center justify-center rounded-og-md bg-og-surface-2 text-og-fg">

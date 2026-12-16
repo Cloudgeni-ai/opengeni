@@ -149,9 +149,8 @@ export function buildStreamUrl(endpoint: ExposedPortEndpoint): string {
 
 /**
  * Join a provider tunnel prefix with a controller/API path. Modal/Daytona/Blaxel
- * serve the edge at `/`; OpenSandbox's lifecycle proxy serves it at
- * `/v1/sandboxes/<id>/proxy/<port>`. The request path (`/v1/browser-sessions/...`)
- * must keep that prefix so Channel B hits browserd, not the lifecycle API root.
+ * serve the edge at `/`; a tunnel that serves it under a path prefix keeps that
+ * prefix, so Channel B hits browserd, not the tunnel's own root.
  */
 export function joinExposedPortPath(endpointPath: string | undefined, requestPath: string): string {
   if (
@@ -168,39 +167,6 @@ export function joinExposedPortPath(endpointPath: string | undefined, requestPat
   return `${prefix}${requestPath}`;
 }
 
-const OPENSANDBOX_LIFECYCLE_PROXY_PATH = /\/v1\/sandboxes\/[^/]+\/proxy\/\d+(?:\/|$)/u;
-/** OSEP-0011 URI mode: `/{sandbox_id}/{port}/{expires_b36}/{signature}/…`. */
-const OPENSANDBOX_SIGNED_URI_PATH =
-  /^\/([^/]{1,128})\/(\d{1,5})\/([0-9a-z]{1,13})\/([0-9a-z]{8,64})(?:\/|$)/iu;
-const SIGNED_ENDPOINT_REFRESH_SKEW_MS = 30_000;
-
-export type OpenSandboxSignedUriPath = {
-  sandboxId: string;
-  port: number;
-  expiresAtSeconds: number;
-  signature: string;
-};
-
-export function isOpenSandboxLifecycleProxyPath(path: string): boolean {
-  return OPENSANDBOX_LIFECYCLE_PROXY_PATH.test(path);
-}
-
-export function parseOpenSandboxSignedUriPath(path: string): OpenSandboxSignedUriPath | null {
-  const normalized = path.startsWith("/") ? path : `/${path}`;
-  const match = OPENSANDBOX_SIGNED_URI_PATH.exec(normalized);
-  if (!match) return null;
-  const port = Number(match[2]);
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) return null;
-  const expiresAtSeconds = Number.parseInt(match[3]!, 36);
-  if (!Number.isSafeInteger(expiresAtSeconds) || expiresAtSeconds < 0) return null;
-  return {
-    sandboxId: match[1]!,
-    port,
-    expiresAtSeconds,
-    signature: match[4]!,
-  };
-}
-
 function pathnameFromExposedPort(endpoint: ExposedPortEndpoint | string): string | null {
   if (typeof endpoint === "string") {
     try {
@@ -213,36 +179,14 @@ function pathnameFromExposedPort(endpoint: ExposedPortEndpoint | string): string
 }
 
 /**
- * Host-side JSON/WebSocket may send the browserd Bearer only when the edge does
- * not rewrite `Authorization`. Lifecycle `/v1/sandboxes/<id>/proxy/<port>` does;
- * native `/` tunnels and OSEP-0011 signed URIs do not.
+ * Host-side JSON/WebSocket may send the browserd Bearer only to a native tunnel
+ * served at `/`. A prefixed proxy may rewrite `Authorization`, so it stays on
+ * in-box loopback.
  */
 export function exposedPortAllowsHostFetch(endpoint: ExposedPortEndpoint | string): boolean {
   const path = pathnameFromExposedPort(endpoint);
   if (path === null) return false;
-  if (isOpenSandboxLifecycleProxyPath(path)) return false;
-  if (path === "/" || path === "") return true;
-  return parseOpenSandboxSignedUriPath(path) !== null;
-}
-
-export function signedEndpointExpiresAtMs(path: string): number | null {
-  const parsed = parseOpenSandboxSignedUriPath(path);
-  return parsed ? parsed.expiresAtSeconds * 1000 : null;
-}
-
-export function signedEndpointNeedsRefresh(
-  path: string,
-  nowMs = Date.now(),
-  skewMs = SIGNED_ENDPOINT_REFRESH_SKEW_MS,
-): boolean {
-  const expiresAt = signedEndpointExpiresAtMs(path);
-  if (expiresAt === null) return false;
-  return nowMs + skewMs >= expiresAt;
-}
-
-/** Logs and artifacts may keep the signed path shape, never the signature. */
-export function redactOpenSandboxSignedUriPath(path: string): string {
-  return path.replace(/^(\/[^/]+\/\d+\/[0-9a-z]+)\/[0-9a-z]+/iu, "$1/[redacted]");
+  return path === "/" || path === "";
 }
 
 /** Rehydrate a persisted provider tunnel URL without contacting the provider.

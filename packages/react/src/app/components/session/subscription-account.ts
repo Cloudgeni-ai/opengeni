@@ -223,6 +223,7 @@ export function subscriptionAccountProvider(
   if (isCodexProductModel(modelId)) return "codex";
   if (isClaudeSubscriptionModelId(modelId)) return "claude";
   if (modelId.startsWith("supergrok/")) return "xai";
+  if (modelId.startsWith("antigravity/")) return "antigravity";
   return model ? connectedSubscriptionProvider(model) : null;
 }
 

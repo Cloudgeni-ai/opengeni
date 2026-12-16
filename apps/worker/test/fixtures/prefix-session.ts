@@ -10,6 +10,11 @@ import { createHash } from "node:crypto";
 import { spyOn } from "bun:test";
 import type { AgentInputItem } from "@openai/agents";
 import {
+  antigravitySubscriptionRequestStorage,
+  antigravityWire,
+} from "@opengeni/antigravity-subscription";
+import { gunzipSync } from "node:zlib";
+import {
   CODEX_MODEL_ID_PREFIX,
   canonicalizePersistedHistoryItem,
   codexRequestStorage,
@@ -17,6 +22,7 @@ import {
 } from "@opengeni/codex";
 import {
   resolveTurnExecutionPolicyV1,
+  withAntigravitySubscriptionCatalogProvider,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
   type Settings,
@@ -61,7 +67,7 @@ import {
 import { requestBodyText } from "../../../../packages/runtime/src/replayable-json-body";
 import { ARTIFACT_ORIGIN_KEY } from "../../../../packages/runtime/src/provider-history-adapter";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
-import { acceptsPromptCacheKeyForTurn } from "../../src/activities/agent-turn/codex";
+import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
   createModelHistoryAttachmentProjector,
@@ -105,6 +111,7 @@ export type WireName =
   | "azure-openai"
   | "anthropic"
   | "xai-subscription"
+  | "antigravity-subscription"
   | "chat-completions";
 
 export type Wire = {
@@ -112,7 +119,7 @@ export type Wire = {
   /** Two models of one provider, for a model switch (the same one when it has one). */
   modelIds: readonly [string, string];
   settings: () => Settings;
-  subscription?: "codex-subscription" | "xai-subscription";
+  subscription?: "codex-subscription" | "xai-subscription" | "antigravity-subscription";
   /** Answer one captured request in the provider's own streaming format. */
   respond: (body: Record<string, unknown>, ordinal: number) => Response;
   prefix: (body: Record<string, unknown>) => RequestPrefix;
@@ -350,6 +357,37 @@ export const WIRES: readonly Wire[] = [
     respond: responsesReply,
     prefix: responsesPrefix,
   },
+  {
+    name: "antigravity-subscription",
+    modelIds: ["antigravity/gemini-3-flash", "antigravity/gemini-3-pro"],
+    subscription: "antigravity-subscription",
+    settings: () => withAntigravitySubscriptionCatalogProvider({
+      ...testSettings({ sandboxBackend: "none", webSearchEnabled: false }),
+      antigravitySubscriptionEnabled: true,
+      antigravitySubscriptionModels: ["gemini-3-flash", "gemini-3-pro"],
+      antigravityClientVersion: "1.2.3",
+      antigravityClientBuild: "1000000001",
+    }),
+    respond: (_body, n) => sse([{
+      response: {
+        candidates: [{ index: 0, content: { role: "model", parts: [{ text: `reply ${n}` }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, totalTokenCount: 105 },
+      },
+    }]),
+    prefix: (body) => {
+      // Compare Gemini's actual parts and declarations, not the pre-conversion messages.
+      const request = body.request as {
+        systemInstruction?: unknown;
+        contents: unknown[];
+        tools?: { functionDeclarations: unknown[] }[];
+      };
+      return {
+        system: json(request.systemInstruction ?? null),
+        tools: (request.tools ?? []).flatMap((tool) => tool.functionDeclarations.map(json)),
+        items: request.contents.map(json),
+      };
+    },
+  },
   registry(
     "chat-completions",
     {
@@ -376,6 +414,27 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
   if (!providerHandler) throw new Error(`unexpected provider request to ${url}`);
   return await providerHandler(url, init);
 }) as typeof fetch;
+
+// Antigravity requests leave through its own HTTP client, not `fetch`. Its generate
+// request is handed to the same handler (decompressed); the CLI's other calls get
+// the answers a deployment would.
+antigravityWire.request = async (request) => {
+  if (request.url.includes("streamGenerateContent")) {
+    if (!providerHandler) throw new Error(`unexpected provider request to ${request.url}`);
+    const text = new TextDecoder().decode(gunzipSync(request.body!));
+    return await providerHandler(request.url, { method: request.method, body: text });
+  }
+  if (request.url.endsWith("fetchAvailableModels"))
+    return Response.json({
+      models: Object.fromEntries(
+        ["gemini-3-flash", "gemini-3-pro"].map((slug, index) => [
+          slug,
+          { model: `MODEL_PLACEHOLDER_M${index + 1}`, maxOutputTokens: 4096 },
+        ]),
+      ),
+    });
+  return Response.json({});
+};
 
 // ---------------------------------------------------------------------------
 // Chat state
@@ -808,6 +867,14 @@ export function prefixChat(
       reasoningEffort: "medium",
       reasoningSource: "session",
     });
+    // The key the worker sends on this route, derived as production derives it.
+    const promptCacheKey = promptCacheKeyForTurn({
+      settings,
+      resolvedModel,
+      upstreamModelId: turnExecutionPolicy.upstreamModelId,
+      workspaceId: SCOPE.workspaceId,
+      sessionId: SCOPE.sessionId,
+    });
     const promptEpoch = promptEpochs
       ? createPromptEpochBinding({
           db: {} as db.Database,
@@ -921,9 +988,7 @@ export function prefixChat(
         capabilitySettings: settings,
         nativeImageProviderBinding: null,
         resolvedModel,
-        ...(acceptsPromptCacheKeyForTurn(resolvedModel)
-          ? { promptCacheKey: SCOPE.sessionId }
-          : {}),
+        ...(promptCacheKey ? { promptCacheKey } : {}),
         ...(wire.subscription
           ? {
               codexContext: wire.subscription === "codex-subscription" ? {} : undefined,
@@ -1084,9 +1149,7 @@ export function prefixChat(
             model: turnExecutionPolicy.upstreamModelId,
             maxOutputTokens: 4_000,
             preparedRequest: preparedCompactionRequest(built.agent),
-            ...(acceptsPromptCacheKeyForTurn(resolvedModel)
-              ? { promptCacheKey: SCOPE.sessionId }
-              : {}),
+            ...(promptCacheKey ? { promptCacheKey } : {}),
           }).catch(() => {
             // The fixture answers in the streaming form only; the checkpoint
             // request it captured is what the case compares.
@@ -1363,6 +1426,17 @@ async function withProviderContext<T>(
       resolveModel: (model) => model,
     };
     return await codexRequestStorage.run(context, run);
+  }
+  if (wire.subscription === "antigravity-subscription") {
+    const token = { accessToken: `token-${credentialId}`, projectId: `project-${credentialId}` };
+    return await antigravitySubscriptionRequestStorage.run({
+      sessionId: SCOPE.sessionId,
+      turnId,
+      getToken: async () => token,
+      refresh: async () => token,
+      beforeProviderDispatch: () => {},
+      onProviderRequestSettled: () => {},
+    }, run);
   }
   if (wire.subscription === "xai-subscription") {
     const token = { accessToken: `token-${credentialId}`, userId: credentialId };

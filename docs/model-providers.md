@@ -129,7 +129,29 @@ Hosted GPT image generation is attached only for reviewed built-in models on
 `https://api.openai.com/v1`, including GPT-6.3 Astra. Built-in Responses knobs:
 `OPENGENI_OPENAI_RESPONSES_TRANSPORT` (`http` default, or `websocket`),
 `OPENGENI_OPENAI_PROVIDER_ITEM_IDS`, `OPENGENI_OPENAI_REASONING_ENCRYPTED_CONTENT`,
-`OPENGENI_WEB_SEARCH_ENABLED`.
+`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE`, `OPENGENI_WEB_SEARCH_ENABLED`.
+
+`prompt_cache_key` on the built-in route: for GPT-5.6 and later model ids
+(`gpt-5.6-*`, `gpt-6*` and later, matched on the upstream model id), the key
+is a versioned SHA-256 of the workspace id. On these models OpenAI and Azure
+OpenAI's prompt-caching guide says the key is not needed to optimize caching and
+only separates cache accounting: requests under different keys never share a
+cached prefix. Production data from a GPT-6.1 Azure route that sends no key
+shows no cache loss up to 70 requests a minute. A per-session key
+therefore made every new session write its whole prompt again, even when the
+workspace had just cached the same tools and instructions. With the workspace
+key, a workspace's sessions can read each other's cached prefix. Different
+workspaces still never share a cache, and the raw id is never sent. Models before
+GPT-5.6 use the key as a routing hint with a per-key throughput limit, and an
+Azure deployment whose name is not a recognized model id cannot be classified,
+so both keep the session id. The classified id is the model the built-in route
+actually serves: the turn's model on OpenAI and on Azure with
+`OPENGENI_AZURE_OPENAI_BASE_URL`, and `OPENGENI_AZURE_OPENAI_DEPLOYMENT` on
+Azure without a base URL, where that one deployment serves every model.
+`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`
+restores the session id for every model. Registry providers send no key, and Codex
+and native Claude keep the session id because they also read it as session
+identity. Nothing the model sees changes.
 
 Responses requests to Azure OpenAI and the OpenAI platform (the built-in
 provider on `https://api.openai.com/v1`, or a workspace or organization key)
@@ -1495,7 +1517,20 @@ runtime tools (`exec_command`, `write_stdin`, `apply_patch`, `view_image`,
 and exact session MCP refs marked
 `eager: true`, never the deferred MCP catalogue or Browser/Computer/`generate_image`/
 `generate_video`/`get_video_generation_capabilities` schemas. A search result carries only bounded
-matching definitions. A valid `tool_invoke` call is renamed to the exact real authorized tool and
+matching definitions, and tells the model to call those tools through `tool_invoke` only: the
+request never declares them, and a provider that accepts only declared function names turns a call
+by the tool's own name into a call to a tool the request did declare. A by-name call that a
+provider passes through is still bound. A tool first declared under the earlier call-by-name text is
+declared once more, with the `tool_invoke`-only text, the first time it is loaded again. Every
+adapter sends the `tool_invoke`-only text only to a request that declares `tool_invoke`
+(`requestToolRouter`): a native-search request shows the declaration in the native form (load with
+`tool_search`, then call by name), and a request with no router (tool search turned off for a chat
+that keeps none) names the tools it declares itself as callable by name, or leaves the declaration
+out when it declares none of them. Stored history is not changed. The marker field that selects the
+`tool_invoke`-only text (`invokeOnly`) is additive: a worker from before it reads the same receipt as
+an earlier one and sends the earlier call-by-name text, so during a rolling deploy a chat that moves
+between old and new workers may get the earlier wording and miss the prompt cache, as with any
+release that rewords the prompt ([prompt epochs](prompt-epochs.md#existing-sessions)). A valid `tool_invoke` call is renamed to the exact real authorized tool and
 bound through `resolveMissingFunctionTool` in that same model response before
 normal approval, guardrail, timeout, MCP error, and event handling. Leftover
 historical registration items stay out of provider and user-visible history.
@@ -2969,6 +3004,91 @@ Completions or native Claude Messages). Usage settles through the same
 turn's account: Codex subscription turns title with `codex/gpt-6-luna`, and
 Claude subscription turns with Claude Haiku 5.5. Endpoint parameters, billing
 and subscription admission are in [`chat-completions.md`](chat-completions.md).
+
+## Google Antigravity subscription (experimental, disabled by default)
+
+This is a personal subscription, not Vertex AI, AI Studio, a hosted agent or an
+imported CLI login. Opengeni signs the person in through the OAuth client of
+Google's own Antigravity CLI and then talks to the service the way that CLI does.
+The deployment supplies that client's id and secret; neither is part of the
+source. Whether Google permits a client other than its own to use a consumer
+subscription is a decision for the deployment's operator.
+
+On a managed deployment, set the same configuration for the API and worker:
+
+- `OPENGENI_ANTIGRAVITY_SUBSCRIPTION_ENABLED=true` (absent or false by default).
+- `OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID` and `OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET`
+  for the OAuth client. Keep the secret in the server secret store.
+- `OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI`: the redirect registered with that
+  client. It is usually a page Google hosts that shows a code to copy, so no
+  Opengeni route receives the redirect. An HTTPS URL, or a loopback HTTP URL, without
+  credentials or a fragment.
+- `OPENGENI_ANTIGRAVITY_CLIENT_VERSION` and `OPENGENI_ANTIGRAVITY_CLIENT_BUILD`: the
+  release (`1.2.3`) and build number of the CLI the deployment presents itself as
+  in its `User-Agent`. They have no defaults and must follow the CLI's releases.
+- `OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS`: comma-separated approved Gemini
+  slugs without the `antigravity/` prefix, as the CLI lists them (for example
+  `gemini-4-neon-high`). Review the deployment context budget for those models:
+  discovery does not establish a token window.
+- Configure the normal managed authentication, shared state-signing and
+  environment encryption keys. Apply the subscription migrations before
+  enabling any connections.
+
+From Models, the signed-in account owner opens Google's sign-in page (authorization
+code with S256 PKCE, the single `flexible-api` consent scope) and pastes the code
+it shows, or the whole address it ends on, back into Models. Opengeni then performs
+the CLI's sign-in sequence: it narrows the grant with two refresh requests (account
+services, then the AI Code scope the model service needs), reads the profile and
+licenses, and loads the assigned project and available models. It does not enroll a
+new project. Only allowed, discovered models are selectable. Reconnect to refresh the
+model list. Never share a personal connection with other users.
+
+### What is sent
+
+Every request to Google leaves through one small HTTP/1.1 client
+(`packages/antigravity-subscription/src/wire.ts`) that writes requests the way Go's
+`net/http` does, so they match what the CLI sends: method, host, path and query, the
+header names in Go's order (`Host`, `User-Agent`, `Content-Length`, the rest sorted,
+`Accept-Encoding: gzip`), no ALPN (so HTTP/1.1) and gzip request bodies with Go's
+gzip header. Sign-in and profile calls carry Go's default `User-Agent`; calls to the
+service carry the CLI's (`antigravity/cli/<version> (aidev_client; os_type=…; arch=…;
+cl=<build>; auth_method=consumer)`) and `X-Aicode-Account-Track: consumer`. The first
+generate request of a turn is preceded by the calls the CLI makes at the start of a run
+(account and tier checks, admin controls, quota, model list, experiments and
+configuration, and, for a new conversation, the trajectory ACL), and the configuration
+is re-read once a minute while a turn runs. Nothing is imitated that is not needed:
+telemetry (`play.googleapis.com`) and the CLI's self-update are never sent.
+
+A generate request is the CLI's: `project`, `requestId`
+(`agent/<conversation>/<epoch ms>/<trajectory>/<step>`), `request` (`contents`,
+`systemInstruction`, `tools` with Gemini Schema `parameters`, `labels`,
+`generationConfig` with the model's own output limit and thinking level, `sessionId`),
+`model`, `userAgent` and `requestType`. A tool's result is sent back in a `model`
+content, as the CLI does, and a model turn's thought signature is replayed on its text
+and function calls. One Opengeni conversation is one CLI conversation: its identifiers
+derive from the session, so every turn names the same one. Sampling settings, stop
+sequences and token limits chosen by Opengeni callers are not sent, because the CLI
+sends none. The CLI's analytics fields not needed to continue a conversation are
+sent with its fixed values.
+
+Because every request has the CLI's order and shape, Google's implicit prompt caching
+sees the same prefix it would see from the CLI: `contents`, `systemInstruction` and
+`tools` stay append-only across a conversation and the per-request fields (`requestId`,
+`labels`) come after them. `apps/worker/test/prompt-prefix-invariant.test.ts` covers
+this route.
+
+The `antigravity/<slug>` route uses the normal subscription custody and
+account-choice machinery. The agent keeps its existing Chat Completions
+history; the adapter projects Gemini contents, client functions, inline
+images and signed calls into the request. Opengeni executes the tools. Earlier
+history is not rewritten. The provider is global, so this route is not eligible
+for EU-only inference. No hosted search, credit opt-in, separate API key or
+alternate model is added by the transport.
+
+The transport can refresh and resend once on an HTTP 401. A 403, 429, dropped
+connection or partial response does not trigger a blind SDK retry. Keep the
+flag off to disable new use; disabling the flag does not delete stored grants.
+Disconnect in Models before disabling if the stored connection should be removed.
 
 ## Evidence-bounded Grok 4.5 support
 

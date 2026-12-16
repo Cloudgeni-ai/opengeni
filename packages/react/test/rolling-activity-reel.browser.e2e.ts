@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { chromium, type Browser } from "playwright";
 import { createElement, lazy, type ComponentType, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
-import { ActivityDisclosure, createDefaultToolRegistry } from "../src/timeline";
+import { ActivityDisclosure, ActivityRail, createDefaultToolRegistry } from "../src/timeline";
 import { RollingActivity } from "../src/timeline/rolling-activity";
+import { ToolDetailsProvider, ToolRowsProvider } from "../src/timeline/tool-details";
 import type { ToolRendererProps } from "../src/timeline/registry";
 import type { ToolCallItem } from "../src/timeline/types";
 
@@ -182,3 +183,80 @@ describe("rolling activity reel", () => {
     expect(measured.preview!).toBeGreaterThan(measured.line! * 0.2);
   });
 });
+
+test.each([390, 900])(
+  "plain static tool rows keep their status visible at %i px",
+  async (width) => {
+    const title = "Update permissions for shared documents";
+    const states: Partial<ToolCallItem>[] = [
+      { awaitingApproval: true },
+      { approvalRejected: "person", status: "complete" },
+      { approvalRejected: "automatic", status: "complete" },
+      { status: "running" },
+      { status: "complete" },
+    ];
+    const items = states.map((state, index) => ({
+      ...running(`host_action_${index}`, { file: "hidden-argument" }),
+      display: { toolName: "host_action", title },
+      ...state,
+    }));
+    const markup = renderToString(
+      createElement(
+        ToolDetailsProvider,
+        { value: "plain" },
+        createElement(
+          ToolRowsProvider,
+          { value: "static" },
+          createElement(ActivityRail, { items }),
+        ),
+      ),
+    );
+    const page = await browser.newPage({
+      viewport: { width, height: 400 },
+      reducedMotion: "reduce",
+    });
+    try {
+      await page.setContent(`
+        <style>${compiledCss}</style>
+        <div class="og-root" style="padding: 16px">${markup}</div>
+      `);
+      const rows = await page
+        .locator(".og-command-reel:not(.og-shimmer-copy)")
+        .evaluateAll((lines) =>
+          lines.map((line) => {
+            const [name, status] = line.children;
+            return {
+              title: name!.textContent,
+              status: status!.textContent,
+              statusFits: status!.clientWidth > 0 && status!.scrollWidth <= status!.clientWidth,
+              titleClipped: name!.scrollWidth > name!.clientWidth,
+              titleWidth: name!.clientWidth,
+              singleLine:
+                getComputedStyle(name!).whiteSpace === "nowrap" &&
+                getComputedStyle(status!).whiteSpace === "nowrap",
+              overflow: line.scrollWidth > line.clientWidth,
+            };
+          }),
+        );
+      expect(rows.map((row) => row.status)).toEqual([
+        "Waiting for your approval",
+        "You declined this",
+        "Declined automatically",
+        "Running…",
+        "Done",
+      ]);
+      for (const row of rows) {
+        expect(row.title).toBe(title);
+        expect(row.titleWidth).toBeGreaterThan(80);
+        expect(row.statusFits).toBe(true);
+        expect(row.singleLine).toBe(true);
+        expect(row.overflow).toBe(false);
+      }
+      expect(rows[0]!.titleClipped).toBe(width === 390);
+      expect(await page.locator("button, [role=button], [aria-expanded], a").count()).toBe(0);
+      expect(await page.locator(".og-root").textContent()).not.toContain("hidden-argument");
+    } finally {
+      await page.close();
+    }
+  },
+);

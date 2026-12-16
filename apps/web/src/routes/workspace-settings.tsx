@@ -57,6 +57,7 @@ import {
   deleteOrganizationWorkspaceWithReconciliation,
 } from "@opengeni/react/app/lib/workspace-deletion";
 import {
+  canChangeOwnWorkspaceAccess,
   canContributeWorkspaceContent,
   canManageWorkspaceMembers,
   canManageWorkspaceSettings,
@@ -182,6 +183,11 @@ function OperationalWorkspaceSettingsRoute({
     activeWorkspace,
     context.clientConfig.auth.mode === "managedSession",
   );
+  const changesOwnAccess = canChangeOwnWorkspaceAccess(
+    context.accessContext,
+    activeWorkspace,
+    context.clientConfig.auth.mode === "managedSession",
+  );
   const canAdministerWorkspace = hasWorkspacePermission(
     context.accessContext,
     workspaceId,
@@ -264,6 +270,7 @@ function OperationalWorkspaceSettingsRoute({
             <LazyMembersSection
               workspaceId={workspaceId}
               canManage={canManageMembers}
+              changesOwnAccess={changesOwnAccess}
               {...accessNavigation}
             />
           </Suspense>

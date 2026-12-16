@@ -15,6 +15,7 @@ import {
   listEnabledMcpCapabilityServers,
   listEnrollments,
   listOwnSubscriptionCoreConnections,
+  readAntigravityAccountIds,
   listSelfUserResourceAuthorities,
   nestedPostgresSqlState,
   revokeSelfUserResourceGrant,
@@ -44,8 +45,34 @@ import {
 } from "./session-tenancy";
 
 type UserResourceGrantDependencies = Pick<AppDependencies, "db" | "sessionAuthorization"> & {
+  settings?: Pick<Settings, "antigravitySubscriptionEnabled">;
   workflowClient?: Pick<AppDependencies["workflowClient"], "requestSessionWorkflowWakeDispatch">;
 };
+
+type OwnAuthorityReader = Pick<UserResourceGrantDependencies, "db" | "settings">;
+
+/** A previously connected plan must not reappear or gain a new grant through
+ * the generic resource switch while the deployment has the integration off. */
+async function enabledAuthorities(
+  deps: OwnAuthorityReader,
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+  resourceKind: UserResourceKind,
+  rows: UserResourceAuthoritySummary[],
+) {
+  if (
+    resourceKind !== "subscription_connection" ||
+    deps.settings?.antigravitySubscriptionEnabled ||
+    !rows.length
+  )
+    return rows;
+  const hidden = await readAntigravityAccountIds(deps.db, {
+    accountId: authorization.grant.accountId,
+    workspaceId,
+    subjectId: authorization.grant.subjectId,
+  });
+  return rows.filter((authority) => !hidden.has(authority.resourceId));
+}
 
 /** Turning your own thing on may also turn a login's connector on here. */
 type OwnResourceSwitchDependencies = Pick<
@@ -126,18 +153,28 @@ function requireOwnerAuthority(
 }
 
 export async function listManagedHumanUserResourceAuthorities(
-  deps: Pick<UserResourceGrantDependencies, "db">,
+  deps: OwnAuthorityReader,
   authorization: AccessGrantAuthorization,
   workspaceId: string,
   input: { resourceKind: UserResourceKind; cursor?: string | undefined; limit: number },
 ) {
   requireOwnerAuthority(authorization, workspaceId, LIST_PERMISSIONS[input.resourceKind]);
-  return await listSelfUserResourceAuthorities(deps.db, {
+  const page = await listSelfUserResourceAuthorities(deps.db, {
     accountId: authorization.grant.accountId,
     workspaceId,
     subjectId: authorization.grant.subjectId,
     ...input,
   });
+  return {
+    ...page,
+    authorities: await enabledAuthorities(
+      deps,
+      authorization,
+      workspaceId,
+      input.resourceKind,
+      page.authorities,
+    ),
+  };
 }
 
 export async function issueManagedHumanUserResourceGrant(
@@ -171,6 +208,19 @@ export async function issueManagedHumanUserResourceGrant(
     });
   }
 
+  if (
+    request.resourceKind === "subscription_connection" &&
+    !deps.settings?.antigravitySubscriptionEnabled
+  ) {
+    const allowed = await listOwnAuthorities(
+      deps,
+      authorization,
+      workspaceId,
+      request.resourceKind,
+    );
+    if (!allowed.some((row) => row.authorityId === authorityId))
+      throw new OwnResourceNotFoundError();
+  }
   const grant = await issueSelfUserResourceGrant(deps.db, {
     accountId: authorization.grant.accountId,
     workspaceId,
@@ -242,7 +292,7 @@ const OWN_RESOURCE_KINDS = [
 
 /** Your active authorities of one kind, as this workspace may show them. */
 async function listOwnAuthorities(
-  deps: Pick<UserResourceGrantDependencies, "db">,
+  deps: OwnAuthorityReader,
   authorization: AccessGrantAuthorization,
   workspaceId: string,
   resourceKind: OwnResourceReachKind,
@@ -263,11 +313,11 @@ async function listOwnAuthorities(
     if (!listed.nextCursor) break;
     cursor = listed.nextCursor;
   }
-  return authorities;
+  return await enabledAuthorities(deps, authorization, workspaceId, resourceKind, authorities);
 }
 
 async function findOwnAuthority(
-  deps: Pick<UserResourceGrantDependencies, "db">,
+  deps: OwnAuthorityReader,
   authorization: AccessGrantAuthorization,
   workspaceId: string,
   input: OwnResourceInput,
@@ -490,7 +540,7 @@ async function turnOnLoginConnectorHere(
  * own messages. Null when it isn't yours or you can't see it here.
  */
 export async function getOwnResourceHere(
-  deps: Pick<UserResourceGrantDependencies, "db">,
+  deps: OwnAuthorityReader,
   authorization: AccessGrantAuthorization,
   workspaceId: string,
   input: OwnResourceInput,
@@ -500,7 +550,7 @@ export async function getOwnResourceHere(
 }
 
 async function readOwnResourceHere(
-  deps: Pick<UserResourceGrantDependencies, "db">,
+  deps: OwnAuthorityReader,
   authorization: AccessGrantAuthorization,
   workspaceId: string,
   input: OwnResourceInput,
@@ -544,7 +594,7 @@ export type OwnResourceInWorkspace = OwnResourceInput &
  * may not list here is left out.
  */
 export async function listOwnResourcesHere(
-  deps: Pick<UserResourceGrantDependencies, "db">,
+  deps: OwnAuthorityReader,
   authorization: AccessGrantAuthorization,
   workspaceId: string,
 ): Promise<OwnResourceInWorkspace[]> {

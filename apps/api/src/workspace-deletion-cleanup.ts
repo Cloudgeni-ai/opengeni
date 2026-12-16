@@ -210,7 +210,9 @@ export async function processWorkspaceDeletionCleanupClaims(
   const groups = new Map<string, WorkspaceDeletionCleanupClaim[]>();
   for (const claim of claims) {
     const key = `${claim.accountId}:${claim.workspaceId}:${claim.claimId}`;
-    groups.set(key, [...(groups.get(key) ?? []), claim]);
+    const group = groups.get(key);
+    if (group) group.push(claim);
+    else groups.set(key, [claim]);
   }
   const totals: WorkspaceDeletionCleanupResult = {
     claimed: claims.length,

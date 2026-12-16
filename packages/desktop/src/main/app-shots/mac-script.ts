@@ -27,7 +27,11 @@ main(scriptArguments());
 `;
 }
 
-/** Arguments: own process id (never captured), most characters, time budget in ms. */
+/**
+ * Arguments: own process id (never captured), most characters, time budget
+ * in ms, and optionally the window to capture (its window number); without
+ * one, the window the person is looking at.
+ */
 export const MAC_CAPTURE_SCRIPT = withEntry(String.raw`
 ObjC.import("AppKit");
 ObjC.import("CoreGraphics");
@@ -97,7 +101,23 @@ function frontWindow(ownPid) {
   const chosen =
     (frontPid !== ownPid && candidates.find((info) => info.kCGWindowOwnerPID === frontPid)) ||
     candidates.find((info) => ordinary(info.kCGWindowOwnerPID));
-  if (!chosen) return null;
+  return chosen ? describeWindow(chosen) : null;
+}
+
+// One window the person picked, by its number, wherever it is in the stack.
+function windowById(windowId, ownPid) {
+  const list = ObjC.deepUnwrap(
+    ObjC.castRefToObject(
+      $.CGWindowListCopyWindowInfo($.kCGWindowListOptionIncludingWindow || 8, windowId),
+    ),
+  ) || [];
+  const chosen = list.find(
+    (info) => info.kCGWindowNumber === windowId && info.kCGWindowOwnerPID !== ownPid,
+  );
+  return chosen ? describeWindow(chosen) : null;
+}
+
+function describeWindow(chosen) {
   const pid = chosen.kCGWindowOwnerPID;
   const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
   return {
@@ -252,7 +272,10 @@ function main(argv) {
   const ownPid = Number(argv[0]);
   const maxChars = Number(argv[1]);
   const deadline = Date.now() + Number(argv[2]);
-  const target = frontWindow(ownPid);
+  const picked = Number(argv[3]);
+  const target = argv[3] && Number.isSafeInteger(picked) && picked > 0
+    ? windowById(picked, ownPid)
+    : frontWindow(ownPid);
   if (!target) return JSON.stringify({ error: "no_window" });
   const axApp = $.AXUIElementCreateApplication(target.pid);
   $.AXUIElementSetMessagingTimeout(axApp, 1.0);
@@ -319,5 +342,55 @@ function main(argv) {
     screenRecording: Boolean($.CGPreflightScreenCaptureAccess()),
     accessibility: Boolean($.AXIsProcessTrusted()),
   });
+}
+`);
+
+/**
+ * Argument: own process id (left out). Prints the ordinary apps' windows on
+ * screen, the one in front first, with the app each belongs to, as JSON.
+ */
+export const MAC_WINDOWS_SCRIPT = withEntry(String.raw`
+ObjC.import("AppKit");
+ObjC.import("CoreGraphics");
+$.NSApplication.sharedApplication.setActivationPolicy($.NSApplicationActivationPolicyProhibited);
+function str(value) {
+  return value && typeof value.isKindOfClass === "function" && value.isKindOfClass($.NSString)
+    ? String(value.js || "")
+    : "";
+}
+function main(argv) {
+  const ownPid = Number(argv[0]);
+  const list = ObjC.deepUnwrap(
+    ObjC.castRefToObject(
+      $.CGWindowListCopyWindowInfo(
+        $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements,
+        0,
+      ),
+    ),
+  ) || [];
+  const owners = new Map();
+  const windows = [];
+  for (const info of list) {
+    const bounds = info.kCGWindowBounds || {};
+    const pid = info.kCGWindowOwnerPID;
+    if (
+      info.kCGWindowLayer !== 0 ||
+      pid === ownPid ||
+      (info.kCGWindowAlpha !== undefined && info.kCGWindowAlpha <= 0) ||
+      (bounds.Width || 0) < 40 ||
+      (bounds.Height || 0) < 40
+    ) continue;
+    if (!owners.has(pid)) {
+      const owner = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+      owners.set(pid, owner &&
+        Number(owner.activationPolicy) === Number($.NSApplicationActivationPolicyRegular)
+        ? { app: str(owner.localizedName) || info.kCGWindowOwnerName || "", bundleId: str(owner.bundleIdentifier) }
+        : null);
+    }
+    const owner = owners.get(pid);
+    if (!owner) continue;
+    windows.push({ windowId: info.kCGWindowNumber, app: owner.app, bundleId: owner.bundleId });
+  }
+  return JSON.stringify(windows);
 }
 `);

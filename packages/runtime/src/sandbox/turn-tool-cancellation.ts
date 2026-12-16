@@ -24,6 +24,10 @@ import {
   settleRoutedCallNotStarted,
   type RoutedCallScope,
 } from "./routing/routed-call-scope";
+import {
+  runApplyPatchWithSandboxTiming,
+  runToolCallWithSandboxTiming,
+} from "./routing/tool-call-sandbox-timing";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { sendCommandInput } from "./command-input";
@@ -1234,11 +1238,13 @@ function withRouteMoveContainment(
   return {
     ...tool,
     invoke: (runContext, input, details) =>
-      runRoutedToolCall(
-        () => tool.invoke(runContext, input, details),
-        isRouteMoveRefusal,
-        () => ROUTE_MOVED_CALL_NOT_STARTED,
-        scopeFor(details),
+      runToolCallWithSandboxTiming(runContext, details?.toolCall?.callId, () =>
+        runRoutedToolCall(
+          () => tool.invoke(runContext, input, details),
+          isRouteMoveRefusal,
+          () => ROUTE_MOVED_CALL_NOT_STARTED,
+          scopeFor(details),
+        ),
       ),
   };
 }
@@ -2112,7 +2118,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     // 60-second finish floor for a non-TTY foreground call, otherwise the
     // requested wait; requests are capped at 4 minutes.
     // Connected Machines cap it at the floor and end it early for a Steer
-    // (yieldExecCommand); OpenSandbox has no early yield yet.
+    // (yieldExecCommand).
     const remoteYieldMs = parsed.yield_time_ms === execWait.waitMs ? null : execWait.waitMs;
     const cancellableInput = useRemoteOpCancellation
       ? commandText === parsed.cmd && !backgroundArgumentPresent && remoteYieldMs === null
@@ -2624,6 +2630,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       const read =
         state.processSession?.writeStdinForProcessRead ??
         state.processSession?.writeStdinForProcessControl;
+      const readStartedAt = performance.now();
       let next: unknown;
       try {
         next = read
@@ -2678,9 +2685,16 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
         throw new Error("Retained command read returned no matching provider status");
       }
 
-      // A conforming provider blocks for the requested slice. Avoid a hot loop
-      // when an adapter returns a running receipt immediately.
-      await this.pause(Math.min(SHELL_POLL_MS, Math.max(0, remainingMs)));
+      // A conforming provider blocks for the requested slice and returns as
+      // soon as the command exits, so read again after one timer tick: a
+      // longer pause is time in which an exit goes unseen. The tick still lets
+      // a Pause or Steer that landed during the read run before the next
+      // cancellation check. Pause for the full interval only when the read
+      // came back well before its slice (an adapter that returns a running
+      // receipt immediately, or a command that keeps printing), so a
+      // non-blocking adapter still cannot hot-loop against the provider.
+      const readBlocked = performance.now() - readStartedAt >= yieldTimeMs / 2;
+      await this.pause(readBlocked ? 0 : Math.min(SHELL_POLL_MS, Math.max(0, remainingMs)));
     }
     if (this.cancelled) throw cancellationError(this.reason);
     if (canAdoptInBackground && state.processSession?.adoptRetainedProcessAsBackgroundCommand) {
@@ -2735,13 +2749,24 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       await this.leakGuard?.flush(secretLedgerWriter(cancellationSession));
       return resolved === null ? operation : { ...(operation as object), diff: resolved };
     };
+    // The SDK gives the editor only `{ runContext }`; the run's tool-end hook
+    // takes this scope for the apply_patch call.
+    const timed = <T>(context: unknown, operation: () => Promise<T>): Promise<T> =>
+      runApplyPatchWithSandboxTiming(
+        (context as { runContext?: unknown } | null | undefined)?.runContext,
+        operation,
+      );
     const wrappedEditor: ApplyPatchEditor = {
       createFile: (operation, context) =>
-        this.track(async () => await editor.createFile(await resolveDiff(operation), context)),
+        timed(context, () =>
+          this.track(async () => await editor.createFile(await resolveDiff(operation), context)),
+        ),
       updateFile: (operation, context) =>
-        this.track(async () => await editor.updateFile(await resolveDiff(operation), context)),
+        timed(context, () =>
+          this.track(async () => await editor.updateFile(await resolveDiff(operation), context)),
+        ),
       deleteFile: (operation, context) =>
-        this.track(async () => await editor.deleteFile(operation, context)),
+        timed(context, () => this.track(async () => await editor.deleteFile(operation, context))),
     };
     return { ...tool, editor: wrappedEditor };
   }

@@ -1,6 +1,6 @@
 {{- if .Values.worker.enabled }}
 {{- $shutdownEnv := include "opengeni.turnWorkerShutdownEnv" . | trim }}
-{{- $reservedEnv := list "OPENGENI_WORKER_ROLE" "OPENGENI_WORKER_HTTP_PORT" "OPENGENI_POD_UID" "OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE" }}
+{{- $reservedEnv := list "OPENGENI_WORKER_ROLE" "OPENGENI_WORKER_HTTP_PORT" "OPENGENI_POD_UID" }}
 {{- if $shutdownEnv }}
 {{- range (fromYamlArray $shutdownEnv) }}
 {{- $reservedEnv = append $reservedEnv .name }}

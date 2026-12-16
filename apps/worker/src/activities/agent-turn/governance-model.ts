@@ -347,6 +347,18 @@ export async function prepareGovernanceAndModel(
   const systemUpdatesRead = startedEarly(
     listSessionSystemUpdatesForTurn(db, input.workspaceId, input.sessionId, turn.id),
   );
+  // The person this turn works for (a worker's turn carries the person who
+  // started its chat) brings their own instructions; nobody else's apply. The
+  // agent's instruction tools resolve the same frozen person.
+  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
+  const personalInstructionsRead = startedEarly(
+    personalSubjectId
+      ? readPersonalInstructionsForPrompt(db, {
+          workspaceId: input.workspaceId,
+          subjectId: personalSubjectId,
+        })
+      : Promise.resolve(null),
+  );
   const agentHumanInputEnabled = resolveWorkspaceAgentHumanInputEnabled(workspace.settings);
   // The session's decision was frozen when it was created, so only a
   // deliberate switch-off (deployment or workspace Off), or undoing one,
@@ -395,16 +407,7 @@ export async function prepareGovernanceAndModel(
     },
     { sharedSkillReader: true },
   );
-  // The person this turn works for (a worker's turn carries the person who
-  // started its chat) brings their own instructions; nobody else's apply. The
-  // agent's instruction tools resolve the same frozen person.
-  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
-  const personalInstructions = personalSubjectId
-    ? await readPersonalInstructionsForPrompt(db, {
-        workspaceId: input.workspaceId,
-        subjectId: personalSubjectId,
-      })
-    : null;
+  const personalInstructions = await personalInstructionsRead;
   const workspaceGovernance =
     [renderedGovernance, promptPersonaChangeNote].filter(Boolean).join("\n\n") || null;
   // The pinned prompt keeps its earlier-settings instructions until the chat

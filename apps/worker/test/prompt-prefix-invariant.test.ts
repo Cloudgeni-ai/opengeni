@@ -439,8 +439,35 @@ for (const wire of WIRES) {
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
-    // Every route except Chat Completions summarizes on the agent's prefix.
-    if (!wire.name.startsWith("chat"))
+    // Gemini uses the portable Chat Completions checkpoint. The other native
+    // routes summarize on the agent's prefix.
+    if (wire.name === "antigravity-subscription") {
+      test("a tool result appends to Gemini history under its original call id", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        const [before, after] = chat.requests.slice(-2);
+        expect(prefixBreaks(before!, after!)).toEqual([]);
+        const appended = after!.prefix.items.slice(before!.prefix.items.length).join("\n");
+        expect(appended).toContain('"functionCall":{"id":"call-status"');
+        expect(appended).toContain('"functionResponse":{"id":"call-status"');
+        expect(appended).toContain("Two tasks are open.");
+      });
+      test("portable Chat Completions checkpoint uses the same Gemini model and project with tool history", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2);
+        expect(previous!.body.model).toBe("gemini-3-flash");
+        expect(previous!.body.project).toBe("project-fixture-first-credential");
+        expect(checkpoint!.body.model).toBe(previous!.body.model);
+        expect(checkpoint!.body.project).toBe(previous!.body.project);
+        expect(checkpoint!.prefix.items.join("\n")).toContain("Two tasks are open.");
+        expect(checkpoint!.prefix.tools).toEqual([]);
+      }, 60_000);
+    } else if (wire.name !== "chat-completions")
       for (const [name, earlierPrompt] of [
         ["a compaction checkpoint extends the previous request", false],
         [

@@ -1,4 +1,5 @@
 import { getSessionRootId } from "@opengeni/db";
+import { resourcesIncludeRepository, type ResourceRef } from "@opengeni/contracts";
 import {
   assertTokenRepositoriesAttached,
   attachedRepositoryResources,
@@ -139,6 +140,30 @@ export type PrepareRunCredentialsDeps = {
 };
 
 /**
+ * The repositories an attempt's Git credentials cover: the turn's own, plus
+ * each one a person approved attaching during the turn, kept only once a mint
+ * that covers it produced credentials. A failed mint (thrown, or nothing
+ * minted) leaves the set as it was, so later renewals don't ask for that
+ * repository too and fail for the turn's other repositories.
+ */
+export function turnGitCredentialResources(base: readonly ResourceRef[]) {
+  const attached: ResourceRef[] = [];
+  const current = (): ResourceRef[] => [...base, ...attached];
+  return {
+    current,
+    async mintWith<T>(
+      resource: Extract<ResourceRef, { kind: "repository" }>,
+      mint: (resources: ResourceRef[]) => Promise<T | undefined>,
+    ): Promise<T | undefined> {
+      const added = !resourcesIncludeRepository(current(), resource.uri);
+      const minted = await mint(added ? [...current(), resource] : current());
+      if (minted !== undefined && added) attached.push(resource);
+      return minted;
+    },
+  };
+}
+
+/**
  * Write a turn's run credential files. The first write of an attempt
  * (`initial`) into a box whose own disk is full, over quota or read-only does
  * not fail the turn: every earlier generation and staging folder is cleared
@@ -224,6 +249,14 @@ async function prepareRunCredentialsObserved(
   const platformGitResources = turnResources.filter(
     (resource) => resource.kind !== "repository" || repositoryHasExplicitGitConnection(resource),
   );
+  // Plus repositories a person approved attaching during this turn
+  // (same-turn-repository-attach.ts). Later mints and renewals of the attempt
+  // cover them too; live session membership still narrows every mint.
+  const gitCredentialTargets = turnGitCredentialResources(platformGitResources);
+  const credentialResources = gitCredentialTargets.current;
+  // The newest credentials minted for those repositories; later setups and
+  // renewals of the attempt start from them instead of the turn's first mint.
+  let latestGitCredentials: MintedRunGitCredentials | undefined;
   // Credential targets follow the same accepted-account narrowing as execution.
   // A canonical connection without an accepted account does not execute, and
   // account-qualified aliases never inherit an attachment's product headers.
@@ -559,7 +592,7 @@ async function prepareRunCredentialsObserved(
         async () => {
           const minted = await mintRunGitCredentials(
             runSettings,
-            await attachedRepositoryResources(liveSession, platformGitResources),
+            await attachedRepositoryResources(liveSession, credentialResources()),
             {
               scope: connectionScope,
               ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
@@ -581,6 +614,7 @@ async function prepareRunCredentialsObserved(
     initial: MintedRunGitCredentials | undefined,
     initialSandbox?: ResumedTurnSandbox,
   ): Promise<void> => {
+    initial = latestGitCredentials ?? initial;
     if (!initial || initial.bindings.length === 0) return;
     const previous = renewals.gitCredentialRenewals;
     renewals.gitCredentialRenewals = [];
@@ -598,7 +632,7 @@ async function prepareRunCredentialsObserved(
         mint: async () => {
           const binding = await mintRunGitCredentialBinding(
             runSettings,
-            await attachedRepositoryResources(liveSession, platformGitResources),
+            await attachedRepositoryResources(liveSession, credentialResources()),
             initialBinding.provider,
             initialBinding.credentialBindingId,
             {
@@ -680,6 +714,38 @@ async function prepareRunCredentialsObserved(
       return;
     }
     renewals.gitCredentialRenewals = controllers;
+  };
+
+  /**
+   * Mint this attempt's Git credentials again to cover `resource`, a
+   * repository a person approved attaching during the turn. Later lazy
+   * setups and renewals use the new credentials. Undefined on a Connected
+   * Machine (it uses its own Git credentials) or when nothing needs a token.
+   */
+  const mintGitCredentialsForAttachedRepository = async (
+    resource: Extract<ResourceRef, { kind: "repository" }>,
+  ): Promise<MintedRunGitCredentials | undefined> => {
+    if (activeSandboxBackend === "selfhosted") return undefined;
+    const minted = await gitCredentialTargets.mintWith(
+      resource,
+      async (resources) =>
+        await mintRunGitCredentials(
+          runSettings,
+          await attachedRepositoryResources(liveSession, resources),
+          {
+            scope: connectionScope,
+            ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+            gitCredentials: connectionCredentials?.gitCredentials,
+            personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+            authorizeGitHubTokenMint,
+          },
+        ),
+    );
+    // Nothing minted keeps the credentials this attempt already holds.
+    if (!minted) return undefined;
+    latestGitCredentials = minted;
+    runGitCredentialsMint = Promise.resolve(minted);
+    return minted;
   };
 
   const mintCodemodeToken = async (): Promise<MintedSandboxCodemodeToken | undefined> =>
@@ -1063,6 +1129,7 @@ async function prepareRunCredentialsObserved(
     initialGitCredentials,
     startRunGitCredentialsMint,
     attachGitCredentialRenewal,
+    mintGitCredentialsForAttachedRepository,
     prepareCodemodeTokenSeed,
     attachCodemodeTokenRenewal,
     attachRunCredentialRenewal,

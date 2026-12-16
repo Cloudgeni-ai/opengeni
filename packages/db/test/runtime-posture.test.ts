@@ -11,6 +11,7 @@ import {
   RUNTIME_READ_INSERT_TABLES,
   RUNTIME_READ_INSERT_UPDATE_TABLES,
   RUNTIME_READ_ONLY_TABLES,
+  RUNTIME_READ_UPDATE_DELETE_TABLES,
   RUNTIME_READ_UPDATE_TABLES,
   RUNTIME_TABLE_PRIVILEGES,
   RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
@@ -1860,6 +1861,7 @@ describe("runtime database posture evaluator", () => {
             [RUNTIME_FULL_DML_TABLES, 180],
             [RUNTIME_READ_ONLY_TABLES, 26],
             [readUpdateTables, 1],
+            [RUNTIME_READ_UPDATE_DELETE_TABLES, 0],
             [RUNTIME_READ_INSERT_TABLES, 48],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 33],
             [PROTECTED_NO_DIRECT_DML_TABLES, 72],
@@ -1871,6 +1873,7 @@ describe("runtime database posture evaluator", () => {
             [RUNTIME_FULL_DML_TABLES, 136],
             [RUNTIME_READ_ONLY_TABLES, 18],
             [readUpdateTables, 0],
+            [RUNTIME_READ_UPDATE_DELETE_TABLES, 0],
             [RUNTIME_READ_INSERT_TABLES, 39],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 12],
             [PROTECTED_NO_DIRECT_DML_TABLES, 30],
@@ -1882,6 +1885,7 @@ describe("runtime database posture evaluator", () => {
         [RUNTIME_FULL_DML_TABLES, "fullDml"],
         [RUNTIME_READ_ONLY_TABLES, "readOnly"],
         [readUpdateTables, "readUpdate"],
+        [RUNTIME_READ_UPDATE_DELETE_TABLES, "readUpdateDelete"],
         [RUNTIME_READ_INSERT_TABLES, "readInsert"],
         [RUNTIME_READ_INSERT_UPDATE_TABLES, "readInsertUpdate"],
         [PROTECTED_NO_DIRECT_DML_TABLES, "protectedNoDml"],
@@ -4471,6 +4475,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "insights_usage_day_rollup_scopes",
     "insights_usage_dims",
     "insights_usage_chat_dims",
+    "activity_model_hours",
+    "activity_usage_hours",
+    "activity_dirty_hours",
+    "activity_scopes",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4514,6 +4522,27 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     evaluateRuntimeDatabasePosture(posture, with_).filter((violation) =>
       /event_ingress_routes|runtime definer/.test(violation),
     );
+
+  test("Activity accepts the original schema and future grants, never orphaned functions", () => {
+    const posture = eventPosture(true);
+    const activity = posture.privateRoutines.filter(
+      (entry) => entry.name.includes("activity_") && entry.name.includes("hours_v1("),
+    );
+    expect(activity).toHaveLength(3);
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+    for (const entry of activity) entry.execute = false;
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+    posture.privateTables = posture.privateTables.filter(
+      (table) => !table.name.startsWith("activity_"),
+    );
+    for (const entry of activity) {
+      expect(eventViolations(posture)).toContain(
+        `runtime definer ${entry.name} owner ${entry.owner} does not match its tables' owner`,
+      );
+    }
+    posture.privateRoutines = posture.privateRoutines.filter((entry) => !activity.includes(entry));
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+  });
 
   test("every runtime definer is known, and runtime EXECUTE is required unless deferred", () => {
     const pinnedPaths = [
@@ -4578,6 +4607,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
       "organization_large_compute_boxes_v1(uuid, uuid)",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
@@ -4596,6 +4628,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
     ]);
@@ -4687,6 +4722,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "nango_live_connection_owners_v1(text, text, text, integer)",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
       "organization_large_compute_boxes_v1(uuid, uuid)",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",

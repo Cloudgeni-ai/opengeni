@@ -40,6 +40,7 @@ import {
   getScheduledTask,
   GITHUB_REMOVED_REPOSITORY_HOLD_MS,
   githubInstallationRouteKey,
+  integrationBackendSettingsCache,
   listGitHubInstallationAccessForWorkspace,
   markEventOccurrenceStarted,
   recordEventSourceFeedDelivery,
@@ -111,6 +112,7 @@ async function fixture(options: {
   github?: { webhookSecret: string; appSlug: string; api: AppDependencies["githubAppApi"] };
   eventSourceFetch?: typeof fetch;
   webhookBaseUrl?: string;
+  nangoSecretKey?: string;
 }) {
   const [account] =
     await shared.admin`insert into managed_accounts (name) values ('Event source fixture') returning id`;
@@ -142,6 +144,7 @@ async function fixture(options: {
     eventTriggersEnabled: options.enabled,
     mcpServers: options.mcpServers ?? [],
     ...(options.webhookBaseUrl ? { webhookBaseUrl: options.webhookBaseUrl } : {}),
+    ...(options.nangoSecretKey ? { nangoSecretKey: options.nangoSecretKey } : {}),
     ...(options.github
       ? {
           githubWebhookSecret: options.github.webhookSecret,
@@ -3581,31 +3584,50 @@ describe("GitHub event sources", () => {
     // While Opengeni was down GitHub got no answer for one delivery; another
     // was refused, which asking again can't fix.
     const attempts = [
-      { id: 1, guid: lost, deliveredAt: new Date(now - 4 * 60_000), statusCode: 0 },
-      { id: 2, guid: refused, deliveredAt: new Date(now - 3 * 60_000), statusCode: 400 },
+      {
+        attemptId: "3859604931728113701",
+        guid: lost,
+        deliveredAt: new Date(now - 4 * 60_000),
+        statusCode: 0,
+        redelivery: false,
+      },
+      {
+        attemptId: "3859604931728113702",
+        guid: refused,
+        deliveredAt: new Date(now - 3 * 60_000),
+        statusCode: 400,
+        redelivery: false,
+      },
     ];
-    const redelivered: number[] = [];
+    const redelivered: string[] = [];
     let receiverUrl = "https://opengeni.example/v1/webhooks/github";
     const port: GitHubWebhookRedeliveryPort = {
       appId: `app-${crypto.randomUUID()}`,
       getWebhookUrl: async () => receiverUrl,
       listAttempts: async () => ({
-        attempts: [...attempts].sort((a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime()),
+        // `id` rounded past 2^53, as `response.json()` parses it.
+        attempts: [...attempts]
+          .sort((a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime())
+          .map((attempt) => ({ ...attempt, id: Number(attempt.attemptId) })),
         nextCursor: null,
       }),
-      // GitHub sends the delivery again with its original id, and records the attempt.
       redeliver: async (attemptId) => {
+        throw new Error(`redelivery by a rounded id: ${attemptId}`);
+      },
+      // GitHub sends the delivery again with its original id, and records the attempt.
+      redeliverExact: async (attemptId) => {
         redelivered.push(attemptId);
-        const attempt = attempts.find((candidate) => candidate.id === attemptId)!;
+        const attempt = attempts.find((candidate) => candidate.attemptId === attemptId)!;
         const response = await f.app.request(
           "/v1/webhooks/github",
           signed(body, "pull_request", attempt.guid),
         );
         attempts.push({
-          id: attempts.length + 1,
+          attemptId: String(3_859_604_931_728_113_700n + BigInt(attempts.length + 1)),
           guid: attempt.guid,
           deliveredAt: new Date(),
           statusCode: response.status,
+          redelivery: true,
         });
       },
     };
@@ -3625,16 +3647,26 @@ describe("GitHub event sources", () => {
         )
       ).events.length as number;
 
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 1, unsettled: 1 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 1,
+      unsettled: 1,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
     expect(await stored()).toBe(1);
     // Another replica can't run a pass while this one's is due later.
     expect(
       await reconcileGitHubWebhookDeliveries({ db: db.db, settings: f.settings, github: port }),
     ).toEqual({ ran: false });
     // The next pass sees it delivered and leaves everything alone.
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
     // GitHub sending it once more by itself is still one event.
     await f.app.request("/v1/webhooks/github", signed(body, "pull_request", lost));
     expect(await stored()).toBe(1);
@@ -3646,13 +3678,19 @@ describe("GitHub event sources", () => {
     // While the App sends its webhooks elsewhere, its failures are not ours to repeat.
     receiverUrl = "https://ci.example/hooks/github";
     attempts.push({
-      id: attempts.length + 1,
+      attemptId: String(3_859_604_931_728_113_700n + BigInt(attempts.length + 1)),
       guid: crypto.randomUUID(),
       deliveredAt: new Date(Date.now() - 4 * 60_000),
       statusCode: 502,
+      redelivery: false,
     });
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
   });
 
   test("a deployment with a separate webhook address gives that address out", async () => {
@@ -3682,6 +3720,10 @@ describe("Gmail event sources", () => {
   const TOKEN = "gmail-access-token";
   const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
   const GMAIL_MCP = "https://gmailmcp.googleapis.com/mcp/v1";
+  const CALENDAR_MCP = "https://calendarmcp.googleapis.com/mcp/v1";
+  const NANGO_SECRET = "nango-secret-test";
+  const NANGO_CONNECTION = "nango-connection-owner";
+  const NANGO_CONNECTION_AGAIN = "nango-connection-owner-again";
 
   type FakeMessage = {
     id: string;
@@ -3698,23 +3740,46 @@ describe("Gmail event sources", () => {
     let history = 100;
     let expiredBefore = 0;
     let revoked = false;
+    /** The mailbox Gmail reports through the Nango proxy, when not the fixture's. */
+    let nangoProfile: string | null = null;
     const messages: FakeMessage[] = [];
     const requests: string[] = [];
+    /** Requests that came through the Nango proxy, and anything else seen. */
+    const proxied: string[] = [];
+    const elsewhere: string[] = [];
     const reply = (status: number, body: unknown) =>
       new Response(JSON.stringify(body), {
         status,
         headers: { "content-type": "application/json" },
       });
     const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (!url.toString().startsWith(GMAIL)) return reply(404, {});
+      let url = new URL(input instanceof Request ? input.url : String(input));
+      const headers = new Headers(init?.headers);
+      // Nango's proxy: the provider path under /proxy, its origin in a header.
+      const viaNango = url.origin === "https://api.nango.dev" && url.pathname.startsWith("/proxy/");
+      if (viaNango && headers.get("base-url-override") === "https://gmail.googleapis.com") {
+        url = new URL(`https://gmail.googleapis.com${url.pathname.slice(6)}${url.search}`);
+      }
+      if (!url.toString().startsWith(GMAIL)) {
+        elsewhere.push(url.toString());
+        return reply(404, {});
+      }
       const path = url.pathname.replace("/gmail/v1/users/me", "");
       requests.push(path);
-      if (revoked || new Headers(init?.headers).get("authorization") !== `Bearer ${TOKEN}`) {
+      if (viaNango) proxied.push(path);
+      const signedIn = viaNango
+        ? headers.get("authorization") === `Bearer ${NANGO_SECRET}` &&
+          [NANGO_CONNECTION, NANGO_CONNECTION_AGAIN].includes(headers.get("connection-id") ?? "") &&
+          headers.get("provider-config-key") === "google-mail"
+        : headers.get("authorization") === `Bearer ${TOKEN}`;
+      if (revoked || !signedIn) {
         return reply(401, { error: { message: "Invalid Credentials", status: "UNAUTHENTICATED" } });
       }
       if (path === "/profile") {
-        return reply(200, { emailAddress: MAILBOX, historyId: String(history) });
+        return reply(200, {
+          emailAddress: (viaNango ? nangoProfile : null) ?? MAILBOX,
+          historyId: String(history),
+        });
       }
       if (path === "/history") {
         const start = Number(url.searchParams.get("startHistoryId"));
@@ -3768,6 +3833,8 @@ describe("Gmail event sources", () => {
     return {
       fetch,
       requests,
+      proxied,
+      elsewhere,
       receive(from: string, subject: string, extra: Partial<FakeMessage> = {}) {
         history += 1;
         const message = { id: `msg-${history}`, historyId: history, from, subject, ...extra };
@@ -3780,10 +3847,23 @@ describe("Gmail event sources", () => {
       revoke(value: boolean) {
         revoked = value;
       },
+      nangoSignsInAs(mailbox: string | null) {
+        nangoProfile = mailbox;
+      },
     };
   }
 
-  async function gmailFixture() {
+  /** Serve `key` natively or through Nango, deployment-wide (only fixtures with a Nango key read it). */
+  async function switchBackend(key: "gmail" | "google-calendar", backend: "nango" | "native") {
+    const providerConfigKey = key === "gmail" ? "google-mail" : "google-calendar";
+    await shared.admin`insert into integration_backend_revisions
+        (integration_key, backend, nango_provider_config_key, enabled, changed_by, reason)
+      values (${key}, ${backend}, ${backend === "nango" ? providerConfigKey : null}, true,
+        'test', 'event sources test')`;
+    integrationBackendSettingsCache.invalidate();
+  }
+
+  async function gmailFixture(options: { nango?: boolean } = {}) {
     const gmail = fakeGmail();
     const f = await fixture({
       enabled: true,
@@ -3798,8 +3878,23 @@ describe("Gmail event sources", () => {
             subjectScope: "subject",
           },
         },
+        ...(options.nango
+          ? [
+              {
+                id: "google-calendar",
+                name: "Google Calendar",
+                url: CALENDAR_MCP,
+                connectionRef: {
+                  providerDomain: "calendarmcp.googleapis.com",
+                  kind: "oauth2" as const,
+                  subjectScope: "subject" as const,
+                },
+              },
+            ]
+          : []),
       ],
       eventSourceFetch: gmail.fetch,
+      ...(options.nango ? { nangoSecretKey: NANGO_SECRET } : {}),
     });
     const connect = async (subjectId: string, mailbox = MAILBOX) =>
       await createConnection(db.db, {
@@ -3820,6 +3915,47 @@ describe("Gmail event sources", () => {
         metadata: { gmailEmail: mailbox, mcpUrl: GMAIL_MCP },
         createdBySubjectId: subjectId,
       });
+    /** A Gmail account connected through Nango, stored as Nango connections are. */
+    const connectNango = async (
+      subjectId: string,
+      mailbox = MAILBOX,
+      nangoConnectionId = NANGO_CONNECTION,
+      integration: "gmail" | "google-calendar" = "gmail",
+    ) => {
+      const providerConfigKey = integration === "gmail" ? "google-mail" : "google-calendar";
+      const mcpUrl = integration === "gmail" ? GMAIL_MCP : CALENDAR_MCP;
+      return await createConnection(db.db, {
+        accountId: f.workspace.accountId,
+        workspaceId: f.workspace.id,
+        subjectId,
+        providerDomain: `nango:${integration}`,
+        kind: "oauth2",
+        grantedScopes:
+          integration === "gmail"
+            ? ["https://mail.google.com/"]
+            : ["https://www.googleapis.com/auth/calendar"],
+        credentialEncrypted: encryptEnvironmentValue(
+          Buffer.from(f.settings.environmentsEncryptionKey!, "base64"),
+          JSON.stringify({
+            type: "nango",
+            nangoConnectionId,
+            providerConfigKey,
+            integrationKey: integration,
+          }),
+        ),
+        metadata: {
+          mcpUrl,
+          resource: mcpUrl,
+          integrationBackend: "nango",
+          nangoIntegrationKey: integration,
+          nangoProviderConfigKey: providerConfigKey,
+          nangoConnectionId,
+          ...(integration === "gmail" ? { gmailEmail: mailbox } : {}),
+          accountEmail: mailbox,
+        },
+        createdBySubjectId: subjectId,
+      });
+    };
     const createSource = async () =>
       await f.app.request(f.sources, {
         method: "POST",
@@ -3888,6 +4024,7 @@ describe("Gmail event sources", () => {
       ...f,
       gmail,
       connect,
+      connectNango,
       createSource,
       pump,
       dispatch,
@@ -4179,6 +4316,179 @@ describe("Gmail event sources", () => {
     const reads = f.gmail.requests.length;
     await f.pump();
     expect(f.gmail.requests.length).toBe(reads);
+  });
+
+  test("a Gmail account connected through Nango is a source like any other, read through the Nango proxy", async () => {
+    await switchBackend("gmail", "nango");
+    await switchBackend("google-calendar", "nango");
+    try {
+      const f = await gmailFixture({ nango: true });
+      const ready = async (headers = f.owner.headers) =>
+        (await f.json(await f.app.request(`${f.sources}/ready`, { headers }))).sources as Array<{
+          key: string;
+          kind: string;
+          name: string;
+        }>;
+      // The person's native Gmail is not usable while Gmail is served through
+      // Nango, exactly as in their chats.
+      await f.connect(f.owner.subjectId, "native@example.com");
+      expect((await ready()).map((source) => source.kind)).toEqual(["workspace"]);
+      const nativeOnly = await f.createSource();
+      expect(nativeOnly.status).toBe(422);
+      expect(await nativeOnly.text()).toContain("Connect your Gmail account first");
+
+      const connection = await f.connectNango(f.owner.subjectId);
+      // Calendar through Nango has no MCP endpoint to listen to: it is neither
+      // offered nor contacted.
+      await f.connectNango(f.owner.subjectId, MAILBOX, "nango-calendar", "google-calendar");
+      const key = `gmail:${connection.id}`;
+      expect(await ready()).toEqual([
+        { key, kind: "gmail", name: `Gmail (${MAILBOX})` },
+        { key: "workspace", kind: "workspace", name: "This workspace" },
+      ]);
+      expect(f.gmail.elsewhere).toEqual([]);
+      const calendar = await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "mcp", serverId: "google-calendar" }),
+      });
+      expect(calendar.status).toBe(422);
+      expect(await calendar.text()).toContain("Google Calendar doesn't offer events");
+      expect(f.gmail.elsewhere).toEqual([]);
+
+      // The account stays its owner's: nobody else in the workspace can use it.
+      expect((await ready(f.other.headers)).map((source) => source.kind)).toEqual(["workspace"]);
+      const borrowed = await f.createAutomation(f.other.headers, {
+        triggers: [{ sourceId: key, eventTypes: ["message.received"] }],
+      });
+      expect(borrowed.status).toBe(422);
+
+      const created = await f.createSource();
+      expect(created.status).toBe(201);
+      const { source } = await f.json(created);
+      expect(source).toMatchObject({
+        kind: "gmail",
+        name: `Gmail (${MAILBOX})`,
+        ownerSubjectId: f.owner.subjectId,
+      });
+      const [{ connection_id: used }] = await shared.admin`select connection_id from event_sources
+        where id = ${source.id}`;
+      expect(used).toBe(connection.id);
+
+      const automation = await f.automation(source.id);
+      await f.pump();
+      f.gmail.receive("Ada Lovelace <ada@customer.example>", "Order 42 is late");
+      await f.pump();
+      await f.dispatch();
+      expect(await f.queued(automation.id)).toBe(1);
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Order 42 is late" });
+      // Every read went through Nango; Gmail was never called directly.
+      expect(f.gmail.requests.length).toBeGreaterThan(0);
+      expect(f.gmail.proxied).toEqual(f.gmail.requests);
+      // Proxied reads are counted like the Gmail tools' requests.
+      await waitFor(
+        async () =>
+          Number(
+            (
+              await shared.admin`select count(*)::int as count from nango_usage_events
+                where workspace_id = ${f.workspace.id} and kind = 'proxy_request'
+                  and connection_id = ${connection.id} and subject_id = ${f.owner.subjectId}`
+            )[0]!.count,
+          ) >= f.gmail.proxied.length,
+        { timeoutMs: 10_000 },
+      );
+    } finally {
+      await switchBackend("gmail", "native");
+      await switchBackend("google-calendar", "native");
+    }
+  });
+
+  test("a Gmail source keeps its mailbox when Gmail moves to Nango and back, never another person's account", async () => {
+    try {
+      await switchBackend("gmail", "native");
+      const f = await gmailFixture({ nango: true });
+      await f.connect(f.owner.subjectId);
+      const { source } = await f.json(await f.createSource());
+      const automation = await f.automation(source.id);
+      await f.pump();
+      const trigger = async () => (await f.task(automation.id)).events.triggers[0];
+      expect(await trigger()).toMatchObject({ status: "active" });
+
+      // Served through Nango, the source keeps reading with its own sign-in,
+      // exactly as before the move, so nothing that worked stops.
+      await switchBackend("gmail", "nango");
+      f.gmail.receive("Ada Lovelace <ada@customer.example>", "Still native");
+      await f.pump();
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Still native" });
+      expect(await trigger()).toMatchObject({ status: "active" });
+      expect(f.gmail.proxied).toEqual([]);
+
+      // Another person's connection of the same mailbox is never used, nor
+      // the owner's connection of another mailbox.
+      await f.connectNango(f.other.subjectId, MAILBOX, NANGO_CONNECTION);
+      await f.connectNango(f.owner.subjectId, "elsewhere@example.com", "nango-elsewhere");
+      await f.pump();
+      expect(f.gmail.proxied).toEqual([]);
+      expect(await trigger()).toMatchObject({ status: "active" });
+
+      // The owner connecting the same mailbox through Nango, as their chats
+      // now use it (here twice, so the two read alike but for when they were
+      // connected), moves the source to it. Its account is checked first: a
+      // sign-in that turns out to be another mailbox reads no mail.
+      await f.connectNango(f.owner.subjectId);
+      await f.connectNango(f.owner.subjectId, MAILBOX, NANGO_CONNECTION_AGAIN);
+      f.gmail.nangoSignsInAs("someone-else@example.com");
+      const before = f.gmail.requests.length;
+      await f.pump();
+      expect(f.gmail.requests.slice(before)).toEqual(["/profile"]);
+      expect(await trigger()).toMatchObject({
+        status: "blocked",
+        statusReasonCode: "account_changed",
+      });
+      // A mismatch isn't remembered: the next read checks again. Once it is
+      // the mailbox, it reads, and the check isn't repeated every read.
+      f.gmail.nangoSignsInAs(null);
+      const profiles = () => f.gmail.requests.filter((path) => path === "/profile").length;
+      const unchecked = profiles();
+      await f.pump();
+      const checked = profiles();
+      expect(checked).toBe(unchecked + 1);
+      await f.pump();
+      expect(profiles()).toBe(checked);
+      expect(await trigger()).toMatchObject({ status: "active", statusReason: null });
+      f.gmail.receive("Ada Lovelace <ada@customer.example>", "Through Nango");
+      await f.pump();
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Through Nango" });
+      expect(f.gmail.proxied.length).toBeGreaterThan(0);
+      expect(f.gmail.requests.slice(before)).toEqual(f.gmail.proxied);
+
+      // Back on the native backend, its own connection reads it again directly.
+      await switchBackend("gmail", "native");
+      const proxiedBefore = f.gmail.proxied.length;
+      f.gmail.receive("Bob <bob@customer.example>", "Native again");
+      await f.pump();
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Native again" });
+      expect(f.gmail.proxied.length).toBe(proxiedBefore);
+
+      // Once the source's own sign-in is gone and the owner has no
+      // connection of the mailbox their chats use, it asks to reconnect and
+      // still never borrows another person's account.
+      await switchBackend("gmail", "nango");
+      await shared.admin`update connections set status = 'revoked'
+        where workspace_id = ${f.workspace.id}
+          and created_by_subject_id = ${f.owner.subjectId}
+          and (provider_domain = 'gmailmcp.googleapis.com' or metadata->>'gmailEmail' = ${MAILBOX})`;
+      const stopped = f.gmail.requests.length;
+      await f.pump();
+      expect(f.gmail.requests.length).toBe(stopped);
+      expect(await trigger()).toMatchObject({
+        status: "blocked",
+        statusReason: "Reconnect Gmail to keep its mail coming",
+        statusReasonCode: "reconnect",
+      });
+    } finally {
+      await switchBackend("gmail", "native");
+    }
   });
 });
 

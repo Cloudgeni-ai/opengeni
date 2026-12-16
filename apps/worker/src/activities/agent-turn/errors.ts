@@ -1,5 +1,5 @@
 import type { McpConnectorAccountNeedingReconnect } from "@opengeni/core";
-import { ClaudeSubscriptionReconnectRequired } from "@opengeni/db";
+import { AntigravityReloginRequired, ClaudeSubscriptionReconnectRequired } from "@opengeni/db";
 import type { ProviderAccountRefusal } from "@opengeni/observability";
 import { DrizzleQueryError } from "drizzle-orm";
 import { APIConnectionTimeoutError } from "openai";
@@ -21,6 +21,7 @@ import { heldSessionUsageReceiptsForTurn } from "./session-usage-custody";
 import {
   ActiveSessionHistoryLimitExceededError,
   ApprovalRunStateLimitExceededError,
+  DATABASE_AUTHENTICATION_FAILURE_SQLSTATE,
   nestedPostgresSqlState,
   databaseFailureCode,
   isRetryablePersistenceSqlState,
@@ -132,6 +133,10 @@ import {
   XAI_SUBSCRIPTION_CLIENT_OUTDATED_CODE,
   XaiSubscriptionReloginRequired,
 } from "@opengeni/xai-subscription";
+import {
+  AntigravitySubscriptionReloginRequired,
+  isAntigravitySubscriptionTransportError,
+} from "@opengeni/antigravity-subscription";
 import type {
   EscapedMcpTimeoutRecoveryDetail,
   PostClaimDatabaseRecoveryDetail,
@@ -1066,8 +1071,10 @@ function retryableDatabaseFailureCode(
       return false;
     };
     // Inspect ALL trusted DB evidence before returning a permit. A permanent,
-    // auth or uncertain SQLSTATE vetoes every sibling regardless of traversal
-    // order; a deeper transport/reset cannot override it either.
+    // authorization (28000, 42501) or uncertain SQLSTATE vetoes every sibling
+    // regardless of traversal order; a deeper transport/reset cannot override
+    // it either. A login refused with 28P01 is a connection outage instead
+    // (isConnectionAuthenticationSqlState).
     for (const node of graph.keys()) {
       const record = node as Record<string, unknown>;
       if (node instanceof DrizzleQueryError || node instanceof DatabaseTransactionError) {
@@ -1139,15 +1146,34 @@ function isRunningTurnDatabaseTransportFailure(record: Record<string, unknown>):
 function isRunningTurnDatabaseConnectionSqlState(sqlState: string | null): boolean {
   return (
     sqlState !== null &&
-    (/^08[0-9A-Z]{3}$/.test(sqlState) || ["53300", "57P01", "57P02", "57P03"].includes(sqlState))
+    (/^08[0-9A-Z]{3}$/.test(sqlState) ||
+      ["53300", "57P01", "57P02", "57P03"].includes(sqlState) ||
+      isConnectionAuthenticationSqlState(sqlState))
   );
 }
 
 function isDatabaseConnectionSqlState(sqlState: string | null): boolean {
   return (
     sqlState !== null &&
-    (sqlState.startsWith("08") || ["53300", "57P01", "57P02", "57P03"].includes(sqlState))
+    (sqlState.startsWith("08") ||
+      ["53300", "57P01", "57P02", "57P03"].includes(sqlState) ||
+      isConnectionAuthenticationSqlState(sqlState))
   );
+}
+
+/**
+ * 28P01 (invalid_password) is a connection-establishment outage, not a
+ * rejection of the work: PostgreSQL raises it only while authenticating a NEW
+ * connection, before any statement ran on it, so nothing the failed operation
+ * asked for was applied. It happens while an app-role password rotates (the
+ * pool already tried every candidate it had), and clears once the new
+ * password reaches the worker, so the attempt retries with backoff instead of
+ * parking accepted work behind an explicit recheck or failing the turn.
+ * 28000 (invalid_authorization_specification: unknown role, no pg_hba entry)
+ * stays a rejection: it is configuration, not a transient state.
+ */
+function isConnectionAuthenticationSqlState(sqlState: string | null): boolean {
+  return sqlState === DATABASE_AUTHENTICATION_FAILURE_SQLSTATE;
 }
 
 function retryablePersistenceFailureCode(
@@ -1157,6 +1183,7 @@ function retryablePersistenceFailureCode(
     !(
       sqlState === null ||
       sqlState.startsWith("08") ||
+      isConnectionAuthenticationSqlState(sqlState) ||
       isRetryablePersistenceSqlState(sqlState) ||
       sqlState.startsWith("53") ||
       sqlState === "55P03" ||
@@ -1712,6 +1739,7 @@ export function compactionFailureTurnEventPayload(
 function chatModelProviderAccountRefusal(error: unknown): ProviderAccountRefusal | null {
   if (
     isCodexTransportError(error) ||
+    isAntigravitySubscriptionTransportError(error) ||
     isXaiSubscriptionTransportError(error) ||
     isClaudeSubscriptionTransportError(error) ||
     isFunctionToolProviderFailure(error)
@@ -1746,6 +1774,18 @@ export function shouldRecoverCompactionProviderFailure(error: unknown): boolean 
   // which checkpoints there. Checked before the wrapper type: the check may
   // also throw unwrapped.
   if (sandboxRouteTransitionCode(error) !== null) return true;
+  // Subscription refusals on a portable checkpoint belong to the same
+  // exact lease as ordinary responses; never turn them into a lost summary.
+  if (
+    classifyAntigravityProviderError(error) ||
+    causeChain(error).some((cause) => {
+      const code = (cause as { code?: unknown }).code;
+      return (
+        code === "antigravity_credential_lease_lost" || code === "antigravity_stream_interrupted"
+      );
+    })
+  )
+    return true;
   if (!(error instanceof CompactionProviderResponseError)) return false;
   // The worker's own included-usage refusal (usage exhausted or unverifiable)
   // happens before dispatch, so the checkpoint request was never sent. It
@@ -1875,14 +1915,14 @@ export function isTransientProviderError(error: unknown): boolean {
  * ordinary per-minute rate limit. Retrying within the bounded same-turn budget
  * cannot succeed, so the turn fails promptly instead. Subscription transports
  * own their quota semantics through credential rotation and durable capacity
- * waits, so a Codex, SuperGrok or Claude subscription transport error never
- * classifies here.
+ * waits, so a subscription transport error never classifies here.
  */
 export function classifyProviderQuotaExhaustionError(
   error: unknown,
 ): ProviderQuotaExhaustion | null {
   if (
     isCodexTransportError(error) ||
+    isAntigravitySubscriptionTransportError(error) ||
     isXaiSubscriptionTransportError(error) ||
     isClaudeSubscriptionTransportError(error) ||
     isFunctionToolProviderFailure(error)
@@ -2143,6 +2183,36 @@ export function isClaudeSubscriptionTransportError(error: unknown): boolean {
     current = current.cause;
   }
   return false;
+}
+
+/** Only a credential refresh or our own marked transport may affect the
+ * account. A tool, MCP server or other provider can return the same status. */
+export function classifyAntigravityProviderError(error: unknown): ProviderErrorOutcome | null {
+  for (const cause of causeChain(error)) {
+    // No function tool runs on the Antigravity subscription.
+    if (cause instanceof ToolCallError) return null;
+    if (
+      cause instanceof AntigravitySubscriptionReloginRequired ||
+      cause instanceof AntigravityReloginRequired
+    )
+      return { kind: "unauthorized" };
+  }
+  if (!isAntigravitySubscriptionTransportError(error) || isProviderSafetyRefusal(error))
+    return null;
+  switch (providerHttpStatus(error)) {
+    case 401:
+      return { kind: "unauthorized" };
+    case 403:
+      return { kind: "forbidden" };
+    case 429: {
+      const retryAfterMs = providerRetryAfterMs(error);
+      return classifyProviderQuotaError(error)
+        ? { kind: "exhausted", resetAt: retryAfterMs === null ? null : Date.now() + retryAfterMs }
+        : { kind: "rate_limited", retryAfterMs };
+    }
+    default:
+      return null;
+  }
 }
 
 /**

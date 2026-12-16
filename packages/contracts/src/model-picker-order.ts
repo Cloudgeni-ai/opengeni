@@ -8,6 +8,7 @@ export type ModelPickerBillingClass =
   | "codex_subscription"
   | "supergrok_subscription"
   | "claude_subscription"
+  | "antigravity_subscription"
   | "byok"
   | "organization_byok";
 
@@ -19,6 +20,7 @@ const MODEL_PICKER_BILLING_CLASS_ORDER: readonly ModelPickerBillingClass[] = [
   "codex_subscription",
   "supergrok_subscription",
   "claude_subscription",
+  "antigravity_subscription",
   "byok",
   "organization_byok",
 ];
@@ -45,6 +47,14 @@ export type ModelPickerBillingCandidate = {
 export function modelPickerBillingClassFor(
   model: ModelPickerBillingCandidate,
 ): ModelPickerBillingClass {
+  if (
+    model.source === "antigravity" ||
+    model.provider === "antigravity-subscription" ||
+    model.providerId === "antigravity-subscription" ||
+    (model.credentialSource?.kind === "connected_subscription" &&
+      model.credentialSource.provider === "antigravity")
+  )
+    return "antigravity_subscription";
   if (
     (model.provider !== undefined && isClaudeSubscriptionProviderId(model.provider)) ||
     (model.providerId !== undefined && isClaudeSubscriptionProviderId(model.providerId))

@@ -134,6 +134,18 @@ async function connect(
 }
 
 describe("organization MCP action catalog", () => {
+  test("embedded tool presentation adds neither an action nor a review parameter", () => {
+    const path = "/v1/workspaces/:workspaceId/sessions/:sessionId/tool-event-bindings";
+    const registered = registeredApiRoutes();
+    expect(registered).toContainEqual(expect.objectContaining({ method: "POST", path }));
+    expect(isActionCatalogExempt(path)).toBe(true);
+    const catalog = buildActionCatalog(registered);
+    expect(catalog.some((entry) => entry.path === path)).toBe(false);
+    const review = catalog.find((entry) => entry.id === "getToolActionReview");
+    expect(review?.permission).toBe("sessions:read");
+    expect(review?.query ?? []).not.toContain("expectedTurnId");
+  });
+
   test("the session model settings REST route adds no agent action", () => {
     const path = "/v1/workspaces/:workspaceId/sessions/:sessionId/model-settings";
     expect(registeredApiRoutes()).toContainEqual(expect.objectContaining({ method: "PUT", path }));
@@ -292,6 +304,11 @@ describe("organization MCP action catalog", () => {
         "POST /v1/workspaces/:workspaceId/identity-links/:linkId",
         "GET /v1/workspaces/:workspaceId/identity-links/:linkId/:operation",
         "POST /v1/workspaces/:workspaceId/identity-links/:linkId/:operation",
+        // The personal Antigravity OAuth flow is bound to the owner's browser session.
+        "GET /v1/workspaces/:workspaceId/antigravity/accounts",
+        "POST /v1/workspaces/:workspaceId/antigravity/connect/start",
+        "POST /v1/workspaces/:workspaceId/antigravity/connect/complete",
+        "DELETE /v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
         // Teams setup and account linking require the person's verified browser.
         "PUT /v1/workspaces/:workspaceId/integrations/teams/bot",
         "POST /v1/workspaces/:workspaceId/integrations/teams/bot/microsoft-sign-in",
