@@ -2910,7 +2910,7 @@ export const englishMessages = {
   "meetings.detailPage.theAudioIsOnThe":
     "The rest of the audio is on the device that recorded it. If it's still recording, the transcript starts when it stops. If not, open Opengeni on that device to finish the upload.",
   "meetings.detailPage.theAudioWasDeletedOn":
-    "The audio was deleted on {formatAbsoluteTime}, as this workspace's retention setting says. The transcript stays.",
+    "The audio was deleted on {formatAbsoluteTime}. The transcript stays.",
   "meetings.detailPage.their": "their",
   "meetings.detailPage.theNewVersionReplacesThis":
     "The new version replaces this one when it's ready.",

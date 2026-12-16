@@ -1841,3 +1841,37 @@ catalog covers them. The app's status names problems by code
 then removes its audio, transcripts and speaker matches. Its speakers' voices
 leave the voiceprints they taught when it is hidden, so a deleted meeting
 never suggests anyone.
+
+### Deleting only the audio
+
+A product that keeps audio for less time than transcripts (90 days of audio
+and 12 months of transcripts, say) deletes one meeting's audio when its own
+period ends, before any workspace-wide retention would:
+
+```http
+DELETE …/recordings/:recordingId/audio
+```
+
+It deletes the stored audio of every track (the uploaded pieces, the prepared
+playback files and the saved speaker scans) and keeps the transcripts, their
+speakers and edits, the notes and the images. It answers `200` with the
+`Recording`, whose `audioDeletedAt` is now set and whose tracks are no longer
+`playable`. This is the same deletion the workspace's `retention.audioDays`
+setting makes, for one meeting.
+
+- Only the person who recorded the meeting can, with `sessions:create`, as
+  for deleting it: anyone else who sees it gets `403`, anyone who doesn't
+  gets `404`.
+- Calling it again returns the meeting unchanged. If a call fails part way,
+  calling it again finishes the deletion.
+- It answers `409` while the meeting is still recording (`still_capturing`)
+  or a transcript is being made from its audio (`transcript_pending`); try
+  again once the transcript settles. Only meetings have audio to delete this
+  way (`not_a_meeting` otherwise).
+- Afterwards the meeting can't be played (`tracks/:trackNumber/audio` answers
+  `409` `audio_deleted`) or transcribed again (`409` `audio_deleted`).
+- It sends no webhook event; `updatedAt` and `audioDeletedAt` change on the
+  meeting.
+
+The SDK's `deleteRecordingAudio(workspaceId, recordingId)` in
+`@opengeni/sdk/recordings` returns the updated meeting.
