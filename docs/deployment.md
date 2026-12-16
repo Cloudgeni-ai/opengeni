@@ -5237,7 +5237,11 @@ job that had failed earlier, so that job's next failure starts its backoff from
 the beginning. An aborted request is not a provider failure: the job is
 released like the others and nothing is logged against the provider. Its chunks
 were sent, so they stay counted against the cap, and the next pass sends them
-again. With a provider so slow that rounds reach the hard stop, lower
+again. What happened to the request decides, not the time at which the pass
+gets to handle it: a request the provider answered before the stop is stored,
+or fails with its backoff and its counted attempt, even when the stop arrives
+while that is being written; only a request the pass did not send, or cut short
+while it was pending, releases its job. With a provider so slow that rounds reach the hard stop, lower
 `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` or the budget.
 
 Every gate of a batch is unchanged and still runs per batch: paid-embedding

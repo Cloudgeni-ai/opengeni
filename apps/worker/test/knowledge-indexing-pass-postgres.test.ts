@@ -84,6 +84,8 @@ function harness(
     embedder?: DocumentServices["embedder"];
     /** Runs right after each claim of a round, before any of its jobs is read. */
     afterClaim?: () => void;
+    /** Runs when the pass has stored a round's batches, before it decides on the next round. */
+    afterRoundStored?: () => void;
     activity?: KnowledgeIndexingActivityOptions;
   } = {},
 ) {
@@ -106,7 +108,12 @@ function harness(
         settings: { billingMode: "none", usageLimitsMode: "none", ...settings } as Settings,
         observability: {
           warn: (_message: string, fields: Record<string, unknown>) => warnings.push(fields),
-          incrementCounter: (metric: Metric) => metrics.push(metric),
+          incrementCounter: (metric: Metric) => {
+            metrics.push(metric);
+            // The pass counts a round's stored chunks as soon as the round returns.
+            if (metric.name === "opengeni_knowledge_index_chunks_embedded_total")
+              options.afterRoundStored?.();
+          },
           setGauge: (metric: Metric) => {
             metrics.push(metric);
             // The pass reports the backlog age once per claim, straight after it.
@@ -713,18 +720,20 @@ test("worker shutdown ends the pass between rounds without holding a lease", asy
   const context = await organization("Shutdown");
   const saved = await entry(context, "Depot terms", LONG);
   const shutdown = new AbortController();
+  let stored = 0;
   const { worker, requests, ended } = harness(
     { knowledgeIndexChunksPerRequest: 8, knowledgeIndexMaxChunksPerMinute: 0 },
     {
-      embedMany: async (texts) => {
-        if (requests.length === 2) shutdown.abort();
-        return texts.map(() => [1, 0, 0]);
+      // Shutdown arrives when the second round has stored its batch.
+      afterRoundStored: () => {
+        stored += 1;
+        if (stored === 2) shutdown.abort();
       },
       activity: { cancellationSignal: shutdown.signal },
     },
   );
   const result = await worker.indexKnowledge();
-  // The round in flight stored its batch; no further round started.
+  // The second round stored its batch; no further round started.
   expect(result).toEqual({ completed: 0, advanced: 2, deferred: 0, unavailable: 0 });
   expect(requests).toEqual([8, 8]);
   expect(ended()).toEqual(["cancelled"]);
@@ -1012,3 +1021,203 @@ test("a budget above the limit is held to it", async () => {
   expect(requests).toEqual([8, 8]);
   expect(ended()).toEqual(["budget"]);
 }, 180_000);
+
+// The reviewed defect: a request the provider rejected with HTTP 429 just
+// before the hard stop was judged by the clock read after its transaction had
+// rolled back, past the stop. It was released as if the pass had aborted it:
+// due at once, attempt count cleared, no provider failure recorded. What
+// happened to the request decides, whatever comes immediately after it. The
+// same holds for cancellation, and for a response that arrives just in time.
+for (const stop of ["hard stop", "cancellation"] as const) {
+  for (const answer of ["a 429", "vectors"] as const) {
+    test(`a request answered with ${answer} just before ${stop} keeps its own outcome`, async () => {
+      const saved = await fourOrganizations(`Answered before ${stop} with ${answer}`);
+      const start = 1_700_000_000_000;
+      let clock = start;
+      const shutdown = new AbortController();
+      let hardStop: (() => void) | undefined;
+      /** The stop arrives: the clock passes the hard stop and its timer fires, or the activity is cancelled. */
+      const arrive = () => {
+        if (stop === "cancellation") return shutdown.abort();
+        clock = start + KNOWLEDGE_INDEX_HARD_STOP_MS + 5;
+        hardStop?.();
+      };
+      const { worker, requests, ended, warnings, counter } = harness(
+        { knowledgeIndexChunksPerRequest: 8, knowledgeIndexMaxChunksPerMinute: 0 },
+        {
+          embedMany: async (texts) => {
+            clock = start + KNOWLEDGE_INDEX_HARD_STOP_MS - 5;
+            // The answer first, then the stop on the next turn of the event
+            // loop: the pass has the answer, and its transaction has not yet
+            // rolled back or stored anything (both need the database).
+            setImmediate(arrive);
+            if (answer === "a 429") throw Object.assign(new Error("rate limited"), { status: 429 });
+            return texts.map(() => [1, 0, 0]);
+          },
+          activity: {
+            now: () => clock,
+            cancellationSignal: shutdown.signal,
+            hardStopTimer: (_ms, fire) => {
+              hardStop = fire;
+              return () => {};
+            },
+          },
+        },
+      );
+      const result = await worker.indexKnowledge();
+      // One request was sent. The three jobs behind it were never started.
+      expect(requests).toEqual([8]);
+      expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(3);
+      const jobs = await Promise.all(saved.map(async (item) => await job(item.revisionId)));
+      const unstarted = jobs.filter((row) => row.attempts === 0 && row.next_index === 0);
+      expect(unstarted).toHaveLength(3);
+      for (const row of unstarted) expect(row).toMatchObject({ state: "pending", due: true });
+      const answered = jobs.find((row) => !unstarted.includes(row));
+      if (answer === "a 429") {
+        // A provider failure: logged, the pass ends on it, and the job keeps
+        // its attempt and waits for its backoff.
+        expect(result).toEqual({ completed: 0, advanced: 0, deferred: 1, unavailable: 0 });
+        expect(warnings).toEqual([
+          {
+            errorClass: "KnowledgeIndexOperationError",
+            errorCode: "knowledge_index_embedding_failed",
+            origin: "worker",
+            status: 429,
+          },
+        ]);
+        expect(ended()).toEqual(["provider_failure"]);
+        expect(answered).toMatchObject({ state: "pending", attempts: 1, due: false, vectors: 0 });
+      } else {
+        // Stored as always: the stop came after the response.
+        expect(result).toEqual({ completed: 0, advanced: 1, deferred: 0, unavailable: 0 });
+        expect(warnings).toEqual([]);
+        expect(ended()).toEqual([stop === "hard stop" ? "hard_stop" : "cancelled"]);
+        expect(answered).toMatchObject({ state: "pending", next_index: 8, due: true, vectors: 8 });
+      }
+    }, 180_000);
+  }
+}
+
+// The other direction: a request the pass cut short is the pass's doing,
+// whatever error the call then raises. The provider client raises its own
+// abort error; another embedder may raise one that reads like a provider
+// failure, from its own listener on the signal.
+test("a request the provider client drops on cancellation is not a provider failure", async () => {
+  const shutdown = new AbortController();
+  let received = 0;
+  const server = Bun.serve({
+    port: 0,
+    async fetch() {
+      received += 1;
+      setTimeout(() => shutdown.abort(), 50);
+      // Slower than the test waits: only the abort ends this request.
+      await Bun.sleep(10_000);
+      return Response.json({ data: [{ embedding: [1, 0, 0] }] });
+    },
+  });
+  try {
+    const embedder = new OpenAIEmbeddingProvider({
+      apiKey: "test-key",
+      baseURL: `http://127.0.0.1:${server.port}/v1`,
+      model: "knowledge-index-abort-test",
+      dimensions: 3,
+    });
+    const context = await organization("Dropped by the client");
+    const saved = await entry(context, "One note", "A note of one chunk.");
+    const { worker, ended, warnings, counter } = harness(
+      { knowledgeIndexMaxChunksPerMinute: 0 },
+      { embedder, activity: { cancellationSignal: shutdown.signal } },
+    );
+    const startedAt = Date.now();
+    const result = await worker.indexKnowledge();
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(received).toBe(1);
+    expect(result).toEqual({ completed: 0, advanced: 0, deferred: 0, unavailable: 0 });
+    expect(warnings).toEqual([]);
+    expect(ended()).toEqual(["cancelled"]);
+    expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(1);
+    expect(await job(saved.revisionId)).toMatchObject({
+      state: "pending",
+      attempts: 0,
+      due: true,
+      vectors: 0,
+    });
+  } finally {
+    server.stop(true);
+  }
+}, 180_000);
+
+test("a cut-short call that raises an error like a provider failure is still the pass's stop", async () => {
+  const context = await organization("Abort that reads like a failure");
+  const saved = await entry(context, "One note", "A note of one chunk.");
+  const shutdown = new AbortController();
+  const { worker, ended, warnings, counter } = harness(
+    { knowledgeIndexMaxChunksPerMinute: 0 },
+    {
+      embedder: {
+        model: "knowledge-index-pass-test",
+        dimensions: 3,
+        embedQuery: async () => [1, 0, 0],
+        // Not an async function: its own listener rejects the call in the
+        // same step in which the signal aborts.
+        embedMany: (_texts, options) =>
+          new Promise<number[][]>((_resolve, reject) => {
+            options?.signal?.addEventListener("abort", () =>
+              reject(
+                Object.assign(
+                  new Error("upstream failed", {
+                    cause: new DOMException("This operation was aborted", "AbortError"),
+                  }),
+                  { status: 500 },
+                ),
+              ),
+            );
+            setTimeout(() => shutdown.abort(), 50);
+          }),
+      },
+      activity: { cancellationSignal: shutdown.signal },
+    },
+  );
+  const result = await worker.indexKnowledge();
+  expect(result).toEqual({ completed: 0, advanced: 0, deferred: 0, unavailable: 0 });
+  expect(warnings).toEqual([]);
+  expect(ended()).toEqual(["cancelled"]);
+  expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(1);
+  expect(await job(saved.revisionId)).toMatchObject({ state: "pending", attempts: 0, due: true });
+}, 180_000);
+
+// A call that ignores the signal is abandoned at the stop. What it returns or
+// raises afterwards is nobody's: it is neither stored nor held against the job.
+for (const late of ["vectors", "a 429"] as const) {
+  test(`a call abandoned at cancellation that later answers with ${late} changes nothing`, async () => {
+    const context = await organization(`Late answer ${late}`);
+    const saved = await entry(context, "One note", "A note of one chunk.");
+    const shutdown = new AbortController();
+    let answered = false;
+    const { worker, ended, warnings } = harness(
+      { knowledgeIndexMaxChunksPerMinute: 0 },
+      {
+        embedMany: async (texts) => {
+          setTimeout(() => shutdown.abort(), 50);
+          await Bun.sleep(300);
+          answered = true;
+          if (late === "a 429") throw Object.assign(new Error("rate limited"), { status: 429 });
+          return texts.map(() => [1, 0, 0]);
+        },
+        activity: { cancellationSignal: shutdown.signal },
+      },
+    );
+    const result = await worker.indexKnowledge();
+    // The pass did not wait for the answer.
+    expect(answered).toBe(false);
+    const released = { state: "pending", attempts: 0, due: true, vectors: 0 };
+    expect(result).toEqual({ completed: 0, advanced: 0, deferred: 0, unavailable: 0 });
+    expect(ended()).toEqual(["cancelled"]);
+    expect(await job(saved.revisionId)).toMatchObject(released);
+    // The answer arrives, and nothing follows from it.
+    await Bun.sleep(500);
+    expect(answered).toBe(true);
+    expect(warnings).toEqual([]);
+    expect(await job(saved.revisionId)).toMatchObject(released);
+  }, 180_000);
+}

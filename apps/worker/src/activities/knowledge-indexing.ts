@@ -200,7 +200,14 @@ type KnowledgeIndexRound = {
   stopped: KnowledgeIndexPassStop | undefined;
 };
 
-/** Raised in place of an embedding request the stopped pass must not send. */
+/**
+ * The pass itself ended an embedding call: it did not send the request, or it
+ * aborted or abandoned the call while that was still pending. Created only at
+ * those two places (the look before a request, and the pass's own abort), so
+ * catching it is knowing what happened to the request. No other error means
+ * that, whatever the clock or the cancellation flag show by the time it is
+ * caught.
+ */
 class KnowledgeIndexPassStopped extends Error {
   constructor(readonly why: KnowledgeIndexPassStop) {
     super("Knowledge indexing pass stopped");
@@ -314,23 +321,39 @@ async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined)
 }
 
 /**
- * `request`, unless `signal` aborts while it is awaited. The provider client
- * drops its HTTP request on the signal; this covers whatever does not listen
- * to it (a token source, an embedder that ignores the option): the pass stops
- * waiting, and whatever the abandoned call still returns is discarded.
+ * The outcome of `call`, unless the pass stops while the call is pending.
+ *
+ * Which of the two happened first decides, and nothing read afterwards. A call
+ * that settled before the stop keeps its own outcome: its result is returned
+ * and its error is thrown as it is, even if the stop follows at once. A call
+ * still pending when the pass stops is over for the pass: this rejects with
+ * the signal's reason, the pass's own `KnowledgeIndexPassStopped`, and
+ * whatever the call still returns or throws is discarded. That holds for a
+ * provider client that drops its HTTP request on the signal (whatever error it
+ * then raises) and for a call that ignores the signal (a token source, another
+ * embedder). "Settled" is the call's promise settling: an answer the client is
+ * still reading or parsing when the pass stops has not arrived.
+ *
+ * The stop is listened for before the call is made. Listeners run in the order
+ * they were added, so on an abort this one rejects before any listener of the
+ * call can settle the call with an error of its own.
  */
-async function unlessAborted<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
-  let abort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    abort = () => reject(new Error("Knowledge embedding request abandoned"));
-    signal.addEventListener("abort", abort, { once: true });
+async function unlessStopped<T>(signal: AbortSignal, call: () => Promise<T>): Promise<T> {
+  // Already stopped: the call is not made.
+  if (signal.aborted) throw signal.reason;
+  let onStop: (() => void) | undefined;
+  const stoppedFirst = new Promise<never>((_resolve, reject) => {
+    onStop = () => reject(signal.reason);
+    signal.addEventListener("abort", onStop, { once: true });
   });
+  let request: Promise<T> | undefined;
   try {
-    return await Promise.race([request, aborted]);
+    request = call();
+    return await Promise.race([request, stoppedFirst]);
   } finally {
-    if (abort) signal.removeEventListener("abort", abort);
+    if (onStop) signal.removeEventListener("abort", onStop);
     // If it settles later, its outcome is nobody's: never an unhandled rejection.
-    request.catch(() => undefined);
+    request?.catch(() => undefined);
   }
 }
 
@@ -379,6 +402,11 @@ function hardStopTimer(ms: number, fire: () => void): () => void {
  * claimed but not finished is released (`continue`: back in the queue, due
  * now, lease gone, no failure and no backoff). An aborted request is not a
  * provider failure; its chunks were sent, so they stay out of the allowance.
+ * What happened to a request decides its job's outcome, never the clock or the
+ * cancellation flag read afterwards: a request the provider answered before
+ * the stop, with vectors or with a rejection, is stored or fails as always,
+ * and only a request the pass itself did not send or cut short releases its
+ * job (`unlessStopped`).
  * The job routines accept a write only under the claim's live lease, so a
  * released job cannot be written again by this pass.
  */
@@ -448,14 +476,27 @@ export function createKnowledgeIndexingActivities(
       // One signal for everything that waits on the pass: it aborts when the
       // activity is cancelled and at the hard stop.
       const stop = new AbortController();
-      const abort = () => stop.abort();
-      // The clock decides as well as the signal: a timer can fire late.
-      const stopped = (): KnowledgeIndexPassStop | undefined =>
-        cancellation?.aborted
-          ? "cancelled"
-          : stop.signal.aborted || clock() >= hardStopAt
-            ? "hard_stop"
-            : undefined;
+      // The first reason stands: a pass stops once. The signal's reason is the
+      // error a pending embedding call is ended with.
+      let stoppedBy: KnowledgeIndexPassStop | undefined;
+      const abort = (why: KnowledgeIndexPassStop) => {
+        if (stoppedBy) return;
+        stoppedBy = why;
+        stop.abort(new KnowledgeIndexPassStopped(why));
+      };
+      const cancelled = () => abort("cancelled");
+      // Whether the pass may start anything more. Only ever read before a
+      // step, to decide whether to take it; never to judge a step already
+      // taken. The clock is read as well as the signal because a timer can
+      // fire late. No embedding call is pending when this is read: the pass
+      // does one thing at a time.
+      const stopped = (): KnowledgeIndexPassStop | undefined => {
+        if (!stoppedBy) {
+          if (cancellation?.aborted) abort("cancelled");
+          else if (clock() >= hardStopAt) abort("hard_stop");
+        }
+        return stoppedBy;
+      };
       const startedAt = clock();
       const allowance = pacing ? knowledgeIndexAllowance(startedAt, pacing) : undefined;
       const context: KnowledgeIndexRoundContext = {
@@ -474,9 +515,9 @@ export function createKnowledgeIndexingActivities(
       };
       let rounds = 0;
       let ended: KnowledgeIndexPassEnd | undefined;
-      if (cancellation?.aborted) abort();
-      else cancellation?.addEventListener("abort", abort, { once: true });
-      const disarm = armHardStop(hardStopAt - startedAt, abort);
+      if (cancellation?.aborted) cancelled();
+      else cancellation?.addEventListener("abort", cancelled, { once: true });
+      const disarm = armHardStop(hardStopAt - startedAt, () => abort("hard_stop"));
       try {
         while (!ended) {
           if (pacing && allowance) {
@@ -517,12 +558,11 @@ export function createKnowledgeIndexingActivities(
           else if (round.providerFailed) ended = "provider_failure";
           else if (round.stopped) ended = round.stopped;
           else if (round.embedded === 0) ended = "no_progress";
-          else if (stopped()) ended = stopped();
-          else if (clock() >= deadline) ended = "budget";
+          else ended = stopped() ?? (clock() >= deadline ? "budget" : undefined);
         }
       } finally {
         disarm();
-        cancellation?.removeEventListener("abort", abort);
+        cancellation?.removeEventListener("abort", cancelled);
       }
       metrics.passEnded(ended);
       return result;
@@ -742,11 +782,12 @@ export function createKnowledgeIndexingActivities(
               // whatever the request's outcome. Sent once; a failure is
               // retried by the job's backoff, not by the provider client. The
               // request ends with the pass: the signal aborts it, and the pass
-              // does not wait for a call that ignores the signal.
+              // does not wait for a call that ignores the signal. From here on
+              // the call's own outcome decides, unless the pass cuts it short.
               sending(chunks.length);
-              const vectors = await unlessAborted(
-                embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
+              const vectors = await unlessStopped(
                 stopSignal,
+                async () => await embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
               );
               if (vectors.length !== chunks.length)
                 throw new Error("Incomplete Knowledge embeddings");
@@ -865,20 +906,15 @@ export function createKnowledgeIndexingActivities(
           });
           round.embedded += stored;
         } catch (error) {
-          // A request the pass did not send, or one it aborted, says nothing
-          // about the provider. The batch's transaction has rolled back; the
-          // job is given back as it was claimed. An embedding call that fails
-          // once the pass has stopped is the aborted one.
-          // (The cast: the stage is set inside the transaction's callback,
-          // which the compiler's narrowing does not follow.)
-          const stop =
-            error instanceof KnowledgeIndexPassStopped
-              ? error.why
-              : (stage as KnowledgeIndexFailureStage) === "embedding"
-                ? stopped()
-                : undefined;
-          if (stop) {
-            round.stopped = stop;
+          // A request the pass did not send, or one it cut short, says
+          // nothing about the provider. The batch's transaction has rolled
+          // back; the job is given back as it was claimed. Only the pass's own
+          // error means that. A provider's rejection that arrived before the
+          // stop is a provider failure below, with its backoff, even when the
+          // hard stop or cancellation has come by now: the clock and the
+          // cancellation flag are not consulted here.
+          if (error instanceof KnowledgeIndexPassStopped) {
+            round.stopped = error.why;
             await release(claim);
             continue;
           }
