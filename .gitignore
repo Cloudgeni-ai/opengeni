@@ -15,6 +15,7 @@ node_modules/
 .vite/
 coverage/
 /test-results/
+/reviewer-eval-results/
 tmp/
 *.tsbuildinfo
 bun.lockb
