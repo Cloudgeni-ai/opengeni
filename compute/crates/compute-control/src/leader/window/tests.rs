@@ -57,8 +57,12 @@ async fn restart_resumes_but_consumption_and_growth_reset_the_window() {
         let lease = Mutex::new(store.try_lead().await.unwrap().unwrap());
         let mut state = None;
         for i in from..to {
+            let mut current = sample(i, i != 75);
+            if i == from && i > 0 {
+                current.now -= 1000;
+            }
             assert_eq!(
-                checkpoint(&store, &lease, &mut state, Some(sample(i, i != 75))).await,
+                checkpoint(&store, &lease, &mut state, Some(current)).await,
                 i == 180
             );
         }
@@ -66,6 +70,53 @@ async fn restart_resumes_but_consumption_and_growth_reset_the_window() {
             assert!(!checkpoint(&store, &lease, &mut state, None).await);
         }
     }
+}
+
+#[test]
+fn one_interval_can_cover_a_short_window() {
+    for secs in [5, 10] {
+        let mut window = Window::default();
+        for now in [0, 10_250] {
+            assert_eq!(
+                window.observe(Sample {
+                    now,
+                    after: Duration::from_secs(secs),
+                    ..sample(0, true)
+                }),
+                now > 0
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn unavailable_reset_cannot_revive_a_missed_poll() {
+    let store = MemoryStore::new();
+    let mut state = Window::default();
+    for i in 0..180 {
+        assert!(!state.observe(sample(i, true)));
+    }
+    let mut lead = store.try_lead().await.unwrap().unwrap();
+    store
+        .save_window(&mut lead, &serde_json::to_string(&state).unwrap())
+        .await
+        .unwrap();
+    drop(lead);
+    let lease = Mutex::new(store.try_lead().await.unwrap().unwrap());
+    let mut restored = None;
+    assert!(
+        !checkpoint(
+            &store,
+            &lease,
+            &mut restored,
+            Some(Sample {
+                now: 1_801_000,
+                ..sample(180, true)
+            })
+        )
+        .await
+    );
+    assert_eq!(restored.unwrap().start, 1_801_000);
 }
 
 #[test]

@@ -100,27 +100,37 @@ impl PostgresLead {
     // cancel a query ahead of the next leadership check.
     async fn window_transaction(&mut self) -> Result<deadpool_postgres::Transaction<'_>> {
         let tx = self.0.transaction().await.map_err(database)?;
-        tx.batch_execute("set local lock_timeout = '100ms'")
-            .await
-            .map_err(database)?;
+        // nextval is not rolled back. Advance before touching the table:
+        // even a timed-out reset invalidates its predecessor on handoff.
+        tx.batch_execute(
+            "set local lock_timeout = '100ms';
+                          set local statement_timeout = '200ms';
+                          select nextval('compute_shrink_revision')",
+        )
+        .await
+        .map_err(database)?;
         Ok(tx)
     }
 
     pub(super) async fn take_window(&mut self) -> Result<Option<String>> {
         let tx = self.window_transaction().await?;
         let row = tx
-            .query_opt("delete from compute_shrink_window returning history", &[])
+            .query_opt("delete from compute_shrink_window returning
+                        case when revision = currval('compute_shrink_revision') - 1 then history end", &[])
             .await
             .map_err(database)?;
         tx.commit().await.map_err(database)?;
-        row.map(|r| r.try_get(0).map_err(corrupt)).transpose()
+        Ok(row
+            .map(|r| r.try_get(0).map_err(corrupt))
+            .transpose()?
+            .flatten())
     }
 
     pub(super) async fn save_window(&mut self, history: &str) -> Result<()> {
         let tx = self.window_transaction().await?;
         tx.execute(
-            "insert into compute_shrink_window(history) values ($1)
-                    on conflict (one) do update set history=excluded.history",
+            "insert into compute_shrink_window(history, revision) values ($1, currval('compute_shrink_revision'))
+             on conflict (one) do update set history=excluded.history, revision=excluded.revision",
             &[&history],
         )
         .await

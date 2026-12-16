@@ -29,8 +29,10 @@ const MIGRATIONS: &[&str] = &[
 
 // One leader and one scaling group per store. No host or sandbox table locks.
 const MIGRATION_16: &str = "
+create sequence if not exists compute_shrink_revision;
 create table if not exists compute_shrink_window (
     one boolean primary key default true check (one),
+    revision bigint not null,
     history text not null check (octet_length(history) <= 4096)
 );
 ";

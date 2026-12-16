@@ -227,8 +227,9 @@ unavailable history start a new window. Frequent interruptions can delay
 shrink: only the last 32 spare stretches are retained.
 
 Upgrade all controllers without the flag first. Store migration 16 adds one
-checkpoint table; older builds ignore it. Only PostgreSQL retains the window
-across process restarts. Add the flag to new controllers only; remove it
+checkpoint table and a revision sequence; older builds ignore both. Only
+PostgreSQL retains the window across process restarts. A new leader must
+resume before the next poll is due or start cold. Add the flag to new controllers only; remove it
 before reverting images. No database rollback is needed. A previously started
 drain follows the existing take-back and empty-host checks.
 Inspect `/v1/hosts`, the control logs and the provider group together. Failed

@@ -142,7 +142,6 @@ impl Window {
             };
         }
         let cutoff = now.saturating_sub(width);
-        self.runs.retain(|&(_, end)| end >= cutoff);
         if spare {
             if let Some((_, end)) = self
                 .runs
@@ -157,6 +156,8 @@ impl Window {
                 self.runs.push((now, now));
             }
         }
+        // Extend before pruning: one polling interval can exceed the window.
+        self.runs.retain(|&(_, end)| end >= cutoff);
         self.last = now;
         let covered: u64 = self.runs.iter().map(|&(a, b)| b - a.max(cutoff)).sum();
         spare
@@ -178,11 +179,18 @@ pub(super) async fn checkpoint<S: Store>(
 ) -> bool {
     let update = async {
         let mut lead = lease.lock().await;
-        if state.is_none() && sample.is_some() {
+        if state.is_none()
+            && let Some(first) = &sample
+        {
             *state = store
                 .take_window(&mut lead)
                 .await?
-                .and_then(|saved| serde_json::from_str(&saved).ok());
+                .and_then(|saved| serde_json::from_str::<Window>(&saved).ok())
+                // A failed look may never have reached storage. Only take
+                // over before the previous leader's next observation was due.
+                .filter(|old| {
+                    Duration::from_millis(first.now.saturating_sub(old.last)) < first.every
+                });
         }
         let window = state.get_or_insert_with(Window::default);
         let ready = if let Some(sample) = sample {

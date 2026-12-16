@@ -1936,6 +1936,24 @@ async fn only_the_leader_can_hand_off_one_bounded_checkpoint() {
         a.save_window(&mut lead, &i.to_string()).await.unwrap();
     }
     assert!(a.save_window(&mut lead, &"x".repeat(4097)).await.is_err());
+    assert!(a.take_window(&mut lead).await.unwrap().is_none());
+    a.save_window(&mut lead, "999").await.unwrap();
+    client
+        .batch_execute(&format!(
+            "begin; lock table {schema}.compute_shrink_window in access exclusive mode"
+        ))
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            a.save_window(&mut lead, "reset")
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    client.batch_execute("rollback").await.unwrap();
     drop(lead);
     let mut lead = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -1947,11 +1965,31 @@ async fn only_the_leader_can_hand_off_one_bounded_checkpoint() {
     })
     .await
     .unwrap();
+    assert!(
+        b.take_window(&mut lead).await.unwrap().is_none(),
+        "failed reset must invalidate the last checkpoint"
+    );
+    b.save_window(&mut lead, "999").await.unwrap();
     assert_eq!(
         b.take_window(&mut lead).await.unwrap().as_deref(),
         Some("999")
     );
     assert!(b.take_window(&mut lead).await.unwrap().is_none());
+    client
+        .batch_execute(&format!(
+            "create function {schema}.slow_write() returns trigger language plpgsql as $$
+        begin perform pg_sleep(5); return new; end $$;
+        create trigger slow_write before insert on {schema}.compute_shrink_window
+        for each row execute function {schema}.slow_write()"
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        assert!(b.save_window(&mut lead, "slow").await.is_err());
+        assert!(b.leads(&mut lead).await);
+    })
+    .await
+    .expect("a slow write cannot block the next leadership check");
     client
         .batch_execute(&format!("drop table {schema}.compute_shrink_window"))
         .await
