@@ -1,6 +1,53 @@
 use super::*;
 
+#[test]
+fn window_never_overrides_current_policy_floor_growth_or_awake_work() {
+    let rules = Shrinking {
+        windowed: true,
+        ..RULES
+    };
+    let now = Instant::now();
+    let mut group = three();
+    let mut shrinker = Shrinker::default();
+    for decision in [
+        ScaleDecision::Hold,
+        ScaleDecision::Grow { to: 4 },
+        ScaleDecision::Shrink,
+    ] {
+        assert_eq!(
+            shrinker.plan_with_window(&rules, &look(now, NOW_MS, decision, &group), true),
+            Step::Hold
+        );
+    }
+    let mut fresh = Shrinker::default();
+    let mut current = look(now, NOW_MS, ScaleDecision::Shrink, &group);
+    assert_eq!(fresh.plan_with_window(&rules, &current, false), Step::Hold);
+    current.min_hosts = 3;
+    assert_eq!(fresh.plan_with_window(&rules, &current, true), Step::Hold);
+    for host in group.hosts.values_mut() {
+        host.awake = 1;
+    }
+    assert_eq!(
+        fresh.plan_with_window(
+            &rules,
+            &look(now, NOW_MS, ScaleDecision::Shrink, &group),
+            true
+        ),
+        Step::Hold
+    );
+    group.hosts.get_mut("h-b").unwrap().awake = 0;
+    assert_eq!(
+        fresh.plan_with_window(
+            &rules,
+            &look(now, NOW_MS, ScaleDecision::Shrink, &group),
+            true
+        ),
+        Step::Drain("h-b".into())
+    );
+}
+
 const RULES: Shrinking = Shrinking {
+    windowed: false,
     after: Duration::from_secs(1800),
     drain_every: Duration::from_secs(30),
     drain_within: Duration::from_secs(6 * 3600),

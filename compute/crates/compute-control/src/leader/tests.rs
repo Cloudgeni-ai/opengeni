@@ -222,6 +222,77 @@ fn hosts(named: &[(&str, GroupHost)]) -> HashMap<String, GroupHost> {
 const BOOTING: Duration = Duration::from_secs(3_600);
 const STALLED: Duration = Duration::ZERO;
 
+#[test]
+fn window_identity_tracks_hours_demand_and_replacements_at_scale() {
+    let mut members: Vec<_> = (0..500).map(|i| member(&format!("hosts-{i}"))).collect();
+    let hosts: HashMap<_, _> = members
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let awake = if i < 400 { 7 } else { 6 };
+            (
+                m.name.clone(),
+                GroupHost {
+                    awake,
+                    sandboxes: awake,
+                    ..live(64 - 4 * u64::from(awake))
+                },
+            )
+        })
+        .collect();
+    assert_eq!(hosts.values().map(|h| h.awake).sum::<u32>(), 3400);
+    let hours: WorkingHours = "UTC Mon 08:00-17:00 500".parse().unwrap();
+    let policy = ScalePolicy {
+        min_hosts: 0,
+        max_hosts: 501,
+        ..POLICY
+    };
+    let seen = listed(&members, &hosts, &policy);
+    assert_eq!(
+        policy.with_demand(&seen, 501, true),
+        ScaleDecision::Grow { to: 501 }
+    );
+    let identity = |members: &[Member], time: &str, requested| {
+        let min_hosts = hours.minimum(time.parse().unwrap(), 0);
+        let policy = ScalePolicy {
+            min_hosts,
+            ..policy
+        };
+        let look = GroupLook {
+            now: Instant::now(),
+            now_ms: 0,
+            decision: policy.with_demand(&seen, requested, true),
+            members,
+            hosts: &hosts,
+            min_hosts,
+            aged: &[],
+            unread: &[],
+            coming: 0,
+        };
+        window::key(
+            &look,
+            &policy,
+            Duration::from_secs(10),
+            Duration::from_secs(1800),
+            500,
+            requested,
+            false,
+        )
+    };
+    let night = "2026-12-14T07:59:00Z";
+    let key = identity(&members, night, 0).unwrap();
+    assert!(identity(&members, "2026-12-14T08:00:00Z", 0).is_none());
+    assert!(identity(&members, night, 1).is_none());
+    members.reverse();
+    let start = std::time::Instant::now();
+    for _ in 0..1000 {
+        assert_eq!(identity(&members, night, 0).as_ref(), Some(&key));
+    }
+    eprintln!("1000 checks with 500 members: {:?}", start.elapsed());
+    members[0].id = Some("replacement".into());
+    assert_ne!(identity(&members, night, 0).unwrap(), key);
+}
+
 /// Shrinking to the target counts the group as the leader sees it without
 /// the largest of its hosts, which may be the one it drains: while a
 /// smaller template rolls out, an idle old host is not drained into a

@@ -1914,6 +1914,57 @@ async fn burst_capacity<S: Store>(stores: &[S]) {
 }
 
 #[tokio::test]
+async fn only_the_leader_can_hand_off_one_bounded_checkpoint() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema = format!("compute_window_{:x}", random());
+    client.batch_execute(&format!("create schema {schema}; create table {schema}.compute_schema(one boolean primary key default true, version integer not null); insert into {schema}.compute_schema(version) values(15)")).await.unwrap();
+    let scoped = format!("{url} options='-c search_path={schema}'");
+    let (a, b) = tokio::join!(
+        PostgresStore::connect(&scoped, None, 3),
+        PostgresStore::connect(&scoped, None, 3)
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let mut lead = a.try_lead().await.unwrap().unwrap();
+    assert!(b.try_lead().await.unwrap().is_none());
+    for i in 0..1000 {
+        a.save_window(&mut lead, &i.to_string()).await.unwrap();
+    }
+    assert!(a.save_window(&mut lead, &"x".repeat(4097)).await.is_err());
+    drop(lead);
+    let mut lead = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(lead) = b.try_lead().await.unwrap() {
+                break lead;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        b.take_window(&mut lead).await.unwrap().as_deref(),
+        Some("999")
+    );
+    assert!(b.take_window(&mut lead).await.unwrap().is_none());
+    client
+        .batch_execute(&format!("drop table {schema}.compute_shrink_window"))
+        .await
+        .unwrap();
+    assert!(b.save_window(&mut lead, "missing").await.is_err());
+    assert!(b.leads(&mut lead).await);
+    client
+        .batch_execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn memory_only_signals_survive_upgrade_and_old_writers_still_work() {
     use compute_control::store::PlacementStore;
     let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
@@ -2150,7 +2201,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))

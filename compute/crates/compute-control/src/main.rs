@@ -333,6 +333,10 @@ struct Serve {
     /// it; 0 never shrinks the group.
     #[arg(long, default_value_t = 1800)]
     scale_shrink_after_s: u64,
+    /// Require 90% spare coverage over --scale-shrink-after-s, including
+    /// the last tenth, instead of uninterrupted spare. Persist across leaders.
+    #[arg(long)]
+    scale_windowed_shrink: bool,
     /// Shrink the group as soon as the hosts left once one has drained
     /// would keep the spare the other --scale-* flags ask for, after
     /// budgeting one more sandbox of the largest size per host left, so
@@ -660,7 +664,11 @@ impl Serve {
                 self.scale_drain_within_s,
                 self.scale_adopt_drained_after_s,
                 self.scale_rotate_after_s,
-            ),
+            )
+            .map(|rules| Shrinking {
+                windowed: self.scale_windowed_shrink && self.scale_shrink_after_s > 0,
+                ..rules
+            }),
         }))
     }
 

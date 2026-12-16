@@ -75,6 +75,7 @@ const AGE_READS: usize = 4;
 mod hours;
 mod members;
 mod term;
+mod window;
 pub use hours::WorkingHours;
 
 /// How the leader sizes a host group.
@@ -193,6 +194,7 @@ pub async fn lead<S: Store>(
             service: Arc::clone(&service),
             boots: Boots::default(),
             shrinker: Shrinker::default(),
+            window: None,
             shrinking: None,
             ages: Ages::default(),
             enrollments: None,
@@ -746,6 +748,7 @@ pub(crate) struct Sizing<S> {
     service: Arc<Service<S>>,
     boots: Boots,
     shrinker: Shrinker,
+    window: Option<window::Window>,
     /// The drain or removal under way for the host on its way out: one at
     /// a time, beside the leader's loop, which it never holds up.
     shrinking: Option<tokio::task::JoinHandle<Shrunk>>,
@@ -1140,6 +1143,31 @@ fn without(seen: &GroupView, host: &GroupHost, policy: &ScalePolicy) -> GroupVie
     less
 }
 
+async fn grow(
+    scaling: &Scaling,
+    target: u32,
+    seen: &GroupView,
+    requested: u32,
+    draining: u32,
+) -> anyhow::Result<()> {
+    let to = grown_size(target, seen, requested, scaling.policy.max_hosts, draining);
+    // A removal finishing beside this look leaves the target it read one
+    // too high; the next look grows by the rest.
+    if to > target {
+        tracing::info!(
+            from = target,
+            to,
+            draining = seen.draining,
+            draining_allowance = draining,
+            stalled = seen.stalled,
+            free_mib = seen.free_memory_mib,
+            "growing the host group"
+        );
+        scaling.group.resize(to).await?;
+    }
+    Ok(())
+}
+
 /// Sizes the group once: grows it if its spare memory would run short,
 /// shrinks it by itself one host at a time with [`Scaling::shrinking`],
 /// and starts its stopped members whose hosts are gone. A member without
@@ -1150,6 +1178,7 @@ async fn scale<S: Store>(
     scaling: &Scaling,
     view: &View,
     sizing: &mut Sizing<S>,
+    lease: &tokio::sync::Mutex<S::Lead>,
 ) -> anyhow::Result<(String, GroupSeen)> {
     let described = scaling.group.describe().await?;
     let prefix = format!("{}-", described.base_instance_name);
@@ -1174,6 +1203,7 @@ async fn scale<S: Store>(
     };
     let awake = hosts.values().any(|host| host.awake != 0);
     let mut decision = policy.with_demand(&seen, requested, awake);
+    let growing = matches!(decision, ScaleDecision::Grow { .. });
     if let Some(shrinking) = &scaling.shrinking {
         sizing.collect().await;
         let (aged, unread) = sizing
@@ -1185,20 +1215,28 @@ async fn scale<S: Store>(
                 &hosts,
             )
             .await;
-        let step = sizing.shrinker.plan(
-            shrinking,
-            &GroupLook {
-                now: Instant::now(),
-                now_ms: crate::service::now_ms(),
-                decision,
-                members: &members,
-                hosts: &hosts,
-                min_hosts: policy.min_hosts,
-                aged: &aged,
-                unread: &unread,
-                coming: seen.booting.saturating_add(seen.stalled),
-            },
-        );
+        let look = GroupLook {
+            now: Instant::now(),
+            now_ms: crate::service::now_ms(),
+            decision,
+            members: &members,
+            hosts: &hosts,
+            min_hosts: policy.min_hosts,
+            aged: &aged,
+            unread: &unread,
+            coming: seen.booting.saturating_add(seen.stalled),
+        };
+        let ready = sizing
+            .window_ready(
+                lease,
+                &look,
+                scaling,
+                &policy,
+                described.target_size,
+                requested,
+            )
+            .await;
+        let step = sizing.shrinker.plan_with_window(shrinking, &look, ready);
         if sizing.act(scaling, described.target_size, step).await {
             // The host taken back counts again at the next look, which
             // grows the group if that is still short.
@@ -1208,28 +1246,7 @@ async fn scale<S: Store>(
     match decision {
         ScaleDecision::Grow { to } => {
             let draining = draining_members(&members, &hosts);
-            let to = grown_size(
-                described.target_size,
-                &seen,
-                to,
-                scaling.policy.max_hosts,
-                draining,
-            );
-            // A removal finishing beside this look leaves the target it
-            // read one too high, so this asks for one host fewer than it
-            // means; the next look grows by the rest.
-            if to > described.target_size {
-                tracing::info!(
-                    from = described.target_size,
-                    to,
-                    draining = seen.draining,
-                    draining_allowance = draining,
-                    stalled = seen.stalled,
-                    free_mib = seen.free_memory_mib,
-                    "growing the host group"
-                );
-                scaling.group.resize(to).await?;
-            }
+            grow(scaling, described.target_size, &seen, to, draining).await?;
         }
         ScaleDecision::Shrink if scaling.shrinking.is_none() => {
             tracing::info!(
@@ -1237,6 +1254,10 @@ async fn scale<S: Store>(
             );
         }
         ScaleDecision::Shrink | ScaleDecision::Hold => {}
+    }
+    // A take-back or resize always runs before optional history I/O.
+    if growing && scaling.shrinking.is_some_and(|s| s.windowed) {
+        sizing.reset_window(lease).await;
     }
     let seen = GroupSeen {
         view: seen,

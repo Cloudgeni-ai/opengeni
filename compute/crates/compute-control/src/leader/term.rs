@@ -30,12 +30,15 @@ pub(super) async fn run<S: Store>(
                 && scaled.is_none_or(|when| when.elapsed() >= scaling.every)
             {
                 scaled = Some(Instant::now());
-                match scale(scaling, view, &mut sizing).await {
+                match scale(scaling, view, &mut sizing, &lease).await {
                     Ok((prefix, seen)) => {
                         leading.prefix = Some(prefix);
                         metrics.group(seen);
                     }
                     Err(error) => {
+                        if scaling.shrinking.is_some_and(|s| s.windowed) {
+                            sizing.reset_window(&lease).await;
+                        }
                         metrics.group_failed();
                         tracing::warn!(%error, "sizing the host group failed");
                     }

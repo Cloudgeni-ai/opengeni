@@ -229,6 +229,14 @@ fn shrinking_to_the_target_is_off_unless_asked_for() {
         serve.scale_policy()
     };
     let by_default = policy(&[]);
+    for (extra, enabled) in [(vec![], false), (vec!["--scale-windowed-shrink"], true)] {
+        let Command::Serve(serve) = Cli::try_parse_from(argv(&extra)).unwrap().command else {
+            unreachable!()
+        };
+        assert_eq!(serve.scale_windowed_shrink, enabled);
+        assert_eq!(serve.scale_shrink_after_s, 1800);
+        assert_eq!(serve.scale_policy(), by_default);
+    }
     assert_eq!(
         by_default,
         ScalePolicy {

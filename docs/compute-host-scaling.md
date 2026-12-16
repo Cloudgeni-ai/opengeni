@@ -215,6 +215,22 @@ after 30 seconds without refresh. When idle, the leader waits for the configured
 interval, drains one host, archives sleepers and checks for remaining owners.
 It does not force running work to stop. Removal waits at least another 15
 minutes for pending operations. A shrink interval of zero disables shrinking.
+
+`compute-control serve --scale-windowed-shrink` is optional and off by default.
+It uses the existing `--scale-shrink-after-s` interval. After a full interval,
+at least 90% of it must have spare capacity, including the entire last 10%.
+The current policy must still allow removal. New spare drains skip hosts
+reporting awake guests. Rotation, ongoing drains and growth keep their rules.
+The leader credits time between nearby positive observations only. Gaps over
+two polling intervals, growth, membership or effective minimum changes and
+unavailable history start a new window. Frequent interruptions can delay
+shrink: only the last 32 spare stretches are retained.
+
+Upgrade all controllers without the flag first. Store migration 16 adds one
+checkpoint table; older builds ignore it. Only PostgreSQL retains the window
+across process restarts. Add the flag to new controllers only; remove it
+before reverting images. No database rollback is needed. A previously started
+drain follows the existing take-back and empty-host checks.
 Inspect `/v1/hosts`, the control logs and the provider group together. Failed
 enrollment or an unconfirmed stop is not proof of deletion. A stalled VM can
 occupy the last slot; repair its bootstrap or investigate membership before

@@ -94,6 +94,41 @@ impl crate::store::SlotClaims for PostgresStore {
     }
 }
 
+impl PostgresLead {
+    // The connection holds the advisory lock and never returns to the
+    // pool. Bound lock waits server-side too: dropping a future does not
+    // cancel a query ahead of the next leadership check.
+    async fn window_transaction(&mut self) -> Result<deadpool_postgres::Transaction<'_>> {
+        let tx = self.0.transaction().await.map_err(database)?;
+        tx.batch_execute("set local lock_timeout = '100ms'")
+            .await
+            .map_err(database)?;
+        Ok(tx)
+    }
+
+    pub(super) async fn take_window(&mut self) -> Result<Option<String>> {
+        let tx = self.window_transaction().await?;
+        let row = tx
+            .query_opt("delete from compute_shrink_window returning history", &[])
+            .await
+            .map_err(database)?;
+        tx.commit().await.map_err(database)?;
+        row.map(|r| r.try_get(0).map_err(corrupt)).transpose()
+    }
+
+    pub(super) async fn save_window(&mut self, history: &str) -> Result<()> {
+        let tx = self.window_transaction().await?;
+        tx.execute(
+            "insert into compute_shrink_window(history) values ($1)
+                    on conflict (one) do update set history=excluded.history",
+            &[&history],
+        )
+        .await
+        .map_err(database)?;
+        tx.commit().await.map_err(database)
+    }
+}
+
 impl PostgresStore {
     pub(super) async fn try_lead_now(&self) -> Result<Option<PostgresLead>> {
         let client = self.client().await?;

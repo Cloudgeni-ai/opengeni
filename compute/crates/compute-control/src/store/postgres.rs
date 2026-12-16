@@ -593,6 +593,14 @@ impl PostgresStore {
 impl Store for PostgresStore {
     type Lead = PostgresLead;
 
+    async fn take_window(&self, lead: &mut PostgresLead) -> Result<Option<String>> {
+        lead.take_window().await
+    }
+
+    async fn save_window(&self, lead: &mut PostgresLead, history: &str) -> Result<()> {
+        lead.save_window(history).await
+    }
+
     async fn register(&self, register: &Register) -> Result<Admission> {
         let mut client = self.client().await?;
         let tx = client.transaction().await.map_err(database)?;
@@ -1168,15 +1176,4 @@ impl Store for PostgresStore {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn every_attempt_round_trips_through_a_bigint() {
-        for attempt in [0, 1, u64::MAX / 2, u64::MAX / 2 + 1, u64::MAX] {
-            assert_eq!(super::nonce_of(super::nonce(attempt)), attempt);
-        }
-        assert!(
-            super::nonce(u64::MAX) < 0,
-            "the upper half is stored, not refused"
-        );
-    }
-}
+mod tests;

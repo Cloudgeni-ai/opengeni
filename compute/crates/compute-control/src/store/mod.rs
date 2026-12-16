@@ -455,6 +455,19 @@ pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
     /// Held while this replica leads.
     type Lead: Send;
 
+    /// Claim the last checkpoint once on leadership change. Without a
+    /// subsequent successful save a successor must start cold.
+    fn take_window(
+        &self,
+        lead: &mut Self::Lead,
+    ) -> impl Future<Output = Result<Option<String>>> + Send;
+    /// Replace the single bounded checkpoint on the leadership connection.
+    fn save_window(
+        &self,
+        lead: &mut Self::Lead,
+        history: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
+
     /// Registers a host, in one transaction: answers another copy of the
     /// attempt it last answered with the same answer, refuses while the
     /// last registration is live, refuses a host that keeps its pointers in

@@ -24,7 +24,16 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_13,
     MIGRATION_14,
     MIGRATION_15,
+    MIGRATION_16,
 ];
+
+// One leader and one scaling group per store. No host or sandbox table locks.
+const MIGRATION_16: &str = "
+create table if not exists compute_shrink_window (
+    one boolean primary key default true check (one),
+    history text not null check (octet_length(history) <= 4096)
+);
+";
 
 // Old signals are memory-only and expire after 30 seconds. Old writers
 // can still insert without specifying these columns during a rollout.
