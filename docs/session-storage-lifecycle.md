@@ -46,13 +46,20 @@ Sets are introduced expand/contract, because binaries that predate migration
    after a rollback) changes a session's folders by writing the inline value
    alone; a trigger then forgets the row's set, so readers return the new
    inline folders rather than the old set. Storage does not shrink yet.
-2. Once that release is the previous production release, the next one stops
-   writing the inline copy and moves existing rows to sets with a batched
-   backfill, one session per transaction. Clearing an inline value logs the
-   deletion of its TOAST chunks, not their content: about 15 KB of
-   write-ahead log per session with a 0.5 MB stored value, spread over the
-   backfill rather than in one transaction (see
-   [the measurements](benchmarks/session-skill-sets.md)).
+2. Once that release is the previous production release, the next one
+   (migrations 2029 to 2033) stops writing the inline copy and moves existing
+   rows to sets with a batched backfill (2031, 200 sessions per transaction,
+   resumable). A trigger clears the inline copy whenever a row names a set,
+   so the previous release's dual writes during the rollout leave no copy
+   behind, and the 1860 trigger that forgot a set on an inline-only write
+   goes with the last binary that could make one. The scheduled-run identity
+   fence compares the folders a chat carries (its set, or its inline value
+   when it names none). Clearing an inline value logs the deletion of its
+   TOAST chunks, not their content: about 15 KB of write-ahead log per
+   session with a 0.5 MB stored value, spread over the backfill rather than
+   in one transaction. Afterwards a write of a session's folders logs about
+   2 KB instead of a compressed copy of the folders (about 700 KB for 1.5 MB
+   of folders; see [the measurements](benchmarks/session-skill-sets.md)).
 3. The freed space is reusable inside PostgreSQL at once. To return it to
    the operating system, rewrite `sessions` afterwards (see "Returning disk
    space" below).

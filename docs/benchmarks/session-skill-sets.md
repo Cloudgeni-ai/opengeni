@@ -38,3 +38,18 @@ to return the freed space.
 A deployment whose `sessions` table holds N GB of inline Skill copies gets
 those N GB back, less one stored copy per distinct set per workspace, once
 the backfill finishes and the table is rewritten.
+
+## Writes after the contract step (2029 to 2033)
+
+Writing a session's folders (the `update sessions` that names its set),
+100 sessions in one workspace, each given the same 1.5 MB of folders whose
+set already exists, one session per transaction:
+
+| | Write-ahead log, 100 writes | Per write |
+| --- | --- | --- |
+| Before 2029: the set's digest plus the inline copy | 69.6 MB | 696 kB |
+| After 2029: a previous release still writing the copy (the trigger clears it) | 0.22 MB | 2.2 kB |
+| After 2029: this release, the digest alone | 0.22 MB | 2.2 kB |
+
+The inline copy was almost all of each write. `sessions` also stops growing
+by a compressed copy of the folders for every session created with them.
