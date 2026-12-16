@@ -331,6 +331,11 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
     "    fi",
     '    if az login --service-principal --username "$CLIENT_ID" --password "$CLIENT_SECRET" --tenant "$TENANT_ID" --allow-no-subscriptions --only-show-errors --output none; then',
     '      if [ -n "$azure_sign_in" ]; then (umask 077 && printf \'%s\\n\' "$azure_sign_in" > "$azure_sign_in_marker") || true; fi',
+    // A refused sign-in fails the hook with the CLI's own exit code. Without
+    // this the `if` hides it, and with no subscription to select the hook
+    // would report success.
+    "    else",
+    '      exit "$?"',
     "    fi",
     "  fi",
     // if/fi, NOT `[ -n ] && az`: this line ends the credentialed if-body, so with a

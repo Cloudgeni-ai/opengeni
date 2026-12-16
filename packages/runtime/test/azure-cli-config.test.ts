@@ -75,6 +75,7 @@ describe("Azure CLI sign-in directory", () => {
         'case "$1 $2" in',
         '  "account show") [ -f "$dir/azureProfile.json" ] ;;',
         '  "login --service-principal")',
+        '    if [ -n "${AZ_LOGIN_EXIT:-}" ]; then exit "$AZ_LOGIN_EXIT"; fi',
         '    mkdir -p "$dir"',
         "    printf '{}' > \"$dir/azureProfile.json\"",
         '    printf \'%s\' "$*" > "$dir/service_principal_entries.json" ;;',
@@ -95,6 +96,7 @@ describe("Azure CLI sign-in directory", () => {
       HOME: workspace,
       PATH: `${bin}:${process.env.PATH}`,
       AZ_LOG: azLog,
+      AZ_LOGIN_EXIT: undefined,
       AZURE_CONFIG_DIR: undefined,
       AZURE_CLIENT_ID: undefined,
       AZURE_CLIENT_SECRET: undefined,
@@ -220,6 +222,17 @@ describe("Azure CLI sign-in directory", () => {
     expect(readFileSync(join(configDirectory, "service_principal_entries.json"), "utf8")).toContain(
       "rotated-fake-secret",
     );
+  });
+
+  test("a sign-in the CLI refuses fails the hook with the CLI's exit code", () => {
+    // No subscription is configured, so nothing after the sign-in could fail.
+    const result = run(loginCommand(), { env: { AZ_LOGIN_EXIT: "42" } });
+    expect(result.status).toBe(42);
+    expect(azCalls()).toEqual([`${configDirectory}|login --service-principal`]);
+    expect(existsSync(join(configDirectory, "opengeni-sign-in"))).toBe(false);
+    // The next turn tries again and succeeds.
+    expect(run(loginCommand()).status).toBe(0);
+    expect(existsSync(join(configDirectory, "opengeni-sign-in"))).toBe(true);
   });
 
   test("selects the subscription in the same directory", () => {
