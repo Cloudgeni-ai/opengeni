@@ -407,7 +407,7 @@ impl<S: Store> Service<S> {
                 && self
                     .group_prefix
                     .get()
-                    .is_none_or(|prefix| self.view.live_count(prefix) == 0)
+                    .is_none_or(|prefix| !self.view.has_live_host(prefix))
             {
                 Failure::NoCapacity
             } else {

@@ -727,15 +727,11 @@ impl View {
             .any(|h| h.state == HostState::Live && h.info.memory_mib >= memory_mib)
     }
 
-    pub(crate) fn live_count(&self, prefix: &str) -> u32 {
-        u32::try_from(
-            self.read()
-                .hosts
-                .values()
-                .filter(|h| h.state == HostState::Live && h.target.name.starts_with(prefix))
-                .count(),
-        )
-        .unwrap_or(u32::MAX)
+    pub(crate) fn has_live_host(&self, prefix: &str) -> bool {
+        self.read()
+            .hosts
+            .values()
+            .any(|h| h.state == HostState::Live && h.target.name.starts_with(prefix))
     }
 
     pub(crate) fn capacity_need(

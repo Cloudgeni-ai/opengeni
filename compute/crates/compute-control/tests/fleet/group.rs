@@ -557,20 +557,23 @@ async fn first_build_only_wakes_hosts_that_can_fit_the_guest() {
     let (fixed_fleet, fixed_compute) = cold_fleet(8192, 4).await;
     let _fixed = fixed_fleet.host("fixed-large").await;
     let fixed_images = &fixed_fleet.running.service.settings().images;
-    fixed_images.await_builds(["fixed-only"]);
-    let publish = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        fixed_images.set("fixed-only", ImageId([8; 32]));
-    };
-    let ((status, body), ()) = tokio::join!(
-        fixed_fleet.post(
-            "/v1/sandboxes",
-            json!({"image":"fixed-only","vcpus":1,"memory_mib":12288})
-        ),
-        publish
-    );
-    assert_eq!(status, 201, "{body}");
-    assert_eq!(fixed_compute.target_size.load(Ordering::SeqCst), 0);
+    for (name, memory) in [("fixed-only", 12288), ("fits-both", 4096)] {
+        fixed_images.await_builds([name]);
+        let publish = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            fixed_images.set(name, ImageId([8; 32]));
+        };
+        let ((status, body), ()) = tokio::join!(
+            fixed_fleet.post(
+                "/v1/sandboxes",
+                json!({"image":name,"vcpus":1,"memory_mib":memory})
+            ),
+            publish
+        );
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(body["host"], "fixed-large");
+        assert_eq!(fixed_compute.target_size.load(Ordering::SeqCst), 0);
+    }
 }
 
 async fn cold_creates(building: bool) {

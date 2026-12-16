@@ -345,16 +345,21 @@ impl<S: Store> Service<S> {
             // group just because a deployment declared image sources.
             let end = tokio::time::Instant::now() + wait + self.settings.build_within;
             while tokio::time::Instant::now() < end {
-                self.store
-                    .request_capacity(
-                        "build",
-                        Some(crate::store::CapacityNeed {
-                            base: 1,
-                            host_mib: 0,
-                            memory_mib: 0,
-                        }),
-                    )
-                    .await?;
+                // fleet_guest selects among live hosts, including fixed
+                // hosts. A builder need not have room for the guest: let
+                // placement ask for that capacity once the image exists.
+                if !self.view.has_live_host("") {
+                    self.store
+                        .request_capacity(
+                            "build",
+                            Some(crate::store::CapacityNeed {
+                                base: 1,
+                                host_mib: 0,
+                                memory_mib: 0,
+                            }),
+                        )
+                        .await?;
+                }
                 let left = end.saturating_duration_since(tokio::time::Instant::now());
                 if let Some(image) = self
                     .settings
