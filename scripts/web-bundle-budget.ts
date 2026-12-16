@@ -105,6 +105,11 @@ export type PageGraph = Readonly<{
  * and Retry, and the new refusal event in the timeline; the row itself and
  * the dialog load on demand. That adds about 29 KB raw (10 KB gzip) and one
  * small shared chunk on main's 5.33 MB and 5.62 MB raw then.
+ * The Console pages were measured again on 16 Dec 2026 (main plus #8975),
+ * when the composer learned host model context frozen once per message and
+ * reused on every retry, including after a restart: the shared composer
+ * module the Console loads grows by about 1.1 KB gzip on main's 774.7 KB
+ * gzip then, with no new files.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_350_093, gzip: 626_114, files: 54 } },
@@ -130,22 +135,22 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_760_690, gzip: 766_967, files: 85 },
+    measured: { raw: 2_787_215, gzip: 775_740, files: 85 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_760_317, gzip: 766_859, files: 84 },
+    measured: { raw: 2_786_842, gzip: 775_629, files: 84 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_780_685, gzip: 773_959, files: 86 },
+    measured: { raw: 2_806_078, gzip: 782_439, files: 86 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_802_121, gzip: 781_968, files: 89 },
+    measured: { raw: 2_828_135, gzip: 790_688, files: 89 },
   },
   {
     name: "Console members or usage opened directly",
