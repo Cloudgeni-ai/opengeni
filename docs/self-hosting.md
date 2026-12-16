@@ -567,8 +567,9 @@ are compatible with the previous version. Some also add pre-summed tables
 that the background maintenance fills after the update, such as Spend's
 monthly sums on the Usage page (about 10% on top of Spend's other tables):
 reads give the same results meanwhile, and the release notes say how much
-disk the tables take. Spend also closes finished months in background
-batches, including for quiet workspaces. No manual job is needed. Older
+disk the tables take. Once the release that grants maintenance access is
+installed, Spend automatically builds these sums and closes finished months
+in batches, including for quiet workspaces. No manual job is needed. Older
 workers calling the same maintenance routine use its updated database
 implementation after migration. To roll back:
 

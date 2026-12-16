@@ -1425,11 +1425,8 @@ test("a backfill makes whole the levels a previous release's fold did not write"
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
-// 2032 has every scope with levels backfill them again (month rows and root
-// spans), as a TRUNCATE or levels switched on do. The backfill's first step
-// replaces the workspace's month rows and root spans, so they never hold a
-// day twice, and the folds meanwhile add only to the days the backfill has
-// built.
+// Rebuilding the original levels must not duplicate existing monthly sums
+// or root spans. The separate month build in 2034 does not reset levels.
 test("levels backfilled again replace the month rows and root spans instead of adding to them", async () => {
   await maintain();
   const grant = await workspace();
@@ -1463,8 +1460,7 @@ test("levels backfilled again replace the month rows and root spans instead of a
       where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`),
   ];
   expect(await stored()).toEqual([{ rows: 2, calls: 54 }, { calls: closed }]);
-  // As 2032 leaves the scope, then calls on old and recent days fold while
-  // its levels are built again in small steps.
+  // Simulate a levels-only rebuild while old and recent calls fold.
   await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
     set levels_ready = false, levels_from = null
     where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
@@ -1800,7 +1796,7 @@ test("a level threshold that is not a whole number falls back to the default", a
 
 // A long window filtered by project, agent, person or schedule reads the
 // month rows of the attribute sets its filters keep for its whole months
-// (the prior window's total here) and their day rows for the chart (2032);
+// (the prior window's total here) and their day rows for the chart (2034);
 // a long window by root chat chooses its largest root chats from their
 // spans, with or without a filter by projects, agents or people, and a
 // root chat reaching past the window's start by its days in the window:
@@ -2008,7 +2004,7 @@ async function spendBoth(grant: Grant, query: Record<string, unknown>, from: num
   };
 }
 
-/** As a release without 2032's month build leaves a workspace: no month rows, root spans or build. */
+/** As a release without 2034's month build leaves a workspace: no month rows, root spans or build. */
 async function forgetMonthBuild(workspaceId: string) {
   await shared.admin`delete from opengeni_private.insights_usage_month_rollups where workspace_id = ${workspaceId}::uuid`;
   await shared.admin`delete from opengeni_private.insights_usage_root_spans where workspace_id = ${workspaceId}::uuid`;
@@ -2020,13 +2016,13 @@ async function forgetMonthBuild(workspaceId: string) {
 
 const dayStart = (ms: number) => Math.floor(ms / DAY) * DAY;
 
-// 2032 can apply while a workspace is partway through a backfill (its first
+// 2034 can apply while a workspace is partway through a backfill (its first
 // after 2002, or one a truncation started), and a previous release's step
-// that was running when 2032 committed, or runs while this release's pods
+// that was running when 2034 committed, or runs while this release's pods
 // roll out, can finish a levels backfill. The month rows and root spans
 // follow only this release's own build (insights_usage_month_builds), made
 // once the levels are whole, and readers take them only once whole.
-test("month rows and root spans are built whole when 2032 lands mid-backfill or an old step finishes a rebuild", async () => {
+test("month rows and root spans are built whole when 2034 lands mid-backfill or an old step finishes a rebuild", async () => {
   await maintain();
   const grant = await workspace();
   const { accountId, workspaceId } = grant;
@@ -2055,7 +2051,7 @@ test("month rows and root spans are built whole when 2032 lands mid-backfill or 
   const year = dayStart(now - 364 * DAY);
   const byRoot = { groupBy: "rootSession", limit: 1 };
 
-  // Partway through a backfill as 2002 starts one, when 2032 applies.
+  // Partway through a backfill as 2002 starts one, when 2034 applies.
   await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
     set ready = false, backfilled_from = null
     where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
@@ -2176,7 +2172,7 @@ test("a caller without the day protocol reads recording times on items and no th
 }, 300_000);
 
 // The step that makes a workspace's month rows and root spans whole gives
-// them statistics when they have none (as after 2032) or autovacuum would
+// them statistics when they have none (as after 2034) or autovacuum would
 // take them, so the first reads after a rebuild plan with them.
 test("a rebuild that makes the month rows whole analyzes them when they have no statistics", async () => {
   await maintain();
@@ -2725,7 +2721,7 @@ test("root chats rank from their spans only when that costs clearly less than th
 
 // The month build runs on its own progress once the levels are whole and
 // never touches them: while a workspace's month rows and root spans are
-// built (after 2032 applies, or built again), its unfiltered reads stay on
+// built (after 2034 applies, or built again), its unfiltered reads stay on
 // the levels, and every read is exact.
 test("building the month rows leaves the levels whole, so unfiltered reads stay on them", async () => {
   await maintain();
@@ -2762,7 +2758,7 @@ test("building the month rows leaves the levels whole, so unfiltered reads stay 
     { groupBy: "rootSession", limit: 2 },
     { groupBy: "model", person: [subjectId] },
   ];
-  // As 2032 leaves the workspace: no month rows, root spans or build.
+  // As 2034 leaves the workspace: no month rows, root spans or build.
   await forgetMonthBuild(workspaceId);
   let steps = 0;
   for (;;) {

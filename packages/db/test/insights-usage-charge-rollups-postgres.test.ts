@@ -302,7 +302,7 @@ test("charges and calls never wait for other writers of the workspace or the fol
 // field included, "data through" too: exactly the per-chat read's after
 // calls leave rows that keep their recording time (a call deleted, moved
 // or rescheduled, a chat deleted or hidden or shown, a root's project or
-// agent changed), as 2032 reads it.
+// agent changed), as 2034 reads it.
 // OPENGENI_SPEND_FUZZ_SEEDS runs more seeds (for example "1-40").
 test("Spend reads exactly as per chat through seeded random changes", async () => {
   const spec = process.env.OPENGENI_SPEND_FUZZ_SEEDS ?? "1,2";
@@ -608,7 +608,7 @@ async function spendFuzz(seed: number): Promise<number> {
       { groupBy: "schedule", provider: ["anthropic"] },
       { groupBy: "rootSession", person: [subjectId] },
       // Filtered reads of the month and day rollups of the kept attribute
-      // sets (2032): by project, person, agent or schedule, alone, together
+      // sets (2034): by project, person, agent or schedule, alone, together
       // and with provider and model filters, under every grouping they serve.
       { groupBy: "payer", projectId: [pick(projects)] },
       { groupBy: "project", projectId: ["unfiled", pick(projects)] },
@@ -624,13 +624,13 @@ async function spendFuzz(seed: number): Promise<number> {
         provider: ["openai"],
         payer: ["opengeni_credits"],
       },
-      // By root chat from the root spans (2032): filtered by projects,
+      // By root chat from the root spans (2034): filtered by projects,
       // agents or people (with a model, the day rollups).
       { groupBy: "rootSession", projectId: ["unfiled", pick(projects)] },
       { groupBy: "rootSession", agentId: [pick(agents)], person: [subjectId] },
       { groupBy: "rootSession", model: [`openai/m-${rand(3)}`], projectId: [pick(projects)] },
       // Filters that keep every attribute set (every project and
-      // "unfiled"), read from the axis rollups (2032), and every agent.
+      // "unfiled"), read from the axis rollups (2034), and every agent.
       { groupBy: "person", projectId: ["unfiled", ...projects] },
       { groupBy: "rootSession", projectId: ["unfiled", ...projects] },
       { groupBy: "project", projectId: ["unfiled", ...projects], person: [subjectId] },
@@ -1197,7 +1197,7 @@ test("a fold pass keeps a TRUNCATE of the ledger out until it commits", async ()
 // items. A move never lowers a row's recording time, so the rolled-up rows
 // alone can hold a time later than any call the viewer still sees once a
 // chat is made private, or a tree whose root was. The read finds the time
-// from the hourly rows of the chats it sees (2032) and must match the
+// from the hourly rows of the chats it sees (2034) and must match the
 // per-chat read exactly.
 test("data through matches the per-chat read once a chat is made private or its latest call deleted", async () => {
   await maintain();
@@ -1799,6 +1799,74 @@ test("a root with many attribute sets moves reading its rows once", async () => 
   await maintain();
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
+
+test("idle month discovery skips completed scopes even in a single large account", async () => {
+  const { accountId } = await workspace();
+  await maintain();
+  const ids = Array.from({ length: 2048 }, () => crypto.randomUUID());
+  await shared.admin`insert into workspaces (id,account_id,name)
+    select id,${accountId}::uuid,'Built '||id from unnest(${ids}::uuid[]) id`;
+  await shared.admin`insert into opengeni_private.insights_usage_day_rollup_scopes
+      (account_id,workspace_id,ready,levels,levels_ready)
+    select ${accountId}::uuid,id,true,true,true from unnest(${ids}::uuid[]) id`;
+  await shared.admin`insert into opengeni_private.insights_usage_month_builds
+      (account_id,workspace_id,built_from,months_to)
+    select ${accountId}::uuid,id,'-infinity',date_trunc('month',now(),'UTC') from unnest(${ids}::uuid[]) id`;
+  const tables = [
+    "opengeni_private.insights_usage_day_rollup_scopes",
+    "opengeni_private.insights_usage_month_builds",
+  ];
+  for (const table of tables) await shared.admin.unsafe(`analyze ${table}`);
+  const probe = async (idle: boolean) =>
+    owner.begin(async (tx) => {
+      if (idle) await tx`set transaction read only`;
+      const reads = await readsOf(tx, tables, async () => {
+        const [row] =
+          await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as units`;
+        expect(row!.units).toBe(idle ? 0 : 1);
+      });
+      for (const { rows } of Object.values(reads)) expect(rows).toBeLessThan(128);
+    });
+  await probe(true);
+  await shared.admin`update opengeni_private.insights_usage_month_builds set months_to='2001-01-01'
+    where account_id=${accountId}::uuid and workspace_id=${ids[0]!}::uuid`;
+  await probe(false);
+  await probe(true);
+}, 60_000);
+
+test("month maintenance reaches peers past a full window of locked scopes", async () => {
+  const { accountId } = await workspace();
+  await maintain();
+  const ids = Array.from({ length: 65 }, () => crypto.randomUUID()).sort();
+  await shared.admin`insert into workspaces (id,account_id,name)
+    select id,${accountId}::uuid,'Quiet '||id from unnest(${ids}::uuid[]) id`;
+  await shared.admin`insert into opengeni_private.insights_usage_day_rollup_scopes
+      (account_id,workspace_id,ready,levels,levels_ready)
+    select ${accountId}::uuid,id,true,true,true from unnest(${ids}::uuid[]) id`;
+  await shared.admin`insert into opengeni_private.insights_usage_month_builds
+      (account_id,workspace_id,built_from,months_to)
+    select ${accountId}::uuid,id,'-infinity','2001-01-01' from unnest(${ids}::uuid[]) id`;
+  const due = async () =>
+    (
+      await shared.admin<{ workspace_id: string }[]>`
+    select workspace_id from opengeni_private.insights_usage_month_builds
+    where account_id=${accountId}::uuid and months_to='2001-01-01' order by workspace_id`
+    ).map((r) => r.workspace_id);
+  const locked = ids.slice(0, 63);
+  const holder = await owner.reserve();
+  try {
+    await holder`select pg_advisory_lock(opengeni_insights_internal.insights_usage_charge_fold_lock(
+      ${accountId}::uuid,id)) from unnest(${locked}::uuid[]) id`;
+    for (let i = 0; i < 4; i++)
+      await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true)`;
+    expect(await due()).toEqual(locked);
+  } finally {
+    await holder`select pg_advisory_unlock_all()`;
+    holder.release();
+    await maintain();
+  }
+  expect(await due()).toEqual([]);
+}, 60_000);
 
 // A fold or backfill step skipped because another pass holds the scope
 // (its advisory lock) proves nothing about the scope's batch, so it does

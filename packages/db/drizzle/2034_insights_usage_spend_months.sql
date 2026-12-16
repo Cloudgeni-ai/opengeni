@@ -117,7 +117,7 @@ CREATE INDEX insights_usage_root_spans_window_idx
   ON opengeni_private.insights_usage_root_spans (workspace_id, to_day)
   INCLUDE (account_id, from_day, root_session_id, class_id, priced, single, dim_id);
 COMMENT ON TABLE opengeni_private.insights_usage_root_spans IS
-  'All-time sums per root chat and attribute set, with their first and last day (2032). Read only for a ready scope.';
+  'All-time sums per root chat and attribute set, with their first and last day (2034). Read only for a ready scope.';
 REVOKE ALL ON TABLE opengeni_private.insights_usage_root_spans FROM PUBLIC;
 
 -- The day rollups' priced rows (the only ones a filter keeps: unpriced
@@ -162,7 +162,7 @@ CREATE INDEX insights_usage_month_rollups_schedule_idx
   ON opengeni_private.insights_usage_month_rollups (workspace_id, account_id, scheduled_task_id, month)
   WHERE scheduled_task_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.insights_usage_month_rollups IS
-  'Month sums of the day rollups'' priced rows per attribute set, provider, model, payer and schedule (2032). Read only for a ready scope.';
+  'Month sums of the day rollups'' priced rows per attribute set, provider, model, payer and schedule (2034). Read only for a ready scope.';
 REVOKE ALL ON TABLE opengeni_private.insights_usage_month_rollups FROM PUBLIC;
 
 -- Per workspace with levels, the month build's progress: the first day
@@ -188,14 +188,42 @@ CREATE TABLE opengeni_private.insights_usage_month_builds (
     months_to timestamp with time zone NOT NULL,
     close_key opengeni_private.insights_usage_close_key,
     close_end timestamp with time zone,
-    close_turn timestamp with time zone,
     CONSTRAINT insights_usage_month_builds_key PRIMARY KEY (workspace_id, account_id)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_month_builds IS
-  'The first day whose deltas a workspace''s month rollups and root spans hold, as this release built them, and the first month its month rollups do not hold (2032).';
+  'The first day whose deltas a workspace''s month rollups and root spans hold, as this release built them, and the first month its month rollups do not hold (2034).';
 REVOKE ALL ON TABLE opengeni_private.insights_usage_month_builds FROM PUBLIC;
-CREATE INDEX insights_usage_month_due_idx ON opengeni_private.insights_usage_month_builds
-  (months_to, close_turn NULLS FIRST, workspace_id) WHERE built_from='-infinity';
+-- Discovery only. A scope enters the partial index when its levels become
+-- whole (including an old step committing after this migration). Until the
+-- month build publishes it stays due. Thereafter the first open month is
+-- due once the calendar passes it. A reset enrolls the scope again. Neither
+-- readers nor folds use this hint to determine what the build holds.
+CREATE FUNCTION opengeni_insights_internal.insights_usage_month_schedule() RETURNS trigger
+  LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $schedule$
+  DECLARE
+    due timestamp with time zone:='-infinity';
+  BEGIN
+    IF TG_OP<>'DELETE' AND NEW.built_from='-infinity' THEN due:=NEW.months_to; END IF;
+    UPDATE opengeni_private.insights_usage_day_rollup_scopes d SET month_due=due
+      WHERE d.account_id=coalesce(NEW.account_id,OLD.account_id)
+        AND d.workspace_id=coalesce(NEW.workspace_id,OLD.workspace_id) AND d.month_due<>due;
+    RETURN NULL;
+  END
+  $schedule$;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_schedule() FROM PUBLIC;
+CREATE TRIGGER insights_usage_month_schedule AFTER INSERT OR DELETE OR UPDATE OF built_from,months_to
+  ON opengeni_private.insights_usage_month_builds FOR EACH ROW
+  EXECUTE FUNCTION opengeni_insights_internal.insights_usage_month_schedule();
+
+-- Best-effort position only, never a work claim. Advance after the last
+-- attempt, including a skipped one. No lock is held across page work.
+CREATE TABLE opengeni_private.insights_usage_month_cursor (
+  singleton boolean PRIMARY KEY CHECK(singleton),
+  due timestamp with time zone NOT NULL, workspace_id uuid NOT NULL, account_id uuid NOT NULL
+);
+REVOKE ALL ON TABLE opengeni_private.insights_usage_month_cursor FROM PUBLIC;
+INSERT INTO opengeni_private.insights_usage_month_cursor VALUES
+  (true,'-infinity','00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000');
 
 -- The routines, with 2002's fragments (@NAME(alias)@), expanded below.
 DO $install$
@@ -920,13 +948,13 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_month_close(a uuid, w 
         remaining:=remaining-cardinality(page);
         IF remaining=0 THEN
           last_row:=page[cardinality(page)];
-          UPDATE opengeni_private.insights_usage_month_builds b SET close_end=stop_at,close_turn=clock_timestamp(),
+          UPDATE opengeni_private.insights_usage_month_builds b SET close_end=stop_at,
             close_key=ROW(last_row.day,last_row.dim_id,last_row.provider,last_row.model,last_row.payer,last_row.scheduled_task_id)
             WHERE b.workspace_id=w AND b.account_id=a;
           RETURN was;
         END IF;
       END LOOP;
-      UPDATE opengeni_private.insights_usage_month_builds b SET months_to=stop_at,close_end=NULL,close_turn=NULL,close_key=NULL
+      UPDATE opengeni_private.insights_usage_month_builds b SET months_to=stop_at,close_end=NULL,close_key=NULL
         WHERE b.workspace_id=w AND b.account_id=a;
       RETURN stop_at;
     END
@@ -1462,8 +1490,8 @@ REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_top(uuid, 
 -- again) first clears the rows a previous build left, a bounded batch a
 -- step (folds and readers leave them meanwhile), so no day is held twice
 -- or missed and no step deletes more than a batch. A previous release's
--- step never writes them. The maintenance takes a workspace whose month
--- rows are not whole as one whose levels are not. A truncation that starts
+-- step never writes them. Indexed month work is independent of the original
+-- three backfill probes. A truncation that starts
 -- every backfill again empties them. The step that makes a workspace's
 -- month rows whole updates their statistics when they have none yet or
 -- autovacuum would (it would only after its next nap), unless a vacuum or
@@ -1477,6 +1505,8 @@ DECLARE
   routines constant regprocedure[] := ARRAY[
     'opengeni_insights_internal.insights_usage_day_apply_rooted(uuid,uuid,opengeni_private.insights_usage_root_rollups[])'::regprocedure,
     step, step, step, step, step,
+    'opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)'::regprocedure,
+    'opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)'::regprocedure,
     'opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)'::regprocedure,
     'opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)'::regprocedure,
     'opengeni_insights_internal.insights_usage_charge_truncated()'::regprocedure];
@@ -1498,7 +1528,18 @@ $old$,
 $old$,
     $old$      IF NOT FOUND THEN RAISE EXCEPTION 'Insights day rollup scope changed during a backfill step' USING ERRCODE='40001'; END IF;
 $old$,
-    $old$              WHERE d.ready AND d.levels AND NOT d.levels_ready) s
+    $old$      stepped boolean:=false;
+$old$,
+    $old$        FOR scope IN SELECT s.kind,s.account_id,s.workspace_id FROM(
+            SELECT 'charge'::text AS kind,c.account_id,c.workspace_id FROM opengeni_private.insights_usage_charge_rollup_scopes c WHERE NOT c.ready
+            UNION ALL SELECT 'day',d.account_id,d.workspace_id FROM opengeni_private.insights_usage_day_rollup_scopes d WHERE NOT d.ready
+            UNION ALL SELECT 'day',d.account_id,d.workspace_id FROM opengeni_private.insights_usage_day_rollup_scopes d
+              WHERE d.ready AND d.levels AND NOT d.levels_ready) s
+            WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_fold_backoff b
+              WHERE b.account_id=s.account_id AND b.workspace_key=coalesce(s.workspace_id,nil) AND b.retry_at>clock_timestamp())
+            ORDER BY pg_catalog.random() LIMIT 63 LOOP
+$old$,
+    $old$        RETURN stepped::integer;
 $old$,
     $old$              stepped:=opengeni_insights_internal.insights_usage_day_backfill_step(scope.account_id,scope.workspace_id,
                 greatest(1,(batch*2)>>least(coalesce(fails,0),30))) IS NOT NULL;
@@ -1518,10 +1559,19 @@ $new$,
       months_end timestamp with time zone;
       cleared bigint;
 $new$,
-    $new$      SELECT s.ready,s.backfilled_from,s.levels_from,s.levels_ready
-        INTO only_levels,done_from,levels_done_from,levels_whole
-        FROM opengeni_private.insights_usage_day_rollup_scopes s
-        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND(NOT s.ready OR s.levels AND w IS NOT NULL);
+    $new$      -- IS NOT DISTINCT FROM can't seek the second key. An account
+      -- with many workspaces must not be scanned once per page.
+      IF w IS NULL THEN
+        SELECT s.ready,s.backfilled_from,s.levels_from,s.levels_ready
+          INTO only_levels,done_from,levels_done_from,levels_whole
+          FROM opengeni_private.insights_usage_day_rollup_scopes s
+          WHERE s.account_id=a AND s.workspace_id IS NULL AND NOT s.ready;
+      ELSE
+        SELECT s.ready,s.backfilled_from,s.levels_from,s.levels_ready
+          INTO only_levels,done_from,levels_done_from,levels_whole
+          FROM opengeni_private.insights_usage_day_rollup_scopes s
+          WHERE s.account_id=a AND s.workspace_id=w AND(NOT s.ready OR s.levels);
+      END IF;
       IF NOT FOUND THEN RETURN NULL; END IF;
       -- Whole levels and month rows that are not: this step builds the
       -- month rows and root spans alone, from where their build stopped,
@@ -1590,17 +1640,65 @@ $new$,
         END;
       END IF;
 $new$,
-    $new$              WHERE d.ready AND d.levels AND(NOT d.levels_ready OR NOT EXISTS(
-                SELECT 1 FROM opengeni_private.insights_usage_month_builds b
-                WHERE b.workspace_id=d.workspace_id AND b.account_id=d.account_id AND b.built_from='-infinity'))
-            -- One successful step per invocation, shared with ordinary
-            -- backfills. Rotate peers after each page; skip backoff before
-            -- the limit so failures can't fill the candidate list.
-            UNION ALL (SELECT 'close',m.account_id,m.workspace_id FROM opengeni_private.insights_usage_month_builds m
-              WHERE m.built_from='-infinity' AND m.months_to < (date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
-                AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_fold_backoff h
-                  WHERE h.account_id=m.account_id AND h.workspace_key=m.workspace_id AND h.retry_at>now())
-              ORDER BY m.months_to,m.close_turn NULLS FIRST,m.workspace_id LIMIT 63)) s
+    $new$      stepped boolean:=false;
+      pos opengeni_private.insights_usage_month_cursor;
+      tried opengeni_private.insights_usage_month_cursor;
+      months_first boolean;
+      boundary timestamp with time zone;
+$new$,
+    $new$        SELECT * INTO STRICT pos FROM opengeni_private.insights_usage_month_cursor;
+        boundary:=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+        months_first:=pg_catalog.random()<0.5;
+        -- Keep the original three partial-index probes. Give each class
+        -- of work a turn independent of the size of the other backlog.
+        -- Two bounded seeks (tail, then wrap) cover a cursor anywhere in
+        -- the index, even if its row has gone away. Check retries AFTER
+        -- the limit so a long prefix in backoff can't turn into a scan.
+        FOR scope IN WITH ordinary AS MATERIALIZED (
+          SELECT s.kind,s.account_id,s.workspace_id FROM(
+            SELECT 'charge'::text AS kind,c.account_id,c.workspace_id FROM opengeni_private.insights_usage_charge_rollup_scopes c WHERE NOT c.ready
+            UNION ALL SELECT 'day',d.account_id,d.workspace_id FROM opengeni_private.insights_usage_day_rollup_scopes d WHERE NOT d.ready
+            UNION ALL SELECT 'day',d.account_id,d.workspace_id FROM opengeni_private.insights_usage_day_rollup_scopes d
+              WHERE d.ready AND d.levels AND NOT d.levels_ready) s
+            WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_fold_backoff b
+              WHERE b.account_id=s.account_id AND b.workspace_key=coalesce(s.workspace_id,nil) AND b.retry_at>clock_timestamp())
+            ORDER BY pg_catalog.random() LIMIT 63
+        ), ahead AS MATERIALIZED (
+          SELECT d.month_due,d.workspace_id,d.account_id
+            FROM opengeni_private.insights_usage_day_rollup_scopes d
+            WHERE d.ready AND d.levels AND d.levels_ready AND d.workspace_id IS NOT NULL AND d.month_due<boundary
+              AND (d.month_due,d.workspace_id,d.account_id)>(pos.due,pos.workspace_id,pos.account_id)
+            ORDER BY d.month_due,d.workspace_id,d.account_id LIMIT 63
+        ), months AS MATERIALIZED (
+          SELECT false AS wrap,h.* FROM ahead h
+          UNION ALL
+          (SELECT true,d.month_due,d.workspace_id,d.account_id
+            FROM opengeni_private.insights_usage_day_rollup_scopes d
+            WHERE d.ready AND d.levels AND d.levels_ready AND d.workspace_id IS NOT NULL AND d.month_due<boundary
+              AND (d.month_due,d.workspace_id,d.account_id)<=(pos.due,pos.workspace_id,pos.account_id)
+            ORDER BY d.month_due,d.workspace_id,d.account_id LIMIT (SELECT 63-count(*) FROM ahead))
+        ) SELECT x.* FROM (
+          SELECT o.*,NULL::timestamptz AS due,NULL::boolean AS wrap FROM ordinary o
+          UNION ALL SELECT CASE WHEN m.month_due='-infinity' THEN 'build' ELSE 'close' END,
+            m.account_id,m.workspace_id,m.month_due,m.wrap FROM months m
+        ) x ORDER BY (x.due IS NOT NULL)=months_first DESC,CASE WHEN x.due IS NULL THEN pg_catalog.random() END,
+          x.wrap,x.due,x.workspace_id,x.account_id LIMIT 63 LOOP
+          IF scope.due IS NOT NULL THEN
+            tried:=ROW(true,scope.due,scope.workspace_id,scope.account_id);
+            CONTINUE WHEN EXISTS(SELECT 1 FROM opengeni_private.insights_usage_fold_backoff h
+              WHERE h.account_id=scope.account_id AND h.workspace_key=scope.workspace_id AND h.retry_at>clock_timestamp());
+            -- Skip before setting tenant context or writing capabilities.
+            CONTINUE WHEN NOT pg_try_advisory_xact_lock(
+              opengeni_insights_internal.insights_usage_charge_fold_lock(scope.account_id,scope.workspace_id));
+          END IF;
+$new$,
+    $new$        IF tried.due IS NOT NULL AND tried IS DISTINCT FROM pos THEN
+          UPDATE opengeni_private.insights_usage_month_cursor m
+            SET due=tried.due,workspace_id=tried.workspace_id,account_id=tried.account_id
+            WHERE m.singleton IN (SELECT c.singleton FROM opengeni_private.insights_usage_month_cursor c
+              WHERE c=pos FOR UPDATE SKIP LOCKED);
+        END IF;
+        RETURN stepped::integer;
 $new$,
     $new$              stepped:=opengeni_insights_internal.insights_usage_day_backfill_step(scope.account_id,scope.workspace_id,
                 greatest(1,(CASE WHEN scope.kind='close' THEN least(5000,batch*2) ELSE batch*2 END)

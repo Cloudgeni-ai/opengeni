@@ -214,9 +214,9 @@ export async function dayDifference(accountId: string, scope: string | null) {
  * trees' (every root with at least 64 recorded chats is one, and a tree
  * that shrank below stays one), the root ranks every root's per day, class
  * and payer, and the axis rollups the day rollups' per class and grouping
- * value, per day and per month; the month rollups (2032) the day rollups'
+ * value, per day and per month; the month rollups (2034) the day rollups'
  * priced rows per UTC month of the closed months (before the build's
- * months_to; never the open month), and the root spans (2032) every root's per
+ * months_to; never the open month), and the root spans (2034) every root's per
  * attribute set and whether priced, over the days this release's backfill
  * has built (insights_usage_month_builds), each with its first and last day
  * around them and marked single when it is its root's only one; a scope
@@ -230,7 +230,7 @@ export async function levelDifference(accountId: string, workspaceId: string) {
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid), false) as kept
     ), built as (
       -- The first day the month rows and root spans hold, and the first
-      -- month the month rows do not (2032).
+      -- month the month rows do not (2034).
       select opengeni_insights_internal.insights_usage_built_from(${accountId}::uuid, ${workspaceId}::uuid) as since,
         coalesce((select b.months_to from opengeni_private.insights_usage_month_builds b
           where b.account_id = ${accountId}::uuid and b.workspace_id = ${workspaceId}::uuid),
@@ -417,7 +417,7 @@ export async function expectRollupsExact(
     if (scope !== null) {
       expect({ scope, rows: await levelDifference(accountId, scope) }).toEqual({ scope, rows: [] });
       // Once folded, a workspace with levels has its month rows and root
-      // spans whole (2032), as its levels are.
+      // spans whole (2034), as its levels are.
       const [months] = await shared.admin<{ levels: boolean; whole: boolean }[]>`
         select s.levels and s.levels_ready as levels,
           opengeni_insights_internal.insights_usage_built_from(s.account_id, s.workspace_id) = '-infinity' as whole

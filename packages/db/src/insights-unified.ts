@@ -388,7 +388,7 @@ export async function readInsightsUsage(
   const fine = (
     ["provider", "model", "projectId", "person", "scheduleId", "agentId", "workspaceId"] as const
   ).some((key) => query[key] !== undefined);
-  // The filters, so a workspace's levels serve a filtered read too (2032);
+  // The filters, so a workspace's levels serve a filtered read too (2034);
   // a reader without them reads the day rollups. Rows the levels already
   // filtered say so ("filtered": a read by root chat sums the rest of its
   // root chats in rows that name no project, person or model).
