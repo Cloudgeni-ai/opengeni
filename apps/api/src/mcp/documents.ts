@@ -94,7 +94,7 @@ export function buildDocumentsMcpServer(
     "knowledge_get",
     {
       description:
-        "Read an exact published Knowledge revision and its evidence. Long source text is paginated: contentRange.nextOffset continues it. Pass find (a phrase or a few words) to list where it occurs and start the page at the first match, or pass offset from a search match's at. If the phrase does not occur, find lists where the most of its words occur together. When find.more is true, repeat with offset just past the last match's at.",
+        "Read an exact published Knowledge revision and its evidence. Long source text is paginated: contentRange.nextOffset continues it. Pass find (a phrase or a few words) to list where it occurs and start the page at the first match, or pass offset from a search match's at. If the phrase does not occur, find lists where the most of its words occur together as whole words. When find.more is true, repeat with offset just past the last match's at.",
       inputSchema: {
         entryId: z.uuid(),
         revisionId: z.uuid().optional(),

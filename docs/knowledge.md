@@ -207,18 +207,33 @@ reader never has to start at the beginning:
 - `offset` opens the entry at a known place, such as a search card's `at`.
 - `find` (at most 200 characters) searches inside the entry and returns
   `find: { mode, matches: [{ at, snippet }], more }` with up to ten matches in
-  reading order. `mode: "phrase"` means the words occur in that order, ignoring
-  case and line breaks. `mode: "terms"` means the phrase does not occur, so the
-  matches are the places where the most of its words occur close together
-  (within about 300 characters), and `terms: { matched, of }` says how many of
-  the words each of them holds. Only those places are listed: a place with
-  fewer of the words is not, and at least two words must occur together.
-  `mode: "none"` means nothing matched. Without `offset` the page starts 200
-  characters before the first match; on a miss the page is empty, so a miss does
-  not cost a page of unrelated text. With `offset`, only matches at or after it
-  are listed and the page starts there. `more` means further matches of the
-  same kind follow the listed ones, and an `offset` just past the last listed
-  `at` continues with them; nothing `more` promised is skipped.
+  reading order. `mode: "phrase"` means the text occurs as written, ignoring
+  case and line breaks. `mode: "terms"` means it occurs nowhere in the entry, so
+  the matches are the places where the most of its words occur close together
+  (within 300 characters), and `terms: { matched, of }` says how many of the
+  words each of them holds. Only those places are listed: a place with fewer of
+  the words is not, and at least two words must occur together. A word here is
+  a whole word of two or more characters, compared without case: `net` does not
+  match `internet`. Text written without spaces between words is therefore
+  found as a phrase only. `mode: "none"` means nothing matches at or after the
+  offset.
+- Without `offset` the page starts shortly before the first match: 200
+  characters, or a quarter of `maxChars` when that is less, so the match always
+  starts inside the page. On a miss the page is empty, so a miss does not cost a
+  page of unrelated text. With `offset`, only matches at or after it are listed
+  and the page starts there.
+- `more` means further matches of the same kind follow the listed ones, and an
+  `offset` just past the last listed `at` continues with them. Matches are
+  fixed by the whole text, not by the offset, so reading on lists exactly what
+  one long listing would have listed next: nothing is skipped, repeated or
+  grouped differently. The whole text is read on every call and no occurrence
+  limit applies, so a word that occurs thousands of times cannot hide a later
+  match.
+
+A page never starts or ends inside a character that takes two code units (an
+emoji, a rare ideograph): an `offset` inside one opens at its start, and a page
+that would end inside one ends before it, so `nextOffset` always continues on a
+whole character.
 
 `find` reads the stored text directly. It needs no index, so it works for an
 entry whose vector index is still pending and in deployments where search has

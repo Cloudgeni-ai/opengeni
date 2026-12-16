@@ -208,16 +208,17 @@ test("the delegated docs gateway exposes canonical Knowledge without private or 
       nextOffset: null,
     });
     expect(plain).not.toHaveProperty("find");
-    // find reports where the words are and reads from there.
+    // find reports where the words are and reads from there: a short page
+    // leads with a quarter of its budget, so the match starts inside it.
+    const offset = content.indexOf("Renewal date");
     const located = await read({ find: "renewal date", maxChars: 20 });
     expect(located.find).toEqual({
       mode: "phrase",
-      matches: [{ at: content.indexOf("Renewal date"), snippet: content }],
+      matches: [{ at: offset, snippet: content }],
       more: false,
     });
-    expect(located.contentRange.start).toBe(0);
-    expect(located.revision.entry.content).toBe(content.slice(0, 20));
-    const offset = content.indexOf("Renewal date");
+    expect(located.contentRange.start).toBe(offset - 5);
+    expect(located.revision.entry.content).toBe(content.slice(offset - 5, offset + 15));
     expect((await read({ offset, maxChars: 12 })).revision.entry.content).toBe("Renewal date");
     const missing = await read({ find: "indemnification" });
     expect(missing.revision.entry.content).toBe("");
