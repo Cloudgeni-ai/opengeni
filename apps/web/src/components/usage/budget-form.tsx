@@ -11,6 +11,7 @@ import { RowButton } from "@opengeni/react/ui/page-actions";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { Section } from "@opengeni/react/ui/section";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
+import { Switch } from "@opengeni/react/ui/switch";
 import {
   dollarsInputValue,
   formatBudget,
@@ -64,6 +65,9 @@ export function BudgetForm({
   const [members, setMembers] = useState<MemberMode>(() =>
     config ? memberMode(config.memberDefault) : "equal_share",
   );
+  const [countsUnbilled, setCountsUnbilled] = useState(
+    () => config?.unbilledUsage === "list_price",
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [removeOpen, setRemoveOpen] = useState(false);
@@ -72,6 +76,7 @@ export function BudgetForm({
     setAmount(config ? dollarsInputValue(config.includedCredits) : "");
     setDay(String(config?.anchorDay ?? 1));
     setMembers(config ? memberMode(config.memberDefault) : "equal_share");
+    setCountsUnbilled(config?.unbilledUsage === "list_price");
   }, [config, state.version]);
 
   const micros = parseDollars(amount);
@@ -80,7 +85,8 @@ export function BudgetForm({
     !config ||
     micros !== config.includedCredits ||
     Number(day) !== (config.anchorDay ?? 1) ||
-    (!custom && members !== memberMode(config.memberDefault));
+    (!custom && members !== memberMode(config.memberDefault)) ||
+    countsUnbilled !== (config.unbilledUsage === "list_price");
   const perMember =
     micros !== null && memberCount && memberCount > 0 ? Math.floor(micros / memberCount) : null;
   const memberOptions = useMemo(
@@ -114,6 +120,7 @@ export function BudgetForm({
         includedCredits: micros,
         anchorDay: Number(day),
         memberDefault: custom && config?.memberDefault ? config.memberDefault : members,
+        countsUnbilled,
       });
       toast.success(config ? "Budget saved" : `${workspaceName} now has a monthly budget`);
     } catch (cause) {
@@ -128,7 +135,9 @@ export function BudgetForm({
       title="Budget"
       description={
         config
-          ? `What ${workspaceName} can spend from the organization's credits each month. Resets at midnight UTC.`
+          ? config.unbilledUsage === "list_price"
+            ? `What ${workspaceName} can spend each month, including usage not paid with credits. Resets at midnight UTC.`
+            : `What ${workspaceName} can spend from the organization's credits each month. Resets at midnight UTC.`
           : `${workspaceName} has no budget: it can use the organization's credits without a monthly limit.`
       }
     >
@@ -216,6 +225,21 @@ export function BudgetForm({
                   ? "Custom default"
                   : memberOptions.find((option) => option.value === members)?.label}
               </span>
+            )
+          }
+        />
+        <SettingRow
+          label="Count usage not paid with credits"
+          description="Model plans and keys, and other models paid outside Opengeni, at list price."
+          control={
+            canEdit ? (
+              <Switch
+                checked={countsUnbilled}
+                disabled={saving}
+                onCheckedChange={(value) => setCountsUnbilled(value)}
+              />
+            ) : (
+              <span className="text-sm text-fg">{countsUnbilled ? "On" : "Off"}</span>
             )
           }
         />

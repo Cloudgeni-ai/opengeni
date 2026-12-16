@@ -18,12 +18,15 @@ function apiError(status: number, message: string): OpenGeniApiError {
 }
 
 let saveFailure: unknown = null;
-const client = {
-  getOrganizationPrivacySettings: async () => ({
+let unbilledSetting: "ignore" | "list_price" | undefined = "ignore";
+const saves: Record<string, unknown>[] = [];
+function settings(unbilled: "ignore" | "list_price" | undefined) {
+  return {
     organizationId,
     defaultVisibility: "workspace",
     personalWorkspaces: true,
     personalWorkspaceMonthlyCredits: null,
+    ...(unbilled === undefined ? {} : { personalWorkspaceUnbilledUsage: unbilled }),
     adminsSeePrivateSchedules: true,
     limits: {
       onlyMeAllowed: true,
@@ -31,9 +34,20 @@ const client = {
       adminsSeePrivateSchedulesLocked: false,
     },
     updatedAt: null,
-  }),
-  updateOrganizationPrivacySettings: async () => {
-    throw saveFailure;
+  };
+}
+const client = {
+  getOrganizationPrivacySettings: async () => settings(unbilledSetting),
+  updateOrganizationPrivacySettings: async (
+    _organizationId: string,
+    request: Record<string, unknown>,
+  ) => {
+    saves.push(request);
+    if (saveFailure) throw saveFailure;
+    return settings(
+      (request.personalWorkspaceUnbilledUsage as "ignore" | "list_price" | undefined) ??
+        unbilledSetting,
+    );
   },
 };
 
@@ -55,6 +69,22 @@ afterAll(() => {
 
 const { PersonalWorkspaceLimitSection, personalLimitErrorText } =
   await import("./personal-workspace-limit-section");
+
+async function renderSection() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(<PersonalWorkspaceLimitSection organizationId={organizationId} />);
+  });
+  return {
+    container,
+    unmount: async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
 
 async function setLimitAndSave(): Promise<string> {
   const container = document.createElement("div");
@@ -90,6 +120,43 @@ async function setLimitAndSave(): Promise<string> {
 }
 
 describe("Personal workspaces monthly limit", () => {
+  test("counting usage not paid with credits is a switch that saves at once", async () => {
+    saveFailure = null;
+    unbilledSetting = "ignore";
+    saves.length = 0;
+    const rendered = await renderSection();
+    try {
+      expect(rendered.container.textContent).toContain(
+        "Their own model plans and keys don't count.",
+      );
+      const toggle = rendered.container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      await act(async () => {
+        toggle.click();
+      });
+      expect(saves).toEqual([{ personalWorkspaceUnbilledUsage: "list_price" }]);
+      expect(
+        rendered.container.querySelector('[role="switch"]')!.getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(rendered.container.textContent).toContain("including usage not paid with credits");
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test("a server that doesn't report the setting shows no switch", async () => {
+    saveFailure = null;
+    unbilledSetting = undefined;
+    const rendered = await renderSection();
+    try {
+      expect(rendered.container.querySelector('[role="switch"]')).toBeNull();
+      expect(rendered.container.textContent).not.toContain("Count usage not paid with credits");
+    } finally {
+      unbilledSetting = "ignore";
+      await rendered.unmount();
+    }
+  });
+
   test("a server with usage allowances off says what to do, not the raw API error", async () => {
     saveFailure = apiError(
       409,

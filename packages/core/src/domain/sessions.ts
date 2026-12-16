@@ -2125,6 +2125,16 @@ export function canonicalConfiguredModel(
     return model;
   }
   const canonicalModel = canonicalizeConfiguredModelId(settings, model);
+  if (canonicalModel.startsWith("antigravity/")) {
+    if (
+      settings.antigravitySubscriptionEnabled &&
+      settings.antigravitySubscriptionModels.some(
+        (slug) => `antigravity/${slug}` === canonicalModel,
+      )
+    )
+      return canonicalModel;
+    throw modelUnavailableHttpException(model);
+  }
   if (
     canonicalModel.startsWith(CODEX_MODEL_ID_PREFIX) &&
     settings.resolvedCodexModelsJson !== undefined
@@ -2164,6 +2174,12 @@ export function canonicalConfiguredModel(
 
 export function assertConfiguredModel(settings: Settings, model: string | null | undefined): void {
   canonicalConfiguredModel(settings, model);
+}
+
+/** These routes need the exact turn's frozen personal authority, not a
+ * workspace-level prediction made before the message transaction. */
+function requiresAcceptedSubscriptionFunding(model: string): boolean {
+  return model.startsWith(CODEX_MODEL_ID_PREFIX) || model.startsWith("antigravity/");
 }
 
 /**
@@ -4666,7 +4682,7 @@ async function createSessionForRequestInFileScope(
         "self-hosted execution runs on a Connected Machine, but no machine was selected or inherited; connect the parent session to a machine or provide machineTarget",
     });
   }
-  if (payload.startMode !== "realtime" && !model.startsWith("codex/")) {
+  if (payload.startMode !== "realtime" && !requiresAcceptedSubscriptionFunding(model)) {
     const frozenCreationInitiator = await measureSessionStartPhase(
       unresolvedDeps.observability,
       "initiator_freeze",
@@ -4833,7 +4849,7 @@ async function createSessionForRequestInFileScope(
                   turnId,
                   grant: initialAppActionGrant,
                 });
-              if (model.startsWith("codex/")) {
+              if (requiresAcceptedSubscriptionFunding(model)) {
                 await requireLimit(
                   { ...deps, db: tx },
                   {
@@ -5384,7 +5400,7 @@ async function acceptSessionUserMessageInFileScope(
         }
       }
     }
-    if (!effectiveModel.startsWith("codex/")) {
+    if (!requiresAcceptedSubscriptionFunding(effectiveModel)) {
       await requireLimit(deps, {
         accountId: grant.accountId,
         workspaceId,
@@ -5610,7 +5626,7 @@ async function acceptSessionUserMessageInFileScope(
           });
         // The prompt transaction has frozen the exact authority at this
         // point. A refusal rolls back both prompt and receipt atomically.
-        if (effectiveModel.startsWith("codex/"))
+        if (requiresAcceptedSubscriptionFunding(effectiveModel))
           await requireLimit(
             { ...deps, db: tx },
             {

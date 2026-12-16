@@ -14,6 +14,7 @@ export const CODEX_CAPACITY_RECOVERY_KEY = "codexCapacityRecoveryV1";
 export const SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES = {
   codex: "codex_capacity_recovery_exhausted",
   xai: "xai_capacity_recovery_exhausted",
+  antigravity: "antigravity_capacity_recovery_exhausted",
   claude: "claude_capacity_recovery_exhausted",
 } as const;
 

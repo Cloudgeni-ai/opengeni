@@ -482,6 +482,41 @@ describe("managed-human session tenancy application service", () => {
     expect(await change(false, null)).toMatchObject({ personalWorkspaceMonthlyCredits: null });
   }, 180_000);
 
+  test("counting usage not paid with credits takes the usage-allowance switch to turn on, never off", async () => {
+    if (!shared || !client) return;
+    const userId = `core-personal-unbilled-${crypto.randomUUID()}`;
+    const subjectId = `user:${userId}`;
+    const access = await ensureManagedAccessForUser(client.db, {
+      userId,
+      email: `${userId}@example.test`,
+      name: "Personal unbilled",
+    });
+    const accountId = access.defaultAccountId!;
+    const change = (usageAllowancesEnabled: boolean, mode: "ignore" | "list_price") =>
+      updateOrganizationPrivacySettings(
+        { db: client!.db, settings: { ...testSettings(), usageAllowancesEnabled } },
+        {
+          organizationId: accountId,
+          actorSubjectId: subjectId,
+          request: { personalWorkspaceUnbilledUsage: mode },
+        },
+      );
+
+    expect(
+      await getOrganizationPrivacySettings({ db: client.db, settings: testSettings() }, accountId),
+    ).toMatchObject({ personalWorkspaceUnbilledUsage: "ignore" });
+    await expect(change(false, "list_price")).rejects.toBeInstanceOf(
+      OrganizationPrivacyLockedError,
+    );
+    expect(await change(true, "list_price")).toMatchObject({
+      personalWorkspaceUnbilledUsage: "list_price",
+      personalWorkspaceMonthlyCredits: null,
+    });
+    expect(await change(false, "ignore")).toMatchObject({
+      personalWorkspaceUnbilledUsage: "ignore",
+    });
+  }, 180_000);
+
   test("serves personal-resource discovery for a receipt-less organization; unknown authorities deny", async () => {
     if (!shared || !client) return;
     const userId = `core-personal-discovery-inactive-${crypto.randomUUID()}`;

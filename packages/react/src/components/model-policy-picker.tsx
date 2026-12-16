@@ -1,5 +1,6 @@
 import { ClaudeMark } from "./claude-mark";
 import { GrokMark } from "./grok-mark";
+import { GeminiMark } from "./gemini-mark";
 import { ChatGptMark, ModelMark, modelHasMark } from "./model-mark";
 import { modelDisplayName, modelLogoUrl } from "@opengeni/sdk/model-display";
 import type { ClientModel, LatencyMode, ReasoningEffort } from "@opengeni/sdk";
@@ -116,6 +117,7 @@ export type ModelPolicyPickerProps = {
   connectModelsHref?: string | undefined;
   /** The deployment offers Claude subscriptions; the connect panel lists Claude too. */
   claudeSubscriptionAvailable?: boolean | undefined;
+  antigravitySubscriptionAvailable?: boolean | undefined;
   /** Classes for the portalled menu surface. Prefer --og-* tokens for theming. */
   contentClassName?: string | undefined;
   /** Inline styles for the portalled menu, applied after inherited --og-* tokens. */
@@ -181,6 +183,7 @@ export function BillingClassMark(props: {
     external: t("modelPolicyPicker.externalProvider"),
     codex_subscription: t("modelPolicyPicker.codex"),
     supergrok_subscription: "SuperGrok",
+    antigravity_subscription: "Google Antigravity (Gemini)",
     claude_subscription: t("modelPolicyPicker.claude"),
     byok: t("modelPolicyPicker.apiKey"),
     organization_byok: t("modelPolicyPicker.apiKey"),
@@ -214,6 +217,8 @@ export function BillingClassMark(props: {
         <ClaudeMark className={mark} />
       ) : props.billingClass === "supergrok_subscription" ? (
         <GrokMark className={mark} />
+      ) : props.billingClass === "antigravity_subscription" ? (
+        <GeminiMark className={mark} />
       ) : (
         <KeyRoundIcon className={mark} aria-hidden />
       )}
@@ -298,6 +303,7 @@ const BRANDED_BILLING_CLASSES: ReadonlySet<PickerBillingClass> = new Set([
   "codex_subscription",
   "claude_subscription",
   "supergrok_subscription",
+  "antigravity_subscription",
 ]);
 
 export function effectiveRows(

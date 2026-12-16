@@ -716,6 +716,9 @@ export type { SubscriptionCoreProvider } from "./subscription-core/provider";
 export { buildSubscriptionCoreTurnTokenResolver } from "./subscription-core/turn-token-resolver";
 export * from "./subscription-core-xai-adapter";
 export * from "./subscription-core-xai";
+export * from "./subscription-core-antigravity";
+export * from "./subscription-core-antigravity-adapter";
+export * from "./subscription-core-antigravity-oauth";
 // Claude usage, readiness and admission on the core (design 5.3, Claude
 // track C2a); every caller reads the Claude provider route first.
 export * from "./subscription-core-claude-usage";
@@ -28755,6 +28758,38 @@ const SUBSCRIPTION_CORE_WAIT_VOCABULARY: {
     // reported, and Claude's usage read ends the stored exhaustion and model
     // cooldowns then, so its waiter rechecks on the bounded backoff.
     recheckBeforeReset: true,
+  },
+  antigravity: {
+    label: "Antigravity",
+    waitingEventType: "turn.capacity_waiting",
+    waitingPayload: {
+      provider: "antigravity-subscription",
+      recovery: "provider_capacity",
+      retryable: true,
+    },
+    statusReason: "antigravity_capacity",
+    closeToolsReason: "antigravity_capacity_wait",
+    resumedEvent: (waiter) => ({
+      type: "turn.recovery.requested",
+      payload: {
+        reason: "antigravity_capacity_available",
+        provider: "antigravity-subscription",
+        waiterId: waiter.waiterId,
+        generation: waiter.generation,
+        wakeRevision: waiter.wakeRevision,
+      },
+    }),
+    supersededEvent: (waiter, reason) => ({
+      type: "turn.superseded",
+      payload: {
+        provider: "antigravity-subscription",
+        waiterId: waiter.waiterId,
+        generation: waiter.generation,
+        reason,
+      },
+    }),
+    cancelledBy: "antigravity_capacity_reconcile",
+    recheckBeforeReset: false,
   },
   api_key: {
     label: "API key",
@@ -67799,6 +67834,7 @@ export async function summarizeQueuedTurnsByHold(
  * waiter, in the order {@link summarizeTurnHolds} reports subscription waits.
  */
 export const CAPACITY_WAITING_TURN_PROVIDERS = [
+  "antigravity",
   "claude",
   "codex",
   "xai",
@@ -92596,7 +92632,7 @@ export type SessionWorkPeek =
   | {
       kind: "capacity-wait";
       ref: {
-        provider?: "codex" | "xai" | "claude" | "api_key";
+        provider?: "codex" | "xai" | "claude" | "antigravity" | "api_key";
         waiterId: string;
         generation: number;
         nextCheckAt: string;
@@ -97632,6 +97668,13 @@ export type ApplySessionTurnSettlementInput = {
   };
   /** In-flight calls with call-scoped proof that their command never started. */
   notStartedToolCallIds?: readonly string[];
+  /**
+   * The verbatim `reply` of the `wait_for_input` call that ended this turn,
+   * whoever started it. Not stored: `turn.completed` keeps its own `reply`
+   * rule. A live voice call relays it as the turn's answer (see
+   * `projectSessionRealtimeDelegationTerminalInTransaction`).
+   */
+  inputWaitReply?: string | null;
 };
 
 export type ApplySessionTurnSettlementResult =
@@ -99171,6 +99214,7 @@ export async function applySessionTurnSettlement(
                   },
             },
             retainedOutputEvidence: terminalInput?.retainedOutputEvidence,
+            inputWaitReply: input.inputWaitReply ?? null,
             now,
           },
         );

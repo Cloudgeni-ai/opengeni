@@ -1363,6 +1363,18 @@ name, and `recordedByYou`, true when it is the person the agent acts for), the
 newer save answers `notes_changed`. The meeting page shows notes an agent's
 chat saved as "Written by an agent".
 
+`meeting_read` shows at most 20,000 characters of the notes and of the
+notepad; longer ones end with a mark such as `[… 4,312 more characters not
+shown; pass notesFrom 20000 to read on]`, and `notesFrom` or `notepadFrom`
+reads only that note from the given character (the notes with their
+`revision`). So an agent never has to save notes it couldn't read in full,
+`meeting_notes_save` takes either `notes`, the complete text, or `edits`:
+exact changes `{ oldText, newText }`, each applied in order to the notes as
+the ones before left them. Every `oldText` must occur exactly once, or
+nothing is saved (`edit_not_found`, `edit_ambiguous`); the rest of the notes,
+read or not, stays as it was. Edits check `expectedRevision` like a whole
+save, so someone's save in between still wins.
+
 Both `meetings_search` and `meeting_read` name who recorded each meeting as
 `recordedBy`, the way the conversation's workspace names that person
 (`readWorkspacePeople`): the name on their account, or for a product's
@@ -1419,6 +1431,29 @@ workspace. A meeting shared here to read answers `read_only`, and the
 meeting-summary chat answers `not_allowed`. Deleting, re-transcribing,
 switching versions, the notepad, remembering voices and retention stay on the
 page.
+
+`meeting_update` also takes `corrections` for misheard words, with
+`transcriptVersion`, the version number `meeting_read` showed. Each correction
+names a line the way a reader sees it: `at`, the line's stamp such as `12:31`,
+`words` exactly as the line reads now (corrections included) and the
+`correction`. A line is a segment with words and the same speaker's segments
+after it, so a stamp also finds a line that a part boundary of `meeting_read`
+split. The words must occur exactly once across the lines starting in that
+second, and within one stored segment; the correction then changes that
+segment's text through the same per-segment edit as `PATCH …/segments`, so
+the speaker, the timing, the notes and every other segment stay as they were,
+and correcting the words back removes the correction. They apply to the
+current version only. Nothing is saved, and the call says why with the lines
+as they read now, when the current version is no longer `transcriptVersion`
+(`version_changed`), no line starts at `at` (`line_not_found`, with the lines
+near it), the words are not there, for example because someone corrected
+them since (`words_not_found`), are there more than once (`words_ambiguous`),
+run across two segments (`words_span_segments`, with the segments' texts as
+`parts`), or would leave a segment empty (`segment_emptied`). A call's
+corrections, name, sharing and speakers are saved together or not at all.
+Like the page's corrections, they are not carried into a version made by
+transcribing again, and they emit no event. `meeting_read` and
+`meetings_search` read corrected words.
 
 ### Mentions in the notes
 

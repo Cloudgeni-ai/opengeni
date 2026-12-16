@@ -5336,6 +5336,11 @@ export const organizationPrivacyPreferences = pgTable("organization_privacy_pref
   personalWorkspaceMonthlyCredits: bigint("personal_workspace_monthly_credits", {
     mode: "number",
   }),
+  // How usage that spends no credits counts there (2027): "list_price" counts
+  // it at list price, null or "ignore" counts only credits.
+  personalWorkspaceUnbilledUsage: text("personal_workspace_unbilled_usage").$type<
+    "ignore" | "list_price"
+  >(),
   updatedBySubjectId: text("updated_by_subject_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

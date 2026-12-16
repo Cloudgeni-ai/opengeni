@@ -318,6 +318,15 @@ export const workspaceAccessLevels: ReadonlyArray<WorkspaceAccessLevelDefinition
   },
 ];
 
+/** Google sign-in returns to the managed browser session of the person connecting it. */
+export function canConnectAntigravity(context: AccessContext | null, workspaceId: string): boolean {
+  return (
+    context?.mode === "managed" &&
+    isSignedInPerson(context, workspaceId) &&
+    hasWorkspacePermission(context, workspaceId, "connections:write")
+  );
+}
+
 export function hasWorkspacePermission(
   context: AccessContext | null,
   workspaceId: string,

@@ -45,6 +45,7 @@ const PLAN_PROVIDERS: Readonly<Record<string, string>> = {
   codex: "Codex",
   claude: "Claude",
   xai: "SuperGrok",
+  antigravity: "Google Antigravity (Gemini)",
 };
 
 /**
@@ -372,7 +373,16 @@ export function MyThings({ client, workspaceId }: { client: MyThingsClient; work
         );
         if (resources.length === 0) return null;
         return (
-          <Section key={group.kind} title={group.title} description={group.description}>
+          <Section
+            key={group.kind}
+            title={group.title}
+            description={
+              group.kind === "subscription_connection" &&
+              resources.some((resource) => resource.provider === "antigravity")
+                ? "Your personal subscriptions pay for your own messages."
+                : group.description
+            }
+          >
             {resources.map((resource) => (
               <MyThingRow
                 key={resource.resourceId}

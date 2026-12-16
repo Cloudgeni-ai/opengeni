@@ -362,6 +362,18 @@ describe("resolved default in the composer and after a credit purchase", () => {
   const rows = (models: WorkspaceModelCatalogModel[]) =>
     sortPickerRows(projectPickerRows(t, models));
 
+  test("a draft using Antigravity does not switch to credits on disconnect", () => {
+    const models = [CREDITS_FIRST, CREDITS_SECOND];
+    expect(
+      composerFallbackModel({
+        selectedModel: "antigravity/gemini-3.1-pro",
+        models,
+        rows: rows(models),
+        defaultSelection: { model: "credits-second", reasoningEffort: "high", source: "credits" },
+      }),
+    ).toBeNull();
+  });
+
   test("the composer fallback takes the server-resolved default first", () => {
     const models = [FREE_DEFAULT, CREDITS_FIRST, CREDITS_SECOND];
     expect(
