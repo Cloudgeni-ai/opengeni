@@ -1906,6 +1906,69 @@ export function recordSandboxDeadlineRotationsRequested(
   });
 }
 
+export type SandboxArchiveRetirementOutcome =
+  | "quarantined"
+  | "deleted"
+  | "delete_failed"
+  | "released_referenced"
+  | "referenced_while_deleting"
+  | "unsupported"
+  | "unavailable";
+
+/**
+ * Workspace archive retirement by fixed outcome. `released_referenced` and
+ * `referenced_while_deleting` count quarantined keys that became referenced
+ * again; they are expected to stay at zero.
+ */
+export function recordSandboxArchiveRetirementOutcome(
+  observability: Observability,
+  outcome: SandboxArchiveRetirementOutcome,
+  count = 1,
+): void {
+  if (count <= 0) return;
+  observability.incrementCounter({
+    name: "opengeni_sandbox_archive_retirement_operations_total",
+    help: "Workspace archive retirement operations by fixed outcome; released_referenced and referenced_while_deleting are safety signals expected to stay at zero.",
+    labels: { outcome },
+    amount: count,
+  });
+}
+
+/** The retirement ledger's totals by state, and what enforce would delete now. */
+export function recordSandboxArchiveRetirementGauges(
+  observability: Observability,
+  summary: {
+    states: Partial<Record<string, { objects: number; bytes: number }>>;
+    deletableNow: { objects: number; bytes: number };
+  },
+): void {
+  for (const state of ["quarantined", "deleting", "deleted", "delete_failed"] as const) {
+    const totals = summary.states[state];
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_retirement_objects",
+      help: "Workspace archive objects in the retirement ledger by state.",
+      labels: { state },
+      value: nonnegativeFinite(totals?.objects ?? 0),
+    });
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_retirement_bytes",
+      help: "Bytes of workspace archive objects in the retirement ledger by state.",
+      labels: { state },
+      value: nonnegativeFinite(totals?.bytes ?? 0),
+    });
+  }
+  observability.setGauge({
+    name: "opengeni_sandbox_archive_retirement_deletable_objects",
+    help: "Quarantined workspace archive objects whose quarantine has ended: what enforce mode would delete now.",
+    value: nonnegativeFinite(summary.deletableNow.objects),
+  });
+  observability.setGauge({
+    name: "opengeni_sandbox_archive_retirement_deletable_bytes",
+    help: "Bytes of quarantined workspace archive objects whose quarantine has ended.",
+    value: nonnegativeFinite(summary.deletableNow.bytes),
+  });
+}
+
 /** Fixed outcomes of legacy retained-command containment: per-candidate
  * enrollment inspection, then the enrolled drain's exact cold commit. */
 export const SANDBOX_COMMAND_CONTAINMENT_OUTCOMES = [

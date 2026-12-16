@@ -4420,6 +4420,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "session_message_search_texts",
     "session_content_blobs",
     "workspace_content_blobs",
+    "sandbox_session_envelopes",
+    "audit_events",
     "session_events",
     "session_attempt_model_context_snapshots",
     "session_attempt_tool_catalogs",
@@ -4459,6 +4461,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "native_push_deliveries",
     "session_content_collections",
     "workspace_content_collections",
+    "sandbox_archive_retirements",
     "modal_inventory_read_capabilities",
     "inbox_items",
     "organization_tenancy_inventory_capabilities",
@@ -4613,6 +4616,12 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "organization_large_compute_boxes_v1(uuid, uuid)",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
+      "observe_sandbox_archive_objects_v1(jsonb, bigint)",
+      "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
+      "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
+      "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
+      "prune_sandbox_archive_retirements_v1(bigint, integer)",
+      "sandbox_archive_retirement_summary_v1(bigint, integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4633,6 +4642,12 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
+      "observe_sandbox_archive_objects_v1(jsonb, bigint)",
+      "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
+      "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
+      "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
+      "prune_sandbox_archive_retirements_v1(bigint, integer)",
+      "sandbox_archive_retirement_summary_v1(bigint, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4728,6 +4743,12 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "organization_large_compute_boxes_v1(uuid, uuid)",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
+      "observe_sandbox_archive_objects_v1(jsonb, bigint)",
+      "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
+      "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
+      "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
+      "prune_sandbox_archive_retirements_v1(bigint, integer)",
+      "sandbox_archive_retirement_summary_v1(bigint, integer)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
