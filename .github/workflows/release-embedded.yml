@@ -690,8 +690,15 @@ jobs:
         if: steps.package-plan.outputs.needs_publish == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          # Bundles npm 11.21.3: trusted publishing needs npm 11.5.1+.
+          node-version: "24.24.0"
           registry-url: https://registry.npmjs.org
+
+      # npm trusted publishing (GitHub OIDC); no npm token exists. Fails before
+      # waiting or writing when any package does not trust this workflow.
+      - name: Check npm trusted publishing
+        if: steps.package-plan.outputs.needs_publish == 'true'
+        run: bun .release/controller/scripts/npm-trusted-publishing.ts preflight --workflow release-embedded.yml --root "$GITHUB_WORKSPACE"
 
       # npm can acknowledge a write minutes before it moves latest. Wait until
       # no earlier write to these packages is still settling.
@@ -731,7 +738,6 @@ jobs:
           publish: bun run release:publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
           OPENGENI_CLI_PUBLISH_RECEIPT: ${{ runner.temp }}/opengeni-cli-publication.json

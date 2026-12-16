@@ -19,6 +19,7 @@ import libnpmpublish from "libnpmpublish";
 import { admitCanarySource, canaryGit, verifyCanaryController } from "./canary-source-admission";
 import { signCanarySource, type SuppliedCanaryProvenance } from "./canary-source-provenance";
 import { isNpmDefinitiveRefusalText, isNpmVersionConflictText } from "./npm-publish-outcome";
+import { NpmTrustedPublishingSession } from "./npm-trusted-publishing";
 
 import {
   boundedCanaryBody,
@@ -299,7 +300,8 @@ export function verifyCanarySourceBinding(
     !env.GITHUB_RUN_ATTEMPT ||
     !env.ACTIONS_ID_TOKEN_REQUEST_URL ||
     !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ||
-    !env.NODE_AUTH_TOKEN ||
+    // npm writes use trusted publishing (GitHub OIDC); no long-lived token may be present.
+    env.NODE_AUTH_TOKEN !== undefined ||
     !env.GITHUB_OUTPUT
   ) {
     throw new Error("Canary source, workflow, registry auth, and provenance identity must agree");
@@ -806,10 +808,13 @@ export type CanaryWriteRetryOptions = {
   log?: (line: string) => void;
 };
 
+/** A registry write credential, or a source of short-lived per-package credentials. */
+export type CanaryWriteToken = string | ((packageName: string) => Promise<string>);
+
 export async function publishPreparedCanaries(
   packages: readonly FrozenCanaryArtifact[],
   custody: CanaryCustody,
-  token: string,
+  token: CanaryWriteToken,
   read: typeof readRegistryPackage = readRegistryPackage,
   publish: typeof libnpmpublish.publish = libnpmpublish.publish,
   timeoutMs = 120_000,
@@ -896,7 +901,7 @@ async function writeCanary(
   intent: unknown,
   context: {
     custody: CanaryCustody;
-    token: string;
+    token: CanaryWriteToken;
     read: typeof readRegistryPackage;
     publish: typeof libnpmpublish.publish;
     timeoutMs: number;
@@ -955,12 +960,21 @@ async function writeCanary(
       custody.record("WRITE_RETRY", { ...binding, intent, attempt });
     }
     let acknowledgement: Awaited<ReturnType<typeof publishCanaryArtifact>>;
+    let token: string;
+    try {
+      token = typeof context.token === "string" ? context.token : await context.token(pkg.name);
+    } catch (error) {
+      // Nothing of this attempt was sent, but an earlier attempt may have reached npm.
+      // eslint-disable-next-line preserve-caught-error
+      if (writes > 0) throw unknown("its registry credential could not be renewed for a resend");
+      throw error;
+    }
     writes++;
     try {
       acknowledgement = await publishCanaryArtifact(
         pkg.manifest,
         pkg.packed,
-        context.token,
+        token,
         context.publish,
         registry,
         context.timeoutMs,
@@ -1491,11 +1505,15 @@ export async function main(): Promise<void> {
     }
     const frozen = freezeCanaryCohort(prepared, custody);
     canarySitePins(frozen);
+    // Every package must accept this workflow as a trusted publisher before
+    // the first write; a partial cohort is worse than none.
+    const npmCredentials = new NpmTrustedPublishingSession();
+    await npmCredentials.verify(frozen.map((pkg) => pkg.name));
     phase = "publication";
     await publishPreparedCanaries(
       frozen,
       custody,
-      process.env.NODE_AUTH_TOKEN!,
+      (name) => npmCredentials.token(name),
       readRegistryPackage,
       libnpmpublish.publish,
       undefined,
