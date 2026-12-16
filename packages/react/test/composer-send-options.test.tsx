@@ -251,6 +251,47 @@ describe("send(text, { modelContext })", () => {
       await hook.unmount();
     }
   });
+
+  test("the person's annotations in the box go with it, and an unfinished one blocks it", async () => {
+    const server = recordingServer();
+    const hook = await mount(server);
+    const source = {
+      kind: "user_message" as const,
+      eventId: crypto.randomUUID(),
+      eventType: "user.message" as const,
+      sequence: 1,
+      turnId: null,
+      startOffset: 0,
+      endOffset: 5,
+      contextBefore: "",
+      contextAfter: " world",
+    };
+    const finished = { id: crypto.randomUUID(), source, quote: "hello", note: "Check this." };
+    const unfinished = { id: crypto.randomUUID(), source, quote: "world", note: "" };
+    try {
+      await actRun(() => hook.result.current.setValue("my own draft"));
+      await actRun(() => hook.result.current.addAnnotation?.(finished));
+      expect(
+        await actRun(() => hook.result.current.send("Ship A-1", { modelContext: "picked: A-1" })),
+      ).toBe(true);
+      await flush(50);
+      expect(server.sent.map((input) => [input.text, input.annotations])).toEqual([
+        ["Ship A-1", [finished]],
+      ]);
+      // The box keeps its draft and its annotation.
+      expect(hook.result.current.value).toBe("my own draft");
+      expect(hook.result.current.annotations).toEqual([finished]);
+
+      await actRun(() => hook.result.current.addAnnotation?.(unfinished));
+      expect(
+        await actRun(() => hook.result.current.send("Ship A-2", { modelContext: "picked: A-2" })),
+      ).toBe(false);
+      await flush(50);
+      expect(server.sent).toHaveLength(1);
+    } finally {
+      await hook.unmount();
+    }
+  });
 });
 
 describe("useConversationSend", () => {
