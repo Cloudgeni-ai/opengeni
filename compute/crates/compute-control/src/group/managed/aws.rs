@@ -8,7 +8,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+#[derive(Clone)]
 pub(super) struct Aws {
+    claims: std::sync::Arc<dyn crate::store::SlotClaims>,
     http: Client,
     region: String,
     name: String,
@@ -112,7 +114,11 @@ fn only_a_complete_protected_group_can_supply_members() {
 }
 
 impl Aws {
-    pub(super) fn new(http: Client, path: &str) -> Result<Self> {
+    pub(super) fn new(
+        http: Client,
+        path: &str,
+        claims: std::sync::Arc<dyn crate::store::SlotClaims>,
+    ) -> Result<Self> {
         let (region, name) = path.split_once('/').context("expected REGION/ASG")?;
         ensure!(
             !region.is_empty()
@@ -127,6 +133,7 @@ impl Aws {
             .with_region(region)
             .build()?;
         Ok(Self {
+            claims,
             http,
             region: region.into(),
             name: name.into(),
@@ -248,6 +255,85 @@ impl Aws {
         );
         Ok(id)
     }
+    async fn terminate(&self, vm: &Member) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Termination {
+            #[serde(rename = "TerminateInstanceInAutoScalingGroupResult")]
+            result: Submitted,
+        }
+        #[derive(Deserialize)]
+        struct Submitted {
+            #[serde(rename = "Activity")]
+            activity: Activity,
+        }
+        let id = self.check(vm).await?;
+        ensure!(
+            self.claims.claim_slot(id, &vm.name, "delete").await?,
+            "instance not empty and drained or already being removed"
+        );
+        // The ASG can still say InService after accepting termination.
+        // Leave ambiguous dispatches interlocked across leader turnover.
+        let body = form_urlencoded::Serializer::new(String::new())
+            .append_pair("Action", "TerminateInstanceInAutoScalingGroup")
+            .append_pair("Version", "2011-01-01")
+            .append_pair("InstanceId", id)
+            .append_pair("ShouldDecrementDesiredCapacity", "true")
+            .finish();
+        let response = self.signed("autoscaling", None, body).await?;
+        let status = response.status();
+        let text = response.text().await?;
+        if !status.is_success() {
+            if (status.is_client_error() && status != reqwest::StatusCode::REQUEST_TIMEOUT)
+                || text.contains("<Code>ResourceContention</Code>")
+            {
+                self.claims.release_slot(id, &vm.name).await?;
+            }
+            anyhow::bail!("ASG termination returned {status}");
+        }
+        let activity = quick_xml::de::from_str::<Termination>(&text)?
+            .result
+            .activity;
+        self.claims
+            .accept_delete(id, &vm.name, Some(&activity.id))
+            .await?;
+        Ok(())
+    }
+
+    async fn failed(&self, operation: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct ActivitiesResponse {
+            #[serde(rename = "DescribeScalingActivitiesResult")]
+            result: Listed,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            #[serde(rename = "Activities")]
+            activities: Activities,
+        }
+        #[derive(Deserialize)]
+        struct Activities {
+            #[serde(default)]
+            member: Vec<Activity>,
+        }
+        let text = self
+            .query(
+                "autoscaling",
+                "DescribeScalingActivities",
+                &[
+                    ("AutoScalingGroupName", &self.name),
+                    ("ActivityIds.member.1", operation),
+                ],
+            )
+            .await?;
+        let response: ActivitiesResponse = quick_xml::de::from_str(&text)?;
+        Ok(response
+            .result
+            .activities
+            .member
+            .iter()
+            .any(|a| a.id == operation && matches!(a.status.as_str(), "Failed" | "Cancelled")))
+    }
+
     async fn states(&self, ids: &[&str]) -> Result<std::collections::HashMap<String, String>> {
         #[derive(Deserialize)]
         struct Reservations {
@@ -292,12 +378,17 @@ impl Aws {
     }
 }
 
-#[tokio::test]
-async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_loss() {
-    use axum::{Router, http::HeaderMap, routing::post};
-    use object_store::{StaticCredentialProvider, aws::AwsCredential};
-    use std::sync::{Arc, Mutex};
-    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from([
+#[derive(Deserialize)]
+struct Activity {
+    #[serde(rename = "ActivityId")]
+    id: String,
+    #[serde(default, rename = "StatusCode")]
+    status: String,
+}
+
+#[cfg(test)]
+fn lifecycle_replies() -> std::collections::VecDeque<(&'static str, &'static str)> {
+    std::collections::VecDeque::from([
         ("DescribeAutoScalingGroups", ASG),
         (
             "DescribeInstances",
@@ -309,7 +400,19 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
         ("DescribeAutoScalingGroups", ASG),
         ("StartInstances", ""),
         ("DescribeAutoScalingGroups", ASG),
-        ("TerminateInstanceInAutoScalingGroup", ""),
+        (
+            "TerminateInstanceInAutoScalingGroup",
+            "<response><TerminateInstanceInAutoScalingGroupResult><Activity><ActivityId>op1</ActivityId></Activity></TerminateInstanceInAutoScalingGroupResult></response>",
+        ),
+        ("DescribeAutoScalingGroups", ASG),
+        (
+            "DescribeInstances",
+            "<response><reservationSet><item><instancesSet><item><instanceId>i-0123456789abcdef0</instanceId><instanceState><name>running</name></instanceState></item></instancesSet></item></reservationSet></response>",
+        ),
+        (
+            "DescribeScalingActivities",
+            "<response><DescribeScalingActivitiesResult><Activities><member><ActivityId>op1</ActivityId><StatusCode>InProgress</StatusCode></member></Activities></DescribeScalingActivitiesResult></response>",
+        ),
         (
             "DescribeInstances",
             "<response><reservationSet/></response>",
@@ -328,7 +431,16 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
             "<response><reservationSet><item><instancesSet><item><instanceId>i-0123456789abcdef0</instanceId><instanceState><name>terminated</name></instanceState></item></instancesSet></item></reservationSet></response>",
         ),
         ("DescribeAutoScalingGroups", ASG),
-    ])));
+    ])
+}
+
+#[tokio::test]
+async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_loss() {
+    use crate::store::{MemoryStore, SlotClaims, Store};
+    use axum::{Router, http::HeaderMap, routing::post};
+    use object_store::{StaticCredentialProvider, aws::AwsCredential};
+    use std::sync::{Arc, Mutex};
+    let replies = Arc::new(Mutex::new(lifecycle_replies()));
     let queue = replies.clone();
     let app = Router::new().route(
         "/",
@@ -351,6 +463,10 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
             assert_eq!(params["Action"], action);
             match action {
                 "SetDesiredCapacity" => assert_eq!(params["DesiredCapacity"], "2"),
+                "DescribeScalingActivities" => {
+                    assert_eq!(params["ActivityIds.member.1"], "op1");
+                    assert_eq!(params["AutoScalingGroupName"], "fleet");
+                }
                 "StopInstances" | "StartInstances" => {
                     assert_eq!(params["InstanceId.1"], "i-0123456789abcdef0");
                 }
@@ -364,7 +480,9 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let store = Arc::new(MemoryStore::default());
     let aws = Aws {
+        claims: store.clone(),
         http: Client::new(),
         region: "eu-west-1".into(),
         name: "fleet".into(),
@@ -381,9 +499,14 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
     aws.grow(2).await.unwrap();
     aws.power(&vm, false).await.unwrap();
     aws.power(&vm, true).await.unwrap();
+    let host = super::drained(&store, &vm.name).await;
     aws.remove(&vm).await.unwrap();
+    let successor = aws.clone();
+    assert!(successor.members().await.unwrap()[0].leaving);
+    assert!(!store.take_back_slow(host, 2).await.unwrap());
     assert!(!aws.gone(&vm.name).await.unwrap());
     assert!(aws.gone(&vm.name).await.unwrap());
+    assert_eq!(store.deletions().await.unwrap().len(), 0);
     assert!(aws.gone(&vm.name).await.unwrap());
     vm.name = "aws-i-11111111111111111".into();
     assert!(aws.remove(&vm).await.is_err());
@@ -403,7 +526,7 @@ impl Provider for Aws {
             .map(|vm| vm.instance_id.as_str())
             .collect::<Vec<_>>();
         let states = self.states(&ids).await?;
-        instances
+        let mut members = instances
             .into_iter()
             .map(|vm| {
                 let name = format!("aws-{}", vm.instance_id);
@@ -422,7 +545,18 @@ impl Provider for Aws {
                     leaving: vm.lifecycle_state.starts_with("Terminating"),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        for deletion in self.claims.deletions().await? {
+            if let Some(vm) = members.iter_mut().find(|vm| vm.name == deletion.host) {
+                vm.leaving = true;
+                if let Some(op) = deletion.operation
+                    && self.failed(&op).await.unwrap_or(false)
+                {
+                    self.claims.failed_delete(&vm.name, &op).await?;
+                }
+            }
+        }
+        Ok(members)
     }
     async fn grow(&self, to: u32) -> Result<()> {
         self.query(
@@ -437,17 +571,9 @@ impl Provider for Aws {
         Ok(())
     }
     async fn remove(&self, vm: &Member) -> Result<()> {
-        let id = self.check(vm).await?;
-        self.query(
-            "autoscaling",
-            "TerminateInstanceInAutoScalingGroup",
-            &[
-                ("InstanceId", id),
-                ("ShouldDecrementDesiredCapacity", "true"),
-            ],
-        )
-        .await?;
-        Ok(())
+        let this = self.clone();
+        let vm = vm.clone();
+        tokio::spawn(async move { this.terminate(&vm).await }).await?
     }
     async fn power(&self, vm: &Member, start: bool) -> Result<()> {
         let id = self.check(vm).await?;
@@ -465,10 +591,15 @@ impl Provider for Aws {
     }
     async fn gone(&self, name: &str) -> Result<bool> {
         let id = instance(name)?;
-        if let Some(state) = self.states(&[id]).await?.get(id) {
-            return Ok(state == "terminated");
+        let gone = if let Some(state) = self.states(&[id]).await?.get(id) {
+            state == "terminated"
+        } else {
+            self.recorded_termination(id).await?
+        };
+        if gone {
+            self.claims.release_slot(id, name).await?;
         }
-        self.recorded_termination(id).await
+        Ok(gone)
     }
     async fn run(&self, vm: &Member, script: &str) -> Result<String> {
         let id = self.check(vm).await?;

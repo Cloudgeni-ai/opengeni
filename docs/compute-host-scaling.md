@@ -95,6 +95,11 @@ Do not resume suspended replacement or balancing processes. Hosts need SSM
 Agent, IMDSv2 and an instance profile. Control uses an instance role or web
 identity for ASG, EC2 and SSM. The archive URL is `s3://BUCKET/fleet`.
 The module grants command access only to instances tagged by the named ASG.
+Control records an EC2 instance ID before requesting termination. While
+pending, that host cannot be undrained. Keep `DescribeScalingActivities`
+enabled so a failed or cancelled activity can be retried. As with Azure,
+resolve uncertain dispatches only after stopping all controllers and
+verifying the exact instance and operation in the provider.
 It also sends successful ASG termination events to the dedicated CloudWatch
 log group `/opengeni/compute/NAME/terminated` without expiry. Keep this log
 and its write permissions restricted. After EC2 stops reporting an instance,

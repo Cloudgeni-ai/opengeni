@@ -57,7 +57,7 @@ impl ManagedGroup {
             .build()?;
         let (prefix, provider): (_, Arc<dyn Provider>) = match (azure, aws) {
             (Some(path), None) => ("az", Arc::new(azure::Azure::new(http, path, claims)?)),
-            (None, Some(path)) => ("aws", Arc::new(aws::Aws::new(http, path)?)),
+            (None, Some(path)) => ("aws", Arc::new(aws::Aws::new(http, path, claims)?)),
             _ => anyhow::bail!("select one VM scale set or Auto Scaling group"),
         };
         Ok(Self {
@@ -77,6 +77,39 @@ impl ManagedGroup {
             .into_iter()
             .find(|vm| vm.name == name))
     }
+}
+
+#[cfg(test)]
+async fn drained(store: &crate::store::MemoryStore, name: &str) -> compute_fleet::HostId {
+    use crate::store::{Admission, Store};
+    use compute_protocol::fleet::{HostInfo, Register};
+    let Admission::Registered { host, .. } = store
+        .register(&Register {
+            host: None,
+            attempt: 1,
+            held: vec![],
+            capacity: compute_protocol::fleet::Capacity::default(),
+            info: HostInfo {
+                name: name.into(),
+                address: "127.0.0.1:1".into(),
+                zone: "test".into(),
+                profile: "nested".into(),
+                cpu_template: "none".into(),
+                memory_mib: 4096,
+                cpu_millis: 4000,
+                disk_mib: 4096,
+                offers: vec![],
+                boot: None,
+                keeps_memory: false,
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("host not admitted")
+    };
+    assert!(store.drain_to_remove(host, 1).await.unwrap());
+    host
 }
 
 async fn issue(provider: &dyn Provider, certificates: &Certificates, vm: &Member) -> Result<()> {

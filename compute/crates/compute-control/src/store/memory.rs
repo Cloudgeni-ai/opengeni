@@ -33,7 +33,7 @@ struct Host {
 
 #[derive(Debug, Default)]
 struct Inner {
-    slots: HashMap<u32, slots::Claim>,
+    slots: HashMap<String, slots::Claim>,
     hosts: BTreeMap<HostId, Host>,
     by_name: HashMap<String, HostId>,
     sandboxes: BTreeMap<Id, SandboxRow>,

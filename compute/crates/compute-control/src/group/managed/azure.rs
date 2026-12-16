@@ -237,7 +237,7 @@ impl Azure {
     }
 
     async fn dispatch(&self, name: &str, action: &str, script: Option<&str>) -> Result<Response> {
-        let slot = slot(name)?;
+        let slot = &slot(name)?.to_string();
         ensure!(
             self.claims.claim_slot(slot, name, action).await?,
             "VMSS slot {slot} has a pending operation"
@@ -309,7 +309,11 @@ impl Azure {
             // Require both a complete list and a fresh slot read. A
             // transient failure leaves the claim for the next refresh.
             match self.instance(&name).await {
-                Ok(None) => self.claims.release_slot(slot(&name)?, &name).await?,
+                Ok(None) => {
+                    self.claims
+                        .release_slot(&slot(&name)?.to_string(), &name)
+                        .await?;
+                }
                 Ok(Some(_)) => (),
                 Err(error) => {
                     tracing::warn!(%name,%error,"retrying VMSS deletion confirmation on next refresh");
@@ -469,37 +473,7 @@ fn command_output(result: &Value) -> Result<String> {
 mod tests {
     use super::*;
 
-    async fn drained(store: &crate::store::MemoryStore, name: &str) -> compute_fleet::HostId {
-        use crate::store::{Admission, Store};
-        use compute_protocol::fleet::{HostInfo, Register};
-        let Admission::Registered { host, .. } = store
-            .register(&Register {
-                host: None,
-                attempt: 1,
-                held: vec![],
-                capacity: compute_protocol::fleet::Capacity::default(),
-                info: HostInfo {
-                    name: name.into(),
-                    address: "127.0.0.1:1".into(),
-                    zone: "test".into(),
-                    profile: "nested".into(),
-                    cpu_template: "none".into(),
-                    memory_mib: 4096,
-                    cpu_millis: 4000,
-                    disk_mib: 4096,
-                    offers: vec![],
-                    boot: None,
-                    keeps_memory: false,
-                },
-            })
-            .await
-            .unwrap()
-        else {
-            panic!("host not admitted")
-        };
-        assert!(store.drain_to_remove(host, 1).await.unwrap());
-        host
-    }
+    use super::super::drained;
 
     #[tokio::test]
     async fn pending_delete_blocks_takeback_until_arm_reports_failure() {
@@ -600,9 +574,9 @@ mod tests {
         leader().remove(&vm).await.unwrap();
         leader().members().await.unwrap();
         assert_eq!(store.deletions().await.unwrap()[0].host, vm.name);
-        assert!(!store.claim_slot(3, "replacement", "start").await.unwrap());
+        assert!(!store.claim_slot("3", "replacement", "start").await.unwrap());
         leader().members().await.unwrap();
-        assert!(store.claim_slot(3, "replacement", "start").await.unwrap());
+        assert!(store.claim_slot("3", "replacement", "start").await.unwrap());
         server.abort();
     }
 
@@ -627,7 +601,7 @@ mod tests {
         azure.endpoint = Some(format!("http://{}", listener.local_addr().unwrap()));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         drained(&store, &old.name).await;
-        assert!(store.claim_slot(3, &old.name, "delete").await.unwrap());
+        assert!(store.claim_slot("3", &old.name, "delete").await.unwrap());
         let mut stale = [old.clone()];
         azure.reconcile_deletes(&mut stale).await.unwrap();
         assert!(stale[0].leaving);
@@ -638,7 +612,7 @@ mod tests {
         ] {
             assert!(error.to_string().contains("pending operation"));
         }
-        store.accept_delete(3, &old.name, None).await.unwrap();
+        store.accept_delete("3", &old.name, None).await.unwrap();
         azure.reconcile_deletes(&mut [vm.clone()]).await.unwrap();
         assert_eq!(store.deletions().await.unwrap().len(), 0);
         assert!(

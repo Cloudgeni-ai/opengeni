@@ -29,7 +29,7 @@ const MIGRATIONS: &[&str] = &[
 // durable job: a cancelled caller simply stops renewing its signal.
 const MIGRATION_14: &str = "
 create table if not exists compute_slot_claims (
-    slot bigint primary key,
+    slot text primary key,
     host text not null,
     action text not null,
     operation text,

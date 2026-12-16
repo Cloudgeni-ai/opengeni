@@ -3,7 +3,7 @@ use super::{LEADER_LOCK, PostgresLead, PostgresStore, Result, corrupt, database}
 
 #[async_trait::async_trait]
 impl crate::store::SlotClaims for PostgresStore {
-    async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool> {
+    async fn claim_slot(&self, slot: &str, host: &str, action: &str) -> Result<bool> {
         let statement = "insert into compute_slot_claims (slot,host,action)
                          values ($1,$2,$3) on conflict do nothing";
         let mut client = self.client().await?;
@@ -34,18 +34,18 @@ impl crate::store::SlotClaims for PostgresStore {
             }
         }
         let inserted = tx
-            .execute(statement, &[&i64::from(slot), &host, &action])
+            .execute(statement, &[&slot, &host, &action])
             .await
             .map_err(database)?;
         tx.commit().await.map_err(database)?;
         Ok(inserted == 1)
     }
-    async fn accept_delete(&self, slot: u32, host: &str, operation: Option<&str>) -> Result<()> {
+    async fn accept_delete(&self, slot: &str, host: &str, operation: Option<&str>) -> Result<()> {
         let statement = "update compute_slot_claims set action='delete_accepted', operation=$3 \
                          where slot=$1 and host=$2 and action='delete'";
         self.client()
             .await?
-            .execute(statement, &[&i64::from(slot), &host, &operation])
+            .execute(statement, &[&slot, &host, &operation])
             .await
             .map_err(database)?;
         Ok(())
@@ -79,12 +79,12 @@ impl crate::store::SlotClaims for PostgresStore {
             })
             .collect())
     }
-    async fn release_slot(&self, slot: u32, host: &str) -> Result<()> {
+    async fn release_slot(&self, slot: &str, host: &str) -> Result<()> {
         self.client()
             .await?
             .execute(
                 "delete from compute_slot_claims where slot=$1 and host=$2",
-                &[&i64::from(slot), &host],
+                &[&slot, &host],
             )
             .await
             .map_err(database)?;

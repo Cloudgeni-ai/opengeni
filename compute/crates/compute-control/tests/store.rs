@@ -2008,17 +2008,32 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     assert_eq!(stores[0].insert(&row).await.unwrap(), Write::Done);
     stores[0].request_capacity(2).await.unwrap();
     let (original, _) = registered(&stores[0], &register("original", random(), Vec::new())).await;
-    assert!(!stores[0].claim_slot(7, "original", "delete").await.unwrap());
-    assert!(stores[0].drain_to_remove(original, 1).await.unwrap());
-    assert!(stores[0].claim_slot(7, "original", "delete").await.unwrap());
     assert!(
-        !stores[1]
-            .claim_slot(7, "replacement", "powerOff")
+        !stores[0]
+            .claim_slot("7", "original", "delete")
             .await
             .unwrap()
     );
-    stores[1].release_slot(7, "replacement").await.unwrap();
-    assert!(!stores[2].claim_slot(7, "original", "delete").await.unwrap());
+    assert!(stores[0].drain_to_remove(original, 1).await.unwrap());
+    assert!(
+        stores[0]
+            .claim_slot("7", "original", "delete")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !stores[1]
+            .claim_slot("7", "replacement", "powerOff")
+            .await
+            .unwrap()
+    );
+    stores[1].release_slot("7", "replacement").await.unwrap();
+    assert!(
+        !stores[2]
+            .claim_slot("7", "original", "delete")
+            .await
+            .unwrap()
+    );
     assert!(!stores[1].deletions().await.unwrap()[0].accepted);
     assert!(
         !stores[1]
@@ -2027,7 +2042,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
             .unwrap()
     );
     stores[0]
-        .accept_delete(7, "original", Some("operation"))
+        .accept_delete("7", "original", Some("operation"))
         .await
         .unwrap();
     stores[2]
@@ -2042,11 +2057,11 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     assert!(stores[2].take_back_slow(original, 3).await.unwrap());
     assert!(
         stores[1]
-            .claim_slot(7, "replacement", "start")
+            .claim_slot("7", "replacement", "start")
             .await
             .unwrap()
     );
-    stores[1].release_slot(7, "replacement").await.unwrap();
+    stores[1].release_slot("7", "replacement").await.unwrap();
     stores[1].request_capacity(1).await.unwrap();
     assert_eq!(stores[2].capacity_floor().await.unwrap(), 2);
     drop(stores);

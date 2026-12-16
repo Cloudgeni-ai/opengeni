@@ -22,7 +22,7 @@ impl super::Inner {
 
 #[async_trait::async_trait]
 impl crate::store::SlotClaims for MemoryStore {
-    async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool> {
+    async fn claim_slot(&self, slot: &str, host: &str, action: &str) -> Result<bool> {
         let mut inner = self.lock();
         if action == "delete" {
             let Some(id) = inner.by_name.get(host) else {
@@ -37,7 +37,8 @@ impl crate::store::SlotClaims for MemoryStore {
                 return Ok(false);
             }
         }
-        if let std::collections::hash_map::Entry::Vacant(entry) = inner.slots.entry(slot) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = inner.slots.entry(slot.to_owned())
+        {
             entry.insert(Claim {
                 host: host.into(),
                 action: action.into(),
@@ -47,8 +48,8 @@ impl crate::store::SlotClaims for MemoryStore {
         }
         Ok(false)
     }
-    async fn accept_delete(&self, slot: u32, host: &str, operation: Option<&str>) -> Result<()> {
-        if let Some(claim) = self.lock().slots.get_mut(&slot)
+    async fn accept_delete(&self, slot: &str, host: &str, operation: Option<&str>) -> Result<()> {
+        if let Some(claim) = self.lock().slots.get_mut(slot)
             && claim.host == host
             && claim.action == "delete"
         {
@@ -76,10 +77,10 @@ impl crate::store::SlotClaims for MemoryStore {
             })
             .collect())
     }
-    async fn release_slot(&self, slot: u32, host: &str) -> Result<()> {
+    async fn release_slot(&self, slot: &str, host: &str) -> Result<()> {
         self.lock()
             .slots
-            .retain(|key, value| *key != slot || value.host != host);
+            .retain(|key, value| key != slot || value.host != host);
         Ok(())
     }
 }

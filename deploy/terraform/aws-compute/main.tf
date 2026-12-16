@@ -133,7 +133,7 @@ resource "aws_iam_role_policy" "control" {
   name = "${var.name}-compute"
   role = var.control_role_name
   policy = jsonencode({ Version = "2012-10-17", Statement = [
-    { Effect = "Allow", Action = ["autoscaling:DescribeAutoScalingGroups", "ec2:DescribeInstances", "ssm:GetCommandInvocation"], Resource = "*" },
+    { Effect = "Allow", Action = ["autoscaling:DescribeAutoScalingGroups", "autoscaling:DescribeScalingActivities", "ec2:DescribeInstances", "ssm:GetCommandInvocation"], Resource = "*" },
     { Effect = "Allow", Action = "logs:FilterLogEvents", Resource = "${aws_cloudwatch_log_group.terminated.arn}:*" },
     { Effect = "Allow", Action = ["autoscaling:SetDesiredCapacity", "autoscaling:TerminateInstanceInAutoScalingGroup"], Resource = aws_autoscaling_group.hosts.arn },
     { Effect = "Allow", Action = ["ec2:StartInstances", "ec2:StopInstances"], Resource = local.instance, Condition = { StringEquals = { "ec2:ResourceTag/aws:autoscaling:groupName" = var.name } } },

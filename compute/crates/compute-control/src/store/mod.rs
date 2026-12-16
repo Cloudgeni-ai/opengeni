@@ -62,11 +62,11 @@ pub struct Deletion {
 /// reusable slot. No timeout: an ambiguous write must not admit a race.
 #[async_trait::async_trait]
 pub trait SlotClaims: Send + Sync {
-    async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool>;
-    async fn accept_delete(&self, slot: u32, host: &str, operation: Option<&str>) -> Result<()>;
+    async fn claim_slot(&self, slot: &str, host: &str, action: &str) -> Result<bool>;
+    async fn accept_delete(&self, slot: &str, host: &str, operation: Option<&str>) -> Result<()>;
     async fn deletions(&self) -> Result<Vec<Deletion>>;
     async fn failed_delete(&self, host: &str, operation: &str) -> Result<()>;
-    async fn release_slot(&self, slot: u32, host: &str) -> Result<()>;
+    async fn release_slot(&self, slot: &str, host: &str) -> Result<()>;
 }
 
 /// A host's renewal count, which the leader watches, read with the boot of
