@@ -285,23 +285,37 @@ async function queueReads(tx: typeof shared.admin) {
 }
 
 /**
+ * Rows this transaction has read so far from `tables`, by sequential scans
+ * and from their indexes (index-only scans included): the work a pass did,
+ * which a loaded machine does not change.
+ */
+async function tuplesRead(tx: typeof shared.admin, tables: string[]) {
+  const [row] =
+    await tx`select coalesce(sum(pg_stat_get_xact_tuples_returned(relation)),0)::bigint as read
+    from (select oid as relation from pg_class where oid=any(${tables}::regclass[])
+      union all select indexrelid from pg_index where indrelid=any(${tables}::regclass[])) read`;
+  return Number(row!.read);
+}
+
+/**
  * One round of concurrent checks while the test holds the workspace's
  * allowance lock (the checks must not wait for it, so they finish while it
  * is held: a check that waited would hang until the lock is released), then
  * rounds of concurrent checks while a background pass runs every 150 ms, as
- * the worker's does, until the queue is empty (at most `rounds`); returns
- * each round's slowest check and the queue after it.
+ * the worker's does, until the queue is empty or `passes` passes have run
+ * (counted in passes, not rounds of checks or time: a loaded machine makes
+ * passes slower, not fewer); returns each round's slowest check and the
+ * queue after it. Fails at once if a backend waits for a lock meanwhile.
  */
-async function concurrentChecks(scope: Scope, rounds: number, readers: number) {
+async function concurrentChecks(scope: Scope, passes: number, readers: number) {
   const slowest: number[] = [];
   const pending: number[] = [];
   const queued = await pendingRows(scope.workspaceId);
   expect(queued).toBeGreaterThan(0);
   const release = await holdFence(scope);
   try {
-    // Generous for a loaded machine; the lock stays held until it ends.
-    await within(
-      10_000,
+    // A check that waited for the lock would hang until it is released.
+    await withoutWaiting(
       Promise.all(Array.from({ length: readers }, () => checkWorkspaceAllowance(app.db, scope))),
     );
     // Still under the lock, nothing has folded: the checks read the full
@@ -310,29 +324,40 @@ async function concurrentChecks(scope: Scope, rounds: number, readers: number) {
   } finally {
     await release();
   }
-  const state = { done: false };
-  const passes = (async () => {
+  const state = { done: false, passes: 0 };
+  const background = (async () => {
     while (!state.done) {
       await maintainWorkspaceAllowances(app.db, { limit: 100 });
+      state.passes += 1;
       await Bun.sleep(150);
     }
   })();
   try {
-    for (let round = 0; round < rounds; round += 1) {
-      const times = await Promise.all(
-        Array.from({ length: readers }, async () => {
-          const started = performance.now();
-          await checkWorkspaceAllowance(app.db, scope);
-          return performance.now() - started;
-        }),
+    for (;;) {
+      const ran = state.passes;
+      const times = await withoutWaiting(
+        Promise.all(
+          Array.from({ length: readers }, async () => {
+            const started = performance.now();
+            await checkWorkspaceAllowance(app.db, scope);
+            return performance.now() - started;
+          }),
+        ),
       );
       slowest.push(Math.max(...times));
       pending.push(await pendingRows(scope.workspaceId));
       if (pending.at(-1) === 0) break;
+      if (ran >= passes) {
+        const [fold] = await shared.admin`select watermark::text, fold_error, fold_failed_at::text
+          from opengeni_private.usage_allowance_fold_state where workspace_id=${scope.workspaceId}`;
+        throw new Error(
+          `${ran} passes left ${pending.at(-1)} of ${queued} rows queued: ${JSON.stringify({ pending, fold })}`,
+        );
+      }
     }
   } finally {
     state.done = true;
-    await passes;
+    await background;
   }
   return { slowest, pending };
 }
@@ -440,8 +465,8 @@ async function untilWaitingOrDone(pass: Promise<unknown>, marker: string) {
   }
 }
 
-/** The slowest a check may take while the queue spans a period end or a grant expiry. */
-const CHECK_BOUND_MS = 1_000;
+/** Roster rows one cleanup pass may read per roster: a linear pass reads about 6. */
+const BOUND_PER_ROSTER = 20;
 
 /** Rejects if `work` takes longer than `ms`. */
 async function within<T>(ms: number, work: Promise<T>): Promise<T> {
@@ -454,6 +479,40 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Awaits `work`, failing as soon as another client of this database waits
+ * for a lock meanwhile: what `work` must not do while the test holds one
+ * (or holds a transaction open). Autovacuum, waits to extend a table, and
+ * object locks (including commit-time NOTIFY for maintenance's due-time
+ * wakes, 1714) don't count: no transaction holds
+ * them for allowance work, only for a moment. A loaded machine only makes
+ * `work` slower, so this has no time bound; a fixed one (10 s) failed
+ * under load on a pass folding 20,000 rows.
+ */
+async function withoutWaiting<T>(work: Promise<T>): Promise<T> {
+  const state = { settled: false };
+  void work.then(
+    () => (state.settled = true),
+    () => (state.settled = true),
+  );
+  while (!state.settled) {
+    const waiting =
+      await shared.admin`select a.pid, a.state, l.locktype, l.mode, l.relation::regclass::text as relation,
+        left(a.query, 300) as query, pg_blocking_pids(a.pid) as blockers
+      from pg_stat_activity a join pg_locks l on l.pid=a.pid and not l.granted
+      where a.datname=current_database() and a.backend_type='client backend' and a.pid<>pg_backend_pid()
+        and l.locktype in ('advisory','transactionid','tuple','relation')`;
+    if (waiting.length > 0) {
+      const blockers =
+        await shared.admin`select pid, backend_type, state, wait_event_type, wait_event, left(query, 300) as query
+        from pg_stat_activity where pid = any(${waiting.flatMap((row) => row.blockers as number[])}::int[])`;
+      throw new Error(`a backend waited for a lock: ${JSON.stringify({ waiting, blockers })}`);
+    }
+    await Bun.sleep(25);
+  }
+  return await work;
 }
 
 describe("allowance writes take no workspace-wide lock (2020)", () => {
@@ -958,7 +1017,7 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
       const [grant] = await shared.admin`select extract(epoch from expires_at)*1000 as at
       from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId}`;
       await reach(new Date(Number(grant!.at)), 200);
-      const { pending } = await concurrentChecks(scope, 40, 4);
+      const { pending } = await concurrentChecks(scope, 6, 4);
       expect(pending.at(-1)).toBe(0);
       expect(await rawUsage(scope)).toMatchObject({
         used: 40_000,
@@ -984,12 +1043,12 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
       expect(await pendingRows(scope.workspaceId)).toBe(40_001);
       const release = await holdFence(scope);
       try {
-        expect(await within(10_000, rawUsage(scope))).toMatchObject({ used: 25, includedUsed: 25 });
+        expect(await withoutWaiting(rawUsage(scope))).toMatchObject({ used: 25, includedUsed: 25 });
         expect(await pendingRows(scope.workspaceId)).toBe(40_001);
       } finally {
         await release();
       }
-      const { pending } = await concurrentChecks(scope, 40, 4);
+      const { pending } = await concurrentChecks(scope, 6, 4);
       expect(pending.at(-1)).toBe(0);
       expect(await rawUsage(scope)).toMatchObject({ used: 25, includedUsed: 25 });
       const [old] =
@@ -1022,7 +1081,7 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
         const refusal = await checkWorkspaceAllowance(tx, scope);
         expect(refusal?.code).toBe("allowance_exhausted");
         for (let pass = 0; pass < 6 && (drained.at(-1) ?? 1) > 0; pass += 1) {
-          await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+          await withoutWaiting(maintainWorkspaceAllowances(app.db, { limit: 100 }));
           drained.push(await pendingRows(scope.workspaceId));
         }
         throw rejected;
@@ -1364,6 +1423,175 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     expect(await current()).toEqual({ current: 0, held: 0 });
   });
 
+  test("a roster sweep moves on past accounts whose rosters are held and keeps their signals until they are marked", async () => {
+    // 1,500 accounts first in account order, each with a roster behind that
+    // another transaction holds, then 500 with a roster behind that nobody
+    // holds. A sweep that checked the first 1,000 signalled accounts every
+    // pass would not reach the 500 while the holds last.
+    const accounts = Array.from({ length: 2_000 }, () => crypto.randomUUID()).sort();
+    const held = accounts.slice(0, 1_500);
+    try {
+      await shared.admin.begin(async (tx) => {
+        // Rosters of workspaces that are not there: only the sweep reads them.
+        await tx`set local session_replication_role = replica`;
+        await tx`insert into opengeni_private.usage_allowance_rosters
+            (data_schema,workspace_id,account_id,revision,members)
+          select 'public',gen_random_uuid(),account,1,'{}' from unnest(${accounts}::uuid[]) account`;
+      });
+      // One membership change of each account: one signal each.
+      await shared.admin`insert into opengeni_private.usage_allowance_membership_changes
+          (data_schema,account_id,revision)
+        select 'public',account,2 from unnest(${accounts}::uuid[]) account`;
+      const state = async () => {
+        const [row] = await shared.admin`select
+            (select count(*) from opengeni_private.usage_allowance_rosters
+              where account_id=any(${held}::uuid[]) and superseded_at is null)::int as "heldBehind",
+            (select count(*) from opengeni_private.usage_allowance_roster_signals
+              where account_id=any(${held}::uuid[]))::int as "heldSignals",
+            (select count(*) from opengeni_private.usage_allowance_rosters
+              where account_id=any(${accounts}::uuid[]) and not account_id=any(${held}::uuid[])
+                and superseded_at is null)::int as "freeBehind",
+            (select count(*) from opengeni_private.usage_allowance_roster_signals
+              where account_id=any(${accounts}::uuid[]) and not account_id=any(${held}::uuid[]))::int as "freeSignals"`;
+        return row;
+      };
+      expect(await state()).toEqual({
+        heldBehind: 1_500,
+        heldSignals: 1_500,
+        freeBehind: 500,
+        freeSignals: 500,
+      });
+      const release = await hold(
+        async (tx) =>
+          await tx`select 1 from opengeni_private.usage_allowance_rosters
+            where account_id=any(${held}::uuid[]) for update`,
+      );
+      try {
+        for (let pass = 0; pass < 3; pass += 1) {
+          await restartRosterSweep();
+          await shared.admin`select maintain_usage_allowances(100, 100)`;
+        }
+        // The free accounts are marked and their signals gone; the held ones
+        // keep their signals, so they are marked once the holds end.
+        expect(await state()).toEqual({
+          heldBehind: 1_500,
+          heldSignals: 1_500,
+          freeBehind: 0,
+          freeSignals: 0,
+        });
+      } finally {
+        await release();
+      }
+      for (let pass = 0; pass < 3; pass += 1) {
+        await restartRosterSweep();
+        await shared.admin`select maintain_usage_allowances(100, 100)`;
+      }
+      expect(await state()).toEqual({
+        heldBehind: 0,
+        heldSignals: 0,
+        freeBehind: 0,
+        freeSignals: 0,
+      });
+    } finally {
+      await shared.admin`delete from opengeni_private.usage_allowance_rosters where account_id=any(${accounts}::uuid[])`;
+      await shared.admin`delete from opengeni_private.usage_allowance_roster_signals where account_id=any(${accounts}::uuid[])`;
+      await shared.admin`delete from opengeni_private.usage_allowance_membership_changes where account_id=any(${accounts}::uuid[])`;
+    }
+  });
+
+  test("a roster sweep pass reads its batch of signalled accounts, not the backlog, so a backlog drains in linear time whatever the statistics say", async () => {
+    // 20,000 accounts with a membership change and no rosters (most
+    // signals), in random order: round 23 read every signal in each pass.
+    const accounts = Array.from({ length: 20_000 }, () => crypto.randomUUID());
+    // Reads of the signals and their indexes only: the rest of the pass (its
+    // folds and the due check from 1990) is not what this test is about.
+    const tables = ["opengeni_private.usage_allowance_roster_signals"];
+    const emptied = Array.from({ length: 2_000 }, () => crypto.randomUUID());
+    const oldSnapshot = { release: () => {}, held: Promise.resolve() as Promise<unknown> };
+    try {
+      // As after a burst that a pass cleared and VACUUM then found empty: the
+      // signal table's pages are recorded as holding no rows (and stay so,
+      // with autovacuum off here), so its statistics say the backlog below
+      // is empty. Plans made from them read it by sequential scan.
+      await shared.admin`alter table opengeni_private.usage_allowance_roster_signals set (autovacuum_enabled=false)`;
+      await shared.admin`insert into opengeni_private.usage_allowance_membership_changes
+          (data_schema,account_id,revision)
+        select 'public',account,2 from unnest(${emptied}::uuid[]) account`;
+      await shared.admin`delete from opengeni_private.usage_allowance_roster_signals where account_id=any(${emptied}::uuid[])`;
+      await shared.admin`delete from opengeni_private.usage_allowance_membership_changes where account_id=any(${emptied}::uuid[])`;
+      await shared.admin`vacuum (truncate false) opengeni_private.usage_allowance_roster_signals`;
+      const [stale] =
+        await shared.admin`select reltuples::int as rows, relpages::int as pages from pg_class
+        where oid='opengeni_private.usage_allowance_roster_signals'::regclass`;
+      expect(stale!.rows).toBeLessThan(100);
+      expect(stale!.pages).toBeGreaterThanOrEqual(10);
+      await shared.admin`insert into opengeni_private.usage_allowance_membership_changes
+          (data_schema,account_id,revision)
+        select 'public',account,2 from unnest(${accounts}::uuid[]) account`;
+      // An older snapshot stays open through the drain, as a long query's
+      // would, so no scan can mark the deleted signals' index entries dead: a
+      // pass that scanned from the first account read all of this lap's.
+      const taken = Promise.withResolvers<void>();
+      const done = Promise.withResolvers<void>();
+      oldSnapshot.release = () => done.resolve();
+      oldSnapshot.held = shared.admin.begin("isolation level repeatable read", async (tx) => {
+        await tx`select 1 from opengeni_private.usage_allowance_roster_signals limit 1`;
+        taken.resolve();
+        await done.promise;
+      });
+      await Promise.race([taken.promise, oldSnapshot.held]);
+      const left = async () =>
+        (
+          await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_roster_signals
+            where account_id=any(${accounts}::uuid[])`
+        )[0]!.n;
+      const perPass: number[] = [];
+      // Start the lap at the first account. The pass that ends a lap reads
+      // the index entries of the signals deleted earlier in it (once a lap),
+      // so where another test left the cursor would otherwise decide which
+      // pass reads them.
+      await shared.admin`update opengeni_private.usage_allowance_roster_sweeps set after_account=null`;
+      for (let pass = 0; pass < 30 && (await left()) > 0; pass += 1) {
+        await restartRosterSweep();
+        perPass.push(
+          await shared.admin.begin(async (tx) => {
+            const t = tx as unknown as typeof shared.admin;
+            const settings = () =>
+              t`select current_setting('enable_seqscan') as seq, current_setting('enable_bitmapscan') as bitmap`;
+            const [original] = await settings();
+            const before = await tuplesRead(t, tables);
+            await t`select maintain_usage_allowances(100, 100)`;
+            const read = (await tuplesRead(t, tables)) - before;
+            const [restored] = await settings();
+            expect(restored).toEqual(original);
+            return read;
+          }),
+        );
+      }
+      expect(await left()).toBe(0);
+      console.info(
+        `roster sweep drain of 20,000 signals: ${perPass.length} passes, at most ${Math.max(...perPass)} signal rows read in one`,
+      );
+      // About 1,000 accounts a pass (other tests' signals may add a pass).
+      expect(perPass.length).toBeLessThanOrEqual(21);
+      // Each pass reads its 1,000 accounts' signals a few times (the window,
+      // the clearing's lookup and the delete); round 23 read every signal
+      // left in each pass; with the statistics above, a pass that planned
+      // from them read every signal left; with the snapshot, one that looked
+      // for signals from the first account read 1,000 more each pass.
+      expect(Math.max(...perPass)).toBeLessThan(8_000);
+      expect(perPass.reduce((sum, read) => sum + read, 0)).toBeLessThan(150_000);
+    } finally {
+      oldSnapshot.release();
+      await oldSnapshot.held;
+      await shared.admin`alter table opengeni_private.usage_allowance_roster_signals reset (autovacuum_enabled)`;
+      await shared.admin`delete from opengeni_private.usage_allowance_roster_signals where account_id=any(${emptied}::uuid[])`;
+      await shared.admin`delete from opengeni_private.usage_allowance_membership_changes where account_id=any(${emptied}::uuid[])`;
+      await shared.admin`delete from opengeni_private.usage_allowance_roster_signals where account_id=any(${accounts}::uuid[])`;
+      await shared.admin`delete from opengeni_private.usage_allowance_membership_changes where account_id=any(${accounts}::uuid[])`;
+    }
+  });
+
   test("a due roster sweep reads no roster without a membership change, and only the changed account's with one", async () => {
     const scope = await fixture(1_000);
     const bare: Scope = { ...scope, workspaceId: crypto.randomUUID() };
@@ -1435,15 +1663,22 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
       set revision=${rosters + 1} where account_id=${scope.accountId}`;
     const timed = async () => {
       const started = performance.now();
-      await shared.admin`select usage_allowance_prune_rosters(${scope.accountId}::uuid,${scope.workspaceId}::uuid)`;
-      return performance.now() - started;
+      const read = await shared.admin.begin(async (tx) => {
+        const t = tx as unknown as typeof shared.admin;
+        const before = await tuplesRead(t, ["opengeni_private.usage_allowance_rosters"]);
+        await t`select usage_allowance_prune_rosters(${scope.accountId}::uuid,${scope.workspaceId}::uuid)`;
+        return (await tuplesRead(t, ["opengeni_private.usage_allowance_rosters"])) - before;
+      });
+      return { ms: performance.now() - started, read };
     };
     const first = await timed();
     const again = await timed();
     console.info(
-      `roster cleanup over ${rosters} rosters: ${first.toFixed(0)} ms, then ${again.toFixed(0)} ms`,
+      `roster cleanup over ${rosters} rosters: ${first.ms.toFixed(0)} ms (${first.read} rows read), then ${again.ms.toFixed(0)} ms (${again.read})`,
     );
-    expect(Math.max(first, again)).toBeLessThan(CHECK_BOUND_MS);
+    // One linear pass: a few reads per roster (a pass per roster would read
+    // millions). Counted, not timed, so a loaded machine cannot fail it.
+    expect(Math.max(first.read, again.read)).toBeLessThan(BOUND_PER_ROSTER * rosters);
     // Every roster is younger than an hour: a debit still committing may need it.
     const [kept] =
       await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_rosters
@@ -1465,13 +1700,20 @@ describe("allowance writes take no workspace-wide lock (2020)", () => {
     await shared.admin`analyze opengeni_private.usage_allowance_pending`;
     try {
       const started = performance.now();
-      await shared.admin.begin(async (tx) => {
+      const read = await shared.admin.begin(async (tx) => {
         await tx`set local work_mem='64kB'`;
+        const t = tx as unknown as typeof shared.admin;
+        const before = await queueReads(t);
         await tx`select usage_allowance_prune_rosters(${scope.accountId}::uuid,${scope.workspaceId}::uuid)`;
+        return (await queueReads(t)) - before;
       });
       const elapsed = performance.now() - started;
-      console.info(`expired roster cleanup over a 100,000-row queue: ${elapsed.toFixed(0)} ms`);
-      expect(elapsed).toBeLessThan(CHECK_BOUND_MS);
+      console.info(
+        `expired roster cleanup over a 100,000-row queue: ${elapsed.toFixed(0)} ms, ${read} queue rows read`,
+      );
+      // The queue once (a pass per roster would read it 1,000 times). Counted,
+      // not timed, so a loaded machine cannot fail it.
+      expect(read).toBeLessThan(2 * 100_000);
       const [left] =
         await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_rosters
         where workspace_id=${scope.workspaceId}`;

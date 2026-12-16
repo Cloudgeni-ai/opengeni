@@ -349,11 +349,14 @@ COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
   'Per workspace and membership revision: the allowance members a queued debit saw (2020).';
 
 -- Per data schema: when maintenance next looks for rosters behind a
--- membership change. A pass with signals takes the row with SKIP LOCKED,
--- so passes never wait for each other or mark the same rosters.
+-- membership change, and the last signalled account the previous pass
+-- checked (NULL: start from the first). A pass with signals takes the row
+-- with SKIP LOCKED, so passes never wait for each other or mark the same
+-- rosters.
 CREATE TABLE opengeni_private.usage_allowance_roster_sweeps (
     data_schema text PRIMARY KEY,
-    next_at timestamp with time zone NOT NULL DEFAULT '-infinity'
+    next_at timestamp with time zone NOT NULL DEFAULT '-infinity',
+    after_account uuid
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_roster_sweeps IS
   'Per data schema: when the allowance roster sweep next runs (2020).';
@@ -2022,6 +2025,8 @@ DECLARE
   -- Rosters behind a membership change one pass marks, and signals it
   -- clears, at most.
   sweep_batch constant integer:=1000; sweep_marked integer; sweep_cleared integer;
+  sweep_after uuid; sweep_first uuid; sweep_accounts uuid[]; sweep_lap_end boolean;
+  sweep_seqscan text; sweep_bitmapscan text;
   roster_cutoff timestamptz;
   -- Rows one pass folds at most, so a pass after a backlog stays short and
   -- holds each workspace lock it took only briefly.
@@ -2134,19 +2139,33 @@ BEGIN
   END IF;
   -- Rosters a membership change superseded, also in workspaces that never
   -- debit again. Every membership revision change appends a signal for its
-  -- account (usage_allowance_roster_signals), so a pass reads one index
-  -- entry to see whether there is anything to check: with no signal it
+  -- account (usage_allowance_roster_signals), so a pass reads the sweep row
+  -- and one index entry to see whether there is anything to check: the
+  -- first signal after the account the previous pass checked last, else the
+  -- first signal. The signals before that account are the ones this lap
+  -- deleted; until VACUUM removes their index entries (and while an older
+  -- snapshot keeps a scan from marking them dead) a scan from the first
+  -- account steps over all of them, so only a pass that finds none after
+  -- it does (once a lap, or when idle). With no signal it
   -- takes no lock, gets no transaction ID and writes nothing, however many
   -- rosters and connections there are. With signals, it takes the sweep
   -- row (SKIP LOCKED: a pass that finds it held skips this without
-  -- waiting), marks up to sweep_batch rosters of the signalled accounts
-  -- that are behind their account's live revision, picked with SKIP
-  -- LOCKED so rosters other transactions hold are passed over and the
-  -- rest are reached in the same pass, and deletes up to sweep_batch
-  -- signals of accounts with no roster left behind. The next pass is due
-  -- at once, or a few seconds later when this one leaves signals it could
-  -- not clear: rosters other transactions hold (they end with those
-  -- transactions), or a change that committed during the pass.
+  -- waiting) and checks up to sweep_batch signalled accounts, in account
+  -- order from the one after the last account the previous pass checked
+  -- (from the first again after the last). It marks up to sweep_batch of
+  -- their rosters that are behind their account's live revision, picked
+  -- with SKIP LOCKED so rosters other transactions hold are passed over,
+  -- and deletes the signals of those accounts with no roster left behind.
+  -- The next pass moves on to the following accounts whatever this one
+  -- finished: an account with rosters held or left over a full batch keeps
+  -- its signal and comes round again on the next lap, so held rosters never
+  -- keep the others waiting and each pass reads its accounts, not the
+  -- backlog (the pass that ends a lap also steps over the index entries of
+  -- signals deleted since the lap began, once a lap). The next
+  -- pass is due at once, or a few seconds later once a pass that was not
+  -- full reached the last account and left signals it could not clear:
+  -- rosters other transactions hold (they end with those transactions), or
+  -- a change that committed during the pass.
   -- Any membership change signals, even for an account with no rosters,
   -- so a due pass inside a read-only transaction fails with 25006 at the
   -- sweep row's lock while a signal is pending, until a writable pass
@@ -2154,42 +2173,74 @@ BEGIN
   -- A roster a debit stores at a revision a change has already passed is
   -- marked by its own workspace's fold (its debit is queued in the same
   -- transaction), or by this pass if the change commits after that fold.
-  PERFORM 1 FROM opengeni_private.usage_allowance_roster_signals WHERE data_schema=v_data_schema LIMIT 1;
+  -- The signals go from none to a backlog faster than autoanalyze follows,
+  -- and a VACUUM of the emptied table records its pages as holding no rows,
+  -- so a plan made then (and kept by a pooled connection) would read the
+  -- backlog by sequential scan in every pass. A bitmap scan for the next
+  -- account also reads the entire remaining range before sorting for LIMIT 1.
+  -- Prefer ordered index scans just for the sweep; restore both settings
+  -- afterwards (neither change can outlive this call).
+  sweep_seqscan:=current_setting('enable_seqscan');
+  sweep_bitmapscan:=current_setting('enable_bitmapscan');
+  PERFORM set_config('enable_seqscan','off',true);
+  PERFORM set_config('enable_bitmapscan','off',true);
+  SELECT sweeps.after_account INTO sweep_after FROM opengeni_private.usage_allowance_roster_sweeps sweeps
+    WHERE sweeps.data_schema=v_data_schema AND sweeps.next_at<=clock_timestamp();
   IF FOUND THEN
-    PERFORM 1 FROM opengeni_private.usage_allowance_roster_sweeps
-      WHERE data_schema=v_data_schema AND next_at<=clock_timestamp();
+    PERFORM 1 FROM opengeni_private.usage_allowance_roster_signals s
+      WHERE s.data_schema=v_data_schema AND s.account_id>sweep_after LIMIT 1;
+    IF NOT FOUND THEN
+      PERFORM 1 FROM opengeni_private.usage_allowance_roster_signals s WHERE s.data_schema=v_data_schema LIMIT 1;
+    END IF;
   END IF;
   IF FOUND THEN
-    PERFORM 1 FROM opengeni_private.usage_allowance_roster_sweeps
-      WHERE data_schema=v_data_schema AND next_at<=clock_timestamp() FOR UPDATE SKIP LOCKED;
+    SELECT sweeps.after_account INTO sweep_after FROM opengeni_private.usage_allowance_roster_sweeps sweeps
+      WHERE sweeps.data_schema=v_data_schema AND sweeps.next_at<=clock_timestamp() FOR UPDATE SKIP LOCKED;
     IF FOUND THEN
+      -- The accounts this pass checks, each found by one index descent from
+      -- the one before (a DISTINCT over the range was planned as a read of
+      -- every signal without statistics), so a pass reads its accounts'
+      -- entries, not the backlog.
+      IF sweep_after IS NOT NULL THEN
+        SELECT s.account_id INTO sweep_first FROM opengeni_private.usage_allowance_roster_signals s
+          WHERE s.data_schema=v_data_schema AND s.account_id>sweep_after ORDER BY s.account_id LIMIT 1;
+      END IF;
+      IF sweep_first IS NULL THEN
+        sweep_after:=NULL;
+        SELECT s.account_id INTO sweep_first FROM opengeni_private.usage_allowance_roster_signals s
+          WHERE s.data_schema=v_data_schema ORDER BY s.account_id LIMIT 1;
+      END IF;
+      sweep_accounts:=ARRAY(WITH RECURSIVE w(account_id,n) AS (
+          SELECT sweep_first,1
+          UNION ALL
+          SELECT (SELECT s.account_id FROM opengeni_private.usage_allowance_roster_signals s
+              WHERE s.data_schema=v_data_schema AND s.account_id>w.account_id ORDER BY s.account_id LIMIT 1),w.n+1
+            FROM w WHERE w.account_id IS NOT NULL AND w.n<sweep_batch)
+        SELECT w.account_id FROM w WHERE w.account_id IS NOT NULL ORDER BY w.n);
+      sweep_lap_end:=cardinality(sweep_accounts)<sweep_batch;
       -- A revision only grows, so a roster found behind stays behind. The
-      -- signalled accounts drive the lookups (the locking subquery is never
-      -- flattened into a join) and ANY(ARRAY(...)) updates by primary key,
-      -- so a pass reads the rosters of the accounts it checks, not the
-      -- table, with or without statistics. Accounts in account order, so a
-      -- pass stops at the first sweep_batch rosters behind instead of
-      -- reading every signal first.
+      -- accounts drive the lookups (the change's LIMIT and the locking
+      -- subquery keep both from being flattened into a join that reads the
+      -- table) and ANY(ARRAY(...)) updates by primary key, so a pass reads
+      -- the changes and rosters of the accounts it checks, with or without
+      -- statistics.
       UPDATE opengeni_private.usage_allowance_rosters SET superseded_at=clock_timestamp()
         WHERE id=ANY(ARRAY(SELECT behind.id
-          FROM (SELECT DISTINCT s.account_id FROM opengeni_private.usage_allowance_roster_signals s
-            WHERE s.data_schema=v_data_schema ORDER BY s.account_id) signalled
-          JOIN opengeni_private.usage_allowance_membership_changes c
-            ON c.data_schema=v_data_schema AND c.account_id=signalled.account_id
+          FROM unnest(sweep_accounts) AS signalled(account_id)
+          CROSS JOIN LATERAL (SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
+            WHERE c.data_schema=v_data_schema AND c.account_id=signalled.account_id LIMIT 1) c
           CROSS JOIN LATERAL (SELECT r.id FROM opengeni_private.usage_allowance_rosters r
             WHERE r.data_schema=v_data_schema AND r.account_id=signalled.account_id
               AND r.superseded_at IS NULL AND r.revision<c.revision
             FOR UPDATE SKIP LOCKED) behind
           LIMIT sweep_batch));
       GET DIAGNOSTICS sweep_marked=ROW_COUNT;
-      -- Signals this statement sees; one a change commits meanwhile stays.
-      -- Each signal looks up its own account's oldest current roster (a
-      -- per-signal lookup on usage_allowance_rosters_current_idx, not an
-      -- anti-join over every roster, even when one account's rosters skew
-      -- the statistics). In account order, as the marking above, so a pass
-      -- reaches the accounts it has just cleared first: in arrival order, a
-      -- backlog of signals from accounts in random order made each pass look
-      -- up most of the rest, and a drain quadratic.
+      -- Signals of these accounts this statement sees; one a change commits
+      -- meanwhile stays. Each signal looks up its own account's oldest
+      -- current roster (a per-signal lookup on
+      -- usage_allowance_rosters_current_idx, not an anti-join over every
+      -- roster, even when one account's rosters skew the statistics), so a
+      -- signal goes only once its account has no roster left behind.
       DELETE FROM opengeni_private.usage_allowance_roster_signals
         WHERE id=ANY(ARRAY(SELECT s.id FROM opengeni_private.usage_allowance_roster_signals s
           LEFT JOIN LATERAL (SELECT true AS found FROM opengeni_private.usage_allowance_membership_changes c
@@ -2198,17 +2249,20 @@ BEGIN
                   AND r.superseded_at IS NULL AND r.revision<c.revision
               WHERE c.data_schema=v_data_schema AND c.account_id=s.account_id
               ORDER BY r.revision LIMIT 1) left_behind ON true
-          WHERE s.data_schema=v_data_schema AND left_behind.found IS NULL
-          ORDER BY s.account_id LIMIT sweep_batch));
+          WHERE s.data_schema=v_data_schema AND s.account_id=ANY(sweep_accounts) AND left_behind.found IS NULL
+          LIMIT sweep_batch));
       GET DIAGNOSTICS sweep_cleared=ROW_COUNT;
       UPDATE opengeni_private.usage_allowance_roster_sweeps SET
-        next_at=CASE WHEN sweep_marked<sweep_batch AND sweep_cleared<sweep_batch
+        after_account=CASE WHEN sweep_lap_end THEN NULL ELSE sweep_accounts[sweep_batch] END,
+        next_at=CASE WHEN sweep_marked<sweep_batch AND sweep_cleared<sweep_batch AND sweep_lap_end
             AND EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_roster_signals s
               WHERE s.data_schema=v_data_schema)
           THEN clock_timestamp()+interval '5 seconds' ELSE '-infinity' END
         WHERE data_schema=v_data_schema;
     END IF;
   END IF;
+  PERFORM set_config('enable_seqscan',sweep_seqscan,true);
+  PERFORM set_config('enable_bitmapscan',sweep_bitmapscan,true);
   -- Superseded rosters that are due in workspaces with nothing queued (a
   -- queued workspace drops them when it folds). The same fence as the fold
   -- above (row with SKIP LOCKED, then a try-lock), so a pass never waits; a

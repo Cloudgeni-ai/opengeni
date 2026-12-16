@@ -263,7 +263,7 @@ async function apply(run: Run, op: Op) {
       await foldUsageAllowances(admin, scope.workspaceId);
       return;
     case "parity":
-      if (Date.now() < run.quietUntil) await parity(run, true);
+      if (Date.now() < run.quietUntil) await parity(run, { gated: true });
       return;
   }
 }
@@ -424,7 +424,7 @@ async function usageRead(run: Run) {
  * (a loaded machine) read both sides of it: it is not compared, and the run
  * is marked `straddled`.
  */
-async function parity(run: Run, gated = false) {
+async function parity(run: Run, { gated = false }: { gated?: boolean } = {}) {
   const { accountId, workspaceId, subjectId } = run.scope;
   const inputs = [
     { action: "usage", subjectId },
@@ -497,7 +497,20 @@ async function parity(run: Run, gated = false) {
 }
 
 async function each(runs: Run[], work: (run: Run) => Promise<void>) {
-  await Promise.all(runs.map(work));
+  await Promise.all(runs.map(async (run) => await work(run)));
+}
+
+/**
+ * Every workspace's checkpoint, ungated: each one must compare. (Passed to
+ * `map` directly, `parity` once took the index as its gate, and 11 of 12
+ * workspaces skipped these checkpoints.)
+ */
+async function checkEvery(runs: Run[]) {
+  const before = runs.map((run) => run.checkpoints);
+  await each(runs, async (run) => await parity(run));
+  expect(
+    runs.map((run, index) => ({ seed: run.seed, compared: run.checkpoints - before[index]! })),
+  ).toEqual(runs.map((run) => ({ seed: run.seed, compared: 1 })));
 }
 
 /** Whether the clock is past `at`: the steps that had to precede it ran late. */
@@ -520,7 +533,7 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
  * what the abandoned workspaces queued is then folded.
  */
 async function replayScenario(scale: number) {
-  const runs = await Promise.all(SEEDS.map(workspace));
+  const runs = await Promise.all(SEEDS.map(async (seed) => await workspace(seed)));
   const abandon = async () => {
     for (const { scope } of runs) await foldUsageAllowances(shared.admin, scope.workspaceId);
     return false;
@@ -614,10 +627,10 @@ async function replayScenario(scale: number) {
     where q.workspace_id in ${shared.admin(heldOpen.map((run) => run.scope.workspaceId))}
       and q.edit_xid is distinct from s.edit_xid`;
   expect(raced!.n).toBeGreaterThanOrEqual(heldOpen.length * 2);
-  await each(runs, parity);
+  await checkEvery(runs);
   for (const run of runs) run.quietUntil = Number.POSITIVE_INFINITY;
   await play((plan) => plan.afterExpiry);
-  await each(runs, parity);
+  await checkEvery(runs);
 
   // The active window becomes an old month that ends during the next phase;
   // queued rows stay queued, so they span it.
@@ -653,7 +666,7 @@ async function replayScenario(scale: number) {
     run.boundary = Number.POSITIVE_INFINITY;
   }
   await play((plan) => plan.afterEnd);
-  await each(runs, parity);
+  await checkEvery(runs);
 
   const replayed = runs.reduce((sum, run) => sum + run.replayed, 0);
   const historical = runs.reduce((sum, run) => sum + run.historical, 0);

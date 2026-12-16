@@ -424,7 +424,7 @@ test("2020 gives the previous triggers' results row for row and stays exact acro
     join pg_namespace n on n.oid=c.relnamespace where c.oid='workspaces'::regclass`) as unknown as [
     { data_schema: string },
   ];
-  const phases = SEEDS.map(sequence);
+  const phases = SEEDS.map((seed) => sequence(seed));
 
   // The triggers before 2020.
   const before: Run[] = [];
@@ -521,7 +521,9 @@ test("2020 gives the previous triggers' results row for row and stays exact acro
     });
   }
   // The sequences reach the paths they are meant to compare.
-  const shapes = (await Promise.all(before.map(tables))) as unknown as Array<{
+  const shapes = (await Promise.all(
+    before.map(async (run) => await tables(run)),
+  )) as unknown as Array<{
     periods: unknown[];
     allocations: Array<{ reversed: boolean; grants_used: number }>;
     counters: Array<{ grants_used: number }>;
