@@ -234,8 +234,9 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-  // Activity continues to read the original projections until every serving
-  // binary knows these signatures and a later migration enables maintenance.
+  // Register before creation: an older role provisioner grants all private
+  // functions except its own deferral list. Even ungranted definitions would
+  // break rollback if that provisioner ran again.
   "maintain_activity_hours_v1()",
   "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
   "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",

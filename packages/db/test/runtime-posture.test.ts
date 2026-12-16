@@ -4523,6 +4523,27 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       /event_ingress_routes|runtime definer/.test(violation),
     );
 
+  test("Activity accepts the original schema and future grants, never orphaned functions", () => {
+    const posture = eventPosture(true);
+    const activity = posture.privateRoutines.filter(
+      (entry) => entry.name.includes("activity_") && entry.name.includes("hours_v1("),
+    );
+    expect(activity).toHaveLength(3);
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+    for (const entry of activity) entry.execute = false;
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+    posture.privateTables = posture.privateTables.filter(
+      (table) => !table.name.startsWith("activity_"),
+    );
+    for (const entry of activity) {
+      expect(eventViolations(posture)).toContain(
+        `runtime definer ${entry.name} owner ${entry.owner} does not match its tables' owner`,
+      );
+    }
+    posture.privateRoutines = posture.privateRoutines.filter((entry) => !activity.includes(entry));
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+  });
+
   test("every runtime definer is known, and runtime EXECUTE is required unless deferred", () => {
     const pinnedPaths = [
       'search_path="opengeni_tenant", opengeni_private, public',

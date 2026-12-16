@@ -2,4 +2,4 @@
 "@opengeni/db": patch
 ---
 
-Prepare private hourly summaries for Usage → Activity. This compatibility release keeps the current readers and does not enable summary maintenance or grant the new routines to the app.
+Teach database readiness checks to recognize future Usage → Activity summary functions. This release adds no database objects or grants and keeps the current readers.
