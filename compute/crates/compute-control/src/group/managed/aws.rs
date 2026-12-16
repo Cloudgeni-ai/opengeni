@@ -8,8 +8,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+type Searches = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+>;
+
 #[derive(Clone)]
 pub(super) struct Aws {
+    searches: Searches,
     claims: std::sync::Arc<dyn crate::store::SlotClaims>,
     http: Client,
     region: String,
@@ -133,6 +138,7 @@ impl Aws {
             .with_region(region)
             .build()?;
         Ok(Self {
+            searches: Searches::default(),
             claims,
             http,
             region: region.into(),
@@ -217,13 +223,19 @@ impl Aws {
     /// successful ASG termination event can replace that evidence.
     async fn recorded_termination(&self, id: &str) -> Result<bool> {
         let mut body = json!({"logGroupName":format!("/opengeni/compute/{}/terminated",self.name),"filterPattern":format!("{{ $.detail.EC2InstanceId = \"{id}\" }}")});
+        // A leader's fence has a deadline. Persist progress after each
+        // page, including empty pages, so the next attempt can continue.
+        if let Some((token, _)) = self.searches.lock().unwrap().get(id) {
+            body["nextToken"] = json!(token);
+        }
         for _ in 0..10 {
-            let page = self
+            let response = self
                 .signed("logs", Some("FilterLogEvents"), body.to_string())
-                .await?
-                .error_for_status()?
-                .json::<Value>()
                 .await?;
+            if response.status() == reqwest::StatusCode::BAD_REQUEST {
+                self.searches.lock().unwrap().remove(id);
+            }
+            let page = response.error_for_status()?.json::<Value>().await?;
             for entry in page["events"]
                 .as_array()
                 .context("missing termination records")?
@@ -239,13 +251,18 @@ impl Aws {
                     && event["detail"]["AutoScalingGroupName"] == self.name
                     && event["detail"]["EC2InstanceId"] == id
                 {
+                    self.searches.lock().unwrap().remove(id);
                     return Ok(true);
                 }
             }
             let Some(token) = page["nextToken"].as_str() else {
+                self.searches.lock().unwrap().remove(id);
                 return Ok(false);
             };
             body["nextToken"] = json!(token);
+            let mut searches = self.searches.lock().unwrap();
+            searches.retain(|_, (_, at)| at.elapsed().as_secs() < 86400);
+            searches.insert(id.into(), (token.to_owned(), std::time::Instant::now()));
         }
         anyhow::bail!("incomplete termination records")
     }
@@ -468,13 +485,38 @@ impl object_store::CredentialProvider for FailAfterMembership {
     }
 }
 
+#[cfg(test)]
+fn paged_replies() -> std::collections::VecDeque<(&'static str, &'static str)> {
+    let mut fixture = lifecycle_replies();
+    let evidence = fixture
+        .iter()
+        .position(|(action, reply)| {
+            *action == "FilterLogEvents" && reply.contains("Terminate Successful")
+        })
+        .unwrap();
+    for _ in 0..10 {
+        fixture.insert(
+            evidence,
+            ("FilterLogEvents", r#"{"events":[],"nextToken":"continue"}"#),
+        );
+    }
+    fixture.insert(
+        evidence + 10,
+        (
+            "DescribeInstances",
+            "<response><reservationSet/></response>",
+        ),
+    );
+    fixture
+}
+
 #[tokio::test]
 async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_loss() {
     use crate::store::{MemoryStore, SlotClaims, Store};
     use axum::{Router, http::HeaderMap, routing::post};
     use object_store::{StaticCredentialProvider, aws::AwsCredential};
     use std::sync::{Arc, Mutex};
-    let replies = Arc::new(Mutex::new(lifecycle_replies()));
+    let replies = Arc::new(Mutex::new(paged_replies()));
     let queue = replies.clone();
     let app = Router::new().route(
         "/",
@@ -490,6 +532,9 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
             if service == "logs" {
                 assert_eq!(headers["x-amz-target"], "Logs_20140328.FilterLogEvents");
                 assert!(body.contains("i-0123456789abcdef0"));
+                if reply.contains("Terminate Successful") {
+                    assert!(body.contains("continue"));
+                }
                 return reply;
             }
             let params = form_urlencoded::parse(body.as_bytes())
@@ -516,6 +561,7 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let store = Arc::new(MemoryStore::default());
     let aws = Aws {
+        searches: Searches::default(),
         claims: store.clone(),
         http: Client::new(),
         region: "eu-west-1".into(),
@@ -553,6 +599,7 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
     assert!(successor.members().await.unwrap()[0].leaving);
     assert!(!store.take_back_slow(host, 2).await.unwrap());
     assert!(!aws.gone(&vm.name).await.unwrap());
+    assert!(aws.gone(&vm.name).await.is_err());
     assert!(aws.gone(&vm.name).await.unwrap());
     assert_eq!(store.deletions().await.unwrap().len(), 0);
     assert!(aws.gone(&vm.name).await.unwrap());

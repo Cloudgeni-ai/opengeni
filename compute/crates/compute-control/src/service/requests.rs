@@ -77,7 +77,13 @@ impl<S: Store> Service<S> {
                 // read, the insert finds the request retired.
                 None => {
                     return self
-                        .create_for(claimed.id, team, spec, metadata, Some(request_id))
+                        .create_for(
+                            claimed.id,
+                            team,
+                            spec,
+                            metadata,
+                            super::CreateGuard::Request(request_id),
+                        )
                         .await;
                 }
                 Some(row) if row.team == team => {

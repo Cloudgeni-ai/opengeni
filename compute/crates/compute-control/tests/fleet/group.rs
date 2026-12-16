@@ -387,7 +387,7 @@ async fn first_boot_retries_the_only_host_while_its_base_image_builds() {
     cold_creates(true).await;
 }
 
-async fn cold_creates(building: bool) {
+async fn cold_fleet(host_memory_mib: u64, max_hosts: u32) -> (Fleet, Arc<Compute>) {
     let compute = Arc::new(Compute::default());
     let api = serve(compute.clone()).await;
     let scaling = Scaling {
@@ -398,9 +398,9 @@ async fn cold_creates(building: bool) {
             spare_largest: 2,
             largest_mib: 4096,
             largest_cpu_millis: 2000,
-            host_memory_mib: 65536,
+            host_memory_mib,
             min_hosts: 0,
-            max_hosts: 3,
+            max_hosts,
             shrink_to_target: true,
         },
         every: Duration::from_millis(100),
@@ -413,6 +413,47 @@ async fn cold_creates(building: bool) {
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(compute.target_size.load(Ordering::SeqCst), 0);
+    (fleet, compute)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oversized_create_never_buys_small_hosts_but_can_use_a_large_fixed_host() {
+    let (fleet, compute) = cold_fleet(9000, 4).await;
+    let large = json!({"vcpus":1,"memory_mib":32768});
+    let (status, body) = fleet.post("/v1/sandboxes", large.clone()).await;
+    assert!(matches!(status, 429 | 503), "{status}: {body}");
+    let _host = fleet.host("fixed-large").await;
+    let (status, body) = fleet.post("/v1/sandboxes", large).await;
+    assert_eq!(status, 201, "{body}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn burst_at_zero_grows_in_parallel_before_first_registration() {
+    let (fleet, compute) = cold_fleet(9000, 3).await;
+    let create = || fleet.post("/v1/sandboxes", json!({"vcpus":1,"memory_mib":4096}));
+    let register = async {
+        until(Duration::from_secs(5), "three boots", async || {
+            compute.target_size.load(Ordering::SeqCst) == 3
+        })
+        .await;
+        compute
+            .instances
+            .lock()
+            .unwrap()
+            .insert("hosts-burst".into(), "RUNNING".into());
+        fleet.host("hosts-burst").await
+    };
+    let (first, second, third, fourth, fifth, _host) =
+        tokio::join!(create(), create(), create(), create(), create(), register);
+    for (status, body) in [first, second, third, fourth, fifth] {
+        assert_eq!(status, 201, "{body}");
+    }
+}
+
+async fn cold_creates(building: bool) {
+    let (fleet, compute) = cold_fleet(65536, 3).await;
     let fixed = FakeHost::start(
         &fleet,
         "fixed",

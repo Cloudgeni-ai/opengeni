@@ -50,6 +50,48 @@ pub enum StoreError {
 /// A result of the store.
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// A pending placement in units of the group's configured usable memory.
+/// `base` is the live capacity already tried. A slots value of zero is a
+/// floor only, for an image build or a host warming its base image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapacityNeed {
+    pub base: u32,
+    pub slots: u32,
+}
+
+/// Combine contemporaneous misses against the same observed live size.
+/// Count a partially filled last VM once, including across replicas. Older
+/// observations set an absolute floor, never an increment on a newer one.
+fn combined_floor(counts: impl IntoIterator<Item = (u32, u32, u64)>) -> u32 {
+    let mut floors = std::collections::BTreeMap::<u32, u64>::new();
+    for (base, slots, count) in counts {
+        let total = floors.entry(base).or_default();
+        if slots != 0 {
+            *total = total.saturating_add(count.div_ceil(u64::from(slots)));
+        }
+    }
+    floors
+        .into_iter()
+        .map(|(base, extra)| base.saturating_add(u32::try_from(extra).unwrap_or(u32::MAX)))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Placement signals and guarded E2B admission across replicas.
+pub trait PlacementStore: Send + Sync {
+    fn request_capacity(
+        &self,
+        key: &str,
+        need: Option<CapacityNeed>,
+    ) -> impl Future<Output = Result<()>> + Send;
+    fn capacity_floor(&self) -> impl Future<Output = Result<u32>> + Send;
+    /// Insert only while the matching E2B lifecycle is still Creating.
+    fn insert_creating(
+        &self,
+        row: &SandboxRow,
+    ) -> impl Future<Output = Result<Option<Write>>> + Send;
+}
+
 /// A pending VM deletion, including requests whose outcome is unknown.
 #[derive(Debug)]
 pub struct Deletion {
@@ -422,7 +464,7 @@ pub(crate) fn rule(
 ///
 /// Implementations are cheap to share: the service holds one for all its
 /// tasks.
-pub trait Store: SlotClaims + Send + Sync + 'static {
+pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
     /// Held while this replica leads.
     type Lead: Send;
 
@@ -529,11 +571,6 @@ pub trait Store: SlotClaims + Send + Sync + 'static {
 
     /// Becomes the leader if no other replica is, without waiting.
     fn try_lead(&self) -> impl Future<Output = Result<Option<Self::Lead>>> + Send;
-
-    /// Renew a short-lived floor after an authenticated placement misses.
-    fn request_capacity(&self, floor: u32) -> impl Future<Output = Result<()>> + Send;
-    /// Highest unexpired floor across all replicas, or zero.
-    fn capacity_floor(&self) -> impl Future<Output = Result<u32>> + Send;
 
     /// Whether `lead` still holds the leadership.
     fn leads(&self, lead: &mut Self::Lead) -> impl Future<Output = bool> + Send;

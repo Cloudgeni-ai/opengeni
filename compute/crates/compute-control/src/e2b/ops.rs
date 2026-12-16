@@ -131,7 +131,9 @@ pub async fn create<S: Store>(
         traffic_token: if public { None } else { Some(token()?) },
         cpu_count: u32::from(template.vcpus),
         memory_mb: template.memory_mib,
-        changed_ms: now,
+        // Keep the on-disk record compatible with old sweepers: the
+        // ordinary create/init allowance begins after placement's budget.
+        changed_ms: lifecycle::create_clock(now, front.service.settings().capacity_wait),
     };
     let row = LifecycleRow {
         id,
@@ -177,7 +179,16 @@ pub async fn create<S: Store>(
     };
     let metadata: BTreeMap<String, String> = body.metadata.unwrap_or_default();
     let started = async {
-        front.service.create_as(id, team, spec, metadata).await?;
+        front
+            .service
+            .create_for(
+                id,
+                team,
+                spec,
+                metadata,
+                crate::service::CreateGuard::Lifecycle,
+            )
+            .await?;
         give_init(front, team, id, &init).await
     };
     if let Err(refused) = started.await {

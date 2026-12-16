@@ -731,21 +731,39 @@ impl View {
         .unwrap_or(u32::MAX)
     }
 
-    pub(crate) fn requested_floor(&self, prefix: &str) -> u32 {
+    pub(crate) fn capacity_need(
+        &self,
+        prefix: &str,
+        memory: u64,
+        demand: &Demand,
+    ) -> Option<crate::store::CapacityNeed> {
         let view = self.read();
         let mut live = 0u32;
-        let mut building = false;
+        let mut building = 0u32;
+        let mut largest = memory;
         for (id, host) in &view.hosts {
             if host.state == HostState::Live && host.target.name.starts_with(prefix) {
                 live = live.saturating_add(1);
-                building |= view
-                    .full
-                    .get(id)
-                    .and_then(|f| f.building_base)
-                    .is_some_and(|at| at.elapsed() < FULL_FOR);
+                largest = largest.max(host.info.memory_mib);
+                building += u32::from(
+                    view.full
+                        .get(id)
+                        .and_then(|f| f.building_base)
+                        .is_some_and(|at| at.elapsed() < FULL_FOR),
+                );
             }
         }
-        live.saturating_add(u32::from(!building))
+        // A larger outlier should not reduce ordinary burst provisioning.
+        let shape = if demand.memory_mib <= memory {
+            memory
+        } else {
+            largest
+        };
+        let slots = shape / demand.memory_mib.max(1);
+        (slots > 0).then_some(crate::store::CapacityNeed {
+            base: live.saturating_sub(building),
+            slots: u32::try_from(slots).unwrap_or(u32::MAX),
+        })
     }
 
     /// The hosts whose names `member` accepts and that the service counts

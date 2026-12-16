@@ -328,7 +328,12 @@ impl<S: Store> Service<S> {
             // group just because a deployment declared image sources.
             let end = tokio::time::Instant::now() + wait + self.settings.build_within;
             while tokio::time::Instant::now() < end {
-                self.signal_floor(1).await?;
+                self.store
+                    .request_capacity(
+                        "build",
+                        Some(crate::store::CapacityNeed { base: 1, slots: 0 }),
+                    )
+                    .await?;
                 let left = end.saturating_duration_since(tokio::time::Instant::now());
                 if let Some(image) = self
                     .settings

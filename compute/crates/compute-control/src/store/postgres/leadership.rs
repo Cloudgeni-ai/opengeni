@@ -105,22 +105,64 @@ impl PostgresStore {
         let client = deadpool_postgres::Object::take(client);
         Ok(taken.then_some(PostgresLead(client)))
     }
+}
 
-    pub(super) async fn request_capacity_now(&self, floor: u32) -> Result<()> {
-        self.client().await?.execute(
-            "insert into compute_capacity_requests (floor, expires)
-             select $1, now() + interval '30 seconds' where not exists
-             (select from compute_capacity_requests where floor = $1 and expires > now() + interval '20 seconds')
-             on conflict (floor) do update set expires = greatest(compute_capacity_requests.expires, excluded.expires)",
-            &[&i64::from(floor)],
-        ).await.map_err(database)?;
+impl crate::store::PlacementStore for PostgresStore {
+    async fn insert_creating(
+        &self,
+        row: &crate::store::SandboxRow,
+    ) -> Result<Option<crate::store::Write>> {
+        let (write, live) = self.insert_for(row, None, true).await?;
+        Ok(live.then_some(write))
+    }
+    async fn request_capacity(
+        &self,
+        key: &str,
+        need: Option<crate::store::CapacityNeed>,
+    ) -> Result<()> {
+        let client = self.client().await?;
+        if let Some(need) = need {
+            let statement="insert into compute_capacity_requests as pending (demand_key, base, slots, expires)
+             values ($1,$2,$3,now()+interval '30 seconds')
+             on conflict (demand_key) do update set base=excluded.base,slots=excluded.slots,
+             expires=greatest(pending.expires,excluded.expires)
+             where pending.expires <= now()+interval '20 seconds' or pending.base <> excluded.base or pending.slots <> excluded.slots";
+            client
+                .execute(
+                    statement,
+                    &[&key, &i64::from(need.base), &i64::from(need.slots)],
+                )
+                .await
+                .map_err(database)?;
+        } else {
+            client
+                .execute(
+                    "delete from compute_capacity_requests where demand_key=$1",
+                    &[&key],
+                )
+                .await
+                .map_err(database)?;
+        }
         Ok(())
     }
 
-    pub(super) async fn capacity_floor_now(&self) -> Result<u32> {
-        let row = self.client().await?.query_one(
-            "select coalesce(max(floor), 0) from compute_capacity_requests where expires > now()", &[]
-        ).await.map_err(database)?;
-        u32::try_from(row.get::<_, i64>(0)).map_err(corrupt)
+    async fn capacity_floor(&self) -> Result<u32> {
+        let statement="with expired as (delete from compute_capacity_requests where expires <= now())
+            select base,slots,count(*) from compute_capacity_requests where expires > now() group by base,slots";
+        let rows = self
+            .client()
+            .await?
+            .query(statement, &[])
+            .await
+            .map_err(database)?;
+        let mut counts = Vec::new();
+        for row in rows {
+            counts.push((
+                u32::try_from(row.get::<_, i64>(0)).map_err(corrupt)?,
+                u32::try_from(row.get::<_, i64>(1)).map_err(corrupt)?,
+                u64::try_from(row.get::<_, i64>(2)).map_err(corrupt)?,
+            ));
+        }
+        Ok(crate::store::combined_floor(counts))
     }
 }

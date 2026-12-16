@@ -8,12 +8,13 @@ pub(super) async fn reconcile(
     hosts: &HashMap<String, GroupHost>,
     members: &[Member],
 ) {
+    let mut enrolling = Vec::new();
     for member in members {
         if !member.idle || member.leaving || hosts.contains_key(&member.name) {
             continue;
         }
         if !member.stopped {
-            scaling.group.enroll(member);
+            enrolling.push(member);
             continue;
         }
         let name = &member.name;
@@ -24,4 +25,5 @@ pub(super) async fn reconcile(
             Err(error) => tracing::warn!(%error, %name, "starting a stopped host failed"),
         }
     }
+    scaling.group.enroll(&enrolling);
 }

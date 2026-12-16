@@ -220,7 +220,7 @@ impl Azure {
         Ok((member(&vm)?.name == name).then_some(path))
     }
     /// ARM addresses VM actions by a reusable slot, without If-Match.
-    /// Serialize every dispatch for a slot across leaders, from *before*
+    /// Serialize destructive actions for a slot across leaders, from *before*
     /// the UUID check until ARM accepts the action. Hold a delete until
     /// the old VM disappears. Never release an ambiguous power or delete.
     async fn submit(
@@ -229,6 +229,30 @@ impl Azure {
         action: &'static str,
         script: Option<&str>,
     ) -> Result<Response> {
+        // Enrollment has its own in-guest identity precondition and is
+        // idempotent. Never leave a durable lock if control dies mid-call.
+        if action == "runCommand" {
+            let target = slot(&vm.name)?;
+            ensure!(
+                !self
+                    .claims
+                    .deletions()
+                    .await?
+                    .iter()
+                    .any(|d| slot(&d.host).ok() == Some(target)),
+                "VMSS slot {target} has a pending operation"
+            );
+            return Ok(self
+                .prepare(
+                    &vm.name,
+                    action,
+                    Some(script.context("missing enrollment script")?),
+                )
+                .await?
+                .send()
+                .await?
+                .error_for_status()?);
+        }
         // A caller timing out must not drop an in-flight dispatch.
         let this = self.clone();
         let name = vm.name.clone();
@@ -249,16 +273,10 @@ impl Azure {
                 return Err(error);
             }
         };
-        let sent = request.send().await;
-        if action == "runCommand" {
-            // Both enrollment steps are repeatable on the same host key.
-            // Even a delayed script checks IMDS inside the guest before
-            // touching the CSR or certificate. A timeout must not strand
-            // the only slot while a VM is still starting its agent.
-            self.claims.release_slot(slot, name).await?;
-            return Ok(sent?.error_for_status()?);
-        }
-        let response = sent.context("uncertain VMSS dispatch; slot remains interlocked")?;
+        let response = request
+            .send()
+            .await
+            .context("uncertain VMSS dispatch; slot remains interlocked")?;
         if response.status().is_server_error() || response.status() == StatusCode::REQUEST_TIMEOUT {
             anyhow::bail!(
                 "uncertain VMSS dispatch ({}); slot remains interlocked",
@@ -659,7 +677,12 @@ mod tests {
                 .to_string()
                 .contains("503")
         );
-        super::super::issue(&azure, &issuer, &vm).await.unwrap();
+        // Simulate process loss with a committed enrollment claim from
+        // an older build. It must not pin the only slot on restart.
+        assert!(store.claim_slot("3", &vm.name, "runCommand").await.unwrap());
+        let mut successor = Azure::new(Client::new(), path, store.clone()).unwrap();
+        successor.endpoint = azure.endpoint.clone();
+        super::super::issue(&successor, &issuer, &vm).await.unwrap();
         server.abort();
     }
 

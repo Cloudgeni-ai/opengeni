@@ -25,8 +25,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_14,
 ];
 
-// One row per requested fleet size, not per request. No user data or
-// durable job: a cancelled caller simply stops renewing its signal.
+// One expiring row per distinct waiting sandbox, not per retry or replica.
 const MIGRATION_14: &str = "
 create table if not exists compute_slot_claims (
     slot text primary key,
@@ -36,9 +35,12 @@ create table if not exists compute_slot_claims (
     started timestamptz not null default now()
 );
 create table if not exists compute_capacity_requests (
-    floor bigint primary key,
+    demand_key text primary key,
+    base bigint not null,
+    slots bigint not null,
     expires timestamptz not null
 );
+create index if not exists compute_capacity_expiry on compute_capacity_requests(expires);
 ";
 
 /// Version 1: the tables, made if missing.

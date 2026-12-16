@@ -53,7 +53,7 @@ pub trait HostGroup: std::fmt::Debug + Send + Sync {
         within: Duration,
     ) -> anyhow::Result<Fenced>;
     async fn start(&self, name: &str) -> anyhow::Result<Started>;
-    fn enroll(&self, _member: &Member) {}
+    fn enroll(&self, _members: &[&Member]) {}
 }
 
 #[async_trait::async_trait]

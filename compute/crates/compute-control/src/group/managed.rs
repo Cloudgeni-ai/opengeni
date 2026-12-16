@@ -31,7 +31,7 @@ pub struct ManagedGroup {
     prefix: &'static str,
     provider: Arc<dyn Provider>,
     certificates: Arc<Certificates>,
-    enrolling: Mutex<HashMap<String, JoinHandle<()>>>,
+    enrolling: Mutex<Enrollments>,
     limit: u32,
 }
 
@@ -135,7 +135,7 @@ async fn issue(provider: &dyn Provider, certificates: &Certificates, vm: &Member
     let ca = STANDARD.encode(certificates.authority.pem());
     let cert = STANDARD.encode(issued.certificate);
     let name = STANDARD.encode(&vm.name);
-    let result = provider.run(vm, &format!("set -eu\numask 077\ncd /var/lib/opengeni-enroll\necho {ca} | base64 -d > ca.tmp\necho {cert} | base64 -d > cert.tmp\necho {name} | base64 -d > host.name\nmv ca.tmp ca.pem\nmv cert.tmp cert.pem\necho enrolled")).await?;
+    let result = provider.run(vm, &format!("set -eu\numask 077\ncd /var/lib/opengeni-enroll\nexec 9>delivery.lock\nflock 9\necho {ca} | base64 -d > ca.tmp\necho {cert} | base64 -d > cert.tmp\necho {name} | base64 -d > host.name\nmv ca.tmp ca.pem\nmv cert.tmp cert.pem\n{RENEW}\necho enrolled")).await?;
     ensure!(
         result.contains("enrolled"),
         "certificate delivery not confirmed"
@@ -206,26 +206,96 @@ impl HostGroup for ManagedGroup {
         self.provider.power(&vm, true).await?;
         Ok(Started::Asked)
     }
-    fn enroll(&self, member: &Member) {
+    fn enroll(&self, members: &[&Member]) {
         let mut jobs = self
             .enrolling
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        jobs.retain(|_, job| !job.is_finished());
-        if jobs.len() >= 8 || jobs.contains_key(&member.name) {
-            return;
+        for member in jobs.select(members, tokio::time::Instant::now()) {
+            let vm = member.clone();
+            let provider = self.provider.clone();
+            let certificates = self.certificates.clone();
+            jobs.running.insert(
+                vm.name.clone(),
+                tokio::spawn(async move {
+                    if let Err(error) = issue(&*provider, &certificates, &vm).await {
+                        tracing::warn!(host=%vm.name,%error,"host enrollment will retry");
+                    }
+                }),
+            );
         }
-        let vm = member.clone();
-        let provider = self.provider.clone();
-        let certificates = self.certificates.clone();
-        jobs.insert(
-            vm.name.clone(),
-            tokio::spawn(async move {
-                if let Err(error) = issue(&*provider, &certificates, &vm).await {
-                    tracing::warn!(host=%vm.name,%error,"host enrollment will retry");
-                }
-                tokio::time::sleep(Duration::from_secs(30)).await;
-            }),
-        );
     }
+}
+
+// After initial installation the installer is a one-shot. Hand an expired
+// host's fresh pair to the existing atomic publisher, not the public paths.
+const RENEW: &str = include_str!("managed/renew.sh");
+
+#[derive(Default)]
+struct Enrollments {
+    running: HashMap<String, JoinHandle<()>>,
+    finished: HashMap<String, tokio::time::Instant>,
+}
+
+impl Enrollments {
+    fn select<'a>(&mut self, members: &[&'a Member], now: tokio::time::Instant) -> Vec<&'a Member> {
+        self.running.retain(|name, job| {
+            if !job.is_finished() {
+                return true;
+            }
+            self.finished.insert(name.clone(), now);
+            false
+        });
+        let waiting = members
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        self.finished
+            .retain(|name, _| waiting.contains(name.as_str()));
+        let mut ready = members
+            .iter()
+            .copied()
+            .filter(|m| {
+                !self.running.contains_key(&m.name)
+                    && self
+                        .finished
+                        .get(&m.name)
+                        .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(30))
+            })
+            .collect::<Vec<_>>();
+        ready.sort_by_key(|m| self.finished.get(&m.name).copied());
+        ready.truncate(8usize.saturating_sub(self.running.len()));
+        ready
+    }
+}
+
+#[tokio::test]
+async fn eight_failures_do_not_monopolize_enrollment() {
+    let members = (0..10)
+        .map(|id| Member {
+            name: id.to_string(),
+            id: None,
+            stopped: false,
+            idle: true,
+            leaving: false,
+        })
+        .collect::<Vec<_>>();
+    let all = members.iter().collect::<Vec<_>>();
+    let now = tokio::time::Instant::now();
+    let mut queue = Enrollments::default();
+    for member in queue.select(&all, now) {
+        queue
+            .running
+            .insert(member.name.clone(), tokio::spawn(async {}));
+    }
+    while queue.running.values().any(|job| !job.is_finished()) {
+        tokio::task::yield_now().await;
+    }
+    let next = queue.select(&all, now);
+    assert_eq!(next.len(), 2);
+    assert_eq!(next[0].name, "8");
+    assert_eq!(
+        queue.select(&all, now + Duration::from_secs(31))[0].name,
+        "8"
+    );
 }

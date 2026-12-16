@@ -84,8 +84,13 @@ a delete, each membership refresh retries confirmation until the original
 VM is absent from both the member list and the slot. A pending delete blocks
 undraining, even across a leadership change. If the operation reports failure
 or cancellation, control releases that operation for a fresh attempt.
-Enrollment commands check the VM ID again inside the guest and can retry
-after a timeout. An uncertain power or deletion dispatch
+Enrollment commands check the VM ID again inside the guest. They do not
+claim a destructive slot, so a controller restart can retry delivery. The
+isolated Uniform VMSS test used Virtual Machine Contributor only on that
+scale set, plus Storage Blob Data Contributor on test storage. With that
+identity, Run Command and the 2025-04-01 asynchronous VM delete both
+polled to completion; no subscription-wide role was needed.
+An uncertain power or deletion dispatch
 leaves the slot locked rather than risking a replacement. For a stuck claim,
 stop all controllers, confirm the operation finished in Azure and check the
 VM ID, then clear only the matching slot and host row before restarting.
@@ -105,7 +110,8 @@ verifying the exact instance and operation in the provider.
 It also sends successful ASG termination events to the dedicated CloudWatch
 log group `/opengeni/compute/NAME/terminated` without expiry. Keep this log
 and its write permissions restricted. After EC2 stops reporting an instance,
-control needs that exact event to recover. Event delivery is best effort:
+control needs that exact event to recover. It resumes the event search
+after each bounded batch of pages. Event delivery is best effort:
 missing evidence (including out-of-band termination) fails closed and needs
 operator confirmation before giving up the old owner.
 
@@ -124,8 +130,17 @@ and both occurrences of a repeated minute follow the same rule. Start early
 enough to cover VM boot time. Outside the window, or without one, `min` applies.
 
 At a zero floor, spare settings alone cannot wake the fleet. A placement miss
-signals the leader across replicas. Concurrent misses at the same live size
-ask for one additional host, counting VMs already booting. The signal expires
+signals the leader across replicas. Distinct waiting sandboxes contribute
+to the number of hosts needed, based on whole guest slots per host. For
+example, 256 waiting 4 GiB guests at six slots per VM ask for 43 hosts,
+subject to the configured cap and counting boots already in progress.
+Retries of the same sandbox don't add demand. Set the host memory value
+to usable guest capacity, not physical RAM. A request too large for that
+size and any observed larger group member does not trigger a resize.
+Before raising the cap check regional and VM-family quotas, subnet space,
+provider group limits and headroom for draining or replacement hosts. Raise
+the provider limit first; roll back the control limit first and wait for
+drains before lowering the provider limit. Each demand signal expires
 after 30 seconds without refresh. When idle, the leader waits for the configured
 interval, drains one host, archives sleepers and checks for remaining owners.
 It does not force running work to stop. Removal waits at least another 15

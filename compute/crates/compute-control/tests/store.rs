@@ -1842,6 +1842,61 @@ fn lifecycle(team: &str, state: State, end_ms: u64) -> LifecycleRow {
     }
 }
 
+async fn burst_capacity<S: Store>(stores: &[S]) {
+    use compute_control::store::CapacityNeed;
+    let need = Some(CapacityNeed { base: 0, slots: 6 });
+    for i in 0..256 {
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), need)
+            .await
+            .unwrap();
+        stores[0]
+            .request_capacity(&i.to_string(), need)
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 43);
+    for i in 0..256 {
+        stores[0]
+            .request_capacity(&i.to_string(), None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn memory_coalesces_burst_demand() {
+    let store = MemoryStore::default();
+    burst_capacity(&[store.clone(), store]).await;
+}
+
+async fn retired_placement<S: Store>(store: S) {
+    let (host, _) = registered(&store, &register(&name(), random(), vec![])).await;
+    let mut row = sandbox(host);
+    let mut life = lifecycle(&row.team, State::Creating, 5);
+    row.id = life.id;
+    assert!(store.insert_lifecycle(&life).await.unwrap());
+    life.record.set(State::Killing, 7);
+    assert!(replace_lifecycle(&store, &mut life).await.unwrap());
+    assert_eq!(store.insert_creating(&row).await.unwrap(), None);
+    assert!(store.delete_lifecycle(life.id, life.version).await.unwrap());
+    assert_eq!(store.insert_creating(&row).await.unwrap(), None);
+    assert_eq!(store.sandbox(row.id).await.unwrap(), None);
+    let fresh = lifecycle(&row.team, State::Creating, 10);
+    row.id = fresh.id;
+    assert!(store.insert_lifecycle(&fresh).await.unwrap());
+    assert_eq!(
+        store.insert_creating(&row).await.unwrap(),
+        Some(Write::Done)
+    );
+}
+
+#[tokio::test]
+async fn an_e2b_create_cannot_insert_after_retirement() {
+    each(retired_placement, retired_placement).await;
+}
+
 async fn lifecycles<S: Store>(store: S) {
     let team = format!("team-{:x}", random());
     // Due long ago, so other checks sharing the database find it first.
@@ -2006,7 +2061,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     let (host, _) = registered(&stores[0], &register(&name(), random(), Vec::new())).await;
     let row = sandbox(host);
     assert_eq!(stores[0].insert(&row).await.unwrap(), Write::Done);
-    stores[0].request_capacity(2).await.unwrap();
+    burst_capacity(&stores).await;
     let (original, _) = registered(&stores[0], &register("original", random(), Vec::new())).await;
     assert!(
         !stores[0]
@@ -2062,8 +2117,6 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
             .unwrap()
     );
     stores[1].release_slot("7", "replacement").await.unwrap();
-    stores[1].request_capacity(1).await.unwrap();
-    assert_eq!(stores[2].capacity_floor().await.unwrap(), 2);
     drop(stores);
     let again = PostgresStore::connect(&scoped, None, 2).await.unwrap();
     assert_eq!(again.sandbox(row.id).await.unwrap(), Some(row));

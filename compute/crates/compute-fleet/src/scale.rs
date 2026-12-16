@@ -130,8 +130,8 @@ pub enum ScaleDecision {
 }
 
 impl ScalePolicy {
-    /// Concurrent misses ask for one more usable host than they saw, not
-    /// one VM each. Booting capacity satisfies this floor. A zero floor
+    /// Concurrent placement misses are packed into an absolute target.
+    /// Booting capacity satisfies this floor. A zero floor
     /// with nothing awake has no spare target; the normal timed drain
     /// still checks ownership, holds and archives before removal.
     #[must_use]
@@ -407,6 +407,33 @@ mod tests {
             policy.with_demand(&view(1, 100), u32::MAX),
             ScaleDecision::Grow { to: 2 }
         );
+    }
+
+    #[test]
+    fn zero_floor_can_fill_a_burst_in_one_boot_wave_when_the_cap_allows_it() {
+        let mut policy = ScalePolicy {
+            min_hosts: 0,
+            max_hosts: 12,
+            host_memory_mib: 6 * 4096,
+            ..POLICY
+        };
+        let requested = 256_u32.div_ceil(6);
+        let mut group = view(0, 0);
+        assert_eq!(
+            policy.with_demand(&group, requested),
+            ScaleDecision::Grow { to: 12 }
+        );
+        group.booting = 12;
+        assert_eq!(policy.with_demand(&group, requested), ScaleDecision::Hold);
+        policy.max_hosts = 64;
+        assert_eq!(
+            policy.with_demand(&group, requested),
+            ScaleDecision::Grow { to: 43 }
+        );
+        group.booting = 43;
+        for _ in (10..158).step_by(10) {
+            assert_eq!(policy.with_demand(&group, requested), ScaleDecision::Hold);
+        }
     }
 
     /// Hosts of 30 guaranteed processors each, all of them free, so memory

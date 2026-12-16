@@ -253,7 +253,7 @@ impl<S: Store> Service<S> {
                 .view
                 .has_room_now(&self.placing(row), &row.spec.config.reach, &elsewhere)
             {
-                self.signal_capacity().await?;
+                self.signal_capacity(row.id, &self.placing(row)).await?;
                 self.wait_for_room(
                     &self.placing(row),
                     &row.spec.config.reach,
@@ -453,10 +453,15 @@ impl<S: Store> Service<S> {
         exclude: HashSet<HostId>,
         waited_on: &mut String,
     ) -> Result<bool, Failure> {
+        let id = row.id;
+        let demand = self.placing(&row);
         match self.adopt(row, None, exclude).await {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.clear_capacity(id).await;
+                Ok(true)
+            }
             Err(Failure::NoCapacity) => {
-                self.signal_capacity().await?;
+                self.signal_capacity(id, &demand).await?;
                 *waited_on = Failure::NoCapacity.to_string();
                 Ok(false)
             }

@@ -16,6 +16,7 @@ use super::{
     Store, TemplateRow, Write, admits, rule,
 };
 
+mod capacity;
 mod pointers;
 mod templates;
 
@@ -151,7 +152,7 @@ impl Inner {
 pub struct MemoryStore {
     inner: Arc<Mutex<Inner>>,
     leader: Arc<AtomicBool>,
-    capacity: Arc<Mutex<std::collections::BTreeMap<u32, tokio::time::Instant>>>,
+    capacity: capacity::Pending,
     calls: Arc<Calls>,
 }
 
@@ -842,20 +843,6 @@ impl Store for MemoryStore {
 
     fn try_lead(&self) -> impl Future<Output = Result<Option<MemoryLead>>> + Send {
         ready(Ok(self.try_lead_now()))
-    }
-
-    fn request_capacity(&self, floor: u32) -> impl Future<Output = Result<()>> + Send {
-        self.capacity
-            .lock()
-            .unwrap()
-            .insert(floor, tokio::time::Instant::now());
-        ready(Ok(()))
-    }
-
-    fn capacity_floor(&self) -> impl Future<Output = Result<u32>> + Send {
-        let mut floors = self.capacity.lock().unwrap();
-        floors.retain(|_, when| when.elapsed().as_secs() < 30);
-        ready(Ok(floors.keys().next_back().copied().unwrap_or_default()))
     }
 
     fn leads(&self, _lead: &mut MemoryLead) -> impl Future<Output = bool> + Send {

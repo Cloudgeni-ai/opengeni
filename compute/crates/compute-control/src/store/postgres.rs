@@ -402,13 +402,16 @@ impl PostgresStore {
         &self,
         row: &SandboxRow,
         request_id: Option<&str>,
+        creating: bool,
     ) -> Result<(Write, bool)> {
         let fields = Fields::of(row)?;
         // A retired request's row is locked by the delete that retires it,
         // so this waits for that delete and then reads the row again.
         let request = "request as (select 1 from compute_create_requests \
              where team = $2 and request_id = $18 and gone_ms is null for share)";
-        let (request, live) = if request_id.is_some() {
+        let (request, live) = if creating {
+            ("request as (select 1 from compute_lifecycles where id=$1 and team=$2 and record->>'state'='creating' for share), ".to_owned()," and exists (select 1 from request)")
+        } else if request_id.is_some() {
             (
                 format!("{request}, "),
                 " and exists (select 1 from request)",
@@ -457,7 +460,7 @@ impl PostgresStore {
                      on conflict (id) do nothing returning 1) {WRITTEN}, \
                      exists (select 1 from gone) as gone{}",
                     owner_lost(5, None),
-                    if request_id.is_some() {
+                    if request_id.is_some() || creating {
                         ", exists (select 1 from request) as live"
                     } else {
                         ""
@@ -467,7 +470,7 @@ impl PostgresStore {
             )
             .await
             .map_err(database)?;
-        let live = request_id.is_none() || written.get::<_, bool>("live");
+        let live = (!creating && request_id.is_none()) || written.get::<_, bool>("live");
         let write = if written.get::<_, bool>("gone") {
             Write::TemplateGone
         } else {
@@ -728,24 +731,18 @@ impl Store for PostgresStore {
         self.try_lead_now().await
     }
 
-    async fn request_capacity(&self, floor: u32) -> Result<()> {
-        self.request_capacity_now(floor).await
-    }
-
-    async fn capacity_floor(&self) -> Result<u32> {
-        self.capacity_floor_now().await
-    }
-
     async fn leads(&self, lead: &mut PostgresLead) -> bool {
         !lead.0.is_closed() && lead.0.simple_query("select 1").await.is_ok()
     }
 
     async fn insert(&self, row: &SandboxRow) -> Result<Write> {
-        self.insert_for(row, None).await.map(|(write, _)| write)
+        self.insert_for(row, None, false)
+            .await
+            .map(|(write, _)| write)
     }
 
     async fn insert_requested(&self, row: &SandboxRow, request_id: &str) -> Result<Option<Write>> {
-        let (write, live) = self.insert_for(row, Some(request_id)).await?;
+        let (write, live) = self.insert_for(row, Some(request_id), false).await?;
         Ok(live.then_some(write))
     }
 
