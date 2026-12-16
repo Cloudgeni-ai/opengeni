@@ -238,6 +238,16 @@ export function softSetupFailureCause(
 ): SoftSetupFailureCause | null {
   const nodes = errorGraph(error);
   if (nodes.length === 0 || isHardSetupFailure(nodes)) return null;
+  // The Azure CLI sign-in hook's refusals come first: a full or read-only
+  // disk can be why it refused, and its notice must still say not to sign in.
+  const refusal = nodes.find(isSandboxLifecycleCommandExitError);
+  if (
+    hookId === "azure-cli-login" &&
+    refusal &&
+    Object.hasOwn(AZURE_CLI_SIGN_IN_REFUSED, refusal.exitCode)
+  ) {
+    return { kind: "command_failed", exitCode: refusal.exitCode };
+  }
   const allText = nodes.flatMap(nodeTexts).join("\n");
   for (const { pattern, cause } of DISK_CAUSES) {
     if (pattern.test(allText)) return cause;
@@ -324,13 +334,13 @@ const AZURE_CLI_SIGN_IN_REFUSED: Record<number, { reason: string; fix: string }>
     fix: `${AZURE_CLI_NO_OWN_SIGN_IN}. Whoever configures this deployment has to leave AZURE_CONFIG_DIR unset or point it outside the workspace`,
   },
   [AZURE_CLI_SIGN_IN_REFUSAL.directoryNotOwned]: {
-    reason: `${SANDBOX_AZURE_CLI_CONFIG_DIR} is a link or is not a folder this user owns`,
-    fix: `${AZURE_CLI_NO_OWN_SIGN_IN}. Move or delete what is at ${SANDBOX_AZURE_CLI_CONFIG_DIR}`,
+    reason: `${SANDBOX_AZURE_CLI_CONFIG_DIR} could not be created, is a link, or is not a folder this user owns`,
+    fix: `${AZURE_CLI_NO_OWN_SIGN_IN}. Move or delete what is at ${SANDBOX_AZURE_CLI_CONFIG_DIR}, or free space in /tmp if the disk is full`,
   },
   [AZURE_CLI_SIGN_IN_REFUSAL.earlierSignInNotRemoved]: {
     reason:
       "An earlier Azure CLI sign-in in the workspace's .azure folder could not be removed, so the service principal secret is still in the workspace",
-    fix: `${AZURE_CLI_NO_OWN_SIGN_IN} again. Make the workspace's .azure folder writable`,
+    fix: `${AZURE_CLI_NO_OWN_SIGN_IN} again. Make the workspace's .azure folder writable (the file system can be read-only)`,
   },
 };
 
