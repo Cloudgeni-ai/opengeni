@@ -6,6 +6,7 @@ import {
   ROUTING_COMMAND_DISPATCH_OPTIONS,
   type RoutingCommandDispatchOptions,
 } from "./routing/routing-session";
+import { runWithSecretCarryForRewrittenCommand } from "./secret-delivery";
 
 /**
  * Where the Azure CLI keeps its sign-in on a managed sandbox.
@@ -55,6 +56,33 @@ const AZURE_CLI_SIGN_IN_FILES: readonly string[] = [
   "msal_http_cache.bin",
   "azureProfile.json",
 ];
+
+/**
+ * The hook's exit codes when it refuses to sign in because the sign-in would
+ * be saved with the workspace. After one of these the agent's own `az login`
+ * would write the service principal secret into the workspace, so the setup
+ * notice for each says not to run it (sandbox-setup-soft-failure.ts).
+ */
+export const AZURE_CLI_SIGN_IN_REFUSAL = {
+  /** `AZURE_CONFIG_DIR` in the box's environment is inside the workspace, is
+   * not an absolute path, or cannot be checked. */
+  directoryInsideWorkspace: 81,
+  /** The hook's directory is a link, or not a directory this user owns. */
+  directoryNotOwned: 82,
+  /** The sign-in an earlier release left in the workspace could not be removed. */
+  earlierSignInNotRemoved: 83,
+} as const;
+
+/**
+ * An earlier release's sign-in in the workspace is removed only once nothing
+ * has written its files for this long. During a rolling upgrade a worker of
+ * that release can still be serving a chat on the same box with that sign-in.
+ * Unlike the Git and Codemode files, nothing renews these on a schedule: the
+ * Azure CLI rewrites its token cache when it gets a new access token, and
+ * Microsoft Entra ID issues those for 60 to 90 minutes. So this is a best
+ * effort, set just above the longest token.
+ */
+const LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES = 95;
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
@@ -141,12 +169,13 @@ export function withAzureCliConfigSession<T extends object>(
           };
         }
         if (!direct) return command.bind(target);
-        return async (args: ExecCommandArgs, ...callArgs: unknown[]) =>
-          await command.call(
-            target,
-            { ...args, cmd: withAzureCliConfigEnvironment(args.cmd) },
-            ...callArgs,
+        return async (args: ExecCommandArgs, ...callArgs: unknown[]) => {
+          const cmd = withAzureCliConfigEnvironment(args.cmd);
+          // A credential profile bound to exactly this command follows it.
+          return await runWithSecretCarryForRewrittenCommand(args.cmd, cmd, () =>
+            command.call(target, { ...args, cmd }, ...callArgs),
           );
+        };
       }
       const value = Reflect.get(target, property, receiver) as unknown;
       return typeof value === "function" ? value.bind(target) : value;
@@ -210,6 +239,9 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
     "Azure CLI profile directory",
   );
   const profileScript = posixPath.join(profileDirectory, PROFILE_SCRIPT_NAME);
+  const ownDirectoryFiles = [...AZURE_CLI_SIGN_IN_FILES, SIGN_IN_MARKER_NAME]
+    .map(shellQuote)
+    .join(" ");
   return [
     "set +x",
     'export HOME="${HOME:-/workspace}"',
@@ -219,25 +251,25 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
     'SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-${ARM_SUBSCRIPTION_ID:-}}"',
     'if [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] && [ -n "$TENANT_ID" ]; then',
     ...legacyWorkspaceSignInCleanupLines().map((line) => `  ${line}`),
+    `  azure_config_dir=${shellQuote(directory)}`,
+    "  azure_own_dir=0",
     // An explicit AZURE_CONFIG_DIR in the box's environment is the operator's
     // choice and is used as given, unless it is inside the saved workspace:
-    // the sign-in would then go back into workspace archives.
-    '  if [ -n "${AZURE_CONFIG_DIR:-}" ] && [ "$azure_home_is_workspace" = 1 ]; then',
-    '    case "$AZURE_CONFIG_DIR" in',
-    '      "$HOME"|"$HOME"/*|"$(pwd -P)"|"$(pwd -P)"/*)',
-    '        echo "AZURE_CONFIG_DIR $AZURE_CONFIG_DIR is inside the workspace, which is saved; leave it unset or choose a directory outside the workspace" >&2',
-    "        exit 1 ;;",
-    "    esac",
-    "  fi",
-    '  if [ -z "${AZURE_CONFIG_DIR:-}" ]; then',
-    `    azure_config_dir=${shellQuote(directory)}`,
+    // the sign-in would then go back into workspace archives. The hook's own
+    // directory is not such a choice: the hook's command can carry the
+    // selection line itself, and the directory is then prepared as usual.
+    '  if [ -n "${AZURE_CONFIG_DIR:-}" ] && [ "$AZURE_CONFIG_DIR" != "$azure_config_dir" ]; then',
+    ...selectedDirectoryOutsideWorkspaceLines().map((line) => `    ${line}`),
+    "  else",
+    "    azure_own_dir=1",
     '    (umask 077 && mkdir -p "$azure_config_dir") || true',
     // The parent is world-writable: use the directory only when this user
     // owns it and it is not a link someone else placed there.
     '    if [ ! -d "$azure_config_dir" ] || [ -L "$azure_config_dir" ] || [ ! -O "$azure_config_dir" ]; then',
     '      echo "Azure CLI sign-in directory $azure_config_dir is not a directory owned by this user" >&2',
-    "      exit 1",
+    `      exit ${AZURE_CLI_SIGN_IN_REFUSAL.directoryNotOwned}`,
     "    fi",
+    // Also when the directory was already there, with any mode.
     '    chmod 700 "$azure_config_dir" || exit 1',
     '    export AZURE_CONFIG_DIR="$azure_config_dir"',
     // Login shells outside the agent's commands (a person's terminal) select
@@ -259,10 +291,28 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
     '    azure_sign_in="$(printf \'%s\\n%s\\n%s\\n\' "$CLIENT_ID" "$TENANT_ID" "$CLIENT_SECRET" | shasum -a 256 | cut -c1-64)"',
     "  fi",
     "  azure_signed_in=0",
-    '  if [ -z "$azure_sign_in" ] || [ "$(cat "$azure_sign_in_marker" 2>/dev/null || true)" = "$azure_sign_in" ]; then',
+    // A sign-in file that is a link (left in a directory someone prepared
+    // before the hook first ran) would send the CLI's writes to wherever it
+    // points, for example into the workspace. Such a directory is signed in
+    // again from scratch.
+    "  azure_sign_in_linked=0",
+    '  if [ "$azure_own_dir" = 1 ]; then',
+    `    for azure_sign_in_file in ${ownDirectoryFiles}; do`,
+    '      if [ -L "$AZURE_CONFIG_DIR/$azure_sign_in_file" ]; then azure_sign_in_linked=1; fi',
+    "    done",
+    "  fi",
+    '  if [ "$azure_sign_in_linked" != 1 ] && { [ -z "$azure_sign_in" ] || [ "$(cat "$azure_sign_in_marker" 2>/dev/null || true)" = "$azure_sign_in" ]; }; then',
     "    if az account show --only-show-errors >/dev/null 2>&1; then azure_signed_in=1; fi",
     "  fi",
     '  if [ "$azure_signed_in" != 1 ]; then',
+    // A new sign-in in the hook's own directory starts from new files, so the
+    // CLI never writes through a name that is a link or shared with another
+    // path. `rm` removes the name, never what a link points to.
+    '    if [ "$azure_own_dir" = 1 ]; then',
+    `      for azure_sign_in_file in ${ownDirectoryFiles}; do`,
+    '        rm -f -- "$AZURE_CONFIG_DIR/$azure_sign_in_file" || exit 1',
+    "      done",
+    "    fi",
     '    if az login --service-principal --username "$CLIENT_ID" --password "$CLIENT_SECRET" --tenant "$TENANT_ID" --allow-no-subscriptions --only-show-errors --output none; then',
     '      if [ -n "$azure_sign_in" ]; then (umask 077 && printf \'%s\\n\' "$azure_sign_in" > "$azure_sign_in_marker") || true; fi',
     "    fi",
@@ -291,6 +341,9 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
  *   environment selected on purpose.
  * - Its service principal store names the service principal this hook signs
  *   in with, which is how the platform's own sign-in is recognized.
+ * - None of its sign-in files was written in the last
+ *   LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES, so a worker of the earlier release
+ *   that is still using the sign-in keeps it; a later turn removes it.
  *
  * It then deletes the CLI's sign-in files in that directory and nothing else:
  * settings, extensions, logs and any other file stay. Another account signed
@@ -299,14 +352,57 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
  */
 function legacyWorkspaceSignInCleanupLines(): string[] {
   const files = AZURE_CLI_SIGN_IN_FILES.map((name) => `"$azure_legacy_dir/${name}"`).join(" ");
+  const names = AZURE_CLI_SIGN_IN_FILES.map((name) => `-name ${shellQuote(name)}`).join(" -o ");
   return [
     "azure_home_is_workspace=0",
     'if [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(pwd -P)" ]; then azure_home_is_workspace=1; fi',
     'azure_legacy_dir="$HOME/.azure"',
     'if [ "$azure_home_is_workspace" = 1 ] && [ "${AZURE_CONFIG_DIR:-}" != "$azure_legacy_dir" ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && { grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/service_principal_entries.json" 2>/dev/null || grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/accessTokens.json" 2>/dev/null; }; then',
+    // A `find` that fails prints nothing, and the files are then removed.
+    `  if [ -z "$(find "$azure_legacy_dir" -maxdepth 1 -type f \\( ${names} \\) -mmin -${LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES} 2>/dev/null)" ]; then`,
     // A failure here leaves the secret in the workspace and its archives, so
     // it fails the hook visibly instead of only writing to stderr.
-    `  rm -f -- ${files} || { echo "Could not remove the earlier Azure CLI sign-in from $azure_legacy_dir; it is still in the workspace" >&2; exit 1; }`,
+    `    rm -f -- ${files} || { echo "Could not remove the earlier Azure CLI sign-in from $azure_legacy_dir; it is still in the workspace" >&2; exit ${AZURE_CLI_SIGN_IN_REFUSAL.earlierSignInNotRemoved}; }`,
+    "  fi",
     "fi",
+  ];
+}
+
+/**
+ * Refuse an `AZURE_CONFIG_DIR` from the box's environment that would put the
+ * sign-in into the workspace. The hook runs in the workspace, so the
+ * workspace is the current directory, whatever HOME is.
+ *
+ * The path is compared after resolving links and `..` in the part of it that
+ * exists. A path that is not absolute is refused, because the Azure CLI would
+ * resolve it against each command's directory, which is in the workspace. So
+ * is a path with `..` after its last existing directory, which cannot be
+ * resolved before the CLI creates it.
+ */
+function selectedDirectoryOutsideWorkspaceLines(): string[] {
+  const refuse = (reason: string) =>
+    `echo "AZURE_CONFIG_DIR $AZURE_CONFIG_DIR ${reason}; leave it unset or choose a directory outside the workspace" >&2; exit ${AZURE_CLI_SIGN_IN_REFUSAL.directoryInsideWorkspace}`;
+  return [
+    'azure_workspace="$(pwd -P)"',
+    'azure_selected="$AZURE_CONFIG_DIR"',
+    "azure_selected_rest=",
+    'case "$azure_selected" in',
+    "  /*) ;;",
+    `  *) ${refuse("is not an absolute path, so it would follow each command into the workspace, which is saved")} ;;`,
+    "esac",
+    // Walk up to the last directory that exists; the rest does not exist yet.
+    'while [ -n "$azure_selected" ] && [ ! -d "$azure_selected" ]; do',
+    '  azure_selected_rest="/${azure_selected##*/}$azure_selected_rest"',
+    '  azure_selected="${azure_selected%/*}"',
+    "done",
+    'azure_selected="$(cd "${azure_selected:-/}" 2>/dev/null && pwd -P)"',
+    'case "$azure_selected_rest/" in */../*) azure_selected= ;; esac',
+    'if [ -z "$azure_selected" ]; then',
+    `  ${refuse("cannot be checked against the workspace, which is saved")}`,
+    "fi",
+    'if [ "$azure_selected" = / ]; then azure_selected=; fi',
+    'case "$azure_selected$azure_selected_rest/" in',
+    `  "$azure_workspace"/*) ${refuse("is inside the workspace, which is saved")} ;;`,
+    "esac",
   ];
 }

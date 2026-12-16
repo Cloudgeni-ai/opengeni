@@ -27,6 +27,10 @@ import {
   wrapCapabilityToolsForTurnCancellation,
 } from "../src/sandbox/turn-tool-cancellation";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import {
+  azureCliConfigEnvironmentLine,
+  withAzureCliConfigSession,
+} from "../src/sandbox/azure-cli-config";
 import { withCodemodeTokenSession } from "../src/sandbox/codemode-token";
 import { gitSessionKey, withGitSessionSession } from "../src/sandbox/git-session";
 import { withRunCredentialsSession } from "../src/sandbox/run-credentials";
@@ -539,14 +543,18 @@ describe("credential profiles on a managed sandbox with prefixed commands (compu
       adoptProcessAsBackgroundCommand: async () => undefined,
     });
     await routing.prime();
-    // The same decorators, in the same order, as an agent's managed session.
-    const session = withCodemodeTokenSession(
-      withGitSessionSession(
-        withRunCredentialsSession(routing, SESSION_ID),
-        gitSessionKey(SESSION_ID),
+    // The same decorators, in the same order, as an agent's managed session
+    // with the `azure` preparation profile on. The routing session adds the
+    // Azure CLI line itself, after every other prefix.
+    const session = withAzureCliConfigSession(
+      withCodemodeTokenSession(
+        withGitSessionSession(
+          withRunCredentialsSession(routing, SESSION_ID),
+          gitSessionKey(SESSION_ID),
+        ),
+        "/tmp/opengeni-codemode-token",
+        "https://opengeni.invalid/codemode",
       ),
-      "/tmp/opengeni-codemode-token",
-      "https://opengeni.invalid/codemode",
     );
     const resolver = createStaticSecretResolver(VALUES);
     const { credentials } = environmentFor(value, resolver);
@@ -585,6 +593,7 @@ describe("credential profiles on a managed sandbox with prefixed commands (compu
     const main = h.provider.filter((cmd) => cmd.endsWith("\ngh pr list"));
     expect(main).toHaveLength(1);
     expect(main[0]).toContain(`if . '${envFile}'; then`);
+    expect(main[0]!.split("\n")).toContain(azureCliConfigEnvironmentLine());
     expect(h.provider.filter((cmd) => cmd.includes(envFile!))).toHaveLength(1);
     for (const cmd of h.provider) expect(cmd).not.toContain(token);
   });

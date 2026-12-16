@@ -308,6 +308,30 @@ describe("a cause belongs to the step that reported it", () => {
     ).toContain("Run az login yourself to see the error;");
   });
 
+  test("a refused Azure CLI sign-in never tells the agent to sign in itself", async () => {
+    const { softSetupFailureNotice } = await softFailure();
+    // The hook's refusals mean the agent's own `az login` would write the
+    // service principal secret into the workspace.
+    const notice = (exitCode: number) =>
+      softSetupFailureNotice([
+        { hookId: "azure-cli-login", cause: { kind: "command_failed", exitCode } },
+      ]);
+    for (const exitCode of [81, 82, 83]) {
+      expect(notice(exitCode)).toContain("Do not run az login yourself");
+      expect(notice(exitCode)).not.toContain("to see the error");
+      expect(notice(exitCode)).toContain("; then it runs again at the start of the next turn.");
+    }
+    expect(notice(81)).toContain("AZURE_CONFIG_DIR");
+    expect(notice(82)).toContain("/tmp/opengeni-azure-cli is a link or is not a folder");
+    expect(notice(83)).toContain(".azure folder could not be removed");
+    // The same exit code from another hook keeps that hook's own advice.
+    expect(
+      softSetupFailureNotice([
+        { hookId: "repository-clone", cause: { kind: "command_failed", exitCode: 81 } },
+      ]),
+    ).toContain("Run the git clone or git fetch");
+  });
+
   test("only a lifecycle command's own exit is a command failure", async () => {
     const { softSetupFailureCause } = await softFailure();
     // Message text alone proves nothing: any error can say these words.

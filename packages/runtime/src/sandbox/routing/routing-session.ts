@@ -120,6 +120,7 @@ import {
   secretEnvFilePath,
   carryHasReferences,
   profileEnvironmentOf,
+  runWithSecretCarryForRewrittenCommand,
   secretExecCarryFor,
   secretExecEnvironment,
   spliceCarry,
@@ -3151,10 +3152,18 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         true,
         async (s, backend) => {
           try {
-            return await this.execOnBackend(
-              s,
+            const providerArgs = withManagedBackendCommandPrefix(
+              args,
               backend,
-              withManagedBackendCommandPrefix(args, backend, options?.managedBackendCommandPrefix),
+              options?.managedBackendCommandPrefix,
+            );
+            if (providerArgs === args) return await this.execOnBackend(s, backend, args);
+            // A credential profile bound to exactly this command follows it
+            // past the prefix, as it does past a session decorator's.
+            return await runWithSecretCarryForRewrittenCommand(
+              (args as { cmd?: unknown }).cmd,
+              (providerArgs as { cmd: string }).cmd,
+              () => this.execOnBackend(s, backend, providerArgs),
             );
           } catch (error) {
             if (typeof error === "object" && error !== null) {

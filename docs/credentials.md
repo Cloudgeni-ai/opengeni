@@ -835,7 +835,10 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
 
 - **Where.** `/tmp/opengeni-azure-cli`, created with mode 0700 by the user
   that runs the hook. The hook refuses a path that is a link or belongs to
-  another user. It is on the box's own disk, outside the workspace: a box that
+  another user. A directory that was already there is set to mode 0700, and a
+  new sign-in starts from new files, so a link left there under one of the
+  sign-in file names is removed, never written through. It is on the box's own
+  disk, outside the workspace: a box that
   replaces this one, or a workspace restored from an archive, starts without
   it, and the hook signs in again at the start of the next turn.
 - **How commands find it.** `AZURE_CONFIG_DIR` is not part of the sandbox
@@ -848,8 +851,17 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
   sign-in. An `AZURE_CONFIG_DIR` that is already set wins: in the box's
   environment through `OPENGENI_SANDBOX_ENV_ALLOWLIST` (the hook then signs in
   there, so leave it unset unless you mean to choose the location), or in a
-  command the agent writes. The hook refuses one inside the workspace, which
-  would put the sign-in back into archives, and fails visibly instead.
+  command the agent writes. The hook refuses one from the box's environment
+  that would put the sign-in back into archives: a directory inside the
+  workspace once links and `..` are resolved (whatever HOME is), a path that
+  is not absolute, and a path it cannot check.
+- **When the hook refuses.** A refusal (that `AZURE_CONFIG_DIR`, a
+  `/tmp/opengeni-azure-cli` that is a link or another user's, or an earlier
+  sign-in in the workspace that cannot be removed) does not fail the turn. The
+  turn starts without the sign-in, and the agent gets a setup notice that says
+  what is wrong and not to run `az login` itself, because its own sign-in
+  would then be saved in the workspace. The hook runs again at the start of
+  the next turn.
   When a turn moves between a managed box and a Connected Machine, the routing
   session adds the line only to the commands it sends to the managed box
   (`managedBackendCommandPrefix` in
@@ -877,16 +889,26 @@ there names the service principal the deployment signs in with (in
 releases before 2.30): it deletes the CLI's sign-in files in that directory
 (`service_principal_entries.json`, `accessTokens.json`,
 `msal_token_cache.json`, `msal_http_cache.bin`, `azureProfile.json`) and
-nothing else. If it cannot delete them, the hook fails visibly rather than
-leaving the secret in the workspace unnoticed. Settings, extensions and every other file stay, and a `.azure`
+nothing else. It waits until none of those files was written for 95 minutes:
+during a rolling upgrade a worker of the earlier release can still be using
+that sign-in on the same box, and the Azure CLI rewrites its token cache when
+it gets a new access token, which Microsoft Entra ID issues for 60 to 90
+minutes. A later turn then removes them. If it cannot delete them, the hook
+stops and the agent is told, rather than leaving the secret in the workspace
+unnoticed. Settings, extensions and every other file stay, and a `.azure`
 directory without that service principal is not touched. Another account that
 was signed in under the same directory shares its token cache and has to sign
 in again. Workspace archives and snapshots taken before the upgrade still
 contain the old copy, and a workspace whose sandbox does not run again is not
 cleaned, so rotate the service principal secret after upgrading.
 
-Two limits remain. Modal's opt-in `snapshot_filesystem` persistence
-(`OPENGENI_MODAL_WORKSPACE_PERSISTENCE`) saves the whole machine, `/tmp`
-included; the default `snapshot_directory` and `tar` modes save only the
-workspace. And the secret is still an environment variable of the sandbox, so
-a command that prints it puts it in the session's history.
+Two limits remain. Two kinds of copy save the whole machine, `/tmp` included.
+Modal's opt-in `snapshot_filesystem` persistence
+(`OPENGENI_MODAL_WORKSPACE_PERSISTENCE`) does; the default
+`snapshot_directory` and `tar` modes save only the workspace. And Opengeni
+compute (`OPENGENI_SANDBOX_BACKEND=compute`) saves a sleeping sandbox's
+memory and whole disk in its archive storage
+([`compute-backend.md`](compute-backend.md)). That copy wakes the same
+sandbox, not later ones, but the sign-in is in it, so rotating the secret
+matters there too. And the secret is still an environment variable of the
+sandbox, so a command that prints it puts it in the session's history.
