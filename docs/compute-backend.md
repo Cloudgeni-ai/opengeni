@@ -61,6 +61,13 @@ host's session outlives while the sandbox sleeps) leaves the sandbox asleep
 instead of waking it every few minutes for good. The command stays stopping
 meanwhile; it does not run while its sandbox sleeps.
 
+On compute, the turn removes a background command's Azure and GCP identity
+files when it ends. The command keeps running, but it can no longer use those
+files to refresh its cloud access. Eligible managed sandboxes can renew the
+files after the turn ([credentials](credentials.md)); that renewal writes to
+the box on a timer, so compute does not run it. AWS keys already in a running
+process are not renewed, but remain usable until they expire.
+
 A finished command's output, foreground or background, is released where it
 is stored, while the agent is live from the command: one `OpRelease` for the
 stored exit frame, which the agent answers once it has dropped the command
