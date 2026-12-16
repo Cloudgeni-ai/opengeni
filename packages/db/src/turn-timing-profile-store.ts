@@ -28,7 +28,11 @@ export type TurnTimingProfileTurn = {
 
 export type RecordedTurnTimingProfile = {
   turn: TurnTimingProfileTurn;
-  profile: TurnTimingProfile;
+  /**
+   * The stored profile without its step list: a page reports its turns once
+   * it commits, and a long turn's steps are only needed in the stored row.
+   */
+  profile: Omit<TurnTimingProfile, "steps">;
   /** False when the row already existed and was recomputed. */
   inserted: boolean;
 };
@@ -43,7 +47,11 @@ export type TurnTimingProfilePass = {
   failed: number;
 };
 
-/** Turns read and profiled per transaction. A batching unit, not a limit. */
+/**
+ * Turns listed and profiled per transaction. A batching unit, not a limit:
+ * each turn's history is read and profiled on its own, so memory follows the
+ * largest single turn rather than a whole page.
+ */
 const DEFAULT_PAGE_SIZE = 50;
 
 type Cursor = { finishedAt: string; id: string };
@@ -163,30 +171,32 @@ async function listTurnsMissingProfiles(
   }));
 }
 
-/** Load one page of turns' attempts and projected events in two reads. */
+/**
+ * Load one turn's attempts and projected events in two reads. One turn at a
+ * time: a page of long turns can hold hundreds of thousands of events, and
+ * reading them together kept them all in memory at once.
+ */
 export async function loadTurnTimingInputs(
   db: Database,
   workspaceId: string,
-  turns: readonly Pick<TurnTimingProfileTurn, "id" | "accountId" | "sessionId">[],
-): Promise<Map<string, { attempts: TurnTimingAttempt[]; events: TurnTimingEvent[] }>> {
-  const inputs = new Map<string, { attempts: TurnTimingAttempt[]; events: TurnTimingEvent[] }>();
-  if (turns.length === 0) return inputs;
-  for (const turn of turns) inputs.set(turn.id, { attempts: [], events: [] });
-  const turnIds = turns.map((turn) => turn.id);
-  const sessionIds = turns.map((turn) => turn.sessionId);
-  const accountIds = turns.map((turn) => turn.accountId);
+  turn: Pick<TurnTimingProfileTurn, "id" | "accountId" | "sessionId">,
+): Promise<{ attempts: TurnTimingAttempt[]; events: TurnTimingEvent[] }> {
+  const inputs: { attempts: TurnTimingAttempt[]; events: TurnTimingEvent[] } = {
+    attempts: [],
+    events: [],
+  };
   const attempts = await rawRows<Record<string, unknown>>(
     db,
     sql`-- turn-timing-profile-attempts
-    select a.turn_id, a.id, a.started_at, a.closed_at, a.outcome
+    select a.id, a.started_at, a.closed_at, a.outcome
     from ${schema.sessionTurnAttempts} a
-    join unnest(${pgArray(accountIds)}::uuid[], ${pgArray(sessionIds)}::uuid[], ${pgArray(turnIds)}::uuid[])
-      as k(account_id, session_id, turn_id)
-      on a.account_id = k.account_id and a.session_id = k.session_id and a.turn_id = k.turn_id
-    where a.workspace_id = ${workspaceId}::uuid`,
+    where a.workspace_id = ${workspaceId}::uuid
+      and a.account_id = ${turn.accountId}::uuid
+      and a.session_id = ${turn.sessionId}::uuid
+      and a.turn_id = ${turn.id}::uuid`,
   );
   for (const row of attempts) {
-    inputs.get(String(row.turn_id))?.attempts.push({
+    inputs.attempts.push({
       id: String(row.id),
       startedAt: date(row.started_at),
       closedAt: nullableDate(row.closed_at),
@@ -196,22 +206,25 @@ export async function loadTurnTimingInputs(
   const events = await rawRows<Record<string, unknown>>(
     db,
     sql`-- turn-timing-profile-events
-    select e.turn_id, e.type, e.sequence, e.occurred_at, e.turn_attempt_id,
+    select e.type, e.sequence, e.occurred_at, e.turn_attempt_id,
       e.payload_codec_version, ${projectedPayload} as payload
     from ${schema.sessionEvents} e
     where e.workspace_id = ${workspaceId}::uuid
-      and e.turn_id = any(${pgArray(turnIds)}::uuid[])
+      and e.turn_id = ${turn.id}::uuid
       and e.type = any(${pgArray(TURN_TIMING_EVENT_TYPES)}::text[])
       and e.duplicate_of_event_id is null`,
   );
-  for (const row of events) {
+  // Drop each raw row once it is converted, so a long turn is not held twice.
+  for (let index = 0; index < events.length; index += 1) {
+    const row = events[index]!;
+    events[index] = undefined as unknown as Record<string, unknown>;
     const payload = fromPostgresLosslessJson(
       row.payload,
       row.payload_codec_version === null || row.payload_codec_version === undefined
         ? null
         : Number(row.payload_codec_version),
     );
-    inputs.get(String(row.turn_id))?.events.push({
+    inputs.events.push({
       type: String(row.type),
       sequence: Number(row.sequence),
       occurredAt: date(row.occurred_at),
@@ -298,7 +311,7 @@ export async function recordTurnTimingProfile(
   workspaceId: string,
   turn: TurnTimingProfileTurn,
 ): Promise<RecordedTurnTimingProfile> {
-  const inputs = (await loadTurnTimingInputs(db, workspaceId, [turn])).get(turn.id)!;
+  const inputs = await loadTurnTimingInputs(db, workspaceId, turn);
   const profile = computeTurnTimingProfile({ turn, ...inputs });
   const inserted = await upsertProfile(db, workspaceId, turn, profile);
   return { turn, profile, inserted };
@@ -347,28 +360,25 @@ export async function recordMissingTurnTimingProfiles(
       });
       const recorded: RecordedTurnTimingProfile[] = [];
       let failed = 0;
-      let inputs: Awaited<ReturnType<typeof loadTurnTimingInputs>>;
-      try {
-        // A savepoint, so a page whose history cannot be read is skipped and
-        // the pass still moves on to the next page.
-        inputs = await scoped.transaction((savepoint) =>
-          loadTurnTimingInputs(savepoint as unknown as Database, input.workspaceId, turns),
-        );
-      } catch (error) {
-        for (const turn of turns) input.onError?.(error, turn.id);
-        return { turns, recorded, failed: turns.length };
-      }
       for (const { cursor: _cursor, ...turn } of turns) {
+        input.signal?.throwIfAborted();
         try {
-          const profile = computeTurnTimingProfile({ turn, ...inputs.get(turn.id)! });
-          // A savepoint, so a failed write leaves the page's transaction usable.
-          const inserted = await scoped.transaction((savepoint) =>
-            upsertProfile(savepoint as unknown as Database, input.workspaceId, turn, profile),
-          );
-          recorded.push({ turn, profile, inserted });
+          // One turn at a time, in a savepoint: memory follows the largest
+          // turn, not the page, and a turn whose history cannot be read or
+          // whose write fails leaves the page's transaction usable.
+          const stored = await scoped.transaction(async (savepoint) => {
+            const scopedSavepoint = savepoint as unknown as Database;
+            const inputs = await loadTurnTimingInputs(scopedSavepoint, input.workspaceId, turn);
+            const full = computeTurnTimingProfile({ turn, ...inputs });
+            const inserted = await upsertProfile(scopedSavepoint, input.workspaceId, turn, full);
+            const { steps: _steps, ...summary } = full;
+            return { summary, inserted };
+          });
+          recorded.push({ turn, profile: stored.summary, inserted: stored.inserted });
         } catch (error) {
-          // Computing is pure; a failure here is a malformed history or a
-          // write conflict. Never let one turn stop the pass.
+          if (input.signal?.aborted) throw error;
+          // An unreadable or malformed history, or a write conflict. Never
+          // let one turn stop the pass.
           failed += 1;
           input.onError?.(error, turn.id);
         }
