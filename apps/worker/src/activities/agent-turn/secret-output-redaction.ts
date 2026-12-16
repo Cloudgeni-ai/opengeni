@@ -215,6 +215,19 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
     return found;
   }
 
+  /** Keep the existing attempt-local saved-value check, never re-run format detection. */
+  redactPendingCommand<T extends { summary: string; output: string | null; notice: string | null }>(
+    result: T,
+  ): T {
+    if (!this.redactor.size) return result;
+    return {
+      ...result,
+      summary: this.redactor.redactSavedText(result.summary),
+      output: result.output === null ? null : this.redactor.redactSavedText(result.output),
+      notice: result.notice === null ? null : this.redactor.redactSavedText(result.notice),
+    };
+  }
+
   /** Redacts with what is already known, without reading stored entries. */
   redactKnown<T>(value: T): T {
     return this.redactor.redact(value);

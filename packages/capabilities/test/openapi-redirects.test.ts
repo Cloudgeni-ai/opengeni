@@ -112,6 +112,29 @@ test("only this request's credential echoes are hidden on success and provider e
   }
 });
 
+test("literal matching preserves references, escaped references, markers and binary envelopes", async () => {
+  const ref = ["{{", "secret:Test/value}}"].join("");
+  const text = `${ref} \\${ref} [redacted secret: Test/value] [redacted: secret:Test/value]`;
+  const { invocation } = invoke(
+    "items_getcontent",
+    () => new Response(`${text} Bearer secret`, { status: 422 }),
+  );
+  expect((await invocation).data).toBe(`${text} Bearer [redacted secret: connection]`);
+  const base64 = "////secret+/";
+  const bytes = Buffer.from(base64, "base64");
+  const binary = invoke(
+    "items_getcontent",
+    () => new Response(bytes, { headers: { "content-type": "application/octet-stream" } }),
+  );
+  expect((await binary.invocation).data).toMatchObject({
+    encoding: "base64",
+    base64: bytes.toString("base64"),
+  });
+  const numbers = Array.from({ length: 100_000 }, (_, i) => i);
+  const large = invoke("items_getcontent", () => Response.json([numbers, ["secret"]]));
+  expect((await large.invocation).data).toEqual([numbers, ["[redacted secret: connection]"]]);
+});
+
 test("a replay-safe retry hides both sent credentials without losing colliding JSON fields", async () => {
   const marker = "[redacted secret: connection]";
   const values = ["lab.credential+1", "lab.credential+2"];

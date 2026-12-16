@@ -270,6 +270,27 @@ describe("attempt secret output redaction", () => {
     );
   });
 
+  test("a pending result from an earlier writer never acquires new format markers", () => {
+    const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
+    const output = "postgresql://user:fixture-123@db.local/app";
+    const result = {
+      updateId: "update",
+      commandId: "command",
+      summary: "done",
+      state: "exited" as const,
+      exitCode: 0,
+      output,
+      notice: STORED_VALUE,
+    };
+    expect(redaction.redactPendingCommand(result)).toBe(result);
+    redaction.redactor.add(storedEntries());
+    expect(redaction.redactPendingCommand(result)).toEqual({
+      ...result,
+      notice: "[redacted secret: Stored/password]",
+    });
+    expect(redaction.redactKnown(output)).toContain("[redacted secret: database password]");
+  });
+
   test("retained MCP results are redacted except explicit plaintext reads", () => {
     const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
     redaction.redactor.add(storedEntries());

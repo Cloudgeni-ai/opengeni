@@ -638,7 +638,7 @@ function hideCredentialEchoes(result: Record<string, unknown>, values: Set<strin
   if (!literals.length) return;
   // Keep credential bytes out of compiled patterns (and pattern errors).
   // For short values require a complete word, not part of an identifier.
-  const mask = (text: string) => {
+  const maskLiteral = (text: string) => {
     if (text.length < literals[literals.length - 1]!.length) return text;
     let output = "",
       cursor = 0;
@@ -668,22 +668,47 @@ function hideCredentialEchoes(result: Record<string, unknown>, values: Set<strin
       cursor = end;
     }
   };
-  const pending = [result];
+  const mask = (text: string) => {
+    if (!text.includes("{{") && !text.includes("[redacted")) return maskLiteral(text);
+    let start = 0,
+      output = "";
+    for (const match of text.matchAll(
+      /\{\{secret:[^{}\r\n]+\}\}|\[redacted(?: secret)?: [^\]\r\n]{1,200}\]/gu,
+    )) {
+      output += maskLiteral(text.slice(start, match.index)) + match[0];
+      start = match.index + match[0].length;
+    }
+    return output + maskLiteral(text.slice(start));
+  };
+  // readIntegrationResponse creates objects for non-JSON binary downloads.
+  // The bytes are an opaque transport encoding, not provider text.
+  const type = result.contentType as string;
+  const json = type === "application/json" || type.endsWith("+json");
+  result.contentType = mask(type);
+  if (typeof result.data === "string") result.data = mask(result.data);
+  if (!json || !result.data || typeof result.data !== "object") return;
+  const pending = [result.data as Record<string, unknown>];
   while (pending.length) {
     const record = pending.pop()!;
+    if (Array.isArray(record)) {
+      for (let i = 0; i < record.length; i++) {
+        const value: unknown = record[i];
+        if (typeof value === "string") record[i] = mask(value);
+        else if (value && typeof value === "object") pending.push(value as Record<string, unknown>);
+      }
+      continue;
+    }
     for (const key of Object.keys(record)) {
       const value = record[key];
       if (typeof value === "string") record[key] = mask(value);
       else if (value && typeof value === "object") pending.push(value as Record<string, unknown>);
-      if (record !== result && !Array.isArray(record)) {
-        const maskedKey = mask(key);
-        if (maskedKey !== key) {
-          let name = maskedKey,
-            suffix = 1;
-          while (Object.hasOwn(record, name)) name = `${maskedKey} ${++suffix}`;
-          record[name] = record[key];
-          delete record[key];
-        }
+      const maskedKey = mask(key);
+      if (maskedKey !== key) {
+        let name = maskedKey,
+          suffix = 1;
+        while (Object.hasOwn(record, name)) name = `${maskedKey} ${++suffix}`;
+        record[name] = record[key];
+        delete record[key];
       }
     }
   }

@@ -70,6 +70,20 @@ describe("secret output redaction", () => {
     );
   });
 
+  test("a database authority ends before a neighbouring CSV field or email", () => {
+    const r = redactorFor();
+    for (const tail of [
+      ",owner=me@company.test",
+      ",ops@company.test",
+      ";ops@company.test",
+      "|ops@company.test",
+    ]) {
+      expect(r.redactText(`redis://u:demo-123@localhost:6379${tail}`)).toBe(
+        `redis://u:[redacted secret: database password]@localhost:6379${tail}`,
+      );
+    }
+  });
+
   test("docs, inert stand-ins, references, identifiers and ordinary values survive", () => {
     const r = redactorFor();
     const ref = OPEN + "secret:Database/password}}";

@@ -746,6 +746,12 @@ export class SecretOutputRedactor {
     return replaceSecretRedactionSpans(text, this.spans(text));
   }
 
+  /** Pending command delivery already went through format detection at settlement. */
+  redactSavedText(text: string): string {
+    if (!this.count || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return text;
+    return replaceSecretRedactionSpans(text, mergeSecretRedactionSpans(this.savedMatches(text)));
+  }
+
   /**
    * Redacts every string in a JSON-like value. Unchanged values keep their
    * identity; binary parts (images, files, data URLs) are left alone.

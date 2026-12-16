@@ -1,11 +1,10 @@
 import { createPrivateKey } from "node:crypto";
-import { crc32 } from "node:zlib";
 import type { SecretRedactionSpan } from "./output-redaction";
 
 // Authority only. Do not parse and reserialize the URL: that changes escapes,
 // query ordering, and sometimes the text surrounding a URL in a tool result.
 const database =
-  /(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?):(?:\\?\/){2}[^:@\s/\\?#"'<>`]{0,256}:([^\s/\\?#"'<>`]{1,2048})@([\w.-]+|\[[a-f\d:]+\])/giu;
+  /(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?):(?:\\?\/){2}[^:@\s/\\?#"'<>`,;|]{0,256}:([^\s/\\?#"'<>`,;|]{1,2048})@([\w.-]+|\[[a-f\d:]+\])/giu;
 const standIn =
   /^(?:\$\{?[\w]+\}?|\{[^}]*\}|\*+|x+|\.{3}|…|(?:your[-_]?)?(?:pass(?:word)?|passwd|pwd|secret|token)(?:[-_]?here)?|change[-_]?me|redacted|example)$/iu;
 const exampleHost = /(?:^|\.)example(?:\.(?:org|net|com))?\.?$/iu;
@@ -14,6 +13,16 @@ const github =
   /\{\{secret:[^{}\r\n]*\}\}|\[redacted(?: secret)?: [^\]\r\n]{1,200}\]|(?<![\w.-])gh[pousr]_([A-Za-z0-9]{30})([A-Za-z0-9]{6})(?![\w-])/gu;
 const pem =
   /-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----((?:[A-Za-z0-9+/=\r\n]|\\[rn]){40,16384})-----END \1-----/gu;
+
+// Node 18 has no zlib.crc32. This runs only for a 30-byte ASCII candidate.
+function crc32(text: string): number {
+  let crc = -1;
+  for (let i = 0; i < text.length; i++) {
+    crc ^= text.charCodeAt(i);
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return ~crc >>> 0;
+}
 
 /** Only complete credentials in a newly produced result. Never a history filter. */
 export function newOutputFormats(text: string): SecretRedactionSpan[] {
