@@ -29,7 +29,7 @@ use compute_storage::store::ChunkStore;
 use crate::hosts::{Answered, Hosts};
 use crate::link::Links;
 use crate::store::{SandboxRow, Spec, Store, StoreError, Write, replace};
-use crate::view::{Refused, Target, Unplaced, View, shape_key};
+use crate::view::{Target, Unplaced, View, shape_key};
 
 pub use holds::Depth;
 pub use moves::{Drained, Leaving, Resize, leaving};
@@ -452,8 +452,7 @@ impl<S: Store> Service<S> {
                     })
             })
             .await?;
-        self.signal_floor(self.view.live_count(prefix).saturating_add(1))
-            .await
+        self.signal_floor(self.view.requested_floor(prefix)).await
     }
 
     async fn signal_floor(&self, floor: u32) -> Result<(), Failure> {
@@ -687,7 +686,8 @@ impl<S: Store> Service<S> {
                     // Not asked again for a create like it until what it
                     // reports could have changed.
                     if answered.code() == Some(ErrorCode::HostFull) {
-                        self.view.refused(target.host, Refused::Place(demand));
+                        self.view
+                            .refused_create(target.host, demand, &answered.answer.reply);
                     }
                     if answered.code() != Some(ErrorCode::HostFull)
                         || until.is_none_or(|end| tokio::time::Instant::now() >= end)

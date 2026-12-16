@@ -210,7 +210,7 @@ impl Azure {
             ensure!(
                 matches!(
                     error["error"]["code"].as_str(),
-                    Some("ResourceNotFound" | "InstanceNotFound")
+                    Some("ResourceNotFound" | "InstanceNotFound" | "NotFound")
                 ),
                 "unconfirmed VM absence"
             );
@@ -260,17 +260,31 @@ impl Azure {
             );
         }
         if action == "delete" && response.status().is_success() {
-            let until = Instant::now() + Duration::from_secs(600);
-            while self.instance(name).await?.is_some() {
-                ensure!(
-                    Instant::now() < until,
-                    "delete not confirmed; slot remains interlocked"
-                );
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
+            // Return on acceptance as for other providers. Membership
+            // refreshes (including a future leader's) finish the deletion.
+            self.claims.accept_delete(slot, name).await?;
+            return Ok(response);
         }
         self.claims.release_slot(slot, name).await?;
         Ok(response.error_for_status()?)
+    }
+
+    async fn reconcile_deletes(&self, members: &[Member]) -> Result<()> {
+        for name in self.claims.accepted_deletes().await? {
+            if members.iter().any(|m| m.name == name) {
+                continue;
+            }
+            // Require both a complete list and a fresh slot read. A
+            // transient failure leaves the claim for the next refresh.
+            match self.instance(&name).await {
+                Ok(None) => self.claims.release_slot(slot(&name)?, &name).await?,
+                Ok(Some(_)) => (),
+                Err(error) => {
+                    tracing::warn!(%name,%error,"retrying VMSS deletion confirmation on next refresh");
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn prepare(
@@ -342,6 +356,7 @@ impl Provider for Azure {
             }
             next = page["nextLink"].as_str().map(str::to_owned);
         }
+        self.reconcile_deletes(&members).await?;
         Ok(members)
     }
     async fn grow(&self, to: u32) -> Result<()> {
@@ -423,6 +438,57 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn accepted_delete_survives_throttling_and_leader_change() {
+        use crate::store::{MemoryStore, SlotClaims};
+        use axum::{Json, Router, routing::get};
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let body = json!({"instanceId":"3","properties":{"provisioningState":"Succeeded","vmId":"01234567-abcd-4567-9000-0123456789ab"}});
+        let vm = member(&body).unwrap();
+        let path = "/subscriptions/s/resourceGroups/r/providers/Microsoft.Compute/virtualMachineScaleSets/v";
+        let reads = Arc::new(AtomicU32::new(0));
+        let app = Router::new()
+            .route(
+                &format!("{path}/virtualMachines"),
+                get(|| async { Json(json!({"value":[]})) }),
+            )
+            .route(
+                &format!("{path}/virtualMachines/3"),
+                get(move || {
+                    let n = reads.fetch_add(1, Ordering::SeqCst);
+                    let body = body.clone();
+                    async move {
+                        match n {
+                            0 => (StatusCode::OK, Json(body)),
+                            1 => (StatusCode::TOO_MANY_REQUESTS, Json(Value::Null)),
+                            _ => (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"error":{"code":"NotFound"}})),
+                            ),
+                        }
+                    }
+                })
+                .delete(|| async { StatusCode::ACCEPTED }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store = Arc::new(MemoryStore::default());
+        let leader = || {
+            let mut azure = Azure::new(Client::new(), path, store.clone()).unwrap();
+            azure.endpoint = Some(endpoint.clone());
+            azure
+        };
+        leader().remove(&vm).await.unwrap();
+        leader().members().await.unwrap();
+        assert_eq!(store.accepted_deletes().await.unwrap(), [vm.name]);
+        assert!(!store.claim_slot(3, "replacement", "start").await.unwrap());
+        leader().members().await.unwrap();
+        assert!(store.claim_slot(3, "replacement", "start").await.unwrap());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn another_leader_cannot_dispatch_against_a_recycled_or_claimed_slot() {
         use crate::store::{MemoryStore, SlotClaims};
         use axum::{Json, Router, routing::get};
@@ -450,7 +516,15 @@ mod tests {
         ] {
             assert!(error.to_string().contains("pending operation"));
         }
-        store.release_slot(3, &old.name).await.unwrap();
+        store.accept_delete(3, &old.name).await.unwrap();
+        azure
+            .reconcile_deletes(std::slice::from_ref(&vm))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.accepted_deletes().await.unwrap(),
+            Vec::<String>::new()
+        );
         assert!(
             azure
                 .remove(&old)

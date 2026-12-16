@@ -379,15 +379,15 @@ fn past_lapse(fleet: &Fleet) -> Duration {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_public_creates_at_zero_wait_for_one_boot() {
-    cold_creates(3, false).await;
+    cold_creates(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn first_boot_retries_the_only_host_while_its_base_image_builds() {
-    cold_creates(1, true).await;
+    cold_creates(true).await;
 }
 
-async fn cold_creates(limit: u32, building: bool) {
+async fn cold_creates(building: bool) {
     let compute = Arc::new(Compute::default());
     let api = serve(compute.clone()).await;
     let scaling = Scaling {
@@ -400,7 +400,7 @@ async fn cold_creates(limit: u32, building: bool) {
             largest_cpu_millis: 2000,
             host_memory_mib: 65536,
             min_hosts: 0,
-            max_hosts: limit,
+            max_hosts: 3,
             shrink_to_target: true,
         },
         every: Duration::from_millis(100),
@@ -440,7 +440,18 @@ async fn cold_creates(limit: u32, building: bool) {
             return fleet.host("hosts-cold").await;
         }
         let host = FakeHost::start(&fleet, "hosts-cold", roomy()).await;
-        host.behave(super::lifecycle::refuse_creates);
+        host.behave(
+            |envelope| match super::lifecycle::refuse_creates(envelope) {
+                Act::Reply(compute_protocol::host::Reply::Error { code, .. }) => {
+                    Act::Reply(compute_protocol::host::Reply::Error {
+                        message: "this host has no base image at /var/lib/compute/base.ext4 yet"
+                            .into(),
+                        code,
+                    })
+                }
+                other => other,
+            },
+        );
         fleet.sees(&host).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
         host.behave(|_| Act::Ordinary);

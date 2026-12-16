@@ -79,7 +79,9 @@ and writes `archive` in the specified storage account. The archive URL is
 `az://archive/fleet`. Host names contain both the slot and the immutable VM ID.
 The controller polls the ARM Run Command result with that same identity.
 Use PostgreSQL across leaders: its `compute_slot_claims` table serializes
-actions for each reusable slot before the VM ID check. An uncertain dispatch
+actions for each reusable slot before the VM ID check. After Azure accepts
+a delete, each membership refresh retries confirmation until the original
+VM is absent from both the member list and the slot. An uncertain dispatch
 leaves the slot locked rather than risking a replacement. For a stuck claim,
 stop all controllers, confirm the operation finished in Azure and check the
 VM ID, then clear only the matching slot and host row before restarting.

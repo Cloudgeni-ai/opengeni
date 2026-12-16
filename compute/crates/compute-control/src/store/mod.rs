@@ -55,6 +55,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 #[async_trait::async_trait]
 pub trait SlotClaims: Send + Sync {
     async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool>;
+    async fn accept_delete(&self, slot: u32, host: &str) -> Result<()>;
+    async fn accepted_deletes(&self) -> Result<Vec<String>>;
     async fn release_slot(&self, slot: u32, host: &str) -> Result<()>;
 }
 

@@ -2016,6 +2016,12 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     );
     stores[1].release_slot(7, "replacement").await.unwrap();
     assert!(!stores[2].claim_slot(7, "original", "delete").await.unwrap());
+    assert_eq!(
+        stores[1].accepted_deletes().await.unwrap(),
+        Vec::<String>::new()
+    );
+    stores[0].accept_delete(7, "original").await.unwrap();
+    assert_eq!(stores[2].accepted_deletes().await.unwrap(), ["original"]);
     stores[0].release_slot(7, "original").await.unwrap();
     assert!(
         stores[1]

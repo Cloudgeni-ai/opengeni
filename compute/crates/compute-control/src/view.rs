@@ -184,6 +184,7 @@ type Report = (HostEpoch, HostState, Capacity);
 #[derive(Debug)]
 struct Full {
     report: Report,
+    building_base: Option<Instant>,
     /// Each refusal and when it came.
     refused: Vec<(Refused, Instant)>,
 }
@@ -477,6 +478,23 @@ impl View {
     /// than what the view holds of it now, or [`FULL_FOR`] at most. Each
     /// refusal is counted in the host's [`Tally`].
     pub fn refused(&self, host: HostId, refused: Refused) {
+        self.note_refusal(host, refused, false);
+    }
+
+    pub(crate) fn refused_create(
+        &self,
+        host: HostId,
+        demand: Demand,
+        reply: &compute_protocol::host::Reply,
+    ) {
+        // Existing host bundles report NoBaseImage as HostFull. Preserve
+        // the wire code for rolling upgrades; unknown refusals stay full.
+        let building = matches!(reply, compute_protocol::host::Reply::Error { message, .. }
+            if message.starts_with("this host has no base image at "));
+        self.note_refusal(host, Refused::Place(demand), building);
+    }
+
+    fn note_refusal(&self, host: HostId, refused: Refused, building: bool) {
         let mut inner = self.write();
         let inner = &mut *inner;
         let Some(known) = inner.hosts.get_mut(&host) else {
@@ -493,13 +511,18 @@ impl View {
         );
         let full = inner.full.entry(host).or_insert_with(|| Full {
             report: report.clone(),
+            building_base: None,
             refused: Vec::new(),
         });
         if full.report != report {
             *full = Full {
                 report,
+                building_base: None,
                 refused: Vec::new(),
             };
+        }
+        if building {
+            full.building_base = Some(Instant::now());
         }
         full.refused
             .retain(|(kept, at)| at.elapsed() < FULL_FOR && *kept != refused);
@@ -706,6 +729,23 @@ impl View {
                 .count(),
         )
         .unwrap_or(u32::MAX)
+    }
+
+    pub(crate) fn requested_floor(&self, prefix: &str) -> u32 {
+        let view = self.read();
+        let mut live = 0u32;
+        let mut building = false;
+        for (id, host) in &view.hosts {
+            if host.state == HostState::Live && host.target.name.starts_with(prefix) {
+                live = live.saturating_add(1);
+                building |= view
+                    .full
+                    .get(id)
+                    .and_then(|f| f.building_base)
+                    .is_some_and(|at| at.elapsed() < FULL_FOR);
+            }
+        }
+        live.saturating_add(u32::from(!building))
     }
 
     /// The hosts whose names `member` accepts and that the service counts

@@ -14,6 +14,25 @@ impl crate::store::SlotClaims for PostgresStore {
             .map_err(database)?;
         Ok(inserted == 1)
     }
+    async fn accept_delete(&self, slot: u32, host: &str) -> Result<()> {
+        self.client().await?.execute(
+            "update compute_slot_claims set action='delete_accepted' where slot=$1 and host=$2 and action='delete'",
+            &[&i64::from(slot), &host],
+        ).await.map_err(database)?;
+        Ok(())
+    }
+    async fn accepted_deletes(&self) -> Result<Vec<String>> {
+        let rows = self
+            .client()
+            .await?
+            .query(
+                "select host from compute_slot_claims where action='delete_accepted'",
+                &[],
+            )
+            .await
+            .map_err(database)?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
+    }
     async fn release_slot(&self, slot: u32, host: &str) -> Result<()> {
         self.client()
             .await?
