@@ -27,7 +27,7 @@ export const SubscriptionPersonalAuthorityV2 = /* @__PURE__ */ defineSchema(() =
         .array(
           z
             .object({
-              provider: z.enum(["codex", "claude", "xai"]),
+              provider: z.enum(["codex", "claude", "xai", "antigravity"]),
               ownerMembershipId: CanonicalUuid,
               authorityGeneration: PositiveSafeInteger,
               /**
@@ -42,7 +42,7 @@ export const SubscriptionPersonalAuthorityV2 = /* @__PURE__ */ defineSchema(() =
             })
             .strict(),
         )
-        .max(3),
+        .max(4),
     })
     .strict()
     .superRefine((snapshot, ctx) => {

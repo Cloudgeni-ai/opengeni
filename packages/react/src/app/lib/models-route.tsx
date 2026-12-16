@@ -46,6 +46,7 @@ export const GOOGLE_VERTEX_STEP = "google_vertex";
 
 export type ModelsView =
   | "connect"
+  | "connect:antigravity"
   | "connect-workspace"
   | `connect:${ModelsProvider}`
   | `connect-org:${ModelsProvider}`
@@ -79,6 +80,7 @@ const PROVIDERS: readonly ModelsProvider[] = [
 
 const VIEWS: ReadonlySet<string> = new Set<ModelsView>([
   "connect",
+  "connect:antigravity",
   "connect-workspace",
   ...PROVIDERS.map((provider) => `connect:${provider}` as const),
   ...PROVIDERS.map((provider) => `connect-org:${provider}` as const),
@@ -97,7 +99,7 @@ export function parseModelsView(value: unknown): ModelsView | undefined {
 }
 
 const ACCOUNT_KEY =
-  /^((org:)?((codex|supergrok|claude):[\w-]{1,128}|gateway:(vercel|openrouter|opper|anthropic|claude_subscription))|org:gateway:(openai|azure_openai)|org:compatible:[0-9a-f-]{36})$/;
+  /^(antigravity:[\w-]{1,128}|(org:)?((codex|supergrok|claude):[\w-]{1,128}|gateway:(vercel|openrouter|opper|anthropic|claude_subscription))|org:gateway:(openai|azure_openai)|org:compatible:[0-9a-f-]{36})$/;
 
 export function parseModelsAccount(value: unknown): string | undefined {
   return typeof value === "string" && ACCOUNT_KEY.test(value) ? value : undefined;
@@ -118,6 +120,7 @@ export type WorkspaceGatewayId = Exclude<GatewayId, "openai" | "azure_openai">;
 
 export type AccountKey = (
   | { provider: "codex" | "supergrok" | "claude"; id: string }
+  | { provider: "antigravity"; id: string; organization: false }
   | { provider: "gateway"; id: GatewayId }
   /** An organization's OpenAI-compatible endpoint, by its connection id. */
   | { provider: "compatible"; id: string }
@@ -131,6 +134,7 @@ export function accountKeyOf(value: string | undefined): AccountKey | null {
   const organization = value.startsWith("org:");
   const rest = organization ? value.slice("org:".length) : value;
   const [provider, id] = rest.split(":", 2) as [string, string];
+  if (provider === "antigravity" && id && !organization) return { provider, id, organization };
   if ((provider === "codex" || provider === "supergrok" || provider === "claude") && id) {
     return { provider, id, organization };
   }
@@ -153,7 +157,7 @@ export function accountKeyOf(value: string | undefined): AccountKey | null {
 
 /** The account key for a row: `codex:<id>`, or `org:codex:<id>` for an organization account. */
 export function accountKey(
-  provider: "codex" | "supergrok" | "claude" | "gateway" | "compatible",
+  provider: AccountKey["provider"],
   id: string,
   organization = false,
 ): string {
@@ -167,7 +171,8 @@ export function connectStepOf(view: ModelsView | undefined): {
   claudeCodeApi?: true;
   vertexAi?: true;
 } | null {
-  if (!view) return null;
+  // Personal Google sign-in has no organization or workspace-owned variant.
+  if (!view || view === "connect:antigravity") return null;
   const organization = view.startsWith("connect-org:");
   if (!organization && !view.startsWith("connect:")) return null;
   const name = view.slice(organization ? "connect-org:".length : "connect:".length);
@@ -216,6 +221,7 @@ export function organizationModelsSearch(input: {
 }): { account: string | undefined; view: ModelsView | undefined } {
   if (input.workspace) return { account: input.account, view: input.view };
   const key = accountKeyOf(input.account);
+  if (key?.provider === "antigravity") return { account: input.account, view: input.view };
   const step = connectStepOf(input.view);
   return {
     account: key && !key.organization ? accountKey(key.provider, key.id, true) : input.account,

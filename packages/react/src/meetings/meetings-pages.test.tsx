@@ -1648,7 +1648,7 @@ describe("Meeting page", () => {
     }
   });
 
-  test("a meeting whose audio retention deleted keeps its transcript and says why", async () => {
+  test("a meeting whose audio was deleted keeps its transcript and says when", async () => {
     const fixture = createMeetingsFixture();
     const view = await render(
       <MeetingDetailPage
@@ -1661,7 +1661,7 @@ describe("Meeting page", () => {
     );
     try {
       await waitForText(view.container, "The audio was deleted on");
-      expect(view.container.textContent).toContain("retention setting");
+      expect(view.container.textContent).toContain("The transcript stays.");
       const again = [...view.container.querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Transcribe again",
       );

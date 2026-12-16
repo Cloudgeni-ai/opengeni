@@ -38,37 +38,37 @@ async function openChat(workspaceId: string) {
   return { chat, options: () => sessions.at(-1) };
 }
 
-test("a workspace set to have the agent read messages at once makes Send steer, with Queue beside it", async () => {
-  workspaces = [{ id: "w1", settings: { busySend: "steer" } }];
+test("a workspace set to queue makes Send queue, with Steer beside it", async () => {
+  workspaces = [{ id: "w1", settings: { busySend: "queue" } }];
   const { chat, options } = await openChat("w1");
-  expect(options()).toMatchObject({ busySend: "steer", offerQueue: true });
+  expect(options()).toMatchObject({ busySend: "queue", offerQueue: true });
   await chat.unmount();
 });
 
-test("a workspace without the setting queues Send, with Steer beside it", async () => {
+test("a workspace without the setting makes Send steer, with Queue beside it", async () => {
   workspaces = [{ id: "w1", settings: {} }];
   const { chat, options } = await openChat("w1");
-  expect(options()).toMatchObject({ busySend: "queue", offerQueue: true });
+  expect(options()).toMatchObject({ busySend: "steer", offerQueue: true });
   await chat.unmount();
 });
 
 test("a chat opened from another workspace follows that workspace's setting", async () => {
   workspaces = [
     { id: "w1", settings: {} },
-    { id: "w2", settings: { busySend: "steer" } },
+    { id: "w2", settings: { busySend: "queue" } },
   ];
   const { chat, options } = await openChat("w2");
-  expect(options()).toMatchObject({ workspaceId: "w2", busySend: "steer" });
+  expect(options()).toMatchObject({ workspaceId: "w2", busySend: "queue" });
   await chat.unmount();
 });
 
 test("a changed setting reaches an open chat once the account has refreshed", async () => {
   workspaces = [{ id: "w1", settings: {} }];
   const { chat, options } = await openChat("w1");
-  expect(options()).toMatchObject({ busySend: "queue" });
-  workspaces = [{ id: "w1", settings: { busySend: "steer" } }];
-  await chat.rerender();
   expect(options()).toMatchObject({ busySend: "steer" });
+  workspaces = [{ id: "w1", settings: { busySend: "queue" } }];
+  await chat.rerender();
+  expect(options()).toMatchObject({ busySend: "queue" });
   await chat.unmount();
 });
 

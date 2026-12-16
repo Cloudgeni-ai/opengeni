@@ -51,6 +51,7 @@ const BILLING_CLASS_LABELS = (t: OpenGeniText): Record<PickerBillingClass, strin
   external: t("modelPolicy.external"),
   codex_subscription: t("modelPolicy.codex"),
   supergrok_subscription: "SuperGrok",
+  antigravity_subscription: "Google Antigravity (Gemini)",
   claude_subscription: t("modelPolicy.claudeSubscription"),
   // Who connected the key (organization or workspace) is a settings fact, not
   // a model choice: both scopes share one label and one picker group.
@@ -230,21 +231,36 @@ export function modelUsesCredits(model: ClientModel | undefined): boolean {
 }
 
 /**
- * Which connected subscription serves a model (`codex`, `claude`, `xai`), or
+ * Which connected subscription serves a model, or
  * null. The workspace catalog leaves `credentialSource` out of its models, so
  * the public provider id and rail decide when it is absent.
  */
 export function connectedSubscriptionProvider(
   model: Pick<ClientModel, "id" | "provider" | "source" | "credentialSource">,
-): "codex" | "claude" | "xai" | null {
+): "codex" | "claude" | "xai" | "antigravity" | null {
   const source = model.credentialSource;
   if (source) return source.kind === "connected_subscription" ? source.provider : null;
   if (isClaudeSubscriptionProviderId(model.provider) || isClaudeSubscriptionModelId(model.id)) {
     return "claude";
   }
   if (model.source === "supergrok") return "xai";
+  if (model.source === "antigravity" || model.provider === "antigravity-subscription")
+    return "antigravity";
   if (model.source === "codex") return "codex";
   return null;
+}
+
+function subscriptionPayerSummary(t: OpenGeniText, model: ClientModel): string {
+  switch (connectedSubscriptionProvider(model)) {
+    case "antigravity":
+      return t("modelPolicy.antigravitySubscriptionExternalBilling");
+    case "claude":
+      return t("modelPolicy.claudeSubscriptionExternalBilling");
+    default:
+      return model.source === "supergrok"
+        ? t("modelPolicy.supergrokSubscriptionExternalBilling")
+        : t("modelPolicy.codexSubscriptionExternalBilling");
+  }
 }
 
 export function payerSummaryForModel(t: OpenGeniText, model: ClientModel): string {
@@ -255,11 +271,7 @@ export function payerSummaryForModel(t: OpenGeniText, model: ClientModel): strin
     return t("modelPolicy.opengeniCredits");
   }
   if (model.cost === "subscription") {
-    return connectedSubscriptionProvider(model) === "claude"
-      ? t("modelPolicy.claudeSubscriptionExternalBilling")
-      : model.source === "supergrok"
-        ? t("modelPolicy.supergrokSubscriptionExternalBilling")
-        : t("modelPolicy.codexSubscriptionExternalBilling");
+    return subscriptionPayerSummary(t, model);
   }
   if (model.cost === "workspace") {
     return workspaceProviderPayerSummary(t, model);
@@ -278,11 +290,7 @@ export function payerSummaryForModel(t: OpenGeniText, model: ClientModel): strin
     return t("modelPolicy.opengeniCreditsAutomaticManagedRoute");
   }
   if (billing.upstreamPayer === "connected_subscription") {
-    return connectedSubscriptionProvider(model) === "claude"
-      ? t("modelPolicy.claudeSubscriptionExternalBilling")
-      : model.source === "supergrok"
-        ? t("modelPolicy.supergrokSubscriptionExternalBilling")
-        : t("modelPolicy.codexSubscriptionExternalBilling");
+    return subscriptionPayerSummary(t, model);
   }
   if (billing.upstreamPayer === "workspace") {
     return workspaceProviderPayerSummary(t, model);
@@ -297,21 +305,15 @@ export function payerSummaryForModel(t: OpenGeniText, model: ClientModel): strin
 
 export function advancedSourceSummary(t: OpenGeniText, model: ClientModel): string | null {
   const source = model.credentialSource;
-  if (!source) {
+  if (!source || source.kind === "connected_subscription") {
     const subscription = connectedSubscriptionProvider(model);
+    if (subscription === "antigravity") return t("modelPolicy.connectedAntigravitySubscription");
     if (subscription === "claude") return t("modelPolicy.connectedClaudeSubscription");
     if (subscription === "xai") return t("modelPolicy.connectedSupergrokSubscription");
     if (subscription === "codex") return t("modelPolicy.connectedCodexSubscription");
     return model.billing?.metering === "external" && model.billing.upstreamPayer === "deployment"
       ? t("modelPolicy.deploymentProvidedConnection")
       : null;
-  }
-  if (source.kind === "connected_subscription") {
-    return source.provider === "claude"
-      ? t("modelPolicy.connectedClaudeSubscription")
-      : source.provider === "xai"
-        ? t("modelPolicy.connectedSupergrokSubscription")
-        : t("modelPolicy.connectedCodexSubscription");
   }
   if (source.kind === "workspace_connection") {
     if (model.provider === "workspace-openrouter") {
@@ -763,7 +765,8 @@ export { modelDisplayName, modelVendor } from "@opengeni/sdk/model-display";
  * An existing session may keep running a retained definition the catalog no
  * longer lists, so only the API's refusal can say these are unavailable.
  */
-const CONNECTION_OWNED_MODEL_ID = /^(?:codex|supergrok|(?:workspace|organization)-[a-z0-9-]+)\//;
+const CONNECTION_OWNED_MODEL_ID =
+  /^(?:codex|supergrok|antigravity|(?:workspace|organization)-[a-z0-9-]+)\//;
 
 /**
  * Is this deployment-catalog model absent from the loaded workspace catalog?
@@ -797,6 +800,7 @@ export type UnavailableModelReplacement = {
 const CONNECTED_BILLING_CLASSES = new Set([
   "codex_subscription",
   "supergrok_subscription",
+  "antigravity_subscription",
   "byok",
   "external",
 ]);
@@ -808,10 +812,13 @@ const CONNECTED_BILLING_CLASSES = new Set([
  * the next message; accepted turns and history keep their frozen model.
  */
 export function unavailableModelReplacement(input: {
+  selectedModel?: string | undefined;
   rows: readonly PickerModelRow<ClientModel>[];
   defaultSelection: DefaultModelSelection | null;
   latencyMode: LatencyMode;
 }): UnavailableModelReplacement | null {
+  // A refused personal Gemini turn must not silently change its payer on retry.
+  if (input.selectedModel?.startsWith("antigravity/")) return null;
   const selectable = input.rows.filter((row) => row.selectable);
   const resolved = input.defaultSelection
     ? findPickerRow(selectable, input.defaultSelection.model)

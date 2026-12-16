@@ -31,7 +31,9 @@ import {
   subscriptionCoreFailoverMetrics,
 } from "./subscription-core-failover";
 import {
-  createCoreSubscriptionRequests,
+  coreLanesRecoverAfterCheckpoint,
+  coreRequestOutcomeUnknownFailure,
+  createLeasedCoreRequests,
   type CoreSubscriptionRequests,
 } from "./subscription-core-requests";
 import type { CoreRefusalBinding } from "./subscription-core-settlement";
@@ -109,16 +111,7 @@ export function createCoreXaiRequests(
   ref: { connectionId: string; holderId: string; generation: number },
   execution: { attemptId: string; executionGeneration: number },
 ) {
-  const requests = subscriptionCoreRequests(XAI);
-  return createCoreSubscriptionRequests({
-    reserve: (request) =>
-      requests.reserveSubscriptionCoreRequest(db, core.identity, ref, { ...request, ...execution }),
-    settle: (request) =>
-      requests.settleSubscriptionCoreRequest(db, core.identity, ref, { ...request, ...execution }),
-    displayName: DISPLAY_NAME,
-    outcomeUnknown: () => XAI.errors.requestOutcomeUnknown(),
-    isOutcomeUnknown: (error) => hasCoreCode(error, "subscription_core_request_outcome_unknown"),
-  });
+  return createLeasedCoreRequests(XAI, db, core.identity, ref, execution);
 }
 
 export type XaiCoreRequestAuthorization = {
@@ -239,31 +232,10 @@ export function xaiCoreRequestOutcomeUnknown(
   error: unknown,
   core: Pick<SubscriptionCoreTurn, "requests">,
 ): (Error & { code: string }) | null {
-  let current: unknown = error;
-  let unknown = false;
-  for (let depth = 0; depth < 8 && current instanceof Error && !unknown; depth++) {
-    unknown = hasCoreCode(current, "subscription_core_request_outcome_unknown");
-    current = current.cause;
-  }
-  // The tool-less session-title request never enters history and is joined
-  // before settlement, so its custody does not fence replay.
-  if (!unknown && !core.requests?.hasUnknownOutcome()) return null;
-  return XAI.errors.requestOutcomeUnknown() as Error & { code: string };
+  return coreRequestOutcomeUnknownFailure(error, core, () => XAI.errors.requestOutcomeUnknown());
 }
 
-/** After the history commit, settle completed responses; true when no request is unresolved. */
-export async function xaiCoreLanesRecoverAfterCheckpoint(
-  core: Pick<SubscriptionCoreTurn, "requests">,
-  commitHistory: () => Promise<void>,
-): Promise<boolean> {
-  try {
-    await commitHistory();
-    await core.requests?.checkpoint();
-    return !core.requests || core.requests.canRecover();
-  } catch {
-    return false;
-  }
-}
+export { coreLanesRecoverAfterCheckpoint as xaiCoreLanesRecoverAfterCheckpoint };
 
 /** SuperGrok's in-turn failover and refusal settlement on the core (X1b). */
 export const XAI_CORE_REFUSAL: CoreRefusalBinding = {

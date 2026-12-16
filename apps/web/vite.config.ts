@@ -621,7 +621,7 @@ const config = defineConfig({
               // Left to the session group they sat in a chat chunk, and the
               // Usage and Members pages downloaded the chat (about 1.5 MB).
               name: "model-marks",
-              test: /packages[\\/]react[\\/]src[\\/](?:app[\\/]components[\\/]model-identity\.tsx|components[\\/](?:model-mark|claude-mark|grok-mark)\.tsx|model-mark-paths\.ts)$/,
+              test: /packages[\\/]react[\\/]src[\\/](?:app[\\/]components[\\/]model-identity\.tsx|components[\\/](?:model-mark|claude-mark|gemini-mark|grok-mark)\.tsx|model-mark-paths\.ts)$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -1089,7 +1089,9 @@ const config = defineConfig({
         {
           name: "Console agent opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-          allowanceBytes: 164 * 1024,
+          // Raised from 164 KiB: the model picker's shared modules, which this page loads
+          // without using, name the Google Antigravity subscription (about 600 bytes).
+          allowanceBytes: 165 * 1024,
         },
         {
           name: "Console members or usage opened directly",

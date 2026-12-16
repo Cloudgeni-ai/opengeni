@@ -102,7 +102,9 @@ export const subscriptionConnections = pgTable(
       .where(sql`${table.managedByWorkspaceId} is not null`),
     providerValid: check(
       "subscription_connections_provider_chk",
-      sql`${table.provider} in ('codex', 'claude', 'xai')`,
+      sql`${table.provider} in ('codex', 'claude', 'xai') or
+        (${table.provider} = 'antigravity' and ${table.ownership} = 'personal'
+          and ${table.kind} = 'subscription' and not ${table.extraCreditsEnabled})`,
     ),
     disconnectedSecret: check(
       "subscription_disconnected_secret_chk",
