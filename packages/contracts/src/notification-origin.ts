@@ -1,5 +1,8 @@
-import { z } from "zod";
-import { defineSchema } from "./define-schema";
+import type {
+  AgentNotificationOrigin,
+  NotificationOriginFactValue,
+  PlatformNotificationOrigin,
+} from "./notification-origin-schema";
 
 /**
  * Who wrote a session notification (`session.notification.posted` and
@@ -147,44 +150,14 @@ export const NOTIFICATION_ORIGIN_FACTS_MAX = 16;
 export const NOTIFICATION_ORIGIN_FACT_KEY_MAX_CHARS = 64;
 export const NOTIFICATION_ORIGIN_FACT_VALUE_MAX_CHARS = 1000;
 
-export const NotificationOriginFactValue = /* @__PURE__ */ defineSchema(() =>
-  z.union([
-    z.string().max(NOTIFICATION_ORIGIN_FACT_VALUE_MAX_CHARS),
-    z.number().finite(),
-    z.boolean(),
-    z.null(),
-  ]),
-);
-export type NotificationOriginFactValue = z.infer<typeof NotificationOriginFactValue>;
-
-export const NotificationOrigin = /* @__PURE__ */ defineSchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("agent") }).strict(),
-    z
-      .object({
-        kind: z.literal("platform"),
-        type: z
-          .string()
-          .regex(/^[a-z][a-z0-9_]*$/u, "a snake_case type")
-          .max(NOTIFICATION_ORIGIN_TYPE_MAX_CHARS),
-        facts: z
-          .record(
-            z
-              .string()
-              .regex(/^[A-Za-z][A-Za-z0-9]*$/u, "a camelCase fact name")
-              .max(NOTIFICATION_ORIGIN_FACT_KEY_MAX_CHARS),
-            NotificationOriginFactValue,
-          )
-          .refine((facts) => Object.keys(facts).length <= NOTIFICATION_ORIGIN_FACTS_MAX, {
-            message: `at most ${NOTIFICATION_ORIGIN_FACTS_MAX} facts`,
-          }),
-      })
-      .strict(),
-  ]),
-);
-export type NotificationOrigin = z.infer<typeof NotificationOrigin>;
-export type AgentNotificationOrigin = Extract<NotificationOrigin, { kind: "agent" }>;
-export type PlatformNotificationOrigin = Extract<NotificationOrigin, { kind: "platform" }>;
+// The types are declared once, with their schema; a type-only import keeps
+// this module free of the schema runtime for browser and React Native code.
+export type {
+  AgentNotificationOrigin,
+  NotificationOrigin,
+  NotificationOriginFactValue,
+  PlatformNotificationOrigin,
+} from "./notification-origin-schema";
 
 /** The origin of a notification an agent wrote with its notify tool. */
 export function agentNotificationOrigin(): AgentNotificationOrigin {

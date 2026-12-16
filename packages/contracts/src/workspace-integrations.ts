@@ -16,7 +16,7 @@ import {
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
   WORKSPACE_WEBHOOK_EVENT_TYPES,
 } from "./workspace-integration-wire";
-import { NotificationOrigin } from "./notification-origin";
+import { NotificationOrigin } from "./notification-origin-schema";
 import {
   UsageAllowancePeriod,
   UsageAllowanceStatus,
