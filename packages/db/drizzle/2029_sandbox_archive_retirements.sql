@@ -43,6 +43,12 @@
 -- 125 minutes; see SANDBOX_ARCHIVE_UNPUBLISHED_CANDIDATE_MAX_AGE_MS) are never
 -- considered.
 --
+-- A key whose account this database does not have is never quarantined or
+-- claimed: it was written by another deployment using the same bucket and
+-- prefix, and nothing here can show it is unreferenced. Accounts are not
+-- deleted, so the archives of a deleted workspace of a known account still
+-- retire.
+--
 -- The definers run in the workspace's RLS scope with no subject, which admits
 -- the owner to every lease, envelope and audit record of the workspace. An
 -- envelope's restrictive policy reads its session; site sessions are visible
@@ -132,6 +138,16 @@ BEGIN
       v_open := ARRAY(SELECT DISTINCT key FROM pg_catalog.unnest(p_keys) candidate(key)
         WHERE key IS NOT NULL);
       IF cardinality(v_open) = 0 THEN RETURN; END IF;
+
+      -- An account this database never had: the keys belong to another
+      -- deployment writing the same prefix, so none of them can be shown to
+      -- be unreferenced.
+      IF NOT EXISTS (
+        SELECT 1 FROM managed_accounts managed WHERE managed.id = p_account_id) THEN
+        RETURN QUERY
+        SELECT key, 'foreign'::text FROM pg_catalog.unnest(v_open) candidate(key);
+        RETURN;
+      END IF;
 
       -- CURRENT and PREVIOUS of every lease of the workspace, and anything its
       -- public recovery names.
@@ -253,6 +269,7 @@ BEGIN
       v_modified timestamptz[];
       v_referenced text[];
       v_busy text[];
+      v_foreign text[] := '{}'::text[];
       v_quarantined integer := 0;
       v_refreshed integer := 0;
       v_released integer := 0;
@@ -296,8 +313,10 @@ BEGIN
           coalesce(pg_catalog.array_agg(found.object_key)
             FILTER (WHERE found.blocker = 'referenced'), '{}'::text[]),
           coalesce(pg_catalog.array_agg(found.object_key)
-            FILTER (WHERE found.blocker = 'busy'), '{}'::text[])
-        INTO v_referenced, v_busy
+            FILTER (WHERE found.blocker = 'busy'), '{}'::text[]),
+          coalesce(pg_catalog.array_agg(found.object_key)
+            FILTER (WHERE found.blocker = 'foreign'), '{}'::text[])
+        INTO v_referenced, v_busy, v_foreign
         FROM opengeni_private.sandbox_archive_retirement_blockers_v1(
           v_account, v_workspace, v_keys) found;
         IF v_claim IS NOT NULL THEN
@@ -329,6 +348,7 @@ BEGIN
             AS observed(object_key, bytes, last_modified)
           WHERE NOT (observed.object_key = ANY(v_referenced))
             AND NOT (observed.object_key = ANY(v_busy))
+            AND NOT (observed.object_key = ANY(v_foreign))
           ON CONFLICT (data_schema, object_key) DO UPDATE SET
             last_seen_unreferenced_at = EXCLUDED.last_seen_unreferenced_at,
             bytes = EXCLUDED.bytes,
@@ -356,7 +376,9 @@ BEGIN
 
       RETURN pg_catalog.jsonb_build_object(
         'listed', v_listed,
-        'ignored', v_listed - v_valid,
+        -- Non-canonical keys, keys of another scope and keys of an account
+        -- this database does not have.
+        'ignored', v_listed - v_valid + cardinality(v_foreign),
         'tooYoung', v_too_young,
         'referenced', coalesce(cardinality(v_referenced), 0),
         'busy', coalesce(cardinality(v_busy), 0),

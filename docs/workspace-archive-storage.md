@@ -171,6 +171,13 @@ Why an archive that is deleted cannot be needed:
   take the existing missing-archive recovery paths, as a lost archive does
   today.
 - Copies an operator keeps outside the managed prefix are never listed.
+- Keys of an account this database does not have are never quarantined or
+  claimed: another deployment writing the same bucket and prefix owns them.
+  Accounts are not deleted, so a deleted workspace's archives still retire.
+  This does not protect a copy of the same database sharing the bucket (a
+  staging restore of production, for example), which would see the original's
+  newer archives as unreferenced; enable enforce only where one deployment
+  writes the prefix.
 
 A run state saved before the deletion is not scanned: a run resumed from a
 much older saved state could write an old locator back into its envelope.

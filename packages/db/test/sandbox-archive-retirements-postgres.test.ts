@@ -280,12 +280,34 @@ describe("sandbox archive retirement", () => {
     expect((await claim(scope)).keys).toEqual([]);
   });
 
-  test("a workspace that no longer exists is retired too", async () => {
-    const scope = { accountId: id(), workspaceId: id() };
+  test("a deleted workspace of a known account is retired too", async () => {
+    const known = await workspace();
+    const scope = { accountId: known.accountId, workspaceId: id() };
     const key = archiveKey(scope, id());
     expect(await observe(scope, [listed(key)])).toMatchObject({ quarantined: 1 });
     await age([key], QUARANTINE + HOUR);
     expect((await claim(scope)).keys).toEqual([key]);
+  });
+
+  test("keys of an account this database does not have are never quarantined", async () => {
+    // Another deployment writing the same bucket and prefix.
+    const scope = { accountId: id(), workspaceId: id() };
+    const key = archiveKey(scope, id());
+    expect(await observe(scope, [listed(key)])).toMatchObject({
+      listed: 1,
+      ignored: 1,
+      quarantined: 0,
+    });
+    expect(await ledger(scope)).toEqual([]);
+    // Even a ledger row from elsewhere is refused at claim time.
+    await shared.admin`INSERT INTO opengeni_private.sandbox_archive_retirements(
+        data_schema, object_key, account_id, workspace_id, sandbox_group_id, bytes,
+        object_last_modified, first_unreferenced_at, last_seen_unreferenced_at, state)
+      VALUES (${shared.schema}, ${key}, ${scope.accountId}, ${scope.workspaceId},
+        ${key.split("/")[4]!}, 1000, now() - interval '30 days', now() - interval '30 days',
+        now(), 'quarantined')`;
+    expect((await claim(scope)).keys).toEqual([]);
+    expect((await ledger(scope)).map((row) => row.state)).toEqual(["quarantined"]);
   });
 
   test("objects younger than the minimum age, never under six hours, are ignored", async () => {

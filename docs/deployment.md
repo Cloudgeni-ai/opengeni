@@ -5079,6 +5079,12 @@ then switch to enforce. See
 [workspace archive storage](workspace-archive-storage.md#retiring-unreferenced-archives)
 for what counts as referenced and why a deleted archive cannot be needed.
 
+Enable enforce only on a deployment whose `sandbox-archives/v1/` prefix no other
+deployment writes. Keys of accounts the database does not have are always left
+alone, but a copy of the same database (a staging environment restored from
+production, for example) sharing the bucket would see the original's newer
+archives as unreferenced.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP
