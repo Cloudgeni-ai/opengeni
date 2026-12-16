@@ -380,6 +380,15 @@ describe("Azure CLI sign-in directory", () => {
       expect(selectedLegacy.output).toContain("is inside the workspace");
       expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
       expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      // The same directory written another way is still the selected one:
+      // refused, and not cleaned first.
+      symlinkSync(legacy, join(root, "legacy-link"));
+      for (const alias of [`${legacy}/`, ".azure", join(root, "legacy-link")]) {
+        const aliased = run(loginCommand(), { env: { AZURE_CONFIG_DIR: alias } });
+        expect(aliased.status).toBe(AZURE_CLI_SIGN_IN_REFUSAL.directoryInsideWorkspace);
+        expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
+        expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      }
       // Another directory inside the workspace is refused too. The earlier
       // release's copy in `.azure` is not the selected directory, so it is
       // still cleaned up first.

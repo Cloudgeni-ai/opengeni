@@ -372,7 +372,11 @@ function legacyWorkspaceSignInCleanupLines(): string[] {
     "azure_home_is_workspace=0",
     'if [ "$(cd -P "$HOME" 2>/dev/null && pwd -P)" = "$(pwd -P)" ]; then azure_home_is_workspace=1; fi',
     'azure_legacy_dir="$HOME/.azure"',
-    'if [ "$azure_home_is_workspace" = 1 ] && [ "${AZURE_CONFIG_DIR:-}" != "$azure_legacy_dir" ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && { grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/service_principal_entries.json" 2>/dev/null || grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/accessTokens.json" 2>/dev/null; }; then',
+    // Whether the box's environment selected that same directory, however it
+    // writes the path (a trailing slash, a relative path, a link).
+    "azure_selected_legacy=0",
+    'if [ -n "${AZURE_CONFIG_DIR:-}" ] && [ -d "$AZURE_CONFIG_DIR" ] && [ "$(cd -P "$AZURE_CONFIG_DIR" 2>/dev/null && pwd -P)" = "$(cd -P "$azure_legacy_dir" 2>/dev/null && pwd -P)" ]; then azure_selected_legacy=1; fi',
+    'if [ "$azure_home_is_workspace" = 1 ] && [ "$azure_selected_legacy" != 1 ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && { grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/service_principal_entries.json" 2>/dev/null || grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/accessTokens.json" 2>/dev/null; }; then',
     // A `find` that fails prints nothing, and the files are then removed.
     `  if [ -z "$(find "$azure_legacy_dir" -maxdepth 1 -type f \\( ${names} \\) -mmin -${LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES} 2>/dev/null)" ]; then`,
     // A failure here leaves the secret in the workspace and its archives, so
