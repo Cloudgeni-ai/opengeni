@@ -379,6 +379,15 @@ fn past_lapse(fleet: &Fleet) -> Duration {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_public_creates_at_zero_wait_for_one_boot() {
+    cold_creates(3, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_boot_retries_the_only_host_while_its_base_image_builds() {
+    cold_creates(1, true).await;
+}
+
+async fn cold_creates(limit: u32, building: bool) {
     let compute = Arc::new(Compute::default());
     let api = serve(compute.clone()).await;
     let scaling = Scaling {
@@ -391,7 +400,7 @@ async fn concurrent_public_creates_at_zero_wait_for_one_boot() {
             largest_cpu_millis: 2000,
             host_memory_mib: 65536,
             min_hosts: 0,
-            max_hosts: 3,
+            max_hosts: limit,
             shrink_to_target: true,
         },
         every: Duration::from_millis(100),
@@ -404,6 +413,17 @@ async fn concurrent_public_creates_at_zero_wait_for_one_boot() {
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(compute.target_size.load(Ordering::SeqCst), 0);
+    let fixed = FakeHost::start(
+        &fleet,
+        "fixed",
+        Capacity {
+            memory_free_mib: 0,
+            ..roomy()
+        },
+    )
+    .await;
+    fixed.behave(super::lifecycle::refuse_creates);
+    fleet.sees(&fixed).await;
     let register = async {
         until(
             Duration::from_secs(5),
@@ -416,7 +436,19 @@ async fn concurrent_public_creates_at_zero_wait_for_one_boot() {
             .lock()
             .unwrap()
             .insert("hosts-cold".into(), "RUNNING".into());
-        fleet.host("hosts-cold").await
+        if !building {
+            return fleet.host("hosts-cold").await;
+        }
+        let host = FakeHost::start(&fleet, "hosts-cold", roomy()).await;
+        host.behave(super::lifecycle::refuse_creates);
+        fleet.sees(&host).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        host.behave(|_| Act::Ordinary);
+        host.set_capacity(Capacity {
+            memory_free_mib: roomy().memory_free_mib - 1,
+            ..roomy()
+        });
+        host
     };
     let (a, b, _host) = tokio::join!(fleet.create(json!({})), fleet.create(json!({})), register);
     assert_ne!(a, b);

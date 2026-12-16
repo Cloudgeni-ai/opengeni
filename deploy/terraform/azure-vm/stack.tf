@@ -10,7 +10,7 @@ locals {
   domain      = !local.stack ? "" : var.domain != "" ? var.domain : "${replace(azurerm_public_ip.stack[0].ip_address, ".", "-")}.sslip.io"
   # Who may open Opengeni: the operator's networks, the machines (sandboxes
   # leave from their host's address) and the virtual network.
-  machine_cidrs = !local.stack ? [] : concat(["${azurerm_public_ip.stack[0].ip_address}/32"], [for ip in azurerm_public_ip.host : "${ip.ip_address}/32"])
+  machine_cidrs = !local.stack ? [] : concat(["${azurerm_public_ip.stack[0].ip_address}/32"], [for ip in azurerm_public_ip.host : "${ip.ip_address}/32"], [for ip in azurerm_public_ip.elastic : "${ip.ip_address}/32"])
   admin_cidrs   = !local.stack ? [] : concat(var.allowed_cidrs, [var.vnet_cidr], local.machine_cidrs)
   # App configuration over the chart's (APP_CONFIG): Azure OpenAI as the
   # VM's managed identity, whose client id cloud_env already passes.

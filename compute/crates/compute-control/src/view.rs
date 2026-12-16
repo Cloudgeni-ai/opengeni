@@ -697,12 +697,12 @@ impl View {
         hosts
     }
 
-    pub(crate) fn live_count(&self) -> u32 {
+    pub(crate) fn live_count(&self, prefix: &str) -> u32 {
         u32::try_from(
             self.read()
                 .hosts
                 .values()
-                .filter(|h| h.state == HostState::Live)
+                .filter(|h| h.state == HostState::Live && h.target.name.starts_with(prefix))
                 .count(),
         )
         .unwrap_or(u32::MAX)

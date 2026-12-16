@@ -587,7 +587,11 @@ impl Serve {
 
     /// The group's scaling, with `federated` tokens when the credentials
     /// file is federation's, shared with the archive.
-    fn scaling(&self, federated: Option<&Arc<Tokens>>) -> anyhow::Result<Option<Scaling>> {
+    fn scaling(
+        &self,
+        federated: Option<&Arc<Tokens>>,
+        claims: Arc<dyn compute_control::store::SlotClaims>,
+    ) -> anyhow::Result<Option<Scaling>> {
         let group: Arc<dyn HostGroup> = if let Some(path) = &self.gcp_group {
             let tokens = match federated {
                 Some(tokens) => tokens.clone(),
@@ -609,6 +613,7 @@ impl Serve {
                 self.aws_group.as_deref(),
                 certificates,
                 self.scale_max,
+                claims,
             )?)
         } else {
             return Ok(None);
@@ -766,7 +771,7 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
             ..Settings::default()
         },
         operator: args.operator_team.clone(),
-        scaling: args.scaling(federated.as_ref())?,
+        scaling: args.scaling(federated.as_ref(), store.clone())?,
         seed: seed()?,
         e2b: args.e2b_listen()?,
         metrics: args.metrics_listen,

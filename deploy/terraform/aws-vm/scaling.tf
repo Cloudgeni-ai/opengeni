@@ -26,7 +26,7 @@ module "elastic" {
   name              = "${var.name_prefix}-hosts"
   region            = var.region
   account_id        = split(":", aws_iam_role.stack[0].arn)[4]
-  subnet_ids        = [aws_subnet.main.id]
+  subnet_ids        = [aws_subnet.elastic[0].id]
   security_group_id = aws_security_group.host.id
   ami               = local.ami
   instance_type     = var.host_instance_type
@@ -37,10 +37,49 @@ module "elastic" {
   bundle_key        = local.bundle_key
   bundle_sha256     = var.host_bundle.sha256
   base_image        = var.images.host_base
-  public_egress_ip  = true
   stack_ip          = local.stack_ip
   app_host          = "opengeni.${local.domain}"
   host_args         = var.host_args
   max_hosts         = var.host_scaling.max
-  depends_on        = [aws_s3_object.bundle, aws_route_table_association.main]
+  depends_on        = [aws_s3_object.bundle, aws_route_table_association.elastic]
+}
+
+# Guests use the stack's public files and relay names. Admit one dedicated
+# outbound address, never the whole region or arbitrary host public IPs.
+resource "aws_subnet" "elastic" {
+  count             = var.host_scaling == null ? 0 : 1
+  vpc_id            = aws_vpc.main.id
+  availability_zone = aws_subnet.main.availability_zone
+  cidr_block        = cidrsubnet(var.vpc_cidr, 8, 1)
+}
+resource "aws_eip" "elastic" {
+  count  = var.host_scaling == null ? 0 : 1
+  domain = "vpc"
+}
+resource "aws_nat_gateway" "elastic" {
+  count         = var.host_scaling == null ? 0 : 1
+  allocation_id = aws_eip.elastic[0].id
+  subnet_id     = aws_subnet.main.id
+  depends_on    = [aws_route_table_association.main]
+}
+resource "aws_route_table" "elastic" {
+  count  = var.host_scaling == null ? 0 : 1
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.elastic[0].id
+  }
+}
+resource "aws_route_table_association" "elastic" {
+  count          = var.host_scaling == null ? 0 : 1
+  subnet_id      = aws_subnet.elastic[0].id
+  route_table_id = aws_route_table.elastic[0].id
+}
+resource "aws_vpc_security_group_ingress_rule" "stack_from_elastic" {
+  count             = var.host_scaling == null ? 0 : 1
+  security_group_id = aws_security_group.stack[0].id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = "${aws_eip.elastic[0].public_ip}/32"
 }

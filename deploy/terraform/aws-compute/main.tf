@@ -134,6 +134,7 @@ resource "aws_iam_role_policy" "control" {
   role = var.control_role_name
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["autoscaling:DescribeAutoScalingGroups", "ec2:DescribeInstances", "ssm:GetCommandInvocation"], Resource = "*" },
+    { Effect = "Allow", Action = "logs:FilterLogEvents", Resource = "${aws_cloudwatch_log_group.terminated.arn}:*" },
     { Effect = "Allow", Action = ["autoscaling:SetDesiredCapacity", "autoscaling:TerminateInstanceInAutoScalingGroup"], Resource = aws_autoscaling_group.hosts.arn },
     { Effect = "Allow", Action = ["ec2:StartInstances", "ec2:StopInstances"], Resource = local.instance, Condition = { StringEquals = { "ec2:ResourceTag/aws:autoscaling:groupName" = var.name } } },
     { Effect = "Allow", Action = "ssm:SendCommand", Resource = "arn:aws:ssm:${var.region}::document/AWS-RunShellScript" },
@@ -141,3 +142,29 @@ resource "aws_iam_role_policy" "control" {
   ] })
 }
 output "group" { value = "${var.region}/${aws_autoscaling_group.hosts.name}" }
+
+# Only EventBridge writes this independent, retained fence evidence.
+resource "aws_cloudwatch_log_group" "terminated" {
+  name              = "/opengeni/compute/${var.name}/terminated"
+  retention_in_days = 0
+}
+resource "aws_cloudwatch_event_rule" "terminated" {
+  name = "${var.name}-terminated"
+  event_pattern = jsonencode({
+    source        = ["aws.autoscaling"]
+    "detail-type" = ["EC2 Instance Terminate Successful"]
+    detail        = { AutoScalingGroupName = [var.name] }
+  })
+}
+resource "aws_cloudwatch_log_resource_policy" "terminated" {
+  policy_name = "${var.name}-terminated"
+  policy_document = jsonencode({ Version = "2012-10-17", Statement = [{
+    Effect = "Allow", Principal = { Service = ["events.amazonaws.com", "delivery.logs.amazonaws.com"] }
+    Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.terminated.arn}:*"
+  }] })
+}
+resource "aws_cloudwatch_event_target" "terminated" {
+  rule       = aws_cloudwatch_event_rule.terminated.name
+  arn        = aws_cloudwatch_log_group.terminated.arn
+  depends_on = [aws_cloudwatch_log_resource_policy.terminated]
+}

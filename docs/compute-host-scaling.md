@@ -29,9 +29,12 @@ host_scaling = {
 Size `hostMemoryMib` for the memory the agent reports, not the VM's physical
 RAM. Choose a nested-virtualization size and an image with its cloud agent
 enabled. Leave out `host_scaling` for fixed hosts. The stack VM stays up.
-The VM module uses private control traffic and public outbound connectivity.
-If sandboxes need access to other allowlisted public services, arrange stable
-egress separately; elastic hosts have changing public addresses.
+Each elastic VM stack adds a separate private host subnet and a NAT gateway.
+Its stable public IP is admitted by the stack and Caddy so guests can reach
+the public files and relay names. Budget for the gateway and IP even at zero
+hosts. The subnet uses the second block of the same size as the stack subnet;
+check available IPs, cloud quota and NAT capacity before raising the maximum.
+For standalone groups supply equivalent routing and allowlists yourself.
 
 ## Existing control or Helm deployment
 
@@ -74,6 +77,13 @@ or automatic repairs. The control managed identity or workload identity needs
 VM management and Run Command on that set. The host identity reads `config`
 and writes `archive` in the specified storage account. The archive URL is
 `az://archive/fleet`. Host names contain both the slot and the immutable VM ID.
+The controller polls the ARM Run Command result with that same identity.
+Use PostgreSQL across leaders: its `compute_slot_claims` table serializes
+actions for each reusable slot before the VM ID check. An uncertain dispatch
+leaves the slot locked rather than risking a replacement. For a stuck claim,
+stop all controllers, confirm the operation finished in Azure and check the
+VM ID, then clear only the matching slot and host row before restarting.
+Never delete or replace members manually while control is operating.
 
 **AWS:** use an on-demand ASG with one instance per capacity unit and new
 instances protected from scale-in. Set the ASG maximum to match control.
@@ -81,6 +91,12 @@ Do not resume suspended replacement or balancing processes. Hosts need SSM
 Agent, IMDSv2 and an instance profile. Control uses an instance role or web
 identity for ASG, EC2 and SSM. The archive URL is `s3://BUCKET/fleet`.
 The module grants command access only to instances tagged by the named ASG.
+It also sends successful ASG termination events to the dedicated CloudWatch
+log group `/opengeni/compute/NAME/terminated` without expiry. Keep this log
+and its write permissions restricted. After EC2 stops reporting an instance,
+control needs that exact event to recover. Event delivery is best effort:
+missing evidence (including out-of-band termination) fails closed and needs
+operator confirmation before giving up the old owner.
 
 On both clouds the host generates its key locally. Control obtains a CSR over
 the cloud command channel and sends back only a signed certificate and the

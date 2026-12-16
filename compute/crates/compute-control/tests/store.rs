@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use compute_control::e2b::lifecycle::{OnTimeout, Record, State};
+use compute_control::store::SlotClaims as _;
 use compute_control::store::{
     Admission, AgentRef, Collector, Found, Gone, HostRow, Import, Imported, Inserted, LifecycleRow,
     Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec, Store,
@@ -2006,6 +2007,23 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     let row = sandbox(host);
     assert_eq!(stores[0].insert(&row).await.unwrap(), Write::Done);
     stores[0].request_capacity(2).await.unwrap();
+    assert!(stores[0].claim_slot(7, "original", "delete").await.unwrap());
+    assert!(
+        !stores[1]
+            .claim_slot(7, "replacement", "powerOff")
+            .await
+            .unwrap()
+    );
+    stores[1].release_slot(7, "replacement").await.unwrap();
+    assert!(!stores[2].claim_slot(7, "original", "delete").await.unwrap());
+    stores[0].release_slot(7, "original").await.unwrap();
+    assert!(
+        stores[1]
+            .claim_slot(7, "replacement", "start")
+            .await
+            .unwrap()
+    );
+    stores[1].release_slot(7, "replacement").await.unwrap();
     stores[1].request_capacity(1).await.unwrap();
     assert_eq!(stores[2].capacity_floor().await.unwrap(), 2);
     drop(stores);

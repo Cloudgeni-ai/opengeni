@@ -14,7 +14,7 @@ locals {
   # Every host's first-certificate secret, which the stack fills.
   host_secrets   = merge(zipmap(local.host_names, aws_secretsmanager_secret.host[*].arn), local.vm_host == null ? {} : { (local.vm_host) = aws_secretsmanager_secret.vm_host[0].arn })
   domain         = !local.stack ? "" : var.domain != "" ? var.domain : "${replace(aws_eip.stack[0].public_ip, ".", "-")}.sslip.io"
-  admin_cidrs    = !local.stack ? [] : concat(var.allowed_cidrs, [var.vpc_cidr, "${aws_eip.stack[0].public_ip}/32"], [for ip in aws_eip.host : "${ip.public_ip}/32"])
+  admin_cidrs    = !local.stack ? [] : concat(var.allowed_cidrs, [var.vpc_cidr, "${aws_eip.stack[0].public_ip}/32"], [for ip in aws_eip.host : "${ip.public_ip}/32"], [for ip in aws_eip.elastic : "${ip.public_ip}/32"])
   bedrock_region = var.bedrock == null ? "" : coalesce(var.bedrock.region, var.region)
   # Opengeni's Bedrock provider serves Claude; resources widens or narrows it.
   bedrock_resources = var.bedrock == null ? [] : var.bedrock.resources != null ? var.bedrock.resources : [

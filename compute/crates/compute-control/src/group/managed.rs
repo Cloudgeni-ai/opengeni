@@ -49,13 +49,14 @@ impl ManagedGroup {
         aws: Option<&str>,
         certificates: Certificates,
         limit: u32,
+        claims: Arc<dyn crate::store::SlotClaims>,
     ) -> Result<Self> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build()?;
         let (prefix, provider): (_, Arc<dyn Provider>) = match (azure, aws) {
-            (Some(path), None) => ("az", Arc::new(azure::Azure::new(http, path)?)),
+            (Some(path), None) => ("az", Arc::new(azure::Azure::new(http, path, claims)?)),
             (None, Some(path)) => ("aws", Arc::new(aws::Aws::new(http, path)?)),
             _ => anyhow::bail!("select one VM scale set or Auto Scaling group"),
         };

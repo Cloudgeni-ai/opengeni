@@ -135,6 +135,7 @@ fn unplaced(unplaced: Unplaced) -> Failure {
 pub struct Settings {
     /// Placement may have to wait for a new VM in an elastic fleet.
     pub capacity_wait: Option<Duration>,
+    pub capacity_group: Option<Arc<dyn crate::group::HostGroup>>,
     /// The lease terms hosts are told.
     pub terms: LeaseTerms,
     /// Disk in MiB each sandbox is booked for where it is placed, or the
@@ -175,6 +176,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn with_group(mut self, scaling: Option<&crate::leader::Scaling>) -> Self {
+        if self.capacity_wait.is_some() {
+            self.capacity_group = scaling.map(|s| s.group.clone());
+        }
+        self
+    }
     /// The image the fleet calls `name`: `Some(None)` for the hosts' base
     /// image, `None` for no image it knows.
     #[must_use]
@@ -223,6 +230,7 @@ impl Default for Settings {
             disk_mib: 1024,
             wake_within: Duration::from_secs(60),
             capacity_wait: None,
+            capacity_group: None,
             build_within: Duration::from_secs(90),
             image: "base".into(),
             sleep: DEFAULT_SLEEP,
@@ -254,6 +262,7 @@ pub struct Service<S> {
     /// One short-lived capacity signal per replica and observed floor,
     /// even when many creates and wakes retry at the same time.
     signalled: tokio::sync::Mutex<Option<(u32, tokio::time::Instant)>>,
+    group_prefix: tokio::sync::OnceCell<String>,
     /// Whose turn it is to place each sandbox nobody owns, on this
     /// replica ([`Service::turn`]).
     turns: std::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
@@ -310,6 +319,7 @@ impl<S: Store> Service<S> {
             archive,
             settings,
             signalled: tokio::sync::Mutex::default(),
+            group_prefix: tokio::sync::OnceCell::new(),
             turns: std::sync::Mutex::new(HashMap::new()),
             refused_adopts: std::sync::Mutex::new(HashMap::new()),
         }
@@ -388,7 +398,10 @@ impl<S: Store> Service<S> {
         let placement = self.view.place(demand, reach, exclude).map_err(|why| {
             if matches!(why, Unplaced::Unoffered(_))
                 && self.settings.capacity_wait.is_some()
-                && self.view.live_count() == 0
+                && self
+                    .group_prefix
+                    .get()
+                    .is_none_or(|prefix| self.view.live_count(prefix) == 0)
             {
                 Failure::NoCapacity
             } else {
@@ -424,7 +437,22 @@ impl<S: Store> Service<S> {
     }
 
     async fn signal_capacity(&self) -> Result<(), Failure> {
-        self.signal_floor(self.view.live_count().saturating_add(1))
+        let Some(group) = &self.settings.capacity_group else {
+            return Ok(());
+        };
+        let prefix = self
+            .group_prefix
+            .get_or_try_init(|| async {
+                group
+                    .describe()
+                    .await
+                    .map(|g| format!("{}-", g.base_instance_name))
+                    .map_err(|e| {
+                        Failure::Unavailable(format!("cannot identify the elastic group: {e}"))
+                    })
+            })
+            .await?;
+        self.signal_floor(self.view.live_count(prefix).saturating_add(1))
             .await
     }
 
@@ -580,8 +608,8 @@ impl<S: Store> Service<S> {
             .settings
             .capacity_wait
             .map(|wait| tokio::time::Instant::now() + wait);
-        // Every host placement can find is tried once: one that refuses
-        // holds nothing of it, and refuses before making anything.
+        // A refusal holds nothing. A booting host can register before its
+        // base image is ready: let the view expire HostFull during a wait.
         loop {
             let target = match self
                 .place_create(&demand, &row, &exclude, until, refused.as_ref())
@@ -661,7 +689,11 @@ impl<S: Store> Service<S> {
                     if answered.code() == Some(ErrorCode::HostFull) {
                         self.view.refused(target.host, Refused::Place(demand));
                     }
-                    exclude.insert(target.host);
+                    if answered.code() != Some(ErrorCode::HostFull)
+                        || until.is_none_or(|end| tokio::time::Instant::now() >= end)
+                    {
+                        exclude.insert(target.host);
+                    }
                     refused = Some(answered);
                 }
                 _ => {

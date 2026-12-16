@@ -50,6 +50,14 @@ pub enum StoreError {
 /// A result of the store.
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// A durable interlock between replicas for cloud APIs addressed by a
+/// reusable slot. No timeout: an ambiguous write must not admit a race.
+#[async_trait::async_trait]
+pub trait SlotClaims: Send + Sync {
+    async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool>;
+    async fn release_slot(&self, slot: u32, host: &str) -> Result<()>;
+}
+
 /// A host's renewal count, which the leader watches, read with the boot of
 /// its machine its registration named: both from the same row at once, so
 /// the boot is the one of the registration the count was reached under.
@@ -403,7 +411,7 @@ pub(crate) fn rule(
 ///
 /// Implementations are cheap to share: the service holds one for all its
 /// tasks.
-pub trait Store: Send + Sync + 'static {
+pub trait Store: SlotClaims + Send + Sync + 'static {
     /// Held while this replica leads.
     type Lead: Send;
 

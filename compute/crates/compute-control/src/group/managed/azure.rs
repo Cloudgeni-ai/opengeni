@@ -4,15 +4,20 @@ use super::{Member, Provider};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 const ARM: &str = "https://management.azure.com";
 const VERSION: &str = "api-version=2025-04-01";
+#[derive(Clone)]
 pub(super) struct Azure {
     http: Client,
     base: String,
-    cached: Mutex<Option<(Instant, String)>>,
+    cached: Arc<Mutex<Option<(Instant, String)>>>,
+    claims: Arc<dyn crate::store::SlotClaims>,
+    #[cfg(test)]
+    endpoint: Option<String>,
 }
 
 fn field<'a>(value: &'a Value, path: &str) -> Result<&'a str> {
@@ -75,7 +80,11 @@ fn slot(name: &str) -> Result<u32> {
 }
 
 impl Azure {
-    pub(super) fn new(http: Client, path: &str) -> Result<Self> {
+    pub(super) fn new(
+        http: Client,
+        path: &str,
+        claims: Arc<dyn crate::store::SlotClaims>,
+    ) -> Result<Self> {
         let parts = path.split('/').collect::<Vec<_>>();
         let [
             "",
@@ -98,7 +107,10 @@ impl Azure {
         Ok(Self {
             http,
             base: format!("{ARM}{path}"),
-            cached: Mutex::default(),
+            cached: Arc::default(),
+            claims,
+            #[cfg(test)]
+            endpoint: None,
         })
     }
     async fn token(&self) -> Result<String> {
@@ -160,6 +172,10 @@ impl Azure {
             url.starts_with("https://management.azure.com/"),
             "unexpected ARM origin"
         );
+        #[cfg(test)]
+        if let Some(endpoint) = &self.endpoint {
+            return Ok(self.http.request(method, url.replacen(ARM, endpoint, 1)));
+        }
         Ok(self
             .http
             .request(method, url)
@@ -203,10 +219,91 @@ impl Azure {
         let vm = response.error_for_status()?.json::<Value>().await?;
         Ok((member(&vm)?.name == name).then_some(path))
     }
-    async fn target(&self, vm: &Member) -> Result<String> {
-        self.instance(&vm.name)
+    /// ARM addresses VM actions by a reusable slot, without If-Match.
+    /// Serialize every dispatch for a slot across leaders, from *before*
+    /// the UUID check until ARM accepts the action. Hold a delete until
+    /// the old VM disappears. Never release on an ambiguous dispatch.
+    async fn submit(
+        &self,
+        vm: &Member,
+        action: &'static str,
+        script: Option<&str>,
+    ) -> Result<Response> {
+        // A caller timing out must not drop an in-flight dispatch.
+        let this = self.clone();
+        let name = vm.name.clone();
+        let script = script.map(str::to_owned);
+        tokio::spawn(async move { this.dispatch(&name, action, script.as_deref()).await }).await?
+    }
+
+    async fn dispatch(&self, name: &str, action: &str, script: Option<&str>) -> Result<Response> {
+        let slot = slot(name)?;
+        ensure!(
+            self.claims.claim_slot(slot, name, action).await?,
+            "VMSS slot {slot} has a pending operation"
+        );
+        let request = match self.prepare(name, action, script).await {
+            Ok(request) => request,
+            Err(error) => {
+                self.claims.release_slot(slot, name).await?;
+                return Err(error);
+            }
+        };
+        let response = request
+            .send()
+            .await
+            .context("uncertain VMSS dispatch; slot remains interlocked")?;
+        if response.status().is_server_error() || response.status() == StatusCode::REQUEST_TIMEOUT {
+            anyhow::bail!(
+                "uncertain VMSS dispatch ({}); slot remains interlocked",
+                response.status()
+            );
+        }
+        if action == "delete" && response.status().is_success() {
+            let until = Instant::now() + Duration::from_secs(600);
+            while self.instance(name).await?.is_some() {
+                ensure!(
+                    Instant::now() < until,
+                    "delete not confirmed; slot remains interlocked"
+                );
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+        self.claims.release_slot(slot, name).await?;
+        Ok(response.error_for_status()?)
+    }
+
+    async fn prepare(
+        &self,
+        name: &str,
+        action: &str,
+        script: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder> {
+        let path = self
+            .instance(name)
             .await?
-            .context("scale set slot changed")
+            .context("scale set slot changed")?;
+        if action == "delete" {
+            return self
+                .request(Method::DELETE, &format!("{path}?{VERSION}"))
+                .await;
+        }
+        let request = self
+            .request(Method::POST, &format!("{path}/{action}?{VERSION}"))
+            .await?;
+        let Some(script) = script else {
+            return Ok(request.header("Content-Length", "0"));
+        };
+        let id = name
+            .strip_prefix(&format!("az-{}-", slot(name)?))
+            .context("missing VM ID")?;
+        let check = format!(
+            "test \"$(curl -fsS -H Metadata:true 'http://169.254.169.254/metadata/instance/compute/vmId?api-version=2021-02-01&format=text')\" = '{id}' || exit 1"
+        );
+        let lines = std::iter::once(check.as_str())
+            .chain(script.lines())
+            .collect::<Vec<_>>();
+        Ok(request.json(&json!({"commandId":"RunShellScript","script":lines})))
     }
 }
 
@@ -266,39 +363,19 @@ impl Provider for Azure {
         Ok(())
     }
     async fn remove(&self, vm: &Member) -> Result<()> {
-        let path = self.target(vm).await?;
-        self.request(Method::DELETE, &format!("{path}?{VERSION}"))
-            .await?
-            .send()
-            .await?
-            .error_for_status()?;
+        self.submit(vm, "delete", None).await?;
         Ok(())
     }
     async fn power(&self, vm: &Member, start: bool) -> Result<()> {
-        let path = self.target(vm).await?;
         let action = if start { "start" } else { "powerOff" };
-        self.request(Method::POST, &format!("{path}/{action}?{VERSION}"))
-            .await?
-            .header("Content-Length", "0")
-            .send()
-            .await?
-            .error_for_status()?;
+        self.submit(vm, action, None).await?;
         Ok(())
     }
     async fn gone(&self, name: &str) -> Result<bool> {
         Ok(self.instance(name).await?.is_none())
     }
     async fn run(&self, vm: &Member, script: &str) -> Result<String> {
-        let path = self.target(vm).await?;
-        let mut response = self
-            .request(Method::POST, &format!("{path}/runCommand?{VERSION}"))
-            .await?
-            .json(
-                &json!({"commandId":"RunShellScript","script":script.lines().collect::<Vec<_>>()}),
-            )
-            .send()
-            .await?
-            .error_for_status()?;
+        let mut response = self.submit(vm, "runCommand", Some(script)).await?;
         if response.status() == StatusCode::ACCEPTED {
             let url = response
                 .headers()
@@ -312,6 +389,7 @@ impl Provider for Azure {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 response = self.get(&url).await?.error_for_status()?;
             }
+            tracing::info!(host=%vm.name,status=%response.status(),"read asynchronous VMSS command result");
         }
         let result = response.json::<Value>().await?;
         command_output(&result)
@@ -343,6 +421,47 @@ fn command_output(result: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn another_leader_cannot_dispatch_against_a_recycled_or_claimed_slot() {
+        use crate::store::{MemoryStore, SlotClaims};
+        use axum::{Json, Router, routing::get};
+        let replacement = json!({"instanceId":"3","properties":{"provisioningState":"Succeeded","vmId":"01234567-abcd-4567-9000-0123456789ab"}});
+        let vm = member(&replacement).unwrap();
+        let mut old = vm.clone();
+        old.name = "az-3-01234567-abcd-4567-9000-0123456789ac".into();
+        let path = "/subscriptions/s/resourceGroups/r/providers/Microsoft.Compute/virtualMachineScaleSets/v";
+        let app=Router::new().route(&format!("{path}/virtualMachines/3"),get(move ||async move {Json(replacement)}))
+            .route(&format!("{path}/virtualMachines/3/runCommand"),axum::routing::post(|Json(body):Json<Value>|async move {
+                assert!(body["script"][0].as_str().unwrap().contains("01234567-abcd-4567-9000-0123456789ab"));
+                (StatusCode::ACCEPTED,[("location","https://management.azure.com/operations/test")])
+            }))
+            .route("/operations/test",get(||async {Json(json!({"value":[{"code":"ProvisioningState/succeeded","message":"[stdout]verified[stderr]"}]}))}));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let store = Arc::new(MemoryStore::default());
+        let mut azure = Azure::new(Client::new(), path, store.clone()).unwrap();
+        azure.endpoint = Some(format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert!(store.claim_slot(3, &old.name, "delete").await.unwrap());
+        for error in [
+            azure.remove(&vm).await.unwrap_err(),
+            azure.power(&vm, false).await.unwrap_err(),
+            azure.run(&vm, "true").await.unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("pending operation"));
+        }
+        store.release_slot(3, &old.name).await.unwrap();
+        assert!(
+            azure
+                .remove(&old)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("slot changed")
+        );
+        assert_eq!(azure.run(&vm, "true").await.unwrap(), "verified");
+        server.abort();
+    }
 
     #[test]
     fn vmss_and_component_command_envelopes_keep_only_stdout() {

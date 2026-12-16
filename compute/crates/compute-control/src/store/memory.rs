@@ -150,6 +150,7 @@ impl Inner {
 pub struct MemoryStore {
     inner: Arc<Mutex<Inner>>,
     leader: Arc<AtomicBool>,
+    slots: Arc<Mutex<HashMap<u32, String>>>,
     capacity: Arc<Mutex<std::collections::BTreeMap<u32, tokio::time::Instant>>>,
     calls: Arc<Calls>,
 }
@@ -754,6 +755,8 @@ impl MemoryStore {
         paused
     }
 }
+
+mod slots;
 
 impl Store for MemoryStore {
     type Lead = MemoryLead;

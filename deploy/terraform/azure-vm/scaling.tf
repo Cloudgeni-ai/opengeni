@@ -26,7 +26,7 @@ module "elastic" {
   name                 = "${var.name_prefix}-hosts"
   resource_group       = local.rg.name
   location             = var.region
-  subnet_id            = azurerm_subnet.main.id
+  subnet_id            = azurerm_subnet.elastic[0].id
   host_security_groups = [azurerm_application_security_group.host.id]
   sku                  = var.host_vm_size
   state_disk_gb        = var.host_state_disk_gb
@@ -39,9 +39,50 @@ module "elastic" {
   bundle_sha256        = var.host_bundle.sha256
   base_image           = var.images.host_base
   tags                 = local.tags
-  public_egress_ip     = true
   stack_ip             = local.stack_ip
   app_host             = "opengeni.${local.domain}"
   host_args            = var.host_args
-  depends_on           = [azurerm_storage_blob.bundle, azurerm_storage_container.archive, azurerm_subnet_network_security_group_association.main]
+  depends_on           = [azurerm_storage_blob.bundle, azurerm_storage_container.archive, azurerm_subnet_network_security_group_association.elastic, azurerm_subnet_nat_gateway_association.elastic, azurerm_nat_gateway_public_ip_association.elastic]
+}
+
+# Keep the stack's own public IP unchanged and give guests one address
+# that both its NSG and its HTTPS proxy can admit for files and relay.
+resource "azurerm_subnet" "elastic" {
+  count                = var.host_scaling == null ? 0 : 1
+  name                 = "elastic"
+  virtual_network_name = azurerm_virtual_network.main.name
+  resource_group_name  = local.rg.name
+  address_prefixes     = [cidrsubnet(var.vnet_cidr, 8, 1)]
+}
+resource "azurerm_subnet_network_security_group_association" "elastic" {
+  count                     = var.host_scaling == null ? 0 : 1
+  subnet_id                 = azurerm_subnet.elastic[0].id
+  network_security_group_id = azurerm_network_security_group.main.id
+}
+resource "azurerm_public_ip" "elastic" {
+  count               = var.host_scaling == null ? 0 : 1
+  name                = "${var.name_prefix}-elastic"
+  resource_group_name = local.rg.name
+  location            = var.region
+  allocation_method   = "Static"
+  sku                 = "Standard"
+  tags                = local.tags
+}
+resource "azurerm_nat_gateway" "elastic" {
+  count               = var.host_scaling == null ? 0 : 1
+  name                = "${var.name_prefix}-elastic"
+  resource_group_name = local.rg.name
+  location            = var.region
+  sku_name            = "Standard"
+  tags                = local.tags
+}
+resource "azurerm_nat_gateway_public_ip_association" "elastic" {
+  count                = var.host_scaling == null ? 0 : 1
+  nat_gateway_id       = azurerm_nat_gateway.elastic[0].id
+  public_ip_address_id = azurerm_public_ip.elastic[0].id
+}
+resource "azurerm_subnet_nat_gateway_association" "elastic" {
+  count          = var.host_scaling == null ? 0 : 1
+  nat_gateway_id = azurerm_nat_gateway.elastic[0].id
+  subnet_id      = azurerm_subnet.elastic[0].id
 }

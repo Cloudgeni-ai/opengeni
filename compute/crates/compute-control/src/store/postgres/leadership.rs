@@ -1,6 +1,32 @@
 //! Leader election and short-lived demand shared by all placement replicas.
 use super::{LEADER_LOCK, PostgresLead, PostgresStore, Result, corrupt, database};
 
+#[async_trait::async_trait]
+impl crate::store::SlotClaims for PostgresStore {
+    async fn claim_slot(&self, slot: u32, host: &str, action: &str) -> Result<bool> {
+        let statement = "insert into compute_slot_claims (slot,host,action)
+                         values ($1,$2,$3) on conflict do nothing";
+        let inserted = self
+            .client()
+            .await?
+            .execute(statement, &[&i64::from(slot), &host, &action])
+            .await
+            .map_err(database)?;
+        Ok(inserted == 1)
+    }
+    async fn release_slot(&self, slot: u32, host: &str) -> Result<()> {
+        self.client()
+            .await?
+            .execute(
+                "delete from compute_slot_claims where slot=$1 and host=$2",
+                &[&i64::from(slot), &host],
+            )
+            .await
+            .map_err(database)?;
+        Ok(())
+    }
+}
+
 impl PostgresStore {
     pub(super) async fn try_lead_now(&self) -> Result<Option<PostgresLead>> {
         let client = self.client().await?;

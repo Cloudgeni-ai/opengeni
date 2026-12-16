@@ -144,9 +144,14 @@ impl Aws {
         let url = format!("https://{service}.{}.amazonaws.com/", self.region);
         let mut builder = axum::http::Request::post(&url);
         builder = if let Some(action) = target {
+            let api = if service == "logs" {
+                "Logs_20140328"
+            } else {
+                "AmazonSSM"
+            };
             builder
                 .header("content-type", "application/x-amz-json-1.1")
-                .header("x-amz-target", format!("AmazonSSM.{action}"))
+                .header("x-amz-target", format!("{api}.{action}"))
         } else {
             builder.header("content-type", "application/x-www-form-urlencoded")
         };
@@ -190,6 +195,43 @@ impl Aws {
             )
             .await?;
         parse(&text, &self.name)
+    }
+
+    /// EC2 eventually drops terminated instances. Only the matching
+    /// successful ASG termination event can replace that evidence.
+    async fn recorded_termination(&self, id: &str) -> Result<bool> {
+        let mut body = json!({"logGroupName":format!("/opengeni/compute/{}/terminated",self.name),"filterPattern":format!("{{ $.detail.EC2InstanceId = \"{id}\" }}")});
+        for _ in 0..10 {
+            let page = self
+                .signed("logs", Some("FilterLogEvents"), body.to_string())
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await?;
+            for entry in page["events"]
+                .as_array()
+                .context("missing termination records")?
+            {
+                let event: Value = serde_json::from_str(
+                    entry["message"]
+                        .as_str()
+                        .context("missing termination event")?,
+                )?;
+                if event["source"] == "aws.autoscaling"
+                    && event["detail-type"] == "EC2 Instance Terminate Successful"
+                    && event["region"] == self.region
+                    && event["detail"]["AutoScalingGroupName"] == self.name
+                    && event["detail"]["EC2InstanceId"] == id
+                {
+                    return Ok(true);
+                }
+            }
+            let Some(token) = page["nextToken"].as_str() else {
+                return Ok(false);
+            };
+            body["nextToken"] = json!(token);
+        }
+        anyhow::bail!("incomplete termination records")
     }
     async fn check<'a>(&self, vm: &'a Member) -> Result<&'a str> {
         let id = instance(&vm.name)?;
@@ -272,6 +314,15 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
             "DescribeInstances",
             "<response><reservationSet/></response>",
         ),
+        ("FilterLogEvents", r#"{"events":[]}"#),
+        (
+            "DescribeInstances",
+            "<response><reservationSet/></response>",
+        ),
+        (
+            "FilterLogEvents",
+            r#"{"events":[{"message":"{\"source\":\"aws.autoscaling\",\"detail-type\":\"EC2 Instance Terminate Successful\",\"region\":\"eu-west-1\",\"detail\":{\"AutoScalingGroupName\":\"fleet\",\"EC2InstanceId\":\"i-0123456789abcdef0\"}}"}]}"#,
+        ),
         (
             "DescribeInstances",
             "<response><reservationSet><item><instancesSet><item><instanceId>i-0123456789abcdef0</instanceId><instanceState><name>terminated</name></instanceState></item></instancesSet></item></reservationSet></response>",
@@ -290,6 +341,11 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
                     .unwrap()
                     .contains(&format!("/eu-west-1/{service}/aws4_request"))
             );
+            if service == "logs" {
+                assert_eq!(headers["x-amz-target"], "Logs_20140328.FilterLogEvents");
+                assert!(body.contains("i-0123456789abcdef0"));
+                return reply;
+            }
             let params = form_urlencoded::parse(body.as_bytes())
                 .collect::<std::collections::HashMap<_, _>>();
             assert_eq!(params["Action"], action);
@@ -327,6 +383,7 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
     aws.power(&vm, true).await.unwrap();
     aws.remove(&vm).await.unwrap();
     assert!(!aws.gone(&vm.name).await.unwrap());
+    assert!(aws.gone(&vm.name).await.unwrap());
     assert!(aws.gone(&vm.name).await.unwrap());
     vm.name = "aws-i-11111111111111111".into();
     assert!(aws.remove(&vm).await.is_err());
@@ -408,11 +465,10 @@ impl Provider for Aws {
     }
     async fn gone(&self, name: &str) -> Result<bool> {
         let id = instance(name)?;
-        Ok(self
-            .states(&[id])
-            .await?
-            .get(id)
-            .is_some_and(|s| s == "terminated"))
+        if let Some(state) = self.states(&[id]).await?.get(id) {
+            return Ok(state == "terminated");
+        }
+        self.recorded_termination(id).await
     }
     async fn run(&self, vm: &Member, script: &str) -> Result<String> {
         let id = self.check(vm).await?;
