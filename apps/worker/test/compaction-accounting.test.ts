@@ -24,6 +24,9 @@ test.each(["delayed", "fresh-large"] as const)(
     const observability = createObservability(settings, { component: "worker" });
     const usageSpy = spyOn(db, "recordUsageEvent").mockImplementation(async () => undefined);
     const factSpy = spyOn(db, "recordModelCallFact").mockImplementation(async () => undefined);
+    // Enough new history (about 6k estimated tokens) that an automatic
+    // checkpoint at the 10k trigger can still shrink the request.
+    const filler = " filler".repeat(3_500);
     try {
       const state = createModelResponseEventState();
       const emittedSourceKeys = new Set<string>();
@@ -73,7 +76,9 @@ test.each(["delayed", "fresh-large"] as const)(
         throwOnCompactionNeeded: true,
         contextCompactionSignal: () => modelResponseContextSignal(state),
       });
-      const originalInput = [{ type: "message", role: "user", content: "original history" }] as any;
+      const originalInput = [
+        { type: "message", role: "user", content: `original history${filler}` },
+      ] as any;
       await originalGuard({ modelData: { input: originalInput }, agent: {} as any });
       await process(oldResponse);
       await expect(
@@ -116,7 +121,7 @@ test.each(["delayed", "fresh-large"] as const)(
         ],
       });
       const runner = new Runner({ tracingDisabled: true });
-      const stream = await runner.run(agent, "small replacement checkpoint", {
+      const stream = await runner.run(agent, `small replacement checkpoint${filler}`, {
         stream: true,
         historyOwnership: "external",
         callModelInputFilter: guard,

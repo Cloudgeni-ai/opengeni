@@ -940,6 +940,7 @@ import {
   contextRobustnessFilterForSettings,
   incrementalModelInputProjectionFilter,
   stripProviderItemId,
+  type AutomaticCompactionOptions,
   type HistoryFootprintCompactionOptions,
 } from "./model-input";
 import {
@@ -1158,6 +1159,7 @@ export {
   stripProviderItemIdsFilter,
 } from "./model-input";
 export type {
+  AutomaticCompactionOptions,
   ContextRobustnessFilterOptions,
   HistoryFootprintCompactionOptions,
   ModelInputProjectionPolicy,
@@ -1290,6 +1292,9 @@ export {
   type AttachmentUploadTimes,
   compactionReplacementFingerprint,
   compactionThresholdTokens,
+  automaticCompactionMinimumNewHistoryTokens,
+  historyTokensSinceCheckpoint,
+  isContextCheckpointItem,
   clampCompactionThresholdRatio,
   decideCompaction,
   buildSummaryItem,
@@ -13446,6 +13451,8 @@ export type RunAgentStreamOptions = {
   onCompactionHandover?: (error: import("./context-compaction").CompactionNeededError) => void;
   /** Stored-size and per-request image compaction triggers. */
   contextHistoryFootprint?: HistoryFootprintCompactionOptions;
+  /** Automatic token-threshold state kept across one turn attempt's streams. */
+  contextAutomaticCompaction?: AutomaticCompactionOptions;
   // Host-managed git credential renewal registration. Called only after the
   // initial token-file seed completed on a real provisioned box. The worker
   // owns the multi-day timer and uses this pinned, un-proxied session to
@@ -13964,6 +13971,9 @@ async function runAgentStreamInternal(
               ...(overrides.contextHistoryFootprint
                 ? { historyFootprintCompaction: overrides.contextHistoryFootprint }
                 : {}),
+              ...(overrides.contextAutomaticCompaction
+                ? { automaticCompaction: overrides.contextAutomaticCompaction }
+                : {}),
               ...(overrides.contextCompactionSignal
                 ? { contextCompactionSignal: overrides.contextCompactionSignal }
                 : {}),
@@ -14153,6 +14163,9 @@ async function runAgentStreamInternal(
             ),
             ...(overrides.contextHistoryFootprint
               ? { historyFootprintCompaction: overrides.contextHistoryFootprint }
+              : {}),
+            ...(overrides.contextAutomaticCompaction
+              ? { automaticCompaction: overrides.contextAutomaticCompaction }
               : {}),
             ...(overrides.contextCompactionSignal
               ? { contextCompactionSignal: overrides.contextCompactionSignal }

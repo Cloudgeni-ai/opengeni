@@ -101,6 +101,7 @@ import {
   withoutAppendedCommandCompletions,
 } from "@opengeni/runtime";
 import {
+  contextInputBudgetTokens,
   environmentsEncryptionKeyBytes,
   retainedImageWorkspaceQuotaBytes,
   serviceTierForLatencyMode,
@@ -961,6 +962,17 @@ export async function runTurnStreamAttempt(
     }
   };
 
+  // Automatic token-threshold compaction across this activity's streams.
+  // `declinedAt`: the new-history size (since the newest checkpoint) at which
+  // an automatic checkpoint could not shrink the request; the per-request
+  // guard then waits for the usual minimum of new history beyond it, instead
+  // of asking for the same checkpoint after every step. Cleared by any
+  // installed checkpoint. `deferredAtLastCheck`: the newest request at the
+  // threshold went out without a checkpoint for lack of new history.
+  const automaticCompaction = {
+    declinedAt: null as number | null,
+    deferredAtLastCheck: false,
+  };
   const forceContextCompaction = async (
     triggerLabel: "overflow" | "proactive" | "operator",
     recoverySignalTokens: number | null,
@@ -977,6 +989,12 @@ export async function runTurnStreamAttempt(
             sessionCompactionRequestTrigger(db, input.workspaceId, input.sessionId),
           )
         : triggerLabel;
+    // The idle checkpoint request (labelled proactive) is automatic: it
+    // compacts only when enough history is new. The per-request token
+    // threshold was already measured that way by the request guard before it
+    // asked; stored-size and image triggers, overflow and /compact are not
+    // gated.
+    const tokenThresholdTrigger = triggerLabel === "operator" && label === "proactive";
     const outcome = await waitForTurnOperation(
       maybeCompactContext(
         db,
@@ -1000,6 +1018,7 @@ export async function runTurnStreamAttempt(
           force: true,
           ...(triggerLabel === "operator" ? { clearRequestedCompaction: true } : {}),
           trigger: label,
+          ...(tokenThresholdTrigger ? { tokenThresholdTrigger: true } : {}),
           ...(requestSizeError
             ? {
                 requestSizeRecovery: {
@@ -1660,6 +1679,12 @@ export async function runTurnStreamAttempt(
               resolvedModel?.provider,
               eventing.modelRunSettings,
             ),
+          },
+          contextAutomaticCompaction: {
+            declinedAtNewHistoryTokens: () => automaticCompaction.declinedAt,
+            onThresholdChecked: (deferred) => {
+              automaticCompaction.deferredAtLastCheck = deferred;
+            },
           },
           onModelPreparationPhase: (measurement) =>
             recordModelPreparationPhase(observability, {
@@ -3484,6 +3509,7 @@ export async function runTurnStreamAttempt(
       enabled: settings.idleContextCompactionEnabled,
       turn: { source: turn.source ?? "", initiatorKind: turn.initiator.kind },
       thresholdTokens: compactionThresholdTokens(eventing.modelRunSettings),
+      automaticCompactionDeferred: automaticCompaction.deferredAtLastCheck,
       logger: observability,
     });
     control.activityStatus = "idle";
@@ -3791,6 +3817,12 @@ export async function runTurnStreamAttempt(
         let compactionFailureMessage: string | null = null;
         let compactionFailureError: unknown = null;
         let compactionRequestCleared = false;
+        // Raised only because the provider-reported request reached the
+        // automatic token threshold (not stored size, images or /compact).
+        const tokenThreshold =
+          recoveryKind === "proactive" &&
+          compactionNeeded?.signalSource === "provider" &&
+          compactionNeeded.trigger === "threshold";
         try {
           const outcome = await forceContextCompaction(
             recoveryKind,
@@ -3800,6 +3832,22 @@ export async function runTurnStreamAttempt(
           compacted = outcome.compacted;
           if (outcome.compacted) {
             compactionHandled = true;
+            automaticCompaction.declinedAt = null;
+          } else if (
+            tokenThreshold &&
+            compactionNeeded &&
+            compactionNeeded.signalTokens < contextInputBudgetTokens(eventing.modelRunSettings)
+          ) {
+            // An automatic checkpoint that could not shrink the request (a
+            // replacement no smaller than, or the same as, the last one)
+            // leaves history as it is. The request still fits the model's
+            // real window, so the turn continues; the guard waits for more
+            // new history before asking again, and a real provider overflow
+            // still compacts through its own recovery.
+            compactionHandled = true;
+            if (compactionNeeded.newHistoryTokens !== null) {
+              automaticCompaction.declinedAt = compactionNeeded.newHistoryTokens;
+            }
           } else {
             compactionHandled = recoveryKind === "operator" && outcome.requestConsumed;
             if (!compactionHandled) {
