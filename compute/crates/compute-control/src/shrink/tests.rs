@@ -53,6 +53,7 @@ fn host(free_gib: u64, is: Is) -> GroupHost {
         free_memory_mib: free_gib * GIB,
         unreclaimed_free_mib: free_gib * GIB,
         sandboxes: 0,
+        awake: 0,
         leader_drained_ms: match is {
             Ours(at_ms) => Some(at_ms),
             Live | Theirs | TakenBack(_) => None,

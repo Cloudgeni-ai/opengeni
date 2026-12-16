@@ -475,6 +475,49 @@ async fn mixed_size_cold_creates_share_the_first_vm() {
     assert_eq!(compute.target_size.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oversized_wake_waits_for_fixed_owner_or_archive_destination() {
+    use super::support::{declare_gone, given_up, id};
+    for archived in [false, true] {
+        let (fleet, compute) = cold_fleet(8192, 4).await;
+        let owner = fleet.host("fixed-owner").await;
+        let (status, body) = fleet
+            .post("/v1/sandboxes", json!({"vcpus":1,"memory_mib":12288}))
+            .await;
+        assert_eq!(status, 201, "{body}");
+        let sandbox = body["id"].as_str().unwrap();
+        let (fixed, op) = if archived {
+            owner.archive(id(sandbox), 1).await;
+            let other = fleet.host("fixed-other").await;
+            other.behave(super::room::refuse_adopts);
+            owner.renewing(false);
+            given_up(&fleet, &owner).await;
+            declare_gone(&fleet, &owner).await;
+            (other, "adopt")
+        } else {
+            owner.behave(super::room::refuse_wakes);
+            (owner, "wake")
+        };
+        let path = format!("/v1/sandboxes/{sandbox}/wake");
+        let release = async {
+            until(Duration::from_secs(5), "fixed host asked", async || {
+                fixed.ops().contains(&op)
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            fixed.behave(|_| Act::Ordinary);
+            fixed.set_capacity(Capacity {
+                sandboxes: 1,
+                ..roomy()
+            });
+        };
+        let ((status, body), ()) = tokio::join!(fleet.post(&path, json!({})), release);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["host"], fixed.name());
+        assert_eq!(compute.target_size.load(Ordering::SeqCst), 0);
+    }
+}
+
 async fn cold_creates(building: bool) {
     let (fleet, compute) = cold_fleet(65536, 3).await;
     let fixed = FakeHost::start(

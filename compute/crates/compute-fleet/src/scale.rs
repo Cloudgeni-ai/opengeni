@@ -135,9 +135,11 @@ impl ScalePolicy {
     /// with nothing awake has no spare target; the normal timed drain
     /// still checks ownership, holds and archives before removal.
     #[must_use]
-    pub fn with_demand(&self, view: &GroupView, requested: u32) -> ScaleDecision {
+    pub fn with_demand(&self, view: &GroupView, requested: u32, awake: bool) -> ScaleDecision {
         let floor = self.min_hosts.max(requested).min(self.max_hosts);
-        if floor == 0 && view.free_memory_mib >= view.memory_mib {
+        // A paused guest can keep RAM even when none of it is currently
+        // reclaimable. Only drain can archive it and release that memory.
+        if floor == 0 && !awake {
             return if view.hosts > 0 && view.booting == 0 && view.stalled == 0 {
                 ScaleDecision::Shrink
             } else {
@@ -386,27 +388,24 @@ mod tests {
 
     #[test]
     fn zero_suppresses_spare_until_demand_and_counts_boots_once() {
+        use ScaleDecision::{Grow, Hold, Shrink};
         let policy = ScalePolicy {
             min_hosts: 0,
             max_hosts: 2,
             ..POLICY
         };
-        assert_eq!(policy.with_demand(&view(0, 0), 0), ScaleDecision::Hold);
-        assert_eq!(policy.with_demand(&view(1, 100), 0), ScaleDecision::Shrink);
-        assert_eq!(policy.with_demand(&view(1, 99), 0), ScaleDecision::Hold);
-        assert_eq!(
-            policy.with_demand(&view(0, 0), 1),
-            ScaleDecision::Grow { to: 1 }
-        );
+        let idle = |group, need| policy.with_demand(&group, need, false);
+        assert_eq!(idle(view(0, 0), 0), Hold);
+        assert_eq!(idle(view(1, 100), 0), Shrink);
+        assert_eq!(policy.with_demand(&view(1, 99), 0, true), Hold);
+        assert_eq!(idle(view(1, 99), 0), Shrink);
+        assert_eq!(idle(view(0, 0), 1), Grow { to: 1 });
         let booting = GroupView {
             booting: 1,
             ..view(0, 0)
         };
-        assert_eq!(policy.with_demand(&booting, 1), ScaleDecision::Hold);
-        assert_eq!(
-            policy.with_demand(&view(1, 100), u32::MAX),
-            ScaleDecision::Grow { to: 2 }
-        );
+        assert_eq!(idle(booting, 1), Hold);
+        assert_eq!(idle(view(1, 100), u32::MAX), Grow { to: 2 });
     }
 
     #[test]
@@ -420,19 +419,25 @@ mod tests {
         let requested = 256_u32.div_ceil(6);
         let mut group = view(0, 0);
         assert_eq!(
-            policy.with_demand(&group, requested),
+            policy.with_demand(&group, requested, false),
             ScaleDecision::Grow { to: 12 }
         );
         group.booting = 12;
-        assert_eq!(policy.with_demand(&group, requested), ScaleDecision::Hold);
+        assert_eq!(
+            policy.with_demand(&group, requested, false),
+            ScaleDecision::Hold
+        );
         policy.max_hosts = 64;
         assert_eq!(
-            policy.with_demand(&group, requested),
+            policy.with_demand(&group, requested, false),
             ScaleDecision::Grow { to: 43 }
         );
         group.booting = 43;
         for _ in (10..158).step_by(10) {
-            assert_eq!(policy.with_demand(&group, requested), ScaleDecision::Hold);
+            assert_eq!(
+                policy.with_demand(&group, requested, false),
+                ScaleDecision::Hold
+            );
         }
     }
 

@@ -15,9 +15,11 @@ struct Recent {
 }
 
 impl<S: Store> Service<S> {
-    pub(super) async fn signal_capacity(&self, id: Id, demand: &Demand) -> Result<(), Failure> {
+    /// False means another group member cannot help. A wake can still
+    /// wait for its owner or a larger fixed host; a new create can fail fast.
+    pub(super) async fn signal_capacity(&self, id: Id, demand: &Demand) -> Result<bool, Failure> {
         let Some((group, memory)) = &self.settings.capacity_group else {
-            return Ok(());
+            return Ok(false);
         };
         let prefix = self
             .group_prefix
@@ -33,10 +35,9 @@ impl<S: Store> Service<S> {
             .await?;
         // Ordinary placement, including larger fixed hosts, was tried
         // first. Never buy additional VMs of a shape that cannot fit.
-        let need = self
-            .view
-            .capacity_need(prefix, *memory, demand)
-            .ok_or(Failure::NoCapacity)?;
+        let Some(need) = self.view.capacity_need(prefix, *memory, demand) else {
+            return Ok(false);
+        };
         {
             let mut recent = self.signalled.0.lock().unwrap();
             if recent.swept.is_none_or(|t| t.elapsed().as_secs() >= 30) {
@@ -48,7 +49,7 @@ impl<S: Store> Service<S> {
                 .get(&id)
                 .is_some_and(|(previous, at)| *previous == need && at.elapsed().as_secs() < 10)
             {
-                return Ok(());
+                return Ok(true);
             }
         }
         self.store
@@ -60,7 +61,7 @@ impl<S: Store> Service<S> {
             .unwrap()
             .last
             .insert(id, (need, Instant::now()));
-        Ok(())
+        Ok(true)
     }
 
     pub(super) async fn clear_capacity(&self, id: Id) {

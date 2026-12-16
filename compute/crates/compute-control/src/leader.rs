@@ -1206,7 +1206,8 @@ async fn scale<S: Store>(
     } else {
         0
     };
-    let mut decision = policy.with_demand(&seen, requested);
+    let awake = hosts.values().any(|host| host.awake != 0);
+    let mut decision = policy.with_demand(&seen, requested, awake);
     if let Some(shrinking) = &scaling.shrinking {
         sizing.collect().await;
         let (aged, unread) = sizing

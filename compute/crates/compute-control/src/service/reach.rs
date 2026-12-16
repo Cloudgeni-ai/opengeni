@@ -173,6 +173,7 @@ impl<S: Store> Service<S> {
                 }
             };
             if answered.outcome() == Outcome::Done {
+                self.clear_capacity(id).await;
                 return Ok(Reached { row, answered });
             }
             let asked = Asked {
@@ -252,8 +253,8 @@ impl<S: Store> Service<S> {
             if !self
                 .view
                 .has_room_now(&self.placing(row), &row.spec.config.reach, &elsewhere)
+                && self.signal_capacity(row.id, &self.placing(row)).await?
             {
-                self.signal_capacity(row.id, &self.placing(row)).await?;
                 self.wait_for_room(
                     &self.placing(row),
                     &row.spec.config.reach,

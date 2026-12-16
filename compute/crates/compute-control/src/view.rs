@@ -785,6 +785,7 @@ impl View {
                         .saturating_add(known.capacity.memory_reclaimable_mib),
                     unreclaimed_free_mib: known.capacity.memory_free_mib,
                     sandboxes: known.capacity.sandboxes,
+                    awake: known.capacity.awake,
                     leader_drained_ms: known.leader_drained_ms,
                     taken_back_ms: known.taken_back_ms,
                     keeps_memory: known.info.keeps_memory,
@@ -813,6 +814,8 @@ pub struct GroupHost {
     pub unreclaimed_free_mib: u64,
     /// Sandboxes it holds, as it last said.
     pub sandboxes: u32,
+    /// Running sandboxes. Paused VMs may still hold non-reclaimable RAM.
+    pub awake: u32,
     /// When the leader drained it to remove it, by the service's clock in
     /// milliseconds, while it does.
     pub leader_drained_ms: Option<u64>,

@@ -434,7 +434,9 @@ impl<S: Store> Service<S> {
                 Err(Failure::NoCapacity)
                     if wait && until.is_some_and(|end| tokio::time::Instant::now() < end) =>
                 {
-                    self.signal_capacity(row.id, demand).await?;
+                    if !self.signal_capacity(row.id, demand).await? {
+                        return Err(Failure::NoCapacity);
+                    }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 result => {
