@@ -771,6 +771,14 @@ Idle work queues normally; active work is superseded/interrupted; queued work is
 reordered by the existing Steer semantics. The call row links one-to-one to the
 turn for terminal result/error projection. Invalid calls receive a deterministic
 outbound error; transient admission failure rolls call and Steer back together.
+A delegation that repeats the conversation's latest delegation is not a new
+request: when that delegation's turn is still working, the relayed
+`inputTranscript` is byte-identical, the model context is the turn's own and no
+user transcript arrived between them (one a delegation already covers does not
+count), the call admits no Steer and creates no turn. The running turn's link
+moves to this newest call, so its progress and result answer the latest
+provider handoff, as a provider routes a handoff's output. Otherwise each
+repeat would supersede the work it repeats before it could answer.
 No separate realtime worker-claim exception or voice-only turn semantics exist.
 Completion, failure, and cancellation atomically append one turn-linked
 `delegation_result` or deterministic `error` while that exact realtime
@@ -781,7 +789,16 @@ synthetic stopped/error message. Progress uses commentary
 `delegation.context.append`. Work that predated voice, was sent by the
 human composer, or belongs to a prior voice call instead follows the active
 session-wide route: commentary progress and speakable terminal output use
-`session.context.append`. Accepted human Send/Steer is mirrored once through
+`session.context.append`. A completed turn's answer is its `output`, else the
+`reply` `turn.completed` recorded, else the verbatim `reply` of the
+`wait_for_input` call that ended it. That last one reaches only the voice, so
+a turn no person's message started (for example one that placed an agent call
+and waited with its brief as the reply) is heard, while `turn.completed` still
+records `reply` only for a turn that answers a person's message.
+Pending `agent_message` and `child_terminal_result` updates, which wait for the
+session agent while voice holds its turns, reach the voice without a channel in
+a typed `<session_agent_inbox>` envelope: input for the agent, never the
+voice's own status or result to say. Accepted human Send/Steer is mirrored once through
 that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from

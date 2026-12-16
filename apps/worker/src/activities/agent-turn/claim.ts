@@ -990,6 +990,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           ? { notStartedToolCallIds: inputSettlement.notStartedToolCallIds }
           : {}),
         ...(inputSettlement.requirePendingSteer ? { requirePendingSteer: true } : {}),
+        ...(inputSettlement.inputWaitReply
+          ? { inputWaitReply: inputSettlement.inputWaitReply }
+          : {}),
       },
       {
         onTiming: (timing) => {

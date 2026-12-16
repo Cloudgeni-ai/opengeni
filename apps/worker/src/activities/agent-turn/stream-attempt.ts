@@ -3435,6 +3435,10 @@ export async function runTurnStreamAttempt(
         turnStatus: "completed",
         sessionStatus: "idle",
         activeTurnId: null,
+        // A live voice call hears the wait's reply from any turn, including
+        // one that placed the call: `reply` above is recorded only for a turn
+        // that answers a person's message.
+        ...(inputWaitYielded && waitReply?.trim() ? { inputWaitReply: waitReply } : {}),
         ...(pauseGoalForToolFailures
           ? {
               allowanceGoalPause: {
