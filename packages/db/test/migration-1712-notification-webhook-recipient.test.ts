@@ -372,7 +372,12 @@ describe("1712 notification webhook recipient", () => {
         "session.notification.withdrawn",
       ),
     );
-    expect(targeted.data).toEqual({ key: "withdrawn-one", recipientSubjectId: member });
+    // 2029: a withdrawal also names the origin of what it withdrew.
+    expect(targeted.data).toEqual({
+      key: "withdrawn-one",
+      recipientSubjectId: member,
+      origin: { kind: "agent" },
+    });
 
     // No recipient withdraws every copy of the key in the chat: the turn's
     // person is not added to it.
@@ -385,7 +390,7 @@ describe("1712 notification webhook recipient", () => {
         "session.notification.withdrawn",
       ),
     );
-    expect(broadcast.data).toEqual({ key: "withdrawn-all" });
+    expect(broadcast.data).toEqual({ key: "withdrawn-all", origin: { kind: "agent" } });
     const statuses = rowsOf<{ status: string }>(
       await admin()`select status from opengeni_private.inbox_items
         where session_id = ${sessionId}::uuid and source_key = 'withdrawn-all'`,

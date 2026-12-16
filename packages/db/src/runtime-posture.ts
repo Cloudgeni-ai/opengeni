@@ -764,6 +764,10 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // Migration 1957: the inbox live hint trigger (an invoker trigger that only
   // calls pg_notify). Triggers fire without the writing role holding EXECUTE.
   "inbox_items_live_hint_v1()",
+  // Migration 2029: the notification origin trigger (an invoker trigger that
+  // calls no other routine). Triggers fire without the writing role holding
+  // EXECUTE.
+  "fill_session_notification_origin_v1()",
   "sync_usage_maintenance_due()",
   "arm_usage_allowances_for_membership()",
   ...MAINTENANCE_PROBE_OWNER_ROUTINES,
