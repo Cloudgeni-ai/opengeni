@@ -133,6 +133,7 @@ import {
   firstPartyMcpToolAliasTarget,
   GOAL_SESSION_FAILED_RATIONALE,
   goalStoppedWithFailedChat,
+  sessionEventWithoutToolResultDisplay,
 } from "@opengeni/contracts";
 import {
   SessionCreateConnectionSelectionUnavailableError,
@@ -7204,7 +7205,7 @@ function registerWorkspaceOrchestrationTools(
             requestedResultMode === "compact"
               ? "full"
               : (requestedPayloadMode ?? (mode === "monitoring" ? "summary" : "full"));
-          const dbPage = await listSessionEventPage(deps.db, grant.workspaceId, sessionId, {
+          const rawDbPage = await listSessionEventPage(deps.db, grant.workspaceId, sessionId, {
             after: after ?? 0,
             ...(before !== undefined ? { before } : {}),
             direction,
@@ -7221,6 +7222,12 @@ function registerWorkspaceOrchestrationTools(
             ...(latestClass ? { authoritativeLatest: true } : {}),
             maxBytes: SESSION_EVENT_MCP_MAX_BYTES * 4,
           });
+          // An agent reads tool outputs without their display block, which is
+          // data for the host's chat UI and never model input.
+          const dbPage = {
+            ...rawDbPage,
+            events: rawDbPage.events.map(sessionEventWithoutToolResultDisplay),
+          };
           if (requestedResultMode === "compact") {
             const event = dbPage.events[0];
             const result = event

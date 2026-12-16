@@ -6972,6 +6972,12 @@ export const englishMessages = {
   "timelineAnnotationShared.assistant": "Assistant",
   "timelineAnnotationShared.toolOutput": "Tool output",
   "timelineAnnotationShared.yourMessage": "Your message",
+  /** Under a tool result card the chat could not draw; {component} is the host's key. */
+  "toolDisplay.failed": "{component} couldn't be shown.",
+  /** A tool sent a card that was not in the expected shape. */
+  "toolDisplay.invalid": "A card from this tool couldn't be shown.",
+  /** A tool sent a card whose data is over the size limit; {limit} as "32 KB". */
+  "toolDisplay.propsTooLarge": "{component} couldn't be shown: its data is over the {limit} limit.",
   "toolActionReview.accessUnavailable": "Access unavailable",
   "toolActionReview.allValues": "all values",
   "toolActionReview.alsoChanges": "Also changes",

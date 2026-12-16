@@ -95,6 +95,11 @@ import {
   type InteractiveAnswerStore,
 } from "@opengeni/react/interactive-answer-model";
 import {
+  ToolDisplayProvider,
+  type ToolDisplayComponents,
+  type ToolDisplaySend,
+} from "@opengeni/react/tool-display-model";
+import {
   platformTouchGap,
   platformTouchTarget,
   touchTargetSlop,
@@ -204,6 +209,16 @@ export interface NativeSessionScreenProps extends Omit<
    * remembered until the app closes.
    */
   answerStore?: InteractiveAnswerStore | undefined;
+  /**
+   * Your own components for tool result display blocks
+   * (`_meta["opengeni/display"]`), by key, as on web's `SessionConversation`:
+   * the same keys and the same props, with React Native components. Each is
+   * drawn in the answer after the turn's work, with the tool's props
+   * (untrusted JSON) and a `send(text, { modelContext })` that starts a turn.
+   * A key without a component shows the tool's fallback link. Without this
+   * prop no display block is drawn.
+   */
+  displayComponents?: ToolDisplayComponents | undefined;
 }
 
 export function NativeSessionScreen({
@@ -227,6 +242,7 @@ export function NativeSessionScreen({
   renderComposer,
   renderMessageActions: hostMessageActions,
   answerStore,
+  displayComponents,
   ...timelineProps
 }: NativeSessionScreenProps) {
   const status = controller.sessionStatus;
@@ -242,31 +258,37 @@ export function NativeSessionScreen({
         // Like the web: a cancelled or archived chat can't take another message.
         readOnly={status === "cancelled" || controller.archived}
       >
-        <NativeTimelineMessagesProvider messages={timelineMessages}>
-          <SessionScreenBoundary sessionId={controller.sessionId}>
-            <SessionScreenBody
-              controller={controller}
-              composer={composerSlots}
-              trailing={trailing}
-              topBar={topBar}
-              bottomInset={bottomInset}
-              keyboardBottomOffset={keyboardBottomOffset}
-              feedback={feedback}
-              humanInputMessages={humanInputMessages}
-              approvalMessages={approvalMessages}
-              loadReview={loadReview}
-              showArgumentsWhileLoading={showArgumentsWhileLoading}
-              allowApproveAll={allowApproveAll}
-              client={client}
-              inChatConnect={inChatConnect}
-              models={models}
-              agentSignals={agentSignals}
-              renderComposer={renderComposer}
-              renderMessageActions={hostMessageActions}
-              {...timelineProps}
-            />
-          </SessionScreenBoundary>
-        </NativeTimelineMessagesProvider>
+        <OptionalToolDisplayProvider
+          components={displayComponents}
+          send={controller.composer.send}
+          readOnly={status === "cancelled" || controller.archived === true}
+        >
+          <NativeTimelineMessagesProvider messages={timelineMessages}>
+            <SessionScreenBoundary sessionId={controller.sessionId}>
+              <SessionScreenBody
+                controller={controller}
+                composer={composerSlots}
+                trailing={trailing}
+                topBar={topBar}
+                bottomInset={bottomInset}
+                keyboardBottomOffset={keyboardBottomOffset}
+                feedback={feedback}
+                humanInputMessages={humanInputMessages}
+                approvalMessages={approvalMessages}
+                loadReview={loadReview}
+                showArgumentsWhileLoading={showArgumentsWhileLoading}
+                allowApproveAll={allowApproveAll}
+                client={client}
+                inChatConnect={inChatConnect}
+                models={models}
+                agentSignals={agentSignals}
+                renderComposer={renderComposer}
+                renderMessageActions={hostMessageActions}
+                {...timelineProps}
+              />
+            </SessionScreenBoundary>
+          </NativeTimelineMessagesProvider>
+        </OptionalToolDisplayProvider>
       </InteractiveAnswerProvider>
     </SingleSendWording>
   );
@@ -1497,4 +1519,24 @@ function NativeSessionCommands(props: {
 
 function renderSharedComposer(props: SessionComposerProps): ReactNode {
   return <SessionComposer {...props} />;
+}
+
+/** Display blocks are opt-in: without components the subtree is unchanged. */
+function OptionalToolDisplayProvider({
+  components,
+  send,
+  readOnly,
+  children,
+}: {
+  components: ToolDisplayComponents | undefined;
+  send: ToolDisplaySend;
+  readOnly: boolean;
+  children: ReactNode;
+}) {
+  if (!components) return <>{children}</>;
+  return (
+    <ToolDisplayProvider components={components} send={send} readOnly={readOnly}>
+      {children}
+    </ToolDisplayProvider>
+  );
 }

@@ -193,6 +193,7 @@ import {
   type SessionEvent,
   type SessionEventType,
   type SessionTurn,
+  type ToolCallDisplayEventPayload,
 } from "@opengeni/contracts";
 import { createModelCheckpointMemoryCollector } from "../../model-checkpoint-memory-collector";
 import {
@@ -2544,6 +2545,22 @@ export async function runTurnStreamAttempt(
               outputFamily,
               performance.now() - outputPersistenceStartedAt,
             );
+          } else if (event.type === "agent.toolCall.display") {
+            // Follows its tool output promptly, outside any response's usage
+            // commit, so the component draws as soon as the tool finished.
+            const display = event.payload as ToolCallDisplayEventPayload;
+            if ("refused" in display) {
+              // The tool author learns why; the props themselves stay out of logs.
+              observability.warn("tool result display block refused", {
+                sessionId: input.sessionId,
+                callId: display.id,
+                reason: display.refused.reason,
+                ...(display.refused.propsBytes !== undefined
+                  ? { propsBytes: display.refused.propsBytes }
+                  : {}),
+              });
+            }
+            await eventing.batcher.push(event);
           } else if (responseItems) {
             // Committed with the response's usage (closed below).
             responseItems.events.push(event);

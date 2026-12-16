@@ -234,6 +234,16 @@ function serializeItem(item: TimelineItem): Record<string, unknown> {
         occurredAt: item.occurredAt,
         state: item.state,
       };
+    case "tool-display":
+      return {
+        kind: item.kind,
+        id: item.id,
+        turnId: item.turnId,
+        callId: item.callId,
+        occurredAt: item.occurredAt,
+        ...(item.display ? { display: item.display } : {}),
+        ...(item.refused ? { refused: item.refused } : {}),
+      };
   }
 }
 

@@ -27,6 +27,7 @@ export default defineConfig({
     "src/provider-citation-handles.ts",
     "src/provider-answer-text.ts",
     "src/no-reply.ts",
+    "src/tool-result-display.ts",
     "src/usage-allowances.ts",
     "src/session-usage-limits.ts",
     "src/session-usage-limit-refusal.ts",

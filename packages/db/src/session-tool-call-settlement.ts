@@ -1,4 +1,8 @@
-import type { SessionEvent } from "@opengeni/contracts";
+import {
+  TOOL_CALL_DISPLAY_EVENT_TYPE,
+  toolCallDisplayEventPayload,
+  type SessionEvent,
+} from "@opengeni/contracts";
 import { canonicalizePersistedHistoryItem, omitOutputOnlyHistoryItemFields } from "@opengeni/codex";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "./database";
@@ -625,6 +629,28 @@ export async function closePendingSessionToolCallsInTransaction(
       payloadCodecVersion: LOSSLESS_CONTENT_CODEC_VERSION,
       occurredAt: input.now,
     });
+    // A recovered durable result keeps its display block (never model input)
+    // in the conversation, as the live turn would have recorded it.
+    const display =
+      resolution.notStarted || resolution.interrupted || resolution.call.eventOutput === null
+        ? null
+        : toolCallDisplayEventPayload(resolution.call.callId, resolution.call.eventOutput.value);
+    if (display) {
+      eventValues.push({
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        sequence: ++sequence,
+        type: TOOL_CALL_DISPLAY_EVENT_TYPE,
+        turnId: input.turnId,
+        turnGeneration: resolution.call.executionGeneration,
+        turnAttemptId: resolution.call.attemptId,
+        turnAssociation: input.turnAssociation === undefined ? "current" : input.turnAssociation,
+        payload: display,
+        payloadCodecVersion: LOSSLESS_CONTENT_CODEC_VERSION,
+        occurredAt: input.now,
+      });
+    }
   }
 
   if (historyValues.length > 0) await tx.insert(schema.sessionHistoryItems).values(historyValues);

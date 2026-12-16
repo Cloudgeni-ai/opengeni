@@ -1510,6 +1510,58 @@ before any snapshot or version pin. Unsupported requests are refused with
 to share the live artifact link instead of promising an unlisted format such as
 PDF.
 
+### Your own components in the answer
+
+A tool on your MCP server can ask the chat to draw one of your own components
+in the agent's answer, such as a weather card or an order list someone can
+filter and pick from. The tool result carries a display block in its `_meta`
+under the key `opengeni/display`:
+
+```json
+{
+  "content": [{ "type": "text", "text": "Showed the forecast for Oslo as a card." }],
+  "_meta": {
+    "opengeni/display": {
+      "component": "weather-card",
+      "props": { "city": "Oslo", "celsius": 4 },
+      "fallback": { "label": "Forecast for Oslo", "url": "https://example.com/oslo" }
+    }
+  }
+}
+```
+
+The block is never model input: not in the turn that produced it, not on
+replay, after compaction or in child sessions. The model learns that something
+was shown only from the tool's own text, so write that text yourself (as above)
+and say what the person sees. The answer's text is still the model's, so tell it
+in your instructions not to repeat what the card shows.
+
+Register your components by key, the same keys on web and React Native, with
+`displayComponents` on `SessionConversation` or `NativeSessionScreen` (or wrap
+a custom `MessageTimeline` in `ToolDisplayProvider` with `components`, `send`
+and `readOnly`). Each component receives `props`, `component`, `callId`,
+`readOnly` and, unless the chat is read-only, `send(text, { modelContext })`,
+which starts a turn like the composer's Send without touching the person's
+draft or your `sendExtras`; `modelContext` is hidden context for that one
+message, frozen when it is sent. The composer's own `send`, `sendToQueue` and
+`steer` take the same options.
+
+- The component is drawn when the tool finishes, right after the turn's work
+  row and before the final answer text, in call order. It stays outside the
+  calm view's fold, is kept after the turn, and is drawn again on reload and
+  for every reader of a shared chat.
+- Props are untrusted plain JSON written by a tool: validate them, and never
+  render them as HTML or code. They are capped at 32 KiB (UTF-8 bytes of their
+  JSON) when the turn records them, so every reader gets the whole props from
+  the ordinary event stream; a bigger or malformed block is refused, and a
+  short note (with the fallback link, if any) is drawn in its place. The
+  tool's output is unaffected.
+- No component registered for the key: the fallback is drawn as an ordinary
+  link (`http:` or `https:` only); without a fallback, only the tool's usual
+  row in the turn's work. A component that throws shows a short note instead.
+- A host that registers nothing sees no change. Calls made from Codemode
+  programs draw no component.
+
 ## Live browser and computer viewers
 
 `BrowserViewer` and `ComputerViewer` from `@opengeni/react/interaction` use

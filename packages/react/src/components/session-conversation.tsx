@@ -17,6 +17,7 @@ import {
   useState,
   type ComponentProps,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import type { SiteSnapshotClient } from "./artifacts/chat-interactive-block";
 import type { ClientOverride } from "../session-context";
@@ -59,6 +60,11 @@ import { HumanInputSurface, type HumanInputSurfaceProps } from "./human-input-su
 import { AuthNeededRow } from "./auth-needed-row";
 import { capabilityReconnectConnectionId } from "../auth-needed-presentation";
 import { MessageTimeline, type MessageTimelineProps } from "./message-timeline";
+import {
+  ToolDisplayProvider,
+  type ToolDisplayComponents,
+  type ToolDisplaySend,
+} from "../tool-display-model";
 import {
   inChatConnectDecision,
   isAgentCapabilityRequest,
@@ -183,6 +189,16 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
     renderInteractiveBlock?: MessageTimelineProps["renderInteractiveBlock"] | false;
     /** Product-specific tool-call renderers; defaults to the built-in registry. */
     toolRegistry?: MessageTimelineProps["toolRegistry"];
+    /**
+     * Your own components for tool result display blocks
+     * (`_meta["opengeni/display"]`), by key: `{ "weather-card": WeatherCard }`.
+     * Each is drawn in the answer after the turn's work, with the tool's props
+     * (untrusted JSON) and a `send(text, { modelContext })` that starts a turn.
+     * A key without a component shows the tool's fallback link. Without this
+     * prop no display block is drawn. React Native's `NativeSessionScreen`
+     * takes the same prop.
+     */
+    displayComponents?: ToolDisplayComponents | undefined;
     /** Host presentation without replacing native history, navigation or annotations. */
     timelineProps?:
       | Pick<
@@ -447,6 +463,7 @@ function ConversationView({
   resolveSessionTitle,
   renderInteractiveBlock,
   toolRegistry,
+  displayComponents,
   timelineProps,
   computerConnection,
   renderAllowanceExhausted,
@@ -786,67 +803,73 @@ function ConversationView({
             readOnly={Boolean(importedArchive) || terminal || sessionId === null}
           >
             <TimelineStoppingProvider value={timelineStopping}>
-              <MessageTimeline
-                renderMessageText={renderMessageText}
-                followOwnSend={followOwnSend}
-                showMessageRepositories={showMessageRepositories}
-                artifactScope={{
-                  client: context.client,
-                  workspaceId: context.workspaceId,
-                  sessionId: sessionId ?? undefined,
-                  override: resolveLink,
-                }}
-                resolveLink={links}
-                renderInteractiveBlock={
-                  renderInteractiveBlock === false
-                    ? undefined
-                    : (renderInteractiveBlock ?? defaultInteractiveBlock)
-                }
-                userMessageDisclosureLabels={userMessageDisclosureLabels}
-                genieLoading={loadingOptions}
-                renderAllowanceExhausted={renderAllowanceExhausted}
-                allowanceExhaustedLabels={allowanceExhaustedLabels}
-                // Isolated and clipped: floating navigation stays inside the timeline.
-                className="isolate min-h-0 flex-1 overflow-hidden"
-                {...(toolRegistry ? { toolRegistry } : {})}
-                {...retainedLoaders}
-                {...(onOpenSession ? { onOpenSession } : {})}
-                {...(resolveSessionTitle ? { resolveSessionTitle } : {})}
-                events={feed.events}
-                items={conversation.timeline}
-                turnSummary={timelineProps?.turnSummary ?? { rolling: true }}
-                agentSignals={signals.turnDetail}
-                renderAuthNeeded={(item) =>
-                  timelineProps?.renderAuthNeeded?.(item) ??
-                  (item.capability?.id === "api:connected-machine" && computerConnection ? (
-                    <ThisComputerCard
-                      {...computerConnection}
-                      rationale={item.capability.rationale}
-                      stepKey={item.id}
-                    />
-                  ) : (
-                    renderStockAuthNeeded(item)
-                  ))
-                }
-                emptyState={timelineProps?.emptyState}
-                renderMessageSender={timelineProps?.renderMessageSender}
-                status={status}
-                pause={timelineLivePause(voiceControl)}
-                hasOlder={feed.hasOlder}
-                loadingOlder={feed.loadingOlder}
-                onLoadOlder={feed.loadOlder}
-                hasNewer={feed.hasNewer}
-                loadingNewer={feed.loadingNewer}
-                onLoadNewer={feed.loadNewer}
-                onJumpToStart={async () => {
-                  await feed.loadOldest();
-                }}
-                loadingOldest={feed.loadingOldest}
-                onJumpToLatest={feed.jumpToLatest}
-                onAnnotate={importedArchive ? undefined : composer.addAnnotation}
-                // A narrow embed above a decision card has no room for the pill.
-                questionNavMinViewportHeight={320}
-              />
+              <OptionalToolDisplayProvider
+                components={displayComponents}
+                send={composer.send}
+                readOnly={Boolean(importedArchive) || terminal || sessionId === null}
+              >
+                <MessageTimeline
+                  renderMessageText={renderMessageText}
+                  followOwnSend={followOwnSend}
+                  showMessageRepositories={showMessageRepositories}
+                  artifactScope={{
+                    client: context.client,
+                    workspaceId: context.workspaceId,
+                    sessionId: sessionId ?? undefined,
+                    override: resolveLink,
+                  }}
+                  resolveLink={links}
+                  renderInteractiveBlock={
+                    renderInteractiveBlock === false
+                      ? undefined
+                      : (renderInteractiveBlock ?? defaultInteractiveBlock)
+                  }
+                  userMessageDisclosureLabels={userMessageDisclosureLabels}
+                  genieLoading={loadingOptions}
+                  renderAllowanceExhausted={renderAllowanceExhausted}
+                  allowanceExhaustedLabels={allowanceExhaustedLabels}
+                  // Isolated and clipped: floating navigation stays inside the timeline.
+                  className="isolate min-h-0 flex-1 overflow-hidden"
+                  {...(toolRegistry ? { toolRegistry } : {})}
+                  {...retainedLoaders}
+                  {...(onOpenSession ? { onOpenSession } : {})}
+                  {...(resolveSessionTitle ? { resolveSessionTitle } : {})}
+                  events={feed.events}
+                  items={conversation.timeline}
+                  turnSummary={timelineProps?.turnSummary ?? { rolling: true }}
+                  agentSignals={signals.turnDetail}
+                  renderAuthNeeded={(item) =>
+                    timelineProps?.renderAuthNeeded?.(item) ??
+                    (item.capability?.id === "api:connected-machine" && computerConnection ? (
+                      <ThisComputerCard
+                        {...computerConnection}
+                        rationale={item.capability.rationale}
+                        stepKey={item.id}
+                      />
+                    ) : (
+                      renderStockAuthNeeded(item)
+                    ))
+                  }
+                  emptyState={timelineProps?.emptyState}
+                  renderMessageSender={timelineProps?.renderMessageSender}
+                  status={status}
+                  pause={timelineLivePause(voiceControl)}
+                  hasOlder={feed.hasOlder}
+                  loadingOlder={feed.loadingOlder}
+                  onLoadOlder={feed.loadOlder}
+                  hasNewer={feed.hasNewer}
+                  loadingNewer={feed.loadingNewer}
+                  onLoadNewer={feed.loadNewer}
+                  onJumpToStart={async () => {
+                    await feed.loadOldest();
+                  }}
+                  loadingOldest={feed.loadingOldest}
+                  onJumpToLatest={feed.jumpToLatest}
+                  onAnnotate={importedArchive ? undefined : composer.addAnnotation}
+                  // A narrow embed above a decision card has no room for the pill.
+                  questionNavMinViewportHeight={320}
+                />
+              </OptionalToolDisplayProvider>
             </TimelineStoppingProvider>
           </InteractiveAnswerProvider>
         )}
@@ -1300,3 +1323,23 @@ export function useComposerTranscription(
 }
 
 export { useClientConfigFlags } from "../hooks/use-client-config-flags";
+
+/** Display blocks are opt-in: without components the subtree is unchanged. */
+function OptionalToolDisplayProvider({
+  components,
+  send,
+  readOnly,
+  children,
+}: {
+  components: ToolDisplayComponents | undefined;
+  send: ToolDisplaySend;
+  readOnly: boolean;
+  children: ReactNode;
+}) {
+  if (!components) return <>{children}</>;
+  return (
+    <ToolDisplayProvider components={components} send={send} readOnly={readOnly}>
+      {children}
+    </ToolDisplayProvider>
+  );
+}

@@ -78,6 +78,7 @@ export type {
   ComposerPolicy,
   InitialComposerDraft,
   ComposerSendExtras,
+  ComposerSendOptions,
   ComposerState,
   UseComposerOptions,
 } from "./hooks/use-composer";
@@ -194,6 +195,7 @@ export type {
   ToolOutputPreview,
   TurnEndItem,
   TurnStepsItem,
+  ToolDisplayItem,
   TurnStepsState,
   TimelineAnnotationSourceDescriptor,
   UserMessageItem,

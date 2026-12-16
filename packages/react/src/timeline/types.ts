@@ -755,6 +755,23 @@ export type TurnEndItem = {
   occurredAt: string;
 };
 
+/**
+ * A tool result's display block (`agent.toolCall.display`): one of the host's
+ * own components with the tool's props, drawn in the answer after the turn's
+ * work row. Never model input. Exactly one of `display` and `refused` is set.
+ */
+export type ToolDisplayItem = {
+  kind: "tool-display";
+  id: string;
+  turnId: string | null;
+  /** The tool call whose result carried the block. */
+  callId: string;
+  display?: import("@opengeni/contracts/tool-result-display").ToolResultDisplay | undefined;
+  /** The block was malformed or its props were over the size cap. */
+  refused?: import("@opengeni/contracts/tool-result-display").ToolResultDisplayRefusal | undefined;
+  occurredAt: string;
+};
+
 export type TimelineItem = (
   | UserMessageItem
   | HumanInputItem
@@ -776,6 +793,7 @@ export type TimelineItem = (
   | FleetDecisionItem
   | TurnEndItem
   | TurnStepsItem
+  | ToolDisplayItem
 ) & {
   /** Durable identities, independent of renderer/reconciliation keys. */
   sourceEvents?: readonly { eventId: string; sequence: number }[] | undefined;

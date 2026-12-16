@@ -122,6 +122,7 @@ export type {
   ComposerPolicy,
   InitialComposerDraft,
   ComposerSendExtras,
+  ComposerSendOptions,
   ComposerState,
   UseComposerOptions,
 } from "./hooks/use-composer";
@@ -529,6 +530,7 @@ export type {
   TimelineItem,
   TurnEndItem,
   TurnStepsItem,
+  ToolDisplayItem,
   TurnStepsState,
   ToolCallItem,
   ToolOutputPreview,
@@ -987,3 +989,20 @@ export {
   type InteractiveAnswerHost,
   type InteractiveAnswerStore,
 } from "./interactive-answer-model";
+export {
+  ToolDisplayProvider,
+  resolveToolDisplay,
+  useToolDisplayHost,
+  withDrawableToolDisplays,
+  type ToolDisplayComponent,
+  type ToolDisplayComponentProps,
+  type ToolDisplayComponents,
+  type ToolDisplayHost,
+  type ToolDisplayPresentation,
+  type ToolDisplaySend,
+  type ToolDisplaySendOptions,
+  type ToolResultDisplay,
+  type ToolResultDisplayFallback,
+  type ToolResultDisplayRefusal,
+} from "./tool-display-model";
+export { ToolDisplayRow } from "./components/tool-display-row";

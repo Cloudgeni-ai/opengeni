@@ -3213,6 +3213,7 @@ export const SESSION_EVENT_TYPES = [
   "agent.reasoning.delta",
   "agent.toolCall.created",
   "agent.toolCall.output",
+  "agent.toolCall.display",
   "agent.model.request",
   "agent.model.usage",
   "tool.auth_needed",

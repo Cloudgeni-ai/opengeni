@@ -19150,6 +19150,11 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "agent.reasoning.delta",
     "agent.toolCall.created",
     "agent.toolCall.output",
+    // A tool result's display block (`_meta["opengeni/display"]`): the host
+    // component, its props and fallback link, or why it was refused. Stays in
+    // the conversation so the component is drawn again on reload. Never model
+    // input. Payload: ToolCallDisplayEventPayload.
+    "agent.toolCall.display",
     // Attempt-fenced provider Responses lifecycle metadata (request identity,
     // liveness policy, first-event/terminal phase, provider request id). Never
     // request body, credentials, or model output.
@@ -19370,6 +19375,7 @@ export type SessionEventType = z.infer<typeof SessionEventType>;
 export type AssistantMessagePhase = "commentary" | "final_answer";
 export * from "./session-final-reply";
 export * from "./session-history";
+export * from "./tool-result-display";
 
 function sessionEventPayloadRecord(payload: unknown): Record<string, unknown> | null {
   return payload !== null && typeof payload === "object" && !Array.isArray(payload)
@@ -19575,6 +19581,7 @@ export const SESSION_EVENT_SEMANTIC_CLASS_TYPES = {
   tool_receipt: [
     "agent.toolCall.created",
     "agent.toolCall.output",
+    "agent.toolCall.display",
     "tool.auth_needed",
     "artifact.created",
     "knowledge.confirmation.recovered",

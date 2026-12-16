@@ -15,7 +15,7 @@ import {
   type SubmitComposerDraftResponse,
   isMaintenanceError,
 } from "@opengeni/sdk";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEmbeddedSession, type EmbeddedSessionClientOverride } from "../session-context";
 import {
   ComposerReconciliationRequiredError,
@@ -51,6 +51,19 @@ export type ComposerSendExtras = Omit<
   SendMessageInput,
   "text" | "clientEventId" | "annotations" | "model" | "reasoningEffort" | "latencyMode"
 >;
+
+/**
+ * Options for one Send. They apply to that message only and are frozen with
+ * it like the composer's extras: a retry repeats them, and they never touch
+ * the box, the host's `sendExtras` or any other shared state.
+ */
+export type ComposerSendOptions = {
+  /**
+   * Hidden context for the model with this message only. Replaces the host's
+   * `sendExtras.modelContext` for this Send.
+   */
+  modelContext?: string | undefined;
+};
 
 /** Unsent local content handed off from a new-conversation composer. */
 export type InitialComposerDraft = {
@@ -806,9 +819,9 @@ export type ComposerState = {
    * The ordinary Send. While the agent is working it follows `busySend`:
    * queue behind the current turn (default) or Steer.
    */
-  send: (text?: string) => Promise<boolean>;
+  send: (text?: string, options?: ComposerSendOptions) => Promise<boolean>;
   /** Append the draft behind prompts already visible in the queue, whatever `busySend` says. */
-  sendToQueue?: ((text?: string) => Promise<boolean>) | undefined;
+  sendToQueue?: ((text?: string, options?: ComposerSendOptions) => Promise<boolean>) | undefined;
   /** What an ordinary Send does while the agent is working. */
   busySend?: ComposerBusySend | undefined;
   /**
@@ -833,7 +846,7 @@ export type ComposerState = {
    */
   working?: boolean | undefined;
   /** Send the draft the other way: Steer when Send queues, queue when Send steers. */
-  sendAlternate?: ((text?: string) => Promise<boolean>) | undefined;
+  sendAlternate?: ((text?: string, options?: ComposerSendOptions) => Promise<boolean>) | undefined;
   /** Locally acknowledged ordinary sends awaiting durable timeline reconciliation. */
   optimisticMessages?: ComposerOptimisticMessage[] | undefined;
   retryOptimisticMessage?: ((clientEventId: string) => void) | undefined;
@@ -841,7 +854,7 @@ export type ComposerState = {
   restoreOptimisticMessage?: ((clientEventId: string) => void) | undefined;
   removeOptimisticMessage?: ((clientEventId: string) => void) | undefined;
   /** Supersede current direction with the draft. */
-  steer: (text?: string) => Promise<boolean>;
+  steer: (text?: string, options?: ComposerSendOptions) => Promise<boolean>;
   /** Optimistic-to-durable projection for a Steer that has not started yet. */
   steering?: ComposerSteeringState | null | undefined;
   /** Immediate mutation-receipt projection while physical cancellation settles. */
@@ -1345,6 +1358,17 @@ export function useComposer(
   // callers passing inline functions) does not invalidate `send`.
   const sendExtrasRef = useRef(options.sendExtras);
   sendExtrasRef.current = options.sendExtras;
+  // One Send's own options (see ComposerSendOptions), set only for the
+  // synchronous part of that Send: every send path resolves its extras before
+  // its first await, so the message captures them and nothing else does.
+  const perSendOptionsRef = useRef<ComposerSendOptions | undefined>(undefined);
+  const resolveComposerSendExtras = useCallback((): ComposerSendExtras => {
+    const extras = resolveSendExtras(sendExtrasRef.current);
+    const perSend = perSendOptionsRef.current;
+    return perSend?.modelContext === undefined
+      ? extras
+      : { ...extras, modelContext: perSend.modelContext };
+  }, []);
   const sendDestinationRef = useRef(options.sendDestination);
   sendDestinationRef.current = options.sendDestination;
   const busySend: ComposerBusySend = options.busySend ?? "queue";
@@ -3407,7 +3431,7 @@ export function useComposer(
       );
       // Resolve the extras once: a file-only message (empty text + ≥1 ready
       // resource) is legitimate, so we must not bail on empty text alone.
-      const extras = pending ? {} : resolveSendExtras(sendExtrasRef.current);
+      const extras = pending ? {} : resolveComposerSendExtras();
       const hasResources = resourcesAtSend.length > 0 || (extras.resources?.length ?? 0) > 0;
       if (
         (!pending && (!annotationsComplete || (!hasText && !hasResources && !hasAnnotations))) ||
@@ -4022,6 +4046,7 @@ export function useComposer(
       ownsStorage,
       pendingOperationKey,
       replaceOptimisticSends,
+      resolveComposerSendExtras,
       resolveSendDraftRevision,
       sending,
       sessionId,
@@ -4046,7 +4071,7 @@ export function useComposer(
       const annotationsComplete = annotationsAtSend.every(
         (annotation) => annotation.note.trim().length > 0,
       );
-      const extras = resolveSendExtras(sendExtrasRef.current);
+      const extras = resolveComposerSendExtras();
       const resources = mergeResources(restoredResourcesRef.current, extras.resources ?? []);
       if (
         !sessionId ||
@@ -4132,6 +4157,7 @@ export function useComposer(
       onSubmitted,
       processOptimisticSends,
       replaceOptimisticSends,
+      resolveComposerSendExtras,
       sending,
       sessionId,
       targetKey,
@@ -4172,6 +4198,30 @@ export function useComposer(
   );
   const alternateSend: ComposerBusySend | null =
     !singleSend && takesBusyPath() ? (busySend === "steer" ? "queue" : "steer") : null;
+  // The public sends take ComposerSendOptions for that one message.
+  const withSendOptions = useCallback(
+    (sendOnce: (text?: string) => Promise<boolean>) =>
+      (text?: string, sendOptions?: ComposerSendOptions): Promise<boolean> => {
+        if (sendOptions?.modelContext === undefined) return sendOnce(text);
+        perSendOptionsRef.current = sendOptions;
+        try {
+          return sendOnce(text);
+        } finally {
+          perSendOptionsRef.current = undefined;
+        }
+      },
+    [],
+  );
+  const sendWithOptions = useMemo(() => withSendOptions(send), [send, withSendOptions]);
+  const sendToQueueWithOptions = useMemo(
+    () => withSendOptions((text?: string) => sendToQueue(text)),
+    [sendToQueue, withSendOptions],
+  );
+  const sendAlternateWithOptions = useMemo(
+    () => withSendOptions(sendAlternate),
+    [sendAlternate, withSendOptions],
+  );
+  const steerWithOptions = useMemo(() => withSendOptions(steer), [steer, withSendOptions]);
 
   const retryOptimisticMessage = useCallback(
     (clientEventId: string): void => {
@@ -4885,13 +4935,13 @@ export function useComposer(
     clearAnnotationReviewTarget,
     requestAnnotationReview,
     hasDraftContent,
-    send,
-    sendToQueue,
+    send: sendWithOptions,
+    sendToQueue: sendToQueueWithOptions,
     busySend,
     singleSend,
     alternateSend: identityMatches ? alternateSend : null,
     working: identityMatches && takesBusyPath(),
-    sendAlternate: singleSend ? undefined : sendAlternate,
+    sendAlternate: singleSend ? undefined : sendAlternateWithOptions,
     optimisticMessages: visibleOptimisticMessages,
     retryOptimisticMessage,
     restoreOptimisticMessage:
@@ -4899,7 +4949,7 @@ export function useComposer(
         ? restoreOptimisticMessage
         : undefined,
     removeOptimisticMessage,
-    steer,
+    steer: steerWithOptions,
     steering: visibleSteering,
     // Receipt-backed: an accepted Steer stops the previous attempt, and an
     // accepted Pause whose receipt still reports physical settlement stops the

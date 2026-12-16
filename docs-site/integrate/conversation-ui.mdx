@@ -99,6 +99,7 @@ Import from `@opengeni/react/session-ui` for the smallest bundle; it has no opti
 | `modelPicker`                                          | Show the model picker. Hidden unless the proxy sets `modelSelection: true`               |
 | `agentSignals`                                         | Show the goal pill and agent activity, or only some of it. Defaults to `true`; see below |
 | `toolRegistry`                                         | Your own renderers for your tools                                                        |
+| `displayComponents`                                    | Your own components that tool results can draw in the answer; see below                  |
 | `renderMessageText`                                    | Custom rendering for message text, such as links into your product                       |
 | `renderAllowanceExhausted`, `allowanceExhaustedLabels` | Replace the row or its words when a [usage allowance](/guides/usage-allowances) runs out |
 | `height`                                               | Defaults to filling its container                                                        |
@@ -373,6 +374,53 @@ const toolRegistry = createDefaultToolRegistry({
 
 <SessionConversation sessionId={sessionId} toolRegistry={toolRegistry} />;
 ```
+
+## Show your own components in the answer
+
+A tool row lives in the turn's work, which folds away after the turn. To put one of your components in the answer itself, such as an order list the person can filter and pick from, return a display block in the tool result's `_meta`:
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "Showed 12 open orders as a list the user can pick from." }
+  ],
+  "_meta": {
+    "opengeni/display": {
+      "component": "order-list",
+      "props": { "orders": [{ "id": "A-1042", "total": 120 }] },
+      "fallback": { "label": "Open orders", "url": "https://example.com/orders" }
+    }
+  }
+}
+```
+
+Then register the component under the same key:
+
+```tsx
+import type { ToolDisplayComponentProps } from "@opengeni/react";
+
+function OrderList({ props, send, readOnly }: ToolDisplayComponentProps) {
+  const orders = parseOrders(props); // props are untrusted JSON: validate them
+  return (
+    <OrderPicker
+      orders={orders}
+      disabled={readOnly || !send}
+      onSend={(picked) =>
+        send?.(`Ship ${picked.length} orders`, { modelContext: JSON.stringify(picked) })
+      }
+    />
+  );
+}
+
+<SessionConversation sessionId={sessionId} displayComponents={{ "order-list": OrderList }} />;
+```
+
+- The model never sees the block, only the tool's text, so that text should say what was shown.
+- The component is drawn when the tool finishes, after the turn's work row and before the final answer, in call order, and stays there after the turn, on reload and for other readers.
+- `send(text, { modelContext })` starts a turn without touching the person's draft or your `sendExtras`; `modelContext` goes with that message only.
+- Props are capped at 32 KiB. A bigger or malformed block shows a short note instead. Never render props as HTML.
+- No component for the key: the fallback link, else just the normal tool row. Register nothing and nothing changes.
+- React Native takes the same keys and props through `displayComponents` on `NativeSessionScreen`.
 
 ## Start sessions from the browser
 

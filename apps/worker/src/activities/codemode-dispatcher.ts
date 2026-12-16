@@ -27,6 +27,7 @@ import {
   type ToolDisplayMetadata,
   type ToolFamily,
   UNATTENDED_APPROVAL_REFUSAL_TEXT,
+  withoutToolResultDisplay,
 } from "@opengeni/contracts";
 import {
   cancelQueuedCodemodeOperationsForAttempt,
@@ -652,8 +653,15 @@ export class CodemodeAttemptDispatcher {
   private async persistSettlement(
     operation: CodemodeOperation,
     claimId: string,
-    settlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
+    rawSettlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
   ): Promise<void> {
+    // The agent program reads this result, so a display block (data for the
+    // host's chat UI, never model input) is removed before anything stores or
+    // returns it. A call made from Codemode therefore draws no component.
+    const settlement =
+      rawSettlement.state === "completed"
+        ? { ...rawSettlement, result: withoutToolResultDisplay(rawSettlement.result) }
+        : rawSettlement;
     const eventOutput = await this.redactedEventOutput(operation, settlement);
     const result = await settleCodemodeOperationWithOutput(this.db, {
       ...this.scope,

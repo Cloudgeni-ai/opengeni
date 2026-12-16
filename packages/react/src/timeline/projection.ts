@@ -26,6 +26,7 @@ import { withoutProviderCitationHandles } from "@opengeni/contracts/provider-cit
 import { rewriteClaudeCiteTags } from "@opengeni/contracts/claude-cite-tags";
 import { isNoReplyText, mayBecomeNoReplyText } from "@opengeni/contracts/no-reply";
 import { isAgentWorkHumanInput } from "./agent-work-human-input";
+import { parseToolCallDisplayEventPayload } from "@opengeni/contracts/tool-result-display";
 import { sessionStatusChangeIsArchive } from "../session-status-model";
 import { learningRefusalFromToolOutput } from "@opengeni/sdk/learning-refusal";
 import { cardRequiredFromToolOutput } from "./card-required";
@@ -222,6 +223,7 @@ export function buildTimeline(
   // often the agent retried it.
   const learningRefusalNotices = new Set<string>();
   const cardRequiredNotices = new Set<string>();
+  const toolDisplayCalls = new Set<string>();
   const allowanceNotice = (event: SessionEvent, turnId: string | null) => {
     const refusal = parseAllowanceExhaustedRefusal(event.payload);
     if (!refusal) return null;
@@ -1500,6 +1502,24 @@ export function buildTimeline(
             presentationFailures.set(key, failures);
           }
         }
+        break;
+      }
+
+      case "agent.toolCall.display": {
+        // A tool result's display block: the host's component, drawn in the
+        // answer. One per call, the first record wins (a recovered turn may
+        // record it again).
+        const parsed = parseToolCallDisplayEventPayload(event.payload);
+        if (!parsed || toolDisplayCalls.has(parsed.id)) break;
+        toolDisplayCalls.add(parsed.id);
+        items.push({
+          kind: "tool-display",
+          id: event.id,
+          turnId,
+          callId: parsed.id,
+          ...("display" in parsed ? { display: parsed.display } : { refused: parsed.refused }),
+          occurredAt: event.occurredAt,
+        });
         break;
       }
 
@@ -3508,6 +3528,9 @@ function groupReadableTurns(
   const idleSpans = new Map<string, Array<{ startedAt: string; endedAt?: string }>>();
   const liveCapacityWaits = new Map<string, NoticeItem>();
   const inputs = new Map<string, Extract<TimelineItem, { kind: "machine-input-batch" }>>();
+  // Tool result displays per work row, in call order: drawn right after the
+  // row, wherever the row ends up, never folded into it.
+  const displays = new Map<Work, TimelineGroup[]>();
   const itemOrder = new Map(items.map((item, index) => [item.id, index]));
   // Turns that answer a person's message: the first turn after it, and a live
   // turn it steered. Their replies are never folded as mere progress.
@@ -3698,6 +3721,11 @@ function groupReadableTurns(
       const group = turns.get(currentTurn);
       if (group?.work) group.work.details.push({ kind: "item", item });
       else groups.push({ kind: "item", item });
+    } else if (item.kind === "tool-display") {
+      const work = workForTurn();
+      const shown = displays.get(work) ?? [];
+      shown.push({ kind: "item", item });
+      displays.set(work, shown);
     } else if (isAgentWorkHumanInput(item)) {
       // A question an agent answered or skipped is agent work, like a tool
       // call: it folds into its turn's work details, never the person's side.
@@ -3994,7 +4022,9 @@ function groupReadableTurns(
         group.kind === "item" && group.item.kind === "agent-message" && foldedProse.has(group.item);
       const before = beforeRows.get(group);
       const after = afterRows.get(group);
-      return [...(before ? [before] : []), ...(hidden ? [] : [group]), ...(after ? [after] : [])];
+      const shownAfter = (row: TimelineGroup | undefined): TimelineGroup[] =>
+        row ? [row, ...(row.kind === "activity" ? (displays.get(row) ?? []) : [])] : [];
+      return [...shownAfter(before), ...(hidden ? [] : shownAfter(group)), ...shownAfter(after)];
     }),
     personWork,
   );
@@ -4418,8 +4448,16 @@ function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
       group.item.kind === "notice" &&
       (!!group.item.learningRefusal || !!group.item.cardRequired),
   );
+  // Tool result displays are part of the answer: they stay out of the fold,
+  // after it, in call order.
+  const keptDisplays = collected.filter(
+    (group) => group.kind === "item" && group.item.kind === "tool-display",
+  );
   const body = collected.filter(
-    (group) => !visibleMessages.includes(group as never) && !keptNotices.includes(group),
+    (group) =>
+      !visibleMessages.includes(group as never) &&
+      !keptNotices.includes(group) &&
+      !keptDisplays.includes(group),
   );
   if (body.length === 0) {
     return;
@@ -4450,7 +4488,14 @@ function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
     if (turnEnd.failureDetail) turnGroup.failureDetail = turnEnd.failureDetail;
   }
 
-  groups.splice(startIndex, collectedLength, turnGroup, ...keptNotices, ...visibleMessages);
+  groups.splice(
+    startIndex,
+    collectedLength,
+    turnGroup,
+    ...keptNotices,
+    ...keptDisplays,
+    ...visibleMessages,
+  );
 }
 
 /** Whether the input boundary before a turn includes a person's message. */
