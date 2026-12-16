@@ -3421,13 +3421,13 @@ export function organizationModelCompactionThreshold(
 export const WorkspaceBusySend = /* @__PURE__ */ defineSchema(() => z.enum(["queue", "steer"]));
 export type WorkspaceBusySend = z.infer<typeof WorkspaceBusySend>;
 
-/** The workspace's busy-Send preference; absent or invalid is `queue`. */
+/** The workspace's busy-Send preference; absent or invalid is `steer`. */
 export function resolveWorkspaceBusySend(settings: unknown): WorkspaceBusySend {
   const value =
     settings !== null && typeof settings === "object"
       ? (settings as { busySend?: unknown }).busySend
       : undefined;
-  return value === "steer" ? "steer" : "queue";
+  return value === "queue" ? "queue" : "steer";
 }
 
 /** Realtime voice models a voice conversation can run on. */
