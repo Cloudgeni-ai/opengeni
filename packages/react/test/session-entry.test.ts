@@ -265,7 +265,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/queue-presentation-model.ts"))).toBe(false);
     // Pure reader for a tool refused for a missing verified card (no imports).
     expect(reactSources.some((id) => id.endsWith("/src/timeline/card-required.ts"))).toBe(true);
-    expect(reactSources.length).toBe(78);
+    // The send host components in a conversation call (a context, no other imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/conversation-send.ts"))).toBe(true);
+    expect(reactSources.length).toBe(79);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

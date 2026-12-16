@@ -252,6 +252,34 @@ Notification exceptions are reported as browser errors; they cannot make an
 accepted send appear failed. Context is ordinary model-visible content, not an
 authorization mechanism or a place for secrets.
 
+### Send from your own components
+
+A component you draw inside the conversation (a tool renderer, a link card, a custom message part) can start a turn with its own text and its own hidden context, for example the orders a person picked in a list:
+
+```tsx
+import { useState } from "react";
+import { useConversationSend } from "@opengeni/react/session-ui";
+
+function OrderPicker({ orders }: { orders: { id: string }[] }) {
+  const send = useConversationSend(); // undefined while the chat can't take a message
+  const [picked, setPicked] = useState<string[]>([]);
+  return (
+    <button
+      disabled={!send || picked.length === 0}
+      onClick={() =>
+        void send?.(`Ship ${picked.length} orders`, {
+          modelContext: `Picked orders: ${picked.join(", ")}`,
+        })
+      }
+    >
+      Ship picked
+    </button>
+  );
+}
+```
+
+`send(text, { modelContext })` goes through the same Send as the composer, so it queues or steers while the agent works. The `modelContext` goes with that one message only, in place of `sendExtras.modelContext` (your other extras still apply), and is frozen into it: a retry sends the same bytes. On React Native it also wins over `composerOptions.prepareModelContext`, which isn't called for that message. The person's typed draft stays in the box and your `sendExtras` aren't changed. As with any send that passes its own text, such as an interactive-answer pick, files and annotations already in the box go with the message (the annotations also stay in the box), and while an annotation in the box has no note yet, `send` returns `false` and sends nothing. `SessionConversation` and React Native's `NativeSessionScreen` provide the hook; a custom `MessageTimeline` wraps itself in `ConversationSendProvider` with its composer's `send`. The composer's own `send`, `sendToQueue`, `sendAlternate` and `steer` take the same options. A send without options is unchanged.
+
 `chromeProps`, `humanInputProps` and `approvalProps` customize stock status
 panels and decision presentation without replacing their action handlers.
 `timelineProps` accepts domain-aware `turnSummary`, a `renderAuthNeeded`
