@@ -2513,9 +2513,8 @@ test("a rebuild clears the previous month rows and root spans a batch at a time 
 
 // The month rows hold the closed months only (before the build's
 // months_to): a fold of current calls writes none, readers take the open
-// month, and any month not closed yet, from day rows, and the first fold of
-// a month closes the months before it from their day rollups.
-test("folds write month rows only for closed months, and the first fold of a month closes the months before it", async () => {
+// month and any month not closed yet from day rows until maintenance publishes it.
+test("folds never close months; bounded maintenance publishes corrected months atomically", async () => {
   await maintain();
   const grant = await workspace();
   const { accountId, workspaceId, subjectId } = grant;
@@ -2577,7 +2576,7 @@ test("folds write month rows only for closed months, and the first fold of a mon
     { groupBy: "person", projectId: [project] },
     { groupBy: "rootSession", limit: 2, projectId: [project] },
   ];
-  // Five months not closed yet (no fold since): readers take their days
+  // Five months not closed yet: readers take their days
   // from day rows (the prior windows of 75 and 150 days hold only those).
   const unclosed = new Date(Date.UTC(year, month - 5, 1));
   await shared.admin`update opengeni_private.insights_usage_month_builds set months_to = ${unclosed}::timestamptz
@@ -2592,8 +2591,39 @@ test("folds write month rows only for closed months, and the first fold of a mon
       expect({ back, query, read: rolled }).toEqual({ back, query, read: raw });
     }
   }
-  // The next fold closes them from their day rollups.
-  await fold(child);
+  const add = async (at: Date, model: string) => {
+    const made = await call(grant, { sessionId: child, at, model });
+    await debit(grant, { of: made, at, micros: 17, sessionId: child });
+    await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,false)`;
+    expect(await closedTo()).toBe(unclosed.getTime());
+  };
+  const first = new Date(unclosed.getTime() + HOUR);
+  await add(first, "b");
+  await add(first, "c");
+  await add(first, "d");
+  const step = () =>
+    owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(1,true)`;
+  const rolledBack = new Error("retry close");
+  await expect(
+    owner.begin(async (tx) => {
+      await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(1,true)`;
+      throw rolledBack;
+    }),
+  ).rejects.toThrow(rolledBack);
+  await step();
+  expect(await closedTo()).toBe(unclosed.getTime());
+  const [partial] =
+    await shared.admin`select count(*)::int as n from opengeni_private.insights_usage_month_rollups
+    where workspace_id=${workspaceId}::uuid and month >= ${unclosed}::timestamptz`;
+  expect(partial!.n).toBeGreaterThan(0);
+  expect(partial!.n).toBeLessThanOrEqual(2);
+  // Insert before and after the cursor and correct an already copied key.
+  for (const model of ["a", "b", "z"]) await add(first, model);
+  for (const query of reads) {
+    const { rolled, raw } = await spendBoth(grant, query, dayStart(now - 150 * DAY));
+    expect(rolled).toEqual(raw);
+  }
+  await maintain(3);
   expect(await closedTo()).toBe(open.getTime());
   expect(await openRows()).toBe(0);
   await expectRollupsExact(accountId, [workspaceId]);
@@ -2604,7 +2634,54 @@ test("folds write month rows only for closed months, and the first fold of a mon
       expect({ back, query, read: rolled }).toEqual({ back, query, read: raw });
     }
   }
+  // A truncation invalidates both the copied prefix and its cursor.
+  await shared.admin`update opengeni_private.insights_usage_month_builds set months_to=${unclosed}::timestamptz
+    where workspace_id=${workspaceId}::uuid`;
+  await shared.admin`delete from opengeni_private.insights_usage_month_rollups
+    where workspace_id=${workspaceId}::uuid and month>=${unclosed}::timestamptz`;
+  await step();
+  expect(await closedTo()).toBe(unclosed.getTime());
+  await shared.admin`truncate credit_ledger_entries cascade`;
+  expect(
+    await shared.admin`select 1 from opengeni_private.insights_usage_month_builds where workspace_id=${workspaceId}::uuid`,
+  ).toHaveLength(0);
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
+
+// Reproducible ranking benchmark: one charge on each of 60 days for
+// every root. Compare the same top ten and root count, including ties.
+test("daily recurring roots rank exactly from one span per root", async () => {
+  const { accountId: a, workspaceId: w } = await workspace();
+  const end = new Date(dayStart(Date.now()));
+  const start = new Date(end.getTime() - 60 * DAY);
+  await shared.admin`insert into opengeni_private.insights_usage_root_ranks
+    select ${a},${w},${start}::timestamptz+d*interval '24 hours',md5(i::text)::uuid,1,true,'opengeni_credits',1,0,i%97,1
+    from generate_series(1,1000) i,generate_series(0,59) d`;
+  await shared.admin`insert into opengeni_private.insights_usage_root_spans
+    select account_id,workspace_id,root_session_id,1,class_id,priced,min(day),max(day),sum(calls),sum(charged_micros),sum(debits),true
+    from opengeni_private.insights_usage_root_ranks where workspace_id=${w}
+    group by account_id,workspace_id,root_session_id,class_id,priced`;
+  const [choice] =
+    await owner`select opengeni_insights_internal.insights_usage_spans_cheaper(${a},${w},${start},${end}) as cheaper`;
+  expect(choice!.cheaper).toBe(true);
+  const bySpan =
+    () => owner`select * from opengeni_insights_internal.insights_usage_root_top(${a},${w},${start},${end},10,
+    '{1}','{}','{}','{}','{}','{}',null) order by amount desc,calls desc,root`;
+  const byRank =
+    () => owner`select root_session_id as root,sum(charged_micros+"listMicros")::float8 as amount,sum(calls)::float8 as calls,count(*) over() as n
+    from opengeni_private.insights_usage_root_ranks where account_id=${a} and workspace_id=${w} and day>=${start} and day<${end}
+    group by root_session_id order by amount desc,calls desc,root limit 10`;
+  for (let i = 0; i < 4; i++) {
+    const t = performance.now();
+    const spans = await bySpan();
+    const mid = performance.now();
+    const ranks = await byRank();
+    const done = performance.now();
+    expect([...spans]).toEqual([...ranks]);
+    console.info("daily roots (ms), spans/ranks", Math.round(mid - t), Math.round(done - mid));
+  }
+}, 120_000);
 
 // Unfiltered by root chat, the spans rank a window's root chats only when
 // that costs clearly less than the root ranks: a span row costs about 8

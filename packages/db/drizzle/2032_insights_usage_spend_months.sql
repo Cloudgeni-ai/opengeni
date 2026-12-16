@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- Spend reads a busy year filtered by project, person, agent or schedule,
--- alone or with a grouping, and by root chat, in about a second, and its
+-- alone or with a grouping, from pre-summed rows, and its
 -- "data through" is the per-chat read's exactly.
 --
 -- 2002's levels serve Spend's unfiltered reads. A filter (other than payer)
@@ -13,8 +13,8 @@
 --   filter by them keeps a few sets' months. Written with the other levels
 --   by the same functions from the same deltas, for closed months only: the
 --   open month (and any month not closed yet) is read from the day rollups,
---   so a fold of current calls writes no month row; the first fold of a
---   month closes the months before it from their day rollups.
+--   so a fold of current calls writes no month row. Maintenance closes
+--   finished months in bounded pages, independently of incoming calls.
 -- * insights_usage_root_spans: each root chat's all-time sums per attribute
 --   set, with their first and last day, so a long window ranks and counts
 --   its root chats from one row per root (most roots hold all their days
@@ -174,21 +174,28 @@ REVOKE ALL ON TABLE opengeni_private.insights_usage_month_rollups FROM PUBLIC;
 -- the days from built_from on; readers use the month rows and spans only
 -- when whole. months_to (a UTC month start) is the first month the month
 -- rows do not hold: they hold the closed months before it, never the open
--- one, so a fold adds month rows only for its deltas of the days before
--- months_to; the first fold of a new month closes the months from
--- months_to to it from their day rollups (whole by then) and moves
--- months_to on. Readers take the days from months_to on from the day
--- rollups.
+-- one. Maintenance copies day keys in index order up through close_key.
+-- Folds maintain that prefix as well as published months. Readers take
+-- everything from months_to on from day rows until atomic publication.
+CREATE TYPE opengeni_private.insights_usage_close_key AS (
+    day timestamp with time zone, dim_id bigint, provider text, model text, payer text, scheduled_task_id uuid
+);
+REVOKE ALL ON TYPE opengeni_private.insights_usage_close_key FROM PUBLIC;
 CREATE TABLE opengeni_private.insights_usage_month_builds (
     account_id uuid NOT NULL,
     workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     built_from timestamp with time zone NOT NULL,
     months_to timestamp with time zone NOT NULL,
+    close_key opengeni_private.insights_usage_close_key,
+    close_end timestamp with time zone,
+    close_turn timestamp with time zone,
     CONSTRAINT insights_usage_month_builds_key PRIMARY KEY (workspace_id, account_id)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_month_builds IS
   'The first day whose deltas a workspace''s month rollups and root spans hold, as this release built them, and the first month its month rollups do not hold (2032).';
 REVOKE ALL ON TABLE opengeni_private.insights_usage_month_builds FROM PUBLIC;
+CREATE INDEX insights_usage_month_due_idx ON opengeni_private.insights_usage_month_builds
+  (months_to, close_turn NULLS FIRST, workspace_id) WHERE built_from='-infinity';
 
 -- The routines, with 2002's fragments (@NAME(alias)@), expanded below.
 DO $install$
@@ -396,8 +403,8 @@ BEGIN
         -- One pass over the workspace's sets: those kept, those left out,
         -- whether that is all of them, and how many of each are chats'
         -- sets rather than visibility classes alone.
-        SELECT coalesce(array_agg(d.id ORDER BY d.id) FILTER(WHERE d.kept),'{}'),
-            coalesce(array_agg(d.id ORDER BY d.id) FILTER(WHERE NOT d.kept),'{}'),coalesce(bool_and(d.kept),false),
+        SELECT coalesce(array_agg(d.id) FILTER(WHERE d.kept),'{}'),
+            coalesce(array_agg(d.id) FILTER(WHERE NOT d.kept),'{}'),coalesce(bool_and(d.kept),false),
             count(*) FILTER(WHERE d.kept AND d.class_id IS DISTINCT FROM d.id),
             count(*) FILTER(WHERE NOT d.kept AND d.class_id IS DISTINCT FROM d.id)
           INTO fsets,fout,ftotal,nkept,nout
@@ -547,6 +554,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_span_apply(a uuid, w u
           ON CONFLICT(workspace_id,account_id,root_session_id,dim_id,priced) DO UPDATE
             SET from_day=least(s.from_day,excluded.from_day),to_day=greatest(s.to_day,excluded.to_day),
               calls=s.calls+excluded.calls,amount=s.amount+excluded.amount,debits=s.debits+excluded.debits
+          -- Even a zero-net move must widen the bounds, but an interior
+          -- move with no net change needs no new heap tuple.
+          WHERE excluded.calls<>0 OR excluded.amount<>0 OR excluded.debits<>0
+            OR excluded.from_day<s.from_day OR excluded.to_day>s.to_day
           -- xmax is 0 on a row this statement inserted.
           RETURNING s.ctid AS row_id,s.xmax::text='0' AS inserted,s.root_session_id,s.calls,s.amount,s.debits),
         marked AS(
@@ -587,7 +598,8 @@ $create$::text);
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_root_top(a uuid, w uuid, first_day timestamp with time zone,
     last_day timestamp with time zone, lim integer, items_priced bigint[], items_unpriced bigint[],
-    ex_root uuid[], ex_amount double precision[], ex_calls double precision[], ex_debits double precision[], sets bigint[])
+    ex_root uuid[], ex_amount double precision[], ex_calls double precision[], ex_debits double precision[], sets bigint[],
+    exclude_sets boolean DEFAULT false)
     RETURNS TABLE(root uuid, amount double precision, calls double precision, n bigint)
     LANGUAGE plpgsql STABLE
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
@@ -613,8 +625,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_top(a uuid, w uui
           array_agg(x.root_session_id) FILTER(WHERE NOT x.single AND x.from_day>=$3 AND x.to_day<$4)
         FROM opengeni_private.insights_usage_root_spans x
         WHERE x.workspace_id=$2 AND x.account_id=$1 AND x.to_day>=$3 AND x.from_day<$4
-          AND(x.priced AND x.class_id=ANY($5) OR NOT x.priced AND x.class_id=ANY($6)) AND($7 IS NULL OR x.dim_id=ANY($7))$q$
-        INTO whole,partial,several USING a,w,first_day,last_day,items_priced,items_unpriced,sets,ex_ids;
+          AND(x.priced AND x.class_id=ANY($5) OR NOT x.priced AND x.class_id=ANY($6)) AND($7 IS NULL OR (x.dim_id=ANY($7))<>$9)$q$
+        INTO whole,partial,several USING a,w,first_day,last_day,items_priced,items_unpriced,sets,ex_ids,exclude_sets;
       partial:=coalesce(partial,'{}');several:=coalesce(several,'{}');
       -- The partial roots whose rows (any of them) in the window all lie in
       -- its first or last 8 days (near), and the others (far).
@@ -634,9 +646,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_top(a uuid, w uui
           FROM opengeni_private.insights_usage_root_spans x
           WHERE x.workspace_id=$2 AND x.account_id=$1 AND x.to_day>=$3 AND x.to_day<$4 AND x.from_day>=$3 AND x.single
             AND(x.priced AND x.class_id=ANY($5) OR NOT x.priced AND x.class_id=ANY($6))
-            AND x.root_session_id<>ALL($8) AND($7 IS NULL OR x.dim_id=ANY($7))
+            AND x.root_session_id<>ALL($8) AND($7 IS NULL OR (x.dim_id=ANY($7))<>$10)
           ORDER BY x.amount DESC,x.calls DESC,x.root_session_id LIMIT $9) c$q$
-        INTO top_root,top_amount,top_calls USING a,w,first_day,last_day,items_priced,items_unpriced,sets,ex_ids,lim;
+        INTO top_root,top_amount,top_calls USING a,w,first_day,last_day,items_priced,items_unpriced,sets,ex_ids,lim,exclude_sets;
       RETURN QUERY
       WITH items AS MATERIALIZED(
           SELECT u.id,true AS priced FROM unnest(items_priced) u(id) UNION ALL SELECT u.id,false FROM unnest(items_unpriced) u(id)),
@@ -649,13 +661,13 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_top(a uuid, w uui
               FROM opengeni_private.insights_usage_root_spans x JOIN items i ON i.id=x.class_id AND i.priced=x.priced
               WHERE x.workspace_id=w AND x.account_id=a AND x.root_session_id=ANY(several||ex_ids)
                 AND x.from_day>=first_day AND x.to_day<last_day AND x.root_session_id<>ALL(partial)
-                AND(sets IS NULL OR x.dim_id=ANY(sets))
+                AND(sets IS NULL OR (x.dim_id=ANY(sets))<>exclude_sets)
             UNION ALL
             SELECT r.root,(r.charged_micros+r."listMicros")::float8,r.calls::float8,r.debits::float8
             FROM(@ROOTROWS(strad)@) r
             JOIN opengeni_private.insights_usage_dims k ON k.id=r.dim_id
             JOIN items i ON i.id=k.class_id AND i.priced=(r.provider IS NOT NULL)
-            WHERE sets IS NULL OR r.dim_id=ANY(sets)
+            WHERE sets IS NULL OR (r.dim_id=ANY(sets))<>exclude_sets
             UNION ALL
             SELECT r.root_session_id,(r.charged_micros+r."listMicros")::float8,r.calls::float8,r.debits::float8
             FROM(VALUES(first_day,least(first_day+edge,last_day)),(greatest(last_day-edge,first_day+edge),last_day)) g(f,t)
@@ -770,18 +782,6 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_built_from(a uuid, w u
     $fn$;
 $create$::text);
 
-  -- Whether a workspace's month rows and root spans are whole (the build
-  -- steps and the maintenance).
-  bodies := bodies || ($create$
-CREATE FUNCTION opengeni_insights_internal.insights_usage_months_whole(a uuid, w uuid) RETURNS boolean
-    LANGUAGE sql STABLE
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $fn$
-      SELECT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_month_builds b
-        WHERE b.workspace_id=w AND b.account_id=a AND b.built_from='-infinity')
-    $fn$;
-$create$::text);
-
   -- The first month a workspace's month rows do not hold when they and its
   -- root spans are whole, else null (readers use them only then, the month
   -- rows before it only).
@@ -797,12 +797,12 @@ $create$::text);
 
   -- Adds day rollup deltas of one workspace (as root rollup rows) to its
   -- month rollups: the priced rows of the days from built_from on and
-  -- before months_to (the closed months), summed per month; rows left
+  -- before months_to or already copied by a close, summed per month; rows left
   -- empty are deleted. Folds and steps only, under the scope's fold lock.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_month_apply(a uuid, w uuid,
     deltas opengeni_private.insights_usage_root_rollups[], built_from timestamp with time zone,
-    months_to timestamp with time zone) RETURNS void
+    months_to timestamp with time zone, copied opengeni_private.insights_usage_close_key DEFAULT NULL) RETURNS void
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
@@ -817,7 +817,11 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_month_apply(a uuid, w 
           SELECT a AS account_id,w AS workspace_id,@MONTH(g.day)@ AS month,g.dim_id,g.provider,g.model,g.payer,g.scheduled_task_id,
             @MSUMAS(g)@,sum(g.charged_micros)::bigint AS charged_micros,sum(g.debits)::bigint AS debits
           FROM unnest(deltas) g
-          WHERE g.day>=built_from AND g.day<months_to AND g.provider IS NOT NULL AND g.dim_id IS NOT NULL
+          -- Named composites compare NULLs last like the day index, unlike
+          -- SQL row constructors (a null schedule is an ordinary key).
+          WHERE g.day>=built_from AND g.provider IS NOT NULL AND g.dim_id IS NOT NULL AND
+            (g.day<months_to OR copied.day IS NOT NULL AND
+              ROW(g.day,g.dim_id,g.provider,g.model,g.payer,g.scheduled_task_id)::opengeni_private.insights_usage_close_key <= copied)
           GROUP BY 3,4,5,6,7,8
           HAVING NOT(@MSUMZERO(g)@ AND sum(g.charged_micros)=0 AND sum(g.debits)=0)),
         applied AS(
@@ -856,31 +860,75 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_month_backfill(a uuid,
     $fn$;
 $create$::text);
 
-  -- Closes a workspace's months before the open one (UTC) that its month
-  -- rows do not hold yet: their days' month rows from the day rollups (of
-  -- the days its build holds; whole by then, a fold's deltas included, as
-  -- 2002's fold writes the day rollups first), and moves months_to on.
-  -- Returns months_to as it was (a fold adds its deltas of the days before
-  -- it only, the closed days holding them already), null without a build.
-  -- A fold's first call of a month does it, under the scope's fold lock.
+  -- One page per backfill invocation, under the same advisory lock as
+  -- folds. Freeze the end on the first page so new months cannot extend
+  -- this job. Never page by physical location: corrections move tuples.
+  -- Split the lexicographic seek into disjoint index ranges, deepest key
+  -- first. A plain row > cursor skips NULLs and a coalesced comparison
+  -- cannot seek the existing index within a very dense day. Only fixed
+  -- column names enter SQL; all values are bound. Count unpriced rows too.
   bodies := bodies || ($create$
-CREATE FUNCTION opengeni_insights_internal.insights_usage_month_close(a uuid, w uuid) RETURNS timestamp with time zone
+CREATE FUNCTION opengeni_insights_internal.insights_usage_month_close(a uuid, w uuid, max_rows integer) RETURNS timestamp with time zone
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     AS $fn$
-    DECLARE was timestamp with time zone;since timestamp with time zone;open_month timestamp with time zone:=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+    DECLARE
+      k opengeni_private.insights_usage_close_key;
+      progress opengeni_private.insights_usage_month_builds;
+      was timestamp with time zone;
+      stop_at timestamp with time zone;
+      cols constant text[]:=ARRAY['day','dim_id','provider','model','payer','scheduled_task_id'];
+      missing boolean[];
+      prefix text[]:=ARRAY[''];
+      ranges text[]:='{}';
+      term text;
+      page opengeni_private.insights_usage_root_rollups[];
+      last_row opengeni_private.insights_usage_root_rollups;
+      remaining integer:=greatest(1,least(max_rows,5000));
     BEGIN
       @OWNER_CHECK@
-      SELECT b.months_to,b.built_from INTO was,since FROM opengeni_private.insights_usage_month_builds b
-        WHERE b.workspace_id=w AND b.account_id=a;
+      SELECT b.* INTO progress FROM opengeni_private.insights_usage_month_builds b
+        WHERE b.workspace_id=w AND b.account_id=a AND b.built_from='-infinity';
       IF NOT FOUND THEN RETURN NULL; END IF;
-      IF was<open_month THEN
-        PERFORM opengeni_insights_internal.insights_usage_month_backfill(a,w,greatest(was,since),open_month);
-        UPDATE opengeni_private.insights_usage_month_builds b SET months_to=open_month
-          WHERE b.workspace_id=w AND b.account_id=a;
+      was:=progress.months_to;
+      k:=progress.close_key;
+      stop_at:=coalesce(progress.close_end,date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC');
+      IF was>=stop_at THEN RETURN NULL; END IF;
+      IF k.day IS NULL THEN
+        ranges:=ARRAY['r.day >= $3'];
+      ELSE
+        missing:=ARRAY[false,k.dim_id IS NULL,k.provider IS NULL,k.model IS NULL,false,k.scheduled_task_id IS NULL];
+        FOR i IN 1..6 LOOP
+          term:='r.'||cols[i];
+          prefix[i+1]:=prefix[i]||term||CASE WHEN missing[i] THEN ' IS NULL' ELSE '=($4).'||cols[i] END||' AND ';
+          IF NOT missing[i] THEN
+            IF i IN(2,3,4,6) THEN ranges:=array_prepend(prefix[i]||term||' IS NULL',ranges); END IF;
+            ranges:=array_prepend(prefix[i]||term||'>($4).'||cols[i],ranges);
+          END IF;
+        END LOOP;
       END IF;
-      RETURN was;
+      FOREACH term IN ARRAY ranges LOOP
+        EXECUTE $q$SELECT ARRAY(SELECT ROW($1,$2,NULL::uuid,r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,
+            NULL::timestamptz,@MCOLS(r)@,r.charged_micros,r.debits)::opengeni_private.insights_usage_root_rollups
+          FROM opengeni_private.insights_usage_day_rollups r
+          WHERE r.account_id=$1 AND r.workspace_id=$2 AND r.day<$5 AND $q$||term||$q$
+          ORDER BY r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id LIMIT $6)$q$
+          INTO page USING a,w,was,k,stop_at,remaining;
+        CONTINUE WHEN cardinality(page)=0;
+        PERFORM opengeni_insights_internal.insights_usage_month_apply(a,w,page,was,stop_at);
+        remaining:=remaining-cardinality(page);
+        IF remaining=0 THEN
+          last_row:=page[cardinality(page)];
+          UPDATE opengeni_private.insights_usage_month_builds b SET close_end=stop_at,close_turn=clock_timestamp(),
+            close_key=ROW(last_row.day,last_row.dim_id,last_row.provider,last_row.model,last_row.payer,last_row.scheduled_task_id)
+            WHERE b.workspace_id=w AND b.account_id=a;
+          RETURN was;
+        END IF;
+      END LOOP;
+      UPDATE opengeni_private.insights_usage_month_builds b SET months_to=stop_at,close_end=NULL,close_turn=NULL,close_key=NULL
+        WHERE b.workspace_id=w AND b.account_id=a;
+      RETURN stop_at;
     END
     $fn$;
 $create$::text);
@@ -1296,7 +1344,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_rooted(a 
               FROM fex e GROUP BY e.root) g) e
           CROSS JOIN LATERAL opengeni_insights_internal.insights_usage_root_top(a,w,first_day,last_day,greatest(lim,6),
             ARRAY(SELECT i.id FROM items i WHERE i.priced),ARRAY(SELECT i.id FROM items i WHERE NOT i.priced),
-            coalesce(e.roots,'{}'),coalesce(e.amounts,'{}'),coalesce(e.calls,'{}'),coalesce(e.debits,'{}'),fsets) t
+            coalesce(e.roots,'{}'),coalesce(e.amounts,'{}'),coalesce(e.calls,'{}'),coalesce(e.debits,'{}'),
+            CASE WHEN fneg THEN fout ELSE fsets END,fneg) t
           WHERE use_spans
           UNION ALL
           SELECT z.root,z.amount,z.calls,z.n FROM(SELECT r.root,r.amount,r.calls,r.n
@@ -1315,7 +1364,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_rooted(a 
           FROM(SELECT r.root,r.day,r.payer,@MCOLS(r)@,r.charged_micros,r.debits
               FROM(@ROOTROWS(topk)@) r JOIN cls k ON k.id=r.dim_id
               WHERE CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END='item'
-                AND(fsets IS NULL OR r.dim_id=ANY(fsets))
+                AND(fsets IS NULL OR (r.dim_id=ANY(CASE WHEN fneg THEN fout ELSE fsets END))<>fneg)
             UNION ALL SELECT e.root,e.day,e.payer,@MCOLS(e)@,e.charged_micros,e.debits FROM fex e
               WHERE e.root IN(SELECT t.root FROM topk t)) x
           GROUP BY x.root,x.day,x.payer HAVING sum(x.calls)<>0 OR sum(x.debits)<>0),
@@ -1384,11 +1433,10 @@ END
 $install$;
 
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_built_from(uuid, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_months_whole(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_months_to(uuid, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_close(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_close(uuid, uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_spans_cheaper(uuid, uuid, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_apply(uuid, uuid, opengeni_private.insights_usage_root_rollups[], timestamp with time zone, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_apply(uuid, uuid, opengeni_private.insights_usage_root_rollups[], timestamp with time zone, timestamp with time zone, opengeni_private.insights_usage_close_key) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_month_backfill(uuid, uuid, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_through_in(uuid, uuid, timestamp with time zone, timestamp with time zone, timestamp with time zone, boolean, boolean, boolean, text, text, text[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_through(uuid, uuid, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, boolean, boolean, boolean, bigint[], timestamp with time zone[], timestamp with time zone[]) FROM PUBLIC;
@@ -1398,13 +1446,12 @@ REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_filtered_days(u
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_payloads_rooted(uuid, uuid, text, timestamp with time zone, timestamp with time zone, boolean, text, text, boolean, boolean, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_payloads_filtered(uuid, uuid, text, timestamp with time zone, timestamp with time zone, boolean, text, text, boolean, boolean, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_span_apply(uuid, uuid, opengeni_private.insights_usage_root_rollups[], timestamp with time zone) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_top(uuid, uuid, timestamp with time zone, timestamp with time zone, integer, bigint[], bigint[], uuid[], double precision[], double precision[], double precision[], bigint[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_top(uuid, uuid, timestamp with time zone, timestamp with time zone, integer, bigint[], bigint[], uuid[], double precision[], double precision[], double precision[], bigint[], boolean) FROM PUBLIC;
 
 -- The month rows and root spans are written with the other levels by a
 -- fold: its deltas of the days this release's month build holds
 -- (insights_usage_built_from: all of them once whole), the month rows of
--- the closed months only (before months_to; the fold's first call of a
--- month closes the months before it first, insights_usage_month_close).
+-- the closed months and the prefix already copied by maintenance.
 -- The build has its
 -- own progress (insights_usage_month_builds), written only by this
 -- release's steps: once a workspace's levels are whole, a step that finds
@@ -1431,6 +1478,7 @@ DECLARE
     'opengeni_insights_internal.insights_usage_day_apply_rooted(uuid,uuid,opengeni_private.insights_usage_root_rollups[])'::regprocedure,
     step, step, step, step, step,
     'opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)'::regprocedure,
+    'opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)'::regprocedure,
     'opengeni_insights_internal.insights_usage_charge_truncated()'::regprocedure];
   anchors constant text[] := ARRAY[
     $old$      PERFORM opengeni_insights_internal.insights_usage_root_apply(a,w,deltas);
@@ -1452,13 +1500,15 @@ $old$,
 $old$,
     $old$              WHERE d.ready AND d.levels AND NOT d.levels_ready) s
 $old$,
+    $old$              stepped:=opengeni_insights_internal.insights_usage_day_backfill_step(scope.account_id,scope.workspace_id,
+                greatest(1,(batch*2)>>least(coalesce(fails,0),30))) IS NOT NULL;
+$old$,
     $old$      UPDATE opengeni_private.insights_usage_day_rollup_scopes SET ready=false,backfilled_from=NULL,level_hours=NULL
 $old$];
   replacements constant text[] := ARRAY[
     $new$      PERFORM opengeni_insights_internal.insights_usage_span_apply(a,w,deltas,x.built_from),
-        opengeni_insights_internal.insights_usage_month_apply(a,w,deltas,x.built_from,x.months_to)
-      FROM(SELECT opengeni_insights_internal.insights_usage_built_from(a,w) AS built_from,
-          opengeni_insights_internal.insights_usage_month_close(a,w) AS months_to OFFSET 0) x;
+        opengeni_insights_internal.insights_usage_month_apply(a,w,deltas,x.built_from,x.months_to,x.close_key)
+      FROM opengeni_private.insights_usage_month_builds x WHERE x.account_id=a AND x.workspace_id=w;
       PERFORM opengeni_insights_internal.insights_usage_root_apply(a,w,deltas);
 $new$,
     $new$      levels_done_from timestamp with time zone;
@@ -1471,8 +1521,7 @@ $new$,
     $new$      SELECT s.ready,s.backfilled_from,s.levels_from,s.levels_ready
         INTO only_levels,done_from,levels_done_from,levels_whole
         FROM opengeni_private.insights_usage_day_rollup_scopes s
-        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND(NOT s.ready OR(s.levels AND(NOT s.levels_ready
-          OR w IS NOT NULL AND NOT opengeni_insights_internal.insights_usage_months_whole(a,w))));
+        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND(NOT s.ready OR s.levels AND w IS NOT NULL);
       IF NOT FOUND THEN RETURN NULL; END IF;
       -- Whole levels and month rows that are not: this step builds the
       -- month rows and root spans alone, from where their build stopped,
@@ -1483,6 +1532,9 @@ $new$,
       IF months_only THEN
         SELECT b.built_from,b.months_to INTO built,months_end FROM opengeni_private.insights_usage_month_builds b
           WHERE b.workspace_id=w AND b.account_id=a;
+        IF built='-infinity' THEN
+          RETURN opengeni_insights_internal.insights_usage_month_close(a,w,max_rows);
+        END IF;
         IF NOT FOUND THEN
           DELETE FROM opengeni_private.insights_usage_root_spans s WHERE s.ctid=ANY(ARRAY(
             SELECT x.ctid FROM opengeni_private.insights_usage_root_spans x
@@ -1540,7 +1592,19 @@ $new$,
 $new$,
     $new$              WHERE d.ready AND d.levels AND(NOT d.levels_ready OR NOT EXISTS(
                 SELECT 1 FROM opengeni_private.insights_usage_month_builds b
-                WHERE b.workspace_id=d.workspace_id AND b.account_id=d.account_id AND b.built_from='-infinity'))) s
+                WHERE b.workspace_id=d.workspace_id AND b.account_id=d.account_id AND b.built_from='-infinity'))
+            -- One successful step per invocation, shared with ordinary
+            -- backfills. Rotate peers after each page; skip backoff before
+            -- the limit so failures can't fill the candidate list.
+            UNION ALL (SELECT 'close',m.account_id,m.workspace_id FROM opengeni_private.insights_usage_month_builds m
+              WHERE m.built_from='-infinity' AND m.months_to < (date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+                AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_fold_backoff h
+                  WHERE h.account_id=m.account_id AND h.workspace_key=m.workspace_id AND h.retry_at>now())
+              ORDER BY m.months_to,m.close_turn NULLS FIRST,m.workspace_id LIMIT 63)) s
+$new$,
+    $new$              stepped:=opengeni_insights_internal.insights_usage_day_backfill_step(scope.account_id,scope.workspace_id,
+                greatest(1,(CASE WHEN scope.kind='close' THEN least(5000,batch*2) ELSE batch*2 END)
+                  >>least(coalesce(fails,0),30))) IS NOT NULL;
 $new$,
     $new$      DELETE FROM opengeni_private.insights_usage_month_builds;
       DELETE FROM opengeni_private.insights_usage_month_rollups;
