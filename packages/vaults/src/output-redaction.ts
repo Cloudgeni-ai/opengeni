@@ -637,9 +637,9 @@ export class SecretOutputRedactor {
    * nested values each appear once (what `isSecretRedactionInRange` needs to
    * recognise a copy stored by a writer that knew only some of them).
    */
-  matches(text: string): SecretRedactionSpan[] {
+  matches(text: string, includeFormats = true): SecretRedactionSpan[] {
     if (text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
-    const formats = newOutputFormats(text);
+    const formats = includeFormats ? newOutputFormats(text) : [];
     const found = this.count ? this.savedMatches(text) : [];
     if (formats.length) {
       for (const span of formats) found.push(span);
@@ -868,7 +868,13 @@ export class SecretOutputRedactor {
     while (pending.length) {
       const record = pending.pop()!;
       const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
-      for (const [field, child] of Object.entries(record)) {
+      const array = Array.isArray(record);
+      const fields = array ? null : Object.keys(record);
+      const length = array ? record.length : fields!.length;
+      const suffixes = new Map<string, number>();
+      for (let i = 0; i < length; i++) {
+        const field = fields ? fields[i]! : String(i);
+        const child = record[field];
         if (binary && BINARY_FIELDS.has(field) && isBinaryData(child)) continue;
         if (typeof child === "string") {
           const next = this.redactValue(child, 0);
@@ -883,6 +889,18 @@ export class SecretOutputRedactor {
           !(child instanceof ArrayBuffer)
         ) {
           record[field] = copy(child);
+        }
+        if (!array) {
+          const masked = this.redactText(field);
+          if (masked !== field) {
+            let name = masked,
+              suffix = suffixes.get(masked) ?? 1;
+            while (Object.hasOwn(record, name)) name = `${masked} ${++suffix}`;
+            suffixes.set(masked, suffix);
+            record[name] = record[field];
+            delete record[field];
+            changed = true;
+          }
         }
       }
     }

@@ -77,6 +77,16 @@ describe("secret output redaction", () => {
 
   test("a database authority ends before a neighbouring CSV field or email", () => {
     const r = redactorFor();
+    for (const user of ["a,b", "a;b", "a'b"]) {
+      expect(r.redactText(`postgres://${user}:demo-123@%2Fvar%2Frun%2Fpostgresql/db`)).toBe(
+        `postgres://${user}:[redacted secret: database password]@%2Fvar%2Frun%2Fpostgresql/db`,
+      );
+    }
+    for (const url of [
+      "redis://localhost:6379,ops@company.test",
+      "postgres://db.internal:5432;owner=me@company.test",
+    ])
+      expect(r.redactText(url)).toBe(url);
     for (const tail of [
       ",owner=me@company.test",
       ",ops@company.test",
@@ -515,6 +525,12 @@ describe("secret output redaction", () => {
     expect(JSON.stringify(redactor.redact(deep))).toBe(
       JSON.stringify(deep).replace(SECRET, MARKER),
     );
+    let keys: unknown = { [SECRET]: 1, [MARKER]: 2 };
+    for (let i = 0; i < 300; i++) keys = [keys];
+    const masked = JSON.stringify(redactor.redact(keys));
+    expect(masked).not.toContain(SECRET);
+    expect(masked).toContain(`"${MARKER}":2`);
+    expect(masked).toContain(`"${MARKER} 2":1`);
   });
 
   test("matches base64 wrapped at 64 characters", () => {

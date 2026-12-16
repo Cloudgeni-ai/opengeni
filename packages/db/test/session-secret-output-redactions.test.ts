@@ -306,6 +306,43 @@ test("guarded command frames protect a database password without vault entries a
   ]);
 });
 
+test("multipart frames retain the previous writer's bytes even with unrelated saved entries", async () => {
+  const scope = await newSession();
+  await recordSessionSecretRedactions(client.db, scope, entries());
+  const identity = await command(scope);
+  const chunk = "x".repeat(16_384 - 20) + " postgres://user:fixture-918@db.local/app";
+  const frame = { ...identity, chunkId: "op-frame:1", stream: "stdout" as const, chunk };
+  await appendSessionCommandOutput(client.db, frame);
+  expect(await storedChunks(identity.commandId, scope.sessionId)).toEqual([
+    chunk.slice(0, 16_384),
+    chunk.slice(16_384),
+  ]);
+  expect(await appendSessionCommandOutput(client.db, frame)).toEqual([]);
+});
+
+test("marker expansion retains a bounded head and tail of joined output", async () => {
+  configureStoredCommandOutputRedaction({ enabled: false });
+  try {
+    const identity = await command(await newSession());
+    const chunk = "start\n" + "redis://u:demo-123@localhost\n".repeat(260) + "end";
+    await appendSessionCommandOutput(client.db, {
+      ...identity,
+      chunkId: "op-frame:1",
+      stream: "stdout",
+      chunk,
+    });
+    const output = await withSessionActivityRlsContext(client.db, identity, (tx) =>
+      backgroundCommandResultOutputInTransaction(tx, identity),
+    );
+    expect(output?.startsWith("start")).toBe(true);
+    expect(output?.endsWith("end")).toBe(true);
+    expect(output).not.toContain("demo-123");
+    expect(Buffer.byteLength(output!)).toBeLessThanOrEqual(12_288);
+  } finally {
+    configureStoredCommandOutputRedaction({ enabled: true });
+  }
+});
+
 test("with stored-output redaction off, output is stored as captured", async () => {
   configureStoredCommandOutputRedaction({ enabled: false });
   try {

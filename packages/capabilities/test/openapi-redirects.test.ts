@@ -144,6 +144,48 @@ test("the program-facing MCP response hides only injected authentication, not ot
   expect(result[0]).toEqual({ type: "text", text: JSON.stringify(expected) });
 });
 
+test("preassembled OAuth headers and explicit short prefixes mask full and bare echoes", async () => {
+  for (const status of [200, 422]) {
+    const result = await invokeOpenApiOperation(
+      {
+        revision,
+        authority,
+        credentialResolver: {
+          resolve: async () => ({
+            audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+            placements: [
+              { carrier: "header", name: "authorization", value: "Bearer synthetic-oauth-423" },
+              { carrier: "header", name: "X-Key", prefix: "key_", value: "abc123" },
+            ],
+          }),
+        },
+        transport: directIntegrationTransport(async () =>
+          Response.json(
+            [
+              "Bearer synthetic-oauth-423",
+              "synthetic-oauth-423",
+              "key_abc123",
+              "abc123",
+              "other_abc123",
+            ],
+            { status },
+          ),
+        ),
+      },
+      "items_getcontent",
+      { path: { id: "abc" } },
+    );
+    const marker = "[redacted secret: connection]";
+    expect(result.data).toEqual([
+      `Bearer ${marker}`,
+      marker,
+      `key_${marker}`,
+      marker,
+      "other_abc123",
+    ]);
+  }
+});
+
 test("literal matching preserves references, escaped references, markers and binary envelopes", async () => {
   const ref = ["{{", "secret:Test/value}}"].join("");
   const file = ["{{", "secretfile:Test/secret}}"].join("");

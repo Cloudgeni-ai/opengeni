@@ -4,7 +4,7 @@ import type { SecretRedactionSpan } from "./output-redaction";
 // Authority only. Do not parse and reserialize the URL: that changes escapes,
 // query ordering, and sometimes the text surrounding a URL in a tool result.
 const database =
-  /(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?):(?:\\?\/){2}[^:@\s/\\?#"'<>`,;|]{0,256}:([^@\s/\\?#"<>`|]{1,2048}(?:@[\w.-]+)*)@([\w.-]+|\[[a-f\d:]+\])/giu;
+  /(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?):(?:\\?\/){2}[^:@\s/\\?#"<>`|]{0,256}:([^@\s/\\?#"<>`|]{1,2048}(?:@[\w.-]+)*)@([\w.-]+|\[[a-f\d:]+\]|%2f[\w.%~-]+)/giu;
 const standIn =
   /^(?:\$\{?[\w]+\}?|\{[^}]*\}|%(?:\(\w+\))?s|%\w+%|\[(?:password|passwd|pwd|secret|token)\]|\*+|x+|\.{3}|…|(?:your[-_]?)?(?:pass(?:word)?|passwd|pwd|secret|token)(?:[-_]?here)?|(?:change|replace)[-_]?me|redacted|example)$/iu;
 const exampleHost = /(?:^|\.)example(?:\.(?:org|net|com))?\.?$/iu;
@@ -31,6 +31,9 @@ export function newOutputFormats(text: string): SecretRedactionSpan[] {
     for (const match of text.matchAll(database)) {
       const password = match[1]!;
       if (
+        // A passwordless host:port followed by a CSV field and an email
+        // cannot be distinguished from an unescaped numeric password.
+        /^\d{1,5}[,;&]/u.test(password) ||
         standIn.test(password) ||
         /[{}]|\$\(|\[redacted/iu.test(password) ||
         exampleHost.test(match[2]!)

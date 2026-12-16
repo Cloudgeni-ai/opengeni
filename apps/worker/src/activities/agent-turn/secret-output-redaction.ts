@@ -15,6 +15,7 @@
  * could be the one seen here.
  * Entries are keyed fingerprints, never values, and nothing here is logged.
  */
+import { createHash } from "node:crypto";
 import { collectReferencesDeep, referenceKey, type SecretResolver } from "@opengeni/contracts";
 import { listSessionSecretRedactions, type Database } from "@opengeni/db";
 import type {
@@ -32,6 +33,16 @@ import {
 /** How long a call that never returned keeps later results reading stored entries. */
 const STALE_RUNNING_CALL_MS = 10 * 60_000;
 
+// The SDK parses a fresh copy. Only a byte-identical result of the same
+// invocation is already checked. Unserializable values need the normal pass.
+function retainedDigest(value: unknown): string | undefined {
+  try {
+    return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
 export type SecretOutputRedactionScope = {
   accountId: string;
   workspaceId: string;
@@ -42,9 +53,8 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
   readonly redactor: SecretOutputRedactor;
   /** Calls of the explicit plaintext read (`secret_get`), whose results stay as they are. */
   readonly plaintextCallIds = new Set<string>();
-  // The SDK may retain this same result object for the timeline, or supply
-  // a distinct out-of-band payload. Only the latter needs a fresh pass.
-  private readonly processed = new WeakSet<object>();
+  // Attempt-local, bounded even for abandoned calls. Never retain the payload.
+  private readonly pendingMcp = new Map<string, string>();
   private stored: Promise<void> | null = null;
   /** Counts this attempt's resolutions, so each call knows which came after it started. */
   private resolveSeq = 0;
@@ -190,7 +200,12 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
   async redact<T>(value: T, call: ToolOutputSecretRedactionCall): Promise<T> {
     await this.prepare(call);
     const result = this.redactor.redact(value);
-    if (result && typeof result === "object") this.processed.add(result);
+    if (call.sourceCallId) {
+      const digest = retainedDigest(result);
+      this.pendingMcp.delete(call.sourceCallId);
+      if (digest) this.pendingMcp.set(call.sourceCallId, digest);
+      if (this.pendingMcp.size > 256) this.pendingMcp.delete(this.pendingMcp.keys().next().value!);
+    }
     return result;
   }
 
@@ -234,8 +249,15 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
   }
 
   /** Redacts with what is already known, without reading stored entries. */
-  redactKnown<T>(value: T): T {
-    if (value && typeof value === "object" && this.processed.has(value)) return value;
+  redactKnown<T>(value: T, callId: string | null = null): T {
+    if (
+      callId &&
+      this.pendingMcp.has(callId) &&
+      this.pendingMcp.get(callId) === retainedDigest(value)
+    ) {
+      this.pendingMcp.delete(callId);
+      return value;
+    }
     return this.redactor.redact(value);
   }
 }
@@ -270,6 +292,6 @@ export function withRetainedResultRedaction(
     retainedResultTransform: (result: unknown, callId: string | null) =>
       callId !== null && redaction.plaintextCallIds.has(callId)
         ? result
-        : redaction.redactKnown(result),
+        : redaction.redactKnown(result, callId),
   };
 }

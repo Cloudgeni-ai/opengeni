@@ -176,6 +176,8 @@ describe("tool output secret redaction", () => {
 
   test("redacts attempt tool definitions for the model, not for a Codemode program", async () => {
     const { redaction } = createRedaction();
+    const sources: Array<string | undefined> = [];
+    redaction.noteCallStart = (call) => sources.push(call.sourceCallId);
     const definition = (toolName: string) =>
       ({
         identity: { serverId: "opengeni", toolName },
@@ -193,7 +195,12 @@ describe("tool output secret redaction", () => {
         operationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         caller: { kind, subjectId: `${kind}:test` },
       }) as AttemptToolExecutionContext;
-    expect(await wrapped!.execute({}, caller("model"))).toEqual({
+    expect(
+      await wrapped!.execute(
+        { sourceCallId: "untrusted" },
+        { ...caller("model"), sourceCallId: "sdk-call" },
+      ),
+    ).toEqual({
       content: [{ type: "text", text: `value ${MARKER}` }],
       structuredContent: { nested: { value: MARKER } },
     });
@@ -201,6 +208,7 @@ describe("tool output secret redaction", () => {
     // with its command's output.
     expect(JSON.stringify(await wrapped!.execute({}, caller("codemode")))).toContain(VALUE);
     expect(JSON.stringify(await exempt!.execute({}, caller("model")))).toContain(VALUE);
+    expect(sources).toEqual(["sdk-call", undefined]);
   });
 
   test("a Codemode program's call is noted at its start and end", async () => {

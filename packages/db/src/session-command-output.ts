@@ -143,19 +143,33 @@ export async function appendSessionCommandOutputs(
       streamFidelity: "separate" | "merged";
     }> = [];
     for (const each of chunks) {
-      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk) : [];
+      // Older replay-aware readers can recognize a foreign marker, but not
+      // its markerless continuation when they have unrelated saved entries.
+      // Keep the original saved-only encoding for multipart or marker-bearing frames.
+      const formats = each.chunk.length <= 16_384 && !each.chunk.includes("[redacted secret: ");
+      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk, formats) : [];
       const spans = mergeSecretRedactionSpans(matches);
+      let firstSpan = 0;
       for (let offset = 0, part = 0; offset < each.chunk.length; part++) {
         let end = Math.min(offset + 16_384, each.chunk.length);
         if (end < each.chunk.length && /[\uD800-\uDBFF]/u.test(each.chunk[end - 1]!)) end -= 1;
         const raw = each.chunk.slice(offset, end);
+        while (firstSpan < spans.length && spans[firstSpan]!.end <= offset) firstSpan++;
+        let pastSpan = firstSpan;
+        while (pastSpan < spans.length && spans[pastSpan]!.start < end) pastSpan++;
         const partId = `${commandOutputClientEventIdPrefix(each.commandId)}${each.chunkId}:${each.stream}:`;
         parts.push({
           clientEventId: `${partId}${part}`,
           previousClientEventId: part > 0 ? `${partId}${part - 1}` : null,
-          chunk: spans.length
-            ? replaceSecretRedactionSpansInRange(each.chunk, spans, offset, end)
-            : raw,
+          chunk:
+            pastSpan > firstSpan
+              ? replaceSecretRedactionSpansInRange(
+                  each.chunk,
+                  spans.slice(firstSpan, pastSpan),
+                  offset,
+                  end,
+                )
+              : raw,
           raw,
           redaction: redactor ? { redactor, text: each.chunk, matches, start: offset, end } : null,
           stream: each.stream,

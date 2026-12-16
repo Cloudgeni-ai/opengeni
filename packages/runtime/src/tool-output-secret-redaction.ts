@@ -12,7 +12,11 @@ import type { Tool } from "@openai/agents";
 import type { AttemptToolDefinition } from "@opengeni/codemode";
 import { registerAgentToolDecorator } from "./agent-tool-view";
 
-export type ToolOutputSecretRedactionCall = { toolName: string; input: unknown };
+export type ToolOutputSecretRedactionCall = {
+  toolName: string;
+  input: unknown;
+  sourceCallId?: string;
+};
 
 export interface ToolOutputSecretRedaction {
   /**
@@ -232,7 +236,13 @@ export function secretRedactingExecute<A, C, R>(
   }
   const toolName = identity.toolName;
   return async (args, context) => {
-    const call = { toolName, input: args };
+    // This is the gateway's SDK correlation, never an argument or a provider field.
+    const sourceCallId = (context as { sourceCallId?: unknown } | null)?.sourceCallId;
+    const call = {
+      toolName,
+      input: args,
+      ...(typeof sourceCallId === "string" ? { sourceCallId } : {}),
+    };
     redaction.noteCallStart?.(call);
     if (isCodemodeCaller(context)) {
       try {

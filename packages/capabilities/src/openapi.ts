@@ -622,9 +622,22 @@ async function sendReviewedOperation(
     );
   }
   if (credential) {
-    const values = new Set(credential.placements.map(({ value }) => value));
-    if (firstCredential && firstCredential !== credential) {
-      for (const placement of firstCredential.placements) values.add(placement.value);
+    const values = new Map<string, Set<string>>();
+    for (const sent of new Set([credential, firstCredential])) {
+      for (const placement of sent?.placements ?? []) {
+        // OAuth resolvers can supply a preassembled Authorization header.
+        const bearer =
+          placement.carrier === "header" &&
+          placement.name.toLowerCase() === "authorization" &&
+          !placement.prefix
+            ? /^(Bearer\s+)(\S+)$/iu.exec(placement.value)
+            : null;
+        const value = bearer?.[2] ?? placement.value;
+        const prefix = bearer?.[1] ?? placement.prefix;
+        const prefixes = values.get(value) ?? new Set<string>();
+        if (prefix) prefixes.add(prefix);
+        values.set(value, prefixes);
+      }
     }
     hideCredentialEchoes(result, values);
   }
@@ -633,8 +646,9 @@ async function sendReviewedOperation(
 
 // The decoded provider payload is fresh JSON, owned by this invocation. Walk
 // iteratively so deeply nested responses keep their structure and field types.
-function hideCredentialEchoes(result: Record<string, unknown>, values: Set<string>) {
-  const literals = [...values].filter(Boolean).sort((a, b) => b.length - a.length);
+function hideCredentialEchoes(result: Record<string, unknown>, values: Map<string, Set<string>>) {
+  const literals = [...values.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
+  const prefixes = literals.map((literal) => [...values.get(literal)!]);
   if (!literals.length) return;
   // Keep credential bytes out of compiled patterns (and pattern errors).
   // For short values require a complete word, not part of an identifier.
@@ -654,7 +668,9 @@ function hideCredentialEchoes(result: Record<string, unknown>, values: Set<strin
         while (
           at !== -1 &&
           literal.length < 8 &&
-          (/\w/u.test(text.charAt(at - 1)) || /\w/u.test(text.charAt(at + literal.length)))
+          (/\w/u.test(text.charAt(at + literal.length)) ||
+            (/\w/u.test(text.charAt(at - 1)) &&
+              !prefixes[i]!.some((prefix) => text.endsWith(prefix, at))))
         )
           at = text.indexOf(literal, at + 1);
         positions[i] = at;

@@ -504,7 +504,9 @@ and field, never the value, and has no braces, so it can never resolve again.
 - The password between `user:` and `@host` (including an empty user) in
   Postgres/PostgreSQL, MySQL, MariaDB, Redis/Rediss and MongoDB/MongoDB+srv
   URLs. It preserves the other URL bytes. Common templates and reserved
-  example domains are skipped; a realistic sample can still match.
+  example domains are skipped; a realistic sample can still match. Encode
+  delimiters in user information: ambiguous `host:port` followed by a comma,
+  semicolon or ampersand and an email is treated as neighboring data.
 - Complete, parseable unencrypted PKCS#8, RSA or EC PEM private keys, and
   classic `ghp`, `gho`, `ghu`, `ghs` or `ghr` tokens with 30 base62 characters
   and a matching six-character CRC32 checksum. Not arbitrary token prefixes,
@@ -513,7 +515,8 @@ and field, never the value, and has no braces, so it can never resolve again.
 OpenAPI also replaces literal echoes of the credentials placed on the request
 (including a retried request) in decoded response text and JSON, including
 provider error bodies. Short values under eight characters must be separate
-words. This does not search for other accounts' credentials or decode arbitrary
+words or follow their configured prefix. A preassembled Bearer header also
+protects the bare token. This does not search for other accounts' credentials or decode arbitrary
 encodings. Identical ordinary text can match. No request or stored history is
 filtered. The explicit `secret_get` plaintext read remains exempt.
 
@@ -590,9 +593,9 @@ The timeline's copy of a program's call (its `agent.toolCall.output` event)
 is redacted; the program's own journal keeps the real result.
 The oversized-result store, the stored tool-output event, the history item
 and the model input all receive the same redacted bytes, produced once per
-call. A retained connector copy shown in the timeline is redacted when its
-event is built, so it can hide a value learned after the model got the
-result; it never shows more than the model got. The output a background
+call. A byte-identical retained MCP result with matching SDK call correlation
+keeps its original output; a distinct out-of-band copy is checked when its
+event is built. The output a background
 command result carries is redacted from the joined text, so a value split
 across output chunks is replaced whole there.
 `secret_get`, the explicit plaintext read, is left as it is. Attempt tools
@@ -612,6 +615,9 @@ include it. With it on, each output frame is matched on its own, so a
 replay of any frame stores the same text: a value split across two frames
 stays in both stored frames (the timeline shows it), while the agent's
 background command result, matched on the joined text, shows the marker.
+For rollback compatibility, frames longer than 16,384 UTF-16 code units or
+already containing a secret marker keep the previous saved-value-only
+encoding. The additional format checks still apply to the joined result.
 
 **Not covered.** Interactive terminal output (`terminal.pty.output.delta`),
 commands the API runs with streamed output, text inside screenshots and
