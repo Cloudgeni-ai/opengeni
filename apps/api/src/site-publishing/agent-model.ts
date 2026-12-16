@@ -57,6 +57,7 @@ export function isSubscriptionBilledModel(
   if (selection) return selection.model.cost === "subscription";
   return (
     model.startsWith("codex/") ||
+    model.startsWith("antigravity/") ||
     model.startsWith("supergrok/") ||
     /(^|-)(claude-)?subscription\//u.test(model)
   );
@@ -80,6 +81,8 @@ export function siteOutsideModelChoice(input: {
     input.agentModel ??
     selectDefaultSessionModel({ ...base, selections: input.selections, creditsAvailable: true })
       .model;
+  // An individual plan cannot serve a visitor or silently switch to credits.
+  if (chosen.startsWith("antigravity/")) return { kind: "unavailable" };
   // Always the concrete model: a session created without one would take the
   // workspace's ordinary default, which may be a subscription.
   // The fallback is paid with credits, as the publish dialog says. In an

@@ -796,7 +796,10 @@ function reasoningEffortFor(
  */
 export function servedBySingleModelCalls(selection: WorkspaceModelSelection): boolean {
   const source = selection.model.credentialSource;
-  return !(source.kind === "connected_subscription" && source.provider === "xai");
+  return !(
+    source.kind === "connected_subscription" &&
+    (source.provider === "xai" || source.provider === "antigravity")
+  );
 }
 
 /**

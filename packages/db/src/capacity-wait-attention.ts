@@ -97,6 +97,7 @@ export function capacityWaitProviderName(provider: string): string {
   if (provider === "api_key") return "model provider";
   if (provider === "codex") return "Codex";
   if (provider === "xai") return "xAI";
+  if (provider === "antigravity") return "Antigravity";
   if (provider === "claude") return "Claude";
   return provider;
 }

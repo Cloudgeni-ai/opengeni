@@ -184,7 +184,11 @@ import {
 import { findPickerRow, modelUsesCredits, type PickerModelRow } from "../lib/model-policy";
 import { isPersonalWorkspace } from "../lib/managed-self-context";
 import { attachManualRepository } from "../lib/manual-repositories";
-import { hasAccountPermission, hasWorkspacePermission } from "../lib/permissions";
+import {
+  canConnectAntigravity,
+  hasAccountPermission,
+  hasWorkspacePermission,
+} from "../lib/permissions";
 import {
   isPersonalAttachmentConflict,
   newSessionFixedResourceCatalogFailed,
@@ -1262,6 +1266,7 @@ function SessionsIndexRouteContent({
     if (modelCatalog.loading || newSessionDraft.loading) return null;
     if (findPickerRow(modelCatalog.rows, context.model)?.selectable) return null;
     const next = composerFallbackModel({
+      selectedModel: context.model,
       models: modelCatalog.models,
       rows: modelCatalog.rows,
       defaultSelection: modelCatalog.defaultSelection,
@@ -2911,6 +2916,10 @@ function SessionModelControl({
       menuSide="top"
       connectModelsHref={`/workspaces/${encodeURIComponent(workspaceId)}/settings?section=models`}
       claudeSubscriptionAvailable={context.clientConfig.claudeSubscriptionEnabled === true}
+      antigravitySubscriptionAvailable={
+        context.clientConfig.antigravitySubscriptionEnabled === true &&
+        canConnectAntigravity(context.accessContext, workspaceId)
+      }
       onModelChange={(model) => {
         onPolicyChosen();
         context.setModel(model);

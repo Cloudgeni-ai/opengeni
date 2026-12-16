@@ -198,12 +198,18 @@ export async function admitCoreCodexDispatch(deps: {
 export async function assertTurnModelConnection(
   db: Database,
   providerTurn: Pick<ProviderTurnState, "codexSubscriptionCore"> &
-    Partial<Pick<ProviderTurnState, "xaiSubscriptionCore" | "claudeSubscriptionCore">>,
+    Partial<
+      Pick<
+        ProviderTurnState,
+        "xaiSubscriptionCore" | "claudeSubscriptionCore" | "antigravitySubscriptionCore"
+      >
+    >,
   input: Parameters<typeof assertModelConnectionAllowsTurn>[1],
 ): Promise<void> {
   if (
     providerTurn.codexSubscriptionCore ||
     providerTurn.xaiSubscriptionCore ||
+    providerTurn.antigravitySubscriptionCore ||
     providerTurn.claudeSubscriptionCore
   )
     return;

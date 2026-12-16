@@ -422,6 +422,20 @@ describe("worker scheduled occurrence credential restriction acceptance", () => 
     ).toThrow();
   });
 
+  test("an unavailable personal subscription never starts a paid scheduled turn", async () => {
+    await acceptanceFixture(
+      { admissionDenial: "subscription_unavailable" },
+      async ({ dispatch, acceptedOrNull }) => {
+        expect(await dispatch()).toMatchObject({
+          action: "blocked",
+          reason: "scheduled_model_unavailable",
+          refusal: { version: 1, reason: "scheduled_model_unavailable", retryable: false },
+        });
+        expect(acceptedOrNull()).toBeNull();
+      },
+    );
+  });
+
   test("a denied organization's occurrence is skipped before any chat or turn starts", async () => {
     await acceptanceFixture(
       { admissionDenial: "account_denied" },

@@ -735,6 +735,8 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   billingState.isOwnSubscriptionTurn = funding.isOwnSubscriptionTurn;
   billingState.isCodexTurn = billingIdentity.codexSubscription;
   billingState.isXaiTurn = billingIdentity.xaiSubscription;
+  billingState.isAntigravityTurn =
+    verifiedExecutionPolicy.provider.kind === "antigravity-subscription";
   billingState.isClaudeTurn =
     verifiedExecutionPolicy.provider.kind === "claude-subscription-workspace" ||
     verifiedExecutionPolicy.provider.kind === "claude-subscription-organization" ||

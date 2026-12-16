@@ -105,6 +105,11 @@ export type PageGraph = Readonly<{
  * and Retry, and the new refusal event in the timeline; the row itself and
  * the dialog load on demand. That adds about 29 KB raw (10 KB gzip) and one
  * small shared chunk on main's 5.33 MB and 5.62 MB raw then.
+ * The four Console pages that do not load the members and usage page were
+ * measured again on 16 Dec 2026, when the model picker's shared modules learned
+ * the Google Antigravity subscription (its name, payer text and Gemini mark).
+ * Against main then that adds about 0.8 KB gzip to each of them; the other
+ * pages stay inside their headroom.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_350_093, gzip: 626_114, files: 54 } },
@@ -130,22 +135,22 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_760_690, gzip: 766_967, files: 85 },
+    measured: { raw: 2_787_189, gzip: 775_498, files: 84 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_760_317, gzip: 766_859, files: 84 },
+    measured: { raw: 2_786_816, gzip: 775_385, files: 83 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_780_685, gzip: 773_959, files: 86 },
+    measured: { raw: 2_807_309, gzip: 782_504, files: 85 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_802_121, gzip: 781_968, files: 89 },
+    measured: { raw: 2_829_413, gzip: 790_737, files: 88 },
   },
   {
     name: "Console members or usage opened directly",

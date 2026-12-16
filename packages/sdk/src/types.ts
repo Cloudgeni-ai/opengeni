@@ -5147,7 +5147,7 @@ export type ModelCapabilitiesV1 = {
 
 export type ModelCredentialSourceV1 =
   | { kind: "deployment"; mechanism: "api_key" | "azure_ad_bearer" | "aws_iam" }
-  | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" }
+  | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" | "antigravity" }
   | { kind: "workspace_connection"; mechanism: "api_key" }
   | { kind: "organization_connection"; mechanism: "api_key" };
 
@@ -5193,7 +5193,14 @@ export type ClientModel = {
   provider: string;
   providerLabel: string;
   api: "responses" | "chat" | "anthropic-messages";
-  source?: "opengeni" | "codex" | "supergrok" | "workspace_gateway" | "openrouter" | undefined;
+  source?:
+    | "opengeni"
+    | "codex"
+    | "supergrok"
+    | "antigravity"
+    | "workspace_gateway"
+    | "openrouter"
+    | undefined;
   contextWindowTokens?: number | undefined;
   schemaVersion?: 1 | undefined;
   aliases?: string[] | undefined;
@@ -6769,6 +6776,8 @@ export type ClientConfig = {
   apiContractRevision: string;
   serverVersion?: string | undefined;
   claudeSubscriptionEnabled?: boolean | undefined;
+  /** Personal Google sign-in is offered only when explicitly enabled. */
+  antigravitySubscriptionEnabled?: boolean | undefined;
   /** Connect provider offers "Claude Code (API key)". Absent when not offered. */
   claudeCodeApiKeyEnabled?: boolean | undefined;
   /**

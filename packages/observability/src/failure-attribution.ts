@@ -151,6 +151,7 @@ const CUSTOMER_PROVIDER_IDS = new Set([
   "organization-claude-subscription",
   "codex-subscription",
   "supergrok-subscription",
+  "antigravity-subscription",
   "claude-subscription",
 ]);
 export function isCustomerManagedMetricProvider(provider: string): boolean {
