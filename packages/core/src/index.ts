@@ -277,6 +277,7 @@ export { prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
 export {
   KNOWLEDGE_FIND_MAX_CHARS,
+  knowledgeEntryNotFound,
   KNOWLEDGE_READ_DEFAULT_CHARS,
   KNOWLEDGE_READ_MAX_CHARS,
   findKnowledgePassages,

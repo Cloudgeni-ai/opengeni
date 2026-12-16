@@ -20,9 +20,13 @@ type KnowledgeModelProjection = "entry_list" | "save_preparation";
  * taken from a matching passage that is not the start of the entry carries `at`,
  * the passage's character offset, which knowledge_get accepts as `offset`; up to
  * two further matching passages that do not overlap one already shown follow in
- * `more`. Full text, exact revision IDs and update versions come from
- * knowledge_get. This projection runs only when executing a new call, never
- * when replaying stored results.
+ * `more`. An offset is a position in one revision's text, so a card that
+ * carries one also carries `revisionId`, the revision that was searched: the
+ * entry can be republished between the search and the read, and the same
+ * offset in a newer revision is other text. A card without an offset stays
+ * without it. Full text, revision IDs for citations and update versions come
+ * from knowledge_get. This projection runs only when executing a new call,
+ * never when replaying stored results.
  * Save preparation retains its existing lossless projection, removing only:
  *
  * - entry timestamps, rank score, revision lineage/session/batch/number fields;
@@ -96,6 +100,7 @@ function compactEntryList(value: unknown): JsonRecord | null {
           snippet: snippetOf(passage.text, MORE_SNIPPET_CODE_POINTS),
         }))
         .filter((passage) => passage.snippet);
+      const at = snippet && match && match.start > 0 ? match.start : undefined;
       return {
         id: entry.id,
         title: revision.title,
@@ -105,7 +110,9 @@ function compactEntryList(value: unknown): JsonRecord | null {
         ...(entry.archived === true ? { archived: true } : {}),
         ...(revision.change === "upsert" ? {} : { change: revision.change }),
         ...(snippet ? { snippet } : {}),
-        ...(snippet && match && match.start > 0 ? { at: match.start } : {}),
+        // The revision the offsets were measured in; only where there is one.
+        ...(at !== undefined || more.length ? { revisionId: revision.id } : {}),
+        ...(at !== undefined ? { at } : {}),
         ...(more.length ? { more } : {}),
       };
     }),

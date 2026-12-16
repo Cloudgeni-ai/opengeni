@@ -703,6 +703,84 @@ describe("unified Knowledge storage", () => {
     ).toBeNull();
   });
 
+  test("a read by revision returns exactly that revision or nothing", async () => {
+    // A search match's offsets belong to the revision that was searched. The
+    // read must return that revision, or nothing: never another one's text.
+    const f = await fixture();
+    const { agent } = await attempt(f, "review_first");
+    const published = await save(f.human, "First published text");
+    const republished = await save(f.human, "An introduction. First published text", {
+      entryId: published.entryId,
+      expectedVersion: published.version,
+    });
+    // A superseded revision that was published stays readable by its ID.
+    for (const context of [f.human, agent]) {
+      const old = await getKnowledgeEntry(client.db, context, published.entryId, {
+        revisionId: published.revisionId,
+      });
+      expect(old?.revision.id).toBe(published.revisionId);
+      expect(old?.revision.outcome).toBe("superseded");
+      expect(old?.revision.entry.content).toBe("First published text");
+    }
+    expect(
+      (await getKnowledgeEntry(client.db, agent, published.entryId))?.revision.entry.content,
+    ).toBe("An introduction. First published text");
+
+    // A pending match is read with its revision and the needs_review view.
+    const proposal = await save(agent, "A proposed correction", {
+      entryId: published.entryId,
+      expectedVersion: republished.version,
+    });
+    expect(proposal.outcome).toBe("pending");
+    const listed = await listKnowledgeEntries(client.db, agent, {
+      view: "needs_review",
+      query: "correction",
+    });
+    expect(listed.entries.map((entry) => entry.revision.id)).toEqual([proposal.revisionId]);
+    const pending = await getKnowledgeEntry(client.db, agent, published.entryId, {
+      revisionId: proposal.revisionId,
+      view: "needs_review",
+    });
+    expect(pending?.revision.id).toBe(proposal.revisionId);
+    expect(pending?.revision.entry.content).toBe("A proposed correction");
+    // The published view never serves an unapproved revision, by ID either.
+    expect(
+      await getKnowledgeEntry(client.db, agent, published.entryId, {
+        revisionId: proposal.revisionId,
+      }),
+    ).toBeNull();
+    // A published revision is not a pending one.
+    expect(
+      await getKnowledgeEntry(client.db, agent, published.entryId, {
+        revisionId: republished.revisionId,
+        view: "needs_review",
+      }),
+    ).toBeNull();
+
+    // The proposal is replaced: its revision is no longer readable, and the
+    // read does not fall back to the newer proposal or the published text.
+    const replaced = await save(agent, "A second proposed correction", {
+      entryId: published.entryId,
+      expectedVersion: proposal.version,
+    });
+    expect(replaced.outcome).toBe("pending");
+    for (const view of ["needs_review", "published"] as const) {
+      expect(
+        await getKnowledgeEntry(client.db, agent, published.entryId, {
+          revisionId: proposal.revisionId,
+          view,
+        }),
+      ).toBeNull();
+    }
+    // A revision of another entry, or one that never existed, is nothing.
+    const other = await save(f.human, "Another entry");
+    for (const revisionId of [other.revisionId, crypto.randomUUID()]) {
+      expect(
+        await getKnowledgeEntry(client.db, agent, published.entryId, { revisionId }),
+      ).toBeNull();
+    }
+  });
+
   test("review reliability: rejected new proposals remain discoverable and restorable", async () => {
     const f = await fixture();
     const { agent } = await attempt(f, "review_first");

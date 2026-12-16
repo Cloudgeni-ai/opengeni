@@ -87,6 +87,22 @@ export function readKnowledgeContent(
 }
 
 /**
+ * The answer of a read that returned no entry. A read that named a revision
+ * says so: that exact revision is not readable here (the entry was archived or
+ * withdrawn, a pending proposal was replaced or decided, or it was never the
+ * caller's to read). No other revision is returned in its place, because
+ * offsets measured in one revision are other text in another.
+ */
+export function knowledgeEntryNotFound(revisionId?: string | undefined): {
+  found: false;
+  reason?: "revision_not_readable";
+} {
+  return revisionId === undefined
+    ? { found: false }
+    : { found: false, reason: "revision_not_readable" };
+}
+
+/**
  * The page of at most `maxChars` units at `start`. Neither edge splits a
  * surrogate pair: a start inside a pair moves to the pair's start, and an end
  * inside a pair moves before it, so every page is well-formed text and

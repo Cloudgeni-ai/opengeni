@@ -197,6 +197,19 @@ code points each); a passage that overlaps one already shown is left out,
 because neighbouring index chunks share text. A snippet taken from the start of
 the entry or from the preview has no `at`.
 
+An offset is a position in one revision's text. A card that carries `at` or
+`more` therefore also carries `revisionId`, the revision that was searched, and
+the reader passes it to `knowledge_get` together with the offset (and
+`view: "needs_review"` when the card's outcome is pending). An entry can be
+republished between the search and the read; without the revision the same
+offset would open other text in the newer one. A superseded revision that was
+published stays readable by its ID, so the passage is still at the card's
+offset. When that exact revision is no longer readable (the entry was archived,
+or a pending proposal was replaced or decided), `knowledge_get` answers
+`{ found: false, reason: "revision_not_readable" }` and never another
+revision's text; the reader searches again instead of reusing the offset. A card
+without an offset carries no `revisionId` and stays as small as before.
+
 ### Reading a long entry
 
 One source entry holds the whole extracted text of a file, which can be hundreds
@@ -205,6 +218,10 @@ most 16,000 UTF-16 code units) and reports `contentRange` with `nextOffset`, so 
 reader never has to start at the beginning:
 
 - `offset` opens the entry at a known place, such as a search card's `at`.
+  Offsets belong to one revision: pass the card's `revisionId` with it, and
+  keep the returned `revision.id` as `revisionId` when continuing with
+  `nextOffset` or `find.more`, so a republish in between cannot shift the text
+  under the reader.
 - `find` (at most 200 characters) searches inside the entry and returns
   `find: { mode, matches: [{ at, snippet }], more }` with up to ten matches in
   reading order. `mode: "phrase"` means the text occurs as written, ignoring

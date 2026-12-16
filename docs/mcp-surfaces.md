@@ -1082,9 +1082,12 @@ Search published and pending entries before saving; reuse entry IDs and versions
 for corrections and collections across sources. See [Knowledge](knowledge.md).
 A model call to `knowledge_search` receives small discovery cards (identity,
 title, kind, scope, outcome, a short snippet and the character offset of its
-passage, with up to two further passages); `knowledge_get` supplies full
-text and citation/update identifiers, opens a long source at an `offset`, and
-searches inside it with `find`. MCP search defaults to five results.
+passage, with up to two further passages, and the searched `revisionId` on
+cards that carry an offset); `knowledge_get` supplies full
+text and citation/update identifiers, opens a long source at an `offset` in
+that revision, and searches inside it with `find`. A revision that is no longer
+readable is refused (`found: false`, `reason: "revision_not_readable"`), never
+answered from another revision. MCP search defaults to five results.
 `knowledge_prepare_save` keeps its lossless projection. Codemode and other
 programmatic callers receive the complete result shape. See
 [model-visible discovery results](knowledge.md#model-visible-discovery-results).

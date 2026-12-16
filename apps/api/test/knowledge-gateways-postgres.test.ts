@@ -230,3 +230,115 @@ test("the delegated docs gateway exposes canonical Knowledge without private or 
     expect(JSON.stringify(hidden)).not.toContain("Acme personal terms");
   });
 });
+
+test("a search match's offset is read in the revision that was searched, also after a republish", async () => {
+  const accountId = crypto.randomUUID(),
+    workspaceId = crypto.randomUUID(),
+    subjectId = "user:gateway-republish";
+  await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Knowledge republish')`;
+  await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Knowledge republish')`;
+  const human: KnowledgeContext = {
+    accountId,
+    workspaceId,
+    actor: {
+      kind: "human",
+      principalKind: "human_session",
+      subjectId,
+      writeScopes: ["personal", "workspace"],
+      review: true,
+      settingsScopes: ["personal", "workspace"],
+    },
+  };
+  const passage = "Either party may end the agreement with ninety days of notice.";
+  const body = `${"Background. ".repeat(100).slice(0, 1_040)}${passage} ${"Appendix. ".repeat(60)}`;
+  const offset = body.indexOf(passage);
+  expect(offset).toBe(1_040);
+  const first = await saveKnowledgeEntry(database.db, human, {
+    operationId: crypto.randomUUID(),
+    entryId: crypto.randomUUID(),
+    expectedVersion: 0,
+    scope: "workspace",
+    entry: { kind: "fact", title: "Framework agreement", content: body },
+  });
+  const other = await saveKnowledgeEntry(database.db, human, {
+    operationId: crypto.randomUUID(),
+    entryId: crypto.randomUUID(),
+    expectedVersion: 0,
+    scope: "workspace",
+    entry: { kind: "fact", title: "Travel policy", content: "Book trains where possible." },
+  });
+  const grant: AccessGrant = {
+    accountId,
+    workspaceId,
+    subjectId,
+    principalKind: "human_session",
+    permissions: ["documents:search"],
+  };
+  const context = await knowledgeContextForGateway({ db: database.db }, grant);
+  const server = buildDocumentsMcpServer(database.db, accountId, workspaceId, {} as never, {
+    knowledge: context,
+  });
+  await withClient(server, async (client) => {
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).not.toBe(true);
+      return JSON.parse(
+        (result.content as Array<{ type: string; text?: string }>).find(
+          (item) => item.type === "text",
+        )!.text!,
+      );
+    };
+    const read = (args: Record<string, unknown>) =>
+      call("knowledge_get", { entryId: first.entryId, ...args });
+    // The search names the revision its offsets belong to.
+    const found = await call("knowledge_search", { query: "Framework", mode: "keyword" });
+    const searched = found.entries.find((entry: { id: string }) => entry.id === first.entryId);
+    expect(searched.revision.id).toBe(first.revisionId);
+    // The source is republished with an introduction inserted before the passage.
+    const introduction = "Introduction. ".repeat(30).slice(0, 300);
+    const second = await saveKnowledgeEntry(database.db, human, {
+      operationId: crypto.randomUUID(),
+      entryId: first.entryId,
+      expectedVersion: first.version,
+      scope: "workspace",
+      entry: { kind: "fact", title: "Framework agreement", content: `${introduction}${body}` },
+    });
+    expect(second.revisionId).not.toBe(first.revisionId);
+
+    // Read as the tools say: the entry, the searched revision and its offset.
+    const exact = await read({
+      revisionId: searched.revision.id,
+      offset,
+      maxChars: passage.length,
+    });
+    expect(exact.revision.id).toBe(first.revisionId);
+    expect(exact.revision.outcome).toBe("superseded");
+    expect(exact.revision.entry.content).toBe(passage);
+    expect(exact.contentRange).toMatchObject({ start: offset, total: body.length });
+    // find inside that revision reports that revision's offsets.
+    const located = await read({ revisionId: searched.revision.id, find: "ninety days of notice" });
+    expect(located.revision.id).toBe(first.revisionId);
+    expect(located.find.matches.map((match: { at: number }) => match.at)).toEqual([
+      body.indexOf("ninety days of notice"),
+    ]);
+
+    // Without the revision the same offset is other text: the hazard the
+    // revision on the card removes.
+    const current = await read({ offset, maxChars: passage.length });
+    expect(current.revision.id).toBe(second.revisionId);
+    expect(current.revision.entry.content).not.toBe(passage);
+    expect(current.revision.entry.content).toBe(
+      `${introduction}${body}`.slice(offset, offset + passage.length),
+    );
+
+    // A revision that is not readable is refused; no other revision's text is
+    // returned in its place.
+    for (const revisionId of [crypto.randomUUID(), other.revisionId]) {
+      const refused = await read({ revisionId, offset, maxChars: passage.length });
+      expect(refused).toEqual({ found: false, reason: "revision_not_readable" });
+    }
+    expect(await call("knowledge_get", { entryId: crypto.randomUUID() })).toEqual({
+      found: false,
+    });
+  });
+}, 180_000);
