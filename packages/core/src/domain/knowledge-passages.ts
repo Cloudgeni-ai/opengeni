@@ -19,7 +19,7 @@ const MAX_TERMS = 8;
 const MAX_OCCURRENCES = 20_000;
 /** A page opened by `find` starts this far before the first match. */
 const LEAD_CHARS = 200;
-/** Distinct terms count as one passage when they fall this close together. */
+/** Distinct terms count as one passage when they all start within this span. */
 const TERM_WINDOW_CHARS = 300;
 const SNIPPET_BEFORE_CHARS = 80;
 const SNIPPET_AFTER_CHARS = 160;
@@ -29,12 +29,19 @@ export type KnowledgePassageMatch = { at: number; snippet: string };
 export type KnowledgeFindResult = {
   /**
    * `phrase`: the words in order, ignoring case and line breaks. `terms`: the
-   * phrase does not occur, so these are the places where most of its words
-   * occur together. `none`: nothing matched.
+   * phrase does not occur, so these are the places where the most of its words
+   * occur close together. `none`: nothing matched, or no two of the words occur
+   * close together.
    */
   mode: "phrase" | "terms" | "none";
+  /** `terms` only: how many of the query's distinct words every match holds. */
+  terms?: { matched: number; of: number };
+  /** In reading order. */
   matches: KnowledgePassageMatch[];
-  /** Further matches exist after the listed ones. */
+  /**
+   * Further matches of the same kind exist after the listed ones; an `offset`
+   * just past the last listed match continues with them.
+   */
   more: boolean;
 };
 
@@ -93,14 +100,22 @@ function page(content: string, start: number, maxChars: number): KnowledgeConten
   };
 }
 
-/** Matches at or after `from`, in reading order for a phrase and best first for terms. */
+/**
+ * Matches at or after `from`, in reading order.
+ *
+ * When the phrase does not occur, the matches are the passages that hold the
+ * most of its distinct words close together (at least two), and only those: a
+ * passage with fewer of the words is not listed. Listing one strength in
+ * reading order is what lets `more` and a later `from` continue without
+ * skipping anything, which a best-first list of mixed strengths cannot do.
+ */
 export function findKnowledgePassages(
   content: string,
   query: string,
   from = 0,
 ): KnowledgeFindResult {
   const words = query.split(/\s+/u).filter(Boolean);
-  if (!words.length) return { mode: "none", matches: [], more: false };
+  if (!words.length) return nothing();
   const phrase = occurrences(content, words.map(escapeRegExp).join("\\s+"), from, MAX_MATCHES + 1);
   if (phrase.length) {
     return {
@@ -118,42 +133,79 @@ export function findKnowledgePassages(
     ).values(),
   ].slice(0, MAX_TERMS);
   // A single word that did not match as a phrase cannot match as a term.
-  if (terms.length < 2) return { mode: "none", matches: [], more: false };
+  if (terms.length < 2) return nothing();
+  // Every occurrence of every term, in reading order.
   const found = terms
-    .map((term) => occurrences(content, escapeRegExp(term), from, MAX_OCCURRENCES))
-    .filter((positions) => positions.length > 0)
-    .sort((left, right) => left.length - right.length);
-  const [rarest, ...others] = found;
-  if (!rarest) return { mode: "none", matches: [], more: false };
-  const windows = rarest
-    .map((anchor) => {
-      let at = anchor;
-      let together = 1;
-      for (const positions of others) {
-        const near = firstAtOrAfter(positions, anchor - TERM_WINDOW_CHARS);
-        if (near === undefined || near > anchor + TERM_WINDOW_CHARS) continue;
-        together += 1;
-        at = Math.min(at, near);
-      }
-      return { at, anchor, together };
-    })
-    .sort((left, right) => right.together - left.together || left.at - right.at);
-  const kept: typeof windows = [];
+    .flatMap((term, index) =>
+      occurrences(content, escapeRegExp(term), from, MAX_OCCURRENCES).map((at) => ({
+        at,
+        term: index,
+      })),
+    )
+    .sort((left, right) => left.at - right.at || left.term - right.term);
+  // together[i]: the distinct terms that start within the span opening at
+  // occurrence i. Every occurrence opens a span, so the strongest passage is
+  // found whichever of the terms it lacks.
+  const together = new Uint8Array(found.length);
+  const held = new Array<number>(terms.length).fill(0);
+  let distinct = 0;
+  let strongest = 0;
+  for (let start = 0, end = 0; start < found.length; start += 1) {
+    const limit = found[start]!.at + TERM_WINDOW_CHARS;
+    for (; end < found.length && found[end]!.at <= limit; end += 1) {
+      const entering = found[end]!.term;
+      const before = held[entering] ?? 0;
+      if (before === 0) distinct += 1;
+      held[entering] = before + 1;
+    }
+    together[start] = distinct;
+    strongest = Math.max(strongest, distinct);
+    const leaving = found[start]!.term;
+    const left = (held[leaving] ?? 1) - 1;
+    held[leaving] = left;
+    if (left === 0) distinct -= 1;
+  }
+  if (strongest < 2) return nothing();
+  const matches: KnowledgePassageMatch[] = [];
   let more = false;
-  for (const window of windows) {
-    if (kept.some((other) => Math.abs(other.anchor - window.anchor) <= TERM_WINDOW_CHARS)) continue;
-    if (kept.length === MAX_MATCHES) {
+  // The last occurrence of the passage listed before; the next one starts after it.
+  let listedThrough = -1;
+  for (let start = 0; start < found.length; start += 1) {
+    if (together[start] !== strongest || found[start]!.at <= listedThrough) continue;
+    if (matches.length === MAX_MATCHES) {
       more = true;
       break;
     }
-    kept.push(window);
+    // The occurrence that completes the passage, then the latest start that
+    // still holds every term up to it: the passage without a stray early word.
+    const seen = new Set<number>();
+    let last = start;
+    for (; ; last += 1) {
+      seen.add(found[last]!.term);
+      if (seen.size === strongest) break;
+    }
+    seen.clear();
+    let first = last;
+    for (; ; first -= 1) {
+      seen.add(found[first]!.term);
+      if (seen.size === strongest) break;
+    }
+    matches.push(match(content, found[first]!.at));
+    listedThrough = found[last]!.at;
   }
-  return { mode: "terms", matches: kept.map((window) => match(content, window.at)), more };
+  return { mode: "terms", terms: { matched: strongest, of: terms.length }, matches, more };
 }
 
+function nothing(): KnowledgeFindResult {
+  return { mode: "none", matches: [], more: false };
+}
+
+/** Positions of a pattern at or after `from`, in reading order. */
 function occurrences(content: string, pattern: string, from: number, limit: number): number[] {
   const expression = new RegExp(pattern, "giu");
-  expression.lastIndex = from;
+  // A Unicode expression started inside a surrogate pair backs up to the pair's
+  // start and would report a match before `from`; start after the pair instead.
+  expression.lastIndex = wholeUnit(content, from) === from ? from : from + 1;
   const positions: number[] = [];
   for (let found = expression.exec(content); found; found = expression.exec(content)) {
     positions.push(found.index);
@@ -162,18 +214,6 @@ function occurrences(content: string, pattern: string, from: number, limit: numb
     if (found[0].length === 0) expression.lastIndex += 1;
   }
   return positions;
-}
-
-/** The first position at or after `minimum` in an ascending list. */
-function firstAtOrAfter(positions: readonly number[], minimum: number): number | undefined {
-  let low = 0;
-  let high = positions.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (positions[middle]! < minimum) low = middle + 1;
-    else high = middle;
-  }
-  return positions[low];
 }
 
 function match(content: string, at: number): KnowledgePassageMatch {

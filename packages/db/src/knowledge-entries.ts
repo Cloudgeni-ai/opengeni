@@ -797,8 +797,11 @@ export const KNOWLEDGE_SEARCH_MAX_PASSAGES = 3;
 export type KnowledgeEntryListOptions = {
   /**
    * Matching passages to return per searched entry, best first. The default
-   * is one. It changes only each entry's `excerpts`, never which entries
-   * match, their order or the cursor, so it is not part of the query hash.
+   * is one: the best index chunk. With more, the passages are content chunks
+   * that share no text with one already chosen (neighbouring chunks overlap),
+   * and the title is returned only when no content passage matches. It changes
+   * only each entry's `excerpts`, never which entries match, their order or
+   * the cursor, so it is not part of the query hash.
    */
   passages?: number | undefined;
 };

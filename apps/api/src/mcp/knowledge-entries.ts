@@ -465,7 +465,7 @@ export function registerKnowledgeEntryTools(
     "knowledge_get",
     {
       description:
-        "Read a Knowledge entry, its exact revision, evidence and collections. Default view=published reads accepted information. Use view=needs_review to inspect a pending proposal before improving it; revision.outcome=pending means unapproved. Pending information must not be presented as accepted or used to activate instructions. Source text is paginated: contentRange.nextOffset continues it. In a long source, pass find (a phrase or a few words) to list where it occurs and start the page at the first match, or pass offset from a search match's at. Use returned IDs and current version when citing, relating or correcting an entry.",
+        "Read a Knowledge entry, its exact revision, evidence and collections. Default view=published reads accepted information. Use view=needs_review to inspect a pending proposal before improving it; revision.outcome=pending means unapproved. Pending information must not be presented as accepted or used to activate instructions. Source text is paginated: contentRange.nextOffset continues it. In a long source, pass find (a phrase or a few words) to list where it occurs and start the page at the first match, or pass offset from a search match's at. If the phrase does not occur, find lists where the most of its words occur together. When find.more is true, repeat with offset just past the last match's at. Use returned IDs and current version when citing, relating or correcting an entry.",
       inputSchema: {
         entryId: z.uuid(),
         revisionId: z.uuid().optional(),

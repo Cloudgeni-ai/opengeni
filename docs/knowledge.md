@@ -206,15 +206,19 @@ reader never has to start at the beginning:
 
 - `offset` opens the entry at a known place, such as a search card's `at`.
 - `find` (at most 200 characters) searches inside the entry and returns
-  `find: { mode, matches: [{ at, snippet }], more }` with up to ten matches.
-  `mode: "phrase"` means the words occur in that order, ignoring case and line
-  breaks. `mode: "terms"` means the phrase does not occur, so the matches are the
-  places where most of its words occur close together, best first.
+  `find: { mode, matches: [{ at, snippet }], more }` with up to ten matches in
+  reading order. `mode: "phrase"` means the words occur in that order, ignoring
+  case and line breaks. `mode: "terms"` means the phrase does not occur, so the
+  matches are the places where the most of its words occur close together
+  (within about 300 characters), and `terms: { matched, of }` says how many of
+  the words each of them holds. Only those places are listed: a place with
+  fewer of the words is not, and at least two words must occur together.
   `mode: "none"` means nothing matched. Without `offset` the page starts 200
   characters before the first match; on a miss the page is empty, so a miss does
   not cost a page of unrelated text. With `offset`, only matches at or after it
-  are listed and the page starts there, which is how a reader continues past the
-  listed matches.
+  are listed and the page starts there. `more` means further matches of the
+  same kind follow the listed ones, and an `offset` just past the last listed
+  `at` continues with them; nothing `more` promised is skipped.
 
 `find` reads the stored text directly. It needs no index, so it works for an
 entry whose vector index is still pending and in deployments where search has
@@ -223,10 +227,15 @@ this read (`readKnowledgeContent` in
 `packages/core/src/domain/knowledge-passages.ts`).
 
 Both agent search tools ask the read for up to three matching passages per entry
-(the `passages` option of `listKnowledgeEntries`, migration 2025). HTTP and SDK
-lists, and `knowledge_prepare_save`, keep one excerpt per entry. The option
-changes only each entry's `excerpts`: which entries match, their order, their
-score and the cursor are the same.
+(the `passages` option of `listKnowledgeEntries`, migration 2029). The read
+chooses them in rank order and skips an index chunk that shares text with a
+passage already chosen, so the neighbours of the best chunk do not use up the
+places of a distinct passage elsewhere in the source. With several passages
+asked for they are passages of the text; the title is returned only when no
+passage of the text matches. HTTP and SDK lists, and `knowledge_prepare_save`,
+keep one excerpt per entry, the best index chunk as before. The option changes
+only each entry's `excerpts`: which entries match, their order, their score and
+the cursor are the same.
 
 Both MCP search tools default to five results; callers can request up to 50 or
 paginate. This default also applies to Codemode's MCP calls, although their

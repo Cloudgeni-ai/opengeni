@@ -11,7 +11,7 @@ import {
   type KnowledgeContext,
 } from "../src";
 
-// Migration 2025: a searched entry returns up to `passages` matching excerpts.
+// Migration 2029: a searched entry returns up to `passages` matching excerpts.
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 beforeAll(async () => {
@@ -37,7 +37,30 @@ const PASSAGES = [
   { text: "The office is closed on public holidays.", embedding: [0.1, 0.995, 0] },
 ];
 
-async function indexedSource() {
+type Chunk = {
+  field?: "content" | "title";
+  start: number;
+  end: number;
+  text: string;
+  embedding: number[];
+};
+
+function contiguous(passages: readonly { text: string; embedding: number[] }[]): Chunk[] {
+  let start = 0;
+  return passages.map((passage) => {
+    const chunk = { start, end: start + passage.text.length, ...passage };
+    start = chunk.end;
+    return chunk;
+  });
+}
+
+async function indexedSource(
+  source: { title: string; content: string; chunks: Chunk[] } = {
+    title: "Supplier agreement",
+    content: PASSAGES.map((passage) => passage.text).join(""),
+    chunks: contiguous(PASSAGES),
+  },
+) {
   const accountId = crypto.randomUUID();
   const workspaceId = crypto.randomUUID();
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Knowledge passages')`;
@@ -54,13 +77,13 @@ async function indexedSource() {
       review: true,
     },
   };
-  const content = PASSAGES.map((passage) => passage.text).join("");
+  const { content } = source;
   const saved = await saveKnowledgeEntry(client.db, context, {
     operationId: crypto.randomUUID(),
     entryId: crypto.randomUUID(),
     expectedVersion: 0,
     scope: "personal",
-    entry: { kind: "fact", title: "Supplier agreement", content },
+    entry: { kind: "fact", title: source.title, content },
   });
   const other = await saveKnowledgeEntry(client.db, context, {
     operationId: crypto.randomUUID(),
@@ -75,25 +98,13 @@ async function indexedSource() {
     limit: 20,
   });
   const claim = claims.find((item) => item.revisionId === saved.revisionId)!;
-  let start = 0;
   await appendKnowledgeIndexChunks(
     client.db,
     claim,
     0,
-    PASSAGES.map((passage, index) => {
-      const chunk = {
-        index,
-        field: "content" as const,
-        start,
-        end: start + passage.text.length,
-        text: passage.text,
-        embedding: passage.embedding,
-      };
-      start = chunk.end;
-      return chunk;
-    }),
+    source.chunks.map((chunk, index) => ({ index, field: "content" as const, ...chunk })),
   );
-  await completeKnowledgeIndexJob(client.db, claim, PASSAGES.length);
+  await completeKnowledgeIndexJob(client.db, claim, source.chunks.length);
   const otherClaim = claims.find((item) => item.revisionId === other.revisionId)!;
   await appendKnowledgeIndexChunks(client.db, otherClaim, 0, [
     {
@@ -111,6 +122,8 @@ async function indexedSource() {
 
 const texts = (entry: { excerpts: { text: string }[] }) =>
   entry.excerpts.map((excerpt) => excerpt.text);
+const starts = (entry: { excerpts: { field: string; start: number }[] }) =>
+  entry.excerpts.map((excerpt) => `${excerpt.field}:${excerpt.start}`);
 
 test("a search returns one passage unless more are asked for, without changing the ranking", async () => {
   const f = await indexedSource();
@@ -177,4 +190,79 @@ test("more passages than the limit are refused before the read", async () => {
   await expect(
     listKnowledgeEntries(client.db, f.context, { query: "renewal" }, QUERY, { passages: 4 }),
   ).rejects.toBeDefined();
+}, 180_000);
+
+test("a chunk that overlaps a chosen passage does not use up a place", async () => {
+  // Index chunks are 1,200 characters with 160 of overlap. The two neighbours
+  // of the best chunk rank next and share text with it; the distinct passages
+  // further on must still be reported.
+  const content = Array.from({ length: 2_700 }, (_, index) => `w${index % 97} clause. `)
+    .join("")
+    .slice(0, 32_400);
+  const chunk = (start: number, embedding: number[]): Chunk => ({
+    start,
+    end: start + 1_200,
+    text: content.slice(start, start + 1_200),
+    embedding,
+  });
+  const f = await indexedSource({
+    title: "Framework agreement",
+    content,
+    chunks: [
+      chunk(0, [0.9, 0.436, 0]),
+      chunk(1_040, [1, 0, 0]),
+      chunk(2_080, [0.8, 0.6, 0]),
+      chunk(10_000, [0.3, 0.954, 0]),
+      chunk(31_200, [0.6, 0.8, 0]),
+    ],
+  });
+  const request = { query: "indemnity", mode: "vector" as const, limit: 1 };
+  const read = async (passages?: number) =>
+    (await listKnowledgeEntries(client.db, f.context, request, QUERY, passages ? { passages } : {}))
+      .entries[0]!;
+  expect(starts(await read())).toEqual(["content:1040"]);
+  expect(starts(await read(2))).toEqual(["content:1040", "content:31200"]);
+  const three = await read(KNOWLEDGE_SEARCH_MAX_PASSAGES);
+  expect(starts(three)).toEqual(["content:1040", "content:31200", "content:10000"]);
+  expect(three.score).toBe((await read()).score);
+}, 180_000);
+
+test("the title is listed only when no passage of the text matches", async () => {
+  const passages = [
+    { text: "The notice period is ninety days. ", embedding: [0.8, 0.6, 0] },
+    { text: "Fees are reviewed once a year.", embedding: [0.6, 0.8, 0] },
+  ];
+  const title = "Supplier agreement";
+  const f = await indexedSource({
+    title,
+    content: passages.map((passage) => passage.text).join(""),
+    chunks: [
+      { field: "title", start: 0, end: title.length, text: title, embedding: [1, 0, 0] },
+      ...contiguous(passages),
+    ],
+  });
+  const read = async (
+    request: { query: string; mode: "hybrid" | "keyword" },
+    passageCount?: number,
+  ) =>
+    (
+      await listKnowledgeEntries(
+        client.db,
+        f.context,
+        { ...request, limit: 5 },
+        request.mode === "keyword" ? undefined : QUERY,
+        passageCount ? { passages: passageCount } : {},
+      )
+    ).entries.find((entry) => entry.id === f.entryId)!;
+  // One excerpt: the best chunk, which is the title, exactly as before.
+  const hybrid = { query: "supplier", mode: "hybrid" as const };
+  expect(starts(await read(hybrid))).toEqual(["title:0"]);
+  // Several: the passages of the text, which is what a reader can open.
+  expect(starts(await read(hybrid, KNOWLEDGE_SEARCH_MAX_PASSAGES))).toEqual([
+    "content:0",
+    `content:${passages[0]!.text.length}`,
+  ]);
+  // Only the title holds the word and nothing is close enough: the title.
+  const keyword = { query: "supplier", mode: "keyword" as const };
+  expect(starts(await read(keyword, KNOWLEDGE_SEARCH_MAX_PASSAGES))).toEqual(["title:0"]);
 }, 180_000);

@@ -104,10 +104,98 @@ describe("finding passages inside an entry", () => {
     const text = `${filler("termination", 3_000)} ${filler("zz", 5_000)} ${together} ${filler("qq", 5_000)} notice board`;
     const found = findKnowledgePassages(text, "termination notice period");
     expect(found.mode).toBe("terms");
-    // The place holding all three words comes first.
-    const best = found.matches[0]!;
-    expect(best.at).toBe(text.indexOf("period of notice"));
-    expect(best.snippet).toContain("notice for termination");
+    // Only the place holding all three words is listed, without the stray
+    // earlier "termination"s and the later lone "notice".
+    expect(found.terms).toEqual({ matched: 3, of: 3 });
+    expect(found.matches.map((match) => match.at)).toEqual([text.indexOf("period of notice")]);
+    expect(found.matches[0]!.snippet).toContain("notice for termination");
+    expect(found.more).toBe(false);
+  });
+
+  test("the strongest passage is found even when it lacks the rarest word", () => {
+    // "supplier" occurs once, in a directory; the other three words occur
+    // together in two later clauses.
+    const first = "Renewal requires a notice period of ninety days.";
+    const second = "The notice period before renewal is sixty days.";
+    const text = `Supplier directory. ${filler("zz", 4_000)} ${first} ${filler("qq", 4_000)} ${second} ${filler("yy", 2_000)}`;
+    const found = findKnowledgePassages(text, "supplier renewal notice period");
+    expect(found.mode).toBe("terms");
+    expect(found.terms).toEqual({ matched: 3, of: 4 });
+    expect(found.matches.map((match) => match.at)).toEqual([
+      text.indexOf("Renewal requires"),
+      text.indexOf("notice period before renewal"),
+    ]);
+    expect(found.more).toBe(false);
+    // The page opens at the clause, not at the directory.
+    const read = readKnowledgeContent(text, { find: "supplier renewal notice period" });
+    expect(read.contentRange.start).toBe(text.indexOf("Renewal requires") - 200);
+  });
+
+  test("words that occur only apart match nothing", () => {
+    const text = `renewal ${filler("zz", 2_000)} notice ${filler("qq", 2_000)} period`;
+    expect(findKnowledgePassages(text, "renewal notice period")).toEqual({
+      mode: "none",
+      matches: [],
+      more: false,
+    });
+  });
+
+  test("continuing past the listed term matches skips nothing that more promised", () => {
+    const strong = (index: number) =>
+      `Clause ${String(index).padStart(2, "0")}: renewal notice period. `;
+    const gap = filler("zz", 1_000);
+    // An earlier, weaker passage (two of the words), then twelve strong ones.
+    const text = `renewal notice only. ${gap}${Array.from({ length: 12 }, (_, index) => `${strong(index)}${gap}`).join("")}`;
+    const at = (index: number) => text.indexOf(strong(index)) + "Clause NN: ".length;
+    const found = findKnowledgePassages(text, "period renewal notice");
+    expect(found.terms).toEqual({ matched: 3, of: 3 });
+    expect(found.matches.map((match) => match.at)).toEqual(
+      Array.from({ length: 10 }, (_, index) => at(index)),
+    );
+    expect(found.more).toBe(true);
+    // Everything `more` promised lies after the last listed match. The weaker
+    // earlier passage was never part of the list, so nothing is left behind.
+    const rest = findKnowledgePassages(text, "period renewal notice", found.matches.at(-1)!.at + 1);
+    expect(rest.matches.map((match) => match.at)).toEqual([at(10), at(11)]);
+    expect(rest.more).toBe(false);
+  });
+
+  test("more than ten term matches page through without a loss or a repeat", () => {
+    const strong = (index: number) =>
+      `Clause ${String(index).padStart(2, "0")}: renewal notice period. `;
+    const gap = filler("zz", 1_000);
+    const text = Array.from({ length: 23 }, (_, index) => `${strong(index)}${gap}`).join("");
+    const expected = Array.from(
+      { length: 23 },
+      (_, index) => text.indexOf(strong(index)) + "Clause NN: ".length,
+    );
+    const listed: number[] = [];
+    let offset = 0;
+    for (let pages = 0; pages < 5; pages += 1) {
+      const found = findKnowledgePassages(text, "period renewal notice", offset);
+      expect(found.terms).toEqual({ matched: 3, of: 3 });
+      listed.push(...found.matches.map((match) => match.at));
+      if (!found.more) break;
+      offset = found.matches.at(-1)!.at + 1;
+    }
+    expect(listed).toEqual(expected);
+  });
+
+  test("a match is never reported before the offset, also inside a surrogate pair", () => {
+    const text = Array.from({ length: 11 }, () => "🚀").join(" ");
+    const first = findKnowledgePassages(text, "🚀");
+    expect(first.matches).toHaveLength(10);
+    expect(first.more).toBe(true);
+    const tenth = first.matches.at(-1)!.at;
+    // One UTF-16 unit on is the middle of the tenth rocket.
+    const rest = findKnowledgePassages(text, "🚀", tenth + 1);
+    expect(rest.matches.map((match) => match.at)).toEqual([tenth + 3]);
+    expect(rest.more).toBe(false);
+    // The same bound for words: 𠀀𠀁 is two letters outside the basic plane.
+    const text2 = `𠀀𠀁 notice ${filler("zz", 2_000)} 𠀀𠀁 notice`;
+    const terms = findKnowledgePassages(text2, "notice 𠀀𠀁", 1);
+    expect(terms.mode).toBe("terms");
+    expect(terms.matches.map((match) => match.at)).toEqual([text2.lastIndexOf("𠀀𠀁")]);
   });
 
   test("a single word that is absent matches nothing", () => {
