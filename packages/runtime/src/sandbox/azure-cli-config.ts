@@ -362,8 +362,10 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
  *   own Azure CLI sign-in there is never touched.
  * - `$HOME/.azure` is a real directory, and not the directory the box's
  *   environment selected on purpose.
- * - Its service principal store names the service principal this hook signs
- *   in with, which is how the platform's own sign-in is recognized.
+ * - Its service principal store has an entry with both the service principal
+ *   and the tenant this hook signs in with, which is how the platform's own
+ *   sign-in is recognized. The same application signed in to another tenant
+ *   is someone else's sign-in and stays.
  * - None of its sign-in files was written in the last
  *   LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES, so a worker of the earlier release
  *   that is still using the sign-in keeps it; a later turn removes it.
@@ -378,7 +380,23 @@ function legacyWorkspaceSignInCleanupLines(): string[] {
     names.map((name) => `"$azure_legacy_dir/${name}"`).join(" ");
   const notRemoved = `{ echo "Could not remove the earlier Azure CLI sign-in from $azure_legacy_dir; it is still in the workspace" >&2; exit ${AZURE_CLI_SIGN_IN_REFUSAL.earlierSignInNotRemoved}; }`;
   const names = AZURE_CLI_SIGN_IN_FILES.map((name) => `-name ${shellQuote(name)}`).join(" -o ");
+  // One JSON object (the stores hold flat ones) with both fields, in either
+  // order. `$2` and `$3` are the store's names for the two fields.
+  const field = (key: string, value: string) =>
+    String.raw`\"${key}\"[[:space:]]*:[[:space:]]*\"${value}\"`;
+  const object = (first: string, second: string) =>
+    String.raw`\{[^{}]*${first}[^{}]*${second}[^{}]*\}`;
+  const servicePrincipal = field("$2", "$CLIENT_ID");
+  const tenant = field("$3", "$TENANT_ID");
+  const entry = `${object(servicePrincipal, tenant)}|${object(tenant, servicePrincipal)}`;
   return [
+    // Whether a store ($1) has an entry for this service principal in this
+    // tenant. IDs with characters that would change the pattern match nothing.
+    "azure_store_names_sign_in() {",
+    '  case "$CLIENT_ID$TENANT_ID" in *[!A-Za-z0-9._-]*) return 1 ;; esac',
+    '  [ -f "$1" ] || return 1',
+    `  tr -d '\\n\\r' < "$1" 2>/dev/null | grep -Eqi -- "${entry}"`,
+    "}",
     "azure_home_is_workspace=0",
     'if [ "$(cd -P "$HOME" >/dev/null 2>&1 && pwd -P)" = "$(pwd -P)" ]; then azure_home_is_workspace=1; fi',
     'azure_legacy_dir="$HOME/.azure"',
@@ -386,7 +404,7 @@ function legacyWorkspaceSignInCleanupLines(): string[] {
     // writes the path (a trailing slash, a relative path, a link).
     "azure_selected_legacy=0",
     'if [ -n "${AZURE_CONFIG_DIR:-}" ] && [ -d "$AZURE_CONFIG_DIR" ] && [ "$(cd -P "$AZURE_CONFIG_DIR" >/dev/null 2>&1 && pwd -P)" = "$(cd -P "$azure_legacy_dir" >/dev/null 2>&1 && pwd -P)" ]; then azure_selected_legacy=1; fi',
-    'if [ "$azure_home_is_workspace" = 1 ] && [ "$azure_selected_legacy" != 1 ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && { grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/service_principal_entries.json" 2>/dev/null || grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/accessTokens.json" 2>/dev/null; }; then',
+    'if [ "$azure_home_is_workspace" = 1 ] && [ "$azure_selected_legacy" != 1 ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && { azure_store_names_sign_in "$azure_legacy_dir/service_principal_entries.json" client_id tenant || azure_store_names_sign_in "$azure_legacy_dir/accessTokens.json" servicePrincipalId servicePrincipalTenant; }; then',
     // A `find` that fails prints nothing, and the files are then removed.
     `  if [ -z "$(find "$azure_legacy_dir" -maxdepth 1 -type f \\( ${names} \\) -mmin -${LEGACY_SIGN_IN_MINIMUM_AGE_MINUTES} 2>/dev/null)" ]; then`,
     // A failure here leaves the secret in the workspace and its archives, so

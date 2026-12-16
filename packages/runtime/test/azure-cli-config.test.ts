@@ -399,6 +399,7 @@ describe("Azure CLI sign-in directory", () => {
         "chmod",
         "cat",
         "grep",
+        "tr",
         "find",
         "rm",
         "pwd",
@@ -413,6 +414,49 @@ describe("Azure CLI sign-in directory", () => {
       const result = run(loginCommand(), { env: { PATH: tools } });
       expect(result.status).toBe(127);
       expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(false);
+    });
+
+    test("leaves the same application's sign-in to another tenant alone", () => {
+      // The store keeps entries by service principal and tenant. Another
+      // tenant's entry is not the sign-in this deployment made.
+      const legacy = writeLegacySignIn();
+      const otherTenant = "22222222-2222-4222-8222-222222222222";
+      writeFileSync(
+        join(legacy, "service_principal_entries.json"),
+        JSON.stringify([{ client_id: CLIENT_ID, tenant: otherTenant, client_secret: "theirs" }]),
+      );
+      // The deployment's tenant in another service principal's entry proves nothing.
+      writeFileSync(
+        join(legacy, "accessTokens.json"),
+        JSON.stringify([
+          { servicePrincipalId: CLIENT_ID, servicePrincipalTenant: otherTenant },
+          { servicePrincipalId: "someone-else", servicePrincipalTenant: TENANT_ID },
+        ]),
+      );
+      backdate(legacy);
+      expect(run(loginCommand()).status).toBe(0);
+      for (const name of LEGACY_SIGN_IN_FILES) {
+        expect(existsSync(join(legacy, name))).toBe(true);
+      }
+    });
+
+    test("recognizes its sign-in in a store written over several lines", () => {
+      const legacy = writeLegacySignIn();
+      writeFileSync(
+        join(legacy, "service_principal_entries.json"),
+        JSON.stringify(
+          [
+            { client_id: "someone-else", tenant: TENANT_ID, client_secret: "theirs" },
+            { tenant: TENANT_ID.toUpperCase(), client_secret: FAKE_SECRET, client_id: CLIENT_ID },
+          ],
+          null,
+          4,
+        ),
+      );
+      backdate(legacy);
+      expect(run(loginCommand()).status).toBe(0);
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(false);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(false);
     });
 
     test("leaves a sign-in with a different service principal alone", () => {
@@ -564,7 +608,13 @@ describe("Azure CLI sign-in directory", () => {
       rmSync(join(legacy, "service_principal_entries.json"));
       writeFileSync(
         join(legacy, "accessTokens.json"),
-        JSON.stringify([{ servicePrincipalId: CLIENT_ID, accessToken: FAKE_SECRET }]),
+        JSON.stringify([
+          {
+            servicePrincipalId: CLIENT_ID,
+            servicePrincipalTenant: TENANT_ID,
+            accessToken: FAKE_SECRET,
+          },
+        ]),
       );
       backdate(legacy);
       expect(run(loginCommand()).status).toBe(0);

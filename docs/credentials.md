@@ -846,7 +846,13 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
   sets it for its own sign-in. Every command Opengeni runs for the agent
   selects the directory when the hook created it on that box, and the hook
   installs the same line in `/etc/profile.d` for login shells such as a
-  person's terminal. `az`, and tools that call it (Terraform's Azure CLI
+  person's terminal. It can do that only where it may write `/etc/profile.d`,
+  which needs root, as the Git CLI wrapper's line does. In a sandbox whose
+  commands run as another user, a login shell does not get the line: `az` in
+  a person's terminal is then not signed in, and signing in there by hand
+  would save the sign-in in the workspace. Run
+  `export AZURE_CONFIG_DIR=/tmp/opengeni-azure-cli` in that terminal instead.
+  `az`, and tools that call it (Terraform's Azure CLI
   authentication, the Azure SDKs' CLI credential), then use the hook's
   sign-in. An `AZURE_CONFIG_DIR` that is already set wins: in the box's
   environment through `OPENGENI_SANDBOX_ENV_ALLOWLIST` (the hook then signs in
@@ -890,7 +896,8 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
 Releases before this change signed in under `.azure` in the workspace, and
 that copy was saved with the workspace. At the start of a turn the hook removes
 it when the home directory is the workspace and the service principal store
-there names the service principal the deployment signs in with (in
+there has an entry for both the service principal and the tenant the
+deployment signs in with (in
 `service_principal_entries.json`, or `accessTokens.json` from Azure CLI
 releases before 2.30): it deletes the CLI's sign-in files in that directory
 (`service_principal_entries.json`, `accessTokens.json`,
