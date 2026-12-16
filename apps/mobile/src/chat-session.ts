@@ -1,4 +1,4 @@
-import { resolveWorkspaceBusySend } from "@opengeni/contracts";
+import { resolveWorkspaceBusySend } from "@opengeni/contracts/workspace-busy-send";
 import { useOpenGeniNativeSession } from "@opengeni/react-native";
 import { useAccount } from "@/account";
 
