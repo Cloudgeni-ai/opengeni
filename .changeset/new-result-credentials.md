@@ -6,4 +6,4 @@
 "@opengeni/api-router": patch
 ---
 
-New tool results mask passwords in supported database URLs, complete unencrypted PEM private keys and checksummed classic GitHub tokens. OpenAPI results mask echoes of the request's connection credentials. Existing history and the stored command output rollout setting are unchanged.
+New tool results mask passwords in supported database URLs, complete unencrypted PEM private keys and checksummed classic GitHub tokens. OpenAPI text and JSON results, including errors and results returned to Codemode, replace literal echoes of the connector's injected credentials with a marker. Other program values and explicit `secret_get` reads are unchanged. Existing history and the stored command output rollout setting are unchanged.

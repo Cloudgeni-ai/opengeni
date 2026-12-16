@@ -194,6 +194,30 @@ test("stored command output hides the session's values, also across a part bound
   expect(await storedChunks(otherIdentity.commandId, other.sessionId)).toEqual([VALUE]);
 });
 
+test("a retry after rotation recognizes a continuation across the stored part boundary", async () => {
+  const scope = await newSession();
+  await recordSessionSecretRedactions(client.db, scope, entries());
+  const frame = {
+    ...(await command(scope)),
+    chunkId: "op-frame:1",
+    stream: "stdout" as const,
+    chunk: `${"x".repeat(16_384 - 10)}${VALUE}tail`,
+  };
+  await appendSessionCommandOutput(client.db, frame);
+  configureSecretRedactionKey("rotated-environments-key");
+  try {
+    expect(await appendSessionCommandOutput(client.db, frame)).toEqual([]);
+    await expect(
+      appendSessionCommandOutput(client.db, {
+        ...frame,
+        chunk: frame.chunk + "!",
+      }),
+    ).rejects.toThrow("retry changed the captured chunk");
+  } finally {
+    configureSecretRedactionKey("test-environments-key");
+  }
+});
+
 test("a retry after the session learned a value accepts the copy stored before", async () => {
   const scope = await newSession();
   const identity = await command(scope);

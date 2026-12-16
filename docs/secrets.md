@@ -575,7 +575,11 @@ error (an Error is redacted in place, a thrown string or object is replaced
 by a redacted copy), and finished background command results delivered with
 a tool result. A Codemode program's own tool calls get real results, so a
 program can copy a value it is allowed to use from one tool to another (rule
-4 below); what the program prints reaches the model only through its
+4 below). The OpenAPI filter above also applies to Codemode: permission to
+use a connection does not grant access to its injected authentication
+material. A program relying on that exact echo receives the marker instead.
+Other program values, response status, media type and binary transport
+envelopes are unchanged. What the program prints reaches the model through its
 command's output, which is redacted like any other (a reference such a call
 resolved elsewhere makes the next result read the stored entries again; so
 does a reference the attempt resolved only before the call started, since

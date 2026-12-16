@@ -291,6 +291,17 @@ describe("attempt secret output redaction", () => {
     expect(redaction.redactKnown(output)).toContain("[redacted secret: database password]");
   });
 
+  test("a retained result keeps its original bytes when a saved value is learned later", async () => {
+    const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
+    const result = await redaction.redact({ text: STORED_VALUE }, call({}));
+    redaction.redactor.add(storedEntries());
+    const transform = withRetainedResultRedaction(redaction, {}).retainedResultTransform!;
+    expect(transform(result, "c1")).toBe(result);
+    expect(transform({ ...result }, "c2")).toEqual({
+      text: "[redacted secret: Stored/password]",
+    });
+  });
+
   test("retained MCP results are redacted except explicit plaintext reads", () => {
     const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
     redaction.redactor.add(storedEntries());

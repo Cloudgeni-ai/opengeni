@@ -850,16 +850,43 @@ export class SecretOutputRedactor {
     return copy ?? value;
   }
 
-  /** A value nested too deep to walk: its JSON text, redacted, when that holds a match. */
+  /** Walk a deep JSON subtree iteratively. Never replace an object with its serialized text. */
   private redactAsJson(value: object): unknown {
-    try {
-      const json = JSON.stringify(value);
-      if (typeof json !== "string") return value;
-      const redacted = this.redactText(json);
-      return redacted === json ? value : redacted;
-    } catch {
-      return value;
+    type RecordValue = Record<string, unknown>;
+    const copies = new WeakMap<object, RecordValue>();
+    const pending: RecordValue[] = [];
+    const copy = (source: object) => {
+      const seen = copies.get(source);
+      if (seen) return seen;
+      const target = (Array.isArray(source) ? source.slice() : { ...source }) as RecordValue;
+      copies.set(source, target);
+      pending.push(target);
+      return target;
+    };
+    const root = copy(value);
+    let changed = false;
+    while (pending.length) {
+      const record = pending.pop()!;
+      const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
+      for (const [field, child] of Object.entries(record)) {
+        if (binary && BINARY_FIELDS.has(field) && isBinaryData(child)) continue;
+        if (typeof child === "string") {
+          const next = this.redactValue(child, 0);
+          if (next !== child) {
+            record[field] = next;
+            changed = true;
+          }
+        } else if (
+          child &&
+          typeof child === "object" &&
+          !ArrayBuffer.isView(child) &&
+          !(child instanceof ArrayBuffer)
+        ) {
+          record[field] = copy(child);
+        }
+      }
     }
+    return changed ? root : value;
   }
 
   /**

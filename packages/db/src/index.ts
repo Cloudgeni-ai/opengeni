@@ -14,6 +14,9 @@ export {
   sessionInputWaitReason,
 } from "./session-input-wait-reason";
 import { sessionInputWaitFacts } from "./session-input-wait-reason";
+import { SecretOutputRedactor, SecretRedactionKey } from "@opengeni/vaults";
+// No session entries: only complete formats in the newly created summary.
+const commandSummaryFormats = new SecretOutputRedactor(new SecretRedactionKey(null));
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
@@ -104288,7 +104291,9 @@ function backgroundCommandTerminalMutation(input: {
         : command.state === "exited" && command.exitCode === 0 && !command.failure
           ? "success"
           : "failure";
-      const commandLabel = command.commandPreview || "Background command";
+      const commandLabel = commandSummaryFormats.redactText(
+        command.commandPreview || "Background command",
+      );
       const idleMinutes = input.idleContainmentMinutes;
       const summary = command.failure
         ? `${commandLabel}: output delivery failed (${command.failure.code}); process exit code ${command.exitCode ?? "unknown"} is not a successful command result.`

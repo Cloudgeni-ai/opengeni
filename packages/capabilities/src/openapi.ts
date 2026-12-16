@@ -673,7 +673,7 @@ function hideCredentialEchoes(result: Record<string, unknown>, values: Set<strin
     let start = 0,
       output = "";
     for (const match of text.matchAll(
-      /\{\{secret:[^{}\r\n]+\}\}|\[redacted(?: secret)?: [^\]\r\n]{1,200}\]/gu,
+      /\{\{secret(?:file)?:[^{}\r\n]+\}\}|\[redacted(?: secret)?: [^\]\r\n]{1,200}\]/gu,
     )) {
       output += maskLiteral(text.slice(start, match.index)) + match[0];
       start = match.index + match[0].length;
@@ -684,7 +684,6 @@ function hideCredentialEchoes(result: Record<string, unknown>, values: Set<strin
   // The bytes are an opaque transport encoding, not provider text.
   const type = result.contentType as string;
   const json = type === "application/json" || type.endsWith("+json");
-  result.contentType = mask(type);
   if (typeof result.data === "string") result.data = mask(result.data);
   if (!json || !result.data || typeof result.data !== "object") return;
   const pending = [result.data as Record<string, unknown>];

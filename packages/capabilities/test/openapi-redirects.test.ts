@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { compileOpenApiRevision, directIntegrationTransport, invokeOpenApiOperation } from "../src";
+import {
+  compileOpenApiRevision,
+  createOpenApiMcpServer,
+  directIntegrationTransport,
+  invokeOpenApiOperation,
+} from "../src";
 import { MAX_INLINE_BINARY_BYTES } from "../src/http";
 import { MAX_INTEGRATION_REDIRECTS } from "../src/openapi";
 
@@ -112,9 +117,37 @@ test("only this request's credential echoes are hidden on success and provider e
   }
 });
 
+test("the program-facing MCP response hides only injected authentication, not other values or metadata", async () => {
+  const server = createOpenApiMcpServer({
+    revision,
+    authority,
+    credentialResolver: {
+      resolve: async () => ({
+        audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+        placements: [
+          { carrier: "header", name: "Authorization", prefix: "Bearer ", value: "json" },
+        ],
+      }),
+    },
+    transport: directIntegrationTransport(async () =>
+      Response.json({ auth: "Bearer json", token: "business-value", enabled: true }),
+    ),
+  });
+  const result = await server.callTool("items_getcontent", { path: { id: "abc" } });
+  const expected = {
+    ok: true,
+    status: 200,
+    contentType: "application/json",
+    data: { auth: "Bearer [redacted secret: connection]", token: "business-value", enabled: true },
+  };
+  expect(result.structuredContent).toEqual(expected);
+  expect(result[0]).toEqual({ type: "text", text: JSON.stringify(expected) });
+});
+
 test("literal matching preserves references, escaped references, markers and binary envelopes", async () => {
   const ref = ["{{", "secret:Test/value}}"].join("");
-  const text = `${ref} \\${ref} [redacted secret: Test/value] [redacted: secret:Test/value]`;
+  const file = ["{{", "secretfile:Test/secret}}"].join("");
+  const text = `${ref} \\${ref} ${file} \\${file} [redacted secret: Test/value] [redacted: secret:Test/value]`;
   const { invocation } = invoke(
     "items_getcontent",
     () => new Response(`${text} Bearer secret`, { status: 422 }),

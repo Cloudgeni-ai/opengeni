@@ -68,6 +68,11 @@ describe("secret output redaction", () => {
     expect(r.redactText(String.raw`postgres:\/\/u:foo@bar@db.local`)).toBe(
       String.raw`postgres:\/\/u:[redacted secret: database password]@db.local`,
     );
+    for (const password of ["a,b", "a;b", "a'b"]) {
+      expect(r.redactText(`postgres://u:${password}@localhost`)).toBe(
+        "postgres://u:[redacted secret: database password]@localhost",
+      );
+    }
   });
 
   test("a database authority ends before a neighbouring CSV field or email", () => {
@@ -77,6 +82,8 @@ describe("secret output redaction", () => {
       ",ops@company.test",
       ";ops@company.test",
       "|ops@company.test",
+      "&owner=me@company.test",
+      "?owner=me@company.test",
     ]) {
       expect(r.redactText(`redis://u:demo-123@localhost:6379${tail}`)).toBe(
         `redis://u:[redacted secret: database password]@localhost:6379${tail}`,
@@ -107,6 +114,11 @@ describe("secret output redaction", () => {
       "{{password}}",
       "<password>",
       "YOUR_PASSWORD",
+      "%s",
+      "%(password)s",
+      "%DB_PASSWORD%",
+      "[PASSWORD]",
+      "REPLACE_ME",
       "password",
       "****",
       "xxxxx",
@@ -131,7 +143,7 @@ describe("secret output redaction", () => {
       JSON.stringify({ pem: "[redacted secret: private key]" }),
     );
     expect(r.redactText(`tool_${token} ${token}_id`)).toBe(`tool_${token} ${token}_id`);
-    const refs = `${OPEN}secret:${token}/value}} [redacted secret: ${token}/value]`;
+    const refs = `${OPEN}secret:${token}/value}} ${OPEN}secretfile:${token}/value}} [redacted secret: ${token}/value]`;
     expect(r.redactText(refs)).toBe(refs);
   });
   test("replaces exact values with a marker that names the item", () => {
@@ -500,7 +512,9 @@ describe("secret output redaction", () => {
     expect(redactor.redact(date)).toBe(date);
     let deep: unknown = { value: SECRET };
     for (let level = 0; level < 300; level += 1) deep = { next: deep };
-    expect(JSON.stringify(redactor.redact(deep))).not.toContain(SECRET);
+    expect(JSON.stringify(redactor.redact(deep))).toBe(
+      JSON.stringify(deep).replace(SECRET, MARKER),
+    );
   });
 
   test("matches base64 wrapped at 64 characters", () => {

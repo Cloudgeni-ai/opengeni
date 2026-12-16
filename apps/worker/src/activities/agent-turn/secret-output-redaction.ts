@@ -42,6 +42,9 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
   readonly redactor: SecretOutputRedactor;
   /** Calls of the explicit plaintext read (`secret_get`), whose results stay as they are. */
   readonly plaintextCallIds = new Set<string>();
+  // The SDK may retain this same result object for the timeline, or supply
+  // a distinct out-of-band payload. Only the latter needs a fresh pass.
+  private readonly processed = new WeakSet<object>();
   private stored: Promise<void> | null = null;
   /** Counts this attempt's resolutions, so each call knows which came after it started. */
   private resolveSeq = 0;
@@ -186,7 +189,9 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
 
   async redact<T>(value: T, call: ToolOutputSecretRedactionCall): Promise<T> {
     await this.prepare(call);
-    return this.redactor.redact(value);
+    const result = this.redactor.redact(value);
+    if (result && typeof result === "object") this.processed.add(result);
+    return result;
   }
 
   async redactError(error: unknown, call: ToolOutputSecretRedactionCall): Promise<unknown> {
@@ -230,6 +235,7 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
 
   /** Redacts with what is already known, without reading stored entries. */
   redactKnown<T>(value: T): T {
+    if (value && typeof value === "object" && this.processed.has(value)) return value;
     return this.redactor.redact(value);
   }
 }

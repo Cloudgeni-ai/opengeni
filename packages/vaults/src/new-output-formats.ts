@@ -4,13 +4,13 @@ import type { SecretRedactionSpan } from "./output-redaction";
 // Authority only. Do not parse and reserialize the URL: that changes escapes,
 // query ordering, and sometimes the text surrounding a URL in a tool result.
 const database =
-  /(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?):(?:\\?\/){2}[^:@\s/\\?#"'<>`,;|]{0,256}:([^\s/\\?#"'<>`,;|]{1,2048})@([\w.-]+|\[[a-f\d:]+\])/giu;
+  /(?<![\w+.-])(?:postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?):(?:\\?\/){2}[^:@\s/\\?#"'<>`,;|]{0,256}:([^@\s/\\?#"<>`|]{1,2048}(?:@[\w.-]+)*)@([\w.-]+|\[[a-f\d:]+\])/giu;
 const standIn =
-  /^(?:\$\{?[\w]+\}?|\{[^}]*\}|\*+|x+|\.{3}|…|(?:your[-_]?)?(?:pass(?:word)?|passwd|pwd|secret|token)(?:[-_]?here)?|change[-_]?me|redacted|example)$/iu;
+  /^(?:\$\{?[\w]+\}?|\{[^}]*\}|%(?:\(\w+\))?s|%\w+%|\[(?:password|passwd|pwd|secret|token)\]|\*+|x+|\.{3}|…|(?:your[-_]?)?(?:pass(?:word)?|passwd|pwd|secret|token)(?:[-_]?here)?|(?:change|replace)[-_]?me|redacted|example)$/iu;
 const exampleHost = /(?:^|\.)example(?:\.(?:org|net|com))?\.?$/iu;
 const base62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const github =
-  /\{\{secret:[^{}\r\n]*\}\}|\[redacted(?: secret)?: [^\]\r\n]{1,200}\]|(?<![\w.-])gh[pousr]_([A-Za-z0-9]{30})([A-Za-z0-9]{6})(?![\w-])/gu;
+  /\{\{secret(?:file)?:[^{}\r\n]*\}\}|\[redacted(?: secret)?: [^\]\r\n]{1,200}\]|(?<![\w.-])gh[pousr]_([A-Za-z0-9]{30})([A-Za-z0-9]{6})(?![\w-])/gu;
 const pem =
   /-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----((?:[A-Za-z0-9+/=\r\n]|\\[rn]){40,16384})-----END \1-----/gu;
 

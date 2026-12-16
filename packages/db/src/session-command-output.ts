@@ -348,8 +348,11 @@ function isStoredRedactionOf(
     return true;
   }
   // Markers that were already in the raw output are text, not redactions.
+  // With no readable entries (e.g. key rotation), a continuation can have
+  // no marker of its own. Preserve the previous no-entries replay check.
   if (
     redaction &&
+    redaction.redactor.size > 0 &&
     !redaction.redactor.foreignMarkers(stored).some((marker) => !part.raw.includes(marker))
   ) {
     return false;
