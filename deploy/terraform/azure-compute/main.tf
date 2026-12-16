@@ -107,7 +107,7 @@ resource "azurerm_linux_virtual_machine_scale_set" "hosts" {
     type         = "UserAssigned"
     identity_ids = [azurerm_user_assigned_identity.host.id]
   }
-  custom_data = base64gzip(var.ssh_public_key == "" ? "#!/bin/bash\nrm -f /home/azureuser/.ssh/authorized_keys\n${local.script}" : local.script)
+  custom_data = base64gzip(var.ssh_public_key == "" ? "#!/bin/bash\nrm -f ~azureuser/.ssh/authorized_keys\n${local.script}" : local.script)
   source_image_reference {
     publisher = "Canonical"
     offer     = "ubuntu-24_04-lts"
