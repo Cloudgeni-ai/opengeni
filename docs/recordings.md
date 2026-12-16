@@ -1432,6 +1432,29 @@ meeting-summary chat answers `not_allowed`. Deleting, re-transcribing,
 switching versions, the notepad, remembering voices and retention stay on the
 page.
 
+`meeting_update` also takes `corrections` for misheard words, with
+`transcriptVersion`, the version number `meeting_read` showed. Each correction
+names a line the way a reader sees it: `at`, the line's stamp such as `12:31`,
+`words` exactly as the line reads now (corrections included) and the
+`correction`. A line is a segment with words and the same speaker's segments
+after it, so a stamp also finds a line that a part boundary of `meeting_read`
+split. The words must occur exactly once across the lines starting in that
+second, and within one stored segment; the correction then changes that
+segment's text through the same per-segment edit as `PATCH …/segments`, so
+the speaker, the timing, the notes and every other segment stay as they were,
+and correcting the words back removes the correction. They apply to the
+current version only. Nothing is saved, and the call says why with the lines
+as they read now, when the current version is no longer `transcriptVersion`
+(`version_changed`), no line starts at `at` (`line_not_found`, with the lines
+near it), the words are not there, for example because someone corrected
+them since (`words_not_found`), are there more than once (`words_ambiguous`),
+run across two segments (`words_span_segments`, with the segments' texts as
+`parts`), or would leave a segment empty (`segment_emptied`). A call's
+corrections, name, sharing and speakers are saved together or not at all.
+Like the page's corrections, they are not carried into a version made by
+transcribing again, and they emit no event. `meeting_read` and
+`meetings_search` read corrected words.
+
 ### Mentions in the notes
 
 The `notes` may name the meeting's speakers and people with Markdown links of
