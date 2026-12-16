@@ -518,6 +518,61 @@ async fn oversized_wake_waits_for_fixed_owner_or_archive_destination() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_build_only_wakes_hosts_that_can_fit_the_guest() {
+    use compute_protocol::host::ImageId;
+    let (fleet, compute) = cold_fleet(8192, 4).await;
+    let images = &fleet.running.service.settings().images;
+    images.await_builds(["named"]);
+    let create = |image: &str, memory| {
+        fleet.post(
+            "/v1/sandboxes",
+            json!({"image":image,"vcpus":1,"memory_mib":memory}),
+        )
+    };
+    let (status, body) = tokio::time::timeout(Duration::from_secs(3), create("named", 12288))
+        .await
+        .expect("oversized create must not wait for an image");
+    assert_eq!(status, 503, "{body}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 0);
+    let build = async {
+        until(
+            Duration::from_secs(5),
+            "first build needs one VM",
+            async || compute.target_size.load(Ordering::SeqCst) == 1,
+        )
+        .await;
+        compute
+            .instances
+            .lock()
+            .unwrap()
+            .insert("hosts-build".into(), "RUNNING".into());
+        let host = fleet.host("hosts-build").await;
+        images.set("named", ImageId([7; 32]));
+        host
+    };
+    let ((status, body), _host) = tokio::join!(create("named", 4096), build);
+    assert_eq!(status, 201, "{body}");
+    let (fixed_fleet, fixed_compute) = cold_fleet(8192, 4).await;
+    let _fixed = fixed_fleet.host("fixed-large").await;
+    let fixed_images = &fixed_fleet.running.service.settings().images;
+    fixed_images.await_builds(["fixed-only"]);
+    let publish = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        fixed_images.set("fixed-only", ImageId([8; 32]));
+    };
+    let ((status, body), ()) = tokio::join!(
+        fixed_fleet.post(
+            "/v1/sandboxes",
+            json!({"image":"fixed-only","vcpus":1,"memory_mib":12288})
+        ),
+        publish
+    );
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(fixed_compute.target_size.load(Ordering::SeqCst), 0);
+}
+
 async fn cold_creates(building: bool) {
     let (fleet, compute) = cold_fleet(65536, 3).await;
     let fixed = FakeHost::start(

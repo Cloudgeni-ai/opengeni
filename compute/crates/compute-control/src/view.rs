@@ -720,6 +720,13 @@ impl View {
         hosts
     }
 
+    pub(crate) fn fits_memory(&self, memory_mib: u64) -> bool {
+        self.read()
+            .hosts
+            .values()
+            .any(|h| h.state == HostState::Live && h.info.memory_mib >= memory_mib)
+    }
+
     pub(crate) fn live_count(&self, prefix: &str) -> u32 {
         u32::try_from(
             self.read()

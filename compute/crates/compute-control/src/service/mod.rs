@@ -576,9 +576,7 @@ impl<S: Store> Service<S> {
         metadata: BTreeMap<String, String>,
         request: CreateGuard<'_>,
     ) -> Result<SandboxRow, Failure> {
-        let mut spec = spec;
-        let image = self.image_of(team, &mut spec).await?;
-        let (mut row, demand) = self.new_row(id, team, spec, image, metadata)?;
+        let (mut row, demand) = self.new_row(id, team, spec, metadata).await?;
         let id = row.id;
         let mut exclude = HashSet::new();
         let mut inserted = false;
@@ -686,12 +684,11 @@ impl<S: Store> Service<S> {
     }
 
     /// A new sandbox's row, not yet placed, and what it asks of a host.
-    fn new_row(
+    async fn new_row(
         &self,
         id: Id,
         team: &str,
         mut spec: Spec,
-        image: Option<ImageId>,
         metadata: BTreeMap<String, String>,
     ) -> Result<(SandboxRow, Demand), Failure> {
         spec.config.validate().map_err(Failure::Invalid)?;
@@ -714,7 +711,7 @@ impl<S: Store> Service<S> {
         }
         // The host boots the image the config names, fetching it by id;
         // a name the fleet does not know never boots something else.
-        spec.config.image = image;
+        spec.config.image = self.image_of(team, &mut spec).await?;
         let shape = shape_key(
             &spec.image,
             u32::from(spec.config.vcpus),

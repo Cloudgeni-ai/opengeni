@@ -287,7 +287,10 @@ impl<S: Store> Service<S> {
         team: &str,
         spec: &mut Spec,
     ) -> Result<Option<ImageId>, Failure> {
-        if let Some(image) = self.image_ready(&spec.image).await? {
+        if let Some(image) = self
+            .image_ready(&spec.image, spec.config.memory_request())
+            .await?
+        {
             return Ok(image);
         }
         if let Some(key) = spec.image.strip_prefix(TEMPLATE_PREFIX) {
@@ -312,8 +315,13 @@ impl<S: Store> Service<S> {
     /// # Errors
     ///
     /// [`Failure::Unavailable`], tried again, when the build outlasts the
-    /// wait.
-    pub async fn image_ready(&self, name: &str) -> Result<Option<Option<ImageId>>, Failure> {
+    /// wait. [`Failure::NoCapacity`] when neither the elastic shape nor
+    /// an existing host can run the guest needing the first build.
+    pub async fn image_ready(
+        &self,
+        name: &str,
+        memory_mib: u32,
+    ) -> Result<Option<Option<ImageId>>, Failure> {
         if let Some(image) = self.settings.image_named(name) {
             return Ok(Some(image));
         }
@@ -323,7 +331,16 @@ impl<S: Store> Service<S> {
             return Ok(self.settings.image_named(name));
         }
         tracing::info!(image = %name, "a create waits for its image's first build");
-        if let Some(wait) = self.settings.capacity_wait {
+        let memory = u64::from(memory_mib);
+        let can_grow = self
+            .settings
+            .capacity_group
+            .as_ref()
+            .is_some_and(|(_, size)| memory <= *size);
+        if self.settings.capacity_wait.is_some() && !can_grow && !self.view.fits_memory(memory) {
+            return Err(Failure::NoCapacity);
+        }
+        if let Some(wait) = self.settings.capacity_wait.filter(|_| can_grow) {
             // The first build itself needs a host. Do not wake an idle
             // group just because a deployment declared image sources.
             let end = tokio::time::Instant::now() + wait + self.settings.build_within;

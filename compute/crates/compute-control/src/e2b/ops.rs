@@ -112,7 +112,10 @@ pub async fn create<S: Store>(
     // it before the sandbox is recorded, so the wait never counts against
     // the create's deadline (`CREATE_WITHIN_MS`), which the host's create
     // and the init fill on their own.
-    front.service.image_ready(&template.image).await?;
+    let service = &front.service;
+    service
+        .image_ready(&template.image, template.memory_mib)
+        .await?;
     let id = new_id()?;
     let now = now_ms();
     let record = Record {
@@ -179,16 +182,8 @@ pub async fn create<S: Store>(
     };
     let metadata: BTreeMap<String, String> = body.metadata.unwrap_or_default();
     let started = async {
-        front
-            .service
-            .create_for(
-                id,
-                team,
-                spec,
-                metadata,
-                crate::service::CreateGuard::Lifecycle,
-            )
-            .await?;
+        let guard = crate::service::CreateGuard::Lifecycle;
+        service.create_for(id, team, spec, metadata, guard).await?;
         give_init(front, team, id, &init).await
     };
     if let Err(refused) = started.await {
