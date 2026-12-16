@@ -51,6 +51,7 @@ import {
   RecordingConflictError,
   RecordingForbiddenError,
   RecordingNotFoundError,
+  editRecordingNote,
   saveRecordingNote,
   updateRecording,
   updateRecordingSpeakers,
@@ -452,7 +453,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_read",
     {
       description:
-        'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. Its named is true when a person or a calendar event gave it its title, and false while its title is only a stand-in (the default, or one guessed from the app or from what was said). The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on. Images people added at a moment (screenshots and photos) show as lines like "[12:40] Image 2: screenshot of Safari, …"; pass images true to also get those pictures, each with the text of the window it shows. Link a meeting for the person as [its title](meeting:<id>).',
+        'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. Its named is true when a person or a calendar event gave it its title, and false while its title is only a stand-in (the default, or one guessed from the app or from what was said). The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long notes or a long notepad end with a mark saying how much is not shown; pass notesFrom or notepadFrom to read on from that character. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on. Images people added at a moment (screenshots and photos) show as lines like "[12:40] Image 2: screenshot of Safari, …"; pass images true to also get those pictures, each with the text of the window it shows. Link a meeting for the person as [its title](meeting:<id>).',
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         from: z
@@ -482,6 +483,20 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           .describe(
             `Also return the pictures of the images in what this call reads (at most ${MEETING_READ_IMAGE_LIMIT}), each with its window's text. A picture costs about 1,000 to 2,000 tokens.`,
           ),
+        notesFrom: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe(
+            "Read only the notes, from this character on (the number in their cut mark), with their revision.",
+          ),
+        notepadFrom: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("Read only the notepad, from this character on (the number in its cut mark)."),
       },
     },
     async (request) => {
@@ -502,6 +517,28 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return notVisible();
         throw error;
+      }
+      if (request.notesFrom !== undefined || request.notepadFrom !== undefined) {
+        const notes = await listRecordingNotes(deps.db, { ...who, recordingId: recording.id });
+        const written = notes.find((note) => note.kind === "notes");
+        const notepad = notes.find((note) => note.kind === "notepad");
+        return json({
+          ...(request.notesFrom !== undefined
+            ? {
+                notes: written
+                  ? {
+                      revision: written.revision,
+                      text: noteText(written, "notesFrom", request.notesFrom),
+                    }
+                  : { revision: 0, text: null },
+              }
+            : {}),
+          ...(request.notepadFrom !== undefined
+            ? {
+                notepad: notepad ? noteText(notepad, "notepadFrom", request.notepadFrom) : null,
+              }
+            : {}),
+        });
       }
       // Details come with the first part only; later parts carry just lines.
       const first = cursor === undefined;
@@ -648,14 +685,39 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_notes_save",
     {
       description:
-        "Save a meeting's notes: its written-up summary, decisions and action items in Markdown, shown on the meeting page to everyone who can see the meeting. This replaces the notes as a whole. Read the meeting with meeting_read first and pass the notes' revision as expectedRevision (0 when it has none), so edits someone made meanwhile are not overwritten. The notepad people wrote during the meeting is never changed. Pass title to name the meeting after what it was about; it is used only while nobody gave the meeting a name and no calendar event named it.",
+        "Save a meeting's notes: its written-up summary, decisions and action items in Markdown, shown on the meeting page to everyone who can see the meeting. Pass notes to replace them as a whole, or edits to change only parts of them and keep the rest as it is, which is how to add to or fix notes someone already wrote. Read the meeting with meeting_read first and pass the notes' revision as expectedRevision (0 when it has none), so edits someone made meanwhile are not overwritten. The notepad people wrote during the meeting is never changed. Pass title to name the meeting after what it was about; it is used only while nobody gave the meeting a name and no calendar event named it.",
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         notes: z
           .string()
           .min(1)
           .max(RECORDING_NOTE_MAX_BYTES)
-          .describe("The complete notes, in Markdown."),
+          .optional()
+          .describe("The complete notes, in Markdown. Give notes or edits, not both."),
+        edits: z
+          .array(
+            z.object({
+              oldText: z
+                .string()
+                .min(1)
+                .max(RECORDING_NOTE_MAX_BYTES)
+                .describe(
+                  "Exact text from the notes as they are now, occurring exactly once; include enough of it to be unique.",
+                ),
+              newText: z
+                .string()
+                .max(RECORDING_NOTE_MAX_BYTES)
+                .describe(
+                  "What replaces it: to add after a line, repeat that line and append; empty removes it.",
+                ),
+            }),
+          )
+          .min(1)
+          .max(50)
+          .optional()
+          .describe(
+            "Changes to make in order, each to the notes as the changes before it left them. If one doesn't fit, nothing is saved.",
+          ),
         expectedRevision: z
           .number()
           .int()
@@ -671,7 +733,13 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       },
     },
     async (request) => {
-      if (new TextEncoder().encode(request.notes).length > RECORDING_NOTE_MAX_BYTES) {
+      if ((request.notes === undefined) === (request.edits === undefined)) {
+        return failure(json, "notes_or_edits", "Pass either notes or edits.");
+      }
+      if (
+        request.notes !== undefined &&
+        new TextEncoder().encode(request.notes).length > RECORDING_NOTE_MAX_BYTES
+      ) {
         return failure(json, "notes_too_long", "Notes can be at most 256 KiB; shorten them.");
       }
       const { who, readOnly } = await actorForMeeting(request.meetingId, "sessions:create");
@@ -698,14 +766,24 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           );
       }
       try {
-        const saved = await saveRecordingNote(deps.db, {
-          ...who,
-          recordingId: request.meetingId,
-          kind: "notes",
-          body: request.notes,
-          expectedRevision: request.expectedRevision,
-          sessionId,
-        });
+        const saved =
+          request.edits !== undefined
+            ? await editRecordingNote(deps.db, {
+                ...who,
+                recordingId: request.meetingId,
+                kind: "notes",
+                edits: request.edits,
+                expectedRevision: request.expectedRevision,
+                sessionId,
+              })
+            : await saveRecordingNote(deps.db, {
+                ...who,
+                recordingId: request.meetingId,
+                kind: "notes",
+                body: request.notes!,
+                expectedRevision: request.expectedRevision,
+                sessionId,
+              });
         // Named from the conversation only over a date or app name; a
         // person's or a calendar event's name stays. The notes are saved
         // whatever happens to the name: a blank one is ignored, a long one
@@ -727,6 +805,19 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
         });
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return notVisible();
+        if (
+          error instanceof RecordingConflictError &&
+          (error.code === "edit_not_found" || error.code === "edit_ambiguous")
+        ) {
+          return failure(
+            json,
+            error.code,
+            `${error.message}. Nothing was saved. Read the notes again with meeting_read and give exact text that occurs once.`,
+          );
+        }
+        if (error instanceof RecordingConflictError && error.code === "notes_too_long") {
+          return failure(json, "notes_too_long", "Notes can be at most 256 KiB; shorten them.");
+        }
         if (error instanceof RecordingConflictError && error.code === "notes_changed") {
           if (who.only)
             return failure(
@@ -1107,10 +1198,19 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
   }
 }
 
-/** A note's text, cut at MEETING_READ_NOTE_CHARS with a mark saying so. */
-function noteText(note: RecordingNote): string {
-  if (note.body.length <= MEETING_READ_NOTE_CHARS) return note.body;
-  return `${note.body.slice(0, MEETING_READ_NOTE_CHARS)}\n\n[… ${note.body.length - MEETING_READ_NOTE_CHARS} more characters not shown]`;
+/**
+ * A note's text from `start`, cut at MEETING_READ_NOTE_CHARS with a mark
+ * saying how much is left and how to read on from where it was cut.
+ */
+function noteText(
+  note: RecordingNote,
+  readOn: "notesFrom" | "notepadFrom" = note.kind === "notes" ? "notesFrom" : "notepadFrom",
+  start = 0,
+): string {
+  const end = start + MEETING_READ_NOTE_CHARS;
+  const text = note.body.slice(start, end);
+  if (end >= note.body.length) return text;
+  return `${text}\n\n[… ${note.body.length - end} more characters not shown; pass ${readOn} ${end} to read on]`;
 }
 
 function transcriptNote(recording: Recording): string {

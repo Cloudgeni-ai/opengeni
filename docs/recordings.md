@@ -1363,6 +1363,18 @@ name, and `recordedByYou`, true when it is the person the agent acts for), the
 newer save answers `notes_changed`. The meeting page shows notes an agent's
 chat saved as "Written by an agent".
 
+`meeting_read` shows at most 20,000 characters of the notes and of the
+notepad; longer ones end with a mark such as `[… 4,312 more characters not
+shown; pass notesFrom 20000 to read on]`, and `notesFrom` or `notepadFrom`
+reads only that note from the given character (the notes with their
+`revision`). So an agent never has to save notes it couldn't read in full,
+`meeting_notes_save` takes either `notes`, the complete text, or `edits`:
+exact changes `{ oldText, newText }`, each applied in order to the notes as
+the ones before left them. Every `oldText` must occur exactly once, or
+nothing is saved (`edit_not_found`, `edit_ambiguous`); the rest of the notes,
+read or not, stays as it was. Edits check `expectedRevision` like a whole
+save, so someone's save in between still wins.
+
 Both `meetings_search` and `meeting_read` name who recorded each meeting as
 `recordedBy`, the way the conversation's workspace names that person
 (`readWorkspacePeople`): the name on their account, or for a product's
