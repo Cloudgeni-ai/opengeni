@@ -134,9 +134,7 @@ function emptyObservation(): SandboxArchiveObservation {
   };
 }
 
-function result(
-  status: SandboxArchiveRetirementResult["status"],
-): SandboxArchiveRetirementResult {
+function result(status: SandboxArchiveRetirementResult["status"]): SandboxArchiveRetirementResult {
   return {
     status,
     pages: 0,

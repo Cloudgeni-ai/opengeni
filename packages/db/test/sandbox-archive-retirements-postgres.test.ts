@@ -233,14 +233,22 @@ describe("sandbox archive retirement", () => {
     const scope = await workspace();
     const group = id();
     const keys = [archiveKey(scope, group), archiveKey(scope, group, null)].sort();
-    const observed = await observe(scope, keys.map((key) => listed(key, 3 * DAY, 5_000)));
+    const observed = await observe(
+      scope,
+      keys.map((key) => listed(key, 3 * DAY, 5_000)),
+    );
     expect(observed).toMatchObject({ referenced: 0, quarantined: 2, refreshed: 0 });
     const rows = await ledger(scope);
     expect(rows.map((row) => [row.object_key, row.state, row.sandbox_group_id])).toEqual(
       keys.map((key) => [key, "quarantined", group]),
     );
     // Seen again: refreshed, still quarantined from the first sighting.
-    expect(await observe(scope, keys.map((key) => listed(key, 3 * DAY, 5_000)))).toMatchObject({
+    expect(
+      await observe(
+        scope,
+        keys.map((key) => listed(key, 3 * DAY, 5_000)),
+      ),
+    ).toMatchObject({
       quarantined: 0,
       refreshed: 2,
     });
@@ -413,7 +421,12 @@ describe("sandbox archive retirement", () => {
       archiveKey(scope, group),
       archiveKey(scope, group),
     ];
-    expect(await observe(scope, [first, second, third].map((key) => listed(key)))).toMatchObject({
+    expect(
+      await observe(
+        scope,
+        [first, second, third].map((key) => listed(key)),
+      ),
+    ).toMatchObject({
       quarantined: 3,
     });
     // A lease now names the first two (it should not happen; it is counted).

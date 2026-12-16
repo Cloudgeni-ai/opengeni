@@ -37,9 +37,7 @@ describe("sandbox archive retirement settings", () => {
   });
 
   test("refuse an unknown mode, a minimum age under its floor and a quarantine under a day", () => {
-    expect(() =>
-      withEnv({ OPENGENI_SANDBOX_ARCHIVE_RETIREMENT: "delete" }, getSettings),
-    ).toThrow();
+    expect(() => withEnv({ OPENGENI_SANDBOX_ARCHIVE_RETIREMENT: "delete" }, getSettings)).toThrow();
     expect(() =>
       withEnv(
         {
@@ -67,7 +65,9 @@ describe("sandbox archive retirement settings", () => {
     // timeout) or within the late publication window after a late capture
     // receipt (the lifecycle transition wait), plus five minutes of skew.
     expect(SANDBOX_ARCHIVE_UNPUBLISHED_CANDIDATE_MAX_AGE_MS).toBe(
-      SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS + SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS + 5 * 60_000,
+      SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS +
+        SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS +
+        5 * 60_000,
     );
     expect(SANDBOX_ARCHIVE_UNPUBLISHED_CANDIDATE_MAX_AGE_MS).toBe(125 * 60_000);
     expect(SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_FLOOR_MS).toBeGreaterThanOrEqual(

@@ -100,9 +100,7 @@ function fakeDeps(
     listDue: async () => (claimable.length ? [{ accountId: account, workspaceId: workspace }] : []),
     claim: async () => {
       calls.claims += 1;
-      return claimable
-        .splice(0)
-        .map((objectKey) => ({ objectKey, bytes: 100, deleteAttempts: 2 }));
+      return claimable.splice(0).map((objectKey) => ({ objectKey, bytes: 100, deleteAttempts: 2 }));
     },
     settle: async (_db, input) => {
       calls.settled.push({

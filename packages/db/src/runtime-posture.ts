@@ -88,10 +88,10 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * workspaces (1917), and the control worker's fold and backfill of Spend's
  * charge rollups, which returns a count (1972), and the session storage
  * pass's inventory of workspaces holding shared content and its collector of
-  * shared values no session names any more (1991), and the sandbox reaper's
-  * workspace archive retirement: recording a listing page's unreferenced
-  * archives in the quarantine ledger, the workspaces with rows due, claiming
-  * and settling a deletion, pruning tombstones and the ledger summary (2029).
+ * shared values no session names any more (1991), and the sandbox reaper's
+ * workspace archive retirement: recording a listing page's unreferenced
+ * archives in the quarantine ledger, the workspaces with rows due, claiming
+ * and settling a deletion, pruning tombstones and the ledger summary (2029).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -228,9 +228,9 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1991 withholds the workspace content collector and its inventory; until
  * they are granted, the session storage pass collects no shared values (this
  * release writes none).
-  * 2029 withholds the workspace archive retirement definers; until they are
-  * granted, the sandbox reaper's archive retirement reports itself unavailable
-  * and neither records nor deletes anything (it is also off by default).
+ * 2029 withholds the workspace archive retirement definers; until they are
+ * granted, the sandbox reaper's archive retirement reports itself unavailable
+ * and neither records nor deletes anything (it is also off by default).
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",

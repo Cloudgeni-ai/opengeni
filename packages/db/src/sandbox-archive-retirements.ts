@@ -252,9 +252,8 @@ export async function summarizeSandboxArchiveRetirements(
   for (const state of sandboxArchiveRetirementStates) {
     if (rawStates[state] !== undefined) states[state] = totals(rawStates[state]);
   }
-  const list = (value: unknown) => (Array.isArray(value) ? value : []) as Array<
-    Record<string, unknown>
-  >;
+  const list = (value: unknown) =>
+    (Array.isArray(value) ? value : []) as Array<Record<string, unknown>>;
   return {
     states,
     deletableNow: totals(summary.deletableNow),
