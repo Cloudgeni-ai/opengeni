@@ -189,6 +189,12 @@ export function Assistant() {
 }
 ```
 
+`compiled.css` is for products that don't use Tailwind v4. A product built with
+Tailwind v4 imports the Tailwind bridge into its own Tailwind entry instead, so
+its own utilities on its markup inside the chat (`hidden`, `content-[…]`) keep
+winning; see
+[Tailwind v4 hosts](../packages/react/README.md#tailwind-v4-hosts-use-the-bridge).
+
 `baseUrl` makes the component create the browser `OpenGeniClient` for the
 mount and use the workspace the proxy resolved for the signed-in user, which
 the proxy reports in its client config (`workspaceId`). The provider form,
