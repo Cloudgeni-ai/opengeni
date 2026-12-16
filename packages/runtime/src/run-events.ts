@@ -32,6 +32,7 @@ import {
   isOpeningToolLoadResponse,
 } from "./lazy-tool-transport";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
+import { chatOutputTokensWithReasoning } from "./usage-telemetry";
 import { isPreemptedModelResponse } from "./model-preemption";
 import { isConnectedMachineOutcomeUnknownOutput } from "@opengeni/sdk";
 
@@ -947,6 +948,7 @@ function usageFromResponse(response: unknown): ModelResponseUsage["usage"] | nul
       providerData?: { usage?: { prompt_tokens_details?: unknown } };
     }
   )?.providerData?.usage?.prompt_tokens_details;
+  const chatOutputTokens = chatOutputTokensWithReasoning(record);
   const usage = {
     ...numberProp(
       record,
@@ -956,14 +958,19 @@ function usageFromResponse(response: unknown): ModelResponseUsage["usage"] | nul
       "promptTokens",
       "prompt_tokens",
     ),
-    ...numberProp(
-      record,
-      "outputTokens",
-      "outputTokens",
-      "output_tokens",
-      "completionTokens",
-      "completion_tokens",
-    ),
+    // A raw Chat Completions usage that counts reasoning outside
+    // completion_tokens gets it added here; the Agents SDK path corrects its
+    // own usage in OpenGeniChatCompletionsModel before it reaches this reader.
+    ...(chatOutputTokens === undefined
+      ? numberProp(
+          record,
+          "outputTokens",
+          "outputTokens",
+          "output_tokens",
+          "completionTokens",
+          "completion_tokens",
+        )
+      : { outputTokens: chatOutputTokens }),
     ...numberProp(record, "totalTokens", "totalTokens", "total_tokens"),
     ...inputTokenDetailsProp(
       chatDetails === undefined ? record : { prompt_tokens_details: chatDetails },

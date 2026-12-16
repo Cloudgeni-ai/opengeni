@@ -389,6 +389,14 @@ export const CreateRecordingRequest = /* @__PURE__ */ defineSchema(() =>
        * kept in the recording's `metadata.calendarEvent`.
        */
       calendarEvent: RecordingCalendarEventRef.optional(),
+      /**
+       * The app the recorded call is in, when your app noticed it, such as
+       * "Slack", "Zoom" or "Microsoft Teams"; leave it out for a browser,
+       * which can join any service. A calendar event whose links all join
+       * other services then never names the meeting. Opengeni keeps it with
+       * the recording, apart from its `metadata`.
+       */
+      callApp: z.string().trim().min(1).max(100).optional(),
     })
     .strict(),
 );
@@ -562,13 +570,15 @@ export const UpcomingMeeting = /* @__PURE__ */ defineSchema(() =>
     service: z.string(),
     /** The caller hasn't answered the invitation. */
     unanswered: z.boolean(),
+    /** The calendar it was read from; `unread` names calendars the same way. */
+    source: z.string().optional(),
   }),
 );
 export type UpcomingMeeting = z.infer<typeof UpcomingMeeting>;
 
 /**
  * `GET /v1/workspaces/:workspaceId/upcoming-meetings`: the caller's meetings
- * with a join link that start in the next 20 minutes or started in the last 5,
+ * with a join link that start in the next 20 minutes or started in the last 15,
  * soonest first. `calendar` is `none` when the caller has no calendar this
  * deployment can read (Google Calendar or Outlook, connected as themselves).
  */
@@ -580,6 +590,12 @@ export const UpcomingMeetingsResponse = /* @__PURE__ */ defineSchema(() =>
      * missing meetings, so a reminder already showing stays.
      */
     complete: z.boolean().optional(),
+    /**
+     * With `complete: false`, the calendars (each meeting's `source`) that
+     * couldn't be read in time; the others' meetings are all listed. Absent:
+     * any of them may be missing meetings.
+     */
+    unread: z.array(z.string()).optional(),
     meetings: z.array(UpcomingMeeting),
   }),
 );
@@ -947,14 +963,22 @@ export const Recording = /* @__PURE__ */ defineSchema(() =>
     titleSource: RecordingTitleSource.optional(),
     purpose: RecordingPurpose,
     state: RecordingState,
-    /** Why a browser recording's video could not be made, when it failed. */
+    /**
+     * Why the recording failed without a transcript: a browser recording's
+     * video that could not be made, or a capture whose device stopped sending
+     * audio and never came back (`capture_interrupted` when some audio
+     * arrived, `no_audio_received` when none did).
+     */
     errorCode: z.string().nullable(),
     startedAt: z.string(),
     captureEndedAt: z.string().nullable(),
     durationMilliseconds: z.number().int(),
     externalRef: z.string().nullable(),
     metadata: z.record(z.string(), z.unknown()),
-    /** When the workspace's retention deleted the audio; the transcript stays. */
+    /**
+     * When the audio was deleted, by the workspace's retention or by
+     * `DELETE …/recordings/:recordingId/audio`; the transcript stays.
+     */
     audioDeletedAt: z.string().nullable(),
     transcription: RecordingTranscriptionOptions,
     tracks: z.array(RecordingTrack),
@@ -1299,9 +1323,17 @@ export type ListRecordingModelsResponse = z.infer<typeof ListRecordingModelsResp
  * `input_audio_buffer.speech_started`/`speech_stopped` (with `audio_start_ms`
  * and `audio_end_ms`) and
  * `conversation.item.input_audio_transcription.delta`/`completed` events.
+ *
+ * `aws.transcribe_streaming`: Amazon Transcribe's streaming WebSocket API.
+ * `url` is presigned (AWS Signature Version 4, valid for a minute to
+ * connect). Messages are binary AWS event-stream frames: the client sends
+ * `AudioEvent`s whose payload is PCM at `audio.sampleRate`, and an empty one
+ * to finish; the provider answers with `TranscriptEvent`s whose JSON results
+ * are partial (`IsPartial`) or final, timed in seconds from the stream's
+ * start, and with `exception` messages.
  */
 export const RecordingLiveProtocol = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["elevenlabs.scribe_realtime", "openai.realtime"]),
+  z.enum(["elevenlabs.scribe_realtime", "openai.realtime", "aws.transcribe_streaming"]),
 );
 export type RecordingLiveProtocol = z.infer<typeof RecordingLiveProtocol>;
 
@@ -1325,8 +1357,9 @@ export type CreateRecordingLiveSessionRequest = z.infer<typeof CreateRecordingLi
 /**
  * A grant to stream one track to a live model. Connect before `expiresAt`,
  * and ask for a new session to reconnect. For `elevenlabs.scribe_realtime`,
- * `url` carries the single-use credential and the audio format; for
- * `openai.realtime`, the credential is `token` (see {@link RecordingLiveProtocol}).
+ * `url` carries the single-use credential and the audio format, and for
+ * `aws.transcribe_streaming` its short-lived presigned signature; for `openai.realtime`,
+ * the credential is `token` (see {@link RecordingLiveProtocol}).
  */
 export const RecordingLiveSession = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -1489,6 +1522,123 @@ export const SaveRecordingNoteRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type SaveRecordingNoteRequest = z.infer<typeof SaveRecordingNoteRequest>;
 
+/**
+ * Images pinned to a moment of a meeting (docs/recordings.md, "Images"): a
+ * photo from a phone's camera, a screenshot of the window someone was looking
+ * at, or a picture added afterwards. Each image is stored once, uploaded
+ * straight to storage like audio, and follows the meeting's sharing and
+ * deletion.
+ */
+export const RECORDING_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+/** The most images one meeting can hold. */
+export const RECORDING_IMAGES_MAX = 500;
+/** Images are kept as JPEG, PNG or WebP, which every app and browser shows. */
+export const RECORDING_IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const RecordingImageMimeType = /* @__PURE__ */ defineSchema(() =>
+  z.enum(RECORDING_IMAGE_MIME_TYPES),
+);
+export type RecordingImageMimeType = z.infer<typeof RecordingImageMimeType>;
+/** Most characters of a screenshot's window text kept with it. */
+export const RECORDING_IMAGE_TEXT_MAX_CHARS = 32_000;
+
+/** Where an image came from: a camera, a window's screenshot, or a file added. */
+export const RecordingImageSource = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["camera", "screenshot", "upload"]),
+);
+export type RecordingImageSource = z.infer<typeof RecordingImageSource>;
+
+/** What a screenshot shows besides its picture: the app, its window and the window's text. */
+export const RecordingImageContext = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** The app's name as the system shows it, e.g. "Safari". */
+      app: z.string().trim().min(1).max(200).optional(),
+      /** The window's title. */
+      title: z.string().max(1_000).optional(),
+      /** Text read from the window, including parts scrolled out of view. */
+      text: z.string().max(RECORDING_IMAGE_TEXT_MAX_CHARS).optional(),
+      /** Not all of the window's text was kept. */
+      textTruncated: z.boolean().optional(),
+      /** The page's address, when the window was a web browser's. */
+      url: z.string().url().max(4_096).optional(),
+    })
+    .strict(),
+);
+export type RecordingImageContext = z.infer<typeof RecordingImageContext>;
+
+/**
+ * Add an image to a meeting. `imageId` is chosen by the device, so sending
+ * the same request again (after a lost connection) returns the same image.
+ * The response carries a presigned URL to PUT the bytes to; then confirm
+ * with `POST …/images/{imageId}/complete`.
+ */
+export const CreateRecordingImageRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      imageId: z.string().uuid(),
+      /**
+       * Where in the recording the image belongs, in milliseconds of recorded
+       * time: paused time doesn't count, so it lines up with the transcript.
+       */
+      positionMilliseconds: z.number().int().min(0).max(RECORDING_MAX_DURATION_MILLISECONDS),
+      /** When the image was taken; now when absent. */
+      capturedAt: z.string().datetime({ offset: true }).optional(),
+      source: RecordingImageSource,
+      mimeType: RecordingImageMimeType,
+      byteLength: z.number().int().positive().max(RECORDING_IMAGE_MAX_BYTES),
+      sha256: sha256Hex,
+      width: z.number().int().positive().max(100_000).optional(),
+      height: z.number().int().positive().max(100_000).optional(),
+      context: RecordingImageContext.optional(),
+    })
+    .strict(),
+);
+export type CreateRecordingImageRequest = z.infer<typeof CreateRecordingImageRequest>;
+
+export const RecordingImage = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: z.string().uuid(),
+    positionMilliseconds: z.number().int(),
+    capturedAt: z.string(),
+    source: RecordingImageSource,
+    mimeType: RecordingImageMimeType,
+    byteLength: z.number().int(),
+    width: z.number().int().nullable(),
+    height: z.number().int().nullable(),
+    context: RecordingImageContext.nullable(),
+    /** `pending` until its bytes are uploaded and confirmed; lists show only `uploaded` ones. */
+    state: z.enum(["pending", "uploaded"]),
+    createdBy: z.string(),
+    createdAt: z.string(),
+    /** A short-lived link to the image's bytes; null while it is pending. */
+    url: z.string().nullable(),
+    urlExpiresAt: z.string().nullable(),
+  }),
+);
+export type RecordingImage = z.infer<typeof RecordingImage>;
+
+export const CreateRecordingImageResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    image: RecordingImage,
+    /** Where to PUT the bytes; `uploaded` when they are already stored. */
+    upload: RecordingChunkUpload.omit({ chunkNumber: true }),
+  }),
+);
+export type CreateRecordingImageResponse = z.infer<typeof CreateRecordingImageResponse>;
+
+export const RecordingImageResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ image: RecordingImage }),
+);
+export type RecordingImageResponse = z.infer<typeof RecordingImageResponse>;
+
+export const ListRecordingImagesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The meeting's uploaded images, in the order they appear in the recording. */
+    images: z.array(RecordingImage),
+  }),
+);
+export type ListRecordingImagesResponse = z.infer<typeof ListRecordingImagesResponse>;
+
 export const RECORDING_EVENT_TYPES = [
   "recording.started",
   "recording.finished",
@@ -1497,6 +1647,7 @@ export const RECORDING_EVENT_TYPES = [
   "recording.transcript.current_changed",
   "recording.speakers.updated",
   "recording.notes.updated",
+  "recording.images.updated",
   "recording.deleted",
 ] as const;
 export type RecordingEventType = (typeof RECORDING_EVENT_TYPES)[number];
@@ -1505,15 +1656,26 @@ export type RecordingEventType = (typeof RECORDING_EVENT_TYPES)[number];
  * The `data` of a recording webhook event. Events carry ids, states and
  * numbers only, never a title, audio or transcript text, so a receiver reads
  * the recording through the API with its own authority.
+ *
+ * It names every key a recording event's data can carry: the database
+ * writes events only through this type, and "This workspace" event triggers
+ * refuse a condition on any other `data` field, since it could never match.
  */
 export type RecordingEventData = {
   recordingId: string;
   ownerSubjectId: string;
   visibility: RecordingVisibility;
   externalRef: string | null;
-  state: RecordingState;
+  purpose: RecordingPurpose;
+  /** `deleting` on `recording.deleted`. */
+  state: RecordingState | "deleting";
+  /** `recording.started`: when it started and how many tracks it records. */
+  startedAt?: string;
+  trackCount?: number;
   durationMilliseconds?: number;
-  versionId?: string;
+  /** `recording.finished`: null, with `interrupted`, when no audio reached the server. */
+  versionId?: string | null;
+  interrupted?: boolean;
   versionNumber?: number;
   providerId?: string;
   model?: string;
@@ -1525,6 +1687,10 @@ export type RecordingEventData = {
   noteKind?: RecordingNoteKind;
   noteRevision?: number;
   sessionId?: string | null;
+  /** `recording.images.updated`: the image added or removed, and how many the meeting now has. */
+  imageId?: string;
+  imageChange?: "added" | "removed";
+  imageCount?: number;
 };
 
 /** Limits of durable (chunked, resumable) dictation, advertised in client config. */

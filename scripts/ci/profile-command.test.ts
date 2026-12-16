@@ -15,6 +15,8 @@ import {
   LiveResourceLog,
   cgroupSnapshot,
   parseGnuTime,
+  describeLeftoverCommand,
+  parseProcessGroupMembers,
   parseResourceCounters,
   parseResourceInteger,
   readResourceFile,
@@ -668,7 +670,7 @@ wait
       ],
       {
         stdout: "ignore",
-        stderr: "ignore",
+        stderr: "pipe",
         env: {
           ...process.env,
           OPENGENI_PROFILE_KILL_GRACE_MS: "100",
@@ -677,6 +679,7 @@ wait
       },
     );
     expect(await child.exited).toBe(70);
+    const stderr = await new Response(child.stderr).text();
     const descendantPid = Number(readFileSync(pidFile, "utf8").trim());
     expect(() => process.kill(descendantPid, 0)).toThrow();
     const profile = JSON.parse(readFileSync(output, "utf8")) as {
@@ -685,6 +688,7 @@ wait
       processGroupObservedAfterLeaderExit: boolean;
       processGroupSettledNaturally: boolean | null;
       processGroupLeakDetected: boolean;
+      processGroupLeftovers: { pid: number; command: string }[] | null;
       processGroupSettled: boolean;
     };
     expect(profile.exitCode).toBe(70);
@@ -693,6 +697,51 @@ wait
     expect(profile.processGroupSettledNaturally).toBe(false);
     expect(profile.processGroupLeakDetected).toBe(true);
     expect(profile.processGroupSettled).toBe(true);
+    // The failure names what outlived the command, in the log and the profile.
+    expect(profile.processGroupLeftovers).toContainEqual(
+      expect.objectContaining({ pid: descendantPid, command: "sleep" }),
+    );
+    expect(stderr).toContain("process group was still running 100 ms later");
+    expect(stderr).toContain(`pid ${descendantPid} `);
+    expect(stderr).toMatch(
+      new RegExp(`pid ${descendantPid} \\(parent \\d+, state \\S+, running \\S+\\): sleep\\n`),
+    );
+    expect(stderr).not.toContain("sleep 300");
+  });
+
+  test("lists only the leaked group's members, naming each program without its arguments", () => {
+    const members = parseProcessGroupMembers(
+      [
+        "    1     1     0 Ss       01:02:03 /sbin/init",
+        "  812   700   701 S           00:02 /usr/libexec/docker/cli-plugins/docker-compose compose version",
+        "  813   700     1 Z           00:01 [docker] <defunct>",
+        "  814   700   701 S           00:01 bun scripts/check-development-prerequisites.ts --json",
+        "  815   700   701 S           00:01 curl --header=Authorization:token-value https://x",
+        "  900   900   812 R           00:00 sleep 300",
+        "garbage line",
+      ].join("\n"),
+      700,
+    );
+    expect(members).toEqual([
+      { pid: 812, ppid: 701, state: "S", elapsed: "00:02", command: "docker-compose compose" },
+      { pid: 813, ppid: 1, state: "Z", elapsed: "00:01", command: "[docker]" },
+      {
+        pid: 814,
+        ppid: 701,
+        state: "S",
+        elapsed: "00:01",
+        command: "bun scripts/check-development-prerequisites.ts",
+      },
+      { pid: 815, ppid: 701, state: "S", elapsed: "00:01", command: "curl" },
+    ]);
+    expect(describeLeftoverCommand("sleep 300")).toBe("sleep");
+    expect(describeLeftoverCommand("tool ghp0123456789abcdef0123456789abcdef")).toBe("tool");
+    expect(describeLeftoverCommand("mytool hunter2")).toBe("mytool");
+    expect(describeLeftoverCommand("deploy-cli s3cr3tpassw0rd")).toBe("deploy-cli");
+    expect(describeLeftoverCommand("tool 0123456789abcdef01234567")).toBe("tool");
+    expect(describeLeftoverCommand("tool a1b2c3d4e5f6")).toBe("tool");
+    expect(describeLeftoverCommand("docker buildx version")).toBe("docker buildx");
+    expect(describeLeftoverCommand("bun run-script")).toBe("bun run-script");
   });
 
   test("a successful leader permits bounded natural descendant teardown", async () => {

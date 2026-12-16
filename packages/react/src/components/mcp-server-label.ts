@@ -1,7 +1,5 @@
-import {
-  capabilityCatalogItemIsTrustedForExposure,
-  type CapabilityCatalogItem,
-} from "@opengeni/contracts";
+import type { CapabilityCatalogItem } from "@opengeni/contracts";
+import { capabilityCatalogItemIsTrustedForExposure } from "@opengeni/contracts/integration-capability-id";
 import {
   microsoftDynamicsEnvironmentAddress,
   microsoftDynamicsProductForMcpUrl,

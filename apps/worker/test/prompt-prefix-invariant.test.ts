@@ -9,8 +9,13 @@
  * transition, runs the next turn, and compares the two requests. A transition
  * that legitimately starts a new prefix (compaction replaces the history) is
  * still held to an unchanged system prompt and tool list.
+ *
+ * The chat keeps prompt epochs (docs/prompt-epochs.md): a change that only
+ * rewords the system prompt or a tool description waits for the next epoch,
+ * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
+import type { SessionPromptEpoch } from "@opengeni/db";
 import { storedToolResultView } from "@opengeni/runtime";
 import {
   INITIAL_STATE,
@@ -117,6 +122,11 @@ export const TRANSITIONS: readonly Transition[] = [
   { name: "the last Skill is removed", after: { skills: [] } },
   { name: "workspace governance changes", after: { governance: "Write in plain Norwegian." } },
   { name: "the agent's instructions are edited", after: { agentInstructions: "Ship carefully." } },
+  {
+    name: "the session's instructions are edited",
+    after: { sessionInstructions: "Track the migration and its rollback." },
+  },
+  { name: "the session's instructions are removed", after: { sessionInstructions: null } },
   { name: "the chat gets a title", before: { titled: false }, after: { titled: true } },
   { name: "the chat is switched to work unattended", after: { unattendedNow: true } },
   { name: "the workspace turns off agent questions", after: { humanInputEnabled: false } },
@@ -142,11 +152,9 @@ const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {
   // compute (#3516), so attaching or detaching a machine changes both.
   "a Connected Machine is attached": "background-command tools follow compute",
   "the Connected Machine is detached": "background-command tools follow compute",
-  // request_human_input follows the workspace setting at each turn.
+  // request_human_input follows the workspace setting at each turn. Its
+  // system-prompt clause stays as the epoch sent it; the tool itself does not.
   "the workspace turns off agent questions": "request_human_input follows the setting",
-  // A learning mode set to Off drops its save guidance from the system prompt
-  // (prompt-tool-availability.ts).
-  "the workspace turns Knowledge learning off": "learning modes render into the system prompt",
 };
 
 /** How a case is expected to end: passing, a known break or an accepted change. */
@@ -250,8 +258,51 @@ async function runTransition(wire: Wire, transition: Transition) {
   return prefixBreaks(chat.requests[transitioned - 1]!, chat.requests[transitioned]!, transition);
 }
 
+// Responses wires send the system prompt as the conversation's first item.
+function systemPrompt(request: CapturedRequest) {
+  return request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
+}
+
 for (const wire of WIRES) {
   describe(`${wire.name}: a request repeats the previous request's prefix`, () => {
+    if (wire.name === "anthropic") {
+      test("a fresh worker with new instructions preserves Claude's system blocks through retry, resume and checkpoint", async () => {
+        const first = Bun.spawn(
+          [process.execPath, `${import.meta.dir}/fixtures/anthropic-first-request.ts`],
+          {
+            stdout: "pipe",
+            stderr: "inherit",
+          },
+        );
+        const [data, code] = await Promise.all([new Response(first.stdout).text(), first.exited]);
+        expect(code).toBe(0);
+        const { epochs, system } = JSON.parse(data) as {
+          epochs: Array<[string, SessionPromptEpoch]>;
+          system: Array<{ text: string; cache_control?: unknown }>;
+        };
+        expect(epochs).toHaveLength(1);
+        expect(system[0]!.text).toContain("Earlier release 🧭");
+        expect(system[0]!.cache_control).toBeDefined();
+        expect(system[1]!.text).toContain(INITIAL_STATE.sessionInstructions!);
+        expect(epochs[0]![1].anthropicSystemSplit).toBe(system[0]!.text.length);
+        const chat = prefixChat(wire, { epochs: new Map(epochs) });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { checkpoint: true });
+        expect(chat.requests).toHaveLength(3);
+        for (const request of chat.requests) {
+          const blocks = request.body.system as typeof system;
+          expect(blocks.map((block) => block.text.length)).toEqual(
+            system.map((block) => block.text.length),
+          );
+          expect(JSON.stringify(blocks)).toBe(JSON.stringify(system));
+        }
+        chat.compact();
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        expect(systemPrompt(chat.requests.at(-1)!)).not.toContain("Earlier release 🧭");
+      }, 60_000);
+    }
     for (const transition of TRANSITIONS) {
       const known = expectedBreak(`${wire.name}: ${transition.name}`, transition.name);
       const run = known ? test.failing : test;
@@ -263,6 +314,36 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("material gaps are covered once in the stable system prompt, not per turn", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the integration." });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      const rule = "If a gap or substitution changes what the user can rely on";
+      expect(systemPrompt(next)).toContain(rule);
+      expect([next.prefix.system, ...next.prefix.items].join("\n").split(rule)).toHaveLength(2);
+    }, 60_000);
+    test("an edit of the session's instructions reaches the next request as an appended item", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Start." });
+      const edited = "Track the migration and its rollback.";
+      await chat.turn({ ...INITIAL_STATE, sessionInstructions: edited }, MESSAGE);
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      expect(systemPrompt(next)).toContain(INITIAL_STATE.sessionInstructions!);
+      expect(systemPrompt(next)).not.toContain(edited);
+      expect(next.prefix.items.join("\n")).toContain(edited);
+      // Compaction folds it into the next epoch's system prompt.
+      chat.compact();
+      await chat.turn({ ...INITIAL_STATE, sessionInstructions: edited }, MESSAGE);
+      const compacted = chat.requests.at(-1)!;
+      expect(systemPrompt(compacted)).toContain(edited);
+      expect(systemPrompt(compacted)).not.toContain(INITIAL_STATE.sessionInstructions!);
+      expect(compacted.prefix.items.join("\n")).not.toContain("<opengeni_session_instructions>");
+    }, 60_000);
     test("a new child capacity explanation appends without changing a delivered notice", async () => {
       const chat = prefixChat(wire);
       const before =
@@ -340,8 +421,35 @@ for (const wire of WIRES) {
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
-    // Every route except Chat Completions summarizes on the agent's prefix.
-    if (!wire.name.startsWith("chat"))
+    // Gemini uses the portable Chat Completions checkpoint. The other native
+    // routes summarize on the agent's prefix.
+    if (wire.name === "antigravity-subscription") {
+      test("a tool result appends to Gemini history under its original call id", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        const [before, after] = chat.requests.slice(-2);
+        expect(prefixBreaks(before!, after!)).toEqual([]);
+        const appended = after!.prefix.items.slice(before!.prefix.items.length).join("\n");
+        expect(appended).toContain('"functionCall":{"id":"call-status"');
+        expect(appended).toContain('"functionResponse":{"id":"call-status"');
+        expect(appended).toContain("Two tasks are open.");
+      });
+      test("portable Chat Completions checkpoint uses the same Gemini model and project with tool history", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2);
+        expect(previous!.body.model).toBe("gemini-3-flash");
+        expect(previous!.body.project).toBe("project-fixture-first-credential");
+        expect(checkpoint!.body.model).toBe(previous!.body.model);
+        expect(checkpoint!.body.project).toBe(previous!.body.project);
+        expect(checkpoint!.prefix.items.join("\n")).toContain("Two tasks are open.");
+        expect(checkpoint!.prefix.tools).toEqual([]);
+      }, 60_000);
+    } else if (wire.name !== "chat-completions")
       for (const [name, earlierPrompt] of [
         ["a compaction checkpoint extends the previous request", false],
         [
@@ -398,6 +506,25 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("an answered call appends its handoff without rewriting an earlier call", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("earlier-ring", "call_user", "They answered. End this turn now.");
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult(
+        "new-ring",
+        "call_user",
+        "End this turn without repeating the introduction or reason.",
+      );
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const earlier = chat.requests.at(-2)!;
+      const later = chat.requests.at(-1)!;
+      expect(prefixBreaks(earlier, later)).toEqual([]);
+      expect(earlier.prefix.items.join("\n")).toContain("They answered. End this turn now.");
+      expect(later.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
+        "without repeating the introduction or reason",
+      );
+    }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {
         const chat = prefixChat(wire);

@@ -195,7 +195,8 @@ last `retention.daily` days (default 7) and of each of the last `retention.weekl
 weeks (default 4, weeks starting Monday), in the configured time zone. It forgets
 every other run, including incomplete ones, and prunes data no kept run uses,
 tolerating up to 20% unused space to avoid rewriting live data on every run.
-Retention is decided per run, so a kept recovery point always has every file.
+Retention is decided per run, so a kept recovery point always has every
+database file. [Archived chats also need object storage](#archived-chats-need-object-storage).
 
 Because unchanged chunks are shared, keeping more points costs only the data that
 differs between them. Remote space is the first full run plus what each later run
@@ -300,3 +301,25 @@ versioning or a separate object backup. NATS is reconstructible transport, not
 durable conversation truth. Independently captured live PostgreSQL databases
 are not a cross-database atomic snapshot. For a coordinated full-system recovery
 point, explicitly quiesce writers and use the deployment's recovery procedure.
+
+### Archived chats need object storage
+
+An archived chat's database row can point to a bundle and transcript in
+object storage instead of holding the chat's history. Bringing it back to live
+storage keeps those exact objects for **35 days (840 hours)** from the restore
+queue entry. This covers the default daily and weekly recovery points under
+normal operation. The window is fixed, not derived from your backup settings.
+It applies to new ordinary restores only, not objects already queued or lost.
+
+Protect the object store independently for the full recovery horizon, including
+backup failures, longer retention and the time needed to finish a recovery.
+A periodic copy can miss short-lived objects. During a drill or point-in-time
+recovery, isolate the recovered database and storage from live writers and
+cleanup workers. Check that both keys in each recovered chat manifest exist
+and match their recorded sizes and SHA-256 digests before resuming service.
+Do not let a recovered deletion queue run against the live bucket.
+
+Explicit deletion and applied secret scrubs override this window. Do not
+resurrect erased or unredacted data from older backups. Reconcile intervening
+deletions and scrubs before allowing access. See the [session storage
+lifecycle](session-storage-lifecycle.md#recovery-and-deletion).

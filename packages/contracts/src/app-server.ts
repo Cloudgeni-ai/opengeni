@@ -266,11 +266,14 @@ export type AppServerViewer = {
   kind: "member" | "invited" | "user" | "guest";
 };
 
-export type AppServerTrigger = "request" | "manual";
+/** `request` from the app's page, `manual` from `app_server_run`, `sync` from an app data sync. */
+export type AppServerTrigger = "request" | "manual" | "sync";
 
 /** The run context the gateway hands the isolate with each request (never cached with the code). */
 export type AppServerRunContext = {
   runId: string;
+  /** Stable across reclaims of a single sync run. Not a capability. */
+  syncRunId?: string;
   appId: string;
   versionId: string;
   trigger: AppServerTrigger;

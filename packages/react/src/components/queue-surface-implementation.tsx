@@ -92,7 +92,12 @@ export function queueComposerCheckoutEnabled(
   composer: ComposerState | undefined,
   readOnly: boolean,
 ): boolean {
-  return !readOnly && composer !== undefined && composer.draftPersistence !== "disabled";
+  return (
+    !readOnly &&
+    composer !== undefined &&
+    composer.draftPersistence !== "disabled" &&
+    composer.draftPersistence !== "local"
+  );
 }
 
 export function QueueSurface({

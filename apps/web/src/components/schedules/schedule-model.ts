@@ -53,6 +53,7 @@ import type {
   CreateScheduledTaskRequest,
   EventSource,
   McpConnectionAccountSelection,
+  ScheduledTaskRunAs,
   UpdateScheduledTaskRequest,
   VaultPolicy,
 } from "@opengeni/sdk";
@@ -189,13 +190,13 @@ export function sortSchedulesForList(tasks: readonly ScheduledTask[], now: Date)
   return keyed.map((entry) => entry.task);
 }
 
-export type LastRunState =
-  | { kind: "unknown" }
-  | { kind: "never" }
-  | { kind: "run"; run: ScheduledTaskRun };
+/** What the Last run cell needs of a run: from a task's run summary, or a run read for it. */
+export type LastRun = Pick<ScheduledTaskRun, "status" | "firedAt" | "error">;
+
+export type LastRunState = { kind: "unknown" } | { kind: "never" } | { kind: "run"; run: LastRun };
 
 export function lastRunState(
-  lastRuns: Readonly<Record<string, ScheduledTaskRun | null>>,
+  lastRuns: Readonly<Record<string, LastRun | null>>,
   taskId: string,
 ): LastRunState {
   if (!(taskId in lastRuns)) return { kind: "unknown" };
@@ -207,8 +208,30 @@ export function ownsSchedule(task: ScheduledTask, viewerSubjectId: string): bool
   return task.ownerSubjectId === null || task.ownerSubjectId === viewerSubjectId;
 }
 
+/**
+ * Nobody owns it: an API key made it, or a person chose Runs as: The
+ * workspace. Its runs use only workspace connections, and anyone who can
+ * manage automations may change it.
+ */
+export function runsAsWorkspace(task: Pick<ScheduledTask, "ownerSubjectId">): boolean {
+  return task.ownerSubjectId == null;
+}
+
+/**
+ * Who set up a schedule nobody owns, from its creator label: a person's name,
+ * a key's name, or "API key". Null when there's nothing to show.
+ */
+export function scheduleSetUpBy(task: Pick<ScheduledTask, "createdBy">): string | null {
+  const created = task.createdBy;
+  if (!created) return null;
+  const label = created.label?.trim();
+  if (label) return label;
+  return creatorType(created) === "api_key" ? "API key" : null;
+}
+
 /** The owner's display name from the task's frozen creator snapshot. */
 export function ownerName(task: ScheduledTask): string {
+  if (runsAsWorkspace(task)) return "The workspace";
   const created = task.createdBy;
   if (created && created.subjectId === task.ownerSubjectId && created.label?.trim()) {
     return created.label.trim();
@@ -254,6 +277,8 @@ export interface ScheduleDraft extends ScheduledTaskFormState {
   visibility: "private" | "workspace";
   /** Vaults every run may use. Undefined: all the owner can reach. */
   vaultPolicy?: VaultPolicy;
+  /** "workspace": nobody owns it. Chosen once, when it is created. */
+  runAs?: ScheduledTaskRunAs | undefined;
 }
 
 /** A selected policy, or undefined for "all" (the server default). */
@@ -502,6 +527,10 @@ export function mergeSchedulePinnedAccounts(
   ];
 }
 
+function runAsForCreate(draft: Pick<ScheduleDraft, "runAs">): { runAs?: "workspace" } {
+  return draft.runAs === "workspace" ? { runAs: "workspace" } : {};
+}
+
 export function createRequestFromDraft(
   draft: ScheduleDraft,
   options: {
@@ -530,6 +559,7 @@ export function createRequestFromDraft(
         metadata: {},
       },
       ...eventsForCreate(draft),
+      ...runAsForCreate(draft),
     };
   if (draft.runMode === "existing_session")
     return {
@@ -541,6 +571,7 @@ export function createRequestFromDraft(
       overlapPolicy: overlapPolicyForCreate(draft),
       metadata: taskMetadataFromFormState(draft),
       ...eventsForCreate(draft),
+      ...runAsForCreate(draft),
     };
   return {
     ...(draft.agentLearning && Object.keys(draft.agentLearning).length
@@ -562,6 +593,7 @@ export function createRequestFromDraft(
     ...(draft.rigId ? { rigId: draft.rigId } : {}),
     ...(narrowedVaultPolicy(draft.vaultPolicy) ? { vaultPolicy: draft.vaultPolicy } : {}),
     ...eventsForCreate(draft),
+    ...runAsForCreate(draft),
   };
 }
 

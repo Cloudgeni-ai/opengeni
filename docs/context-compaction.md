@@ -452,6 +452,26 @@ can summarize the history, so it never reads the warm cache.
 of one session must not be in the system prompt, because changing it rewrites
 the start of every later request:
 
+- Whatever is still rendered into the system prompt and tool descriptions is
+  fixed per prompt epoch ([prompt epochs](prompt-epochs.md)): the first
+  request of a live history on a model stores what it rendered, and every
+  later request of that history and model sends the stored bytes. A release
+  that rewords the prompt or a tool, or a setting a prompt clause follows,
+  reaches a session at its next compaction or model switch. Compaction starts
+  the next epoch, which renders afresh.
+- The session's own instructions are part of the epoch's system prompt. An
+  edit during the session appends one `<opengeni_session_instructions>`
+  developer item before the turn that first sees it, a line diff against the
+  epoch's instructions (or the full text when that is not larger). Compaction
+  drops these items, and the next epoch's system prompt carries the current
+  text.
+- A Skill whose files changed while its index entry did not is named in one
+  `<opengeni_skill_updates>` developer item before the turn that first sees
+  the new version (`opengeniSkillUpdatesHistoryId` freezes it for retries).
+  Compaction drops these items; the earlier reads go with the history.
+- A Skill save appends an `<opengeni_skill_catalog_update>` item with only the
+  entries added, changed or removed, not another full index. Compaction
+  re-adds one full index with the updates folded in.
 - Workspace governance (instruction policies, learning settings, organization
   profile) differs by who starts a turn and changes when an administrator edits
   a policy. It is a durable developer history item, written before the turn
@@ -510,20 +530,24 @@ Codex prompt-cache affinity is keyed by the session's scope subject, not by
 the human who started the turn, so turns started by different people in one
 session share one cache.
 
-Known remaining system-prompt changes are deliberate and rare: a machine swap
-or SDK filesystem manifest change (`workspace_root_changed_this_turn`) changes
-the system prompt or tools, and the next request is a full write.
+Known remaining prefix changes are deliberate and rare: inside an epoch, only
+a change of the tool set or of a tool's parameter shape (for example attaching
+or detaching compute, or a workspace turning agent questions off) changes the
+request's start, and the earlier tools keep their bytes and order.
 
 **Diagnostics.** The worker fingerprints every provider request after dispatch
 (tools, system without billing metadata, and chained history digests at item
 counts 1, 2, 4, … and the full count, plus a digest of the latest compaction
 summary in the history when there is one). `model_call_facts.prompt_cache_diagnostics`
 stores that fingerprint, Claude's dropped signed-thinking counts by reason,
-and, when a call reads much less cache than the previous call of the same model
-in the session, a warm-miss class: `idle_gap`, `context_replaced`,
+and a warm-miss class when a call reads much less cache than the previous
+measured prompt of the same model in the session. The previous prompt and
+the first prompt used as the shared-prefix baseline must have a positive input
+token count. Interrupted calls with zero or unknown input keep their own
+observations but do not reset either comparison. Classes: `idle_gap`, `context_replaced`,
 `tools_changed`, `system_changed`, `release_changed`, `history_rewritten` (with
 the first diverging checkpoint), `thinking_dropped`, `account_changed`,
-`unobserved` or `unexplained`. The worker checks them in that order. Time comes
+`unobserved`, `shared_prefix_only` or `unexplained`. The worker checks them in that order. Time comes
 first: more than 5 minutes after the previous call (the cache lifetime Opengeni
 requests by default) the prefix may have expired anyway, so no request change
 is blamed. `context_replaced` needs the prompt to fall below 60% of the
@@ -549,9 +573,11 @@ deployment.
 for the previous call: a long conversation can drop the same old blocks on
 every request, which leaves the prompt unchanged, so a steady drop count falls
 through to the account, idle-gap or unexplained class. `unobserved` means
-either call has no request fingerprint, so a prefix change cannot be ruled out;
-`unexplained` means both were fingerprinted with an identical prefix (provider
-eviction or routing). Every transport is fingerprinted: JSON text bodies and
+either call has no request fingerprint. `shared_prefix_only` means a nonzero
+cache read did not exceed the first measured prompt's cache read.
+`unexplained` means none of these checks identified the cause. Matching
+checkpoints do not rule out changes beyond the last shared checkpoint.
+Every transport is fingerprinted: JSON text bodies and
 the replayable stream the OpenAI-family clients send.
 The worker
 also exports `opengeni_model_prompt_cache_warm_misses_total{class}`,
@@ -900,7 +926,7 @@ does not consume those updates, but a successful checkpoint supplies newer
 finished-turn truth so the existing pending batch can run next. Every reader
 of runnable work applies the same hold: work peek, claim, pre-claim failure,
 goal materialization, final idle settlement, the workflow-wake delivery ACK and
-the child-result wake repair. Held-only input therefore neither keeps a wake
+the session-work reconciler. Held-only input therefore neither keeps a wake
 revision open (the dispatcher would otherwise re-signal a closed workflow
 forever) nor wakes a session, while a sender's new message after the failure
 always wakes it. A further compaction failure starts a new hold at its own

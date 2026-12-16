@@ -35,6 +35,13 @@ export type PickerModelRow<TCatalog extends ClientModel = WorkspaceModelCatalogM
   provider: string;
   providerLabel: string;
   catalog: TCatalog;
+  /**
+   * Set only while the person sees just the newest version of each model: the
+   * listed models that are newer versions of this one on the same route. The
+   * picker hides this row while one of them can be chosen, unless it is the
+   * current choice (`newestVersionRows`).
+   */
+  newerVersions?: readonly string[] | undefined;
 };
 
 export type LatencyModeId = "standard" | "priority" | "fast" | "ultrafast";
@@ -44,6 +51,7 @@ const BILLING_CLASS_LABELS = (t: OpenGeniText): Record<PickerBillingClass, strin
   external: t("modelPolicy.external"),
   codex_subscription: t("modelPolicy.codex"),
   supergrok_subscription: "SuperGrok",
+  antigravity_subscription: "Google Antigravity (Gemini)",
   claude_subscription: t("modelPolicy.claudeSubscription"),
   // Who connected the key (organization or workspace) is a settings fact, not
   // a model choice: both scopes share one label and one picker group.
@@ -223,21 +231,36 @@ export function modelUsesCredits(model: ClientModel | undefined): boolean {
 }
 
 /**
- * Which connected subscription serves a model (`codex`, `claude`, `xai`), or
+ * Which connected subscription serves a model, or
  * null. The workspace catalog leaves `credentialSource` out of its models, so
  * the public provider id and rail decide when it is absent.
  */
 export function connectedSubscriptionProvider(
   model: Pick<ClientModel, "id" | "provider" | "source" | "credentialSource">,
-): "codex" | "claude" | "xai" | null {
+): "codex" | "claude" | "xai" | "antigravity" | null {
   const source = model.credentialSource;
   if (source) return source.kind === "connected_subscription" ? source.provider : null;
   if (isClaudeSubscriptionProviderId(model.provider) || isClaudeSubscriptionModelId(model.id)) {
     return "claude";
   }
   if (model.source === "supergrok") return "xai";
+  if (model.source === "antigravity" || model.provider === "antigravity-subscription")
+    return "antigravity";
   if (model.source === "codex") return "codex";
   return null;
+}
+
+function subscriptionPayerSummary(t: OpenGeniText, model: ClientModel): string {
+  switch (connectedSubscriptionProvider(model)) {
+    case "antigravity":
+      return t("modelPolicy.antigravitySubscriptionExternalBilling");
+    case "claude":
+      return t("modelPolicy.claudeSubscriptionExternalBilling");
+    default:
+      return model.source === "supergrok"
+        ? t("modelPolicy.supergrokSubscriptionExternalBilling")
+        : t("modelPolicy.codexSubscriptionExternalBilling");
+  }
 }
 
 export function payerSummaryForModel(t: OpenGeniText, model: ClientModel): string {
@@ -248,11 +271,7 @@ export function payerSummaryForModel(t: OpenGeniText, model: ClientModel): strin
     return t("modelPolicy.opengeniCredits");
   }
   if (model.cost === "subscription") {
-    return connectedSubscriptionProvider(model) === "claude"
-      ? t("modelPolicy.claudeSubscriptionExternalBilling")
-      : model.source === "supergrok"
-        ? t("modelPolicy.supergrokSubscriptionExternalBilling")
-        : t("modelPolicy.codexSubscriptionExternalBilling");
+    return subscriptionPayerSummary(t, model);
   }
   if (model.cost === "workspace") {
     return workspaceProviderPayerSummary(t, model);
@@ -271,11 +290,7 @@ export function payerSummaryForModel(t: OpenGeniText, model: ClientModel): strin
     return t("modelPolicy.opengeniCreditsAutomaticManagedRoute");
   }
   if (billing.upstreamPayer === "connected_subscription") {
-    return connectedSubscriptionProvider(model) === "claude"
-      ? t("modelPolicy.claudeSubscriptionExternalBilling")
-      : model.source === "supergrok"
-        ? t("modelPolicy.supergrokSubscriptionExternalBilling")
-        : t("modelPolicy.codexSubscriptionExternalBilling");
+    return subscriptionPayerSummary(t, model);
   }
   if (billing.upstreamPayer === "workspace") {
     return workspaceProviderPayerSummary(t, model);
@@ -290,21 +305,15 @@ export function payerSummaryForModel(t: OpenGeniText, model: ClientModel): strin
 
 export function advancedSourceSummary(t: OpenGeniText, model: ClientModel): string | null {
   const source = model.credentialSource;
-  if (!source) {
+  if (!source || source.kind === "connected_subscription") {
     const subscription = connectedSubscriptionProvider(model);
+    if (subscription === "antigravity") return t("modelPolicy.connectedAntigravitySubscription");
     if (subscription === "claude") return t("modelPolicy.connectedClaudeSubscription");
     if (subscription === "xai") return t("modelPolicy.connectedSupergrokSubscription");
     if (subscription === "codex") return t("modelPolicy.connectedCodexSubscription");
     return model.billing?.metering === "external" && model.billing.upstreamPayer === "deployment"
       ? t("modelPolicy.deploymentProvidedConnection")
       : null;
-  }
-  if (source.kind === "connected_subscription") {
-    return source.provider === "claude"
-      ? t("modelPolicy.connectedClaudeSubscription")
-      : source.provider === "xai"
-        ? t("modelPolicy.connectedSupergrokSubscription")
-        : t("modelPolicy.connectedCodexSubscription");
   }
   if (source.kind === "workspace_connection") {
     if (model.provider === "workspace-openrouter") {
@@ -457,13 +466,19 @@ export function modelFundingHint(
 export function projectPickerRows(
   t: OpenGeniText,
   models: WorkspaceModelCatalogModel[],
-  options: { showPurchasePrompts?: boolean | undefined } = {},
+  options: {
+    showPurchasePrompts?: boolean | undefined;
+    /** The catalog's `newestModelVersionsOnly`: mark older versions for pickers to hide. */
+    newestModelVersionsOnly?: boolean | undefined;
+  } = {},
 ): PickerModelRow[] {
+  const newer = options.newestModelVersionsOnly ? newerVersionsById(models) : null;
   const rows = models
     .filter((catalog) => (catalog.credentialReadiness?.status ?? "ready") === "ready")
     .map((catalog) => {
       const billingClass = billingClassForModel(catalog);
       const selectable = catalog.availability?.selectable ?? true;
+      const newerVersions = newer?.get(catalog.id);
       return {
         id: catalog.id,
         label: modelDisplayName(catalog),
@@ -480,9 +495,47 @@ export function projectPickerRows(
         provider: catalog.provider,
         providerLabel: catalog.providerLabel,
         catalog,
+        ...(newerVersions ? { newerVersions } : {}),
       };
     });
   return withDistinctLabels(t, rows);
+}
+
+/** Each listed model's newer versions in the same list, from their `newerVersionOf`. */
+function newerVersionsById(models: readonly WorkspaceModelCatalogModel[]): Map<string, string[]> {
+  const newer = new Map<string, string[]>();
+  for (const model of models) {
+    for (const older of model.newerVersionOf ?? []) {
+      if (older === model.id) continue;
+      const list = newer.get(older);
+      if (list) list.push(model.id);
+      else newer.set(older, [model.id]);
+    }
+  }
+  return newer;
+}
+
+/**
+ * The rows a picker lists while the person sees only the newest version of
+ * each model: a row is left out when a newer version of it can be chosen
+ * right now (its row is selectable). The current choice and `keep` (such as
+ * the saved value while the choice is an unsaved draft) always stay, and a
+ * model whose newer versions can't be chosen stays too. Presentation only:
+ * defaults, policy and what can run are unchanged.
+ */
+export function newestVersionRows<TCatalog extends ClientModel>(
+  rows: readonly PickerModelRow<TCatalog>[],
+  currentModelId: string | undefined,
+  keep: readonly string[] = [],
+): PickerModelRow<TCatalog>[] {
+  if (!rows.some((row) => row.newerVersions?.length)) return [...rows];
+  const selectable = new Set(rows.filter((row) => row.selectable).map((row) => row.id));
+  return rows.filter(
+    (row) =>
+      row.id === currentModelId ||
+      keep.includes(row.id) ||
+      !row.newerVersions?.some((id) => id !== row.id && selectable.has(id)),
+  );
 }
 
 /**
@@ -575,7 +628,9 @@ export function findPickerRow<TCatalog extends ClientModel>(
   rows: PickerModelRow<TCatalog>[],
   modelId: string,
 ): PickerModelRow<TCatalog> | null {
-  return rows.find((row) => row.id === modelId) ?? null;
+  // A redirected id (a catalog alias) finds the model it now runs on. Aliases
+  // never repeat a canonical id, so one pass finds the same row.
+  return rows.find((row) => row.id === modelId || row.catalog.aliases?.includes(modelId)) ?? null;
 }
 
 export type GroupPickerRowsOptions = {
@@ -710,7 +765,8 @@ export { modelDisplayName, modelVendor } from "@opengeni/sdk/model-display";
  * An existing session may keep running a retained definition the catalog no
  * longer lists, so only the API's refusal can say these are unavailable.
  */
-const CONNECTION_OWNED_MODEL_ID = /^(?:codex|supergrok|(?:workspace|organization)-[a-z0-9-]+)\//;
+const CONNECTION_OWNED_MODEL_ID =
+  /^(?:codex|supergrok|antigravity|(?:workspace|organization)-[a-z0-9-]+)\//;
 
 /**
  * Is this deployment-catalog model absent from the loaded workspace catalog?
@@ -744,6 +800,7 @@ export type UnavailableModelReplacement = {
 const CONNECTED_BILLING_CLASSES = new Set([
   "codex_subscription",
   "supergrok_subscription",
+  "antigravity_subscription",
   "byok",
   "external",
 ]);
@@ -755,10 +812,13 @@ const CONNECTED_BILLING_CLASSES = new Set([
  * the next message; accepted turns and history keep their frozen model.
  */
 export function unavailableModelReplacement(input: {
+  selectedModel?: string | undefined;
   rows: readonly PickerModelRow<ClientModel>[];
   defaultSelection: DefaultModelSelection | null;
   latencyMode: LatencyMode;
 }): UnavailableModelReplacement | null {
+  // A refused personal Gemini turn must not silently change its payer on retry.
+  if (input.selectedModel?.startsWith("antigravity/")) return null;
   const selectable = input.rows.filter((row) => row.selectable);
   const resolved = input.defaultSelection
     ? findPickerRow(selectable, input.defaultSelection.model)

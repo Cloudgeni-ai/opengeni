@@ -313,7 +313,9 @@ function memoizedInputItemProjectionFilter(
         }
       }
       if (next !== item && projected === null) {
-        projected = canReuseAppendOnlyPrefix ? input.slice(0, startIndex) : input.slice(0, index);
+        // Every earlier item is on the wire unchanged: the reused prefix had
+        // no projection, and the appended items before this one kept theirs.
+        projected = input.slice(0, index);
       }
       projected?.push(next);
     }

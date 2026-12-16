@@ -3080,8 +3080,7 @@ async function seedCapabilities() {
             kind: "api_key",
             ownership: "workspace",
             credential: {
-              access_token: `design-preview-fake-${randomUUID()}`,
-              token_type: "Bearer",
+              headers: { Authorization: `Bearer design-preview-fake-${randomUUID()}` },
             },
             metadata: { designPreview: true },
           });

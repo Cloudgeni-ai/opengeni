@@ -7,6 +7,7 @@ import { RowButton } from "@opengeni/react/ui/page-actions";
 import { OrganizationCreditBalance } from "@/components/organization-credit-balance";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
+import { CardVerificationRow } from "@opengeni/react/app/components/card-verification-row";
 import { CouponRedeem } from "@opengeni/react/app/components/credits/coupon-redeem";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
@@ -76,6 +77,8 @@ export function OrganizationBillingPage({
   identity: OrganizationAdminIdentity;
   canReadBilling: boolean;
   canManageBilling: boolean;
+  /** Absent: billing managers only. */
+  canManageUnusualSpendAlerts?: boolean;
   canManageAutomaticTopUp: boolean;
   /** The workspace whose budget page is open. */
   budgetWorkspaceId?: string | undefined;
@@ -112,12 +115,14 @@ function BillingOverview({
   identity,
   canReadBilling,
   canManageBilling,
+  canManageUnusualSpendAlerts = canManageBilling,
   canManageAutomaticTopUp,
   onOpenBudget,
 }: {
   identity: OrganizationAdminIdentity;
   canReadBilling: boolean;
   canManageBilling: boolean;
+  canManageUnusualSpendAlerts?: boolean;
   canManageAutomaticTopUp: boolean;
   onOpenBudget: (workspaceId: string) => void;
 }) {
@@ -340,6 +345,9 @@ function BillingOverview({
             />
           </div>
         ) : null}
+        {stripe && canReadBilling && accountId ? (
+          <CardVerificationRow key={accountId} client={client} accountId={accountId} />
+        ) : null}
         {canReadBilling && accountId && (!routes || routes.openInsights) ? (
           <SettingRow
             label="Where credits went"
@@ -464,6 +472,7 @@ function BillingOverview({
             client={client}
             accountId={accountId}
             canManageAlerts={canManageBilling}
+            canManageUnusualSpendAlerts={canManageUnusualSpendAlerts}
             canManageAutoTopUp={canManageAutomaticTopUp}
             returnUrl={returnUrl}
           />

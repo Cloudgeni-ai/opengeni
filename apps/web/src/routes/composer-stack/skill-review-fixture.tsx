@@ -27,12 +27,14 @@ description: ${DESCRIPTION}
 3. Link the pull request or issue for details.
 `;
 
+const LIVE_REVISION_ID = "44444444-4444-4444-8444-444444444444";
+
 function fixtureSkill(kind: SkillReviewPreview): SkillRecord {
   const revisionId = "33333333-3333-4333-8333-333333333333";
   return {
     id: "22222222-2222-4222-8222-222222222222",
     revisionId,
-    activeRevisionId: kind === "new" ? null : "44444444-4444-4444-8444-444444444444",
+    activeRevisionId: kind === "new" ? null : LIVE_REVISION_ID,
     scopeVersion: 1,
     scope: "user",
     activationMode: "workspace_managed",
@@ -48,6 +50,24 @@ function fixtureSkill(kind: SkillReviewPreview): SkillRecord {
   } as SkillRecord;
 }
 
+// The live revision an update is compared with.
+function liveSkill(proposal: SkillRecord): SkillRecord {
+  return {
+    ...proposal,
+    revisionId: LIVE_REVISION_ID,
+    pendingRevisionIds: [],
+    files: [
+      {
+        path: "SKILL.md",
+        content: SKILL_MD.replace(
+          "2. Say what they need to do, if anything.\n",
+          "2. Mention anything they must do.\n",
+        ),
+      },
+    ],
+  };
+}
+
 export function PreviewSkillReview({ kind }: { kind: SkillReviewPreview }) {
   const context = useMemo(() => {
     const skill = fixtureSkill(kind);
@@ -61,7 +81,8 @@ export function PreviewSkillReview({ kind }: { kind: SkillReviewPreview }) {
       accessContext: { subjectId: "preview-user", workspaceGrants: [], accountGrants: [] },
       client: {
         listWorkspaceSkills: async () => ({ skills: decided ? [] : [skill], nextCursor: null }),
-        readWorkspaceSkill: async () => skill,
+        readWorkspaceSkill: async (_workspaceId: string, _skillId: string, revisionId?: string) =>
+          revisionId === LIVE_REVISION_ID ? liveSkill(skill) : skill,
         approveWorkspaceSkill: decide({ outcome: "applied" }),
         // The server preserves a rejected revision rather than applying it.
         rejectWorkspaceSkill: decide({ outcome: "preserved", decision: "rejected" }),

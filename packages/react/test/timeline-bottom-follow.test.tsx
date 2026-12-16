@@ -500,6 +500,52 @@ test("the viewer's own new message brings a reader who scrolled up back to the t
   }
 });
 
+test("opting out of own-send follow keeps the reading position and the manual jump", async () => {
+  const history = buildTimeline(t, [...conversation(), ...continuation()]);
+  const timeline = (items: TimelineItem[]) => (
+    <MessageTimeline items={items} followOwnSend={false} turnSummary={{ rolling: true }} />
+  );
+  const view = await renderComponent(timeline(history));
+  try {
+    const scroller = view.container.querySelector<HTMLElement>("[data-og-timeline-scroller]")!;
+    let contentHeight = 2400;
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => contentHeight },
+    });
+    await act(async () => {
+      scroller.scrollTop = 2000;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+      scroller.scrollTop = 900;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(following(view.container)).toBe("false");
+
+    const sent = [...history, sentByViewer("Send from history")];
+    contentHeight += 100;
+    await view.rerender(timeline(sent));
+    expect(following(view.container)).toBe("false");
+    expect(scroller.scrollTop).toBe(900);
+
+    const jump = view.container.querySelector<HTMLElement>("[data-og-jump-to-latest]");
+    expect(jump).not.toBeNull();
+    await press(jump!);
+    expect(following(view.container)).toBe("true");
+    expect(scroller.scrollTop).toBe(2100);
+
+    contentHeight += 100;
+    await view.rerender(timeline([...sent, sentByViewer("Send from the tip")]));
+    await flush(50);
+    expect(following(view.container)).toBe("true");
+    expect(scroller.scrollTop).toBe(2200);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a message already sending when the timeline mounts does not count as a new send", async () => {
   const history = buildTimeline(t, conversation());
   const view = await renderComponent(itemTimeline([...history, sentByViewer("Still sending")]));

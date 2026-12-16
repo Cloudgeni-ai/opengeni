@@ -42,7 +42,8 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.bind_scheduled_task_run_connection_authorities(uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.bind_session_site_audience()": TENANT_WRITE,
   "<data>.capture_company_brain_turn_context_snapshot()": TENANT_WRITE,
-  "<data>.capture_usage_allowance_period(uuid,uuid,jsonb,timestamp with time zone)": INNER_CAPABILITY,
+  "<data>.capture_usage_allowance_period_at(uuid,uuid,jsonb,timestamp with time zone,timestamp with time zone,bigint)":
+    INNER_CAPABILITY,
   "<data>.clone_scheduled_task_revision_authority(uuid,uuid,uuid,bigint,bigint)": SCOPE,
   "<data>.company_brain_inspect_context_receipts(uuid,uuid,text,uuid,timestamp with time zone,uuid,integer)": TENANT,
   "<data>.company_profile_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
@@ -123,8 +124,11 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.undo_governed_learning_activation(uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.upsert_organization_plan(uuid,text,text,text,timestamp with time zone,timestamp with time zone,boolean)": TENANT,
   "<data>.upsert_organization_shared_workspace_member(uuid,uuid,text,uuid,text,text,jsonb,boolean)": TENANT,
+  "<data>.usage_allowance_boundary_between(uuid,timestamp with time zone,timestamp with time zone)":
+    INNER_CAPABILITY,
   "<data>.usage_allowance_effective_period(uuid,jsonb,timestamp with time zone)": INNER_CAPABILITY,
   "<data>.usage_allowance_members(uuid,uuid)": TENANT,
+  "<data>.usage_allowance_read(jsonb,uuid,uuid)": INNER_CAPABILITY,
   "<data>.validate_scheduled_occurrence_accepted_execution()": TENANT_WRITE,
   "<data>.workspace_instruction_policy_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
   "<data>.workspace_learning_policy_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
@@ -246,51 +250,6 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_subscription_internal.enforce_subscription_authority_compat()": TENANT_WRITE,
   "opengeni_subscription_internal.subscription_core_connection_target(text,uuid,uuid,uuid,uuid,uuid,text,bigint)": CALLER_SCOPE,
 };
-
-// Routines the owner owns (definers, and invoker helpers and trigger functions
-// that pin a path) whose search_path is still exactly `pg_catalog`, without
-// pg_temp last (owner-rls-definer-guard-postgres.test.ts, rule 4). Readiness in
-// releases before 1866_owner_routines_temp_schema_last requires that exact path
-// for these due checks, capability predicates and one helper, so a rolling
-// migration cannot change it yet (issue #8535); readiness since then accepts
-// `pg_catalog, pg_temp` too (pinsCatalogSearchPath). Until then each body names
-// every type and table with its schema
-// (1867_owner_definer_bodies_name_types_by_schema), so nothing in it is looked
-// up in the caller's temporary schema; the guard checks that too. Once both
-// scripts/runtime-posture-baseline.json and production's live revision include
-// pinsCatalogSearchPath, pin them with one rolling migration and delete this
-// list. Have that migration sweep every owner routine whose path still lacks
-// pg_temp last, not only these, so an install where 1866 left one alone with a
-// warning gets a second pass. Never add an entry.
-export const OWNER_ROUTINES_TEMP_PATH_PENDING: ReadonlySet<string> = new Set([
-  "<data>.site_session_cancellation_capability_active(uuid,uuid,uuid,uuid)",
-  "opengeni_private.automatic_session_title_fanout_due_v1()",
-  "opengeni_private.browser_deadline_checkpoint_due_v1()",
-  "opengeni_private.connected_command_output_release_due_v1()",
-  "opengeni_private.connected_command_reconciliation_due_v1()",
-  "opengeni_private.end_site_session_cancellation(uuid)",
-  "opengeni_private.knowledge_index_due_v1(text,integer)",
-  "opengeni_private.list_exhausted_scheduled_tasks(integer)",
-  "opengeni_private.list_live_modal_sandbox_leases()",
-  "opengeni_private.list_pending_child_terminal_wake_repairs_v1(integer,uuid,uuid)",
-  "opengeni_private.list_pending_modal_provider_creates()",
-  "opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)",
-  "opengeni_private.list_scheduled_task_schedule_reconciliations(integer)",
-  "opengeni_private.list_stale_compute_sandbox_enrollments(uuid)",
-  "opengeni_private.list_subscription_plan_maintenance_accounts(integer)",
-  "opengeni_private.maintenance_claim_active(text,text)",
-  "opengeni_private.maintenance_title_event_visible(text,uuid)",
-  "opengeni_private.sandbox_checkpoint_artifact_gc_due_v1(bigint)",
-  "opengeni_private.sandbox_ended_epoch_blockers_due_v1()",
-  "opengeni_private.sandbox_idle_checkpoint_due_v1(bigint)",
-  "opengeni_private.sandbox_lease_reaper_due_v1()",
-  "opengeni_private.session_list_snapshots_expired_v1()",
-  "opengeni_private.session_system_update_outbox_due_v1()",
-  "opengeni_private.session_workflow_wakes_due_v1()",
-  "opengeni_private.site_auth_maintenance_due_v1(bigint)",
-  "opengeni_private.subscription_plan_free_anniversary(timestamp with time zone,timestamp with time zone)",
-  "opengeni_private.terminal_retained_processes_due_v1()",
-]);
 
 // Routines that open a maintenance claim or the fence inventory and also
 // reach tables it does not admit, only in their caller's own tenant scope.

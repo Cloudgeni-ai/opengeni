@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/contracts",
-  "version": "6.47.0",
+  "version": "6.56.1",
   "description": "Shared zod schemas and wire-contract types for the Opengeni API.",
   "license": "Apache-2.0",
   "repository": {
@@ -49,6 +49,10 @@
     "./billing-credit-notifications": {
       "types": "./src/billing-credit-notifications.ts",
       "default": "./src/billing-credit-notifications.ts"
+    },
+    "./inbox-attention": {
+      "types": "./src/inbox-attention.ts",
+      "default": "./src/inbox-attention.ts"
     },
     "./billing-credit-spend": {
       "types": "./src/billing-credit-spend.ts",
@@ -114,6 +118,10 @@
       "types": "./src/values.ts",
       "default": "./src/values.ts"
     },
+    "./connection-card-notice": {
+      "types": "./src/connection-card-notice.ts",
+      "default": "./src/connection-card-notice.ts"
+    },
     "./service-domains": {
       "types": "./src/service-domains.ts",
       "default": "./src/service-domains.ts"
@@ -133,6 +141,10 @@
     "./provider-citation-handles": {
       "types": "./src/provider-citation-handles.ts",
       "default": "./src/provider-citation-handles.ts"
+    },
+    "./provider-answer-text": {
+      "types": "./src/provider-answer-text.ts",
+      "default": "./src/provider-answer-text.ts"
     },
     "./no-reply": {
       "types": "./src/no-reply.ts",
@@ -366,6 +378,10 @@
       "types": "./src/text-diff.ts",
       "default": "./src/text-diff.ts"
     },
+    "./skill-revision-changes": {
+      "types": "./src/skill-revision-changes.ts",
+      "default": "./src/skill-revision-changes.ts"
+    },
     "./target-wording": {
       "types": "./src/target-wording.ts",
       "default": "./src/target-wording.ts"
@@ -446,6 +462,10 @@
       "types": "./src/presentation-artifact-query.ts",
       "default": "./src/presentation-artifact-query.ts"
     },
+    "./session-activity": {
+      "types": "./src/session-activity.ts",
+      "default": "./src/session-activity.ts"
+    },
     "./session-list-entries": {
       "types": "./src/session-list-entries.ts",
       "default": "./src/session-list-entries.ts"
@@ -461,6 +481,34 @@
     "./capability-connect-inputs": {
       "types": "./src/capability-connect-inputs.ts",
       "default": "./src/capability-connect-inputs.ts"
+    },
+    "./account-deletion": {
+      "types": "./src/account-deletion.ts",
+      "default": "./src/account-deletion.ts"
+    },
+    "./ai-processing-consent": {
+      "types": "./src/ai-processing-consent.ts",
+      "default": "./src/ai-processing-consent.ts"
+    },
+    "./desktop-app": {
+      "types": "./src/desktop-app.ts",
+      "default": "./src/desktop-app.ts"
+    },
+    "./workspace-busy-send": {
+      "types": "./src/workspace-busy-send.ts",
+      "default": "./src/workspace-busy-send.ts"
+    },
+    "./integration-capability-id": {
+      "types": "./src/integration-capability-id.ts",
+      "default": "./src/integration-capability-id.ts"
+    },
+    "./recordings": {
+      "types": "./src/recordings.ts",
+      "default": "./src/recordings.ts"
+    },
+    "./repository-paths": {
+      "types": "./src/repository-paths.ts",
+      "default": "./src/repository-paths.ts"
     }
   },
   "publishConfig": {

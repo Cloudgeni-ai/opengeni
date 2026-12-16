@@ -122,9 +122,46 @@ machine's service account. Machines boot with Shielded VM (secure boot,
 vTPM, integrity monitoring). Guest attributes are on: the host agent
 records each boot there.
 
-Models on Vertex AI through the stack's service account are not supported
-yet: Opengeni has no Google credential source for model providers. Use an
-API key for an OpenAI-compatible endpoint.
+Models on Vertex AI through the stack's own service account are not
+supported yet. Connect Vertex AI in **Models → Connect provider → Google
+Vertex AI** with a key file for a separate service account that has the
+Vertex AI User role; see
+[model providers](../../../docs/model-providers.md#google-vertex-ai).
+
+## Private destinations
+
+Sandboxes reach the internet but never private ranges, so a Private
+Service Connect endpoint, an internal load balancer or another private
+address in the VPC is closed to them until it is listed in `host_args`.
+Add one `--reach <name>:<ports>` per destination:
+
+```hcl
+host_args = "--reach api.internal.example.com:443 --reach 10.80.5.20:5432"
+```
+
+Each host resolves the names with its own resolver (the VPC's metadata
+server) when its agent starts, so names in Cloud DNS private zones visible
+to the VPC work. Sandboxes' DNS then answers each name with those
+addresses. If an address moves, restart the agent (`sudo systemctl
+restart compute-host`; its sandboxes keep running). A changed `host_args`
+reaches the hosts like any other setting and restarts their agents itself.
+
+Check the names before you apply. The agent retries for about a
+minute and then refuses to start while a `--reach` name does not resolve to
+an IPv4 address, and the setting goes to
+every host, so one missing record stops the agent on all of them, not only
+that destination. From a host, `getent ahostsv4 <name>` must print an
+address for each name; make the private zone visible to the VPC first if it
+doesn't. If hosts stop reporting after an apply, read the agent's log
+(`journalctl -u compute-host`), which names the flag that failed, then fix
+the record or apply again with the previous `host_args`. Until its
+agent starts again, a host's sandboxes cannot be used.
+
+Every sandbox on every host this module creates, the stack machine's own
+included, may then reach the listed ports of those addresses, and nothing
+else on the network. `host_args` also takes the host agent's other network
+flags (`--offer`, `--block`, `--dns`; `compute/docs/operations.md`,
+Network). Flags the install already sets are refused.
 
 ## Opengeni on GKE
 

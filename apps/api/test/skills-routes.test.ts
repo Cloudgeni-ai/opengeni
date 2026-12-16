@@ -129,6 +129,110 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   });
 }
 
+describe("public Skill sources setting", () => {
+  test("turned off, search, preview and install refuse without an outbound request; uploads and the library still work", async () => {
+    if (!available || !client) return;
+    const sourceReads: string[] = [];
+    const recordingGithub: GitHubSkillSourceClient = {
+      downloadSnapshot: async (owner, repository, slug) => {
+        sourceReads.push(`snapshot:${owner}/${repository}/${slug}`);
+        return [{ path: "SKILL.md", content: skillMarkdown }];
+      },
+      resolveCommit: async (owner, repository) => {
+        sourceReads.push(`commit:${owner}/${repository}`);
+        return sourceCommit;
+      },
+      listTree: async () => {
+        sourceReads.push("tree");
+        return [];
+      },
+      readBlob: async () => {
+        sourceReads.push("blob");
+        return new TextEncoder().encode(skillMarkdown);
+      },
+    };
+    const offSettings = testSettings({
+      productAccessMode: "managed",
+      delegationSecret,
+      publicSkillSourcesEnabled: false,
+    });
+    // Once with a source client the route was handed, once with its own.
+    const handed = new Hono();
+    registerSkillRoutes(handed, { db: client.db, settings: offSettings } as ApiRouteDeps, {
+      github: recordingGithub,
+    });
+    const own = new Hono();
+    registerSkillRoutes(own, { db: client.db, settings: offSettings } as ApiRouteDeps);
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input instanceof Request ? input.url : input));
+      return new Response("unexpected", { status: 500 });
+    }) as unknown as typeof fetch;
+    try {
+      for (const offApp of [handed, own]) {
+        const call = async (path: string, init: RequestInit = {}) =>
+          await offApp.request(`http://x/v1/workspaces/${workspaceId}${path}`, {
+            ...init,
+            headers: { authorization: await auth(), "content-type": "application/json" },
+          });
+        const refusals = [
+          await call("/skills/search?q=release"),
+          await call("/skills/preview", {
+            method: "POST",
+            body: JSON.stringify({ url: "https://skills.sh/acme/skills/release-operator" }),
+          }),
+          await call("/skills/preview", {
+            method: "POST",
+            body: JSON.stringify({ url: "https://github.com/acme/skills/tree/main/release" }),
+          }),
+          await call("/skills/install", {
+            method: "POST",
+            body: JSON.stringify({
+              url: "https://skills.sh/acme/skills/release-operator",
+              expectedSourceCommit: "a".repeat(40),
+              expectedContentSha256: "0".repeat(64),
+            }),
+          }),
+        ];
+        for (const refusal of refusals) {
+          expect(refusal.status).toBe(404);
+          expect(await refusal.text()).toContain(
+            "Public Skill search and import are turned off on this deployment",
+          );
+        }
+        // Installed Skills and the built-in library are still listed.
+        expect((await call("/skills")).status).toBe(200);
+        expect((await call("/skills/library")).status).toBe(200);
+      }
+      // A Skill uploaded directly is saved as before.
+      const skillId = crypto.randomUUID();
+      const saved = await handed.request(
+        `http://x/v1/workspaces/${workspaceId}/skills/content/save`,
+        {
+          method: "POST",
+          headers: { authorization: await auth(), "content-type": "application/json" },
+          body: JSON.stringify({
+            skillId,
+            operationId: crypto.randomUUID(),
+            expectedRevisionId: null,
+            expectedScopeVersion: 1,
+            scope: "workspace",
+            stableKey: `uploaded-${skillId}`,
+            files: [{ path: "SKILL.md", content: skillMarkdown }],
+            reason: "Uploaded with public sources off",
+          }),
+        },
+      );
+      expect(saved.status).toBe(200);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(sourceReads).toEqual([]);
+    expect(requests).toEqual([]);
+  }, 60_000);
+});
+
 describe("portable Skill routes", () => {
   test("a key-only deployment's operator saves and removes workspace Skills with its key", async () => {
     if (!available || !shared || !client) throw new Error("PostgreSQL required");

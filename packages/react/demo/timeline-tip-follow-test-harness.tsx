@@ -21,6 +21,8 @@ import { enablePierreDiffs } from "@opengeni/react/diffs";
 enablePierreDiffs();
 
 type TipFollowHarness = {
+  /** Add a local send, as the composer would. */
+  send: () => void;
   /** Append visible text to the live message (a token/markdown React commit). */
   appendStreamText: (text: string) => void;
   /** Append one tool row inside the live cluster (a React commit). */
@@ -59,7 +61,7 @@ declare global {
   }
 }
 
-function userItem(sequence: number): TimelineItem {
+function userItem(sequence: number): Extract<TimelineItem, { kind: "user-message" }> {
   return {
     kind: "user-message",
     id: `row-${sequence}`,
@@ -98,6 +100,9 @@ function streamedItem(text: string): TimelineItem {
 
 function Harness() {
   const [oldestSequence, setOldestSequence] = useState(1);
+  const [sendCount, setSendCount] = useState(0);
+  const followOwnSend =
+    new URLSearchParams(location.search).get("followOwnSend") === "false" ? false : undefined;
   const [toolCount, setToolCount] = useState(1);
   const [streamText, setStreamText] = useState(
     "Streaming tip message with a nested late-layout block below.",
@@ -121,6 +126,11 @@ function Harness() {
       toolItem(index + 1, index + 1 < toolCount ? "complete" : "running"),
     ),
     streamedItem(streamText),
+    ...Array.from({ length: sendCount }, (_, index) => ({
+      ...userItem(100 + index),
+      text: `Follow-up ${index + 1}`,
+      delivery: { state: "sending" as const },
+    })),
   ];
 
   const scroller = useCallback(() => {
@@ -133,6 +143,7 @@ function Harness() {
 
   useEffect(() => {
     window.tipFollowHarness = {
+      send: () => flushSync(() => setSendCount((count) => count + 1)),
       appendStreamText: (text: string) => {
         record(`append-stream:${text.length}`);
         flushSync(() => setStreamText((current) => current + text));
@@ -219,6 +230,7 @@ function Harness() {
           <MessageTimeline
             className="tip-follow-shell"
             items={items}
+            followOwnSend={followOwnSend}
             status="running"
             renderMessageText={(text, timelineItem) => (
               <div

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  canChangeOwnWorkspaceAccess,
   canContributeWorkspaceContent,
   canManageWorkspaceMembers,
   canManageWorkspaceSettings,
@@ -364,6 +365,22 @@ describe("workspace Members surface", () => {
     expect(canManageWorkspaceMembers(context("owner"), shared, false)).toBe(false);
     expect(
       canManageWorkspaceMembers(context("owner"), { ...shared, accountId: "other-org" }, true),
+    ).toBe(false);
+  });
+
+  test("organization owners and admins change their own role; workspace-only admins don't", () => {
+    expect(canChangeOwnWorkspaceAccess(context("admin"), shared, true)).toBe(true);
+    expect(canChangeOwnWorkspaceAccess(context("owner", ["workspace:admin"]), shared, true)).toBe(
+      true,
+    );
+    // Managing people only through the workspace grant could lock them out.
+    expect(canChangeOwnWorkspaceAccess(context("member", ["workspace:admin"]), shared, true)).toBe(
+      false,
+    );
+    expect(canChangeOwnWorkspaceAccess(context("admin"), personal, true)).toBe(false);
+    expect(canChangeOwnWorkspaceAccess(context("admin"), shared, false)).toBe(false);
+    expect(
+      canChangeOwnWorkspaceAccess(context("admin"), { ...shared, accountId: "other-org" }, true),
     ).toBe(false);
   });
 });

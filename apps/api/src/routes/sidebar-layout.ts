@@ -19,7 +19,7 @@ import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { parseRequestJson } from "../http/request-body";
 import { userContentResponseHeaders } from "../http/user-content";
-import { readSidebarLinkIcon } from "../sidebar-link-icon";
+import { REMOTE_IMAGE_FETCH_OFF_MESSAGE, readSidebarLinkIcon } from "../sidebar-link-icon";
 
 export function registerSidebarLayoutRoutes(
   app: Hono,
@@ -49,6 +49,11 @@ export function registerSidebarLayoutRoutes(
   app.get("/v1/workspaces/:workspaceId/sidebar-layout/link-icon", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
+    // Turned off for the deployment (OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false):
+    // no site is asked, and the client shows its default link icon, as it
+    // does for a site without one.
+    if (deps.settings.remoteImageFetchEnabled === false)
+      throw new HTTPException(404, { message: REMOTE_IMAGE_FETCH_OFF_MESSAGE });
     const url = c.req.query("url") ?? "";
     if (!isSidebarExternalUrl(url))
       throw new HTTPException(422, { message: "Give an outside link's https address as url." });

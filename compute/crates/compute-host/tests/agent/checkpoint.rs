@@ -57,6 +57,7 @@ pub(super) fn shared_extents() -> Option<PathBuf> {
 fn config(sleep: SleepConfig) -> SandboxConfig {
     SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         vcpus: 1,
         memory_mib: 256,

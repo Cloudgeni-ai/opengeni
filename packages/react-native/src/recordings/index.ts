@@ -24,6 +24,7 @@ import {
   type RecordingFileSystem,
 } from "./file-store";
 import { createNativeRecorder, type NativeAudioCapture } from "./native-recorder";
+import { forgetMeetingPhotos } from "../meetings/meeting-photos";
 
 export { readAdtsFrame, wholeAdtsFrames } from "./adts";
 export { useNativeDictation, type UseNativeDictationOptions } from "./dictation";
@@ -147,12 +148,14 @@ export function expoRecordingChunkStore(scope?: string): FileRecordingChunkStore
 
 /**
  * Delete everything {@link expoRecordingChunkStore} keeps for `scope` (an
- * account that signed out), including files a capture left half-written.
+ * account that signed out), including files a capture left half-written, and
+ * the photos it took during meetings that weren't sent yet.
  */
 export function forgetRecordingStore(scope?: string): void {
   stores.delete(scope ?? "");
   const directory = recordingsDirectory(scope);
   if (directory.exists) directory.delete();
+  forgetMeetingPhotos(scope);
 }
 
 function safeScope(scope: string): string {

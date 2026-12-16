@@ -37,7 +37,11 @@ mock.module("react-native", () => ({
   Linking: { openURL: async () => {} },
   Share: { share: async () => ({}) },
   TextInput: host("input"),
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false },
+  AccessibilityInfo: {
+    isReduceMotionEnabled: async () => false,
+    isReduceTransparencyEnabled: async () => false,
+    addEventListener: () => ({ remove: () => {} }),
+  },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -45,6 +49,8 @@ mock.module("react-native", () => ({
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -101,6 +107,7 @@ mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));
 
 const { NativeSessionScreen } = await import("../src/timeline/session-screen");
 const { useSessionControl } = await import("../../react/src/hooks/use-session-control");
+const { useConversationSend } = await import("../../react/src/lib/conversation-send");
 
 const client = new Proxy({} as Record<string, unknown>, {
   get(_target, key) {
@@ -119,7 +126,12 @@ const session = {
 };
 
 const noop = async () => {};
-function Screen(props: { initialLoading?: boolean; emptyState?: ReactNode }) {
+function Screen(props: {
+  initialLoading?: boolean;
+  emptyState?: ReactNode;
+  status?: "idle" | "cancelled";
+  send?: (...args: unknown[]) => Promise<boolean>;
+}) {
   const control = useSessionControl("session-a", {
     client: client as never,
     workspaceId: "workspace-a",
@@ -133,7 +145,7 @@ function Screen(props: { initialLoading?: boolean; emptyState?: ReactNode }) {
     timeline: [],
     timelineGroups: [],
     connectionState: "live",
-    sessionStatus: "idle",
+    sessionStatus: props.status ?? "idle",
     initialLoading: props.initialLoading ?? false,
     hasOlder: false,
     loadingOlder: false,
@@ -149,7 +161,7 @@ function Screen(props: { initialLoading?: boolean; emptyState?: ReactNode }) {
     composer: {
       value: "",
       setValue: () => {},
-      send: noop,
+      send: props.send ?? noop,
       canSend: true,
       sending: false,
       pausing: false,
@@ -186,6 +198,43 @@ test("an empty conversation reads as one instead of a blank screen", async () =>
   expect(timeline?.textContent).toContain("Ask the agent to help with work in this session.");
   expect(timeline?.querySelector('[data-role="summary"]')).not.toBeNull();
   await view.unmount();
+});
+
+// A host component drawn inside the screen (here the host's empty state)
+// sends through the screen's own Send, with its own model context.
+function SendProbe() {
+  const send = useConversationSend();
+  return createElement(
+    "button",
+    {
+      "data-probe": send ? "can-send" : "no-send",
+      onClick: () => void send?.("Ship 2 orders", { modelContext: "picked: A-1, A-2" }),
+    },
+    "probe",
+  );
+}
+
+test("a host component in the screen gets the composer's Send, and none in a cancelled chat", async () => {
+  const calls: unknown[][] = [];
+  const send = async (...args: unknown[]) => {
+    calls.push(args);
+    return true;
+  };
+  const open = await renderComponent(
+    createElement(Screen, { emptyState: createElement(SendProbe), send }),
+  );
+  const button = open.container.querySelector<HTMLButtonElement>("[data-probe]")!;
+  expect(button.getAttribute("data-probe")).toBe("can-send");
+  button.click();
+  expect(calls).toEqual([["Ship 2 orders", { modelContext: "picked: A-1, A-2" }]]);
+  await open.unmount();
+  const cancelled = await renderComponent(
+    createElement(Screen, { emptyState: createElement(SendProbe), send, status: "cancelled" }),
+  );
+  expect(cancelled.container.querySelector("[data-probe]")?.getAttribute("data-probe")).toBe(
+    "no-send",
+  );
+  await cancelled.unmount();
 });
 
 test("a host's own empty state replaces the built-in one, and null draws none", async () => {

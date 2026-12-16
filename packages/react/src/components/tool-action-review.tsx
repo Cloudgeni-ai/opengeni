@@ -34,7 +34,7 @@ import {
   type ReviewConsequenceIcon,
   type ReviewSampleIcon,
 } from "../approval-review-model";
-import { DiffView } from "../ui/diff-view";
+import { ReviewChanges } from "../ui/review-changes";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
 import {
   ClampedText,
@@ -544,61 +544,8 @@ function ChangedSinceNotice() {
   );
 }
 
-type ReviewChange = NonNullable<ToolActionReview["changes"]>[number];
-
-/**
- * What an update changes, one field at a time: short values on one row each,
- * "Memory  On → Off" with the old value struck through, as the card words
- * them; long text as a line diff and lists with their unchanged items folded.
- */
-export function ToolReviewChanges({ changes }: { changes: readonly ReviewChange[] }) {
-  const t = useOpenGeniText();
-  const values = changes.filter((change) => change.format === "value");
-  const diffs = changes.filter((change) => change.format !== "value");
-  return (
-    <div className="flex min-w-0 flex-col gap-3" data-og-review-changes="">
-      {values.length > 0 ? (
-        <dl className="m-0 divide-y divide-og-border border-y border-og-border">
-          {values.map((change) => (
-            <div
-              key={change.key}
-              className="flex min-w-0 items-baseline gap-x-4 py-3 text-og-sm"
-              data-og-review-value-change=""
-            >
-              <dt className="m-0 w-32 shrink-0 break-words text-og-fg-muted">{change.label}</dt>
-              <dd className="m-0 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                {change.before !== null ? (
-                  <>
-                    <del className="text-og-fg-muted line-through">{change.before}</del>
-                    <span className="mx-1 text-og-fg-muted" aria-hidden="true">
-                      →
-                    </span>
-                    <span className="sr-only"> {t("toolActionReview.changesTo")} </span>
-                  </>
-                ) : null}
-                <span className="font-medium text-og-fg">
-                  {change.after ?? t("toolActionReview.none")}
-                </span>
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-      {diffs.map((change) => (
-        <DiffView
-          key={change.key}
-          title={change.label}
-          before={change.before ?? ""}
-          after={change.after ?? ""}
-          format={change.format === "text" ? "markdown" : "text"}
-          size="sm"
-          // A list's unchanged items stay folded; text keeps lines around each change.
-          context={change.format === "list" ? 0 : 2}
-        />
-      ))}
-    </div>
-  );
-}
+/** The one view of what an update changes, shared with every other update approval. */
+export { ReviewChanges as ToolReviewChanges } from "../ui/review-changes";
 
 export function DeclineButton({
   busy,
@@ -923,7 +870,7 @@ export function ToolActionReviewDetails({
           {review.status === "pending" && review.changedSinceRequested ? (
             <ChangedSinceNotice />
           ) : null}
-          <ToolReviewChanges changes={changes} />
+          <ReviewChanges changes={changes} />
           {otherFields.length > 0 ? (
             <p className="m-0 text-og-sm text-og-fg-muted" data-og-review-other-fields="">
               {t("toolActionReview.alsoSets", { fields: otherFields.join(", ") })}

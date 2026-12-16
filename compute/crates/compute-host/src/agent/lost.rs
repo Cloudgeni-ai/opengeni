@@ -138,6 +138,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             }
             self.tearing_down.remove(&id.0);
         }
+        if self.growing.contains(&id.0) {
+            // What waited goes on once its disk is long (see `grow`).
+            return;
+        }
         let Some(slot) = self.slots.get_mut(&id.0) else {
             return;
         };

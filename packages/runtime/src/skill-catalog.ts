@@ -9,6 +9,12 @@ export type SkillCatalogDescriptor = Readonly<{
    * bounds below; otherwise the entry stays a descriptor.
    */
   instructions?: string | undefined;
+  /**
+   * The version of the Skill's content (a revision, or a digest of its
+   * files). Not shown in the index; a change tells the model that an earlier
+   * read of the Skill is out of date (docs/prompt-epochs.md).
+   */
+  version?: string | undefined;
 }>;
 
 /**

@@ -6,15 +6,15 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "44f1f6bb637420a91eb2bdf2071c253c1b3299869d9e687c51f0410eea9b3624"
+      "sha256": "34a0b40d34d40342d5ef97e478e15b0bc220d6a2776f8ea6f35df01b0fae793f"
     },
     {
       "path": ".github/workflows/agent-release.yml",
-      "sha256": "507d3feb7c696841bcfd3515b94e23aa0ca186296bb933992032143e786d1510"
+      "sha256": "3cd67a1a863904380fa4a18b00d054815e8ac95ebf58315a710f4f30e38386ce"
     },
     {
       "path": ".github/workflows/agent-windows-arm64.yml",
-      "sha256": "9cf56550fe86632a51aa2d1b5a73ee9802cc08bd277a85e0b0359b8d17d8ff79"
+      "sha256": "85511804af1c38410b729719a30e455176551728a022999827d45ff0b3402c0f"
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
@@ -22,7 +22,7 @@
     },
     {
       "path": ".github/workflows/backup-image.yml",
-      "sha256": "1e67aca8cf12ada49fe2b99bcfcde198f58b97f572fc7a90902fc3e5bf624662"
+      "sha256": "4222e5ab17a8f1650764193c8210e4f3a94eff28713d3b1b8a9309732d7530cc"
     },
     {
       "path": ".github/workflows/bot-pin-pr-queue.yml",
@@ -34,31 +34,35 @@
     },
     {
       "path": ".github/workflows/ci-browser-acceptance.yml",
-      "sha256": "ef79b0a4b1bdfeee69e6090e31ee6b337cc165e2e8f15d9dab04b98ccb192859"
+      "sha256": "437f1fc8d918036c2512e860cf7dca5b5024af9a57eb9cb0932e85fecaf27925"
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "5ad1818a166b0a547f695b12c1b7c3e9e41fb158e53550372ad53555eb491df2"
+      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
+    },
+    {
+      "path": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
+      "sha256": "5d81e7a6bcb11eadbe4cfc4909fdbed04f04085f238d1cc97a317034549c9c7a"
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "a6fcbd64cff7fc9e2ced04c03952a26d3a75ef4f600c94adb291d519ee919876"
+      "sha256": "7d0ef2ce6739b19219054a0ecb21aa92a4afa993be64f666a5442aadb7ee21c2"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
-      "sha256": "7cf343998d6f88e1aa97129adc54c7a16203aecc2a615a1a7c14dae948cc1268"
+      "sha256": "79e62308e7addd3147835abe9a6c5c874ac7e6fe4dac5933c09e9ebbd94b35fa"
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "7ee71bd8b3eb0abfaab0064731495c8a4693348af49ceec4289d56c8cbb98c39"
+      "sha256": "f22047244443d9d3685b0652b912cd26f7181d220e56b9e8123952a9e3ed0ddb"
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "ba2926e49f1cbde29f94cf1911fa4fde7fe5db8df16341d783eb2f88279344e1"
+      "sha256": "327be8b115bf15a8928526ca044ed9a60b51806568741e6c4ba1344a426650cd"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
-      "sha256": "7fdd105cee72a76e1da71f58817264e108fb7d3e7badecccbe02a587b9469dad"
+      "sha256": "7f78b37b230ba50befd1df092486c972aa0a71cf35d743bffd6f5e2f918845e2"
     },
     {
       "path": ".github/workflows/desktop-e2e.yml",
@@ -66,7 +70,7 @@
     },
     {
       "path": ".github/workflows/local-startup.yml",
-      "sha256": "1c8f519eb50c28383ea7c441995e956f44b51b04648676b81dc3fa8c558b81a7"
+      "sha256": "6116a294acb71bdffef3a3c60beebe300f7bce526f2f5f5512673b57e456cdf2"
     },
     {
       "path": ".github/workflows/main-approval-superseded.yml",
@@ -81,8 +85,16 @@
       "sha256": "ccf67b8f6bcedacf010900f04da6add275adacc38db197da587e490a204d475c"
     },
     {
+      "path": ".github/workflows/mobile-release-check.yml",
+      "sha256": "7a361efbdba6d4fd62eb1c3c4b850ff2798a4c2aa568ad70b352f843763c5fb9"
+    },
+    {
       "path": ".github/workflows/open-version-pr.yml",
       "sha256": "ec011c2b75f39230a2c0b3b3378a8c675a76a59f82fa5ec872ff8b534f1d6f51"
+    },
+    {
+      "path": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "sha256": "cda488d01ef84cdd20af4514af5a0198f820a491fdc15f0f87d2528aa0a5db3f"
     },
     {
       "path": ".github/workflows/pr-ci-superseded.yml",
@@ -90,7 +102,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "eee32065caa45e0012ef51590d63d3ab92cce9e1ebffe9b64c3697e0ff01d287"
+      "sha256": "1afb595803e5e04e761f765a9165c2150f5e6d230ba30f8ec01cfaf6e5b1d54b"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -110,11 +122,11 @@
     },
     {
       "path": ".github/workflows/publish-canary.yml",
-      "sha256": "2a09647a9c8f9d1e66a0d34f6dad23de35857160788f3cba1b517a97e074d345"
+      "sha256": "868f93b23f5c21f9dfacac1bf5cd7cd67c9edfe72ddf41b2286b2a748e6ca18f"
     },
     {
       "path": ".github/workflows/publish-cli.yml",
-      "sha256": "d335ec053fa96a4f6cb421b1d8b5ab144c5329281ae63bad8b2d026b25b0b2c1"
+      "sha256": "fab22b2dd2876defa6d51bd0853baf1e69195fcdd6608b96cb653b90cb9e2367"
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
@@ -122,15 +134,15 @@
     },
     {
       "path": ".github/workflows/publish-packages.yml",
-      "sha256": "205e790f15dd4c87ddddc85277b7b81051b2d9d9506c9aac2ab5a953e8cca86a"
+      "sha256": "b4445094ed9a5ab8e6cc6428b3a290e70a26f928cccce1711ffa3abf0289111f"
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
-      "sha256": "b19ec78c51b3bbf33ca514e36bd64a56fbd84be690716befc5f9be8f20d98fe2"
+      "sha256": "3db12208c185423264a6ee2e5241377ab3aea82eb1ffc38cd2cd4bd6282c7950"
     },
     {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "d403da6026bd6a9899eb897bf66c6f701ac375d1a45430e3ffc1ccc518464f5c"
+      "sha256": "5b7598789a98349b9da14726ae1f89a9602562b56655b6a7b3cba9a0e87258ee"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -150,11 +162,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "8b2e9d169e7b91fac09312054156824da5bc2a44fbbaa642808ab122410e6380"
+      "sha256": "612f5ffe58db159d35dc7350a1717293c18c6d74308fe8f55162579071b05994"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "ce4ee0caaed450d8304a01eeaf711f0330cd2d6a8c23dc9ab5a339b96b9d433d"
+      "sha256": "c307ef0fa40edeb30474b283aeb4a69f435bc04de14b21454787534688f3f98b"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +178,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "4d47e4d8993c28809ba21bd39f042896ddd7ee8e92f44604bf16cff798998375"
+      "sha256": "d08f04060692157344fc382ac60997200b7f7de55b9f1eb4a7f5433c15ebb998"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -200,11 +212,11 @@
   "actions": [
     {
       "path": ".github/actions/docker-build-retry/action.yml",
-      "sha256": "02305616a377277af507215b08212bbfdeba9a454887fd585d084067a51601bc"
+      "sha256": "e64d9b8e71e655f301023088ab1d46329c894f476ba9ce8cf8274f963e539fe9"
     },
     {
       "path": ".github/actions/playwright-browsers/action.yml",
-      "sha256": "d62e0daff3104b2e98508bf43079cd36400c5390b3fb933b16748d8f8ba4e042"
+      "sha256": "c0b2c176f2afc8fa1848903c735c504937d3f432bd3b6da6099b45cf0c7be33a"
     },
     {
       "path": ".github/actions/public-oci-login/action.yml",
@@ -213,6 +225,10 @@
     {
       "path": ".github/actions/setup-agent-test-nats/action.yml",
       "sha256": "98f53e5931ddeb517e694afb99b6c4139e61e69b126a275bffbe898b8ca48df8"
+    },
+    {
+      "path": ".github/actions/test-tools/action.yml",
+      "sha256": "a730ac2be22fbf0075ed1e2f8827bff9f6889cb91360a0a92f36c4768fd2e17b"
     }
   ],
   "generatedLocalTargets": [
@@ -243,7 +259,7 @@
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "cua-linux",
       "step": "Install desktop and native build dependencies",
-      "sha256": "722dff126e5b2546e8183fc78087791c1334aed807d48eabd8260b0177526ae0"
+      "sha256": "c872d8511a0ae585f33be85b1fc1e8fe47455b1fdf0563803c2d66aab49e56cc"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
@@ -256,6 +272,18 @@
       "job": "cua-linux",
       "step": "Verify isolated desktops and compiled packaging",
       "sha256": "053f0ca55c7ce235956a91a7a5cd606c4af45e4260645b4a1be853fdaea5cd9c"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
+      "job": "cua-macos",
+      "step": "Check what the CUA worker build left",
+      "sha256": "8a3006816bba1bfa4930d9efaea89e0fdd12113b437bd91ba6935b3bdf18a410"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
+      "job": "cua-macos",
+      "step": "Verify both macOS CUA packages and the isolated compiled loader",
+      "sha256": "ce0ceec112a613f37719fececd112c9d8ccfa7c99c0ba7fc370e75614a89cb79"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
@@ -296,14 +324,20 @@
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "install-smoke",
-      "step": "Install minisign (Unix)",
-      "sha256": "06b8e12438bced8581b36f9b5e368eae3f5b4f39e9ec44b968975da67c96b884"
+      "step": "Install minisign (Linux)",
+      "sha256": "eda22b68acaf944f07298220712df2fe2b9de55a2831159007f127df09d56f40"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
+      "job": "install-smoke",
+      "step": "Install minisign (macOS)",
+      "sha256": "c73dde6f03550655f3845d55d7ea70bb4a75046c38a6aea2338a254e07f99987"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "install-smoke",
       "step": "Install minisign (Windows)",
-      "sha256": "c71c235421aa81e82593804ced090331f86e13adef10e754f314e07eb3ce8c96"
+      "sha256": "b3a58f6804dbf0ab844c18fe36bd39379cd15c4edaf3eae46834a5018717158b"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
@@ -374,12 +408,6 @@
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "test",
-      "step": "Verify both macOS CUA packages and the isolated compiled loader",
-      "sha256": "7bdd7ebfc3b5f3a2ed740496b556952a85c5bcc14b63aee54535980063e618a3"
-    },
-    {
-      "workflow": ".github/workflows/agent-ci.yml",
-      "job": "test",
       "step": "Verify publication receipts, websocket dialing and platform roots across reconnects",
       "sha256": "c8fe3aab234f6ba2f14d13759574da16ffb5f3ad32d6e13227934419c53c3654"
     },
@@ -399,7 +427,7 @@
       "workflow": ".github/workflows/agent-release.yml",
       "job": "build",
       "step": "Build interaction helpers (Linux glibc)",
-      "sha256": "6bb244b0b2cb2d791b5f75a1a25f752f875d7cbfc8a5cd7faea807dcf5148d95"
+      "sha256": "5782c690d7aaf39dc68b18451a85c1dcdedba670e7446bd88c899cbc40b21c53"
     },
     {
       "workflow": ".github/workflows/agent-release.yml",
@@ -762,6 +790,12 @@
       "sha256": "f880bd06b2fb5833118fdd73f78bb2e7bce378946e9170b3404978b53a2de8b9"
     },
     {
+      "workflow": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
+      "job": "integration-shards-postgres-orchestrator",
+      "step": "Install dependencies",
+      "sha256": "9486c868fb6f28bf42db2ac860f162f4e7a9d59673018c33bc4db50e590af47c"
+    },
+    {
       "workflow": ".github/workflows/ci.yml",
       "job": "api-agent-bake",
       "step": "Bake exact-SHA canary agent",
@@ -991,6 +1025,12 @@
     },
     {
       "workflow": ".github/workflows/ci.yml",
+      "job": "orchestrator-fault-injection",
+      "step": "Install dependencies",
+      "sha256": "8b3fd9adc5d09c154aed76790043d6dfa2a495ec11024a9949ce9fcf731dce17"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
       "job": "package-contracts",
       "step": "Build React demo harness",
       "sha256": "70903471db4d7508f1e7e3e60e06259d1a936bc290469ed38f117692e45d548e"
@@ -1107,7 +1147,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "53096579de0c2091f7c2c7ce6a508e42244c9a6ff2288bab63e22699839bde7c"
+      "sha256": "35a42403ab27cb83e7bbea0752ac44833416fd0ec57fc9641e4c1b0f822e49a3"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1119,7 +1159,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "release-image-validation",
       "step": "Require every non-image CI lane",
-      "sha256": "b0cc0dbc591f57b81c04a923b0a62ab12e59283acbe22e6c75c97000a4052e22"
+      "sha256": "525a6e673a6f6e874838a1bd1c876ba2fc7ffd6445fae59abff57a4752bdd7a2"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1173,7 +1213,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "test",
       "step": "Require every split CI lane",
-      "sha256": "aed0b05bb1764cf3c4a20e9b056211f13f3772b254f059b7a69ed2a594f1716d"
+      "sha256": "c0cc21103b94e30d58613c8c02c10e5bfae1848129f41b4b050ec95b8d70c76f"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1251,7 +1291,7 @@
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "deploy",
       "step": "the state volume (a host keeps a file system it finds, on loop devices)",
-      "sha256": "663bd53603dfb2e7ea207289762bfb914637b829e1708531baf0051f84b37ed8"
+      "sha256": "a4cab07674811713404dde4a1a409bebdd9b9314ee8025a27659c440f7beb88f"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
@@ -1318,6 +1358,18 @@
       "job": "lint",
       "step": "cargo fmt --check",
       "sha256": "2e27c7a50050056bc3abfdc9d6c0a957bf911f574b72155ec9bbdda7b4c0ced8"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "runner",
+      "step": "Check the image starts a runner",
+      "sha256": "556a6d551f43e5f4f00da8ae9fbc1a83df2babcb829bebe6f98c3bd5e01e3ccb"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "runner",
+      "step": "Does the change touch the image?",
+      "sha256": "3e7758043f1cb16f35ac8900b7ef76470dd7bf32fbad174de1452e38e4d1408b"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
@@ -1389,7 +1441,7 @@
       "workflow": ".github/workflows/compute-release.yml",
       "job": "runner-image",
       "step": "Check the pushed image starts a runner",
-      "sha256": "d23c21c84cda264ab643ec9c7ac46360d9a0bbd3af103a9fb09d12015d4e88f0"
+      "sha256": "e382d531891ee69e08b9ee9e8964a1434e0496e0e36419a9fa0aaa424daacdc2"
     },
     {
       "workflow": ".github/workflows/desktop-app-release.yml",
@@ -1419,7 +1471,7 @@
       "workflow": ".github/workflows/desktop-app-release.yml",
       "job": "linux",
       "step": "Packaging tools",
-      "sha256": "bc3068dff6b5a4ac2d75ae79ae528684cca4d749dc5bf5f920f250c8a6a4f00a"
+      "sha256": "7a31746e738e96ae7bd0402828eb0fe18850c9d461b10338902ca21b2fb446a2"
     },
     {
       "workflow": ".github/workflows/desktop-app-release.yml",
@@ -1560,6 +1612,60 @@
       "sha256": "58808325ef978e67fac85965381b0808323d1adb509b66a3bba9530e37523799"
     },
     {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Build Release APK",
+      "sha256": "febe1ba1e3a9f0fc5b0b61608e1fc4062fb69ae7c6973887b16ad53922cc0c3e"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Enable KVM",
+      "sha256": "5fca4a2c6f3c545be4810fd02e781f7ea270fce42e93649c748e5a10ad1c1954"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Generate the Android project",
+      "sha256": "93278342735583359df5e675865e201241a9bfe315587f12f4c11c5814636a96"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Install",
+      "sha256": "b839e9cc70e4ab9016ca61e1f4e14e6966e1974f36cf829a4ce0cfe0d25784c5"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Name the APK for what it is",
+      "sha256": "3a76ea683dff286444b597e3f101f820c8ce5bfb859539798bad98ae3bc9e55c"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "ios",
+      "step": "Build Release for the simulator",
+      "sha256": "3a5c38cd058474da2c9075dc5534405e4e78ad5c98d7d02110b96a8376dd2ab2"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "ios",
+      "step": "Generate the App Store project",
+      "sha256": "62b1c8d51b31fd6b1cdabe3b7c9ef09d75457810a103628993e4cf260d534f4d"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "ios",
+      "step": "Install",
+      "sha256": "a73fc390a79c6bf4e4fae075e7977abbbf7b8f694aa64607ac3694bb3826080d"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "ios",
+      "step": "Start it on a simulator",
+      "sha256": "4e27a72f7f7eb80c64f202d01d0f1a3782ec706ac319d6955827533274a5b20d"
+    },
+    {
       "workflow": ".github/workflows/open-version-pr.yml",
       "job": "version",
       "step": "Detect versionable changesets",
@@ -1582,6 +1688,24 @@
       "job": "version",
       "step": "Install dependencies",
       "sha256": "2f3cbebfa070c23adcaf5e3225846728d14008e1c2f007e5863805be2f78241c"
+    },
+    {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "fault-injection",
+      "step": "Install dependencies",
+      "sha256": "18f4d691d7c0acc34996ab2508518b1d4e9aaad7d8caa50510abc2ef84769f43"
+    },
+    {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "fault-injection",
+      "step": "Run the short fault-injection profile",
+      "sha256": "fbece4c333863c063d2e3103f89f97f3ed737a2a6b017630c4decff239b21100"
+    },
+    {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "report",
+      "step": "Open, update or close the failure issue",
+      "sha256": "8e2c71d1b5a6ed7f8e2523ddb75fb71802398cb8997701fb17bc702fc370fa83"
     },
     {
       "workflow": ".github/workflows/pr-ci-superseded.yml",
@@ -1633,6 +1757,12 @@
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
+      "job": "fault-injection",
+      "step": "Install dependencies",
+      "sha256": "5f0bd31243ed52e94af116559e5de271cce28359c073d802f7d9f6c5ecfd24f0"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Bind current exact PR head, docs-only and agent paths",
       "sha256": "8fcb6716e74fbdd0ba2834b5ae3d556ba3339459a9d8536011b91bdadf85d25a"
@@ -1641,13 +1771,37 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Plan all affected files",
-      "sha256": "a6364e92b52f4316ff7c9ba4c11266f433b5c3c0e4544ba88a6eff1fe97bdcc5"
+      "sha256": "e8660efb3e02d939e0ed980a16f9445058a77590fdbc41230865ceb332920ff9"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "react",
+      "step": "Install dependencies",
+      "sha256": "64ad1b6c64f322729ffd7088d14544c186ccd1872b3d80ceaa4221484c97fc43"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "react",
+      "step": "React warning-free test gate",
+      "sha256": "c0b739fef8373885332c92b489fb44a1883ac6267270c32371b6a277c70a352f"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "795703b0a2901d1b1495983df0f1f133b2ccde15931bb739ce88f73626a2ece0"
+      "sha256": "e3da2c4a4651bb6bc21b40b50b2e6514a702d5e9b5e7bc50a593cfa94b40c0d5"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "shared",
+      "step": "Install dependencies",
+      "sha256": "13d190766d86b0afb5e41c8e03b9ff7e8c5ab49f435c610b3c245f47b4f45e52"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "shared",
+      "step": "Test the shared modules' direct unit files",
+      "sha256": "21616121ec32cf8275c3709d6d19dcf187144c9cb555d43d49f12fa566757304"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",
@@ -1809,7 +1963,7 @@
       "workflow": ".github/workflows/publish-cli.yml",
       "job": "publish",
       "step": "Publish the CLI",
-      "sha256": "9032e98ba04ebe5d2c9bb46e23234fc17308715597f64cabffb15b70de58e70e"
+      "sha256": "82c430141f9d835292dd21b21cc1bcd165c0b1ab70d1d10d79528e314f98dcda"
     },
     {
       "workflow": ".github/workflows/publish-cli.yml",
@@ -1836,10 +1990,58 @@
       "sha256": "764748ff8de5a4c69424f5f67f115b9df0a1512e9bd2a325490aeb5a149f31f5"
     },
     {
+      "workflow": ".github/workflows/publish-cli.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "ecffe0d08e50db0778795483ce9f2bf80603d8555be8edcb6d36e688af89000b"
+    },
+    {
+      "workflow": ".github/workflows/publish-cli.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "036e6bbdd5ce5c37b5cc1f4ca1b54c242df621b0fe04f61bd683dd8adf32621c"
+    },
+    {
       "workflow": ".github/workflows/publish-desktop-image.yml",
       "job": "desktop-image",
       "step": "Verify anonymous desktop publication and installed runtime",
       "sha256": "68f876fe64acfa9424639c2a7d477eef28e1a52f580d9e2054ac5aa0ce9f256c"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Install dependencies",
+      "sha256": "42010a1c1d431bd8d66b4b139028c73fd926fd86857005094bf6c1026452ec4f"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Plan exact package publication",
+      "sha256": "80adfca34c1f3c06f5d1109792f1dd1e0b22c78a887a614c3dc232d3acc1e517"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Require successful protected source CI",
+      "sha256": "4b3863a46334ca76f38dd771d4c0622a42dc7557c82d435db9379d9085802395"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Skip a publication that a newer admitted one supersedes",
+      "sha256": "2f58a0bd5094cd70644d8602a9abe9820dc8abdad715aa9a919d6cbd83387ad5"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Verify exact versioned main",
+      "sha256": "6326329ca13d82bc4e9fde79a524661e575f1fea952890136590a57c78e0ccb3"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Check npm latest before publishing",
+      "sha256": "25a87b6ccb0ab7bf3990d4c4c2150e9b969bd7ca6d07b8248b972b9c0ff93c9a"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
@@ -1856,14 +2058,26 @@
     {
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
+      "step": "Recheck supersession right before publishing",
+      "sha256": "f60ec3c94d436ca76599bacfb180daa5fe265916e329980cfc66da954f90e404"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
       "step": "Reconcile exact registry package identity",
-      "sha256": "f624f094db63fdb254a153a734f5838ad0fc7d9f51821febf3a1b049da9b6a30"
+      "sha256": "34f798bc1b68fcf94653b5684c47161b5a00354ee2e4cc9cf204bc2c6ac4cf51"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
       "step": "Require successful protected source CI",
       "sha256": "ff44ed1f88c20ad298c21582914aefa5e02631294fa129675510eb4c4f6d89a5"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Stop if a newer publication supersedes this run",
+      "sha256": "62017416c5a3ef1767145a845f4da1f4d5ef4f7ba27ab48be94f519117511cd6"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
@@ -1881,19 +2095,43 @@
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
       "step": "Verify registry dependency exports from packed and published packages",
-      "sha256": "7986bbc8ce65680397fe7eaa11add0cbf0778bf62bf0e45fef71547b85d7dc18"
+      "sha256": "e7706c95d3e17308bb462511c256ed60a42d24b42d92aaf460a7fc4513065457"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "1f1c7038853e3fbc6c10b9acfbe31c828c44b1662ee36cd9bfcb5c649baa07f8"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "4dd5635db14188aa6f7fb833b8da4044a5756ebdca64f48c283d07ab28db4e3f"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "supersede",
+      "step": "Cancel older publications still waiting for approval",
+      "sha256": "55fa457741aae2db0699e34740a5a5b208d768c18ad39740b49da0afa61c04e4"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",
       "job": "publish",
       "step": "Check a worker can pull it without credentials",
-      "sha256": "64228de770ad4631c5baaa932bac6721edb0925999dd0fcaa280c169c4f329ec"
+      "sha256": "28f74a35eb76fd0a5c457cefb3982a3b29021033323275b85d5396cfe6c7d47e"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",
       "job": "publish",
       "step": "Check whether the digest is already published",
       "sha256": "3e99383c7292dd2adce216386166777d6d4290099807db6e13c72ab89bbdd0bc"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Fetch every file without credentials, as a worker does",
+      "sha256": "a48b92ed77bb8278eac6a8b3e0f9e6b1bad1b4dc01ae4b55aad1397813ecaf62"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",
@@ -1946,6 +2184,12 @@
     {
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
+      "step": "Check npm latest before publishing",
+      "sha256": "fc769d04b5ac5f6af69026a7a31fee70901693ca0917aabc94edf2e76c5d9f7a"
+    },
+    {
+      "workflow": ".github/workflows/publish-stable.yml",
+      "job": "publish",
       "step": "Install dependencies",
       "sha256": "9f8fdb1dae5e8619e966aaed8cd149c52ed4a915491e98245fd2a69cdb9a2287"
     },
@@ -1953,13 +2197,25 @@
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
       "step": "Publish stable versions",
-      "sha256": "30fefdb25cbf18ba00a9e7c5cc497de9e137cb590de3132aebba534dab6e2d47"
+      "sha256": "d1a4dc34b24d04d606afbb05ab56ea6a938598a3914ca447bfc97da2c9a95cba"
     },
     {
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
       "step": "Verify exact source",
       "sha256": "d7a6ea98d18789bfa7cefb07dc532bd7d386b9a11c4f6ccf9e38c9c2d814c78a"
+    },
+    {
+      "workflow": ".github/workflows/publish-stable.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "8c65caed542df9f4f1479553459775ff8f4a1b26d1c590ac7131eccee66eed28"
+    },
+    {
+      "workflow": ".github/workflows/publish-stable.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "4e3f7ac744c29f08253db07d1bd496af18c8fe36790120037452ae64b63c42d8"
     },
     {
       "workflow": ".github/workflows/reconcile-canary-publication.yml",
@@ -2228,6 +2484,12 @@
     {
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
+      "step": "Check npm latest before publishing",
+      "sha256": "4c3e41538ac26e2c38294afd4a736c083c0e332fd0e37106f07855bf25a2f555"
+    },
+    {
+      "workflow": ".github/workflows/release-embedded.yml",
+      "job": "release",
       "step": "Compare an existing immutable distribution before image mutation",
       "sha256": "b55e3ba6c5f19d120fedbdde534fb5641c9ec276ebfa4e62b5715aefdd2d1a2f"
     },
@@ -2342,6 +2604,18 @@
     {
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "e21e081d4e54256f0e64cf284f5b8d7146be47fab7169895a7b1778813a9b042"
+    },
+    {
+      "workflow": ".github/workflows/release-embedded.yml",
+      "job": "release",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "487d265b7601ff24c7f832485700c4425ec3d964520fe72d3231e59eecffedc9"
+    },
+    {
+      "workflow": ".github/workflows/release-embedded.yml",
+      "job": "release",
       "step": "Write complete source-bound BOM",
       "sha256": "7a81f29fa28868f56925bdcca5c2193b5e8e09b518a79b19a24e835eaaf58439"
     },
@@ -2450,6 +2724,12 @@
     {
       "workflow": ".github/workflows/release.yml",
       "job": "publish",
+      "step": "Check npm latest before publishing",
+      "sha256": "bebf69b00bdcdef2a441159e0a3f7eef6acc8ec04c07143c596c06def345e387"
+    },
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "publish",
       "step": "Download and validate the complete acceptance bundle",
       "sha256": "462062e649d5dcb9d56a3313325fb9aa4026414ca9c03292fd534bd96b88ca91"
     },
@@ -2506,6 +2786,18 @@
       "job": "publish",
       "step": "Verify registry dependency exports from packed and published packages",
       "sha256": "cfec609fd7e86448a7df37dc3feab8ca8b037dfdb17ca5d0b23ee04cf0f4e8cd"
+    },
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "ca74711062831512064bbe4da33df43c1c1ff3ed02e655609dcc8f6b8cd331a9"
+    },
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "9d528d300d4c82ae984a5c53ec978351c731da06e3a5578f1a1b0f309a338bb5"
     },
     {
       "workflow": ".github/workflows/release.yml",

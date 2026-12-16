@@ -14,6 +14,7 @@ import {
   ENDED_AFTER_MS,
   identifyCallApp,
   isOwnApp,
+  joinPrompt,
   MeetingDetection,
   MeetingDetectionStore,
   MeetingPrompter,
@@ -328,8 +329,47 @@ describe("prompt words", () => {
   });
 
   test("the page gets the app and a meeting name", () => {
-    expect(promptRequest(record)).toEqual({ kind: "record", app: "Zoom", title: "Zoom meeting" });
+    expect(promptRequest(record)).toEqual({
+      kind: "record",
+      app: "Zoom",
+      title: "Zoom meeting",
+      callApp: "Zoom",
+    });
     expect(promptRequest(stop)).toEqual({ kind: "stop", app: "Google Chrome" });
+  });
+
+  test("a call app's call says which app it is in, so another service's meeting never names it", () => {
+    const slack = identifyCallApp(
+      user({ pid: 300, name: "Slack", bundleId: "com.tinyspeck.slackmacgap" }),
+    )!;
+    expect(promptRequest({ kind: "record", app: slack })).toEqual({
+      kind: "record",
+      app: "Slack",
+      title: "Slack huddle",
+      callApp: "Slack",
+    });
+    // A browser can join any service: it names none.
+    expect(promptRequest(browser)).toEqual({
+      kind: "record",
+      app: "Google Chrome",
+      title: "Meeting",
+    });
+  });
+
+  test("a recording is named in the host's words", () => {
+    const browserRecord = { ...record, app: browser.app };
+    const norwegian = { ...ENGLISH_MEETING_WORDS, untitledMeeting: "Møte" };
+    // Words from before callTitle existed: the host's untitled name, never English.
+    const { callTitle: _unused, ...older } = norwegian;
+    expect(promptRequest(record, older)).toMatchObject({ title: "Møte" });
+    expect(promptRequest(browserRecord, older)).toMatchObject({ title: "Møte" });
+    expect(promptRequest(record, norwegian)).toMatchObject({ title: "Møte" });
+    // With its own call name, a native app's call is named after the app.
+    const named = { ...norwegian, callTitle: "{app}-møte" };
+    expect(promptRequest(record, named)).toMatchObject({ title: "Zoom-møte" });
+    expect(promptRequest(browserRecord, named)).toMatchObject({ title: "Møte" });
+    // English keeps each app's own name.
+    expect(promptRequest(browserRecord)).toMatchObject({ title: "Meeting" });
   });
 });
 
@@ -510,7 +550,9 @@ describe("MeetingDetection", () => {
     expect(log).toContain("Meeting detection: asked to record a call (zoom).");
     cards[0]!.done("chosen");
     expect(revealed()).toBe(1);
-    expect(page.sent).toEqual([{ kind: "record", app: "Zoom", title: "Zoom meeting" }]);
+    expect(page.sent).toEqual([
+      { kind: "record", app: "Zoom", title: "Zoom meeting", callApp: "Zoom" },
+    ]);
     expect(older.sent).toEqual([]);
     expect(log).toContain("Meeting detection: the person chose it (zoom).");
     subject.stop();
@@ -838,7 +880,9 @@ describe("MeetingDetection", () => {
     subject.listen(page, true);
     call();
     // No question: the page records and the window stays where it is.
-    expect(page.sent).toEqual([{ kind: "record", app: "Zoom", title: "Zoom meeting" }]);
+    expect(page.sent).toEqual([
+      { kind: "record", app: "Zoom", title: "Zoom meeting", callApp: "Zoom" },
+    ]);
     expect(revealed()).toBe(0);
     expect(cards).toEqual([]);
     expect(log).toContain("Meeting detection: recording a call without asking (zoom).");
@@ -1299,7 +1343,7 @@ describe("handleMeetingDetectionIpc", () => {
     cards[0]!.done("chosen");
     expect(page.sent).toContainEqual([
       DESKTOP_IPC.meetingDetectionRequest,
-      { kind: "record", app: "Zoom", title: "Zoom meeting" },
+      { kind: "record", app: "Zoom", title: "Zoom meeting", callApp: "Zoom" },
     ]);
     expect(stranger.sent).toEqual([]);
     handlers.get(DESKTOP_IPC.meetingDetectionUpdate)!({ sender: page }, { enabled: false });
@@ -1453,6 +1497,67 @@ describe("the card outlives its page", () => {
     c.view.destroy();
   });
 
+  test("a waiting reminder keeps its line current in place, without showing the card again", async () => {
+    FakeBrowserWindow.made = [];
+    // The longer line wraps: the page needs a taller window.
+    FakeWebContents.answer = (code) =>
+      code.startsWith("retell(") ? Promise.resolve(144) : unanswered(code);
+    const start = Date.parse("2026-12-14T10:00:00Z");
+    let clock = start - 30_000;
+    const view = new MeetingPromptCard({
+      platform: "darwin",
+      icon: () => null,
+      answerMs: 20,
+      retellMs: 5,
+      now: () => clock,
+    });
+    const reminder = joinPrompt({
+      accountId: "a",
+      meeting: {
+        id: "evt",
+        provider: "google",
+        title: "Weekly sync",
+        private: false,
+        startsAt: start,
+        endsAt: start + 30 * 60_000,
+        joinUrl: "https://meet.google.com/abc-defg-hij",
+        service: "Google Meet",
+      },
+      replace: false,
+      shownAt: clock,
+      timeoutMs: 15 * 60_000 + 30_000,
+    });
+    view.show(reminder, () => undefined);
+    await settle();
+    const window = FakeBrowserWindow.made[0]!;
+    // Kept out of screen shares: it names the meeting.
+    expect(window.contentProtected).toBe(true);
+    const before = window.getBounds();
+    expect(before.height).toBe(120);
+    const rendered = window.webContents.scripts.find((script) => script.startsWith("render("))!;
+    expect(JSON.parse(rendered.slice("render(".length, -1))).toMatchObject({
+      reason: "Starting now · Google Meet",
+      timeoutMs: 15 * 60_000 + 30_000,
+    });
+    const retold = () =>
+      window.webContents.scripts.filter((script) => script.startsWith("retell("));
+    await settle();
+    // Nothing changed yet: nothing sent.
+    expect(retold()).toEqual([]);
+    clock = start + 2 * 60_000;
+    await settle();
+    await settle();
+    expect(retold()).toEqual([`retell(1, ${JSON.stringify("Started 2 min ago · Google Meet")})`]);
+    // Shown once: the line changes in place.
+    expect(window.shows).toBe(1);
+    // The window grows where it is, so the buttons aren't cut off.
+    expect(window.getBounds()).toEqual({ ...before, height: 144 });
+    view.destroy();
+    clock = start + 5 * 60_000;
+    await settle();
+    expect(retold()).toHaveLength(1);
+  });
+
   test("a page that died while hidden: the next question shows in a fresh window", async () => {
     const c = card(unanswered);
     c.view.show(call, () => undefined).close();
@@ -1575,10 +1680,11 @@ function cardPage(options: { afterHoverMs?: number } = {}) {
   });
   const page = new Function(
     "document",
-    `${script}\nreturn { render, answer, hold: typeof hold === "function" ? hold : () => {} };`,
+    `${script}\nreturn { render, answer, retell, hold: typeof hold === "function" ? hold : () => {} };`,
   )(document) as {
     render(state: Record<string, unknown>): number;
     answer(): Promise<string | null>;
+    retell(shown: number, reason: string): number | null;
     hold(on: boolean): void;
   };
   const ask = (token: number, timeoutMs = 20) => {
@@ -1603,6 +1709,7 @@ function cardPage(options: { afterHoverMs?: number } = {}) {
     },
     element: (id: string) => document.getElementById(id),
     hold: (on: boolean) => page.hold(on),
+    retell: (shown: number, reason: string) => page.retell(shown, reason),
     press: (id: "act" | "dismiss") => document.getElementById(id).dispatchEvent(new Event("click")),
     /** What Chromium replays when the window shows again: the pointer where it last was. */
     replay: () => {
@@ -1661,6 +1768,27 @@ describe("the card's page", () => {
     const next = page.ask(2);
     page.replay();
     expect(await after(next, 80)).toBe("expire/2");
+  });
+
+  test("a waiting reminder's line is told again in place, only while that card is asking", async () => {
+    const page = cardPage();
+    const reminder = page.show({
+      question: "Weekly sync",
+      reason: "Starting now · Google Meet",
+      action: "Join and start recording",
+      dismiss: "Not now",
+      timeoutMs: 1_000,
+    });
+    expect(page.retell(1, "Started 2 min ago · Google Meet")).toBe(120);
+    expect(page.element("reason").textContent).toBe("Started 2 min ago · Google Meet");
+    // A line meant for another card is ignored.
+    expect(page.retell(2, "Started 9 min ago · Zoom")).toBeNull();
+    expect(page.element("reason").textContent).toBe("Started 2 min ago · Google Meet");
+    page.press("dismiss");
+    expect(await reminder).toBe("dismiss/1");
+    // Once answered, a late line doesn't change it.
+    page.retell(1, "Started 3 min ago · Google Meet");
+    expect(page.element("reason").textContent).toBe("Started 2 min ago · Google Meet");
   });
 
   test("every way out answers the same way: the buttons, Escape and the time running out", async () => {

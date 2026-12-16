@@ -7,7 +7,7 @@ import {
   type RotatingDatabasePassword,
 } from "./database-credentials";
 import type { Database } from "./database";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "./lossless-json";
+import { databaseServiceName, writerApplicationName } from "./application-name";
 
 export const SESSION_LIST_NOTIFICATION_CHANNEL = "opengeni_session_lists";
 /** A workspace's recording events or activity facts were written (migration 1706). */
@@ -42,11 +42,12 @@ export const QUEUE_WAKE_QUEUES = [
 export type QueueWakeQueue = (typeof QUEUE_WAKE_QUEUES)[number];
 
 /**
- * The triggers migration 1714 adds, by the queue they hint. A pump whose
- * triggers are missing (a binary running before its migration) keeps its
- * fixed interval; see `queueWakeTriggersInstalled`.
+ * The triggers migration 1714 (and 1987 for native pushes) adds, by the queue
+ * they hint. A pump whose triggers are missing (a binary running before its
+ * migration) keeps its fixed interval; see `queueWakeTriggersInstalled`.
  */
 export const QUEUE_DUE_WAKE_TRIGGERS = {
+  native_push: ["native_push_deliveries_wake_v1", "native_push_deliveries_due_insert_v1"],
   workspace_webhook: [
     "workspace_webhook_deliveries_due_insert_v1",
     "workspace_webhook_deliveries_due_update_v1",
@@ -174,6 +175,12 @@ export type SessionListDatabaseChange = {
    * Older readers treat it as a change of nothing.
    */
   appBadges?: string;
+  /**
+   * The recipient's inbox changed (an item opened, closed, was read or
+   * snoozed; migration 1957): only that person's streams, in any of their
+   * workspaces, hint a re-read. Older readers treat it as a change of nothing.
+   */
+  inbox?: true;
 };
 export type SessionListNotification =
   | { type: "connected" | "disconnected" }
@@ -215,7 +222,9 @@ function parseChange(payload: string): SessionListDatabaseChange | null {
     typeof row.all !== "boolean" ||
     (row.draft !== undefined && row.draft !== true) ||
     (row.draft === true && typeof row.subjectId !== "string") ||
-    (row.appBadges !== undefined && typeof row.appBadges !== "string")
+    (row.appBadges !== undefined && typeof row.appBadges !== "string") ||
+    (row.inbox !== undefined && row.inbox !== true) ||
+    (row.inbox === true && typeof row.subjectId !== "string")
   )
     return null;
   return row as SessionListDatabaseChange;
@@ -253,6 +262,68 @@ function parseFacts(payload: string): { schema: string; workspaceId: string } | 
   } catch {
     return null;
   }
+}
+
+/**
+ * How often a listening process sends the session-list hints queued while it
+ * drains (migration 2018). Streams pass hints on at most every 15 seconds, so
+ * this adds nothing a client sees; idle, it costs one statement per interval.
+ */
+export const SESSION_LIST_HINT_PUMP_INTERVAL_MS = 1_000;
+/** How long a pump's registration lasts without a drain renewing it. */
+export const SESSION_LIST_HINT_PUMP_TTL_MS = 10_000;
+/** Hints sent per drain; a full batch drains again at once. */
+export const SESSION_LIST_HINT_PUMP_BATCH = 10_000;
+/**
+ * How long a leaving pump waits for the writers that saw it to finish before
+ * its last drain. A writer still open after this finds no live pump as it
+ * commits and sends its hints itself (migration 2018's commit check).
+ */
+export const SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS = 5_000;
+const SESSION_LIST_HINT_PUMP_RETIRE_POLL_MS = 20;
+/** After the tables are missing or not granted (an older database), ask again this late. */
+const SESSION_LIST_HINT_PUMP_UNAVAILABLE_RETRY_MS = 60_000;
+
+function quoteIdentifier(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
+/**
+ * One statement: renew this pump's registration when half its lifetime has
+ * passed (unless it is retiring), remove registrations that expired a minute
+ * ago, take up to a batch of queued hints that no other drain holds, and send
+ * each distinct one. It commits as one short transaction, so its pg_notify
+ * takes the database-wide commit lock once per drain instead of once per write.
+ */
+function sessionListHintDrainSql(schema: string): string {
+  const pumps = `${quoteIdentifier(schema)}.session_list_hint_pumps`;
+  const outbox = `${quoteIdentifier(schema)}.session_list_hint_outbox`;
+  return `with beat as (
+    insert into ${pumps} as pump (pump_id, alive_until)
+    select $1::uuid, clock_timestamp() + make_interval(secs => $2::float8) where $4::boolean
+    on conflict (pump_id) do update set alive_until = excluded.alive_until
+    where pump.alive_until < clock_timestamp() + make_interval(secs => $2::float8 / 2)
+    returning 1
+  ), expired as (
+    delete from ${pumps}
+    where $4::boolean and pump_id <> $1::uuid
+      and alive_until < clock_timestamp() - interval '1 minute'
+  ), queued as (
+    delete from ${outbox}
+    where ctid = any (array(select ctid from ${outbox} limit $3::int for update skip locked))
+    returning payload
+  ), sent as (
+    select count(pg_notify('${SESSION_LIST_NOTIFICATION_CHANNEL}', d.payload))::int as hints
+    from (select distinct payload from queued) d
+  )
+  select (select count(*) from queued)::int as queued, (select hints from sent) as hints,
+    (select count(*) from beat)::int as beats`;
+}
+
+function isUnavailableHintPumpError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  // Undefined table or insufficient privilege: a database before migration 2018.
+  return code === "42P01" || code === "42501";
 }
 
 /**
@@ -296,14 +367,25 @@ export async function notifyAppBadgesChanged(
  * URL or leave this capability absent (the existing polling client still works).
  * Notifications are hints, not a replay log. Every successful LISTEN, including
  * reconnect, announces reconciliation before clients can consider themselves live.
+ *
+ * While it listens, the connection also drains the session-list hints that
+ * writers queue instead of notifying in their own transaction (migration
+ * 2018), and sends them on the same channel to every listener. `hintPump:
+ * false` turns that off; the triggers then keep notifying in the writers'
+ * transactions unless another process drains.
  */
 export function createSessionListChangeSource(
   databaseUrl: string,
   options: {
+    /** Names the connection `<service>:session-list` (see `application-name.ts`). */
+    serviceName?: string;
     searchPath?: string;
     reconnectDelayMs?: number;
     /** File-backed password for the same login (see `createDb`'s `passwordFiles`). */
     credential?: RotatingDatabasePassword;
+    hintPump?:
+      | false
+      | { intervalMs?: number; ttlMs?: number; batch?: number; retireFenceMs?: number };
   } = {},
 ): SessionListChangeSource {
   const credential = options.credential;
@@ -320,6 +402,102 @@ export function createSessionListChangeSource(
   /** Reconnects right after a 28P01 since the last successful LISTEN. */
   let immediateReconnects = 0;
   let immediateReconnectsGeneration: number | undefined;
+  const pump = options.hintPump === false ? null : (options.hintPump ?? {});
+  const pumpId = crypto.randomUUID();
+  const pumpIntervalMs = Math.max(10, pump?.intervalMs ?? SESSION_LIST_HINT_PUMP_INTERVAL_MS);
+  const pumpTtlMs = Math.max(pumpIntervalMs * 3, pump?.ttlMs ?? SESSION_LIST_HINT_PUMP_TTL_MS);
+  const pumpBatch = Math.max(1, Math.floor(pump?.batch ?? SESSION_LIST_HINT_PUMP_BATCH));
+  const pumpRetireFenceMs = Math.max(
+    0,
+    pump?.retireFenceMs ?? SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS,
+  );
+  let pumpTimer: ReturnType<typeof setTimeout> | undefined;
+  let pumpDraining: Promise<void> | undefined;
+  let pumpUnavailableUntil = 0;
+  let pumpRegistered = false;
+  /** Set by close: no drain may register this pump again after it leaves. */
+  let pumpRetiring = false;
+  const drainHints = async (beat: boolean): Promise<number> => {
+    if (!driver || !schema) return 0;
+    const [row] = await driver.unsafe<{ queued: number }[]>(sessionListHintDrainSql(schema), [
+      pumpId,
+      pumpTtlMs / 1000,
+      pumpBatch,
+      beat,
+    ]);
+    return Number(row?.queued ?? 0);
+  };
+  const stopPump = () => {
+    if (pumpTimer) clearTimeout(pumpTimer);
+    pumpTimer = undefined;
+  };
+  const schedulePump = (pumpGeneration: number, delayMs: number) => {
+    stopPump();
+    if (!pump || pumpRetiring || stop.signal.aborted || generation !== pumpGeneration) return;
+    pumpTimer = setTimeout(() => {
+      pumpTimer = undefined;
+      if (pumpRetiring || stop.signal.aborted || generation !== pumpGeneration || !connected)
+        return;
+      if (Date.now() < pumpUnavailableUntil) {
+        schedulePump(pumpGeneration, pumpIntervalMs);
+        return;
+      }
+      pumpDraining = drainHints(true).then(
+        (queued) => {
+          pumpRegistered = true;
+          schedulePump(pumpGeneration, queued >= pumpBatch ? 0 : pumpIntervalMs);
+        },
+        (error: unknown) => {
+          // A lost connection reconnects (and restarts the pump) on its own.
+          if (isUnavailableHintPumpError(error))
+            pumpUnavailableUntil = Date.now() + SESSION_LIST_HINT_PUMP_UNAVAILABLE_RETRY_MS;
+          schedulePump(pumpGeneration, pumpIntervalMs);
+        },
+      );
+    }, delayMs);
+    pumpTimer.unref?.();
+  };
+  /**
+   * Leave the pumps, wait for the writers that saw this pump to finish, then
+   * send what is queued, so a hint queued just before this pump left and
+   * committed after is not left behind when it was the last pump.
+   * A writer that commits after the delete finds no live pump as it commits
+   * and sends its hints itself; this wait covers the writers whose commit
+   * check still saw this pump, from that check to their commit.
+   */
+  const retirePump = async () => {
+    pumpRetiring = true;
+    stopPump();
+    await pumpDraining?.catch(() => undefined);
+    if (!pumpRegistered || !driver || !schema || !connected) return;
+    try {
+      await driver.unsafe(
+        `delete from ${quoteIdentifier(schema)}.session_list_hint_pumps where pump_id = $1::uuid`,
+        [pumpId],
+      );
+      // The hint triggers run per row, after the row is written, so a writer
+      // that saw this pump had its transaction ID before the delete committed:
+      // below the next ID now. Once no lower ID is running, each such writer
+      // has committed its queued hint or rolled it back. Read-only
+      // transactions hold no ID and never delay this.
+      const [fence] = await driver.unsafe<{ next: string }[]>(
+        `select pg_snapshot_xmax(pg_current_snapshot())::text as next`,
+      );
+      const deadline = Date.now() + pumpRetireFenceMs;
+      for (;;) {
+        const [row] = await driver.unsafe<{ passed: boolean }[]>(
+          `select pg_snapshot_xmin(pg_current_snapshot()) >= $1::xid8 as passed`,
+          [fence!.next],
+        );
+        if (row?.passed || Date.now() >= deadline) break;
+        await delay(SESSION_LIST_HINT_PUMP_RETIRE_POLL_MS);
+      }
+      await drainHints(false);
+    } catch {
+      // Its registration expires on its own; the next drain anywhere, or the
+      // first write after every pump left, sends what is queued.
+    }
+  };
   const emitTo = <Event>(targets: Set<(event: Event) => void>, event: Event) => {
     for (const listener of targets) {
       // One stopped HTTP consumer cannot disconnect every other subscriber.
@@ -338,6 +516,7 @@ export function createSessionListChangeSource(
   };
   const disconnect = () => {
     generation++;
+    stopPump();
     if (connected) {
       connected = false;
       emitState("disconnected");
@@ -360,7 +539,12 @@ export function createSessionListChangeSource(
       // applies to the next LISTEN, and records it for that login.
       ...(credential ? { pass: (login: object) => credential.password(login) } : {}),
       connection: {
-        application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
+        // The hint pump writes through this connection, so it carries the
+        // writer receipt like the pool.
+        application_name: writerApplicationName(
+          databaseServiceName(options.serviceName),
+          "session-list",
+        ),
         ...(options.searchPath ? { search_path: options.searchPath } : {}),
       },
       onclose: disconnect,
@@ -409,6 +593,8 @@ export function createSessionListChangeSource(
         connected = true;
         immediateReconnects = 0;
         emitState("connected");
+        // Drain at once: hints queued while this pump was away wait for it.
+        schedulePump(generation, 0);
         await lost;
       } catch (error) {
         // A refused login moves this connection to the next candidate unless
@@ -478,6 +664,7 @@ export function createSessionListChangeSource(
       };
     },
     async close() {
+      await retirePump();
       stop.abort();
       disconnect();
       await driver?.end();

@@ -10,8 +10,14 @@ import type { OpenGeniClient } from "./client";
 import type {
   CreateOrganizationWebhookRequest,
   CreateOrganizationWebhookResponse,
+  CreateWorkspaceCloudIdentityAwsRequest,
+  CreateWorkspaceCloudIdentityAzureRequest,
+  CreateWorkspaceCloudIdentityGcpRequest,
+  CreateWorkspaceCloudIdentityResponse,
+  DeleteWorkspaceCloudIdentityRequest,
   GetOrganizationCredentialProviderResponse,
   GetWorkspaceAwsRoleResponse,
+  GetWorkspaceCloudIdentitiesResponse,
   ListOrganizationWebhookDeliveriesResponse,
   ListOrganizationWebhooksResponse,
   OrganizationWebhook,
@@ -20,6 +26,12 @@ import type {
   PutOrganizationCredentialProviderResponse,
   PutWorkspaceAwsRoleRequest,
   PutWorkspaceAwsRoleResponse,
+  PutWorkspaceCloudIdentityAwsRequest,
+  PutWorkspaceCloudIdentityAzureRequest,
+  PutWorkspaceCloudIdentityGcpRequest,
+  VerifyWorkspaceCloudIdentityResponse,
+  OrganizationIdentityIssuerKeys,
+  RotateOrganizationIdentityIssuerResponse,
   RotateWorkspaceCredentialProviderSecretResponse,
   RotateOrganizationCredentialProviderSecretResponse,
   RotateWorkspaceWebhookSecretResponse,
@@ -27,6 +39,9 @@ import type {
   TestWorkspaceCredentialProviderResponse,
   TestWorkspaceWebhookResponse,
   UpdateOrganizationWebhookRequest,
+  UpdateWorkspaceCloudIdentityAwsRequest,
+  UpdateWorkspaceCloudIdentityAzureRequest,
+  UpdateWorkspaceCloudIdentityGcpRequest,
   WorkspaceInheritedIntegrationsResponse,
   WorkspaceWebhook,
 } from "@opengeni/contracts";
@@ -34,6 +49,10 @@ import type {
 export type {
   CreateOrganizationWebhookRequest,
   CreateOrganizationWebhookResponse,
+  CreateWorkspaceCloudIdentityAwsRequest,
+  CreateWorkspaceCloudIdentityAzureRequest,
+  CreateWorkspaceCloudIdentityGcpRequest,
+  CreateWorkspaceCloudIdentityResponse,
   CreateWorkspaceWebhookRequest,
   CreateWorkspaceWebhookResponse,
   CredentialProviderRequest,
@@ -41,8 +60,10 @@ export type {
   CredentialProviderResponse,
   CredentialProviderMcpHeaders,
   CredentialProviderMcpMaterial,
+  DeleteWorkspaceCloudIdentityRequest,
   GetOrganizationCredentialProviderResponse,
   GetWorkspaceAwsRoleResponse,
+  GetWorkspaceCloudIdentitiesResponse,
   GetWorkspaceCredentialProviderResponse,
   InitiatingHuman,
   IntegrationEndpointTestResult,
@@ -53,6 +74,12 @@ export type {
   ListWorkspaceWebhooksResponse,
   PutWorkspaceAwsRoleRequest,
   PutWorkspaceAwsRoleResponse,
+  PutWorkspaceCloudIdentityAwsRequest,
+  PutWorkspaceCloudIdentityAzureRequest,
+  PutWorkspaceCloudIdentityGcpRequest,
+  VerifyWorkspaceCloudIdentityResponse,
+  OrganizationIdentityIssuerKeys,
+  RotateOrganizationIdentityIssuerResponse,
   PutWorkspaceCredentialProviderRequest,
   PutWorkspaceCredentialProviderResponse,
   PutOrganizationCredentialProviderRequest,
@@ -67,8 +94,15 @@ export type {
   OrganizationWebhook,
   OrganizationWebhookDelivery,
   UpdateOrganizationWebhookRequest,
+  UpdateWorkspaceCloudIdentityAwsRequest,
+  UpdateWorkspaceCloudIdentityAzureRequest,
+  UpdateWorkspaceCloudIdentityGcpRequest,
   UpdateWorkspaceWebhookRequest,
   WorkspaceAwsRole,
+  WorkspaceCloudIdentity,
+  WorkspaceCloudIdentityAws,
+  WorkspaceCloudIdentityAzure,
+  WorkspaceCloudIdentityGcp,
   WorkspaceCredentialProvider,
   WorkspaceInheritedIntegrationsResponse,
   WorkspaceTestWebhookEvent,
@@ -86,6 +120,7 @@ export {
   OPENGENI_TEST_REQUEST_NIL_ID,
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
   WORKSPACE_WEBHOOK_EVENT_TYPES,
+  WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE,
   signOpenGeniPayload,
   verifyOpenGeniSignature,
 } from "@opengeni/contracts/workspace-integration-wire";
@@ -363,6 +398,154 @@ export async function deleteWorkspaceAwsRole(
     undefined,
     {},
     { responseType: "void" },
+  );
+}
+
+export type WorkspaceCloud = "aws" | "azure" | "gcp";
+
+/**
+ * The workspace's cloud identities (AWS role, Azure and GCP identities), and
+ * what each cloud must trust: Opengeni's issuer URL and the workspace's subject.
+ */
+export async function getWorkspaceCloudIdentities(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+): Promise<GetWorkspaceCloudIdentitiesResponse> {
+  return client.requestJson(
+    "GET",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities`,
+  );
+}
+
+/** Set one cloud's default identity. The first save creates the organization's signing key. */
+export async function putWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  ...[cloud, request]:
+    | ["aws", PutWorkspaceCloudIdentityAwsRequest]
+    | ["azure", PutWorkspaceCloudIdentityAzureRequest]
+    | ["gcp", PutWorkspaceCloudIdentityGcpRequest]
+): Promise<GetWorkspaceCloudIdentitiesResponse> {
+  return client.requestJson(
+    "PUT",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}`,
+    request,
+  );
+}
+
+export async function deleteWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  cloud: WorkspaceCloud,
+  /** `expectedUpdatedAt` removes it only if it is still that version (otherwise 409). */
+  request?: DeleteWorkspaceCloudIdentityRequest,
+): Promise<void> {
+  await client.requestJson<void>(
+    "DELETE",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}`,
+    request,
+    {},
+    { responseType: "void" },
+  );
+}
+
+/**
+ * Exchange the workspace's token with the cloud once and report what to fix:
+ * for the identity with `identityId`, or the cloud's default.
+ */
+export async function verifyWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  cloud: WorkspaceCloud,
+  identityId?: string,
+): Promise<VerifyWorkspaceCloudIdentityResponse> {
+  return client.requestJson(
+    "POST",
+    identityId
+      ? `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}/${encodeURIComponent(identityId)}/verify`
+      : `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}/verify`,
+    {},
+  );
+}
+
+/**
+ * Add another identity of a cloud, with a name. A cloud's first identity is
+ * its default; `default: true` makes a later one the default.
+ */
+export async function createWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  ...[cloud, request]:
+    | ["aws", CreateWorkspaceCloudIdentityAwsRequest]
+    | ["azure", CreateWorkspaceCloudIdentityAzureRequest]
+    | ["gcp", CreateWorkspaceCloudIdentityGcpRequest]
+): Promise<CreateWorkspaceCloudIdentityResponse> {
+  return client.requestJson(
+    "POST",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}`,
+    request,
+  );
+}
+
+/** Change one identity; `default: true` makes it its cloud's default. */
+export async function updateWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  identityId: string,
+  ...[cloud, request]:
+    | ["aws", UpdateWorkspaceCloudIdentityAwsRequest]
+    | ["azure", UpdateWorkspaceCloudIdentityAzureRequest]
+    | ["gcp", UpdateWorkspaceCloudIdentityGcpRequest]
+): Promise<GetWorkspaceCloudIdentitiesResponse> {
+  return client.requestJson(
+    "PUT",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}/${encodeURIComponent(identityId)}`,
+    request,
+  );
+}
+
+/** Remove one identity. A default that other identities of its cloud rely on is refused (409). */
+export async function removeWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  cloud: WorkspaceCloud,
+  identityId: string,
+  request?: DeleteWorkspaceCloudIdentityRequest,
+): Promise<void> {
+  await client.requestJson<void>(
+    "DELETE",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}/${encodeURIComponent(identityId)}`,
+    request,
+    {},
+    { responseType: "void" },
+  );
+}
+
+/**
+ * Rotate the organization's identity signing key: the key published ahead
+ * starts signing, the old one stays published, and the documents are
+ * published again to the static location when one is configured.
+ */
+export async function rotateOrganizationIdentityIssuer(
+  client: Pick<OpenGeniClient, "requestJson">,
+  organizationId: string,
+): Promise<RotateOrganizationIdentityIssuerResponse> {
+  return client.requestJson(
+    "POST",
+    `/v1/organizations/${encodeURIComponent(organizationId)}/identity/rotate`,
+    {},
+  );
+}
+
+/** Write the organization's issuer documents to the static location again. */
+export async function publishOrganizationIdentityIssuer(
+  client: Pick<OpenGeniClient, "requestJson">,
+  organizationId: string,
+): Promise<OrganizationIdentityIssuerKeys> {
+  return client.requestJson(
+    "POST",
+    `/v1/organizations/${encodeURIComponent(organizationId)}/identity/publish`,
+    {},
   );
 }
 

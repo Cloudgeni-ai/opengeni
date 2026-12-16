@@ -23,7 +23,7 @@ import { e2bProvider } from "./e2b";
 import { localProvider } from "./local";
 import { modalProvider } from "./modal";
 import { noneProvider } from "./none";
-import { opensandboxProvider } from "./opensandbox";
+import { retiredProvider } from "./retired";
 import { runloopProvider } from "./runloop";
 import { selfhostedProvider } from "./selfhosted";
 import {
@@ -46,7 +46,9 @@ export const PROVIDER_REGISTRY: Record<SandboxBackend, ProviderRegistration> = {
   cloudflare: cloudflareProvider,
   vercel: vercelProvider,
   selfhosted: selfhostedProvider,
-  opensandbox: opensandboxProvider,
+  // Removed backend: kept so leases stored by an older version still resolve
+  // to a client that reports their box as gone.
+  opensandbox: retiredProvider("opensandbox"),
   compute: computeProvider,
 };
 
@@ -61,6 +63,7 @@ const ASSERTION_STUB_SETTINGS = {
   modalAppName: "opengeni-sandbox",
   modalTimeoutSeconds: 900,
   sandboxResourceClass: "standard",
+  sandboxSize: "standard",
   modalSandboxCpuLimit: 16,
   modalSandboxMemoryLimitMiB: 32_768,
   modalUnpaidSandboxCpuLimit: 2,
@@ -75,10 +78,6 @@ const ASSERTION_STUB_SETTINGS = {
   cloudflareWorkerUrl: "https://stub.example.com",
   vercelToken: "stub",
   vercelProjectId: "stub",
-  openSandboxBaseUrl: "https://opensandbox.example.test",
-  openSandboxApiKey: "stub",
-  openSandboxImage:
-    "ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   computeApiUrl: "https://compute.example.test",
   computeApiKey: "stub",
   computeVcpus: 2,

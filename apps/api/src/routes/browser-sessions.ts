@@ -215,6 +215,7 @@ import {
   exposedPortEndpointFromUrl,
   buildSelfhostedBackendSession,
   ensureDisplayStack,
+  isMissingBrowserControllerSession,
   mintStreamToken,
   NatsControlRpc,
   NatsOpStreamTransport,
@@ -224,6 +225,7 @@ import {
   type BrowserControlScreenshotOptions,
   type BrowserControlFrame,
   type PlacementBrowserStateCaptureReceipt,
+  type ControllerRequestTracker,
   type PlacementBrowserWorkingCopyAdoption,
   type PlacementBrowserWorkingCopyAuthority,
   type PlacementBrowserWorkingCopyInspection,
@@ -246,7 +248,6 @@ import {
   controllerCacheAllowsHostFetch,
   controllerCachedUrlIsUsable,
   controllerHasCacheableDataPlane,
-  shouldPersistControllerDataPlaneUrl,
   isRetryableControllerTransport,
   withCachedController,
   withControllerTransportRecovery,
@@ -294,7 +295,12 @@ import {
   observeLifecycleControllerFailure,
   observeLifecycleResult,
 } from "../interaction-metrics";
-import { withChannelA, withChannelARead, type ChannelAOperation } from "../sandbox/channel-a";
+import {
+  directOperationDeadlineExtender,
+  withChannelA,
+  withChannelARead,
+  type ChannelAOperation,
+} from "../sandbox/channel-a";
 import {
   agentCallerSessionId,
   connectedInteractionRouteSession,
@@ -348,6 +354,12 @@ type BrowserPlacement = {
   /** Where an attached device's Chrome profile is stored: its machine's
    *  enrollment workspace, which can be another workspace. */
   attachedDeviceWorkspaceId?: string;
+  /** Keep the API-direct request that reached this placement alive for a
+   *  bounded step longer than its remaining time (a browser state transfer). */
+  extendDeadline?: (minimumRemainingMs: number) => void;
+  /** Run each controller request under the API-direct request that reached
+   *  this placement (`ChannelAHandle.trackControllerRequest`). */
+  trackControllerRequest?: ControllerRequestTracker;
 };
 
 /**
@@ -531,7 +543,7 @@ export function registerBrowserSessionRoutes(
         : null;
       if (prepared && isTerminalOperation(prepared.operation.state)) {
         const parsed = BrowserSessionMutationResponse.parse(prepared);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       }
 
@@ -813,7 +825,7 @@ export function registerBrowserSessionRoutes(
         response = await createOnPlacement();
       }
       const parsed = BrowserSessionMutationResponse.parse(withInitialView(response, launch.result));
-      observeLifecycleResult(deps.observability, startedAtMs, parsed);
+      observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
       reportInteractionRouteStages(context, deps.observability, stages);
       return context.json(
         parsed,
@@ -1934,7 +1946,14 @@ export function registerBrowserSessionRoutes(
       );
       // The operator-only failure reason is for metrics; callers never see it.
       const { failureReason, ...result } = controllerResult;
-      observeBrowserActionResult(deps.observability, startedAtMs, request, result, failureReason);
+      observeBrowserActionResult(
+        deps.observability,
+        startedAtMs,
+        request,
+        result,
+        failureReason,
+        context,
+      );
       reportInteractionRouteStages(context, deps.observability, stages);
       return context.json(result);
     },
@@ -2510,15 +2529,7 @@ export function registerBrowserSessionRoutes(
                   request.targetId,
                   request.stream,
                 );
-                const attachment = placementUsesInteractionFrameProxy(placement.lease?.backend, {
-                  openSandboxSignedEndpoints: deps.settings.openSandboxSignedEndpoints,
-                  ...(typeof deps.settings.openSandboxInteractionFrameProxy === "boolean"
-                    ? {
-                        openSandboxInteractionFrameProxy:
-                          deps.settings.openSandboxInteractionFrameProxy,
-                      }
-                    : {}),
-                })
+                const attachment = placementUsesInteractionFrameProxy(placement.lease?.backend)
                   ? createInteractionFrameProxyAttachment({
                       requestUrl: context.req.url,
                       publicBaseUrl: deps.settings.publicBaseUrl,
@@ -2770,7 +2781,7 @@ export function registerBrowserSessionRoutes(
           request.operationId,
           { before, recoverController: true },
         );
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         throw browserRouteError(error);
@@ -2815,7 +2826,7 @@ export function registerBrowserSessionRoutes(
           );
           if ("continued" in continued) {
             const parsed = BrowserSessionMutationResponse.parse(continued.continued);
-            observeLifecycleResult(deps.observability, startedAtMs, parsed);
+            observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
             return context.json(parsed, 200);
           }
           // Otherwise end an expired resume's retained controller generation,
@@ -2856,7 +2867,7 @@ export function registerBrowserSessionRoutes(
         });
         if (isTerminalOperation(prepared.operation.state)) {
           const parsed = BrowserSessionMutationResponse.parse(prepared);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
         // From here until controller dispatch, any failure (state restore,
@@ -2994,6 +3005,7 @@ export function registerBrowserSessionRoutes(
                       adminToken,
                       nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
                       ...(origin ? { allowedOrigins: [origin] } : {}),
+                      ...placementClientOptions(placement),
                     }));
                     const linkedComputer = await ensureLinkedComputerController(
                       deps,
@@ -3105,7 +3117,7 @@ export function registerBrowserSessionRoutes(
           response = await resumeOnPlacement();
         }
         const parsed = BrowserSessionMutationResponse.parse(response);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         if (preparedForDispatch) {
@@ -3570,7 +3582,7 @@ export function registerBrowserSessionRoutes(
             await releaseBrowserPasskeys(interactionSecrets, browserSessionId);
           }
           const parsed = BrowserSessionMutationResponse.parse(prepared);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
         if (before.session.lifecycle !== "ending") {
@@ -3617,7 +3629,7 @@ export function registerBrowserSessionRoutes(
           ).catch(() => undefined);
           await releaseBrowserPasskeys(interactionSecrets, browserSessionId);
           const parsed = BrowserSessionMutationResponse.parse(completed);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
         const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
@@ -3685,7 +3697,7 @@ export function registerBrowserSessionRoutes(
           },
         );
         const parsed = BrowserSessionMutationResponse.parse(response);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         if (endPreparation) {
@@ -4261,6 +4273,8 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -4278,6 +4292,8 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: externalBrowserTransport(deps, expectedPlacement),
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -4309,6 +4325,8 @@ export function registerBrowserSessionRoutes(
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackMachineControllerRequest,
             });
           }
           if (resolved.sandboxId === null) {
@@ -4331,6 +4349,8 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           if (resolved.kind === "selfhosted") {
@@ -4345,6 +4365,8 @@ export function registerBrowserSessionRoutes(
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackMachineControllerRequest,
             });
           }
           throw new BrowserControlUnsupportedError(
@@ -4406,7 +4428,6 @@ export function registerBrowserSessionRoutes(
       (lease.liveness !== "warm" && lease.liveness !== "draining") ||
       lease.instanceId !== binding.placementInstanceId ||
       !lease.controllerDataPlaneUrl ||
-      (lease.backend === "opensandbox" && deps.settings.openSandboxSignedEndpoints) ||
       !controllerCachedUrlIsUsable(lease.controllerDataPlaneUrl)
     ) {
       return null;
@@ -4437,29 +4458,9 @@ export function registerBrowserSessionRoutes(
     ) {
       return placement;
     }
-    if (placement.lease.backend === "opensandbox" && deps.settings.openSandboxSignedEndpoints) {
-      if (!placement.lease.controllerDataPlaneUrl) return placement;
-      const lease = await recordLeaseControllerDataPlaneUrl(deps.db, {
-        accountId: grant.accountId,
-        workspaceId,
-        sandboxGroupId,
-        expectedEpoch: placement.lease.leaseEpoch,
-        expectedInstanceId: placement.lease.instanceId,
-        controllerDataPlaneUrl: null,
-      });
-      return lease ? { ...placement, lease } : placement;
-    }
     const endpoint = await placement.session.resolveExposedPort(BROWSER_CONTROL_PORT);
     const url = buildStreamUrl(endpoint);
-    if (
-      !shouldPersistControllerDataPlaneUrl({
-        backend: placement.lease.backend,
-        signedEndpoints: deps.settings.openSandboxSignedEndpoints,
-        url,
-      })
-    ) {
-      return placement;
-    }
+    if (!controllerCachedUrlIsUsable(url)) return placement;
     const lease = await recordLeaseControllerDataPlaneUrl(deps.db, {
       accountId: grant.accountId,
       workspaceId,
@@ -4488,17 +4489,12 @@ export function registerBrowserSessionRoutes(
     const cachedUrl = placement.lease?.controllerDataPlaneUrl;
     return await withCachedController({
       cachedUrl:
-        sandboxGroupId &&
-        cachedUrl &&
-        !(
-          placement.lease?.backend === "opensandbox" &&
-          routeDeps.settings.openSandboxSignedEndpoints
-        ) &&
-        controllerCachedUrlIsUsable(cachedUrl)
-          ? cachedUrl
-          : null,
+        sandboxGroupId && cachedUrl && controllerCachedUrlIsUsable(cachedUrl) ? cachedUrl : null,
       createCachedClient: (url) =>
-        new BrowserControlClient(controllerOnlySession(url), { adminToken }),
+        new BrowserControlClient(controllerOnlySession(url), {
+          adminToken,
+          ...placementClientOptions(placement),
+        }),
       prepareCachedClient: async (client) => {
         if (origin) await client.addAllowedOrigins([origin]);
       },
@@ -4518,6 +4514,7 @@ export function registerBrowserSessionRoutes(
           adminToken,
           nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
           ...(origin ? { allowedOrigins: [origin] } : {}),
+          ...placementClientOptions(placement),
         });
         return client;
       },
@@ -6259,8 +6256,25 @@ async function provisionController(
       adminToken,
       nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
       ...(origin ? { allowedOrigins: [origin] } : {}),
+      ...placementClientOptions(placement),
     })
   ).client;
+}
+
+/** Client options that bind controller requests to the API-direct request
+ *  that reached this placement: browser state transfers (which outlast the
+ *  client's default limit) keep it alive for their own, and every request is
+ *  refused once it stops and keeps its holder while in flight. */
+function placementClientOptions(placement: BrowserPlacement): {
+  beforeLongRequest?: (timeoutMs: number) => void;
+  trackRequest?: ControllerRequestTracker;
+} {
+  return {
+    ...(placement.extendDeadline
+      ? { beforeLongRequest: directOperationDeadlineExtender(placement.extendDeadline) }
+      : {}),
+    ...(placement.trackControllerRequest ? { trackRequest: placement.trackControllerRequest } : {}),
+  };
 }
 
 function connectController(
@@ -6278,6 +6292,7 @@ function connectController(
       placementInstanceId: placement.placementInstanceId,
     }),
     nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
+    ...placementClientOptions(placement),
   });
 }
 
@@ -6401,16 +6416,6 @@ function isDefiniteBrowserControllerFailure(error: unknown): boolean {
   );
 }
 
-function isMissingBrowserControllerSession(error: unknown): boolean {
-  if (!(error instanceof BrowserControlRequestError)) return false;
-  if (error.status === 401 && error.error.code === "permission_denied") return true;
-  return (
-    error.status === 404 &&
-    error.error.code === "resource_not_found" &&
-    ["browser session not found", "browser session is not active"].includes(error.error.message)
-  );
-}
-
 async function settleBrowserSessionSuspensionCaptureFailure(
   deps: ApiRouteDeps,
   input: {
@@ -6474,10 +6479,10 @@ async function requireSourceSession(
 }
 
 /** The chat whose route reaches a browser. A browser on a Connected Machine
- * is reached through the chat that opened it while that chat works there.
- * Once that chat has moved away, an agent chat now working on that machine (a
- * child given its parent's browser, say) reaches it by its own route, as for a
- * Desktop. Otherwise the opener, whose route keeps refusing it. */
+ * is reached by an agent chat working on that machine (a child given its
+ * parent's browser, say) through its own route, as for a Desktop, even while
+ * the chat that opened it works there too. Otherwise the opener, whose route
+ * keeps refusing it once it has moved away. */
 async function browserRouteSession(
   deps: ApiRouteDeps,
   grant: AccessGrant,
@@ -6486,9 +6491,7 @@ async function browserRouteSession(
   operation: SessionAuthorizationOperation,
 ): Promise<Session> {
   const placement = record.session.placement;
-  if (placement?.kind !== "connected_machine" || source.activeSandboxId === placement.sandboxId) {
-    return source;
-  }
+  if (placement?.kind !== "connected_machine") return source;
   const callerId = agentCallerSessionId(grant);
   if (callerId === null || callerId === record.sourceSessionId) return source;
   const caller = await getSession(deps.db, record.session.workspaceId, callerId);

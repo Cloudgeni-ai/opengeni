@@ -32,26 +32,40 @@ export function chatHeaderInWindowBar(options: {
  * window bar's row (the macOS app's `[data-window-bar-row]` rules) starts
  * where the canvas starts: beside the rail at any width, while the rail
  * collapses or is resized, and in full screen. The canvas fills the window to
- * its right edge, so every move of its left edge changes its width.
+ * its right edge, so every move of its left edge changes its width. With
+ * `reserveRight` (a chat beside the canvas) the canvas may end short of the
+ * window's right edge, so the row's `--og-window-bar-title-reserve` follows
+ * that edge too, live while the panes resize; `layoutKey` re-measures when the
+ * panes swap without either changing width.
  */
 export function useWindowBarRowLeft(
   canvasRef: RefObject<HTMLElement | null>,
   active: boolean,
+  options: { reserveRight?: boolean | undefined; layoutKey?: string | undefined } = {},
 ): void {
+  const reserveRight = options.reserveRight === true;
+  const layoutKey = options.layoutKey ?? "";
   useIsomorphicLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!active || !canvas) return;
-    const update = () =>
-      canvas.style.setProperty(
-        "--og-window-bar-row-left",
-        `${canvas.getBoundingClientRect().left}px`,
-      );
+    const update = () => {
+      const rect = canvas.getBoundingClientRect();
+      canvas.style.setProperty("--og-window-bar-row-left", `${rect.left}px`);
+      if (reserveRight)
+        canvas.style.setProperty(
+          "--og-window-bar-title-reserve",
+          `calc(${Math.max(0, window.innerWidth - rect.right)}px + var(--og-window-panel-gap, 0px))`,
+        );
+    };
     update();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
     observer?.observe(canvas);
+    if (reserveRight) window.addEventListener("resize", update);
     return () => {
       observer?.disconnect();
+      window.removeEventListener("resize", update);
       canvas.style.removeProperty("--og-window-bar-row-left");
+      if (reserveRight) canvas.style.removeProperty("--og-window-bar-title-reserve");
     };
-  }, [canvasRef, active]);
+  }, [canvasRef, active, reserveRight, layoutKey]);
 }

@@ -162,6 +162,10 @@ test("reads the repository a call names", () => {
   expect(githubRepositoryAttachUri("https://github.com/a/b.git/")).toBe(
     "https://github.com/a/b.git",
   );
+  // A link to something in the repository names the repository, as in a message.
+  expect(githubRepositoryAttachUri("https://github.com/a/b/pull/3")).toBe(
+    "https://github.com/a/b.git",
+  );
   expect(githubRepositoryAttachUri("not a repository")).toBeNull();
 });
 

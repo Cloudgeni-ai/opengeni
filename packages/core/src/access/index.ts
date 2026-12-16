@@ -8,10 +8,13 @@ import {
 } from "@opengeni/contracts/external-identities";
 import {
   accessContextHasInbox,
+  administersWorkspaceThroughOrganization,
+  changesOwnWorkspaceAccess,
   verifyDelegatedAccessToken,
   DEVELOPER_SETUP_API_KEY_PRESET,
   normalizePermission,
   organizationAccessPresetPermissions,
+  ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
   ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
   WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
   type AccountGrant,
@@ -19,6 +22,7 @@ import {
   type AccessGrant,
   type OrganizationApiKeyAccess,
   OrganizationWorkspaceScope,
+  type WorkspaceOrganizationAdministrationInput,
   OPENGENI_USER_ACTIVITY_ACTIVE,
   OPENGENI_USER_ACTIVITY_HEADER,
   Permission,
@@ -31,6 +35,8 @@ import {
 } from "@opengeni/contracts/personal-integration-setup";
 import {
   ORGANIZATION_SUSPENDED_MESSAGE,
+  accountPermissionsForOrganizationRole,
+  listSelfOrganizationMemberships,
   resolveOrganizationSuspension,
   bootstrapWorkspace,
   ensureManagedAccessForUser,
@@ -62,6 +68,10 @@ import {
   externalPersonPersonalWorkspaceId,
   type Database,
 } from "@opengeni/db";
+import {
+  requireLiveAgentAttemptAuthorization,
+  SessionAuthorizationDeniedError,
+} from "../session-authorization";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -887,6 +897,79 @@ export function isVerifiedOrganizationServiceAuthorization(
 const accountScopedApiKeyAccountPermissions = new Set<Permission>(
   ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
 );
+
+/**
+ * Organization powers: what an agent's token exercises only as far as the
+ * person who started its turn holds them in the organization.
+ */
+const agentOrganizationPowers = new Set<Permission>([
+  ...ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
+  ...ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
+]);
+/**
+ * The same, in the agent's workspace grant: the organization-only ones, which
+ * mean nothing for a workspace. `api_keys:manage`, `members:manage` and
+ * `usage_allowances:manage` stay there, where they mean the workspace's own
+ * keys and members, which a Workspace admin gives (no usage-allowance route
+ * accepts an agent).
+ */
+const agentWorkspaceOrganizationPowers = new Set<Permission>(
+  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
+);
+
+/**
+ * What the one who started an agent's turn holds in the organization right
+ * now: only a person (including the one a scheduled run acts for) counts.
+ * Turns a key starts record it as a `service` initiator, the same shape as a
+ * service name a key caller merely asserts, so neither is read as an identity
+ * and such a turn holds nothing; so does a token without a live turn, a stale
+ * attempt, or a person who isn't an active member.
+ */
+async function agentTurnInitiatorOrganizationPermissions(
+  deps: AccessDeps,
+  grant: AccessGrant,
+): Promise<readonly Permission[]> {
+  const sessionId = grant.metadata?.["sessionId"];
+  if (typeof sessionId !== "string") return [];
+  let subjectId: string | null;
+  try {
+    const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
+    // Already `initiator.subjectId` only for `kind: "subject"` initiators.
+    subjectId = actor.initiatingHumanSubjectId;
+  } catch (error) {
+    // Only a finished or replaced turn holds nothing; a failed read surfaces.
+    if (error instanceof SessionAuthorizationDeniedError) return [];
+    throw error;
+  }
+  if (!subjectId) return [];
+  if (subjectId.startsWith("user:")) {
+    const membership = (await listSelfOrganizationMemberships(deps.db, subjectId)).find(
+      (candidate) => candidate.organizationId === grant.accountId && candidate.status === "active",
+    );
+    return membership ? accountPermissionsForOrganizationRole(membership.role) : [];
+  }
+  return [];
+}
+
+/** Organization powers an agent token carried that its turn's initiator lacks. */
+const agentWithheldOrganizationPowers = new WeakMap<AccessContext, ReadonlySet<Permission>>();
+
+/**
+ * The refusal for an organization permission `context` lacks. When an agent
+ * token carried it (or `account:admin`) and its turn's initiator doesn't hold
+ * it, the message says so, since the agent's chat still lists it.
+ */
+export function organizationPermissionRefusal(
+  context: AccessContext,
+  permission: Permission,
+): MissingPermissionRefusal {
+  const withheld = agentWithheldOrganizationPowers.get(context);
+  return withheld?.has(permission) || withheld?.has("account:admin")
+    ? new MissingPermissionRefusal(permission, {
+        message: `This agent can't use ${permission} in the organization: whoever started its turn doesn't hold it there, or the turn has ended.`,
+      })
+    : new MissingPermissionRefusal(permission);
+}
 const accountScopedApiKeyWorkspaceExcludedPermissions = new Set<Permission>([
   "account:read",
   "account:admin",
@@ -1813,14 +1896,17 @@ async function refuseMembersInPersonalWorkspace(
 
 /**
  * Authority for a shared workspace's own Members surface (list, candidates,
- * add, change, remove). A holder of the requested workspace permission keeps
- * the ordinary grant. Otherwise an active organization owner or administrator,
- * authenticated by the canonical managed cookie, manages any shared workspace
- * in their organization exactly as through the organization control plane,
- * with or without an operational membership row there. Every other principal
- * (API keys, delegated bearers, agents, services, local/configured access)
- * and every Personal workspace keeps the original refusal. The database
- * functions re-derive the organization role under the organization fence.
+ * add, change, remove, and requests to join from Slack). A holder of the
+ * requested workspace permission keeps the ordinary grant. Otherwise an active
+ * organization owner or administrator, authenticated by the canonical managed
+ * cookie, manages any shared workspace in their organization exactly as
+ * through the organization control plane, with or without an operational
+ * membership row there (`administersWorkspaceThroughOrganization`, the rule
+ * the apps read too). Every other principal (API keys, delegated bearers,
+ * agents, services, local/configured access) and every Personal workspace
+ * keeps the original refusal. The member write functions re-derive the
+ * organization role under the organization fence; Slack join requests rely on
+ * this check alone.
  */
 export async function requireWorkspaceMemberManagementAuthority(
   c: Context,
@@ -1837,17 +1923,11 @@ export async function requireWorkspaceMemberManagementAuthority(
     if (!(error instanceof HTTPException) || error.status !== 403) throw error;
     if (permission === "members:manage")
       await refuseMembersInPersonalWorkspace(c, deps, workspaceId);
-    const context = await requireAccessContext(c, deps);
-    if (!canonicalManagedCookieContexts.has(context) || !context.subjectId.startsWith("user:")) {
+    const administration = await organizationWorkspaceAdministration(c, deps, workspaceId);
+    if (!administration || !administersWorkspaceThroughOrganization(administration.rule)) {
       throw error;
     }
-    const workspace = await getWorkspace(deps.db, workspaceId);
-    if (!workspace || workspace.kind !== "shared") throw error;
-    const organizationRole = context.accountGrants.find(
-      (candidate) =>
-        candidate.accountId === workspace.accountId && candidate.subjectId === context.subjectId,
-    )?.role;
-    if (organizationRole !== "owner" && organizationRole !== "admin") throw error;
+    const { context, workspace } = administration;
     return {
       grant: {
         workspaceId,
@@ -1860,6 +1940,54 @@ export async function requireWorkspaceMemberManagementAuthority(
       organizationAdministrator: true,
     };
   }
+}
+
+/**
+ * Whether this request may change its own grant in the workspace
+ * (`changesOwnWorkspaceAccess`): an organization owner or admin signed in as
+ * themselves, whatever their workspace grant. The database re-derives the
+ * organization role under the organization fence before writing.
+ */
+export async function requestChangesOwnWorkspaceAccess(
+  c: Context,
+  deps: AccessDeps,
+  workspaceId: string,
+): Promise<boolean> {
+  const administration = await organizationWorkspaceAdministration(c, deps, workspaceId);
+  return administration !== null && changesOwnWorkspaceAccess(administration.rule);
+}
+
+/**
+ * What the shared workspace-management rules read about a person signed in as
+ * themselves, or null for anyone else (keys, tokens, agents) or no workspace.
+ */
+async function organizationWorkspaceAdministration(
+  c: Context,
+  deps: AccessDeps,
+  workspaceId: string,
+): Promise<{
+  context: AccessContext;
+  workspace: Workspace;
+  rule: WorkspaceOrganizationAdministrationInput;
+} | null> {
+  const context = await requireAccessContext(c, deps);
+  const signedInPerson =
+    canonicalManagedCookieContexts.has(context) && context.subjectId.startsWith("user:");
+  if (!signedInPerson) return null;
+  const workspace = await getWorkspace(deps.db, workspaceId);
+  if (!workspace) return null;
+  return {
+    context,
+    workspace,
+    rule: {
+      signedInPerson,
+      organizationRole: context.accountGrants.find(
+        (candidate) =>
+          candidate.accountId === workspace.accountId && candidate.subjectId === context.subjectId,
+      )?.role,
+      workspaceKind: workspace.kind,
+    },
+  };
 }
 
 /**
@@ -2933,11 +3061,18 @@ async function apiKeyAccessContext(
     });
     const linked =
       selection.mode === "linked_native"
-        ? await resolveExternalIdentityLink(deps.db, {
-            identity,
-            linkId: selection.linkId,
-            expectedRevision: selection.expectedLinkRevision,
-          })
+        ? // Its own transaction, which only reads: the fence held shared
+          // orders it against every link and membership change without
+          // queueing the organization's other requests behind it.
+          await resolveExternalIdentityLink(
+            deps.db,
+            {
+              identity,
+              linkId: selection.linkId,
+              expectedRevision: selection.expectedLinkRevision,
+            },
+            { membershipFence: "shared" },
+          )
         : null;
     if (selection.mode === "linked_native" && !linked)
       throw new HTTPException(403, { message: "Native identity link is unavailable or changed" });
@@ -3084,6 +3219,72 @@ async function delegatedAccessContext(
   const workspacePermissions = restricted
     ? payload.permissions.filter(isDeveloperSetupDelegatedPermissionAllowed)
     : payload.permissions;
+  const workspaceGrant: AccessGrant = {
+    workspaceId: payload.workspaceId,
+    accountId: payload.accountId,
+    subjectId: payload.subjectId,
+    ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
+    permissions: workspacePermissions,
+    principalKind: payload.principalKind,
+    // sessionId is worker-asserted (HMAC-signed token claim), not agent
+    // controlled; it scopes session-bound MCP tools such as goal management.
+    metadata: {
+      delegated: true,
+      ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
+      ...(payload.firstPartyMcpTools !== undefined
+        ? { firstPartyMcpTools: payload.firstPartyMcpTools }
+        : {}),
+      ...(payload.nestedAgentDepth !== undefined
+        ? { nestedAgentDepth: payload.nestedAgentDepth }
+        : {}),
+      ...(payload.effectiveMaxNestedAgentDepth !== undefined
+        ? { effectiveMaxNestedAgentDepth: payload.effectiveMaxNestedAgentDepth }
+        : {}),
+      // Caller identity: the turn that minted this token. Tools classify the
+      // CALLER from this instead of re-reading the live active pointer.
+      ...(payload.turnId ? { turnId: payload.turnId } : {}),
+      ...(payload.attemptId ? { attemptId: payload.attemptId } : {}),
+      ...(payload.executionGeneration ? { executionGeneration: payload.executionGeneration } : {}),
+      // The machine running the token holder's process (a `run_on` exec),
+      // when it is not the session's active sandbox.
+      ...(payload.executionSandboxId ? { executionSandboxId: payload.executionSandboxId } : {}),
+    },
+    ...(payload.serviceInitiator ? { serviceInitiator: payload.serviceInitiator } : {}),
+    ...(payload.serviceInitiatorContext
+      ? { serviceInitiatorContext: payload.serviceInitiatorContext }
+      : {}),
+  };
+  // An agent's token never exercises an organization power beyond what the
+  // one who started its turn holds in the organization right now, whatever
+  // its chat's permissions say. Read only when the token carries one, and
+  // only where organizations have members (local and configured access have
+  // one built-in person who holds everything). These grants are legacy-mode,
+  // where `hasPermission` lets `workspace:admin` cover organization powers:
+  // organization checks must stay literal (`includes`) for the cap to hold.
+  const initiatorHolds =
+    mode === "managed" &&
+    payload.principalKind === "agent_attempt" &&
+    (restricted ? workspacePermissions : payload.permissions).some((permission) =>
+      agentOrganizationPowers.has(permission),
+    )
+      ? await agentTurnInitiatorOrganizationPermissions(deps, workspaceGrant)
+      : null;
+  const withinInitiator = (permissions: Permission[], powers: ReadonlySet<Permission>) =>
+    initiatorHolds === null
+      ? permissions
+      : permissions.filter(
+          (permission) =>
+            !powers.has(permission) ||
+            hasLiteralPermission(initiatorHolds, permission) ||
+            hasLiteralPermission(initiatorHolds, "account:admin"),
+        );
+  workspaceGrant.permissions = withinInitiator(
+    workspacePermissions,
+    agentWorkspaceOrganizationPowers,
+  );
+  const organizationPermissions = restricted
+    ? []
+    : withinInitiator(payload.permissions, agentOrganizationPowers);
   const context: AccessContext = {
     mode,
     subjectId: payload.subjectId,
@@ -3093,52 +3294,20 @@ async function delegatedAccessContext(
         accountId: payload.accountId,
         subjectId: payload.subjectId,
         ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
-        permissions: restricted ? [] : payload.permissions,
+        permissions: organizationPermissions,
       },
     ],
-    workspaceGrants: [
-      {
-        workspaceId: payload.workspaceId,
-        accountId: payload.accountId,
-        subjectId: payload.subjectId,
-        ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
-        permissions: workspacePermissions,
-        principalKind: payload.principalKind,
-        // sessionId is worker-asserted (HMAC-signed token claim), not agent
-        // controlled; it scopes session-bound MCP tools such as goal management.
-        metadata: {
-          delegated: true,
-          ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
-          ...(payload.firstPartyMcpTools !== undefined
-            ? { firstPartyMcpTools: payload.firstPartyMcpTools }
-            : {}),
-          ...(payload.nestedAgentDepth !== undefined
-            ? { nestedAgentDepth: payload.nestedAgentDepth }
-            : {}),
-          ...(payload.effectiveMaxNestedAgentDepth !== undefined
-            ? { effectiveMaxNestedAgentDepth: payload.effectiveMaxNestedAgentDepth }
-            : {}),
-          // Caller identity: the turn that minted this token. Tools classify the
-          // CALLER from this instead of re-reading the live active pointer.
-          ...(payload.turnId ? { turnId: payload.turnId } : {}),
-          ...(payload.attemptId ? { attemptId: payload.attemptId } : {}),
-          ...(payload.executionGeneration
-            ? { executionGeneration: payload.executionGeneration }
-            : {}),
-          // The machine running the token holder's process (a `run_on` exec),
-          // when it is not the session's active sandbox.
-          ...(payload.executionSandboxId ? { executionSandboxId: payload.executionSandboxId } : {}),
-        },
-        ...(payload.serviceInitiator ? { serviceInitiator: payload.serviceInitiator } : {}),
-        ...(payload.serviceInitiatorContext
-          ? { serviceInitiatorContext: payload.serviceInitiatorContext }
-          : {}),
-      },
-    ],
+    workspaceGrants: [workspaceGrant],
     defaultAccountId: payload.accountId,
     defaultWorkspaceId: payload.workspaceId,
   };
   if (restricted) developerSetupApiKeyContexts.add(context);
+  if (initiatorHolds !== null && !restricted) {
+    const withheld = payload.permissions.filter(
+      (permission) => !organizationPermissions.includes(permission),
+    );
+    if (withheld.length > 0) agentWithheldOrganizationPowers.set(context, new Set(withheld));
+  }
   return context;
 }
 

@@ -228,6 +228,7 @@ const SIMPLIFIED_UNLISTED_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
   "usage",
   "api-keys",
   "developer",
+  "cloud",
   "mine",
 ]);
 

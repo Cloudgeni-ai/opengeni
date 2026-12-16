@@ -5,6 +5,7 @@ import {
 import { createHash, createHmac } from "node:crypto";
 import {
   assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
   authorizationHoldsOrganizationAdministration,
   discoverCompatibleModelReasoning,
   verifyDirectModelAccess,
@@ -88,6 +89,7 @@ import {
   UpdateConnectionRequest,
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY,
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_ID_METADATA_KEY,
+  directModelConnectionSpec,
   stableJson,
 } from "@opengeni/contracts";
 import {
@@ -198,6 +200,7 @@ import {
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { parseRequestBody, parseRequestJson, requestValidationError } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
+import { listPriceSettings } from "./organization-model-providers";
 import { prepareOAuthGrantDisconnect } from "../integrations/oauth-grant-revocation";
 import { parsePathParam } from "../http/path-identifier";
 
@@ -233,19 +236,28 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       await listConnectionsMetadata(db, workspaceId, grant.subjectId),
       await nangoBackendsFor(db, settings),
     );
+    // The personal setup permission sees only the caller's own accounts.
+    const visible =
+      reach === "all"
+        ? connections
+        : connections.filter((connection) => connection.subjectId === grant.subjectId);
+    // A workspace model key says whether its usage gets a cost estimate,
+    // judged against the deployment's model catalog.
+    const priceSettings =
+      reach === "all" && visible.some((connection) => directModelConnectionSpec(connection))
+        ? await listPriceSettings(deps)
+        : null;
     return c.json(
       ListConnectionsResponse.parse({
-        // The personal setup permission sees only the caller's own accounts.
         connections: withAccountIdentityState(
-          reach === "all"
-            ? connections.map((connection) => {
-                // A workspace model key says whether its usage gets a cost estimate.
-                const listPriceKnown = workspaceModelKeyListPriceKnown(settings, connection);
+          priceSettings
+            ? visible.map((connection) => {
+                const listPriceKnown = workspaceModelKeyListPriceKnown(priceSettings, connection);
                 return listPriceKnown === undefined
                   ? connection
                   : { ...connection, listPriceKnown };
               })
-            : connections.filter((connection) => connection.subjectId === grant.subjectId),
+            : visible,
         ),
       }),
     );
@@ -357,8 +369,14 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       }
       // A direct model key is always workspace-owned: refuse before calling the provider.
       requireWorkspaceIntegrationAdministration(grant);
-      if (config.data.provider === "openai_compatible")
+      if (config.data.provider === "openai_compatible") {
         assertCompatibleModelBaseUrlAllowed(directModelBaseUrl(config.data), settings);
+        // Vertex AI signs in as a Google service account; nothing else does.
+        assertCompatibleModelCredentialAllowed(
+          directModelBaseUrl(config.data),
+          payload.credential.apiKey as string,
+        );
+      }
       payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       if (payload.verifyModelAccess) {
         const modelFetch =
@@ -960,7 +978,8 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       siblings.delete(connection.id);
     }
     const [projected] = projectConnectionsForBackends([connection, ...siblings.values()], backends);
-    return c.json(ConnectionResponse.parse({ connection: projected ?? connection }));
+    const [listed] = withAccountIdentityState([projected ?? connection]);
+    return c.json(ConnectionResponse.parse({ connection: listed }));
   });
 
   app.patch("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {

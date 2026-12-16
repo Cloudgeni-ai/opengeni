@@ -93,8 +93,9 @@ MCP source the trigger also holds the subscription arguments the server's
      run. Without it the run starts about 3 seconds after the first event, as
      before. The storm guard counts each run started this way; groups past
      the hour's allowance wait in the inbox. The PR reviewer's ready-made
-     trigger uses both (120 seconds), so it reviews each pull request again
-     once its pushes settle. The automation form offers both under Advanced.
+     trigger uses both (30 seconds), so it reviews each pull request again
+     soon after a push, and pushes made during a review become its next run.
+     The automation form offers both under Advanced.
    - *Overlap* keeps its existing meaning, because an event run is an ordinary
      occurrence: a run into an existing chat with `skip` needs that chat to be
      idle, and otherwise its update waits in the chat for the current turn;
@@ -221,10 +222,98 @@ Automations, and agents with `event_sources_create_webhook`. The format says:
   event is the event's data, so trigger conditions can filter on any field.
 
 `preset` names a well-known app whose format Opengeni ships
-(`WEBHOOK_FORMAT_PRESETS`: `linear`, `sentry`, `tailscale`): "Add a source"
-offers it by name and its event-type catalog lists the app's documented types.
-A preset is data, not code: a source made with one is identical to one that
-spells the format out, and a new preset is a format plus its catalog.
+(`WEBHOOK_FORMAT_PRESETS`: `linear`, `sentry`, `tailscale`, `azure-monitor`):
+"Add a source" offers it by name and its event-type catalog lists the app's
+documented types. A preset is data, not code: a source made with one is
+identical to one that spells the format out, and a new preset is a format plus
+its catalog. A preset's name is lower-case letters, digits and hyphens, as a
+stored format's `preset` has always allowed, so an API or worker from before
+a preset existed reads its sources unchanged and a new preset needs no
+migration. One rule follows the name rather than a format field: a format
+whose `preset` is in `HASHED_EVENT_ID_PRESETS` (only `azure-monitor`) keeps an
+event id longer than 200 UTF-8 bytes as its first 120 bytes plus
+`#sha256:<hash of the whole id>`, while every other format cuts its id at 200
+characters as it always has, so the ids it stored still match a resend. It is
+not a format field because a server from before such a field would refuse the
+format.
+
+##### Azure Monitor
+
+The `azure-monitor` preset reads Azure Monitor alerts in the
+[common alert schema](https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-common-schema),
+which metric, log search, activity log, service health and budget alerts
+share. An action group's **Webhook** action can't sign its requests or add a
+header: Microsoft's
+[action group documentation](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups)
+says to pass credentials through the URI. So the preset's signature is
+`url_token`: the person chooses a secret of at least 24 URL-safe characters,
+gives the action the source's URL with `?token=<secret>` at the end, and
+pastes the same secret into the source. Use the Webhook action, not **Secure
+webhook**, whose Microsoft Entra ID token no format verifies. The action must
+have **Enable the common alert schema** turned on; an alert type's older own
+schema has no `data.essentials` and its deliveries fail with
+`An event has no "data.essentials.monitorCondition" for its type`.
+
+| Event field  | Read from                                                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`       | `data.essentials.monitorCondition`: `Fired` or `Resolved`                                                                                      |
+| event id     | `data.essentials.alertId`, `monitorCondition` and `firedDateTime`, joined with dots; over 200 bytes, its start and a hash of the whole id        |
+| `occurredAt` | `data.essentials.resolvedDateTime` when present, else `firedDateTime` (Azure sends a resolved time only for metric alerts)                       |
+| `summary`    | `data.essentials.description`, else `alertRule` (a rule often has no description)                                                              |
+| `subject`    | `data.essentials.alertRule`                                                                                                                    |
+| `url`        | `data.essentials.investigationLink`, else a log alert's `data.alertContext.LinkToFilteredSearchResultsUI` or `LinkToSearchResults`; often none |
+| `data`       | The whole alert: `data.essentials`, `data.alertContext` and `data.customProperties`                                                            |
+
+- **Fired and resolved are separate events.** An automation that should act
+  on a problem triggers on `Fired`; one that also tidies up afterwards adds
+  `Resolved`. Alerts that keep no state, such as activity log alerts, never
+  send `Resolved`. Microsoft sends `resolvedDateTime` only for metric alerts,
+  so a resolved log search alert's `occurredAt` is the time it fired; the
+  delivery's received time is when it resolved.
+- **One alert in one state runs automations once.** Azure retries a webhook
+  call only when it answers 408, 429, 503 or 504 or the connection fails, up
+  to five times. A retry with the same bytes is the same delivery; the same
+  alert id, state and fired time in other bytes is the same event. The resolution carries the alert's
+  id with `Resolved`, so it is a new event, and so is the same rule firing
+  again later, at a new fired time. The fired time is in the id because the
+  mock alerts an action group's **Test** sends share one alert id in
+  Microsoft's samples. A test alert's id is its rule's resource ID, which a
+  long resource group and rule name can push past 200 bytes; such an id is
+  kept as its start and a hash of the whole id, so each firing stays its own
+  event and a resend still matches.
+- **A refused delivery is lost, and says why.** A wrong secret answers 401
+  and a body that isn't a common alert schema alert answers 400; both show in
+  the source's delivery log with the reason. Azure doesn't retry either, so
+  that alert never arrives. Microsoft
+  [documents](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups)
+  that once a call fails, after any retries, no action group calls the
+  endpoint for 15 minutes, so other alerts in that window are lost too. Send
+  the action group's **Test** and check the delivery log before relying on it.
+- **Conditions read the alert under `data.data`**, since the event's data is
+  the whole body and the body has its own `data`:
+  `data.data.essentials.severity` (`Sev0` most severe to `Sev4`),
+  `data.data.essentials.signalType`, `data.data.essentials.monitoringService`,
+  and with `contains`, one whole entry of
+  `data.data.essentials.alertTargetIDs` or `configurationItems`.
+- **What a run is given.** Each run gets the event's type, summary, subject,
+  time and link, and an excerpt of its data of at most 2 KiB
+  (`SCHEDULED_OCCURRENCE_EVENT_DATA_MAX_BYTES`). Microsoft's metric, activity
+  log and log alert V2 samples keep `data.essentials` whole in it (alert rule,
+  severity, monitor condition, target resource IDs, fired time, description),
+  with the condition's details cut when the alert is larger. An alert whose
+  context holds many long top-level values, such as the legacy log alert V1
+  with its four search links, can exceed what the excerpt's last cutting step
+  keeps; the run then says its data was cut and the agent reads the stored
+  event with `events_get`. The stored event is the whole alert up to 64 KiB.
+- **Links.** The schema has no stable portal link for every alert:
+  `investigationLink` is a preview field, a log alert V1 has its search links
+  at the top of its context, and a log alert V2 has them per condition inside
+  a list, which a format's dot paths don't reach. Those stay in the data.
+- **The secret is a bearer token in a URL.** It is compared in constant time,
+  never returned, and removed from any header a proxy copied the address
+  into. Anyone who can read the action group in Azure can read it, so rotate
+  it (set a new secret on the source, then update the action's URL) when
+  access to the action group changes.
 
 Linear and Sentry had their own adapters before. Those were folded into
 presets, so one mechanism reads every app's webhooks. Rows stored with
@@ -277,14 +366,52 @@ has.
     three days and redelivers one on request, with its original
     `X-GitHub-Delivery`. Every 5 minutes one API replica (a lease in
     `github_webhook_reconciliations`, migration 1915) reads the App's
-    attempts back to where its last pass found everything settled and asks
-    again for each delivery none of whose attempts succeeded and whose
-    latest one got no answer, a 408, a 429 or a 5xx; a refusal (another 4xx)
-    is not repeated. Its wait is one minute after the latest attempt,
-    doubling with each attempt GitHub lists, so a delivery lost while
-    Opengeni was down arrives soon after it is back, and stored deliveries
-    skip a redelivery by its id. Only the deployment's own App, and only
-    while it sends its webhooks here; a host that provides the App
+    attempts, newest first, back to a little before the newest attempt its
+    last finished scan covered, and asks again for each delivery none of
+    whose attempts succeeded and whose latest one got no answer, a 408, a
+    429 or a 5xx; a receiver's refusal (another 4xx) is not repeated. A busy App
+    records tens of thousands of attempts a day, so the first scan can be
+    hundreds of pages: each page is saved as it is read (the scan position,
+    and per failed or redelivered delivery what its attempts say, in
+    `github_webhook_redelivery_states`, migration 2023), a pass reads for at
+    most two minutes, and the next pass continues a minute later. A page
+    that fails loses nothing read before it, and the pass still asks for
+    the redeliveries due, unless it hasn't read the scan's newest page (a
+    delivery may have succeeded since). A saved position GitHub refuses is kept until
+    GitHub refused it on three passes in a row, since a 422 can mean
+    throttling.
+    GitHub's attempt ids are past 2^53, so they are kept as exact decimal
+    text from GitHub's response to the redelivery request; a JavaScript
+    number would round them to an attempt GitHub doesn't have (404). The
+    release that added migration 2011's state saved rounded ids, so 2023
+    gives this release state of its own, which that release's replicas
+    never touch; its first scan reads back to where that release had
+    settled everything (or all three days).
+    A delivery's wait is one minute after the latest attempt, doubling with
+    each redelivery asked for, and it is asked for again only once a
+    finished scan has read past the last request. At most 40 per pass,
+    never-asked deliveries first (oldest first), then the ones asked for
+    longest ago;
+    when 40 were due the next pass follows a minute later, so a delivery
+    lost while Opengeni was down arrives soon after it is back, and stored
+    deliveries skip a redelivery by its id. A request that got no answer, a
+    408 or a 5xx (GitHub may have taken it) and a refused one (400 or 422)
+    wait like any other request, so the others go first and its wait
+    doubles. GitHub also
+    answers 422 when it throttles, so a refusal counts toward giving the
+    delivery up (at three) only when GitHub takes a later request of the
+    pass; two refusals in a row stop the pass. A delivery GitHub no longer
+    has (404 or 410) is given up at once. A failed redelivery that someone
+    else asked for waits until the scan reads the delivery's first
+    attempt, so one whose first attempt succeeded is not repeated (on the
+    first scan, one whose first attempt is before the range read is). A
+    failed
+    pass logs its step (`dependency`), the error kind and HTTP status, and
+    keeps the step and message in the row's `last_error`. Only the
+    deployment's own App, and only
+    while it sends its webhooks here (while it sends them elsewhere, what
+    was pending is dropped and later scans never read back before then); a
+    host that provides the App
     (`githubAppApi`) owns its redelivery. A delivery that fails for one of
     its workspaces still reaches the others and then answers 5xx, so that
     workspace gets it again.
@@ -928,6 +1055,17 @@ later contract migration.
   privilege, so turn the flag on only in a deployment whose release includes
   0947 and whose previous release included 0937. The retention pass runs
   regardless of the flag and skips quietly until then.
+- **Azure Monitor test alert ids during a rolling deploy.** A replica from
+  before the `azure-monitor` preset cuts every event id at 200 characters,
+  while a newer one keeps a longer `azure-monitor` id as its start and a hash
+  of the whole id. While both serve webhooks they can disagree on which
+  deliveries are the same event, for ids longer than 200 characters only: an
+  old replica can merge two action group **Test** alerts whose ids differ
+  past the cut, and the same test alert gets a different id on each kind of
+  replica. Real alert ids
+  (`/subscriptions/<id>/providers/Microsoft.AlertsManagement/alerts/<guid>`
+  with the state and fired time) stay under 200 characters, so both read them
+  the same.
 
 ## Delivery
 

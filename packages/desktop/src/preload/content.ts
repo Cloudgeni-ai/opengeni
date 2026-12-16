@@ -16,6 +16,7 @@ import {
   type DesktopComputerCapabilities,
   type DesktopMenuAction,
   type DesktopPlatform,
+  type DesktopScreenSourcesResult,
   type DesktopUpdateState,
   type ThisComputerStatus,
 } from "../contract";
@@ -99,6 +100,7 @@ if (origin && window.location.origin === origin) {
       ...(systemAudio ? (["meetingDetection"] as const) : []),
       "computerCapabilities",
       "captureWindow",
+      "screenPicker",
       "dictation",
     ],
     productName: argument("opengeni-product") ?? "Opengeni",
@@ -106,6 +108,7 @@ if (origin && window.location.origin === origin) {
     ...(windowBarHeight > 0 ? { windowBarHeight } : {}),
     zoomFactor: () => webFrame.getZoomFactor(),
     captureWindow: () => ipcRenderer.invoke(DESKTOP_IPC.captureWindow),
+    inboxChanged: () => ipcRenderer.send(DESKTOP_IPC.inboxChanged),
     accounts: {
       list: () => ipcRenderer.invoke(DESKTOP_IPC.accountsList) as Promise<DesktopAccountsSnapshot>,
       switchTo: (accountId) => ipcRenderer.invoke(DESKTOP_IPC.accountsSwitch, accountId),
@@ -168,7 +171,24 @@ if (origin && window.location.origin === origin) {
           if (appShotListener === listener) appShotListener = null;
         };
       },
+      meetingImage: (result) => ipcRenderer.send(DESKTOP_IPC.appShotsMeetingImage, result),
+      onSendToChat: (listener) =>
+        subscribe(DESKTOP_IPC.appShotsSendToChat, (imageId) => {
+          if (typeof imageId === "string") listener(imageId);
+        }),
       onChange: (listener) => subscribe(DESKTOP_IPC.appShotsChanged, () => listener()),
+    },
+    screenPicker: {
+      sources: (kind) =>
+        ipcRenderer.invoke(
+          DESKTOP_IPC.screenPickerSources,
+          kind,
+        ) as Promise<DesktopScreenSourcesResult>,
+      capture: (sourceId) =>
+        ipcRenderer.invoke(
+          DESKTOP_IPC.screenPickerCapture,
+          sourceId,
+        ) as Promise<DesktopAppShotResult>,
     },
     updates: {
       state: () => ipcRenderer.invoke(DESKTOP_IPC.updatesState) as Promise<DesktopUpdateState>,

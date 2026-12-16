@@ -995,6 +995,14 @@ re-freezes with their current access through
 where the optional `leaveOut` keeps named default connectors or Opengeni tools
 off; API keys and agents cannot. See [`docs/scheduled-task-access.md`](../../docs/scheduled-task-access.md).
 
+`getScheduledTask` and the update, pause and resume calls include a read-only
+`runSummary`: counts over the newest 20 finished runs, the newest run and the
+newest failure among them (`null` when it could not be read).
+`listScheduledTasks(workspaceId, { include: ["runSummary"] })` adds it to every
+listed task. `getWorkspaceAttentionCounts(workspaceId)` returns how many
+connections need signing in again and automations need attention, counting
+only what the caller may fix.
+
 Deleting a task is externally idempotent and immediately removes it from live
 lists and quota, but the server retains a tombstone plus run/session/turn audit
 evidence until workspace/account retention cleanup. A stable `triggerId` is
@@ -1552,12 +1560,40 @@ and list the others in `together` (`{ turnId, expectedTurnVersion }`). They keep
 their queue order and the agent reads them together, with no extra
 interruption; any that already left the queue are skipped.
 
+To add information to the work in progress without replacing it (a service
+posting a new PR comment or work-item update into a review that is already
+running), send with `steerMessage(..., { delivery: "add_or_send" })`. It needs
+only Send's permission and is accepted as a Send: the running turn reads it at
+its next model step, after the step in flight finishes, and keeps going with
+its pending approvals and questions untouched. Nothing is cut short. The
+response's `turn` is the message's own turn. When the running turn reads it,
+that turn ends `superseded` with `targetTurnId` (also in
+`turn.metadata.addToTurnId`) naming the running turn, whose answer covers the
+message, so follow that turn instead. Otherwise it runs as its own turn like
+a Send, except that it never steers and never replaces a wait: when nothing is
+running, when the running turn was started by someone else or with other
+settings, when the message brings its own resources, when other messages are
+already waiting ahead of it, or when the running turn ends before its next
+model step. Servers older than this option refuse it (422 naming `delivery`,
+or 404 for a caller without Steer permission); send the message with
+`sendMessage` then.
+
 ```ts
 // Queue (default): stacks behind the running turn.
 await client.sendMessage(workspaceId, sessionId, {
   text: "Also check the nginx config",
   clientEventId: crypto.randomUUID(),
 });
+
+// Add: the running turn reads it at its next step and keeps going.
+const added = await client.steerMessage(
+  workspaceId,
+  sessionId,
+  { text: "New review comment on line 42", clientEventId: crypto.randomUUID() },
+  { delivery: "add_or_send" },
+);
+// If `added.turn` ends `superseded` with a `targetTurnId`, its answer is
+// that turn's; otherwise it ran as its own turn.
 
 // Steer: send + promote to the queue front; read within seconds.
 const steered = await client.steerMessage(workspaceId, sessionId, {
@@ -1597,6 +1633,10 @@ const paused = await client.getQueue(workspaceId, sessionId);
 await client.resumeSession(workspaceId, sessionId, {
   expectedControlEtag: paused.effectiveControl.controlEtag,
 });
+// Stop ends what the subtree is doing now without pausing it: the running
+// response ends as stopped, an active goal pauses and queued messages return
+// to the composer of whoever sent them. Nothing starts again until a new message.
+await client.stopSession(workspaceId, sessionId, { clientEventId: crypto.randomUUID() });
 // Cancel is irreversible: it drains and fences this session subtree.
 await client.cancelSession(workspaceId, sessionId, {
   reason: "host record deleted",
@@ -1805,11 +1845,11 @@ Every public endpoint group has typed methods:
 | --- | --- |
 | Access + workspaces | `getAccessContext`, `listWorkspaces`, `createWorkspace`, `ensureWorkspace`, `getWorkspace`, `updateWorkspace` |
 | Managed organizations | `createOrganization` for first-time compatibility; `createAdditionalOrganization` for an already-onboarded human; `listOrganizationMemberships`, `listOrganizationInvitations`, `acceptOrganizationInvitation` |
-| Sessions + events | `createSession`, `listSessions`, `listSessionPage`, `listAgentTopology`, `getSession`, `getSessionLineage`, `updateSession`, `setSessionModelSettings`, `listEvents`, `sendEvent`, `sendMessage`, `steerMessage`, `pauseSession`, `resumeSession`, `cancelSession`, `sendApprovalDecision`, `streamEvents`, `openEventStream` |
+| Sessions + events | `createSession`, `listSessions`, `listSessionPage`, `listAgentTopology`, `getSession`, `getSessionLineage`, `updateSession`, `setSessionModelSettings`, `listEvents`, `sendEvent`, `sendMessage`, `steerMessage`, `pauseSession`, `resumeSession`, `stopSession`, `cancelSession`, `sendApprovalDecision`, `streamEvents`, `openEventStream` |
 | Machines (bring-your-own-compute) | `listMachines`, `machineMetricsSeries`, `swapActiveSandbox`, `mintEnrollToken`, `lookupDeviceEnrollment`, `approveDeviceEnrollment`, `denyDeviceEnrollment` |
 | Turn queue | `getQueue`, `moveQueueItem`, `editQueueItem`, `steerQueueItem`, `deleteQueueItem` |
 | Goal | `getGoal`, `findGoal`, `updateGoal`, `pauseGoal`, `resumeGoal`, `listGoalRevisions`, `listGoalRevisionPage`, `applyGoalRevision`, `rejectGoalRevision`, `rollbackGoalRevision` |
-| Scheduled tasks | `createScheduledTask`, `listScheduledTasks`, `getScheduledTask`, `updateScheduledTask`, `pauseScheduledTask`, `resumeScheduledTask`, `triggerScheduledTask`, `deleteScheduledTask`, `listScheduledTaskRuns`, `refreshScheduledTaskAccess`, `listScheduledTaskAccessAttention` |
+| Scheduled tasks | `createScheduledTask`, `listScheduledTasks`, `getScheduledTask`, `updateScheduledTask`, `pauseScheduledTask`, `resumeScheduledTask`, `triggerScheduledTask`, `deleteScheduledTask`, `listScheduledTaskRuns`, `refreshScheduledTaskAccess`, `listScheduledTaskAccessAttention`, `getWorkspaceAttentionCounts` |
 | Vaults | `client.vaults(workspaceId)` returns `listVaults`, `getVault`, `createVault`, `updateVault`, `deleteVault`, `syncVault`, `listItems`, `getItem`, `createItem`, `updateItem`, `deleteItem`, `restoreItem`, `moveItem`, `revealField`, `listFieldVersions`, `restoreFieldVersion`, `getSessionSecrets`, `setSessionVaultPolicy`, `installOnePassword`, `listOnePasswordConnections`, `replaceOnePasswordToken`, `disconnectOnePassword`, `listProviderVaults`, `linkProviderVault` and `createManagedProviderVault`. Reads are metadata-only; `revealField` is the one audited plaintext read. Agents use `{{secret:Vault/Item/field}}` references instead of values. Variable Sets were removed in 2.0.0 |
 | Files | `uploadFile`, `beginFileUpload`, `completeFileUpload`, `getFile`, `createFileDownloadUrl` |
 | Documents | `createDocumentBase`, `listDocumentBases`, `getDocumentBase`, `addDocument`, `listDocuments`, `reindexDocument`, `searchDocuments`, `searchKnowledge` (effective organization + workspace + immutable initiating-user personal scope) |

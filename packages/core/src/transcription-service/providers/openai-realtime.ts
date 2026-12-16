@@ -70,6 +70,19 @@ async function mintFailure(response: Response): Promise<{ detail: string; outOfC
   };
 }
 
+/**
+ * Where a client goes for a Realtime session on `baseUrl`: the WebSocket,
+ * and the HTTPS origin a browser posts its WebRTC offer to.
+ */
+export function openAiRealtimeOrigins(baseUrl: string): string[] {
+  try {
+    const origin = new URL(baseUrl).origin;
+    return [origin, origin.replace(/^http(s?):/u, "ws$1:")];
+  } catch {
+    return [];
+  }
+}
+
 export async function createOpenAiRealtimeLiveSession(input: {
   providerName: string;
   /** The Realtime API's base: `https://api.openai.com/v1` or `https://<account>/openai/v1`. */

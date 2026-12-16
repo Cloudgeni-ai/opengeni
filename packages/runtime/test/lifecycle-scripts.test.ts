@@ -1263,6 +1263,184 @@ describe("lifecycle scripts — real sh execution semantics", () => {
     }
   });
 
+  test("the images' glab names a self-managed binding's host only for that binding's token", () => {
+    // glab 1.126+ sends GITLAB_TOKEN/OAUTH_TOKEN only to trusted hosts, and the
+    // CLI wrapper exports the token without GITLAB_HOST. docker/opengeni-glab,
+    // the images' `glab`, runs after it and names the origin's host only when
+    // Git gives the same token there.
+    const root = mkdtempSync(join(tmpdir(), "opengeni-image-glab-"));
+    try {
+      const home = join(root, "home");
+      const imagebin = join(root, "imagebin");
+      mkdirSync(home, { recursive: true });
+      mkdirSync(imagebin, { recursive: true });
+      const release = join(root, "release-glab");
+      writeFileSync(
+        release,
+        '#!/usr/bin/env sh\nprintf \'HOST=%s GL=%s OAUTH=%s\\n\' "${GITLAB_HOST-unset}" "${GITLAB_TOKEN-unset}" "${OAUTH_TOKEN-unset}"\n',
+        { mode: 0o755 },
+      );
+      const imageWrapper = readFileSync(
+        join(import.meta.dir, "..", "..", "..", "docker", "opengeni-glab"),
+        "utf8",
+      );
+      expect(imageWrapper).toContain("\nopengeni_glab_real=/usr/local/libexec/opengeni/glab\n");
+      writeFileSync(
+        join(imagebin, "glab"),
+        imageWrapper.replace(
+          "\nopengeni_glab_real=/usr/local/libexec/opengeni/glab\n",
+          `\nopengeni_glab_real=${release}\n`,
+        ),
+        { mode: 0o755 },
+      );
+      const repository = (name: string, origin: string | null): string => {
+        const path = join(root, name);
+        mkdirSync(path, { recursive: true });
+        execFileSync("git", ["init", "-q", path]);
+        if (origin) execFileSync("git", ["-C", path, "remote", "add", "origin", origin]);
+        return path;
+      };
+      const bound = repository("bound", "https://gitlab.corp.test/acme/app.git");
+      const sameHost = repository("same-host", "git@gitlab.corp.test:acme/tool.git");
+      const otherBound = repository("other-bound", "https://gitlab.other.test/acme/lib.git");
+      const foreign = repository("foreign", "https://evil.test/acme/app.git");
+      const github = repository("github", "https://github.com/acme/app.git");
+      const noOrigin = repository("no-origin", null);
+      const glab = (cwd: string, extra: Record<string, string> = {}, args = ["mr", "list"]) =>
+        execFileSync("glab", args, {
+          cwd,
+          env: {
+            HOME: home,
+            PATH: `${join(home, ".opengeni", "bin")}:${imagebin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+            ...extra,
+          },
+          encoding: "utf8",
+        });
+
+      // One self-managed binding: the CLI wrapper exports its token in every
+      // directory (the sole binding), but only its host is named.
+      const single = [
+        {
+          kind: "repository" as const,
+          uri: "https://gitlab.corp.test/acme/app.git",
+          ref: "main",
+          provider: "gitlab" as const,
+          credentialBindingId: "gitlab/corp",
+        },
+      ];
+      const singleBindings = [
+        {
+          credentialBindingId: "gitlab/corp",
+          provider: "gitlab" as const,
+          token: "glpat-corp-token",
+          providerBindingCount: 1,
+        },
+      ];
+      expect(
+        runScript(
+          `${gitCredentialBindingTokenRefreshCommand(singleBindings)}\n${setupScript(single, singleBindings)}`,
+          { HOME: home },
+        ).status,
+      ).toBe(0);
+      const corp = "HOST=https://gitlab.corp.test GL=glpat-corp-token OAUTH=unset\n";
+      const unnamed = "HOST=unset GL=glpat-corp-token OAUTH=unset\n";
+      expect(glab(bound)).toBe(corp);
+      expect(glab(sameHost)).toBe(corp);
+      expect(glab(foreign)).toBe(unnamed);
+      expect(glab(github)).toBe(unnamed);
+      expect(glab(noOrigin)).toBe(unnamed);
+      expect(glab(root)).toBe(unnamed);
+      expect(glab(bound, { GITLAB_HOST: "https://chosen.test" })).toBe(
+        "HOST=https://chosen.test GL=glpat-corp-token OAUTH=unset\n",
+      );
+
+      // Two self-managed bindings: a binding chosen by hand never names the
+      // host of the other.
+      const both = [
+        ...single,
+        {
+          kind: "repository" as const,
+          uri: "https://gitlab.other.test/acme/lib.git",
+          ref: "main",
+          provider: "gitlab" as const,
+          credentialBindingId: "gitlab/other",
+        },
+      ];
+      const bothBindings = [
+        { ...singleBindings[0]!, providerBindingCount: 2 },
+        {
+          credentialBindingId: "gitlab/other",
+          provider: "gitlab" as const,
+          token: "oauth-other-token",
+          providerBindingCount: 2,
+        },
+      ];
+      expect(
+        runScript(
+          `${gitCredentialBindingTokenRefreshCommand(bothBindings)}\n${setupScript(both, bothBindings)}`,
+          { HOME: home },
+        ).status,
+      ).toBe(0);
+      expect(glab(bound)).toBe(corp);
+      expect(glab(otherBound)).toBe(
+        "HOST=https://gitlab.other.test GL=unset OAUTH=oauth-other-token\n",
+      );
+      expect(glab(otherBound, { OPENGENI_GIT_BINDING: "gitlab/corp" })).toBe(unnamed);
+      expect(glab(bound, { OPENGENI_GIT_BINDING: "gitlab/other" })).toBe(
+        "HOST=unset GL=unset OAUTH=oauth-other-token\n",
+      );
+
+      // A box two chats share: the later chat's setup rewrites the bindings
+      // file, while the first chat's Git still gives its token for its
+      // repository.
+      const chat = (name: string) => join(home, ".opengeni", "git-credentials", "sessions", name);
+      expect(
+        runScript(
+          `${gitCredentialBindingTokenRefreshCommand(singleBindings)}\n${setupScript(single, singleBindings)}`,
+          { HOME: home, OPENGENI_GIT_SESSION_DIR: chat("chat-a") },
+        ).status,
+      ).toBe(0);
+      const githubOnly = [
+        {
+          kind: "repository" as const,
+          uri: "https://github.com/acme/web.git",
+          ref: "main",
+          provider: "github" as const,
+          credentialBindingId: "github/web",
+        },
+      ];
+      const githubBindings = [
+        {
+          credentialBindingId: "github/web",
+          provider: "github" as const,
+          token: "ghp-web-token",
+          providerBindingCount: 1,
+        },
+      ];
+      expect(
+        runScript(
+          `${gitCredentialBindingTokenRefreshCommand(githubBindings)}\n${setupScript(githubOnly, githubBindings)}`,
+          { HOME: home, OPENGENI_GIT_SESSION_DIR: chat("chat-b") },
+        ).status,
+      ).toBe(0);
+      expect(readFileSync(join(home, ".opengeni", "git-bindings.json"), "utf8")).not.toContain(
+        "gitlab.corp.test",
+      );
+      expect(glab(bound, { OPENGENI_GIT_SESSION_DIR: chat("chat-a") })).toBe(corp);
+      expect(
+        glab(bound, { OPENGENI_GIT_SESSION_DIR: chat("chat-a") }, [
+          "api",
+          "--hostname",
+          "gitlab.corp.test",
+          "user",
+        ]),
+      ).toBe(corp);
+      expect(glab(foreign, { OPENGENI_GIT_SESSION_DIR: chat("chat-a") })).toBe(unnamed);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("broker insteadOf rewrites leave repositories that only share a URL prefix untouched", () => {
     // Regression: a brokered `https://github.com/acme/app` rewrite captured the
     // app-installation repository `https://github.com/acme/app-demos.git` too,

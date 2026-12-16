@@ -84,6 +84,7 @@ import {
   getToolActionAccountOwner,
   getToolActionReview,
   getOrCreateSlackInteraction,
+  getAgent,
   getLatestSessionModelForSubject,
   getSession,
   getSessionByCreateIdempotencyKey,
@@ -96,6 +97,11 @@ import {
   getSlackInteractionActionHandle,
   getSlackInteractionByClientEventId,
   getSlackInteractionById,
+  findSlackBotDirectMessageThread,
+  slackBotDirectMessageSendPending,
+  getSlackPrivateSessionOwnerSubjectId,
+  getVisibleSessionAudience,
+  sharedOrganizationSlackBots,
   getSlackInteractionByConnectionRoute,
   getSlackAgent,
   getSlackInteractionInboxByProviderEvent,
@@ -183,7 +189,10 @@ import {
   releaseAdmissionBlocksAfterAccessChange,
   requireAccessContext,
   requireAccessGrant,
+  requireSessionAuthorization,
   requireSessionAuthorizationListScope,
+  requireWorkspaceMemberManagementAuthority,
+  SessionAuthorizationDeniedError,
   resolveWorkspaceCatalogSettings,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -221,6 +230,7 @@ import {
   slackAgentAddressMayMoveThread,
   slackRequestTextForAnotherAgent,
   slackRoutedRequestText,
+  slackTextAuthoredByInvoker,
   type SlackRouteResolution,
   type SlackRouteTenancy,
   type SlackRoutingAgent,
@@ -318,6 +328,10 @@ const MAX_SLACK_REACTION_IMAGE_AGGREGATE_BYTES = 16 * 1024 * 1024;
 const MAX_PROGRESS_MESSAGES = 3;
 const SLACK_USER_LINK_TTL_MS = 15 * 60_000;
 const INBOX_LEASE_MS = 30_000;
+/** An inbox entry fails after this many attempts. */
+const INBOX_MAX_ATTEMPTS = 5;
+/** How long a recent bot post to a person may hold back a reply in their direct message. */
+const DIRECT_MESSAGE_SEND_SETTLE_MS = 2 * 60_000;
 const APP_HOME_LEASE_MS = 300_000;
 const DELIVERY_LEASE_MS = 30_000;
 const MAX_DELIVERY_ATTEMPTS = 8;
@@ -1265,9 +1279,11 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     },
   );
 
+  // Requests to join are part of managing the workspace's people: the same
+  // authority as the Members routes, organization owners and admins included.
   app.get("/v1/workspaces/:workspaceId/members/access-requests/slack", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    await requireAccessGrant(c, deps, workspaceId, "members:manage");
+    await requireWorkspaceMemberManagementAuthority(c, deps, workspaceId, "members:manage");
     const workspace = await getWorkspace(deps.db, workspaceId);
     const requests = await listPendingSlackUserLinkAccessRequests(deps.db, workspaceId);
     return c.json(
@@ -1284,7 +1300,12 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     "/v1/workspaces/:workspaceId/members/access-requests/slack/:requestId/approve",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "members:manage");
+      const { grant } = await requireWorkspaceMemberManagementAuthority(
+        c,
+        deps,
+        workspaceId,
+        "members:manage",
+      );
       const payload = await parseRequestJson(c, ApproveSlackUserLinkAccessRequest);
       // The identity link belongs to the installation, which for a routed
       // request is a different workspace from the one being granted. The
@@ -1341,7 +1362,12 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     "/v1/workspaces/:workspaceId/members/access-requests/slack/:requestId/deny",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "members:manage");
+      const { grant } = await requireWorkspaceMemberManagementAuthority(
+        c,
+        deps,
+        workspaceId,
+        "members:manage",
+      );
       const payload = await parseRequestJson(c, SlackUserLinkAccessMutationRequest);
       try {
         const request = await denySlackUserLinkAccessRequest(deps.db, {
@@ -1573,10 +1599,17 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
 async function withCatalogSettings(
   deps: ApiRouteDeps,
   grant: Pick<AccessGrant, "accountId" | "workspaceId">,
+  /** The Slack entry whose text the message carries, when it sends one. */
+  entry?: { triggerKind: string },
 ): Promise<ApiRouteDeps> {
   const catalogSourceSettings = deps.catalogSourceSettings ?? deps.settings;
   return {
     ...deps,
+    // Repositories named in text the invoking person didn't write (a reaction
+    // or message shortcut on someone else's message) attach nothing.
+    ...(entry && !slackTextAuthoredByInvoker(entry.triggerKind)
+      ? { messageRepositories: null }
+      : {}),
     catalogSourceSettings,
     settings: (
       await resolveWorkspaceCatalogSettings(deps.db, catalogSourceSettings, {
@@ -1919,7 +1952,7 @@ export async function drainSlackInboxOnce(
         errorCode: code,
       });
       if (
-        entry.attemptCount >= 5 ||
+        entry.attemptCount >= INBOX_MAX_ATTEMPTS ||
         permanentSlackInteractionError(error) ||
         permanentSlackDeliveryError(error)
       ) {
@@ -3119,7 +3152,22 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
     connectionId: entry.connectionId,
     routeKey,
   });
-  if (entry.triggerKind === "thread_reply" && !existing) return;
+  // A message in the thread of a direct message a chat sent, mentioning the
+  // bot or not, belongs to that chat rather than starting one. A thread that
+  // already has its own Slack chat keeps it.
+  if (
+    !existing &&
+    ((await continueSlackBotDirectMessageThread(
+      deps,
+      client,
+      home,
+      installation.botUserId,
+      entry,
+    )) ||
+      entry.triggerKind === "thread_reply")
+  ) {
+    return;
+  }
   // A hand-off frees the thread before it is queued. If another chat holds the
   // thread now (someone moved it, or started a new chat in it meanwhile), the
   // hand-off is stale: continuing that chat with it would feed the request to
@@ -3591,9 +3639,25 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
     });
     return;
   }
-  const preferredModel = openAgent
-    ? null
-    : await getLatestSessionModelForSubject(deps.db, interaction.workspaceId, grant.subjectId);
+  // A chat with no model of its own starts on the person's last model. An
+  // agent with its own model or reasoning level decides instead: the last
+  // model is only a guess at a default, and naming it would skip the agent's.
+  // A model the person chose in their draft still wins (`defaults.model`).
+  const agentDecidesModel =
+    !openAgent && routedAgent
+      ? await getAgent(
+          deps.db,
+          { accountId: grant.accountId, workspaceId: interaction.workspaceId },
+          routedAgent.id,
+        ).then(
+          (agent) => Boolean(agent?.model || agent?.reasoningEffort),
+          () => false,
+        )
+      : false;
+  const preferredModel =
+    openAgent || agentDecidesModel
+      ? null
+      : await getLatestSessionModelForSubject(deps.db, interaction.workspaceId, grant.subjectId);
   let session: Awaited<ReturnType<typeof createSessionForRequest>>;
   try {
     const defaults = await slackNewSessionDefaults(
@@ -3614,7 +3678,7 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
     const boundAgent = openAgent ?? routedAgent;
     const createSlackSession = async (agentId: string | null) =>
       createSessionForRequest(
-        await withCatalogSettings(deps, grant),
+        await withCatalogSettings(deps, grant, prepared.entry),
         grant,
         interaction.workspaceId,
         {
@@ -5340,7 +5404,7 @@ async function processSlackReactionInboxEntry(
       `slack-interaction:${interaction.id}`,
     );
     session = await createSessionForRequest(
-      await withCatalogSettings(deps, grant),
+      await withCatalogSettings(deps, grant, preparedEntry),
       grant,
       interaction.workspaceId,
       {
@@ -5904,7 +5968,7 @@ async function acceptSlackReactionTask(
   }
   const modelContext = slackOtherDeploymentModelContext(deps, entry.text);
   await acceptSessionUserMessage(
-    await withCatalogSettings(deps, grant),
+    await withCatalogSettings(deps, grant, entry),
     grant,
     grant.workspaceId,
     sessionId,
@@ -5916,6 +5980,230 @@ async function acceptSlackReactionTask(
       surface: "slack",
     },
   );
+}
+
+/**
+ * A reply in the thread of a direct message an agent sent as the bot goes to
+ * the chat that sent it, from the person it was sent to, under the checks any
+ * message continuing a chat passes: their linked identity, their access to the
+ * chat's workspace, and to the chat itself, and the bot still serving that
+ * workspace. A refused reply says so in the thread; a reply from anyone else,
+ * is dropped. Only a message the person wrote counts as a reply: a shortcut on
+ * a message there takes its usual path. A reply that arrives before a send
+ * just made to the person has recorded its thread waits for it, for the
+ * inbox's retries, then is handled as before. False when no chat sent the
+ * thread's direct message.
+ */
+async function continueSlackBotDirectMessageThread(
+  deps: ApiRouteDeps,
+  client: Awaited<ReturnType<typeof createOpenGeniSlackBotInteractionClient>>,
+  home: SlackRouteTenancy,
+  botUserId: string,
+  entry: SlackInteractionInboxEntry,
+): Promise<boolean> {
+  if (entry.triggerKind !== "thread_reply" && entry.triggerKind !== "app_mention") return false;
+  if (!entry.slackThreadTs || !slackChannelIsDirectMessage(entry.slackChannelId)) return false;
+  const sent = await findSlackBotDirectMessageThread(deps.db, {
+    ...home,
+    connectionId: entry.connectionId,
+    slackChannelId: entry.slackChannelId,
+    slackThreadTs: entry.slackThreadTs,
+  });
+  if (!sent) {
+    if (
+      entry.attemptCount < INBOX_MAX_ATTEMPTS &&
+      (await slackBotDirectMessageSendPending(deps.db, {
+        ...home,
+        connectionId: entry.connectionId,
+        slackUserId: entry.slackUserId,
+        slackChannelId: entry.slackChannelId,
+        slackThreadTs: entry.slackThreadTs,
+        since: new Date(Date.now() - DIRECT_MESSAGE_SEND_SETTLE_MS),
+      }))
+    ) {
+      throw new SlackInteractionRetryableError("slack_bot_direct_message_send_pending");
+    }
+    return false;
+  }
+  if (sent.slackUserId !== entry.slackUserId) return true;
+  const inThread = { channelId: entry.slackChannelId, threadTimestamp: entry.slackThreadTs };
+  const link = await getSlackBotUserLink(
+    deps.db,
+    home.workspaceId,
+    entry.connectionId,
+    entry.slackUserId,
+  );
+  if (!link) {
+    await client.postMessage({
+      operationId: deterministicUuid(`slack-link:${entry.id}`),
+      ...inThread,
+      text: `Link your Slack identity to Opengeni, then resend your reply in this thread: ${linkUrl(deps, entry, entry.createdAt.getTime())}.`,
+    });
+    return true;
+  }
+  let grant: AccessGrant;
+  try {
+    grant = await slackBotDirectMessageReplyAuthority(deps, home, entry, sent, link.subjectId);
+  } catch (error) {
+    if (error instanceof SlackInteractionPermanentError) {
+      await client.postMessage({
+        operationId: deterministicUuid(`slack-dm-reply-refused:${entry.id}`),
+        ...inThread,
+        text: "This reply couldn't be added to the chat that messaged you.",
+      });
+    }
+    throw error;
+  }
+  const attachments = entry.hasFiles
+    ? await slackBotDirectMessageReplyAttachments(deps, client, entry, sent, grant)
+    : { resources: [], attachments: [], omissionCodes: [], omittedCount: 0 };
+  const readable = slackReadableRequestText(
+    entry.text,
+    botUserId,
+    await slackMentionedUserNames(client, entry.text, botUserId),
+  );
+  const prepared = slackInvocationPreparedMessage(
+    deps,
+    { ...entry, text: readable.text },
+    attachments,
+    [
+      `Slack reply from ${entry.slackUserId} in the thread of the direct message this chat sent them as the bot (channelId ${entry.slackUserId}, threadTimestamp ${entry.slackThreadTs}).`,
+      readable.modelContext,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+  );
+  await withSlackAllowanceAdmissionNotice(
+    deps,
+    entry,
+    { slackChannelId: entry.slackChannelId, slackThreadTs: entry.slackThreadTs },
+    async () => {
+      await acceptSessionUserMessage(
+        await withCatalogSettings(deps, grant, prepared.entry),
+        grant,
+        sent.sessionWorkspaceId,
+        sent.sessionId,
+        {
+          text: prepared.entry.text,
+          ...(prepared.modelContext ? { modelContext: prepared.modelContext } : {}),
+          resources: attachments.resources,
+          clientEventId: `slack:${entry.providerEventId}`,
+          surface: "slack",
+        },
+      );
+    },
+  );
+  return true;
+}
+
+/**
+ * Files attached to a reply join the chat with the chat's own audience, as in
+ * any continued Slack thread: private to the person in their private Slack
+ * chat or their Only-me chat (only its owner may add to it), the workspace's
+ * in a shared chat. A chat the person cannot see is told they were left out.
+ */
+async function slackBotDirectMessageReplyAttachments(
+  deps: ApiRouteDeps,
+  client: Awaited<ReturnType<typeof createOpenGeniSlackBotInteractionClient>>,
+  entry: SlackInteractionInboxEntry,
+  sent: { sessionWorkspaceId: string; sessionId: string },
+  grant: AccessGrant,
+): Promise<PreparedSlackReactionTask> {
+  const slackOwner = await getSlackPrivateSessionOwnerSubjectId(
+    deps.db,
+    sent.sessionWorkspaceId,
+    sent.sessionId,
+  );
+  const audience =
+    slackOwner === null
+      ? await getVisibleSessionAudience(deps.db, sent.sessionWorkspaceId, sent.sessionId)
+      : null;
+  // Only its owner may add to an Only-me chat, so the files stay theirs.
+  const privateOwnerSubjectId =
+    slackOwner ?? (audience?.visibility === "user_private" ? audience.ownerSubjectId : null);
+  if (
+    (slackOwner === null && audience === null) ||
+    (privateOwnerSubjectId !== null && privateOwnerSubjectId !== grant.subjectId)
+  ) {
+    return {
+      resources: [],
+      attachments: [],
+      omissionCodes: ["attachment_unavailable"],
+      omittedCount: 1,
+    };
+  }
+  const prepared = await prepareSlackInvocationEntry(
+    deps,
+    client,
+    entry,
+    { accountId: grant.accountId, workspaceId: sent.sessionWorkspaceId },
+    undefined,
+    { privateOwnerSubjectId, recordedThreadContext: async () => null },
+  );
+  return await remountSlackReactionTaskForSession(
+    deps,
+    sent.sessionWorkspaceId,
+    sent.sessionId,
+    prepared.attachments,
+  );
+}
+
+/** The replier's authority to add to the chat that sent them a direct message. */
+async function slackBotDirectMessageReplyAuthority(
+  deps: ApiRouteDeps,
+  home: SlackRouteTenancy,
+  entry: SlackInteractionInboxEntry,
+  sent: { sessionWorkspaceId: string; sessionId: string },
+  subjectId: string,
+): Promise<AccessGrant> {
+  // A chat in a workspace the bot is shared with hears back only while it is.
+  if (sent.sessionWorkspaceId !== home.workspaceId) {
+    const shares = await sharedOrganizationSlackBots(deps.db, {
+      accountId: home.accountId,
+      workspaceId: sent.sessionWorkspaceId,
+    });
+    if (
+      !shares.some(
+        (share) =>
+          share.connectionId === entry.connectionId && share.homeWorkspaceId === home.workspaceId,
+      )
+    ) {
+      throw new SlackInteractionPermanentError("slack_bot_share_revoked");
+    }
+  }
+  const grant = await resolveSlackTargetAuthority(deps.db, {
+    subjectId,
+    targetAccountId: home.accountId,
+    targetWorkspaceId: sent.sessionWorkspaceId,
+  });
+  if (!grant) throw new SlackInteractionPermanentError("identity_access_revoked");
+  if (!hasPermission(grant.permissions, "sessions:control")) {
+    throw new SlackInteractionPermanentError("sessions_control_denied");
+  }
+  // An open agent's chat continues only as the agent (see slack-open-agents.ts).
+  const origin = await getSlackInteractionForSession(deps.db, {
+    accountId: grant.accountId,
+    workspaceId: sent.sessionWorkspaceId,
+    sessionId: sent.sessionId,
+  });
+  if (openSlackAgentIdFromSubject(origin?.owningSubjectId)) {
+    throw new SlackInteractionPermanentError("session_owner_mismatch");
+  }
+  // The chat's own rules decide who may add to it: an Only-me chat, or one a
+  // private Slack conversation started, takes messages only from its owner.
+  try {
+    await requireSessionAuthorization(deps, grant, {
+      sessionId: sent.sessionId,
+      operation: "session.steer",
+      surface: "core",
+    });
+  } catch (error) {
+    if (error instanceof SessionAuthorizationDeniedError) {
+      throw new SlackInteractionPermanentError("session_owner_mismatch");
+    }
+    throw error;
+  }
+  return grant;
 }
 
 async function continueSlackSession(
@@ -5947,7 +6235,7 @@ async function continueSlackSession(
     await reopenSlackInteractionDelivery(deps.db, interaction);
     await withSlackAllowanceAdmissionNotice(deps, entry, interaction, async () => {
       await acceptSessionUserMessage(
-        await withCatalogSettings(deps, grant),
+        await withCatalogSettings(deps, grant, entry),
         grant,
         interaction.workspaceId,
         interaction.sessionId!,
@@ -6063,7 +6351,7 @@ async function continueSlackSession(
   }
   await withSlackAllowanceAdmissionNotice(deps, entry, interaction, async () => {
     await acceptSessionUserMessage(
-      await withCatalogSettings(deps, grant),
+      await withCatalogSettings(deps, grant, entry),
       grant,
       interaction.workspaceId,
       sessionId,

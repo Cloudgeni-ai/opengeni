@@ -41,8 +41,10 @@ test("server images set the per-release version only after their heavy, stable l
     }
   }
   const worker = stage(dockerfile, "worker");
-  expect(worker.indexOf("COPY --link --from=speakers-build /out-models/ /")).toBeGreaterThan(0);
-  expect(worker.indexOf("COPY --link --from=speakers-build /out-models/ /")).toBeLessThan(
+  expect(worker.indexOf("COPY --link --from=worker-speaker-models /out-models/ /")).toBeGreaterThan(
+    0,
+  );
+  expect(worker.indexOf("COPY --link --from=worker-speaker-models /out-models/ /")).toBeLessThan(
     worker.indexOf("ARG OPENGENI_SERVER_VERSION"),
   );
   // The baked agents travel in a layer of their own, so a bake reused for
@@ -69,8 +71,11 @@ test("Bun, the speaker models and Lightpanda are byte-reproducible --link layers
   expect(stage(server, "server-runtime-base")).toContain("COPY --link --from=bun-layer /out/ /\n");
   expect(stage(server, "bun-layer")).toContain("chown -R 0:0 /out");
   expect(stage(server, "bun-layer")).toContain("find /out -exec touch -h -d @0 {} +");
-  expect(stage(server, "speakers-build")).toContain("find /out-models -exec touch -h -d @0 {} +");
-  expect(stage(server, "speakers-build")).toContain("chown -R 0:0 /out-models");
+  expect(stage(server, "speaker-models")).toContain("find /out-models -exec touch -h -d @0 {} +");
+  expect(stage(server, "speaker-models")).toContain("chown -R 0:0 /out-models");
+  expect(stage(server, "speaker-models-cache")).toContain(
+    "find /out-models -exec touch -h -d @0 {} +",
+  );
   for (const path of ["docker/sandbox.Dockerfile", "docker/desktop.Dockerfile"]) {
     const dockerfile = await read(path);
     const lightpanda = stage(dockerfile, "lightpanda");
@@ -100,9 +105,9 @@ function runs(body: string): string[] {
   return body.match(/^RUN\b(?:[^\n]*\\\n)*[^\n]*/gmu) ?? [];
 }
 
-// A build that re-runs apt (every uncached release build, and a CI build that
-// misses its cache) gives the same system-package layer bytes for the same
-// package versions, so nodes do not pull hundreds of MB again per release.
+// A build that re-runs apt (every uncached release build, and a build whose
+// package plan changed) gives the same system-package layer bytes for the
+// same package versions, so nodes do not pull hundreds of MB again per release.
 test("server image system packages are byte-reproducible layers", async () => {
   const dockerfile = await read("docker/opengeni.Dockerfile");
   expect(stage(dockerfile, "system-layer-normalizer")).toContain(
@@ -114,9 +119,12 @@ test("server image system packages are byte-reproducible layers", async () => {
     expect(installs, name).toHaveLength(1);
     const install = installs[0]!;
     // The start time is taken before the RUN changes anything, and the
-    // normalization is its last command.
+    // normalization is its last command. The image's package plan keys the
+    // step's cache.
     expect(install, name).toStartWith(
-      'RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \\\n  started="$(date +%s)" \\\n',
+      "RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \\\n" +
+        `  --mount=type=bind,from=server-package-plans,source=/out/${name},target=/run/opengeni-package-plan \\\n` +
+        '  started="$(date +%s)" \\\n',
     );
     expect(install, name).toEndWith('&& sh /mnt/normalize-system-layer.sh "$started"');
     // No other RUN before the version adds a layer of its own.
@@ -168,8 +176,8 @@ test("the headless sandbox leaves out only never-loaded files and keeps software
   expect(sandbox).not.toContain("libgallium");
   expect(sandbox).toContain("find /opt/az -name 'libpython*.a' -delete;");
   const desktop = await read("docker/desktop.Dockerfile");
-  expect(desktop).toContain("path-exclude=/usr/include/node/*");
-  expect(desktop).toContain("rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers;");
+  // Node headers are fetched by node-gyp on demand, never shipped.
+  expect(desktop).not.toMatch(/COPY --from=node-target \/usr\/local\/include/u);
   expect(desktop).not.toContain("libVkLayer");
 });
 

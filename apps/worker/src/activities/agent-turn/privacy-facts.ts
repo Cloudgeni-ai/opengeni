@@ -5,7 +5,11 @@ import {
   type ResolvedModelProvider,
   type Settings,
 } from "@opengeni/config";
-import { COMPUTER_SCREENSHOT_RETENTION_MS, type ModelResidencyV1 } from "@opengeni/contracts";
+import {
+  COMPUTER_SCREENSHOT_RETENTION_MS,
+  vertexAiEndpointOf,
+  type ModelResidencyV1,
+} from "@opengeni/contracts";
 import { isWorkspaceEuOnly, type Database } from "@opengeni/db";
 import {
   PROVIDER_DATA_POLICIES,
@@ -175,6 +179,8 @@ export function providerDataPolicyFamily(route: PrivacyFactsRoute): ProviderData
   const host = hostOf(provider.baseUrl);
   if (kind === "codex-subscription") return "codex_subscription";
   if (kind === "xai-subscription") return "xai_subscription";
+  // A personal plan is not Vertex AI or the Gemini API.
+  if (kind === "antigravity-subscription") return "unknown";
   if (kind.startsWith("claude-subscription-")) return "claude_subscription";
   if (kind.startsWith("anthropic-")) return "anthropic_api";
   if (kind.startsWith("vercel-gateway-")) return "vercel_ai_gateway";
@@ -182,9 +188,14 @@ export function providerDataPolicyFamily(route: PrivacyFactsRoute): ProviderData
   if (kind.startsWith("opper-")) return "opper";
   if (kind.startsWith("direct-openai-")) return "openai_api";
   if (kind.startsWith("direct-azure-")) return azureFamily(route, false);
-  // A workspace's or organization's own OpenAI-compatible server is described by nothing here.
+  // A workspace's or organization's own OpenAI-compatible server is described
+  // by nothing here, except Google's own models on Vertex AI: the host is
+  // Google's and the publisher prefix says the model is too. Other publishers'
+  // models on Vertex AI run under their own terms.
   if (kind === "direct-compatible-workspace" || kind === "direct-compatible-organization")
-    return "unknown";
+    return vertexAiEndpointOf(provider.baseUrl) && upstream && /^google\/gemini/iu.test(upstream)
+      ? "google_vertex"
+      : "unknown";
   const deploymentType = route.residency?.deploymentType;
   if (deploymentType?.startsWith("azure_")) return azureFamily(route, true);
   if (deploymentType?.startsWith("bedrock_")) return "amazon_bedrock";
@@ -228,7 +239,9 @@ function credentialSourceText(route: PrivacyFactsRoute): string {
             ? "SuperGrok"
             : source.provider === "claude"
               ? "Claude"
-              : "a";
+              : source.provider === "antigravity"
+                ? "Antigravity"
+                : "a";
       return `A connected ${name} subscription; that account's own settings and terms with the provider apply.`;
     }
     case "workspace_connection":

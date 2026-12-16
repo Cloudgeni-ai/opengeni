@@ -177,6 +177,7 @@ impl Sandbox {
     async fn record_as(&self, uid: u32, change: Change) -> Record {
         let config = SandboxConfig {
             disk_mib: None,
+            scratch_disk: false,
             reach: Vec::new(),
             image: None,
             vcpus: 1,

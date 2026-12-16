@@ -1,6 +1,7 @@
 export {
   configureContentHosting,
   displayImageSrc,
+  setImageProxyAvailable,
   useDisplayImageSrc,
   type ContentHostingConfig,
 } from "./lib/content-hosting";

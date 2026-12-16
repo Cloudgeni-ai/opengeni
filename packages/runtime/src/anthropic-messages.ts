@@ -32,6 +32,7 @@ import {
   artifactOrigin,
   MACHINE_CONTINUATION_TEXT,
   projectHistoryForProvider,
+  requestToolRouter,
 } from "./provider-history-adapter";
 import {
   claudeSignedThinkingBlock,
@@ -1186,6 +1187,7 @@ export function buildAnthropicRequest(
     typeof request.input === "string"
       ? request.input
       : (projectHistoryForProvider(request.input, "anthropic-messages", {
+          toolRouter: requestToolRouter(request.tools),
           // Claude's own signed thinking is handled below and never becomes text.
           isRejectedArtifact: (item) =>
             !claudeSignedThinkingBlock(item) &&
@@ -1219,12 +1221,9 @@ export function buildAnthropicRequest(
     messageOptions,
   );
   if (!messages.length) throw new AnthropicProtocolError("Claude requires at least one message");
-  // A recorded session-independent prefix becomes its own block so it can
-  // carry a cache breakpoint.
-  const split =
-    request.systemInstructions && provider.anthropic?.cacheTtl !== "off"
-      ? splitStableSystemPromptPrefix(request.systemInstructions)
-      : undefined;
+  // The prepared request owns its block layout, including an explicit one-block
+  // choice. Cache settings below only control which breakpoints are attached.
+  const split = splitStableSystemPromptPrefix(request);
   const system = split
     ? ([
         { type: "text", text: split[0] },
@@ -2467,7 +2466,9 @@ function preemptedAnthropicMessage(
   const texts = new Map<number, string[]>();
   const add = (item: number, block: Json) => {
     if (typeof block?.text !== "string" || block.text.length === 0) return;
-    texts.set(item, [...(texts.get(item) ?? []), block.text]);
+    const group = texts.get(item);
+    if (group) group.push(block.text);
+    else texts.set(item, [block.text]);
   };
   const earlier = (merged?.content as Json[] | undefined) ?? [];
   let runStart: number | undefined;

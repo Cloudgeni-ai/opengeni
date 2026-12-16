@@ -8,33 +8,58 @@ import { GaugeIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { DropdownMenuItem, DropdownMenuSeparator } from "../../../ui/dropdown-menu";
+import { useOpenGeniText } from "../../../messages/runtime";
 import { useAppContext } from "../../app-context";
-import { CONSOLE_ALLOWANCE_LABELS } from "../../lib/allowance-labels";
+import {
+  CONSOLE_ALLOWANCE_LABELS,
+  CONSOLE_PERSONAL_ALLOWANCE_REMEDY,
+} from "../../lib/allowance-labels";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 
-/** The signed-in person's `/usage/me`; nothing for Personal workspaces or on error. */
-function useOwnUsage(workspaceId: string, refreshKey?: unknown) {
+/** The signed-in person's `/usage/me`; nothing while unlimited or on error. */
+export function useOwnUsage(workspaceId: string, refreshKey?: unknown) {
+  return useOwnUsageState(workspaceId, refreshKey).summary;
+}
+
+// A Personal workspace has a limit only when its organization sets one per
+// person, which most don't. Once a read finds it unlimited, the rest of this
+// page load skips it instead of re-reading after every turn.
+const unlimitedPersonalWorkspaces = new Set<string>();
+
+/**
+ * The person's usage in a workspace, with whether the read has finished
+ * (`settled`): a failed read settles with nothing.
+ */
+export function useOwnUsageState(workspaceId: string, refreshKey?: unknown) {
   const context = useAppContext();
   const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
-  // Budgets exist only in shared workspaces; a Personal workspace never asks.
-  const enabled = Boolean(workspace) && !isPersonalWorkspace(workspace, context.managedSelfContext);
+  const personal = isPersonalWorkspace(workspace, context.managedSelfContext);
+  const enabled = Boolean(workspace) && !(personal && unlimitedPersonalWorkspaces.has(workspaceId));
   const client = context.client;
-  const [usage, setUsage] = useState<{ workspaceId: string; value: WorkspaceUsageResponse } | null>(
-    null,
-  );
+  const [usage, setUsage] = useState<{
+    workspaceId: string;
+    value: WorkspaceUsageResponse | null;
+  } | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const abort = new AbortController();
     getMyUsage(client, workspaceId, {}, { signal: abort.signal })
       .then((value) => {
-        if (!abort.signal.aborted) setUsage({ workspaceId, value });
+        if (abort.signal.aborted) return;
+        if (personal && summarizeUsage(value).state === "unlimited") {
+          unlimitedPersonalWorkspaces.add(workspaceId);
+        }
+        setUsage({ workspaceId, value });
       })
       // Usage is a hint here: a failed or refused read just shows nothing.
-      .catch(() => undefined);
+      .catch(() => {
+        if (!abort.signal.aborted) setUsage({ workspaceId, value: null });
+      });
     return () => abort.abort();
-  }, [client, enabled, workspaceId, refreshKey]);
+  }, [client, enabled, personal, workspaceId, refreshKey]);
   const value = enabled && usage?.workspaceId === workspaceId ? usage.value : null;
-  return useMemo(() => (value ? summarizeUsage(value) : null), [value]);
+  const summary = useMemo(() => (value ? summarizeUsage(value) : null), [value]);
+  return { summary, personal, settled: !enabled || usage?.workspaceId === workspaceId };
 }
 
 /**
@@ -81,11 +106,25 @@ export function ComposerUsageNotice({
   workspaceId: string;
   refreshKey?: unknown | undefined;
 }) {
-  const summary = useOwnUsage(workspaceId, refreshKey);
+  const t = useOpenGeniText();
+  const { summary, personal } = useOwnUsageState(workspaceId, refreshKey);
+  // In a Personal workspace the workspace's limit is the person's own.
+  const labels = useMemo(
+    () =>
+      personal
+        ? {
+            workspaceWarning: (percent: string) =>
+              t("usageLimitNotice.youVeUsedPercentOf", { percent }),
+            workspaceExhausted: t("usageLimitNotice.youVeReachedYourUsage"),
+            workspaceRemedy: CONSOLE_PERSONAL_ALLOWANCE_REMEDY,
+          }
+        : CONSOLE_ALLOWANCE_LABELS,
+    [personal, t],
+  );
   return (
     <UsageLimitNoticeView
       summary={summary}
-      labels={CONSOLE_ALLOWANCE_LABELS}
+      labels={labels}
       dismissStorageKey={`opengeni.usage-notice:${workspaceId}`}
     />
   );

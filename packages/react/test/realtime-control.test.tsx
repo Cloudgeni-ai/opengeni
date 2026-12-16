@@ -5,19 +5,9 @@ import { createRoot, type Root } from "react-dom/client";
 import type { EffectiveSessionControl, OpenGeniClient, SessionEvent } from "@opengeni/sdk";
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 
-import {
-  NewSessionRealtimeControl,
-  RealtimeVoiceControl,
-  RealtimeModelPickerMenu,
-  SessionRealtimeControl,
-  codexRealtimeAdmissionAllowed,
-  prestartSessionRealtime,
-  realtimeConversationLanguage,
-  type RealtimeModelOption,
-  type SessionRealtimeControllerFactory,
-  useRealtimeLanguagePreference,
-  useRealtimeModelSelection,
-  useSessionRealtime,
+import type {
+  RealtimeModelOption,
+  SessionRealtimeControllerFactory,
 } from "../src/realtime/realtime-control";
 import type { SessionRealtimeController } from "@opengeni/sdk/realtime";
 import { createOpenGeniText, OpenGeniMessagesProvider } from "../src/messages/runtime";
@@ -27,6 +17,20 @@ const englishText = createOpenGeniText();
 GlobalRegistrator.register({ url: "https://app.example.test" });
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
+
+const {
+  NewSessionRealtimeControl,
+  RealtimeVoiceControl,
+  RealtimeModelPickerMenu,
+  SessionRealtimeControl,
+  codexRealtimeAdmissionAllowed,
+  prestartSessionRealtime,
+  realtimeConversationLanguage,
+  useRealtimeLanguagePreference,
+  useRealtimeModelSelection,
+  useSessionRealtime,
+} = await import("../src/realtime/realtime-control");
+const { TooltipProvider } = await import("../src/ui/tooltip");
 
 afterAll(() => {
   GlobalRegistrator.unregister();
@@ -90,6 +94,202 @@ describe("ordinary session Codex realtime control", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  const settingsModel: RealtimeModelOption = {
+    id: "workspace-elevenlabs/eleven_realtime_v1_max",
+    provider: "Your ElevenLabs",
+    label: "Synthetic Voice Model",
+    description: "Synthetic voice model description",
+    available: true,
+    unavailableReason: null,
+    recommended: false,
+    languages: ["en", "sv"],
+  };
+
+  test("settings-only never presents model or provider names in voice feedback or the menu", async () => {
+    const secretDetail = `Reconnect ${settingsModel.provider} to use ${settingsModel.label}.`;
+    const render = (
+      snapshot: SessionRealtimeControllerSnapshot,
+      modelMenu: "settings-only" | "split" | "split-desktop" | "none" = "settings-only",
+      modelAvailable = true,
+    ) =>
+      act(async () =>
+        root.render(
+          <RealtimeVoiceControl
+            modelMenu={modelMenu}
+            showDiagnostics
+            snapshot={snapshot}
+            canStart={false}
+            admissionBlocker={secretDetail}
+            modelAvailable={modelAvailable}
+            selectedModel={{ ...settingsModel, available: modelAvailable }}
+            models={[settingsModel]}
+            onStart={async () => undefined}
+            onStop={async () => undefined}
+            onRetry={async () => undefined}
+            onRetryAudibleOutput={async () => undefined}
+            onSetInputMuted={() => undefined}
+            onSetOutputMuted={() => undefined}
+          />,
+        ),
+      );
+    const expectNoNames = () => {
+      expect(document.body.innerHTML).not.toContain(settingsModel.label);
+      expect(document.body.innerHTML).not.toContain(settingsModel.provider);
+    };
+
+    await render(idle);
+    const trigger = container.querySelector('[aria-label="Voice settings"]');
+    expect(trigger?.getAttribute("title")).toBe("Voice settings");
+    const primary = container.querySelector('[data-testid="realtime-primary-action"]');
+    expect(primary?.getAttribute("aria-label")).toContain("Voice unavailable");
+    await act(async () => {
+      trigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    const menu = () => document.body.querySelector('[data-slot="dropdown-menu-content"]');
+    expect(menu()?.textContent).toContain("Voice unavailable");
+    expectNoNames();
+
+    await render(idle, "settings-only", false);
+    expect(menu()?.textContent).toContain("Voice unavailable");
+    expectNoNames();
+
+    for (const failure of [
+      { ...idle, status: "error" as const, error: secretDetail },
+      {
+        ...idle,
+        status: "error" as const,
+        error: secretDetail,
+        refusal: { code: "credential_unavailable", message: secretDetail },
+      },
+    ]) {
+      await render(failure);
+      expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+      expectNoNames();
+    }
+
+    await render({
+      ...idle,
+      status: "recovering",
+      mode: activeMode,
+      error: secretDetail,
+      audibleOutput: "blocked",
+      diagnostic: {
+        kind: "autoplay_blocked",
+        message: secretDetail,
+        recoverable: true,
+        connectionGeneration: 1,
+        attempt: 0,
+      },
+    });
+    expect(menu()?.textContent).toContain("Resume audio");
+    expect(menu()?.textContent).toContain("Retry connection");
+    expect(menu()?.textContent).toContain("End voice conversation");
+    expectNoNames();
+
+    for (const mode of ["split", "split-desktop"] as const) {
+      await render(idle, mode);
+      expect(
+        container
+          .querySelector('[aria-label="Choose voice model and options"]')
+          ?.getAttribute("title"),
+      ).toContain(settingsModel.label);
+      expect(primary?.getAttribute("aria-label")).toContain(secretDetail);
+    }
+    await render(idle, "none");
+    expect(container.querySelector("[aria-haspopup=menu]")).toBeNull();
+    expect(primary?.getAttribute("aria-label")).toContain(secretDetail);
+  });
+
+  test("settings-only lets users change the selected voice's language from the top-level menu", async () => {
+    localStorage.removeItem("opengeni:realtime-language");
+    await act(async () =>
+      root.render(
+        <OpenGeniMessagesProvider locale="en-US">
+          <RealtimeVoiceControl
+            modelMenu="settings-only"
+            snapshot={idle}
+            canStart
+            modelAvailable
+            selectedModel={settingsModel}
+            onStart={async () => undefined}
+            onStop={async () => undefined}
+            onRetry={async () => undefined}
+            onRetryAudibleOutput={async () => undefined}
+            onSetInputMuted={() => undefined}
+            onSetOutputMuted={() => undefined}
+          />
+        </OpenGeniMessagesProvider>,
+      ),
+    );
+    const press = (element: Element, key: string) =>
+      act(async () => {
+        element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+    const trigger = container.querySelector('[aria-label="Voice settings"]')!;
+    const openLanguage = async () => {
+      await press(trigger, "ArrowDown");
+      const row = document.body.querySelector('[role="menuitem"][aria-expanded="false"]')!;
+      expect(row.textContent).toContain("Language");
+      await press(row, "Enter");
+    };
+    const option = (label: string) =>
+      [...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((item) =>
+        item.textContent?.includes(label),
+      );
+    await openLanguage();
+    expect(option("Automatic")?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => option("Swedish")?.click());
+    expect(
+      realtimeConversationLanguage(
+        settingsModel,
+        localStorage.getItem("opengeni:realtime-language"),
+        "en-US",
+      ),
+    ).toBe("sv");
+
+    await openLanguage();
+    expect(option("Swedish")?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => option("Automatic")?.click());
+    expect(localStorage.getItem("opengeni:realtime-language")).toBeNull();
+  });
+
+  test("the context voice menu opens from the keyboard too, with no back arrow at its root", async () => {
+    await act(async () =>
+      root.render(
+        <OpenGeniMessagesProvider locale="en-US">
+          <TooltipProvider>
+            <RealtimeVoiceControl
+              modelMenu="context"
+              snapshot={idle}
+              canStart
+              modelAvailable
+              selectedModel={settingsModel}
+              onStart={async () => undefined}
+              onStop={async () => undefined}
+              onRetry={async () => undefined}
+              onRetryAudibleOutput={async () => undefined}
+              onSetInputMuted={() => undefined}
+              onSetOutputMuted={() => undefined}
+            />
+          </TooltipProvider>
+        </OpenGeniMessagesProvider>,
+      ),
+    );
+    const button = container.querySelector<HTMLElement>('[data-testid="realtime-primary-action"]')!;
+    // No caret beside it; the button itself says it has a menu.
+    expect(container.querySelector('[aria-label="Choose voice model and options"]')).toBeNull();
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      button.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true }),
+      );
+    });
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(document.body.querySelector('[role="menu"] [aria-label="Back"]')).toBeNull();
   });
 
   test("keeps the shipped control independent of Vite runtime globals", async () => {

@@ -258,6 +258,52 @@ test.each([null, [], { latest: 4 }, { canary: null }, false].map((tags) => ({ ta
   },
 );
 
+test("a package npm has never published reads as absent: dist-tags 401, package 404", async () => {
+  const urls: string[] = [];
+  let additionalCharges = 0;
+  const current = await readRegistryPackage(
+    "@example/new-package",
+    async (url) => {
+      urls.push(new URL(String(url)).pathname);
+      return String(url).includes("/dist-tags")
+        ? Response.json("Unauthorized", { status: 401 })
+        : Response.json({ error: "Not found" }, { status: 404 });
+    },
+    "https://registry.example.test",
+    {
+      revalidate: true,
+      receiptVersion: version,
+      beforeAdditionalRequest: () => {
+        additionalCharges++;
+      },
+    },
+  );
+  expect(current).toEqual({ "dist-tags": {}, versions: {} });
+  expect(urls).toEqual([
+    "/-/package/%40example%2Fnew-package/dist-tags",
+    "/%40example%2Fnew-package",
+  ]);
+  expect(additionalCharges).toBe(1);
+});
+
+test("a dist-tags 401 for a package npm serves stays a failure", async () => {
+  let requests = 0;
+  await expect(
+    readRegistryPackage(
+      "@example/package",
+      async (url) => {
+        requests++;
+        return String(url).includes("/dist-tags")
+          ? Response.json("Unauthorized", { status: 401 })
+          : Response.json({ "dist-tags": { latest: "1.0.0" }, versions: {} });
+      },
+      "https://registry.example.test",
+      { receiptVersion: version },
+    ),
+  ).rejects.toThrow("Registry metadata for @example/package failed: 401");
+  expect(requests).toBe(2);
+});
+
 test("a hidden selected version stays pending within the original elapsed budget", async () => {
   let requests = 0,
     elapsed = 0;
@@ -395,10 +441,12 @@ test("a hidden large cohort keeps waiting for the whole window, then names what 
         elapsed += ms;
       },
     }),
-  ).rejects.toThrow("@example/package-29@1.0.1-canary.7 (version_pending) after 1800s");
+  ).rejects.toThrow(
+    `@example/package-29@1.0.1-canary.7 (version_pending) after ${CANARY_VISIBILITY_TIMEOUT_MS / 1000}s`,
+  );
   expect(elapsed).toBe(CANARY_VISIBILITY_TIMEOUT_MS);
-  // 5s, 10s, 20s, 40s, then one poll a minute: 33 polls of two GETs each.
-  expect(requests).toBe(30 * 2 * 33);
+  // 5s, 10s, 20s, 40s, then one poll a minute: 93 polls of two GETs each.
+  expect(requests).toBe(30 * 2 * 93);
 });
 
 // Observed registry behavior: npm answers each write with 202 and processes it

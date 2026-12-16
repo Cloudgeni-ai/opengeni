@@ -7,6 +7,7 @@ import {
   agentPromptResourcesFor,
   composeModularAgentInstructions,
   repositoryIdentitiesFor,
+  workspaceFilesystemLayout,
   type AgentPromptResources,
 } from "../../src/index";
 
@@ -91,16 +92,25 @@ describe("GitHub identity per mounted repository", () => {
         personalGitHubLogin: "octocat",
       }).repositoryIdentities,
     ).toHaveLength(1);
+    // A chat whose own compute is a Connected Machine lists the person's
+    // repositories by their https remote: Git there acts as the person.
     expect(
       agentPromptResourcesFor(
         testSettings({ sandboxBackend: "selfhosted" }),
-        [personalRepo] as never,
+        [personalRepo, appRepo] as never,
         {
           activeSandboxBackend: "selfhosted",
           personalGitHubLogin: "octocat",
         },
       ).repositoryIdentities,
-    ).toBeUndefined();
+    ).toEqual([
+      { path: "https://github.com/octocat/private", identity: "personal", login: "octocat" },
+    ]);
+    expect(
+      agentPromptResourcesFor(testSettings({ sandboxBackend: "selfhosted" }), [appRepo] as never, {
+        activeSandboxBackend: "selfhosted",
+      }),
+    ).not.toHaveProperty("repositoryIdentities");
     expect(agentPromptResourcesFor(settings, [gitlabRepo] as never, {})).not.toHaveProperty(
       "repositoryIdentities",
     );
@@ -141,16 +151,84 @@ describe("GitHub identity per mounted repository", () => {
     expect(text).toContain("try them before asking for credentials.");
   });
 
-  test("outside a managed sandbox gh is not routed through Your GitHub", () => {
+  test("on a Connected Machine git acts as the person for each remote; the layout says what gh does", () => {
     const text = render({
       ...BASE,
       managedSandbox: false,
       connectedMachine: true,
-      repositoryIdentities: [{ path: "repos/github.com/octocat/private", identity: "personal" }],
+      repositoryIdentities: [
+        { path: "https://github.com/octocat/private", identity: "personal", login: "octocat" },
+      ],
     });
-    expect(text).toContain("use plain git and the github_personal__* tools");
-    expect(text).toContain("gh and raw GitHub API calls do not act as the person");
+    expect(text).toContain("GitHub identity per repository on this machine:");
+    expect(text).toContain(
+      "`https://github.com/octocat/private`: git over this https remote (or its .git spelling) acts as the person (@octocat), through Your GitHub.",
+    );
+    expect(text).toContain("Other remotes use the machine's own Git credentials.");
+    expect(text).toContain("use the github_personal__* tools");
+    // Fixed for every machine: whether gh acts as the person depends on the
+    // machine's agent, which the workspace layout describes.
+    expect(text).toContain("or gh where the workspace layout says it acts as the person");
+    expect(text).not.toContain("use its own login");
+    expect(text).not.toContain("git and gh (including gh api) act as the person");
     expect(text).not.toContain("Force-pushing");
+  });
+
+  test("the layout of a machine chat says whether gh acts as the person on this machine", () => {
+    const settings = testSettings({ sandboxBackend: "selfhosted" });
+    const placement = {
+      activeSandboxBackend: "selfhosted" as const,
+      sandboxWorkspaceRoot: "/home/user",
+      homeSandboxBackend: "selfhosted" as const,
+    };
+    const older = workspaceFilesystemLayout(settings, [personalRepo] as never, placement);
+    expect(older).toContain("gh and raw GitHub API calls on this machine use its own login");
+    const supporting = workspaceFilesystemLayout(settings, [personalRepo] as never, {
+      ...placement,
+      connectedMachineGitHubGateway: true,
+    });
+    expect(supporting).toContain("gh on this machine acts as the person through Your GitHub");
+    expect(supporting).toContain("pass `--repo <owner>/<repo>` to gh");
+    expect(supporting).not.toContain("use its own login");
+    // Without Your GitHub repositories, the layout is the manifest alone.
+    expect(
+      workspaceFilesystemLayout(settings, [appRepo] as never, {
+        ...placement,
+        connectedMachineGitHubGateway: true,
+      }),
+    ).not.toContain("gh on this machine");
+  });
+
+  test("a managed-sandbox chat moved onto a Connected Machine learns which remotes act as the person", () => {
+    const settings = testSettings({ sandboxBackend: "docker" });
+    const onMachine = workspaceFilesystemLayout(settings, [personalRepo, appRepo] as never, {
+      activeSandboxBackend: "selfhosted",
+      sandboxWorkspaceRoot: "/home/user",
+    });
+    expect(onMachine).toContain("Guidance about managed sandboxes does not apply on this machine");
+    expect(onMachine).toContain(
+      "Exception: git over these https remotes (or their .git spelling) acts as the person through Your GitHub",
+    );
+    expect(onMachine).toContain("`https://github.com/octocat/private`");
+    expect(onMachine).not.toContain("acme/web");
+    expect(onMachine).toContain("use the github_personal__* tools");
+    expect(onMachine).toContain(
+      "gh and raw GitHub API calls on this machine still use its own login",
+    );
+    const supporting = workspaceFilesystemLayout(settings, [personalRepo, appRepo] as never, {
+      activeSandboxBackend: "selfhosted",
+      sandboxWorkspaceRoot: "/home/user",
+      connectedMachineGitHubGateway: true,
+    });
+    expect(supporting).toContain("gh on this machine acts as the person through Your GitHub");
+    expect(supporting).not.toContain("still use its own login");
+    // Without Your GitHub repositories the layout is unchanged.
+    expect(
+      workspaceFilesystemLayout(settings, [appRepo] as never, {
+        activeSandboxBackend: "selfhosted",
+        sandboxWorkspaceRoot: "/home/user",
+      }),
+    ).not.toContain("Exception:");
   });
 
   test("personal only: no app sentence, and the login is optional", () => {

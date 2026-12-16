@@ -147,6 +147,10 @@ function publicationInput(
 function artifact(
   scope: Awaited<ReturnType<typeof fixture>>,
   operationId: string,
+  saved: { platform: "linux" | "macos"; architecture: "x64" | "arm64" } = {
+    platform: "linux",
+    architecture: "x64",
+  },
 ): BrowserStateArtifactCommitInput {
   return {
     kind: "chromium_profile",
@@ -160,8 +164,7 @@ function artifact(
     materialization: {
       portability: "portable",
       reason: null,
-      platform: "linux",
-      architecture: "x64",
+      ...saved,
       engine: "chromium",
       engineVersion: "151.0.7922.108",
       driverId: "opengeni.cdp.v1",
@@ -176,6 +179,7 @@ function artifact(
 async function dispatchAndCommit(
   scope: Awaited<ReturnType<typeof fixture>>,
   input: ReturnType<typeof publicationInput>,
+  saved?: Parameters<typeof artifact>[2],
 ) {
   const prepared = await prepareBrowserRevisionPublication(client.db, input);
   expect(prepared).toMatchObject({
@@ -197,7 +201,7 @@ async function dispatchAndCommit(
   return await commitBrowserRevisionPublication(client.db, {
     ...input,
     manifestDigest: "c".repeat(64),
-    artifacts: [artifact(scope, input.operationId)],
+    artifacts: [artifact(scope, input.operationId, saved)],
   });
 }
 
@@ -295,6 +299,52 @@ describe("immutable BrowserIdentity lineage", () => {
         identityId: first.identity.id,
       }),
     ).rejects.toBeInstanceOf(BrowserIdentityNotFoundError);
+  });
+
+  test("says where each identity's default revision opens", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const create = async (name: string) =>
+      await createBrowserIdentity(client.db, {
+        ...scope,
+        operationId: crypto.randomUUID(),
+        actorSubjectId: scope.subjectId,
+        name,
+      });
+    const linux = await create("Saved on Linux");
+    const mac = await create("Saved on a Mac");
+    const empty = await create("Never saved");
+    expect(empty.identity.opensOn).toBeNull();
+
+    const browser = await activeBrowser(scope);
+    const linuxSaved = await dispatchAndCommit(
+      scope,
+      publicationInput(scope, browser, linux.identity.id, 0),
+    );
+    expect(linuxSaved.identity.opensOn).toEqual({ platform: "linux", architecture: "x64" });
+    const macSaved = await dispatchAndCommit(
+      scope,
+      publicationInput(scope, browser, mac.identity.id, 0),
+      { platform: "macos", architecture: "arm64" },
+    );
+    expect(macSaved.identity.opensOn).toEqual({ platform: "macos", architecture: "arm64" });
+
+    const listed = new Map(
+      (await listBrowserIdentities(client.db, scope)).identities.map((identity) => [
+        identity.id,
+        identity.opensOn,
+      ]),
+    );
+    expect(listed.get(linux.identity.id)).toEqual({ platform: "linux", architecture: "x64" });
+    expect(listed.get(mac.identity.id)).toEqual({ platform: "macos", architecture: "arm64" });
+    expect(listed.get(empty.identity.id)).toBeNull();
+    expect(
+      (await getBrowserIdentity(client.db, { ...scope, identityId: mac.identity.id })).opensOn,
+    ).toEqual({ platform: "macos", architecture: "arm64" });
+    expect(
+      (await listBrowserRevisions(client.db, { ...scope, identityId: linux.identity.id })).identity
+        .opensOn,
+    ).toEqual({ platform: "linux", architecture: "x64" });
   });
 
   test("selects defaults and archives or restores identities with exact replay and CAS", async () => {

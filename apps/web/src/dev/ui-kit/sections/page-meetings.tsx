@@ -35,6 +35,127 @@ type LostTrack = "none" | "microphone" | "system" | "microphone-stopped" | "both
 type BackgroundUpload = "none" | "uploading" | "failed";
 
 /**
+ * ?desktop=shortcut|shortcut-off: the page as a desktop app with the
+ * screenshot shortcut shows it, on or off, and with its screen picker
+ * (Add image while recording). Installed before the section renders, as the
+ * app's preload does.
+ */
+function installDesktopShortcut(enabledAtStart: boolean): void {
+  let enabled = enabledAtStart;
+  const listeners = new Set<() => void>();
+  const status = () => ({
+    supported: true,
+    settings: { enabled, shortcut: { kind: "modifierPair", modifier: "command" } },
+    permissions: [
+      { id: "screenRecording", granted: true },
+      { id: "accessibility", granted: true },
+    ],
+  });
+  (globalThis as Record<string, unknown>).opengeniDesktop = {
+    version: 1,
+    platform: "macos",
+    capabilities: ["appShots", "screenPicker"],
+    appShots: {
+      status: async () => status(),
+      update: async (settings: { enabled?: boolean }) => {
+        enabled = settings.enabled ?? enabled;
+        for (const listener of listeners) listener();
+        return status();
+      },
+      requestPermission: async () => undefined,
+      onCapture: () => () => undefined,
+      onChange: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    screenPicker: {
+      sources: async (only?: "window" | "screen") => ({
+        ok: true,
+        sources: FAKE_SOURCES.filter((source) => !only || source.kind === only).map(
+          ({ id, kind, name, app, color }) => ({
+            id,
+            kind,
+            name,
+            ...(app ? { app } : {}),
+            thumbnail: fakeSourcePicture(kind, name, color),
+          }),
+        ),
+      }),
+      capture: async (id: string) => {
+        const source = FAKE_SOURCES.find((entry) => entry.id === id);
+        if (!source) return { ok: false, code: "no_window", message: "That window has closed." };
+        return {
+          ok: true,
+          shot: {
+            image: await fakeSourcePng(source.name, source.color),
+            mimeType: "image/png",
+            app: source.app ?? "",
+            title: source.name,
+            capturedAt: new Date().toISOString(),
+            platform: "macos",
+          },
+        };
+      },
+    },
+  };
+}
+
+/** Made-up windows and screens for the screen picker. */
+const FAKE_SOURCES: {
+  id: string;
+  kind: "window" | "screen";
+  name: string;
+  app?: string;
+  color: string;
+}[] = [
+  { id: "window:11:0", kind: "window", name: "Q3 roadmap", app: "Browser", color: "#2563eb" },
+  { id: "window:12:0", kind: "window", name: "Budget.xlsx", app: "Spreadsheet", color: "#16a34a" },
+  { id: "window:13:0", kind: "window", name: "Design review", app: "Slides", color: "#ea580c" },
+  { id: "window:14:0", kind: "window", name: "Notes", app: "Editor", color: "#7c3aed" },
+  { id: "screen:1:0", kind: "screen", name: "Built-in Display", color: "#0f172a" },
+  { id: "screen:2:0", kind: "screen", name: "External Display", color: "#334155" },
+];
+
+/** A window's picture: a title bar, a sidebar and lines of content in its colour. */
+function fakeSourcePicture(kind: "window" | "screen", name: string, color: string): string {
+  const lines = [0, 1, 2, 3, 4]
+    .map(
+      (index) =>
+        `<rect x="150" y="${78 + index * 34}" width="${280 - index * 30}" height="14" rx="4" fill="#cbd5e1"/>`,
+    )
+    .join("");
+  const svg =
+    kind === "screen"
+      ? `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300"><rect width="480" height="300" fill="${color}"/><rect x="60" y="40" width="300" height="190" rx="8" fill="#f8fafc"/><rect x="200" y="90" width="230" height="160" rx="8" fill="#e2e8f0"/><rect y="282" width="480" height="18" fill="#1e293b"/></svg>`
+      : `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300"><rect width="480" height="300" rx="10" fill="#f8fafc"/><rect width="480" height="40" rx="10" fill="${color}"/><text x="20" y="26" font-family="sans-serif" font-size="16" fill="#fff">${name}</text><rect x="16" y="60" width="110" height="224" rx="6" fill="#e2e8f0"/>${lines}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+async function fakeSourcePng(name: string, color: string): Promise<Uint8Array> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1280;
+  canvas.height = 800;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#f8fafc";
+  context.fillRect(0, 0, 1280, 800);
+  context.fillStyle = color;
+  context.fillRect(0, 0, 1280, 96);
+  context.fillStyle = "#ffffff";
+  context.font = "40px sans-serif";
+  context.fillText(name, 40, 62);
+  const blob = await new Promise<Blob>((resolve) =>
+    canvas.toBlob((value) => resolve(value!), "image/png"),
+  );
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+const desktopParam = new URLSearchParams(window.location.search).get("desktop");
+if (desktopParam === "shortcut" || desktopParam === "shortcut-off") {
+  installDesktopShortcut(desktopParam === "shortcut");
+}
+
+/**
  * The live preview as the recorder holds it: four lines heard, one still
  * being heard, and the microphone's echo of a line from the call (no
  * headphones), which the preview leaves out.
@@ -238,6 +359,9 @@ export default function PageMeetingsSection() {
   // and its notes chat is writing them, has been for a while, failed, or
   // finished without saving any.
   const notesParam = initial.get("notes");
+  // ?images=live: the meeting in progress already has pictures, shown under
+  // the live recorder's controls.
+  const liveImages = initial.get("images") === "live";
   const notesChat =
     notesParam === "writing" ||
     notesParam === "slow" ||
@@ -253,6 +377,7 @@ export default function PageMeetingsSection() {
       creditsOnly,
       subscription,
       sharedFromPersonal: shareParam === "member",
+      liveImages,
     });
     const base = notesChat
       ? {
@@ -353,6 +478,7 @@ export default function PageMeetingsSection() {
     shareParam,
     sharePersonal,
     notesChat,
+    liveImages,
   ]);
   const reachWorkspaces = sharePersonal
     ? [
@@ -373,14 +499,19 @@ export default function PageMeetingsSection() {
   // ?lost=microphone|microphone-stopped|system|both: a track's device went away while recording.
   const lost = (initial.get("lost") as LostTrack | null) ?? "none";
   useEffect(() => {
-    store.set(fakeRecorder(mode, startedAt, audio, preview, background, lost));
+    // The recording is in the fixture's workspace, as a host's recorder says.
+    store.set(fakeRecorder(mode, startedAt, audio, preview, background, lost), fixture.workspaceId);
     if (mode !== "recording") return;
     const timer = window.setInterval(
-      () => store.set(fakeRecorder(mode, startedAt, audio, preview, background, lost)),
+      () =>
+        store.set(
+          fakeRecorder(mode, startedAt, audio, preview, background, lost),
+          fixture.workspaceId,
+        ),
       250,
     );
     return () => window.clearInterval(timer);
-  }, [mode, startedAt, store, audio, preview, background, lost]);
+  }, [mode, startedAt, store, audio, preview, background, lost, fixture.workspaceId]);
   // ?open=live opens the meeting in progress: recorded here while the recorder
   // records, or elsewhere while it is idle. ?open=failed opens the one whose
   // transcript failed, ?open=transcribing the long one still transcribing,

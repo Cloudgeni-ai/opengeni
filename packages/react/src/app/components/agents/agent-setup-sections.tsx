@@ -5,16 +5,27 @@
  * connection), Learns (its Memory entries) and Skills. Each saves on its own.
  */
 import { useEffect, useState } from "react";
-import { PlusIcon, Trash2Icon } from "lucide-react";
-import { slackAgentCallText } from "@opengeni/contracts";
+import {
+  PencilIcon,
+  PlusIcon,
+  SettingsIcon,
+  SlidersHorizontalIcon,
+  Trash2Icon,
+} from "lucide-react";
+import {
+  agentRepositoryOn,
+  automationBringsRepository,
+  slackAgentCallText,
+} from "@opengeni/contracts";
 import type { Agent, AgentTemplate, KnowledgeEntrySummary, ScheduledTask } from "@opengeni/sdk";
 
 import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
+import { DropdownMenuItem } from "../../../ui/dropdown-menu";
 import { inAppClick } from "../../../ui/in-app-click";
 import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
-import { RowButton } from "../../../ui/page-actions";
+import { IconButton } from "../../../ui/icon-button";
 import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
 import { Switch } from "../../../ui/switch";
 import { Textarea } from "../../../ui/textarea";
@@ -26,10 +37,16 @@ import { hasWorkspacePermission } from "../../lib/permissions";
 import { toast } from "../../lib/toast";
 import { usePersonName } from "../../lib/use-person-name";
 import { AgentCanUse as AgentCanUseSection } from "./agent-can-use";
+import { AgentRepositories as AgentRepositoriesSection } from "./agent-repositories";
+import { AgentRowControls } from "./agent-row-controls";
 import { AgentSkills as AgentSkillsSection } from "./agent-skills";
-import { AgentTriggerDialog } from "./agent-trigger-dialog";
+import {
+  AgentTriggerDialog,
+  agentTriggerFullFormState,
+  type AgentTriggerFullFormStart,
+} from "./agent-trigger-dialog";
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
-import { githubConnectedOf, githubConnectHref } from "../../lib/github-connect";
+import { githubConnectedOf } from "../../lib/github-connect";
 import {
   addAgentSuggestedTrigger,
   agentTriggerOffers,
@@ -38,17 +55,13 @@ import {
   agentUsesGitHub,
   suggestionMentionHint,
   type AgentTriggerOffer,
-  type AgentTriggerChat,
 } from "./agent-trigger-model";
 import {
-  agentRepositoryCoverage,
-  agentRepositoryStartsWords,
   agentTriggerAccess,
   agentTriggerDetails,
   agentTriggerRunsAs,
   agentTriggerSentence,
   agentTriggerShapeOfTask,
-  type AgentRepositoryTrigger,
 } from "./agent-trigger-words";
 
 const VERSION_CONFLICT =
@@ -141,10 +154,20 @@ function useEventDescriptions(workspaceId: string, sourceIds: readonly string[])
   return (sourceId: string, eventType: string) => described.get(`${sourceId} ${eventType}`);
 }
 
+/** The agent's automations with the ones that are on first, otherwise in order. */
+function onFirst<T extends { status: string }>(tasks: readonly T[] | null): T[] {
+  if (!tasks) return [];
+  return [
+    ...tasks.filter((task) => task.status === "active"),
+    ...tasks.filter((task) => task.status !== "active"),
+  ];
+}
+
 /**
  * When it works: each trigger as one readable sentence, whose access it runs
- * with and when it last ran, with a switch and remove for whoever may change
- * it; then a few suggestions still to set up, and Add trigger.
+ * with and when it last ran, with a switch for whoever may change it and
+ * Remove in its ⋯ (as Repositories has); then a few suggestions still to set
+ * up, and Add automation.
  */
 export function AgentWhenItWorks({
   agent,
@@ -166,8 +189,10 @@ export function AgentWhenItWorks({
   // Its ready-made template has been read (or couldn't be): offers wait for it.
   const [templateSettled, setTemplateSettled] = useState(!agent.templateKey);
   const [sources, setSources] = useState<{ id: string; name: string; kind: string }[]>([]);
+  // Read (or couldn't be): until then, a switch isn't held back on their kind.
+  const [sourcesRead, setSourcesRead] = useState<"pending" | "read" | "failed">("pending");
   const [busy, setBusy] = useState<string | null>(null);
-  // The light Add trigger dialog, blank or at one offer.
+  // The light Add automation dialog, blank or at one offer.
   const [adding, setAdding] = useState<{ offer?: AgentTriggerOffer } | null>(null);
   const viewer = {
     subjectId: accessContext.subjectId,
@@ -181,8 +206,12 @@ export function AgentWhenItWorks({
     let live = true;
     // Names the sources its triggers listen to.
     client.listEventSources(workspaceId).then(
-      (list) => live && setSources(list),
-      () => undefined,
+      (list) => {
+        if (!live) return;
+        setSources(list);
+        setSourcesRead("read");
+      },
+      () => live && setSourcesRead("failed"),
     );
     if (agent.templateKey) {
       client.listAgentTemplates(workspaceId).then(
@@ -210,11 +239,7 @@ export function AgentWhenItWorks({
   // The full form starts at the suggestion, or at the source picked in the dialog.
   const openFullForm = (
     offer: AgentTriggerOffer | undefined,
-    start: {
-      sourceId?: string | undefined;
-      note?: string | undefined;
-      chat?: AgentTriggerChat | undefined;
-    } = {},
+    start: AgentTriggerFullFormStart = {},
   ) =>
     void navigate({
       to: "/workspaces/$workspaceId/automations/new",
@@ -226,14 +251,7 @@ export function AgentWhenItWorks({
         ...(start.sourceId ? { source: start.sourceId } : {}),
         returnTo: "agent",
       },
-      // The note stays out of the address, so links and analytics never carry it.
-      ...(start.note || start.chat
-        ? {
-            state: {
-              agentTriggerStart: { note: start.note, chat: start.chat },
-            },
-          }
-        : {}),
+      ...agentTriggerFullFormState(start),
     });
   const addSource = (kind?: string) =>
     void navigate({
@@ -249,7 +267,7 @@ export function AgentWhenItWorks({
         : await client.pauseScheduledTask(workspaceId, task.id);
       setTasks((list) => list?.map((row) => (row.id === next.id ? next : row)) ?? null);
     } catch (error) {
-      toast.error("Couldn't change the trigger", {
+      toast.error("Couldn't change the automation", {
         description: agentTriggerOnError(error),
       });
     } finally {
@@ -262,7 +280,7 @@ export function AgentWhenItWorks({
       await client.deleteScheduledTask(workspaceId, task.id);
       setTasks((list) => list?.filter((row) => row.id !== task.id) ?? null);
     } catch (error) {
-      toast.error("Couldn't remove the trigger", {
+      toast.error("Couldn't remove the automation", {
         description: userErrorText(error),
       });
     } finally {
@@ -288,9 +306,9 @@ export function AgentWhenItWorks({
       }
       const task = outcome.task;
       setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
-      toast.success("Trigger added", { description: task.name });
+      toast.success("Automation added", { description: task.name });
     } catch (error) {
-      toast.error("Couldn't add the trigger", {
+      toast.error("Couldn't add the automation", {
         description: agentTriggerSaveError(
           error,
           agent.visibility === "private" ? "private" : "workspace",
@@ -317,34 +335,31 @@ export function AgentWhenItWorks({
     : [];
   // A shared agent already starts when someone asks it in Slack.
   const inSlack = agent.visibility !== "private" && agent.slack.length > 0;
+  // Repositories its runs open: only those that are on.
+  const repositoriesOn = (agent.repositories ?? []).filter(agentRepositoryOn).length;
+  const repositoriesOff = (agent.repositories ?? []).length - repositoriesOn;
   const now = new Date();
-  // Its triggers, each able to say the GitHub events that reach one repository.
-  const repositoryTriggers: AgentRepositoryTrigger[] = (tasks ?? []).map((task) => ({
-    shape: agentTriggerShapeOfTask(task, sources),
-    on: task.status === "active",
-    words: (events) =>
-      agentTriggerSentence(t, events, {
-        agentName: agent.name,
-        now,
-        eventDescription,
-        githubMention,
-      }).replace(/^When /u, ""),
-  }));
   return (
     <>
       <Section
         title="When it works"
-        variant="group"
+        // One flat list on the page, never in a box: its automations and the
+        // ready-made ones alike, a switch each, the ones that are on first.
+        variant="open"
+        divided
         // The page body's rhythm (DetailSection's py-8), so the heading and Add
         // trigger keep clear of the header above and Recent work below.
         className="py-8"
         data-agent-when-it-works=""
         action={
           canAdd ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => setAdding({})}>
+            <IconButton
+              label="Add automation"
+              onClick={() => setAdding({})}
+              data-agent-add-trigger=""
+            >
               <PlusIcon />
-              Add trigger
-            </Button>
+            </IconButton>
           ) : undefined
         }
       >
@@ -358,9 +373,52 @@ export function AgentWhenItWorks({
             data-agent-slack-trigger=""
             label={`When someone mentions ${agent.name} in Slack`}
             description={`Runs as the person who mentions it · ${slackAgentCallText(agent.name)}`}
+            control={
+              // On while it is in Slack, with the same switch as every row;
+              // where it answers in Slack is changed in its Settings.
+              <AgentRowControls
+                name="Slack"
+                items={
+                  <DropdownMenuItem
+                    // Only someone who manages its Slack can change it there.
+                    disabled={!agent.viewer.canManageSlack}
+                    onSelect={() =>
+                      void navigate({
+                        to: "/workspaces/$workspaceId/agents/$agentId/settings",
+                        params: { workspaceId, agentId: agent.id },
+                      })
+                    }
+                    data-agent-slack-settings=""
+                  >
+                    <SettingsIcon />
+                    {agent.viewer.canManageSlack ? (
+                      "Change in Settings"
+                    ) : (
+                      <span className="flex min-w-0 flex-col">
+                        Change in Settings
+                        <span className="text-xs text-fg-muted">
+                          Only people who manage its Slack can change this.
+                        </span>
+                      </span>
+                    )}
+                  </DropdownMenuItem>
+                }
+              >
+                <Switch
+                  aria-label={`When someone mentions ${agent.name} in Slack on`}
+                  checked
+                  disabled
+                  disabledReason={
+                    agent.viewer.canManageSlack
+                      ? "Change where it answers in Slack in its Settings, under Who can use it."
+                      : "On while it answers in Slack."
+                  }
+                />
+              </AgentRowControls>
+            }
           />
         ) : null}
-        {tasks?.map((task) => {
+        {onFirst(tasks).map((task) => {
           const shape = agentTriggerShapeOfTask(task, sources);
           const sentence = agentTriggerSentence(t, shape, {
             agentName: agent.name,
@@ -370,6 +428,18 @@ export function AgentWhenItWorks({
           });
           const access = agentTriggerAccess(task, viewer);
           const lastRun = lastRuns.get(task.id);
+          // Off, and it would run with nothing to work on: say so on the switch,
+          // by the server's rule. Only once its sources are read; if they can't
+          // be, the server decides.
+          const needsRepository =
+            task.status !== "active" &&
+            sourcesRead === "read" &&
+            template?.setup?.repository === "required" &&
+            repositoriesOn === 0 &&
+            !automationBringsRepository(
+              task,
+              (trigger) => sources.find((source) => source.id === trigger.sourceId)?.kind ?? null,
+            );
           const href = `/workspaces/${encodeURIComponent(workspaceId)}/automations/${encodeURIComponent(task.id)}`;
           return (
             <SettingRow
@@ -395,35 +465,38 @@ export function AgentWhenItWorks({
                   ) : (
                     "hasn't run yet"
                   )}
+                  {needsRepository ? " · needs a repository" : null}
                 </span>
               }
               control={
-                <div className="flex items-center gap-1">
+                <AgentRowControls
+                  name={sentence}
+                  busy={busy === task.id}
+                  onRemove={access.canRemove ? () => void remove(task) : undefined}
+                  removeBlocked={access.removeReason}
+                >
                   <Switch
                     aria-label={`${sentence} on`}
                     checked={task.status === "active"}
                     pending={busy === task.id}
-                    disabled={!access.canToggle}
-                    disabledReason={access.reason ?? undefined}
+                    disabled={!access.canToggle || needsRepository}
+                    disabledReason={
+                      access.reason ??
+                      (needsRepository
+                        ? repositoriesOff > 0
+                          ? "Its repositories are all off. Turn one on under Repositories."
+                          : "It needs a repository to work on. Choose one under Repositories."
+                        : undefined)
+                    }
                     onCheckedChange={(on) => void setOn(task, on)}
                   />
-                  {access.canRemove ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Remove ${sentence}`}
-                      disabled={busy === task.id}
-                      onClick={() => void remove(task)}
-                    >
-                      <Trash2Icon />
-                    </Button>
-                  ) : null}
-                </div>
+                </AgentRowControls>
               }
             />
           );
         })}
+        {/* Ready-made ones follow, off, in the same rows: switching one on adds
+            it, or opens its setup when it needs a choice first. */}
         {canAdd
           ? offers.map((offer) => (
               <SettingRow
@@ -433,22 +506,35 @@ export function AgentWhenItWorks({
                 label={offer.suggestion.name}
                 description={
                   // A ready-made agent's own mention trigger gets the hint too.
-                  suggestionMentionHint(offer.suggestion, productName, githubMention) ?? "Suggested"
+                  suggestionMentionHint(offer.suggestion, productName, githubMention) ?? undefined
                 }
                 control={
-                  offer.suggestion.oneClick ? (
+                  <AgentRowControls
+                    name={offer.suggestion.name}
+                    busy={busy !== null}
+                    items={
+                      // Its setup first, to change its details before it's added.
+                      <DropdownMenuItem
+                        onSelect={() => setAdding({ offer })}
+                        data-agent-suggestion-setup=""
+                      >
+                        <SlidersHorizontalIcon />
+                        Set up…
+                      </DropdownMenuItem>
+                    }
+                  >
                     <Switch
                       aria-label={`${offer.suggestion.name} on`}
                       checked={false}
                       pending={busy === offer.key}
                       disabled={busy !== null && busy !== offer.key}
                       onCheckedChange={(on) => {
-                        if (on) void addNow(offer);
+                        if (!on) return;
+                        if (offer.suggestion.oneClick) void addNow(offer);
+                        else setAdding({ offer });
                       }}
                     />
-                  ) : (
-                    <RowButton onClick={() => setAdding({ offer })}>Set up</RowButton>
-                  )
+                  </AgentRowControls>
                 }
               />
             ))
@@ -462,84 +548,32 @@ export function AgentWhenItWorks({
             onOpenChange={(open) => {
               if (!open) setAdding(null);
             }}
-            onCreated={(task) => {
-              setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
+            onCreated={(task, options) => {
               setAdding(null);
-              toast.success("Trigger added", { description: task.name });
+              // Whether it's on is unknown: show what the server has for this one
+              // automation, merged in so changes made meanwhile to others are kept.
+              if (options?.unconfirmed) {
+                void client.getScheduledTask(workspaceId, task.id).then(
+                  (confirmed) =>
+                    setTasks((list) => [
+                      ...(list ?? []).filter((row) => row.id !== confirmed.id),
+                      confirmed,
+                    ]),
+                  () => undefined,
+                );
+                return;
+              }
+              setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
+              // One that couldn't be turned on was already reported as paused.
+              if (task.status === "active")
+                toast.success("Automation added", { description: task.name });
             }}
             onOpenFullForm={(start) => openFullForm(adding?.offer, start)}
             onAddSource={addSource}
           />
         ) : null}
       </Section>
-      <AgentRepositories workspaceId={workspaceId} triggers={repositoryTriggers} />
     </>
-  );
-}
-
-/** A long list folds to this many rows, with the rest one click away. */
-const AGENT_REPOSITORIES_FOLD_AT = 8;
-
-/**
- * Repositories: each one GitHub shares with Opengeni, with what starts the
- * agent there, so a repository nothing reaches (or one missing from the list)
- * is visible before someone comments on it. Shown once the agent has a GitHub
- * trigger; which repositories are shared is changed on Connected tools.
- */
-function AgentRepositories({
-  workspaceId,
-  triggers,
-}: {
-  workspaceId: string;
-  triggers: readonly AgentRepositoryTrigger[];
-}) {
-  const context = useAppContext();
-  const navigate = useNavigate();
-  const [showAll, setShowAll] = useState(false);
-  const coverage = agentRepositoryCoverage(context.githubRepos ?? [], triggers);
-  if (coverage === null) return null;
-  const href = githubConnectHref(workspaceId);
-  const loading = context.githubCatalogReady === false && coverage.length === 0;
-  const shown = showAll ? coverage : coverage.slice(0, AGENT_REPOSITORIES_FOLD_AT);
-  return (
-    <Section
-      title="Repositories"
-      description="The repositories GitHub shares with Opengeni, and what starts it in each. A comment or pull request in any other repository never reaches it."
-      variant="group"
-      className="py-8"
-      data-agent-repositories=""
-      action={
-        <Button type="button" variant="outline" size="sm" onClick={() => void navigate({ href })}>
-          Change repositories
-        </Button>
-      }
-    >
-      {loading ? (
-        <SettingRowSkeleton />
-      ) : coverage.length === 0 ? (
-        <SettingRow
-          label="GitHub shares no repositories with Opengeni"
-          description="Nothing on GitHub can start it until a repository is shared."
-        />
-      ) : null}
-      {shown.map((repository) => (
-        <SettingRow
-          key={repository.fullName}
-          data-agent-repository={repository.fullName}
-          label={repository.fullName}
-          description={agentRepositoryStartsWords(repository.startedBy)}
-        />
-      ))}
-      {coverage.length > shown.length ? (
-        <SettingRow
-          label={
-            <RowButton onClick={() => setShowAll(true)}>
-              Show all {coverage.length} repositories
-            </RowButton>
-          }
-        />
-      ) : null}
-    </Section>
   );
 }
 
@@ -674,19 +708,22 @@ function MemoryEntryRow({
       control={
         canEdit ? (
           <div className="flex items-center gap-1">
-            <RowButton disabled={busy} onClick={() => void startEdit()}>
-              Edit
-            </RowButton>
-            <Button
-              type="button"
+            <IconButton
               variant="ghost"
-              size="icon-sm"
-              aria-label={`Remove ${entry.revision.title}`}
+              label={`Edit ${entry.revision.title}`}
+              disabled={busy}
+              onClick={() => void startEdit()}
+            >
+              <PencilIcon />
+            </IconButton>
+            <IconButton
+              variant="ghost"
+              label={`Remove ${entry.revision.title}`}
               disabled={busy}
               onClick={() => void remove()}
             >
               <Trash2Icon />
-            </Button>
+            </IconButton>
           </div>
         ) : undefined
       }
@@ -790,6 +827,24 @@ export function AgentSkills(props: {
     <AgentSkillsSection
       {...props}
       onError={(error) => saveError("Couldn't change its Skills", error)}
+    />
+  );
+}
+
+/* ----------------------------------------------------------------------------
+   Repositories (agent-repositories.tsx).
+   -------------------------------------------------------------------------- */
+
+export function AgentRepositories(props: {
+  agent: Agent;
+  workspaceId: string;
+  onSaved: (agent: Agent) => void;
+  required?: boolean | undefined;
+}) {
+  return (
+    <AgentRepositoriesSection
+      {...props}
+      onError={(error) => saveError("Couldn't change its repositories", error)}
     />
   );
 }

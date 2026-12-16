@@ -71,7 +71,11 @@ describe("Site navigation", () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 560 } });
     try {
       await open(page, `/workspaces/${workspaceId}/artifacts?sort=title`);
-      const card = page.getByText("Pricing calculator", { exact: true }).first();
+      // The app's own title stays mounted but hidden when we return to the list.
+      const card = page
+        .getByText("Pricing calculator", { exact: true })
+        .filter({ visible: true })
+        .first();
       await card.scrollIntoViewIfNeeded();
       await page.waitForTimeout(300);
       const scrolled = await listScroll(page);
@@ -85,7 +89,7 @@ describe("Site navigation", () => {
       // its sort and its scroll.
       await page.goBack();
       await page.waitForURL(/\/artifacts\?sort=title$/u);
-      await page.getByText("Pricing calculator", { exact: true }).first().waitFor();
+      await card.waitFor();
       let restored = -1;
       for (let attempt = 0; attempt < 20; attempt += 1) {
         restored = await listScroll(page);
@@ -97,6 +101,34 @@ describe("Site navigation", () => {
       await page.close();
     }
   }, 60_000);
+
+  test("full screen on an app page keeps the running app through Back and Escape", async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    try {
+      await open(page, `/workspaces/${workspaceId}/apps/${pricingSiteId}`);
+      const frame = page.frameLocator("[data-app-page] iframe").locator("body");
+      await frame.getByText("Weekly active users").waitFor();
+      // A new document, even in the original iframe, would lose this state.
+      await frame.evaluate((body) => (body.dataset.localState = "unsaved"));
+      const menu = page.getByRole("button", { name: "More app actions" });
+      const dialog = page.locator("dialog[data-artifact-fullscreen]");
+      for (const exit of ["Back", "Escape"]) {
+        await menu.click();
+        await page.getByRole("menuitem", { name: "Open app full screen" }).click();
+        await dialog.waitFor();
+        expect((await dialog.boundingBox())?.width).toBe(1280);
+        expect(await frame.getAttribute("data-local-state")).toBe("unsaved");
+        if (exit === "Back")
+          await dialog.getByRole("button", { name: "Back", exact: true }).click();
+        else await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "detached" });
+        await page.locator("[data-site-actions-menu]:focus").waitFor();
+        expect(await frame.getAttribute("data-local-state")).toBe("unsaved");
+      }
+    } finally {
+      await page.close();
+    }
+  }, 45_000);
 
   test("a Site opened another way has no Back to Artifacts", async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });

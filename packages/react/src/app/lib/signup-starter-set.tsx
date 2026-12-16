@@ -60,9 +60,10 @@ export function rememberSignupUseCase(input: {
  * Which starters the new-chat page leads with for this account and
  * organization. `serverAnswer` is the membership's `signupUseCase`: when the
  * server keeps an answer it wins; only without one does the browser copy
- * decide. Only people who chose to build or run agents get the developer sets;
- * everyone else, including people who skipped the question or signed up before
- * it existed, gets the everyday set.
+ * decide. Only people who chose "Get help with everyday things" get the
+ * everyday set. Everyone else, including people who skipped the question or
+ * signed up before it existed, gets the general set: connecting Slack, GitHub
+ * and Linear, then scheduling, research and a first version.
  */
 export function signupStarterSet(
   account: string | null | undefined,
@@ -72,7 +73,7 @@ export function signupStarterSet(
   const answer =
     serverAnswer ??
     (account && organizationId ? readEntries()[entryKey(account, organizationId)] : undefined);
-  return answer === "embed" ? "product" : answer === "cloud" ? "general" : "everyday";
+  return answer === "embed" ? "product" : answer === "everyday" ? "everyday" : "general";
 }
 
 type NewChatWording = {

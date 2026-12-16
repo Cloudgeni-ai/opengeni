@@ -7,12 +7,13 @@ import {
   createSession,
   getScheduledTask,
   scheduledTaskMutationOwnerMatches,
-  scheduledTaskPreviousRunSessionBusy,
+  scheduledTaskPreviousRunOverlap,
 } from "../src/index";
 
 // Contract: a creator-locked schedule can be changed only by the principal
 // that created it, and a `skip` schedule that starts a new chat per run sees
-// whether the chat of its previous run is still working.
+// whether the chat of its previous run is still working, or paused with its
+// run unfinished.
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -115,8 +116,8 @@ test("the previous new-chat run holds a skip schedule only while its chat works"
         returning id`;
       return row!;
     });
-  const busy = (runId: string) =>
-    scheduledTaskPreviousRunSessionBusy(client.db, {
+  const overlap = (runId: string) =>
+    scheduledTaskPreviousRunOverlap(client.db, {
       workspaceId: scope.workspaceId,
       taskId: created.id,
       runId,
@@ -135,7 +136,7 @@ test("the previous new-chat run holds a skip schedule only while its chat works"
   });
   const first = await run(session.id, "2026-01-01T00:00:00Z");
   // No earlier run with a chat.
-  expect(await busy(first.id)).toBe(false);
+  expect(await overlap(first.id)).toBeNull();
   const second = await run(null, "2026-01-02T00:00:00Z");
   const settle = async (status: string, activeTurn: boolean) =>
     await shared.admin.begin(async (tx) => {
@@ -146,13 +147,26 @@ test("the previous new-chat run holds a skip schedule only while its chat works"
     });
 
   await settle("running", true);
-  expect(await busy(second.id)).toBe(true);
+  expect(await overlap(second.id)).toBe("busy");
   await settle("idle", false);
-  expect(await busy(second.id)).toBe(false);
+  expect(await overlap(second.id)).toBeNull();
   await settle("failed", false);
-  expect(await busy(second.id)).toBe(false);
+  expect(await overlap(second.id)).toBeNull();
   await settle("cancelled", false);
-  expect(await busy(second.id)).toBe(false);
+  expect(await overlap(second.id)).toBeNull();
   await settle("requires_action", false);
-  expect(await busy(second.id)).toBe(true);
+  expect(await overlap(second.id)).toBe("busy");
+
+  // Paused with its run unfinished (parked recovering for Resume): it still
+  // holds the schedule, and says that only a person ends it.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set status = 'idle', active_turn_id = ${crypto.randomUUID()}::uuid,
+        direct_control_state = 'paused', direct_pause_revision = control_version
+      where id = ${session.id}::uuid`;
+  });
+  expect(await overlap(second.id)).toBe("paused");
+  // A paused chat with nothing unfinished holds nothing.
+  await settle("idle", false);
+  expect(await overlap(second.id)).toBeNull();
 });

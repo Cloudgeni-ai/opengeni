@@ -2,11 +2,14 @@
  * The recorder on the Meetings page. Idle, it is one row: a title, whether to
  * include the other people (other apps' audio in the desktop app, a tab's audio
  * in a browser), and Start recording. Live, the same panel shows the
- * clock, a level meter per track, Pause and Stop, and where the audio is (on
- * this device, uploading, or waiting for the connection).
+ * clock, a level meter per track, a button that adds a picture at this
+ * moment, Pause and Stop, and where the audio is (on this device, uploading,
+ * or waiting for the connection).
  */
 import { useOpenGeniText, createOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import {
+  useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -18,8 +21,10 @@ import {
 import {
   ChevronDownIcon,
   CircleIcon,
+  ImagePlusIcon,
   InfoIcon,
   LanguagesIcon,
+  LoaderCircleIcon,
   MicIcon,
   NotebookPenIcon,
   PauseIcon,
@@ -48,11 +53,25 @@ import { Notice } from "../ui/notice";
 import { cn } from "../app/lib/utils";
 
 import { formatClock, ownerLiveLaneName, uploadWait } from "../recordings";
-import type { MeetingRecorder, MeetingStartRequest } from "./recorder-context";
+import {
+  useMeetingRecorderWorkspaceId,
+  type MeetingRecorder,
+  type MeetingStartRequest,
+} from "./recorder-context";
 import { canStartRecording } from "./recorder-state";
 import { LiveTranscript, liveStatus, type LiveTranscriptLine } from "./live-transcript";
 import { DETECT_LANGUAGE, meetingLanguageOptions } from "./meeting-languages";
 import { MeetingsOverlayScope } from "./overlay-scope";
+import {
+  MeetingImageStrip,
+  useMeetingImageAdder,
+  useMeetingImagePaste,
+  useMeetingImagePicker,
+} from "./meeting-images";
+import { ScreenshotShortcutLine } from "./screenshot-shortcut";
+import { useMeetingScreenPicker } from "./screen-picker";
+import { useRecordingImages, type RecordingsClientOverride } from "../hooks/use-recordings";
+import { OpenGeniContext } from "../session-context";
 
 const defaultText = createOpenGeniText();
 
@@ -898,10 +917,13 @@ function RecordingControls({
 export function RecordingBar({
   recorder,
   onStopped,
+  onAddImage,
 }: {
   recorder: MeetingRecorder;
   /** After Stop, with the recording that stopped. */
   onStopped?: ((recordingId: string) => void) | undefined;
+  /** Pins a picture to this moment; absent when this viewer can't add one. */
+  onAddImage?: (() => void) | undefined;
 }) {
   const msg = useOpenGeniText();
   const online = useOnline();
@@ -914,11 +936,186 @@ export function RecordingBar({
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <RecordingClock recorder={recorder} stalled={stalled} />
         <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
+          {onAddImage ? <AddImageButton variant="outline" onClick={onAddImage} /> : null}
           <RecordingControls recorder={recorder} onStopped={onStopped} />
         </div>
       </div>
       <RecorderStatusLine recorder={recorder} online={online} stalled={stalled} quiet />
+      <ScreenshotShortcutLine className="mt-2 text-xs leading-4.5 text-fg-muted" />
     </section>
+  );
+}
+
+/**
+ * Add image, beside a recording's controls: named where there is room, and
+ * an icon on a phone's width, where Pause and Stop keep their words.
+ */
+function AddImageButton({
+  variant,
+  onClick,
+  adding = false,
+}: {
+  variant: "outline" | "ghost";
+  onClick: () => void;
+  adding?: boolean;
+}) {
+  const msg = useOpenGeniText();
+  return (
+    <Button
+      type="button"
+      variant={variant}
+      onClick={onClick}
+      aria-busy={adding || undefined}
+      title={msg("meetings.images.addImageOrPaste")}
+      className="rounded-[10px] pointer-coarse:h-11 max-sm:w-9 max-sm:shrink-0 max-sm:px-0 max-sm:pointer-coarse:w-11"
+    >
+      {adding ? (
+        <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
+      ) : (
+        <ImagePlusIcon aria-hidden="true" />
+      )}
+      <span className="max-sm:sr-only">
+        {adding ? msg("meetings.images.adding") : msg("meetings.images.addImage")}
+      </span>
+    </Button>
+  );
+}
+
+/**
+ * Adds a picture to the meeting this device records, at this moment: chosen
+ * from the device, or pasted anywhere on the page. Shown once the recording
+ * exists on the server, where the picture goes.
+ */
+function RecordingImageButton({
+  recorder,
+  recordings,
+}: {
+  recorder: MeetingRecorder;
+  recordings: RecordingsClientOverride["recordings"];
+}) {
+  const target = useRecordingImageTarget(recorder, recordings);
+  if (!target) return null;
+  return (
+    <RecordingImageButtonContent
+      recorder={recorder}
+      recordingId={target.recordingId}
+      workspaceId={target.workspaceId}
+      recordings={recordings}
+    />
+  );
+}
+
+/**
+ * Where pictures of the meeting this device records go: its recording once
+ * it exists on the server, in the meeting's own workspace (which may not be
+ * the one shown). Null before then, and in a host without a client.
+ */
+function useRecordingImageTarget(
+  recorder: MeetingRecorder,
+  recordings: RecordingsClientOverride["recordings"],
+): { recordingId: string; workspaceId: string } | null {
+  const session = useContext(OpenGeniContext);
+  const workspaceId = useMeetingRecorderWorkspaceId() ?? session?.workspaceId ?? null;
+  if (!recordings && !session?.client) return null;
+  if (!workspaceId) return null;
+  if (!recorder.recordingId || !recorder.upload?.created) return null;
+  return { recordingId: recorder.recordingId, workspaceId };
+}
+
+/** How often the live panel checks for images added elsewhere, such as a phone; as the meeting's page does. */
+const LIVE_IMAGES_POLL_MS = 15_000;
+
+/**
+ * The images of the meeting being recorded, under its controls, so a
+ * screenshot taken with the shortcut in another app, or a photo from a
+ * phone, is still there to see when the person comes back.
+ */
+function RecordingImageStrip({
+  recorder,
+  recordings,
+}: {
+  recorder: MeetingRecorder;
+  recordings: RecordingsClientOverride["recordings"];
+}) {
+  const target = useRecordingImageTarget(recorder, recordings);
+  if (!target) return null;
+  return (
+    <RecordingImageStripContent
+      recordingId={target.recordingId}
+      workspaceId={target.workspaceId}
+      recordings={recordings}
+    />
+  );
+}
+
+function RecordingImageStripContent({
+  recordingId,
+  workspaceId,
+  recordings,
+}: {
+  recordingId: string;
+  workspaceId: string;
+  recordings: RecordingsClientOverride["recordings"];
+}) {
+  // Images added on this page (Add image, paste, the desktop shortcut) show
+  // at once; ones from another device within a poll.
+  const images = useRecordingImages(recordingId, {
+    workspaceId,
+    pollIntervalMs: LIVE_IMAGES_POLL_MS,
+    ...(recordings ? { recordings } : {}),
+  });
+  if (!images.supported) return null;
+  return <MeetingImageStrip images={images.images} className="mt-4" />;
+}
+
+function RecordingImageButtonContent({
+  recorder,
+  recordingId,
+  workspaceId,
+  recordings,
+}: {
+  recorder: MeetingRecorder;
+  recordingId: string;
+  workspaceId: string;
+  recordings: RecordingsClientOverride["recordings"];
+}) {
+  const msg = useOpenGeniText();
+  // Adds only: the strip below the controls lists the meeting's pictures.
+  const images = useRecordingImages(recordingId, {
+    enabled: false,
+    workspaceId,
+    ...(recordings ? { recordings } : {}),
+  });
+  const addImage = images.add;
+  const add = useCallback(
+    async (input: Parameters<typeof addImage>[0]) => {
+      const added = await addImage(input);
+      toast.success(
+        msg("meetings.images.addedAt", { time: formatClock(input.positionMilliseconds) }),
+      );
+      return added;
+    },
+    [addImage, msg],
+  );
+  const adder = useMeetingImageAdder(images.supported ? add : null);
+  const elapsed = useRef(recorder.elapsedMilliseconds);
+  elapsed.current = recorder.elapsedMilliseconds;
+  const position = useCallback(() => elapsed.current, []);
+  useMeetingImagePaste(images.supported ? adder : null, position);
+  const picker = useMeetingImagePicker(images.supported ? adder : null, position);
+  // In a desktop app: pick a window or screen, or still a file.
+  const screens = useMeetingScreenPicker(images.supported ? adder : null, position, picker.open);
+  if (!images.supported) return null;
+  return (
+    <>
+      <AddImageButton
+        variant="ghost"
+        onClick={screens?.open ?? picker.open}
+        adding={adder.pending.length > 0}
+      />
+      {picker.input}
+      {screens?.dialog}
+    </>
   );
 }
 
@@ -932,6 +1129,7 @@ function RecorderPanelContent({
   externalRef = null,
   notice = null,
   viewerName = null,
+  recordings,
 }: {
   /** Null while the capture code loads. */
   recorder: MeetingRecorder | null;
@@ -962,6 +1160,8 @@ function RecorderPanelContent({
   notice?: ReactNode;
   /** The person recording's name, for their microphone's live text beside computer or tab audio. */
   viewerName?: string | null | undefined;
+  /** A recordings client to add pictures with instead of the app's, as the Meetings page takes. */
+  recordings?: RecordingsClientOverride["recordings"];
 }) {
   const msg = useOpenGeniText();
   const titleId = useId();
@@ -983,12 +1183,14 @@ function RecorderPanelContent({
 
   /**
    * `guess` is the app's name for the meeting, used only when nobody typed
-   * one; `calendarEvent` the calendar event it is of, which names it.
+   * one; `calendarEvent` the calendar event it is of, which names it;
+   * `callApp` the app its call is in.
    */
   const start = async (
     titleText: string = title,
     guess?: string,
     calendarEvent?: MeetingStartRequest["calendarEvent"],
+    callApp?: string,
   ) => {
     if (!recorder) return;
     setErrorDismissed(false);
@@ -1002,6 +1204,7 @@ function RecorderPanelContent({
       ...(liveOn ? { liveTranscript: true } : {}),
       ...(externalRef ? { externalRef } : {}),
       ...(calendarEvent ? { calendarEvent } : {}),
+      ...(callApp ? { callApp } : {}),
       // Names their microphone in the transcript when Opengeni has no name for them.
       ...(viewerName?.trim() ? { ownerName: viewerName } : {}),
       // Sent even when it's the workspace's, so this meeting keeps it.
@@ -1023,7 +1226,7 @@ function RecorderPanelContent({
     if (!request) return;
     // The call app's name is a guess: a title already typed wins over it.
     if (request.titleSource === "app") {
-      void startRef.current(undefined, request.title, request.calendarEvent);
+      void startRef.current(undefined, request.title, request.calendarEvent, request.callApp);
       return;
     }
     // A start without a title (the Start recording key) keeps one already typed, as the button does.
@@ -1065,21 +1268,25 @@ function RecorderPanelContent({
             ))}
           </div>
           <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
+            <RecordingImageButton recorder={recorder} recordings={recordings} />
             {onOpenNotes && recordingId && recorder.upload?.created ? (
               <Button
                 type="button"
                 variant="ghost"
                 onClick={() => onOpenNotes(recordingId)}
-                className="rounded-[10px] pointer-coarse:h-11 max-sm:flex-1"
+                title={msg("meetings.recorderPanel.takeNotes")}
+                className="rounded-[10px] pointer-coarse:h-11 max-sm:w-9 max-sm:shrink-0 max-sm:px-0 max-sm:pointer-coarse:w-11"
               >
                 <NotebookPenIcon aria-hidden="true" />
-                {msg("meetings.recorderPanel.takeNotes")}
+                <span className="max-sm:sr-only">{msg("meetings.recorderPanel.takeNotes")}</span>
               </Button>
             ) : null}
             <RecordingControls recorder={recorder} onStopped={onStopped} />
           </div>
         </div>
+        <RecordingImageStrip recorder={recorder} recordings={recordings} />
         <RecorderStatusLine recorder={recorder} online={online} stalled={stalled} />
+        <ScreenshotShortcutLine className="mt-2 text-xs leading-4.5 text-fg-muted" />
         <RecorderLiveTranscript recorder={recorder} viewerName={viewerName} />
       </section>
     );

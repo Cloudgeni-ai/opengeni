@@ -2,7 +2,7 @@
  * An agent's triggers in words (docs/agents.md, When it works): each trigger
  * as one readable sentence ("When an issue in acme/api gets the label bug"),
  * whose access it runs with ("Runs as you"), who may switch or remove it, and
- * the outcome-first choices of Add trigger with the sentence that confirms
+ * the outcome-first choices of Add automation with the sentence that confirms
  * one. Raw event names stay in the details (`agentTriggerDetails`). Pure.
  */
 import type {
@@ -136,7 +136,20 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
   const types = [...listen.eventTypes].sort();
   const has = (type: string) => types.includes(type);
   const repositories = conditionValue(listen.conditions, AGENT_TRIGGER_REPOSITORY_FIELD);
-  const where = repositories.length > 0 ? ` in ${listWords(repositories)}` : "";
+  // The repositories it leaves out (saved before agents had repositories of their own).
+  const leftOut = listen.conditions
+    .filter(
+      (condition) =>
+        condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD &&
+        (condition.op === "not_equals" || condition.op === "not_in"),
+    )
+    .flatMap(repositoryConditionNames);
+  const where =
+    repositories.length > 0
+      ? ` in ${listWords(repositories)}`
+      : leftOut.length > 0
+        ? ` except in ${listWords(leftOut)}`
+        : "";
   const mentionsApp = waitsForGitHubMention(listen.conditions);
   if (types.length === 1 && has("issues.labeled")) {
     const labels = conditionValue(listen.conditions, "data.label");
@@ -239,125 +252,28 @@ export function agentTriggerDetails(shape: AgentTriggerShape): string | null {
    Repositories: where its GitHub triggers start it.
    -------------------------------------------------------------------------- */
 
-/** The values a repository condition compares with, as saved (a list) or typed (comma-separated). */
-function repositoryConditionValues(condition: Condition): unknown[] {
-  const list = condition.op === "in" || condition.op === "not_in";
+/**
+ * The repositories (`owner/name`) a saved repository condition names, for the
+ * trigger's sentence. Only values that can be a repository's name, exactly as
+ * saved: one with a stray space matches no repository on the server, so
+ * "except in acme/api" would claim an exclusion that never happens.
+ */
+export function repositoryConditionNames(condition: Condition): string[] {
+  return repositoryConditionValues(condition).filter(
+    (name) => !/\s/u.test(name) && /^[^/]+\/[^/]+$/u.test(name),
+  );
+}
+
+/**
+ * The values a saved repository condition compares with, exactly as saved.
+ * The server compares them as they are (a trailing space matters), so this
+ * decides what a condition lets through and what a save keeps.
+ */
+export function repositoryConditionValues(condition: Condition): string[] {
   const raw = condition.value;
-  if (Array.isArray(raw)) return raw;
-  return typeof raw === "string" && list ? raw.split(",").map((entry) => entry.trim()) : [raw];
-}
-
-/**
- * Whether a condition lets an event from this repository (`owner/name`)
- * through, with the server's meaning of every operator (`eventConditionHolds`
- * in core's event-triggers/matching.ts): a GitHub event always names its
- * repository, and `contains` ignores case.
- */
-export function repositoryConditionHolds(condition: Condition, fullName: string): boolean {
-  if (condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD) return true;
-  const named = repositoryConditionValues(condition).some(
-    (value) => (typeof value === "number" ? String(value) : value) === fullName,
+  return (Array.isArray(raw) ? raw : [raw]).filter(
+    (entry): entry is string => typeof entry === "string",
   );
-  switch (condition.op) {
-    case "exists":
-      return true;
-    case "not_exists":
-      return false;
-    case "equals":
-    case "in":
-      return named;
-    case "not_equals":
-    case "not_in":
-      return !named;
-    case "contains":
-      return (
-        typeof condition.value === "string" &&
-        fullName.toLowerCase().includes(condition.value.toLowerCase())
-      );
-    default:
-      return true;
-  }
-}
-
-/**
- * A trigger's GitHub events without their repository conditions: what starts
- * it, wherever. Only the events that get through for `fullName`, when given.
- * Null when it listens to nothing on GitHub (there).
- */
-export function agentTriggerGitHubShapeAnywhere(
-  shape: AgentTriggerShape,
-  fullName?: string,
-): AgentTriggerShape | null {
-  const listens = shape.listens
-    .filter(
-      (listen) =>
-        listen.sourceKind === "github" &&
-        (fullName === undefined ||
-          listen.conditions.every((condition) => repositoryConditionHolds(condition, fullName))),
-    )
-    .map((listen) => ({
-      ...listen,
-      conditions: listen.conditions.filter(
-        (condition) => condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD,
-      ),
-    }));
-  return listens.length > 0 ? { schedule: null, listens, repositories: [] } : null;
-}
-
-export interface AgentRepositoryTrigger {
-  shape: AgentTriggerShape;
-  /** The trigger is switched on. */
-  on: boolean;
-  /**
-   * What starts it, in words, given only its GitHub events that get through
-   * for one repository: "someone mentions @opengeni-ai on a pull request".
-   */
-  words: (events: AgentTriggerShape) => string;
-}
-
-export interface AgentRepositoryCoverage {
-  /** `owner/name`. */
-  fullName: string;
-  /** What starts the agent for this repository, from its switched-on triggers. */
-  startedBy: string[];
-}
-
-/**
- * Where an agent's GitHub triggers work: each repository the GitHub
- * connection reaches, with what starts the agent there. Each switched-on
- * trigger says only its events whose repository conditions hold for that
- * repository, as the server matches them, so one trigger with differently
- * narrowed events never claims an event the server would drop. Null when the
- * agent has no GitHub trigger, so nothing on GitHub starts it anywhere.
- */
-export function agentRepositoryCoverage(
-  repositories: readonly { fullName: string }[],
-  triggers: readonly AgentRepositoryTrigger[],
-): AgentRepositoryCoverage[] | null {
-  const onGitHub = triggers.filter((trigger) =>
-    trigger.shape.listens.some((listen) => listen.sourceKind === "github"),
-  );
-  if (onGitHub.length === 0) return null;
-  return repositories.map((repository) => ({
-    fullName: repository.fullName,
-    startedBy: [
-      ...new Set(
-        onGitHub.flatMap((trigger) => {
-          const events = trigger.on
-            ? agentTriggerGitHubShapeAnywhere(trigger.shape, repository.fullName)
-            : null;
-          return events ? [trigger.words(events)] : [];
-        }),
-      ),
-    ],
-  }));
-}
-
-/** A repository's row: "Starts when a pull request opens, or someone mentions @opengeni-ai on a pull request". */
-export function agentRepositoryStartsWords(startedBy: readonly string[]): string {
-  return startedBy.length === 0
-    ? "Nothing starts it here"
-    : `Starts when ${startedBy.join(", or ")}`;
 }
 
 /* ----------------------------------------------------------------------------
@@ -394,11 +310,12 @@ export interface AgentTriggerViewer {
  * What this viewer may do with one trigger, as the server allows it: its
  * owner switches and removes it; an admin may switch someone else's shared
  * one but never removes it. Anyone else sees the switch without changing it.
+ * `removeReason` says why this viewer can't remove it.
  */
 export function agentTriggerAccess(
   task: Pick<ScheduledTask, "ownerSubjectId" | "visibility" | "creatorLocked">,
   viewer: AgentTriggerViewer,
-): { canToggle: boolean; canRemove: boolean; reason: string | null } {
+): { canToggle: boolean; canRemove: boolean; reason: string | null; removeReason: string | null } {
   const own = task.ownerSubjectId == null || task.ownerSubjectId === viewer.subjectId;
   const canToggle =
     viewer.canManage &&
@@ -411,12 +328,19 @@ export function agentTriggerAccess(
     canRemove,
     reason: canToggle
       ? null
-      : "Only whoever added it, or a workspace admin, can turn it off and on.",
+      : task.ownerSubjectId == null
+        ? "Only people who can manage automations can turn it off and on."
+        : "Only whoever added it, or a workspace admin, can turn it off and on.",
+    removeReason: canRemove
+      ? null
+      : !viewer.canManage
+        ? "Only people who can manage automations can remove it."
+        : "Only whoever added it can remove it.",
   };
 }
 
 /* ----------------------------------------------------------------------------
-   Add trigger: outcomes first.
+   Add automation: outcomes first.
    -------------------------------------------------------------------------- */
 
 export const AGENT_TRIGGER_OUTCOMES = [
@@ -507,6 +431,8 @@ export function agentTriggerConfirmation(input: {
   /** The trigger's sentence, "When a pull request opens in acme/api". */
   sentence: string;
   outcome: AgentTriggerOutcome | "other";
+  /** "workspace": nobody owns it; its runs use only workspace connections. */
+  runAs?: "creator" | "workspace" | undefined;
 }): { headline: string; detail: string } {
   const starts = `${input.agentName} starts ${lowerFirst(input.sentence)}.`;
   const who: Record<AgentTriggerOutcome | "other", string> = {
@@ -517,8 +443,12 @@ export function agentTriggerConfirmation(input: {
     other: "Anything that sends these events can start it.",
   };
   const access =
-    input.outcome === "schedule" || input.outcome === "other"
-      ? "It runs as you and uses your access."
-      : "It runs as you and uses your GitHub access.";
+    input.runAs === "workspace"
+      ? input.outcome === "schedule" || input.outcome === "other"
+        ? "It runs as the workspace."
+        : "It runs as the workspace and uses the workspace's GitHub app."
+      : input.outcome === "schedule" || input.outcome === "other"
+        ? "It runs as you and uses your access."
+        : "It runs as you and uses your GitHub access.";
   return { headline: starts, detail: `${who[input.outcome]} ${access}` };
 }

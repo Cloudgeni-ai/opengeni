@@ -124,6 +124,25 @@ export async function lockExternalWorkspaceMembershipLifecycleShared(
   );
 }
 
+/**
+ * How a membership reader holds the organization-membership fence. Exclusive
+ * is the default for every reauthorization helper, because some callers take
+ * the fence exclusively again later in the same transaction and must never
+ * upgrade a shared hold. A caller passes "shared" only when nothing else in
+ * its transaction asks for the fence exclusively, so the organization's
+ * other requests are not queued behind it.
+ */
+export type MembershipFenceMode = "shared" | "exclusive";
+
+export async function lockExternalWorkspaceMembershipLifecycleInMode(
+  tx: Database,
+  accountId: string,
+  mode: MembershipFenceMode,
+): Promise<void> {
+  if (mode === "shared") await lockExternalWorkspaceMembershipLifecycleShared(tx, accountId);
+  else await lockExternalWorkspaceMembershipLifecycle(tx, accountId);
+}
+
 const EXTERNAL_IDENTITY_READ = "opengeni_private.read_external_identity_v1(uuid, text, text)";
 
 /**
@@ -175,6 +194,29 @@ export async function readExternalIdentity(
     throw new Error("External identity scope mismatch");
   }
   return result;
+}
+
+/**
+ * The live identity behind an already-authenticated external actor, for
+ * reauthorization. Exclusive keeps the provisioning read
+ * (ensureExternalIdentity), as before. Shared reads the existing identity
+ * without locking or changing it, under the fence held shared: null when it
+ * no longer exists, 42501 when it is inactive. Reauthorization never
+ * provisions, so a missing identity is a denial, never a create.
+ */
+export async function readLiveExternalIdentity(
+  db: Database,
+  input: { accountId: string; externalId: string; source?: string },
+  mode: MembershipFenceMode,
+): Promise<ExternalIdentity | null> {
+  if (mode === "exclusive") return await ensureExternalIdentity(db, input);
+  return await withAccountRls(db, input.accountId, async (tx) => {
+    if (!(await externalIdentityReadGranted(tx))) {
+      throw new Error("External identity read is not available yet");
+    }
+    await lockExternalWorkspaceMembershipLifecycleShared(tx, input.accountId);
+    return await readExternalIdentity(tx, input);
+  });
 }
 
 /** Internal lifecycle seam. Caller must authenticate an organization key and

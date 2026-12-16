@@ -4,6 +4,7 @@ import { SessionAvatar } from "./bots";
 import { AutomationTemplateSchedule, AutomationTemplateTrigger } from "./automation-templates";
 import { MAX_EVENT_QUIET_SECONDS } from "./event-triggers";
 import { ReadyMadeSetup } from "./ready-made-setup";
+import { ReasoningEffort } from "./reasoning-effort";
 import {
   SlackAgentChannelListResponse,
   SlackAgentIntroRequest,
@@ -201,6 +202,19 @@ export const AgentEditAccess = /* @__PURE__ */ defineSchema(() =>
 );
 export type AgentEditAccess = z.infer<typeof AgentEditAccess>;
 
+export const AGENT_MODEL_MAX_LENGTH = 512;
+
+/**
+ * An agent's own model: a model id from its workspace's catalog
+ * (`GET /v1/workspaces/:workspaceId/models`). Its chats and triggers run on
+ * it when the request or the trigger names no model. Null follows the
+ * workspace default, as every agent did before this field.
+ */
+export const AgentModel = /* @__PURE__ */ defineSchema(() =>
+  z.string().trim().min(1).max(AGENT_MODEL_MAX_LENGTH),
+);
+export type AgentModel = z.infer<typeof AgentModel>;
+
 /** Shared with its workspace, and maybe beyond: anything but Only me. */
 export function agentVisibilityIsShared(visibility: AgentVisibility): boolean {
   return visibility !== "private";
@@ -303,6 +317,75 @@ const AgentSkills = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 
+/**
+ * At most this many repositories per agent. Every chat and run of the agent
+ * checks each one out when it starts, so the list stays small enough for a
+ * quick start.
+ */
+export const AGENT_REPOSITORIES_MAX = 10;
+
+/**
+ * A GitHub repository the agent works in, as Opengeni stores it: GitHub's own
+ * name, ids and default branch, read from the workspace's GitHub connection
+ * when it was chosen. `enabled: false` keeps it on the agent but turned off:
+ * no chat or run opens it, and its GitHub triggers don't start for it.
+ * Absent means on, so lists saved before the switch stay on.
+ */
+export const AgentRepository = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    fullName: z.string().trim().min(3).max(200),
+    githubRepositoryId: z.number().int().positive(),
+    githubInstallationId: z.number().int().positive(),
+    defaultBranch: z.string().trim().min(1).max(255),
+    enabled: z.boolean().optional(),
+  }),
+);
+export type AgentRepository = z.infer<typeof AgentRepository>;
+
+/** Whether a repository of the agent is on: chats and runs open it. */
+export function agentRepositoryOn(repository: Pick<AgentRepository, "enabled">): boolean {
+  return repository.enabled !== false;
+}
+
+/**
+ * A repository to give the agent, by GitHub id. The server reads its name and
+ * default branch from the workspace's GitHub connection; `fullName` and
+ * `defaultBranch` sent by a client are ignored. `enabled` turns it on or off;
+ * omitted, one the agent has keeps its state and a new one is on.
+ */
+export const AgentRepositoryInput = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    githubRepositoryId: z.number().int().positive(),
+    githubInstallationId: z.number().int().positive(),
+    fullName: z.string().max(200).optional(),
+    defaultBranch: z.string().max(255).optional(),
+    enabled: z.boolean().optional(),
+  }),
+);
+export type AgentRepositoryInput = z.infer<typeof AgentRepositoryInput>;
+
+const AgentRepositoryInputs = /* @__PURE__ */ defineSchema(() =>
+  z.array(AgentRepositoryInput).max(AGENT_REPOSITORIES_MAX, {
+    message: `An agent works in at most ${AGENT_REPOSITORIES_MAX} repositories.`,
+  }),
+);
+
+/**
+ * The agent's repositories that can be read, skipping any entry this release
+ * doesn't understand.
+ */
+export function agentRepositoriesFrom(stored: readonly unknown[]): AgentRepository[] {
+  const out: AgentRepository[] = [];
+  const seen = new Set<number>();
+  for (const entry of stored) {
+    const parsed = AgentRepository.safeParse(entry);
+    if (!parsed.success || seen.has(parsed.data.githubRepositoryId)) continue;
+    seen.add(parsed.data.githubRepositoryId);
+    out.push(parsed.data);
+  }
+  return out;
+}
+
 /** The tool call a Can use choice is looked up for. */
 export interface AgentToolPermissionTarget {
   /** The connection's canonical server id. */
@@ -310,6 +393,52 @@ export interface AgentToolPermissionTarget {
   /** The provider's domain, such as `github.com`, when known. */
   providerDomain?: string | null | undefined;
   toolName: string;
+}
+
+/** The clouds a workspace can have identities for. */
+export const AGENT_CLOUD_IDENTITY_CLOUDS = ["aws", "azure", "gcp"] as const;
+
+/**
+ * The cloud identity every chat and run of the agent uses, per cloud, by id
+ * (Settings > Advanced > Cloud identities). A cloud it names none for uses
+ * the workspace's default identity of that cloud.
+ */
+export const AgentCloudIdentities = /* @__PURE__ */ defineSchema(() =>
+  z.object({ aws: Uuid.optional(), azure: Uuid.optional(), gcp: Uuid.optional() }).strict(),
+);
+export type AgentCloudIdentities = z.infer<typeof AgentCloudIdentities>;
+
+/**
+ * A workspace cloud identity an agent can choose (Settings > Advanced > Cloud
+ * identities): its id, cloud and name only. Any member may read these.
+ */
+export const AgentCloudIdentityChoice = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: Uuid,
+    cloud: z.enum(AGENT_CLOUD_IDENTITY_CLOUDS),
+    name: z.string(),
+    /** The cloud's default: chats whose agent chooses none use it. */
+    default: z.boolean(),
+    /** Paused identities give no credentials. */
+    enabled: z.boolean(),
+  }),
+);
+export type AgentCloudIdentityChoice = z.infer<typeof AgentCloudIdentityChoice>;
+
+export const ListAgentCloudIdentitiesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ identities: z.array(AgentCloudIdentityChoice) }),
+);
+export type ListAgentCloudIdentitiesResponse = z.infer<typeof ListAgentCloudIdentitiesResponse>;
+
+/** The agent's cloud identity choices that can be read, skipping anything else. */
+export function agentCloudIdentitiesFrom(stored: unknown): AgentCloudIdentities {
+  const out: AgentCloudIdentities = {};
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return out;
+  for (const cloud of AGENT_CLOUD_IDENTITY_CLOUDS) {
+    const parsed = Uuid.safeParse((stored as Record<string, unknown>)[cloud]);
+    if (parsed.success) out[cloud] = parsed.data;
+  }
+  return out;
 }
 
 function ruleConnectorRank(
@@ -418,6 +547,17 @@ export const AgentSummary = /* @__PURE__ */ defineSchema(() =>
     ownerSubjectId: z.string().nullable(),
     /** Who can edit it when shared. Absent from older servers, whose rule was `creator_and_admins`. */
     editAccess: AgentEditAccess.default("creator_and_admins"),
+    /**
+     * The model its chats and triggers run on when they name none; null
+     * follows the workspace default. Absent from older servers.
+     */
+    model: z.string().nullable().default(null),
+    /**
+     * The reasoning level its chats and triggers use when they name none,
+     * with or without a model of its own; null uses the default of the model
+     * that runs. Absent from older servers.
+     */
+    reasoningEffort: ReasoningEffort.nullable().default(null),
     origin: AgentOrigin,
     /** The chat it was made from, when it was made from one. */
     sourceSessionId: Uuid.nullable(),
@@ -431,6 +571,14 @@ export const AgentSummary = /* @__PURE__ */ defineSchema(() =>
     toolPermissions: z.array(AgentToolPermissionRule).default([]),
     /** The Skills it relies on, listed on its page. Absent from older servers. */
     skills: z.array(AgentSkillRef).default([]),
+    /**
+     * The GitHub repositories every chat and run of it opens, and the only
+     * ones its GitHub triggers start in unless a trigger names its own.
+     * Absent from older servers.
+     */
+    repositories: z.array(AgentRepository).default([]),
+    /** The cloud identity its chats use per cloud; absent clouds use the workspace default. Absent from older servers. */
+    cloudIdentities: AgentCloudIdentities.default({}),
     /** The ready-made agent it was added from, if any. Absent from older servers. */
     templateKey: z.string().nullable().default(null),
     /** Slack workspaces it is available in. The app is always on. */
@@ -483,6 +631,10 @@ export const CreateAgentRequest = /* @__PURE__ */ defineSchema(() =>
        * before this field; Opengeni's own apps send `everyone`.
        */
       editAccess: AgentEditAccess.default("creator_and_admins"),
+      /** Its own model; omitted or null follows the workspace default. */
+      model: AgentModel.nullable().default(null),
+      /** Its own reasoning level; with `model`, one that model offers. */
+      reasoningEffort: ReasoningEffort.nullable().default(null),
       instructions: AgentInstructions.default(""),
       /** Older field: joins the Instructions as its own paragraph. */
       firstMessage: AgentFirstMessage.default(""),
@@ -492,6 +644,10 @@ export const CreateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       sourceSessionId: Uuid.nullable().default(null),
       toolPermissions: AgentToolPermissions.default([]),
       skills: AgentSkills.default([]),
+      /** Repositories in the workspace's GitHub connection. */
+      repositories: AgentRepositoryInputs.default([]),
+      /** Identities in Settings > Advanced > Cloud identities, per cloud; omitted clouds use the default. */
+      cloudIdentities: AgentCloudIdentities.default({}),
     })
     .strict(),
 );
@@ -509,6 +665,10 @@ export const UpdateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       visibility: AgentVisibility.optional(),
       /** Who can edit it when shared: its creator or an admin may change this. */
       editAccess: AgentEditAccess.optional(),
+      /** Its own model; null goes back to the workspace default. */
+      model: AgentModel.nullable().optional(),
+      /** Its own reasoning level; null uses the default of the model that runs. */
+      reasoningEffort: ReasoningEffort.nullable().optional(),
       instructions: AgentInstructions.optional(),
       /** Older field: joins the Instructions as its own paragraph. */
       firstMessage: AgentFirstMessage.optional(),
@@ -517,6 +677,10 @@ export const UpdateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       toolPermissions: AgentToolPermissions.optional(),
       /** Replaces the Skills list. */
       skills: AgentSkills.optional(),
+      /** Replaces its repositories. */
+      repositories: AgentRepositoryInputs.optional(),
+      /** Replaces its cloud identity choices; omitted clouds use the workspace default. */
+      cloudIdentities: AgentCloudIdentities.optional(),
     })
     .strict(),
 );
@@ -854,6 +1018,8 @@ export const CreateAgentFromTemplateRequest = /* @__PURE__ */ defineSchema(() =>
       visibility: AgentVisibility.optional(),
       /** Who can edit it when shared; omitted, its creator and admins. */
       editAccess: AgentEditAccess.optional(),
+      /** Its repositories, in the workspace's GitHub connection. */
+      repositories: AgentRepositoryInputs.optional(),
     })
     .strict(),
 );

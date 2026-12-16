@@ -1,5 +1,9 @@
 import type { AttemptToolDefinition } from "@opengeni/codemode";
-import { PublicSkillSearchError, type PublicSkillSearchClient } from "@opengeni/core";
+import {
+  PublicSkillSearchError,
+  PublicSkillSourcesDisabledError,
+  type PublicSkillSearchClient,
+} from "@opengeni/core";
 
 export type WorkspaceSkillSearchEntry = Readonly<{
   id: string;
@@ -74,16 +78,24 @@ export function createSkillSearchAttemptToolDefinition(input: {
         code: string;
         retryAfterSeconds: number | null;
       } | null = null;
+      // Set when the deployment turned public Skill search off: nothing was
+      // sent, and the result says so instead of reading as "no public match".
+      let publicSearchOff = false;
       if (scope !== "installed") {
         try {
           publicResult = await input.publicSearch.search({ query, limit });
         } catch (error) {
-          if (!(error instanceof PublicSkillSearchError)) throw error;
-          publicError = {
-            source: "skills_sh",
-            code: error.code,
-            retryAfterSeconds: error.retryAfterSeconds,
-          };
+          if (error instanceof PublicSkillSourcesDisabledError) {
+            publicSearchOff = true;
+          } else if (error instanceof PublicSkillSearchError) {
+            publicError = {
+              source: "skills_sh",
+              code: error.code,
+              retryAfterSeconds: error.retryAfterSeconds,
+            };
+          } else {
+            throw error;
+          }
         }
       }
       const output = {
@@ -94,6 +106,16 @@ export function createSkillSearchAttemptToolDefinition(input: {
         // and expose partial failure explicitly, without leaking network details.
         partial: publicError !== null,
         errors: publicError ? [publicError] : [],
+        ...(publicSearchOff
+          ? {
+              // A catalog search skips installed Skills, so with public search
+              // off nothing was searched at all.
+              notice:
+                scope === "catalog"
+                  ? 'Public Skill search is turned off on this deployment, so no search ran. Do not retry the catalog; search installed Skills with scope "installed".'
+                  : "Public Skill search is turned off on this deployment, so only installed Skills were searched. Do not retry it.",
+            }
+          : {}),
       };
       return {
         isError: false,

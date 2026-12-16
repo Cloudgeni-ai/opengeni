@@ -8,9 +8,10 @@ const imagePaths = ["docker/sandbox.Dockerfile", "docker/desktop.Dockerfile"] as
 const startupScriptPath = "docker/desktop/opengeni-browserd-up.sh";
 
 function buildsBrowserControllerOnTargetPlatform(dockerfile: string): boolean {
-  const sourceStage = dockerfile.indexOf(
-    "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS browserd-source-build",
+  const manifests = dockerfile.indexOf(
+    "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS workspace-manifests",
   );
+  const sourceStage = dockerfile.indexOf("FROM workspace-manifests AS browserd-source-build");
   // Manifests are staged first so the frozen install layer survives source
   // edits; the full tree lands after it and before any source-dependent step.
   const install = dockerfile.indexOf("bun install --frozen-lockfile", sourceStage);
@@ -54,7 +55,8 @@ function buildsBrowserControllerOnTargetPlatform(dockerfile: string): boolean {
   );
 
   return (
-    sourceStage >= 0 &&
+    manifests >= 0 &&
+    sourceStage > manifests &&
     install > sourceStage &&
     sourceCopy > install &&
     codemode > sourceCopy &&
@@ -70,7 +72,7 @@ function buildsBrowserControllerOnTargetPlatform(dockerfile: string): boolean {
     compiledCheck > targetController &&
     compiledCheck < dockerfile.indexOf("COPY --from=computer-native-build", targetController) &&
     bunRuntime >= 0 &&
-    bunRuntime < sourceStage &&
+    bunRuntime < manifests &&
     targetBunCopy > nextStage &&
     !dockerfile.includes("--compile-executable-path") &&
     !dockerfile.includes("COPY --from=browserd-build /usr/local/bin/bun /usr/local/bin/bun")
@@ -141,7 +143,7 @@ describe("browser controller image build contract", () => {
 
     expect(dockerfile).toContain("FROM scratch AS chrome-assets");
     expect(dockerfile).toContain(
-      "ADD --checksum=sha256:fad824640cf22c30d0107952e4fa725da307e249e3401ffce67106e9229d6c78 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.107-1_amd64.deb /google-chrome-stable.deb",
+      "ADD --checksum=sha256:eba0cc859cf5a41516fc74caffcfda5630da3a44cb89742500fd172424685fb2 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.107-1_amd64.deb /google-chrome-stable.deb",
     );
     expect(dockerfile).toContain(
       "RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target=/tmp/google-chrome-stable.deb",
@@ -159,8 +161,8 @@ describe("browser controller image build contract", () => {
     );
 
     for (const dockerfile of dockerfiles) {
-      expect(dockerfile).toContain("ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.129-1~deb13u1");
-      expect(dockerfile).toContain("ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261204T021637Z");
+      expect(dockerfile).toContain("ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1");
+      expect(dockerfile).toContain("ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z");
       expect(dockerfile).toContain(
         "https://snapshot.debian.org/archive/debian-security/${OPENGENI_DEBIAN_SECURITY_SNAPSHOT} trixie-security main",
       );

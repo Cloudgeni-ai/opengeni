@@ -21,10 +21,10 @@ import {
   initializeSessionStartAtomically,
   mutateSessionControlInTransaction,
   peekSessionWork,
-  QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
+  SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS,
   reconcileSessionAttemptQuiescence,
   recoverSessionDispatch,
-  repairMissingQuiescenceReceiptWakes,
+  reconcileSessionWork,
   requestSessionTurnRecovery,
   settleSessionAttemptInterruptions,
   steerQueuedTurnInTransaction,
@@ -463,7 +463,7 @@ async function strandedWorkerDeath(options: { paused?: boolean } = {}) {
   });
   if (options.paused) await controlSession(crashed.grant, crashed.sessionId, "pause");
   await shared.admin`update session_turn_attempts
-    set closed_at = now() - make_interval(secs => ${QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS + 60})
+    set closed_at = now() - make_interval(secs => ${SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS + 60})
     where id = ${crashed.attemptId}`;
   await ageWakes(crashed.sessionId);
   return crashed;
@@ -478,7 +478,7 @@ async function ageWakes(sessionId: string) {
 async function repairWakes() {
   let cursor = null;
   do {
-    const lap = await repairMissingQuiescenceReceiptWakes(client.db, 100, cursor);
+    const lap = await reconcileSessionWork(client.db, 100, cursor);
     expect(lap.failed).toBe(0);
     cursor = lap.cursor;
   } while (cursor);

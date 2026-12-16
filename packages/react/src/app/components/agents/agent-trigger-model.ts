@@ -1,5 +1,5 @@
 /**
- * The inline "Add trigger" flow on an agent's page (docs/agents.md, Starts
+ * The inline "Add automation" flow on an agent's page (docs/agents.md, Starts
  * when): the kinds of trigger it offers, what each starts from, which source
  * it still needs, and the automation it saves as. A trigger is an ordinary
  * automation whose runs are new chats with the agent. Pure;
@@ -44,6 +44,7 @@ import {
   eventSourceStatusBadge,
   isAppWebhookChoice,
   eventSourceSubjectOfChoice,
+  pastedWebhookSecretIssue,
   type EventSourceChoice,
   type EventSourceChoiceMeta,
 } from "../../../components/automations/event-source-model";
@@ -193,7 +194,7 @@ export function agentTriggerOffers(input: {
   const covered = new Set(
     fromTemplate.map((offer) => eventTypes(offer.suggestion)).filter((s) => s !== ""),
   );
-  // A schedule isn't offered to every agent: Add trigger's "On a schedule"
+  // A schedule isn't offered to every agent: Add automation's "On a schedule"
   // sets one up, with its time and repository.
   const common: AgentTriggerOffer[] = (
     input.fromTemplate
@@ -319,6 +320,58 @@ export function agentTriggerRepositoryEvents(
   };
 }
 
+/**
+ * The full form opened from Add automation with repositories chosen: each GitHub
+ * trigger is narrowed to them when it comes onto a GitHub source (`seeded`
+ * holds, by trigger key, the source each was narrowed on), so a trigger whose
+ * source is picked later is narrowed too, and a condition the person removes
+ * afterwards stays removed. Changing a trigger's source clears its
+ * conditions, so one that leaves GitHub is forgotten and one moved to another
+ * GitHub source counts as new: both are narrowed again. A template's trigger
+ * seen before it had a source keeps its conditions when it is given one, so
+ * that is the same trigger. `onGitHub` answers null while the trigger's
+ * source isn't known yet; that keeps what was seen. A trigger that already
+ * names repositories keeps its own condition.
+ */
+export function agentTriggerStartRepositoryEvents(
+  events: EventTriggersDraft,
+  onGitHub: (trigger: EventTriggerDraft) => boolean | null,
+  repositories: readonly string[],
+  seeded: ReadonlyMap<string, string>,
+): { events: EventTriggersDraft; seeded: ReadonlyMap<string, string> } {
+  if (repositories.length === 0) return { events, seeded };
+  const next = new Map<string, string>();
+  const narrow = new Set<string>();
+  for (const trigger of events.triggers) {
+    const there = onGitHub(trigger);
+    const source = seeded.get(trigger.key);
+    if (there === null) {
+      if (source !== undefined) next.set(trigger.key, source);
+      continue;
+    }
+    if (!there) continue;
+    next.set(trigger.key, trigger.sourceId);
+    const seen = source !== undefined && (source === "" || source === trigger.sourceId);
+    if (
+      !seen &&
+      !trigger.conditions.some(
+        (condition) => condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD,
+      )
+    ) {
+      narrow.add(trigger.key);
+    }
+  }
+  const same =
+    next.size === seeded.size && [...next].every(([key, source]) => seeded.get(key) === source);
+  return {
+    events:
+      narrow.size > 0
+        ? agentTriggerRepositoryEvents(events, (trigger) => narrow.has(trigger.key), repositories)
+        : events,
+    seeded: same ? seeded : next,
+  };
+}
+
 const NAME_MAX_LENGTH = 200;
 
 /**
@@ -335,8 +388,9 @@ export type AgentTriggerPick =
  * What a new kind of source takes before its events can start the agent:
  * Opengeni adds a GitHub, Slack or This workspace source right here
  * (`create`), a webhook is created here and shows its URL (`create_webhook`),
- * a Linear, Sentry or Tailscale webhook is created here, shows its URL and
- * takes the secret that app shows (`create_pasted`), GitHub first needs
+ * a Linear, Sentry, Tailscale or Azure Monitor webhook is created here, shows
+ * its URL and takes the secret that app shows, or for an app that can't sign
+ * the one the person added to the URL (`create_pasted`), GitHub first needs
  * connecting to the workspace (`connect_github`), and any other kind (a
  * connection or server to pick, or a kind this client doesn't know) is added
  * on the Add a source page (`add_source`).
@@ -577,9 +631,9 @@ export function agentTriggerCanPasteSecret(
 /** Why a pasted secret can't be saved, or undefined when it can. */
 export function agentTriggerSecretIssue(
   value: string,
-  setup: { app: string; secretName: string },
+  setup: { app: string; secretName: string; ownSecret?: true | undefined },
 ): string | undefined {
-  return value.trim().length < 8 ? `Paste the ${setup.secretName} ${setup.app} shows.` : undefined;
+  return pastedWebhookSecretIssue(value, setup);
 }
 
 /**
@@ -641,7 +695,12 @@ export function agentTriggerName(
 export type AgentTriggerChat =
   | { mode: "new_session_per_run" }
   | { mode: "reusable_session" }
-  | { mode: "existing_session"; sessionId: string };
+  | {
+      mode: "existing_session";
+      sessionId: string;
+      /** Only me: it can't run as the workspace. */
+      onlyMe?: boolean | undefined;
+    };
 
 export const AGENT_TRIGGER_NEW_CHAT: AgentTriggerChat = {
   mode: "new_session_per_run",
@@ -670,6 +729,8 @@ export function agentTriggerCreateRequest(
     sources: readonly Pick<EventSource, "id" | "name">[];
     now: Date;
     chat?: AgentTriggerChat | undefined;
+    /** "workspace": a schedule nobody owns (see scheduled-task-run-as). */
+    runAs?: "creator" | "workspace" | undefined;
   },
 ): CreateScheduledTaskRequest {
   const base = automationCreateRequest(
@@ -691,6 +752,7 @@ export function agentTriggerCreateRequest(
       agentId: input.agent.id,
       resources: [...(input.resources ?? [])],
     },
+    ...(input.runAs === "workspace" ? { runAs: "workspace" as const } : {}),
   };
 }
 
@@ -703,10 +765,15 @@ export function agentTriggerOnError(error: unknown): string {
   return serverRefusalText(error, ["agent_setup_incomplete"]) ?? userErrorText(error);
 }
 
-export function agentTriggerSaveError(error: unknown, visibility: "private" | "workspace"): string {
+export function agentTriggerSaveError(
+  error: unknown,
+  visibility: "private" | "workspace",
+  runAs?: "creator" | "workspace",
+): string {
   const setup = serverRefusalText(error, ["agent_setup_incomplete"]);
   if (setup) return setup;
-  if (apiErrorFacts(error).status === 403 && visibility !== "private")
+  // A workspace-run refusal says why in its own words.
+  if (apiErrorFacts(error).status === 403 && visibility !== "private" && runAs !== "workspace")
     return AGENT_TRIGGER_SHARED_DENIED;
   return userErrorText(error);
 }

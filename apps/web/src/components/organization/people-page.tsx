@@ -1174,7 +1174,7 @@ function PersonPage({
           : !capability.canChangeRole
             ? "Only owners can change an owner's or admin's role."
             : undefined;
-  const roles = organizationRoleOptions(capability.allowedRoles);
+  const roles = organizationRoleOptions(capability.allowedRoles, directory.actorRole);
   const accessLocked = suspended
     ? "Restore their access first."
     : removed
@@ -1537,7 +1537,7 @@ function InvitePage({
         setShowErrors(true);
         if (emails.length === 0 || problems.length > 0) return false;
         if (!canInviteOrganizationRole(directory.actorRole, role)) {
-          throw new Error("Only owners can invite owners and admins.");
+          throw new Error("Only owners can invite owners.");
         }
         const result = await directory.invite({
           emails,
@@ -1618,7 +1618,7 @@ function InvitePage({
                 disabledReason={
                   canInviteOrganizationRole(directory.actorRole, option.id)
                     ? undefined
-                    : "Only owners can invite owners and admins."
+                    : "Only owners can invite owners."
                 }
               />
             ))}

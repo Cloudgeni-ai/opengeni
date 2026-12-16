@@ -5,6 +5,7 @@ import {
   createObservability,
   currentTraceContext,
   measureMcpPhase,
+  recordToolCatalogLimit,
   withMcpCallIdentity,
   withMcpTelemetry,
   withTraceContext,
@@ -33,6 +34,30 @@ function fixture() {
     spans: () => bodies.flatMap((b) => b.resourceSpans.flatMap((r: any) => r.scopeSpans[0].spans)),
   };
 }
+test("catalog monitoring is scoped, bounded and cannot break admission", async () => {
+  const { observer } = fixture();
+  recordToolCatalogLimit("catalog_entry_limit", "trimmed");
+  withMcpTelemetry(observer, "private-scope", () => {
+    recordToolCatalogLimit("private-server" as never, "trimmed");
+    recordToolCatalogLimit("catalog_entry_limit", "private-tool" as never);
+    recordToolCatalogLimit("list_byte_limit", "rejected");
+  });
+  const metrics = await observer.prometheusMetrics();
+  expect(metrics).not.toMatch(/private-|catalog_entry_limit/);
+  expect(metrics).toMatch(/opengeni_tool_catalog_limit_last_timestamp_seconds\{[^}]*\} [1-9]/);
+  expect(metrics).toMatch(/opengeni_tool_catalog_limits_total\{[^}]*\} 1\b/);
+  const broken = {
+    setGauge: () => {
+      throw new Error("unhealthy registry");
+    },
+  };
+  expect(() =>
+    withMcpTelemetry(broken as never, "", () =>
+      recordToolCatalogLimit("list_byte_limit", "trimmed"),
+    ),
+  ).not.toThrow();
+});
+
 const attrs = (span: any) =>
   Object.fromEntries(span.attributes.map((a: any) => [a.key, Object.values(a.value)[0]]));
 

@@ -1,6 +1,7 @@
 import {
   AppendRecordingLiveSegmentsRequest,
   CompleteRecordingChunksRequest,
+  CreateRecordingImageRequest,
   CreateRecordingLiveSessionRequest,
   CreateRecordingPersonRequest,
   CreateRecordingRequest,
@@ -26,6 +27,7 @@ import {
   WorkspaceVoiceInputSettings,
   type Recording,
   type RecordingChunkUpload,
+  type RecordingImage,
   type RecordingLiveSession,
   type RecordingTranscriptionModel,
   type RecordingTranscriptionOptions,
@@ -50,9 +52,11 @@ import {
   createRecording,
   createRecordingPerson,
   createRecordingTranscriptVersion,
+  deleteRecordingImage,
   finalizeRecording,
   forgetRecordingPersonVoice,
   getRecording,
+  getRecordingImage,
   getRecordingTrackPreparedObject,
   getRecordingTranscriptPage,
   getWorkspace,
@@ -60,6 +64,7 @@ import {
   importedRecordingNoAudioError,
   workspaceMemberDisplayName,
   listRecordingChunks,
+  listRecordingImages,
   listRecordingLiveSegments,
   listRecordingNotes,
   listRecordingPeople,
@@ -72,19 +77,25 @@ import {
   sharedRecordingHome,
   listRecordingTranscriptVersions,
   markRecordingChunksUploaded,
+  markRecordingImageUploaded,
   markRecordingDeleting,
+  beginRecordingAudioExpiry,
+  completeRecordingAudioExpiry,
   recordAuditEvent,
   RecordingConflictError,
   rememberRecordingPersonVoice,
   RecordingForbiddenError,
   RecordingNotFoundError,
   reserveRecordingChunks,
+  reserveRecordingImage,
+  type RecordingImageRecord,
   saveRecordingNote,
   setCurrentRecordingTranscriptVersion,
   startRecordingLiveTrack,
   updateRecording,
   updateRecordingSegments,
   updateRecordingSpeakers,
+  recordingNameHints,
   type CreditDebitAttribution,
   releaseRecordingLiveGrant,
   type RecordingLiveModel,
@@ -126,6 +137,8 @@ import { errorMessage } from "@opengeni/contracts/values";
 
 const UPLOAD_URL_SECONDS = 15 * 60;
 const PLAYBACK_URL_SECONDS = 60 * 60;
+/** How many of a meeting's audio objects are deleted at once when its owner deletes the audio. */
+const AUDIO_DELETE_CONCURRENCY = 16;
 /** The longest a transcript list waits for a version to finish, under proxy timeouts. */
 const TRANSCRIPT_WAIT_MAX_SECONDS = 25;
 /** How often a waiting list looks at the version again: often at first, when a dictation finishes. */
@@ -251,6 +264,59 @@ export function registerRecordingRoutes(
     createSpeechToTextDeployment({ settings: deps.settings, db });
   const registry = deployment.registry;
   const base = "/v1/workspaces/:workspaceId/recordings";
+
+  /** The recording owner's own calendars, for naming their meeting. */
+  const ownerCalendar = (actor: { workspaceId: string; subjectId: string }) =>
+    meetingCalendarLookup({
+      db,
+      settings: deps.settings,
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      ...(deps.meetingCalendarFetch ? { fetch: deps.meetingCalendarFetch } : {}),
+      onProblem: (problem) =>
+        observability?.warn("couldn't read the recording owner's calendar", {
+          workspaceId: actor.workspaceId,
+          providerDomain: problem.providerDomain,
+          reason: problem.reason,
+        }),
+    });
+
+  /**
+   * A meeting no person or calendar event named by its start is named once
+   * it ends, after the owner's calendar event at least half of it fell in
+   * (docs/recordings.md, "Names"): so a call that ended before the next
+   * meeting began keeps its own name, and a meeting joined a few minutes
+   * early gets its event's. Never fails: null leaves the name as it is.
+   */
+  const calendarTitleAtEnd = async (
+    actor: { workspaceId: string; subjectId: string },
+    recording: Recording,
+    endedAt: Date,
+  ): Promise<string | null> => {
+    if (
+      recording.purpose !== "meeting" ||
+      recording.ownerSubjectId !== actor.subjectId ||
+      (recording.titleSource !== "app" && recording.titleSource !== "default")
+    ) {
+      return null;
+    }
+    const hints = await recordingNameHints(db, {
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      recordingId: recording.id,
+    });
+    // Created by an earlier release, which kept no hints: what it was
+    // started for is unknown. Started for an event: that one named it, or
+    // (a private one) nothing does.
+    if (!hints || hints.calendarEvent) return null;
+    const callApp = hints.callApp;
+    return await meetingCalendarTitle(ownerCalendar(actor), {
+      subjectId: actor.subjectId,
+      at: new Date(recording.startedAt),
+      until: endedAt,
+      ...(callApp ? { callApp } : {}),
+    }).catch(() => null);
+  };
 
   /**
    * Who is asking, in which workspace. On a meeting's own routes that is the
@@ -408,6 +474,12 @@ export function registerRecordingRoutes(
     const recordingId = c.req.param("recordingId") ?? "";
     if (!z.string().uuid().safeParse(recordingId).success) throw notFound();
     return recordingId;
+  }
+
+  function imageIdParam(c: Context): string {
+    const imageId = c.req.param("imageId") ?? "";
+    if (!z.string().uuid().safeParse(imageId).success) throw notFound("Image not found");
+    return imageId;
   }
 
   function versionIdQuery(c: Context, name = "version"): string | undefined {
@@ -1037,28 +1109,16 @@ export function registerRecordingRoutes(
           })
         : null,
       // Without a name from the person, the owner's calendar event at the
-      // time names it. Capture is already running, so this never delays it.
+      // time names it: the one it was started for, or one under way. One
+      // about to start names it only once it ends, if it mostly fell in it.
+      // Capture is already running, so this never delays it.
       body.title === undefined || body.titleSource === "app"
-        ? meetingCalendarTitle(
-            meetingCalendarLookup({
-              db,
-              settings: deps.settings,
-              workspaceId: actor.workspaceId,
-              subjectId: actor.subjectId,
-              ...(deps.meetingCalendarFetch ? { fetch: deps.meetingCalendarFetch } : {}),
-              onProblem: (problem) =>
-                observability?.warn("couldn't read the recording owner's calendar", {
-                  workspaceId: actor.workspaceId,
-                  providerDomain: problem.providerDomain,
-                  reason: problem.reason,
-                }),
-            }),
-            {
-              subjectId: actor.subjectId,
-              at: startedAt,
-              ...(body.calendarEvent ? { event: body.calendarEvent } : {}),
-            },
-          )
+        ? meetingCalendarTitle(ownerCalendar(actor), {
+            subjectId: actor.subjectId,
+            at: startedAt,
+            ...(body.calendarEvent ? { event: body.calendarEvent } : {}),
+            ...(body.callApp ? { callApp: body.callApp } : {}),
+          })
         : null,
     ]);
     const ownerName = recordingMicrophoneIsOwner(body.tracks)
@@ -1078,6 +1138,12 @@ export function registerRecordingRoutes(
         metadata: body.calendarEvent
           ? { ...body.metadata, calendarEvent: body.calendarEvent }
           : body.metadata,
+        // Both, for naming it when it ends, where replacing the product's
+        // metadata can't drop them.
+        nameHints: {
+          ...(body.calendarEvent ? { calendarEvent: body.calendarEvent } : {}),
+          ...(body.callApp ? { callApp: body.callApp } : {}),
+        },
         tracks: body.tracks,
         transcription,
         ownerName,
@@ -1262,6 +1328,34 @@ export function registerRecordingRoutes(
     return c.body(null, 204);
   });
 
+  /**
+   * Delete a meeting's stored audio now and keep its transcripts, speakers,
+   * notes and images: the same deletion as the workspace's audio retention,
+   * for one meeting. Only the person who recorded it can. Repeating it
+   * returns the meeting unchanged; after a failure part way, repeating it
+   * finishes the deletion.
+   */
+  app.delete(`${base}/:recordingId/audio`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const objects = storage();
+    const keys = await guard(() =>
+      beginRecordingAudioExpiry(db, { ...actor, recordingId, requested: true }),
+    );
+    // Only this meeting's own objects, as the retention sweep deletes them.
+    const prefix = `workspaces/${actor.workspaceId}/recordings/${recordingId}/`;
+    const owned = (keys ?? []).filter((key) => key.startsWith(prefix));
+    for (let start = 0; start < owned.length; start += AUDIO_DELETE_CONCURRENCY) {
+      await Promise.all(
+        owned
+          .slice(start, start + AUDIO_DELETE_CONCURRENCY)
+          .map((key) => objects.deleteObject(key)),
+      );
+    }
+    await completeRecordingAudioExpiry(db, { ...actor, recordingId });
+    return c.json(shownHere(await guard(() => getRecording(db, { ...actor, recordingId })), actor));
+  });
+
   app.post(`${base}/:recordingId/uploads`, async (c) => {
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
@@ -1416,6 +1510,15 @@ export function registerRecordingRoutes(
     );
     let finalized = false;
     try {
+      // With the recorder's end, its calendar is read while the transcript
+      // is chosen, and the name is saved as capture ends, so the transcript
+      // and notes never start under an earlier one. Not for a retry, which
+      // names nothing, nor without the recorder's end. It never fails the
+      // finalize.
+      const named =
+        body.endedAt && current.state === "capturing"
+          ? calendarTitleAtEnd(actor, current, new Date(body.endedAt)).catch(() => null)
+          : null;
       // Finish saving captured audio even when we cannot process it. Do not
       // select a provider or bill for a transcription the person hasn't allowed.
       const consentRefusal = await aiProcessingConsentRefusal(c, deps);
@@ -1427,6 +1530,7 @@ export function registerRecordingRoutes(
             refused: consentRefusal,
           }
         : await versionChoice(actor, current, current.transcription);
+      const calendarTitle = (await named) ?? undefined;
       const result = await guard(() =>
         finalizeRecording(db, {
           ...actor,
@@ -1436,6 +1540,7 @@ export function registerRecordingRoutes(
           transcription,
           versionId: crypto.randomUUID(),
           transcriptRefusedCode: refused ? refusalCode(refused) : undefined,
+          calendarTitle,
         }),
       );
       // Finalizing again restarts a lost start; a running workflow is left alone.
@@ -1697,6 +1802,131 @@ export function registerRecordingRoutes(
     );
   });
 
+  /** A short-lived link to an image's bytes, for showing it. */
+  async function imageWithLink(image: RecordingImageRecord): Promise<RecordingImage> {
+    const { objectKey, ...view } = image;
+    if (image.state !== "uploaded") return { ...view, url: null, urlExpiresAt: null };
+    const link = await storage().createGetUrl({
+      key: objectKey,
+      expiresInSeconds: PLAYBACK_URL_SECONDS,
+      audience: "public",
+      ...userContentSignedGetUrlOptions(image.mimeType),
+    });
+    return { ...view, url: link.url, urlExpiresAt: link.expiresAt.toISOString() };
+  }
+
+  /**
+   * Add an image to a meeting: reserve it and get a presigned URL to PUT its
+   * bytes to. Asking again with the same `imageId` returns the same image.
+   */
+  app.post(`${base}/:recordingId/images`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const body = await parseRequestJson(c, CreateRecordingImageRequest);
+    const objects = storage();
+    const image = await guard(() =>
+      reserveRecordingImage(db, { ...actor, recordingId, image: body }),
+    );
+    if (image.state === "uploaded") {
+      return c.json({
+        image: await imageWithLink(image),
+        upload: { uploaded: true, url: null, method: "PUT" as const, headers: {}, expiresAt: null },
+      });
+    }
+    const put = await objects.createPutUrl({
+      key: image.objectKey,
+      contentType: image.mimeType,
+      sha256: body.sha256,
+      expiresInSeconds: UPLOAD_URL_SECONDS,
+      audience: "public",
+    });
+    // Signed URLs are bearer capabilities: record the issuance (never the URL or key).
+    await recordAuditEvent(db, {
+      accountId: actor.accountId,
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      action: "recording.signed_image_upload.issued",
+      targetType: "recording",
+      targetId: recordingId,
+      metadata: { recordingId, imageId: image.id, expiresAt: put.expiresAt.toISOString() },
+    });
+    return c.json({
+      image: await imageWithLink(image),
+      upload: {
+        uploaded: false,
+        url: put.url,
+        method: "PUT" as const,
+        headers: put.requiredHeaders,
+        expiresAt: put.expiresAt.toISOString(),
+      },
+    });
+  });
+
+  /** The image's bytes were PUT: check they are stored, then show it in the meeting. */
+  app.post(`${base}/:recordingId/images/:imageId/complete`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const imageId = imageIdParam(c);
+    const image = await guard(() => getRecordingImage(db, { ...actor, recordingId, imageId }));
+    if (image.state !== "uploaded") {
+      const size = await storedSize(storage(), image.objectKey);
+      if (size !== image.byteLength) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "The image's bytes are not stored yet. Upload them again.",
+          retryable: true,
+          details: { code: "image_not_uploaded" },
+        });
+      }
+    }
+    const uploaded = await guard(() =>
+      markRecordingImageUploaded(db, { ...actor, recordingId, imageId }),
+    );
+    if (image.state !== "uploaded") {
+      count(
+        "opengeni_recording_stored_bytes_total",
+        "Bytes of recording audio written to object storage, by kind.",
+        { kind: "images" },
+        image.byteLength,
+      );
+    }
+    return c.json({ image: await imageWithLink(uploaded) });
+  });
+
+  /** A meeting's images, in the order they appear in the recording, with short-lived links. */
+  app.get(`${base}/:recordingId/images`, async (c) => {
+    const actor = await actorFor(c, "sessions:read");
+    const recordingId = recordingIdParam(c);
+    const images = await guard(() => listRecordingImages(db, { ...actor, recordingId }));
+    const shown = await Promise.all(images.map(imageWithLink));
+    if (shown.length > 0) {
+      await recordAuditEvent(db, {
+        accountId: actor.accountId,
+        workspaceId: actor.workspaceId,
+        subjectId: actor.subjectId,
+        action: "recording.signed_images.issued",
+        targetType: "recording",
+        targetId: recordingId,
+        metadata: { recordingId, imageCount: shown.length, expiresAt: shown[0]!.urlExpiresAt },
+      });
+    }
+    return c.json({ images: shown });
+  });
+
+  /** Remove an image from its meeting, and its bytes from storage. */
+  app.delete(`${base}/:recordingId/images/:imageId`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const imageId = imageIdParam(c);
+    const image = await guard(() => getRecordingImage(db, { ...actor, recordingId, imageId }));
+    // The bytes first: a failure leaves the image in place to delete again,
+    // never a stored picture nothing names.
+    await storage().deleteObject(image.objectKey);
+    const deleted = await guard(() => deleteRecordingImage(db, { ...actor, recordingId, imageId }));
+    if (!deleted) throw notFound("Image not found");
+    return c.body(null, 204);
+  });
+
   /** A short-lived link to a track's prepared audio, for playback. */
   app.get(`${base}/:recordingId/tracks/:trackNumber/audio`, async (c) => {
     const actor = await actorFor(c, "sessions:read");
@@ -1708,6 +1938,15 @@ export function registerRecordingRoutes(
       getRecordingTrackPreparedObject(db, { ...actor, recordingId, trackNumber }),
     );
     if (!prepared) {
+      // Deleted audio is never coming back; anything else is still being prepared.
+      if ((await guard(() => getRecording(db, { ...actor, recordingId }))).audioDeletedAt) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "This meeting's audio was deleted.",
+          retryable: false,
+          details: { code: "audio_deleted" },
+        });
+      }
       throw new ApiHttpError(409, {
         code: "conflict",
         message: "This track's audio is still being prepared.",
@@ -1962,7 +2201,8 @@ export function registerRecordingRoutes(
   /**
    * A grant to stream one track of a recording being captured to a live
    * model. The client connects to the provider itself; the grant carries a
-   * single-use credential, never the workspace's key.
+   * short-lived credential (single-use for ElevenLabs, a URL presigned for
+   * a minute for Amazon Transcribe), never the workspace's key.
    */
   app.post(`${base}/:recordingId/live-session`, async (c) => {
     await requireAiProcessingConsent(c, deps);
@@ -1970,6 +2210,20 @@ export function registerRecordingRoutes(
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, CreateRecordingLiveSessionRequest);
     const { provider, spec } = liveModelChoice(body);
+    // A client says which live protocols it speaks; one that says nothing
+    // predates the choice and speaks only the first two.
+    const spoken = c.req.query("protocols")?.split(",") ?? [
+      "elevenlabs.scribe_realtime",
+      "openai.realtime",
+    ];
+    if (provider.liveProtocol && !spoken.includes(provider.liveProtocol)) {
+      throw new ApiHttpError(409, {
+        code: "conflict",
+        message: `Update the app to see a live transcript from ${provider.name}.`,
+        retryable: false,
+        details: { code: "not_supported", providerId: provider.id },
+      });
+    }
     // EU-only: the client takes the minted secret straight to the provider,
     // past the server's transport guard, so the secret itself is refused.
     await deployment.assertRegion(provider.id, actor, "live_transcription");
@@ -2049,10 +2303,14 @@ export function registerRecordingRoutes(
       throw new ApiHttpError(rejected ? 409 : 502, {
         code: rejected ? "conflict" : "upstream_unavailable",
         message: rejected
-          ? `${provider.name} rejected this workspace's API key.`
+          ? provider.funding === "deployment"
+            ? `${provider.name} rejected this deployment's credentials.`
+            : `${provider.name} rejected this workspace's API key.`
           : error.code === "quota_exceeded"
             ? `${provider.name} has no credit left for a live transcript.`
-            : `${provider.name} could not start a live transcript. Try again.`,
+            : error.code === "not_supported"
+              ? `${provider.name} can't start a live transcript for this recording.`
+              : `${provider.name} could not start a live transcript. Try again.`,
         retryable: error.retryable,
         details: { code: error.code, providerId: provider.id },
       });

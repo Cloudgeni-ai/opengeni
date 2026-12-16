@@ -11,6 +11,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { userContentSignedGetUrlOptions } from "../http/user-content";
 import { FirstPartyMcpServer } from "./database-tool-failure";
+import { ToolRefusal } from "./tool-refusal";
 
 /** Dedicated file MCP surface. The broad `opengeni` server never registers it. */
 export function buildFilesMcpServer(
@@ -63,7 +64,7 @@ export function buildFilesMcpServer(
           fileId,
         });
         if (file.status !== "ready") {
-          throw new Error(`file is ${file.status}`);
+          throw new ToolRefusal(`file is ${file.status}`);
         }
         const signed = await deps.objectStorage.createGetUrl({
           key: file.objectKey,

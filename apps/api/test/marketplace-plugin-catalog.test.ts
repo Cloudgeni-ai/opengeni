@@ -2,10 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { inChatCapabilitySetup } from "@opengeni/contracts/personal-integration-setup";
 import { capabilitySetupReadiness } from "../src/capability-setup-readiness";
 import {
+  discoverablePlugins,
+  discoverablePluginsFor,
   mcpConnectionEndpointKey,
   pluginCapabilityId,
   pluginCapabilityItems,
   pluginCapabilitySetup,
+  pluginImportsPublicSkills,
   pluginMcpEndpointKeys,
 } from "../src/integrations/marketplace-plugin-catalog";
 
@@ -97,5 +100,55 @@ describe("marketplace plugins in the integration catalogue", () => {
         undefined,
       ),
     ).toEqual({ kind: "unavailable" });
+  });
+
+  describe("with public Skill sources turned off", () => {
+    const off = { publicSkillSourcesEnabled: false };
+    const GMAIL = "plugin:marketplace/openai/gmail";
+
+    test("a plugin that imports Skills is not offered to agents unless already installed", () => {
+      const offered = pluginCapabilityItems(new Set(), { publicSkillSources: false });
+      expect(offered.some((item) => item.id === FIGMA)).toBe(false);
+      // Only MCP servers: still installable.
+      expect(offered.find((item) => item.id === GMAIL)).toMatchObject({ enabled: false });
+      expect(offered.every((item) => (item.metadata.skills as string[]).length === 0)).toBe(true);
+      // Already installed: its Skills are here, so it stays as installed.
+      const installed = pluginCapabilityItems(new Set(["marketplace/openai/figma"]), {
+        publicSkillSources: false,
+      });
+      expect(installed.find((item) => item.id === FIGMA)).toMatchObject({
+        enabled: true,
+        lifecycle: { readiness: "ready" },
+      });
+      // Switch on (the default): unchanged.
+      expect(pluginCapabilityItems(new Set(), { publicSkillSources: true })).toEqual(
+        pluginCapabilityItems(new Set()),
+      );
+    });
+
+    test("discovery leaves out the same plugins, reading installs only when off", async () => {
+      let reads = 0;
+      const installedKeys = async () => {
+        reads += 1;
+        return new Set(["marketplace/openai/figma"]);
+      };
+      expect(await discoverablePluginsFor({ publicSkillSourcesEnabled: true }, installedKeys)).toBe(
+        discoverablePlugins,
+      );
+      expect(reads).toBe(0);
+
+      const shown = await discoverablePluginsFor(off, installedKeys);
+      expect(reads).toBe(1);
+      const ids = new Set(shown.map((item) => item.id));
+      expect(ids.has("openai:figma")).toBe(true);
+      expect(ids.has("anthropic:figma")).toBe(false);
+      expect(ids.has("openai:gmail")).toBe(true);
+      expect(
+        shown.filter((item) => item.id !== "openai:figma").some(pluginImportsPublicSkills),
+      ).toBe(false);
+      expect(shown.length).toBe(
+        discoverablePlugins.filter((item) => !pluginImportsPublicSkills(item)).length + 1,
+      );
+    });
   });
 });

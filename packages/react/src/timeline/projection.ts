@@ -28,6 +28,7 @@ import { isNoReplyText, mayBecomeNoReplyText } from "@opengeni/contracts/no-repl
 import { isAgentWorkHumanInput } from "./agent-work-human-input";
 import { sessionStatusChangeIsArchive } from "../session-status-model";
 import { learningRefusalFromToolOutput } from "@opengeni/sdk/learning-refusal";
+import { cardRequiredFromToolOutput } from "./card-required";
 import { learningRefusalText } from "./learning-refusal-copy";
 import {
   allowanceExhaustedMessage,
@@ -220,6 +221,7 @@ export function buildTimeline(
   // One "not saved" notice per turn for the same refused change, however
   // often the agent retried it.
   const learningRefusalNotices = new Set<string>();
+  const cardRequiredNotices = new Set<string>();
   const allowanceNotice = (event: SessionEvent, turnId: string | null) => {
     const refusal = parseAllowanceExhaustedRefusal(event.payload);
     if (!refusal) return null;
@@ -1238,6 +1240,23 @@ export function buildTimeline(
             });
           }
         }
+        // A tool refused for a missing verified card is told to the person at
+        // that step, once per turn, with the way to continue.
+        if (cardRequiredFromToolOutput(payload.output)) {
+          const key = turnId ?? target.turnId ?? event.id;
+          if (!cardRequiredNotices.has(key)) {
+            cardRequiredNotices.add(key);
+            closeStreamingTail();
+            items.push({
+              kind: "notice",
+              id: `${event.id}-card-required`,
+              tone: "failed",
+              text: t("lib.format.sandboxUnavailableInApp"),
+              cardRequired: true,
+              occurredAt: event.occurredAt,
+            });
+          }
+        }
         break;
       }
 
@@ -1480,6 +1499,27 @@ export function buildTimeline(
             failures.push(item);
             presentationFailures.set(key, failures);
           }
+        }
+        break;
+      }
+
+      case "sandbox.card_required": {
+        // The lasting record of a tool refused for a missing verified card:
+        // it is in the conversation whenever the chat is read, unlike the
+        // refused result, which is one of the turn's steps. Once per turn,
+        // shared with the result's own notice below.
+        const key = turnId ?? event.id;
+        if (!cardRequiredNotices.has(key)) {
+          cardRequiredNotices.add(key);
+          closeStreamingTail();
+          items.push({
+            kind: "notice",
+            id: `${event.id}-card-required`,
+            tone: "failed",
+            text: t("lib.format.sandboxUnavailableInApp"),
+            cardRequired: true,
+            occurredAt: event.occurredAt,
+          });
         }
         break;
       }
@@ -2291,14 +2331,21 @@ export function buildTimeline(
         takeAgentResponse(turnId);
         takePendingWaitOutcome(turnId);
         const hadActivity = hasTurnActivity(items, turnId);
+        // Stop (the button or Escape) says so calmly, where it happened.
+        const stopped = event.type === "turn.cancelled" && payload.reason === "stopped";
         finalizeOpen(turnId, "cancelled", event.occurredAt);
-        items.push(turnEndItem(event, "cancelled", null));
+        items.push({
+          ...turnEndItem(event, "cancelled", null),
+          ...(stopped ? { stopped: true as const } : {}),
+        });
+        // A stopped turn says so in its own header; only a turn stopped
+        // before it did anything needs a line of its own.
         if (!hadActivity) {
           items.push({
             kind: "notice",
             id: event.id,
             tone: "cancelled",
-            text: t("timeline.projection.interrupted"),
+            text: stopped ? t("timeline.projection.stopped") : t("timeline.projection.interrupted"),
             occurredAt: event.occurredAt,
           });
         }
@@ -3318,7 +3365,8 @@ export function groupTimeline(
       item.tone === "failed" &&
       !item.allowance &&
       !item.sessionUsageLimit &&
-      !item.learningRefusal
+      !item.learningRefusal &&
+      !item.cardRequired
         ? [item.id]
         : [],
     ),
@@ -3380,7 +3428,8 @@ function withoutPresentedFailureText(
       !(item.retriedAttempt && replaced.has(`${item.id}-turn-end`)) &&
       !item.allowance &&
       !item.sessionUsageLimit &&
-      !item.learningRefusal
+      !item.learningRefusal &&
+      !item.cardRequired
     )
       return [];
     if (item.kind === "turn-end" && item.outcome === "failed" && turnEnds.has(item.id)) {
@@ -3441,7 +3490,13 @@ function groupReadableTurns(
   const seenTurns = new Set<string>();
   const settlements = new Map<
     string,
-    { endedAt: string; outcome?: Work["outcome"]; failureText?: string; failureDetail?: string }
+    {
+      endedAt: string;
+      outcome?: Work["outcome"];
+      stopped?: true;
+      failureText?: string;
+      failureDetail?: string;
+    }
   >();
   const compactionTurns = new Map<ContextCompactionItem, string>();
   // Turns that handed over to a Steer instead of finishing.
@@ -3532,6 +3587,7 @@ function groupReadableTurns(
         if (settlement) {
           group.work!.endedAt = settlement.endedAt;
           if (settlement.outcome) group.outcome = settlement.outcome;
+          if (settlement.stopped) group.stopped = true;
           if (settlement.failureText) group.failureText = settlement.failureText;
           if (settlement.failureDetail) group.failureDetail = settlement.failureDetail;
         }
@@ -3595,6 +3651,7 @@ function groupReadableTurns(
         settlements.set(key, {
           endedAt: item.occurredAt,
           outcome: item.outcome,
+          ...(item.stopped ? { stopped: true as const } : {}),
           ...(item.failureText ? { failureText: item.failureText } : {}),
           ...(item.failureDetail ? { failureDetail: item.failureDetail } : {}),
         });
@@ -3609,6 +3666,7 @@ function groupReadableTurns(
           continue;
         }
         group.outcome = item.outcome;
+        if (item.stopped) group.stopped = true;
         if (item.failureText) group.failureText = item.failureText;
         if (item.failureDetail) group.failureDetail = item.failureDetail;
         group.work.endedAt = item.occurredAt;
@@ -4270,6 +4328,7 @@ function applyTurnOutcome(
     (item) => "status" in item && item.status === "cancelled",
   );
   group.outcome = hasFailed ? "failed" : hasInterrupted ? "cancelled" : "complete";
+  if (group.outcome === "cancelled" && turnEnd.stopped) group.stopped = true;
   if (turnEnd.failureText && hasFailed) {
     group.failureText = turnEnd.failureText;
     if (turnEnd.failureDetail) group.failureDetail = turnEnd.failureDetail;
@@ -4355,7 +4414,9 @@ function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
   // the answer, whatever the agent said about it.
   const keptNotices = collected.filter(
     (group) =>
-      group.kind === "item" && group.item.kind === "notice" && !!group.item.learningRefusal,
+      group.kind === "item" &&
+      group.item.kind === "notice" &&
+      (!!group.item.learningRefusal || !!group.item.cardRequired),
   );
   const body = collected.filter(
     (group) => !visibleMessages.includes(group as never) && !keptNotices.includes(group),
@@ -4378,6 +4439,7 @@ function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
     kind: "turn",
     id: `turn-${turnEnd.turnId ?? turnEnd.id}`,
     outcome: turnEnd.outcome,
+    ...(turnEnd.stopped ? { stopped: true as const } : {}),
     startedAt: firstOccurredAt,
     endedAt: turnEnd.occurredAt,
     groups: body,

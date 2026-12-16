@@ -11,7 +11,6 @@ import {
   countSessionHistoryItems,
   createDb,
   createSession,
-  enqueueSessionTurn,
   isSessionCompactionRequested,
   requestSessionCompaction,
   ACTIVE_SESSION_HISTORY_MAX_JSON_BYTES,
@@ -20,6 +19,7 @@ import {
   ACTIVE_SESSION_HISTORY_MAX_ROWS,
   withWorkspaceRls,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import * as schema from "@opengeni/db/schema";
 import { createProductionAgentRuntime } from "@opengeni/runtime";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -691,7 +691,7 @@ export async function runWave(input: {
       );
       if (!trigger) throw new Error(`Failed to append trigger for density session ${session.id}`);
       await phase(
-        enqueueSessionTurn(db, {
+        enqueueSessionTurnForTest(db, {
           accountId,
           workspaceId,
           sessionId: session.id,

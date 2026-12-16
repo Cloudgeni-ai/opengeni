@@ -17,6 +17,8 @@ export default defineConfig({
     "src/editable-artifacts.ts",
     "src/editable-artifact-live.ts",
     "src/managed-auth-session-sets.ts",
+    "src/workflow-activity-options.ts",
+    "src/git-credentials/index.ts",
     "src/transcription-service/index.ts",
   ],
   format: ["esm"],

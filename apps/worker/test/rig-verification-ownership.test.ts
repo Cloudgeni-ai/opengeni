@@ -1,3 +1,4 @@
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
@@ -502,6 +503,47 @@ describe("rig verification canonical lease ownership", () => {
     expect(state.events.indexOf("terminate")).toBeGreaterThanOrEqual(0);
     expect(events).toContain("cancel-command");
   });
+
+  test("a drain that outlives the cleanup wait is abandoned before teardown", async () => {
+    // The provider never confirms the command stopped, so the controller's
+    // drain would retry forever. Cleanup stops waiting at its deadline; from
+    // then on the drain must stop instead of retrying against a terminated box.
+    let abandonSignal: AbortSignal | undefined;
+    let drainEnded: unknown = null;
+    const controllerFactory = ((
+      _signal?: AbortSignal,
+      options?: { abandonSignal?: AbortSignal },
+    ) => {
+      abandonSignal = options?.abandonSignal;
+      return {
+        runSandboxCommand: async () => undefined,
+        cancel: () => undefined,
+        waitForQuiescence: async () => {
+          await new Promise<never>((_resolve, reject) => {
+            const abandon = options?.abandonSignal;
+            abandon?.addEventListener("abort", () => reject(abandon.reason), { once: true });
+          }).catch((error: unknown) => {
+            drainEnded = error;
+            throw error;
+          });
+        },
+      };
+    }) as unknown as RigVerificationOwnershipDependencies["createCancellationController"];
+    const state = harness({ controllerFactory });
+    const lifecycle: RigVerificationActivityLifecycle = {
+      signal: new AbortController().signal,
+      cleanupDeadlineAtMs: Date.now() + 50,
+      dispose: () => undefined,
+    };
+    await expect(state.run(async () => true, lifecycle)).resolves.toBe(true);
+    // Before: no abandon signal was given, so the drain kept running.
+    expect(abandonSignal?.aborted).toBe(true);
+    expect(drainEnded).toBe(abandonSignal?.reason);
+    expect(state.events).toContain("terminate");
+    expect(
+      state.warnings.some((warning) => warning.context.operation === "command_quiescence"),
+    ).toBe(true);
+  });
 });
 
 describe("rig verification workflow cancellation contract", () => {
@@ -510,8 +552,11 @@ describe("rig verification workflow cancellation contract", () => {
       fileURLToPath(new URL("../src/workflows/rig-verification.ts", import.meta.url)),
       "utf8",
     );
-    expect(source).toContain('heartbeatTimeout: "10 seconds"');
+    expect(source).toContain("...WORKFLOW_ACTIVITY_OPTIONS.verifyRig,");
     expect(source).toContain("ActivityCancellationType.WAIT_CANCELLATION_COMPLETED");
-    expect(source).toContain('startToCloseTimeout: "15 minutes"');
+    expect(WORKFLOW_ACTIVITY_OPTIONS.verifyRig).toMatchObject({
+      heartbeatTimeout: 10_000,
+      startToCloseTimeout: 15 * 60_000,
+    });
   });
 });

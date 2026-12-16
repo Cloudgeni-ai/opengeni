@@ -32,6 +32,7 @@ import {
   updateBillingAlertSettings,
   listBillingCreditNotifications,
   markBillingCreditNotificationRead,
+  dismissBillingCreditNotification,
   applyCreditLedgerEntryOnce,
   getBillingBalance,
   readCreditPromotionPolicy,
@@ -55,7 +56,11 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import Stripe from "stripe";
 import { and, eq, sql } from "drizzle-orm";
-import { requireAccessContext, MissingPermissionRefusal } from "@opengeni/core";
+import {
+  holdsOrganizationAdministration,
+  organizationPermissionRefusal,
+  requireAccessContext,
+} from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
@@ -95,7 +100,12 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
         message: "Invalid billing alert settings",
       },
     );
-    const accountId = requireSelectedAccount(context, body.accountId, "billing:manage");
+    // The threshold is billing (owners); the unusual-spend switch alone is an
+    // organization setting its owners and admins change.
+    const accountId =
+      body.lowBalanceThresholdMicros === undefined
+        ? requireAlertSwitchAccount(context, body.accountId)
+        : requireSelectedAccount(context, body.accountId, "billing:manage");
     return c.json(await updateBillingAlertSettings(deps.db, { ...body, accountId }));
   });
   app.get("/v1/billing/notifications", async (c) => {
@@ -125,6 +135,20 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requireAccessContext(c, deps);
     const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
     await markBillingCreditNotificationRead(deps.db, {
+      accountId,
+      subjectId: context.subjectId,
+      notificationId: parseRequestBody(
+        BillingCreditNotification.shape.id,
+        c.req.param("notificationId"),
+        { status: 400, message: "Invalid notification id" },
+      ),
+    });
+    return c.json({ ok: true });
+  });
+  app.post("/v1/billing/notifications/:notificationId/dismiss", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
+    await dismissBillingCreditNotification(deps.db, {
       accountId,
       subjectId: context.subjectId,
       notificationId: parseRequestBody(
@@ -1427,9 +1451,29 @@ export function requireSelectedAccount(
     !grant ||
     (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
   ) {
-    throw new MissingPermissionRefusal(permission);
+    throw organizationPermissionRefusal(context, permission);
   }
   return accountId;
+}
+
+/**
+ * The organization whose unusual-spend switch this caller changes: anyone who
+ * manages its billing, or its owner or an admin as the organization's own
+ * settings decide it (holdsOrganizationAdministration). billing:manage itself
+ * is not widened. A refusal names account:admin, the permission an admin's
+ * agent is missing, rather than billing, which only owners hold.
+ */
+function requireAlertSwitchAccount(context: AccessContext, requested: string | undefined): string {
+  const accountId = requested ?? context.defaultAccountId ?? undefined;
+  if (accountId && holdsOrganizationAdministration(context, accountId)) return accountId;
+  try {
+    return requireSelectedAccount(context, requested, "billing:manage");
+  } catch (error) {
+    if (error instanceof HTTPException && error.status === 403) {
+      throw organizationPermissionRefusal(context, "account:admin");
+    }
+    throw error;
+  }
 }
 
 export function stripeClient(deps: ApiRouteDeps): Stripe {

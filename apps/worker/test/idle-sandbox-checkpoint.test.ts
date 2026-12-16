@@ -11,6 +11,8 @@
 // only the provider resume-by-id and snapshot RPC are faked.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import type { ObjectStorage } from "@opengeni/storage";
 import postgres from "postgres";
 import type { Settings } from "@opengeni/config";
 import {
@@ -27,6 +29,7 @@ import {
   listIdleCheckpointCandidates,
   markWarmLeaseInstanceLost,
   readLease,
+  readSandboxCheckpointStaleness,
   releaseLeaseHolder,
   requestDueSandboxRotationsGlobal,
   retainedProcessSettlementIdentity,
@@ -102,13 +105,17 @@ function services(settings: Settings = SETTINGS): () => Promise<ActivityServices
   });
 }
 
-/** A Modal native filesystem snapshot provider. Only the RPC is faked.
- * `during` runs while the provider is "reading" the paused box. */
-function modalProvider(during?: () => Promise<void>) {
+/** Simulate the provider RPCs for native snapshots or a stable tar read.
+ * `during` runs while the provider is reading the workspace. */
+function modalProvider(during?: () => Promise<void>, persistence = "snapshot_filesystem") {
   let snapshots = 0;
   let resumes = 0;
   const session = {
-    state: { workspacePersistence: "snapshot_filesystem" },
+    state: { workspacePersistence: persistence },
+    exec: async () => ({
+      stdout: `OPENGENI_WORKSPACE_FINGERPRINT_V1 ${"a".repeat(64)} 1 1 7\n`,
+      exitCode: 0,
+    }),
     modal: {
       cpClient: {
         workspaceNameLookup: async () => ({ workspaceName: "opengeni-test", username: "" }),
@@ -119,6 +126,7 @@ function modalProvider(during?: () => Promise<void>) {
     persistWorkspace: async () => {
       snapshots += 1;
       await during?.();
+      if (persistence === "tar") return new Uint8Array(1024);
       return new TextEncoder().encode(
         `MODAL_SANDBOX_FS_SNAPSHOT_V1\n{"snapshot_id":"im-idle-${crypto.randomUUID()}","workspace_persistence":"snapshot_filesystem"}`,
       );
@@ -142,6 +150,7 @@ function modalProvider(during?: () => Promise<void>) {
 async function heldBoxFixture(
   options: {
     supervised?: boolean;
+    persistence?: string;
     heldBy?: "command" | "viewer" | "interaction";
     /** Stop while the turn still holds the box (viewer/interaction only). */
     keepTurn?: boolean;
@@ -200,7 +209,10 @@ async function heldBoxFixture(
       ${JSON.stringify({
         backendId: "modal",
         sessionState: {
-          providerState: { sandboxId: instanceId, workspacePersistence: "snapshot_filesystem" },
+          providerState: {
+            sandboxId: instanceId,
+            workspacePersistence: options.persistence ?? "snapshot_filesystem",
+          },
         },
       })}::text::jsonb,
       now() + interval '10 minutes')
@@ -484,6 +496,281 @@ async function checkpointNow(fixture: Fixture, provider: ReturnType<typeof modal
 }
 
 describe("checkpoints of held boxes between turns", () => {
+  test("a command in the same turn revokes only its own ordinary tar read", async () => {
+    const fixture = await heldBoxFixture({
+      heldBy: "interaction",
+      persistence: "tar",
+      keepTurn: true,
+    });
+    const provider = modalProvider(undefined, "tar");
+    let advanced = false;
+    const session = {
+      ...provider.session,
+      hydrateWorkspaceTarStream: async () => {},
+      async persistWorkspaceTarStream(sink: (chunk: Uint8Array) => Promise<void>) {
+        const request = {
+          ...holderScope(fixture),
+          ...fixture.attempt,
+          expectedEpoch: EPOCH,
+          expectedInstanceId: fixture.instanceId,
+          operation: "exec_command",
+        };
+        await expect(advanceWorkspaceGeneration(db, request)).rejects.toMatchObject({
+          code: "capture_in_progress",
+        });
+        await expect(
+          advanceWorkspaceGeneration(db, {
+            ...request,
+            expectedEpoch: EPOCH + 1,
+            captureWaitMs: 50,
+          }),
+        ).rejects.toThrow();
+        expect(
+          (await readLease(db, fixture.workspaceId, fixture.sandboxGroupId))!.archiveCapture,
+        ).not.toBeNull();
+        const admitted = await advanceWorkspaceGeneration(db, { ...request, captureWaitMs: 500 });
+        expect(admitted.workspaceGeneration).toBe(2);
+        await sink(new Uint8Array(1024));
+        advanced = true;
+      },
+    };
+    const capture = maybePersistWarmWorkspaceSnapshot(
+      {
+        db,
+        settings: SETTINGS,
+        objectStorage: { backend: "s3-compatible" } as ObjectStorage,
+        observability: createObservability(SETTINGS, { component: "worker-test" }),
+      },
+      { ...holderScope(fixture), ...fixture.attempt },
+      session,
+      EPOCH,
+    );
+    expect(await capture).toBe(false);
+    await capture.settled;
+    expect(advanced).toBe(true);
+  });
+
+  test("a read-only heartbeat yields to a real request, never to a probe, and cannot publish stale bytes", async () => {
+    const fixture = await heldBoxFixture({
+      heldBy: "interaction",
+      persistence: "tar",
+      keepTurn: true,
+    });
+    const provider = modalProvider(undefined, "tar");
+    const ids = {
+      accountId: fixture.accountId,
+      workspaceId: fixture.workspaceId,
+      sandboxGroupId: fixture.sandboxGroupId,
+    };
+    let observed = false;
+    const session = {
+      ...provider.session,
+      hydrateWorkspaceTarStream: async () => {},
+      async persistWorkspaceTarStream(sink: (chunk: Uint8Array) => Promise<void>) {
+        const incoming = {
+          ...ids,
+          kind: "viewer" as const,
+          backend: "modal" as const,
+          holderId: `viewer-${crypto.randomUUID()}`,
+          leaseTtlMs: 90_000,
+          computePolicy: "unbounded_test_fixture" as const,
+        };
+        expect((await acquireLease(db, incoming)).role).toBe("fenced");
+        expect((await acquireLease(db, { ...incoming, captureWaitMs: 500 })).role).toBe("attached");
+        const [row] =
+          await admin`select archive_capture_id,archive_tar_reader_id from sandbox_leases where id=${fixture.leaseId}`;
+        expect(row!.archive_capture_id).toBeNull();
+        expect(row!.archive_tar_reader_id).not.toBeNull();
+        await sink(new Uint8Array(1024));
+        observed = true;
+      },
+    };
+    const capture = maybePersistWarmWorkspaceSnapshot(
+      {
+        db,
+        settings: SETTINGS,
+        objectStorage: { backend: "s3-compatible" } as ObjectStorage,
+        observability: createObservability(SETTINGS, { component: "worker-test" }),
+      },
+      { ...holderScope(fixture), ...fixture.attempt },
+      session,
+      EPOCH,
+    );
+    expect(await capture).toBe(false);
+    await capture.settled;
+    expect(observed).toBe(true);
+    expect(capture.settled.tarProgress?.lastWriteAt).toBeNumber();
+    const [row] =
+      await admin`select archive_tar_reader_id,archive_generation from sandbox_leases where id=${fixture.leaseId}`;
+    expect(row!.archive_tar_reader_id).toBeNull();
+    expect(row!.archive_generation).toBeNull();
+  });
+
+  test("identical streamed tar revalidates the stored object without a new upload or slot rotation; corrupt bytes are repaired", async () => {
+    const fixture = await heldBoxFixture({ heldBy: "interaction", persistence: "tar" });
+    const provider = modalProvider(undefined, "tar");
+    const bytes = Buffer.alloc(1024);
+    let reads = 0;
+    let puts = 0;
+    let stored = Buffer.alloc(0);
+    Object.assign(provider.session, {
+      hydrateWorkspaceTarStream: async () => {},
+      workspaceTarDigest: async () => createHash("sha256").update(bytes).digest("hex"),
+      async persistWorkspaceTarStream(sink: (chunk: Uint8Array) => Promise<void>) {
+        reads++;
+        await sink(bytes);
+      },
+    });
+    const storage = {
+      backend: "s3-compatible",
+      async putObjectStream(input: { chunks: AsyncIterable<Uint8Array> }) {
+        puts++;
+        const parts: Uint8Array[] = [];
+        for await (const chunk of input.chunks) parts.push(Buffer.from(chunk));
+        stored = Buffer.concat(parts);
+      },
+      async headObject() {
+        return { ContentLength: stored.length, VersionToken: "v1" };
+      },
+      async getObjectRange(input: { start: number; endInclusive: number }) {
+        return { bytes: stored.subarray(input.start, input.endInclusive + 1), versionToken: "v1" };
+      },
+    } as unknown as ObjectStorage;
+    const activities = createSandboxLeaseActivities(
+      async () => ({ ...(await services()()), objectStorage: storage }),
+      { resumeIdleCheckpointSession: provider.resume },
+    );
+    const save = async () => {
+      await idleFor(fixture, 16);
+      const [prior] =
+        await admin`select resume_state #>> '{sessionState,workspaceArchiveAt}' as at from sandbox_leases where id=${fixture.leaseId}`;
+      const result = await activities.checkpointIdleSandboxLease({
+        target: targetOf(fixture),
+        timeoutClass: "fast",
+      });
+      expect(result.status).toBe("checkpointed");
+      const [row] =
+        await admin`select resume_state -> 'sessionState' as data,archive_tar_reader_id from sandbox_leases where id=${fixture.leaseId}`;
+      expect(row!.archive_tar_reader_id).toBeNull();
+      expect(row!.data.workspaceArchiveAt).not.toBe(prior!.at);
+      return row!.data;
+    };
+    const first = await save();
+    expect(first.workspaceArchiveRef).toBeDefined();
+    const second = await save();
+    expect(second.workspaceArchiveRef).toEqual(first.workspaceArchiveRef);
+    expect(second.workspaceArchiveMeta).toEqual(first.workspaceArchiveMeta);
+    expect(second.workspaceArchivePrevRef).toBeUndefined();
+    expect([reads, puts]).toEqual([1, 1]);
+    stored[0] = 1;
+    const repaired = await save();
+    expect(repaired.workspaceArchiveRef.key).not.toBe(first.workspaceArchiveRef.key);
+    expect([reads, puts]).toEqual([2, 2]);
+    const third = await save();
+    expect(third.workspaceArchivePrevRef).toEqual(repaired.workspaceArchivePrevRef);
+    expect([reads, puts]).toEqual([2, 2]);
+  }, 60_000);
+
+  test("Modal tar saves while an interaction stays open between turns and repeats at the interval", async () => {
+    const fixture = await heldBoxFixture({ heldBy: "interaction", persistence: "tar" });
+    const provider = modalProvider(undefined, "tar");
+    // Model a browser attached since yesterday, with no newer checkpoint.
+    await admin`update sandbox_leases set created_at = now() - interval '14 hours',
+      untracked_writer_since = now() - interval '13 hours' where id = ${fixture.leaseId}`;
+    const before = await readLease(db, fixture.workspaceId, fixture.sandboxGroupId);
+    expect(before!.untrackedWriterSince).not.toBeNull();
+    const stale = await readSandboxCheckpointStaleness(db);
+    expect(stale.stale12h).toBeGreaterThan(0);
+    await idleFor(fixture, 45);
+    const tick = await reaperTick(provider, fixture);
+    expect(tick.results.map((row) => row.status)).toEqual(["checkpointed"]);
+    const after = await readLease(db, fixture.workspaceId, fixture.sandboxGroupId);
+    expect(after).toMatchObject({ liveness: "warm", archiveComplete: false, archiveCapture: null });
+    expect(after!.untrackedWriterSince).toEqual(before!.untrackedWriterSince);
+    expect((await readSandboxCheckpointStaleness(db)).stale12h).toBe(stale.stale12h - 1);
+    expect(after!.archiveGeneration).toBe(after!.workspaceGeneration - 1);
+    expect((await reaperTick(provider, fixture)).results).toEqual([]);
+    await idleFor(fixture, 16);
+    expect((await reaperTick(provider, fixture)).results.map((row) => row.status)).toEqual([
+      "checkpointed",
+    ]);
+    expect(provider.snapshots()).toBe(2);
+  }, 120_000);
+
+  test("tar requires both stored and live confirmation, not a missing or stale persistence mode", async () => {
+    for (const [stored, live] of [
+      ["unknown", "tar"],
+      ["tar", "unknown"],
+      ["snapshot_directory", "tar"],
+    ] as const) {
+      const fixture = await heldBoxFixture({ heldBy: "interaction", persistence: stored });
+      const provider = modalProvider(undefined, live);
+      expect((await checkpointNow(fixture, provider)).status).toBe("skipped");
+      expect(provider.snapshots()).toBe(0);
+    }
+  });
+
+  test("an interaction detaching mid-read cannot make the turn's tar complete", async () => {
+    const fixture = await heldBoxFixture({
+      heldBy: "interaction",
+      persistence: "tar",
+      keepTurn: true,
+    });
+    const [attached] = await admin<
+      { holder_id: string }[]
+    >`select holder_id from sandbox_lease_holders where lease_id = ${fixture.leaseId} and kind = 'interaction'`;
+    let detached = false;
+    const provider = modalProvider(async () => {
+      if (detached) return;
+      await removeHolder(fixture, attached!.holder_id);
+      detached = true;
+    }, "tar");
+    const save = async () => {
+      const capture = maybePersistWarmWorkspaceSnapshot(
+        {
+          db,
+          settings: SETTINGS,
+          objectStorage: null,
+          observability: createObservability(SETTINGS, { component: "worker-test" }),
+        },
+        { ...holderScope(fixture), ...fixture.attempt },
+        provider.session,
+        EPOCH,
+      );
+      const saved = await capture;
+      await capture.settled;
+      return saved;
+    };
+    expect(await save()).toBe(true);
+    const after = await readLease(db, fixture.workspaceId, fixture.sandboxGroupId);
+    expect(after!.archiveGeneration).toBe(after!.workspaceGeneration - 1);
+    expect(detached).toBe(true);
+    await idleFor(fixture, 16);
+    expect(await save()).toBe(true);
+    expect(await readLease(db, fixture.workspaceId, fixture.sandboxGroupId)).toMatchObject({
+      archiveComplete: true,
+      untrackedWriterSince: null,
+    });
+  });
+
+  test("tar never runs around a viewer, command, sibling turn or direct holder, even after discovery", async () => {
+    for (const kind of ["viewer", "command", "turn", "direct"] as const) {
+      const fixture = await heldBoxFixture({
+        heldBy: kind === "command" ? "command" : "interaction",
+        persistence: "tar",
+      });
+      const provider = modalProvider(undefined, "tar");
+      await addHolder(holderScope(fixture), kind === "command" ? "interaction" : kind);
+      const rows = await listIdleCheckpointCandidates(db, { limit: 100, intervalMs: INTERVAL_MS });
+      expect(
+        rows.map((row) => row.sandboxGroupId),
+        kind,
+      ).not.toContain(fixture.sandboxGroupId);
+      expect((await checkpointNow(fixture, provider)).status, kind).toBe("skipped");
+      expect(provider.snapshots(), kind).toBe(0);
+    }
+  }, 120_000);
+
   test("a box held by an awaited background command is checkpointed by the reaper", async () => {
     const fixture = await heldBoxFixture();
     const provider = modalProvider();

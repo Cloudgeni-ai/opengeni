@@ -18,6 +18,7 @@ setDefaultTimeout(180_000);
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 const db = await import("../src");
+const { enqueueSessionTurnForTest } = await import("../src/session-turn-fixtures");
 const { encryptEnvironmentValue } = await import("../src/environment-crypto");
 const { rawRows, setSubjectRlsContext, withRlsContext } = await import("../src/database");
 const { connectSubscriptionCoreConnection } = await import("../src/subscription-core/connections");
@@ -131,7 +132,7 @@ async function accept(
       ? { subjectId: org.subjectId }
       : { subjectId: "service:xai-acceptance", initiatingHumanSubjectId: null },
     () =>
-      db.enqueueSessionTurn(client!.db, {
+      enqueueSessionTurnForTest(client!.db, {
         accountId: org.accountId,
         workspaceId,
         sessionId,
@@ -196,8 +197,13 @@ describe.skipIf(!realDb)("SuperGrok on the shared core's writers (M4 X2b)", () =
     expect(role).toEqual({ currentUser: "opengeni_app", superuser: false, bypassRls: false });
   });
 
-  test("production registers Claude, Codex and SuperGrok", () => {
-    expect(realRegistry.subscriptionCoreProviderIds()).toEqual(["claude", "codex", "xai"]);
+  test("production registers Antigravity, Claude, Codex and SuperGrok", () => {
+    expect(realRegistry.subscriptionCoreProviderIds()).toEqual([
+      "antigravity",
+      "claude",
+      "codex",
+      "xai",
+    ]);
   });
 
   test("acceptance writes xai's v1 carrier default, never live state", () => {

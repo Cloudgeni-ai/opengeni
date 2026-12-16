@@ -20,9 +20,17 @@ export type RecoveredReply = {
 
 /** Opt-in only for a caller that can safely resend the SAME delivery. Listen
  * before publishing so a responder reconnect cannot strand an outstanding
- * request until its operation deadline. One inbox and deadline survive resends;
- * neither receipt recovery nor transport reconnect grants another execution.
- * `headers` go with every copy. */
+ * request until its operation deadline. One listener and deadline survive
+ * resends; neither receipt recovery nor transport reconnect grants another
+ * execution. `headers` go with every copy.
+ *
+ * Every copy carries its own reply subject under that one listener. A
+ * responder may answer each request delivered to it exactly once (a NATS
+ * response permission), and the server counts every delivery of a reply
+ * subject against that allowance, so two copies of one reply subject on the
+ * same responder connection would leave it no answer at all. With distinct
+ * subjects each delivery has its own answer, and whichever arrives first
+ * settles the request. */
 export async function recoveringRequest(
   connection: NatsConnection,
   subject: string,
@@ -54,12 +62,13 @@ export async function recoveringRequest(
         );
       };
       const inbox = createInbox();
+      let copies = 0;
       const send = () => {
         if (settled) return;
         resent ||= published;
         try {
           connection.publish(subject, payload, {
-            reply: inbox,
+            reply: `${inbox}.${++copies}`,
             ...(sent ? { headers: sent } : {}),
           });
           published = true;
@@ -74,7 +83,7 @@ export async function recoveringRequest(
         );
       };
       watch(
-        connection.subscribe(inbox, {
+        connection.subscribe(`${inbox}.*`, {
           callback: (error, message) => {
             if (error) return fail(error);
             if (message.data.length === 0 && message.headers?.code === 503) {

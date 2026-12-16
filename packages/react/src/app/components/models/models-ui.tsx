@@ -195,7 +195,7 @@ export function ModelsFormPage({
 
 /**
  * Who pays, in one or two words, for the muted part of a model control:
- * "GPT-6.2 Astra" + "Codex". API-key models name their provider.
+ * "GPT-6.3 Astra" + "Codex". API-key models name their provider.
  */
 export function payerShortLabel(row: { billingClass: string; providerLabel: string }): string {
   switch (row.billingClass) {
@@ -205,6 +205,8 @@ export function payerShortLabel(row: { billingClass: string; providerLabel: stri
       return "Claude";
     case "supergrok_subscription":
       return "SuperGrok";
+    case "antigravity_subscription":
+      return "Antigravity";
     case "opengeni_credits":
       return "Opengeni credits";
     case "byok":
@@ -224,6 +226,8 @@ export function payerLabel(billingClass: string, fallback?: string): string {
       return "Claude plan";
     case "supergrok_subscription":
       return "SuperGrok plan";
+    case "antigravity_subscription":
+      return "Google Antigravity plan";
     case "opengeni_credits":
       return "Opengeni credits";
     case "byok":

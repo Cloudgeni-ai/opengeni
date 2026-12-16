@@ -35,12 +35,20 @@ use tokio::{
 const BROWSERD_BINARY_ENV: &str = "OPENGENI_BROWSERD_BINARY";
 const LIGHTPANDA_BINARY_ENV: &str = "OPENGENI_BROWSERD_LIGHTPANDA_BINARY";
 const COMPUTER_NATIVE_BINARY_ENV: &str = "OPENGENI_BROWSERD_COMPUTER_NATIVE_BINARY";
+/// The pasta browserd runs managed Linux browsers in their own network
+/// namespace through (`packages/browserd/src/browser-network-isolation.ts`).
+const PASTA_BINARY_ENV: &str = "OPENGENI_BROWSERD_PASTA_BINARY";
 const COMPUTER_BACKEND_ENV: &str = "OPENGENI_BROWSERD_COMPUTER_BACKEND";
+/// The holder a controller names on the attached-browser bridge
+/// (`packages/browserd/src/attached-bridge.ts`).
+const BRIDGE_HOLDER_ENV: &str = "OPENGENI_BROWSERD_BRIDGE_HOLDER";
 /// Helper file names. People see them as process names (Activity Monitor, Task
 /// Manager), so they carry no product name: an app that runs this agent under its
 /// own name shows only that name.
 pub(crate) const BROWSERD_FILE: &str = "browserd";
 pub(crate) const COMPUTER_NATIVE_FILE: &str = "computer-native";
+/// passt chooses its mode by its file name, which must contain "pasta".
+pub(crate) const PASTA_FILE: &str = "pasta";
 /// The names installer layouts and earlier releases put beside the agent.
 const LEGACY_BROWSERD_FILE: &str = "opengeni-browserd";
 const LEGACY_COMPUTER_NATIVE_FILE: &str = "opengeni-computer-native";
@@ -97,6 +105,26 @@ struct Sidecar {
     exit_reported: bool,
     /// The controller's own process group (it is spawned as its leader).
     process_group: Option<u32>,
+    /// Releases what the controller held of attached browsers once it is gone.
+    _bridge_holder: BridgeHolder,
+}
+
+/// The name a controller holds attached-browser debugger attachments under
+/// (see `BrowserBridgeInventory::release_debugger_holder`). Dropped with its
+/// controller, however that controller ends, after its process was waited
+/// for or abandoned.
+#[derive(Debug)]
+struct BridgeHolder {
+    id: String,
+    inventory: Option<crate::browser_bridge::BrowserBridgeInventory>,
+}
+
+impl Drop for BridgeHolder {
+    fn drop(&mut self) {
+        if let Some(inventory) = &self.inventory {
+            inventory.release_debugger_holder(&self.id);
+        }
+    }
 }
 
 impl Sidecar {
@@ -478,6 +506,7 @@ impl BrowserSidecarManager {
         retiring.len()
     }
 
+    #[allow(clippy::too_many_lines)] // one spawn with its environment, readiness and diagnostics
     async fn start(
         &self,
         scope_id: &str,
@@ -497,6 +526,10 @@ impl BrowserSidecarManager {
         write_scope_record(&authority_dir, scope_id, scope_generation, allowed_origins)?;
 
         let binary = self.browserd().await?;
+        let bridge_holder = BridgeHolder {
+            id: uuid::Uuid::new_v4().to_string(),
+            inventory: self.attached.get().cloned(),
+        };
         let mut command = Command::new(&binary);
         command
             .kill_on_drop(true)
@@ -514,7 +547,8 @@ impl BrowserSidecarManager {
             )
             // The attached bridge resolves its authority from the same exact
             // config directory as the parent agent, including custom/XDG roots.
-            .env("OPENGENI_CONFIG_DIR", &self.config_dir);
+            .env("OPENGENI_CONFIG_DIR", &self.config_dir)
+            .env(BRIDGE_HOLDER_ENV, &bridge_holder.id);
         #[cfg(unix)]
         // Keep terminal Ctrl-C/SIGHUP propagation from racing the manager's
         // single cooperative shutdown signal. Without a private process group,
@@ -589,6 +623,7 @@ impl BrowserSidecarManager {
             pending_update: None,
             exit_reported: false,
             process_group,
+            _bridge_holder: bridge_holder,
         })
     }
 }
@@ -615,6 +650,7 @@ fn configure_companion_binaries(command: &mut Command, browserd_binary: &Path) {
             COMPUTER_NATIVE_BINARY_ENV,
             &[COMPUTER_NATIVE_FILE, LEGACY_COMPUTER_NATIVE_FILE][..],
         ),
+        (PASTA_BINARY_ENV, &[PASTA_FILE][..]),
     ] {
         // Explicit operator overrides remain authoritative. Release and local
         // app bundles need no configuration: companions installed beside
@@ -2432,7 +2468,11 @@ mod tests {
         let mut command = Command::new(&binary);
         configure_companion_binaries(&mut command, &binary);
         let environment = command.as_std().get_envs().collect::<HashMap<_, _>>();
-        for (key, name) in [(COMPUTER_NATIVE_BINARY_ENV, COMPUTER_NATIVE_FILE)] {
+        let mut expected_companions = vec![(COMPUTER_NATIVE_BINARY_ENV, COMPUTER_NATIVE_FILE)];
+        if cfg!(opengeni_embedded_pasta) {
+            expected_companions.push((PASTA_BINARY_ENV, PASTA_FILE));
+        }
+        for (key, name) in expected_companions {
             let expected = runtime.join(companion_name(name));
             assert_eq!(
                 environment
@@ -2636,7 +2676,8 @@ mod tests {
         let environment_capture = temporary.path().join("sidecar-environment");
         let lightpanda = temporary.path().join(companion_name("lightpanda"));
         let computer_native = temporary.path().join(companion_name(COMPUTER_NATIVE_FILE));
-        for companion in [&lightpanda, &computer_native] {
+        let pasta = temporary.path().join(companion_name(PASTA_FILE));
+        for companion in [&lightpanda, &computer_native, &pasta] {
             std::fs::write(companion, "companion").expect("write sidecar companion");
             std::fs::set_permissions(companion, std::fs::Permissions::from_mode(0o700))
                 .expect("make sidecar companion executable");
@@ -2646,7 +2687,7 @@ mod tests {
             format!(
                 concat!(
                     "#!/bin/sh\n",
-                    "printf '%s\\n%s\\n' \"$OPENGENI_BROWSERD_LIGHTPANDA_BINARY\" \"$OPENGENI_BROWSERD_COMPUTER_NATIVE_BINARY\" > '{capture}'\n",
+                    "printf '%s\\n%s\\n%s\\n' \"$OPENGENI_BROWSERD_LIGHTPANDA_BINARY\" \"$OPENGENI_BROWSERD_COMPUTER_NATIVE_BINARY\" \"$OPENGENI_BROWSERD_PASTA_BINARY\" > '{capture}'\n",
                     "printf '%s\\n' '{{\"service\":\"opengeni-browserd\",\"status\":\"ready\",",
                     "\"protocolVersion\":1,\"runtimeBuildId\":\"{build_id}\",\"computer\":true,\"hostname\":\"127.0.0.1\",\"port\":{port}}}'\n",
                     "exec sleep 30\n",
@@ -2676,7 +2717,7 @@ mod tests {
                 .lines()
                 .map(PathBuf::from)
                 .collect::<Vec<_>>(),
-            [lightpanda, computer_native],
+            [lightpanda, computer_native, pasta],
         );
         let replay = manager
             .ensure(&request)

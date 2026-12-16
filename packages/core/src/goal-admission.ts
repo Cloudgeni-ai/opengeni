@@ -1,11 +1,14 @@
 import {
+  canonicalizeConfiguredModelId,
   isModelAvailableForNewSelection,
   policyChargesCreditsForModel,
+  policyPredecessorIdsForModel,
   policyProviderIdForModel,
   resolveModelProvider,
   runnableLatencyModesForModel,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
+  withAntigravitySubscriptionCatalogProvider,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -35,7 +38,7 @@ export function goalContinuationModelDecision(input: {
   codexCompactionMode?: Session["codexCompactionMode"];
   latencyMode?: Session["latencyMode"];
 }): { model: string; blocked: string | null; pausedReason?: GoalAdmissionPausedReason } {
-  const catalogSettings = input.settings.supergrokSubscriptionEnabled
+  const subscriptionSettings = input.settings.supergrokSubscriptionEnabled
     ? withXaiSubscriptionCatalogProvider(
         input.settings.codexSubscriptionEnabled
           ? withCodexCatalogProvider(input.settings)
@@ -45,14 +48,20 @@ export function goalContinuationModelDecision(input: {
       ? withCodexCatalogProvider(input.settings)
       : input.settings;
   const model = input.inheritedModel;
-  if (!resolveModelProvider(catalogSettings, model)) {
+  const catalogSettings = model.startsWith("antigravity/")
+    ? withAntigravitySubscriptionCatalogProvider(subscriptionSettings, [model])
+    : subscriptionSettings;
+  // A redirected (alias) id is checked as the model it now runs on, as turn
+  // execution resolves it; the saved id is returned unchanged.
+  const productModelId = canonicalizeConfiguredModelId(catalogSettings, model);
+  if (!resolveModelProvider(catalogSettings, productModelId)) {
     return {
       model,
       blocked: "The selected model is unavailable. Choose an available model before resuming.",
       pausedReason: "model_unavailable",
     };
   }
-  if (!isModelAvailableForNewSelection(catalogSettings, model)) {
+  if (!isModelAvailableForNewSelection(catalogSettings, productModelId)) {
     return {
       model,
       blocked: "The selected model has been retired. Choose an available model before resuming.",
@@ -63,9 +72,10 @@ export function goalContinuationModelDecision(input: {
     input.workspaceModelPolicy === null
       ? null
       : evaluateWorkspaceModelPolicy(input.workspaceModelPolicy, {
-          providerId: policyProviderIdForModel(catalogSettings, model),
-          modelId: model,
-          chargesCredits: policyChargesCreditsForModel(catalogSettings, model),
+          providerId: policyProviderIdForModel(catalogSettings, productModelId),
+          modelId: productModelId,
+          chargesCredits: policyChargesCreditsForModel(catalogSettings, productModelId),
+          predecessorModelIds: () => policyPredecessorIdsForModel(catalogSettings, productModelId),
         });
   if (policyVerdict && !policyVerdict.allowed) {
     return {
@@ -78,7 +88,9 @@ export function goalContinuationModelDecision(input: {
     };
   }
   if (
-    !runnableLatencyModesForModel(catalogSettings, model).includes(input.latencyMode ?? "standard")
+    !runnableLatencyModesForModel(catalogSettings, productModelId).includes(
+      input.latencyMode ?? "standard",
+    )
   ) {
     return {
       model,
@@ -130,6 +142,11 @@ export async function goalRunBudgetBlocked(
   const blocks: Record<NonNullable<typeof denial>, GoalAdmissionBlock> = {
     // Reversing the decision restores work; the goal waits for a person's Resume.
     account_denied: { pausedReason: "usage_policy", message: ACCOUNT_DENIED_MESSAGE },
+    subscription_unavailable: {
+      pausedReason: "model_unavailable",
+      message:
+        "Your Antigravity subscription cannot serve this model here. Reconnect it or choose another model.",
+    },
     subscription_api_unavailable: {
       pausedReason: "model_unavailable",
       message: SUBSCRIPTION_API_UNAVAILABLE_MESSAGE,

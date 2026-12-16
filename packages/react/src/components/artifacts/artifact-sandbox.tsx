@@ -18,10 +18,16 @@ import {
 import type { SiteViewer } from "@opengeni/sdk";
 
 import { cn } from "../../lib/cn";
+import { useDeviceOnline } from "../../lib/use-calm-service-failure";
 import { useWindowLayerOpen } from "../../lib/window-layer";
 import { PortalContainerProvider, usePortalContainer } from "../../ui/portal-container";
 import { PreviewLoading } from "../preview-loading";
-import { ArtifactBadge, ArtifactButton, useArtifactLabels } from "./artifact-chrome";
+import {
+  ArtifactBadge,
+  ArtifactButton,
+  siteLiveStateText,
+  useArtifactLabels,
+} from "./artifact-chrome";
 import {
   PublishedHtmlArtifactFrame,
   type PublishedHtmlArtifactToolBridge,
@@ -494,6 +500,7 @@ function LiveStateBeside({
   status: SiteLiveState;
   labels: ReturnType<typeof useArtifactLabels>;
 }) {
+  const online = useDeviceOnline();
   const busy = status === "updating" || status === "reconnecting";
   return (
     <span
@@ -518,9 +525,7 @@ function LiveStateBeside({
                 : "bg-status-waiting ring-4 ring-status-waiting/15",
             )}
           />
-          <span className="max-sm:sr-only">
-            {status === "updating" ? labels.liveUpdating : labels.liveReconnecting}
-          </span>
+          <span className="max-sm:sr-only">{siteLiveStateText(labels, status, online)}</span>
         </>
       ) : null}
     </span>
@@ -539,12 +544,8 @@ function LiveLabel({
   status: SiteLiveState | undefined;
   labels: ReturnType<typeof useArtifactLabels>;
 }) {
-  const text =
-    status === "updating"
-      ? labels.liveUpdating
-      : status === "reconnecting"
-        ? labels.liveReconnecting
-        : labels.live;
+  const online = useDeviceOnline();
+  const text = siteLiveStateText(labels, status, online);
   return (
     <span
       className={cn(

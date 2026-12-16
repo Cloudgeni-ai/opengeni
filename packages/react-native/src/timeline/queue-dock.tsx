@@ -1,12 +1,13 @@
-import type { ComposerDraft, ResourceRef, SessionTurn } from "@opengeni/sdk";
+import type { ResourceRef, SessionTurn } from "@opengeni/sdk";
 import {
   isStoredImage,
+  useSteerAllQueued,
   useStoredFiles,
+  type ComposerState,
   type StoredFileSource,
   type useTurnQueue,
 } from "@opengeni/react/session";
 import {
-  isAuthoritativeQueuedTurn,
   QUEUE_ITEM_CONTENT_UNAVAILABLE,
   QUEUE_REPLACE_DRAFT_COPY,
   queueItemContent,
@@ -14,7 +15,7 @@ import {
   queueNeighborAnchors,
 } from "@opengeni/react/queue-presentation-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
@@ -37,12 +38,10 @@ import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "./touch-ta
 type TurnQueue = ReturnType<typeof useTurnQueue>;
 
 /** The composer surface the dock checks prompts out into. */
-export interface QueueDockComposer {
-  draftRevision: number;
-  hasDraftContent: () => boolean;
-  applyDraft: (draft: ComposerDraft) => void;
-  draftPersistence?: "durable" | "disabled" | undefined;
-}
+export type QueueDockComposer = Pick<
+  ComposerState,
+  "draftRevision" | "hasDraftContent" | "applyDraft" | "draftPersistence" | "optimisticMessages"
+>;
 
 export function QueueDock({
   queue,
@@ -71,10 +70,9 @@ export function QueueDock({
   const [open, setOpen] = useState(true);
   const t = useOpenGeniText();
   const [replaceDraftFor, setReplaceDraftFor] = useState<string | null>(null);
-  const turns = useMemo(
-    () => queue.queue.filter((turn) => isAuthoritativeQueuedTurn(turn, queue.mutationFor)),
-    [queue.mutationFor, queue.queue],
-  );
+  const steerAll = useSteerAllQueued(queue, composer?.optimisticMessages, !singleSend);
+  const { queuedTurns: turns, placingMessages, count } = steerAll;
+  const queuedCount = turns.length + placingMessages.length;
   // A failed queue action stays visible until tapped, whether or not prompts
   // are queued (a Steer is never a queue row).
   const mutationError = queue.mutationError ? (
@@ -88,7 +86,7 @@ export function QueueDock({
       </Text>
     </Pressable>
   ) : null;
-  if (turns.length === 0) {
+  if (queuedCount === 0) {
     if (!mutationError) {
       return leading ? <View style={{ flexDirection: "row" }}>{leading}</View> : null;
     }
@@ -99,12 +97,14 @@ export function QueueDock({
       </View>
     );
   }
-  const first = turns[0]!;
   // The compact signal chip text (goal, agents and the queue share one row).
   const small = { ...fontStyle(theme, 500), fontSize: 13, color: c.fg };
-  const canEdit = composer !== undefined && composer.draftPersistence !== "disabled";
+  const canEdit =
+    composer !== undefined &&
+    composer.draftPersistence !== "disabled" &&
+    composer.draftPersistence !== "local";
   const checkout = async (turnId: string, replaceDraft: boolean) => {
-    if (!composer) return;
+    if (!canEdit) return;
     const draft = await queue.editTurn(turnId, {
       expectedDraftRevision: composer.draftRevision,
       replaceDraft,
@@ -115,7 +115,7 @@ export function QueueDock({
     }
   };
   const edit = (turn: SessionTurn) => {
-    if (!composer) return;
+    if (!canEdit) return;
     if (composer.hasDraftContent()) setReplaceDraftFor(turn.id);
     else void checkout(turn.id, false);
   };
@@ -135,7 +135,7 @@ export function QueueDock({
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: open }}
-            accessibilityLabel={t("counts.queuedPrompts", { count: turns.length })}
+            accessibilityLabel={t("counts.queuedPrompts", { count: queuedCount })}
             onPress={() => setOpen((value) => !value)}
             hitSlop={{ top: 7, bottom: 7 }}
             style={{
@@ -148,7 +148,7 @@ export function QueueDock({
             }}
           >
             <Icon scaleWithText name="list-ordered" size={13} color={c["fg-muted"]} />
-            <Text style={small}>{t("sessionChrome.queuedCount", { count: turns.length })}</Text>
+            <Text style={small}>{t("sessionChrome.queuedCount", { count: queuedCount })}</Text>
           </Pressable>
           {singleSend ? (
             <View style={{ width: 4 }} />
@@ -157,9 +157,17 @@ export function QueueDock({
               <View style={{ width: 1, height: 14, backgroundColor: c.border }} />
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={m.steerFirstQueued}
-                disabled={queue.mutating || queue.mutationFor(first.id) !== null}
-                onPress={() => void queue.steerTurn(first.id)}
+                accessibilityLabel={
+                  count > 1
+                    ? t("sessionChrome.steerAllQueuedMessages", { count })
+                    : t("sessionChrome.steerLatestQueuedMessage")
+                }
+                accessibilityHint={t(
+                  count > 1 ? "sessionChrome.steerAllTip" : "sessionChrome.steerTip",
+                )}
+                accessibilityState={{ disabled: steerAll.disabled, busy: steerAll.pending }}
+                disabled={steerAll.disabled}
+                onPress={steerAll.steer}
                 hitSlop={{ top: 7, bottom: 7 }}
                 style={{
                   flexDirection: "row",
@@ -170,8 +178,14 @@ export function QueueDock({
                   paddingRight: 10,
                 }}
               >
-                <Icon scaleWithText name="corner-down-right" size={13} color={c["fg-muted"]} />
-                <Text style={small}>{m.steer}</Text>
+                {steerAll.pending ? (
+                  <ActivityIndicator size="small" color={c["fg-muted"]} />
+                ) : (
+                  <Icon scaleWithText name="corner-down-right" size={13} color={c["fg-muted"]} />
+                )}
+                <Text style={small}>
+                  {count > 1 ? t("sessionChrome.steerCount", { count }) : m.steer}
+                </Text>
               </Pressable>
             </>
           )}
@@ -310,7 +324,7 @@ export function QueueDock({
                 {fileSource && turn.resources.length > 0 ? (
                   <QueuedTurnFiles source={fileSource} resources={turn.resources} />
                 ) : null}
-                {replaceDraftFor === turn.id ? (
+                {canEdit && replaceDraftFor === turn.id ? (
                   <View
                     style={{
                       gap: 4,
@@ -357,6 +371,25 @@ export function QueueDock({
               </View>
             );
           })}
+          {placingMessages.map((message) => (
+            <View
+              key={message.clientEventId}
+              style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 6 }}
+            >
+              <ActivityIndicator size="small" color={c["fg-muted"]} />
+              <Text
+                numberOfLines={1}
+                style={{
+                  ...fontStyle(theme),
+                  flex: 1,
+                  fontSize: theme.size.xs,
+                  color: c["fg-muted"],
+                }}
+              >
+                {message.text.trim() || t("sessionChrome.placingInQueue")}
+              </Text>
+            </View>
+          ))}
         </View>
       ) : null}
       {mutationError}

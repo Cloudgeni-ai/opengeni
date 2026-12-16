@@ -121,9 +121,16 @@ import {
 import {
   copySubscriptionAuthorityCompatInTransaction,
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
+  subscriptionAuthorityV2OrEmpty,
 } from "./subscription-core-acceptance-authority";
+import { insertSessionTurn } from "./session-turn-creation";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "./user-resource-authority";
+import {
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_TARGET_METADATA_KEY,
+  turnAdditionTargetInTransaction,
+} from "./turn-additions";
 
 type SessionEventInsertWithPayload = typeof schema.sessionEvents.$inferInsert & {
   payload: unknown;
@@ -221,17 +228,20 @@ export type SteerQueueCommandResult = QueueCommandResult & {
  * How a person's prompt asks to be delivered. `steer_or_send` is resolved to
  * `steer` or `send` inside the prompt transaction (see
  * `submitHumanPromptInTransaction`); only the resolved one is recorded.
+ * `add_or_send` is always a Send, marked for the running turn when that turn
+ * may read it (`turn-additions.ts`).
  */
-export type HumanPromptDelivery = "send" | "steer" | "steer_or_send";
+export type HumanPromptDelivery = "send" | "steer" | "steer_or_send" | "add_or_send";
 
 /**
  * The receipt action of a prompt. `steer_or_send` may steer, so it shares the
  * Steer action; its request hash keeps it distinct from a plain Steer.
+ * `add_or_send` never steers: it is a Send.
  */
 export function humanPromptCommandAction(
   delivery: HumanPromptDelivery,
 ): "prompt.send" | "prompt.steer" {
-  return delivery === "send" ? "prompt.send" : "prompt.steer";
+  return delivery === "send" || delivery === "add_or_send" ? "prompt.send" : "prompt.steer";
 }
 
 export type SubmitHumanPromptResult = {
@@ -390,7 +400,7 @@ async function loadSubmittedHumanPromptReplay(
       input.receipt.result.routing === "queued_for_execution" ||
       input.receipt.result.routing === "accepted_for_steering"
         ? input.receipt.result.routing
-        : input.delivery !== "send"
+        : input.delivery === "steer" || input.delivery === "steer_or_send"
           ? "accepted_for_steering"
           : // Pre-routing receipts cannot reconstruct admission-time activity
             // or Pause truth. Queue is the only conservative placement; a
@@ -1283,6 +1293,105 @@ function draftAnnotationsFromTurn(value: unknown): DraftTimelineAnnotation[] {
   }));
 }
 
+/**
+ * Put a person's own queued prompts back in their composer for this chat, as
+ * a Stop does: each prompt's text follows what the composer already holds,
+ * separated by a blank line, with its annotations and resources. An empty
+ * composer that receives one prompt keeps the settings it was sent with,
+ * exactly like queue Edit. The caller holds the canonical session and turn
+ * locks, runs inside the person's own RLS subject (drafts are per person),
+ * withdraws the turns and records the queue events.
+ */
+export async function restoreQueuedPromptsToDraftInTransaction(
+  db: SessionActivityDatabase,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    subjectId: string;
+    /** In queue order. */
+    turns: Array<
+      Pick<
+        QueuedTurnRow,
+        "prompt" | "annotations" | "resources" | "model" | "reasoningEffort" | "latencyMode"
+      >
+    >;
+  },
+): Promise<ComposerDraftRow | null> {
+  if (input.turns.length === 0) return null;
+  const existing = await getComposerDraftInTransaction(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    subjectId: input.subjectId,
+    lock: true,
+  });
+  const existingAnnotations = existing ? DraftTimelineAnnotations.parse(existing.annotations) : [];
+  const text = [existing?.text ?? "", ...input.turns.map((turn) => turn.prompt)]
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
+  const annotations = [
+    ...existingAnnotations,
+    ...input.turns.flatMap((turn) => draftAnnotationsFromTurn(turn.annotations)),
+  ];
+  const resources = withCanonicalResourceMountPaths([
+    ...(existing?.resources ?? []),
+    ...input.turns.flatMap((turn) => turn.resources),
+  ]);
+  const [first] = input.turns;
+  const takesPromptSettings = input.turns.length === 1 && (!existing || !draftIsNonEmpty(existing));
+  const settings =
+    existing && !takesPromptSettings
+      ? {}
+      : {
+          model: first!.model,
+          reasoningEffort: first!.reasoningEffort,
+          latencyMode: first!.latencyMode,
+          // One prompt keeps the settings it was sent with; several follow the chat.
+          policyFollowsSession: !takesPromptSettings,
+        };
+  const now = new Date();
+  const [draft] = existing
+    ? await db
+        .update(schema.composerDrafts)
+        .set({
+          revision: existing.revision + 1,
+          text,
+          annotations,
+          resources,
+          ...settings,
+          updatedAt: now,
+        })
+        .where(eq(schema.composerDrafts.id, existing.id))
+        .returning()
+    : await db
+        .insert(schema.composerDrafts)
+        .values({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          subjectId: input.subjectId,
+          revision: 1,
+          text,
+          annotations,
+          resources,
+          tools: [],
+          toolsProvided: false,
+          model: first!.model,
+          reasoningEffort: first!.reasoningEffort,
+          latencyMode: first!.latencyMode,
+          policyFollowsSession: !takesPromptSettings,
+          updatedAt: now,
+        })
+        .returning();
+  if (!draft) throw new Error("Stop did not persist the composer draft");
+  await notifyActorDraftChanged(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    sessionId: input.sessionId,
+  });
+  return draft;
+}
+
 function withCanonicalResourceMountPaths(resources: readonly unknown[]): unknown[] {
   const seen = new Set<string>();
   const canonical: unknown[] = [];
@@ -2166,9 +2275,12 @@ export async function steerQueuedTurnInTransaction(
   for (const row of steered) {
     // A repeated Steer (for example "Send now" on a deferred one) replaces the
     // earlier deferral facts instead of accumulating them.
+    // A message marked to be added to a running turn becomes a real Steer:
+    // it no longer belongs to that turn.
     const {
       deferredUntilCompaction: _previousCompactionDeferral,
       deferredUntilModelStep: _previousModelStepDeferral,
+      [TURN_ADDITION_TARGET_METADATA_KEY]: _previousAdditionTarget,
       ...rowMetadata
     } = row.metadata;
     await db
@@ -2774,21 +2886,25 @@ export async function submitHumanPromptInTransaction(
       sessionId: input.sessionId,
       sources: ["user", "api"],
     }));
-  const effectiveDelivery: "send" | "steer" = waitsForMachineOwner
-    ? "send"
-    : input.delivery === "steer_or_send"
-      ? steerOrSendCanSteer && (session.activeTurnId !== null || steersStartingTurn)
-        ? "steer"
-        : "send"
-      : input.delivery === "send" &&
-          (input.actor.type === "human" || input.actor.type === "operator") &&
-          !isQueueEditSubmission &&
-          before.state === "active" &&
-          sendTakesOverActiveWait(session.status) &&
-          !session.admissionBlock &&
-          session.activeTurnId !== null
-        ? "steer"
-        : input.delivery;
+  // `add_or_send` is a Send that never takes over a wait: the running turn
+  // keeps its approvals and questions, and reads the message at its next
+  // model step when it may (marked below), or the message runs after it.
+  const effectiveDelivery: "send" | "steer" =
+    waitsForMachineOwner || input.delivery === "add_or_send"
+      ? "send"
+      : input.delivery === "steer_or_send"
+        ? steerOrSendCanSteer && (session.activeTurnId !== null || steersStartingTurn)
+          ? "steer"
+          : "send"
+        : input.delivery === "send" &&
+            (input.actor.type === "human" || input.actor.type === "operator") &&
+            !isQueueEditSubmission &&
+            before.state === "active" &&
+            sendTakesOverActiveWait(session.status) &&
+            !session.admissionBlock &&
+            session.activeTurnId !== null
+          ? "steer"
+          : input.delivery;
   const resumed =
     effectiveDelivery === "send"
       ? {
@@ -3011,22 +3127,26 @@ export async function submitHumanPromptInTransaction(
   // other actor (service, operator, API key) freezes none. NULL until the
   // account's Codex cutover is enabled. Reads the cutover row on every
   // non-edit prompt (one indexed lookup).
-  const subscriptionAuthority = inheritedSourceTurn
-    ? (inheritedSourceTurn.subscriptionAuthority ?? null)
-    : input.actor.type === "agent_attempt"
-      ? await receiverSubscriptionAuthorityV2InTransaction(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          causalHumanSubjectId: acceptedInitiatingHumanSubjectId,
-        })
-      : await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          acceptingSubjectId:
-            input.actor.type === "human" ? acceptedInitiatingHumanSubjectId : null,
-        });
+  // A source accepted before v2 authority existed, like any acceptance that
+  // froze none, carries the empty value (shared capacity only).
+  const subscriptionAuthority = subscriptionAuthorityV2OrEmpty(
+    inheritedSourceTurn
+      ? inheritedSourceTurn.subscriptionAuthority
+      : input.actor.type === "agent_attempt"
+        ? await receiverSubscriptionAuthorityV2InTransaction(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            causalHumanSubjectId: acceptedInitiatingHumanSubjectId,
+          })
+        : await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            acceptingSubjectId:
+              input.actor.type === "human" ? acceptedInitiatingHumanSubjectId : null,
+          }),
+  );
   await input.beforeFreshPromptCommit?.(db, {
     claudeProviderAccountAuthoritySnapshot,
     ...(inheritedSourceTurn
@@ -3146,75 +3266,67 @@ export async function submitHumanPromptInTransaction(
         cause: { kind: "human_prompt", turnId },
         now,
       });
-  const [turn] = await db
-    .insert(schema.sessionTurns)
-    .values(
-      withLosslessContentWriteVersion(
-        {
-          id: turnId,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          triggerEventId: acceptedEventId,
-          temporalWorkflowId: workflowId,
-          status: "queued",
-          source: input.source,
-          // An edit resubmits the same logical message: keep where it entered.
-          surface: sessionTurnSurfaceOrNull(editedSourceTurn?.surface) ?? input.surface ?? null,
-          billingOrigin: input.billingOrigin ?? null,
-          promptRouting: routing,
-          position: effectiveDelivery === "steer" ? 0 : existingQueued.length + 1,
-          prompt: input.text,
-          annotations,
-          modelContext: effectiveModelContext,
-          resources: input.resources,
-          tools: [],
-          toolsProvided: false,
-          model: input.turnExecutionPolicy?.productModelId ?? input.model ?? session.model,
-          reasoningEffort:
-            input.turnExecutionPolicy?.reasoningEffort ??
-            input.reasoningEffort ??
-            (session.reasoningEffort as ReasoningEffort),
-          latencyMode:
-            input.turnExecutionPolicy?.latencyMode ??
-            input.latencyMode ??
-            (session.latencyMode as LatencyMode),
-          sandboxBackend: session.sandboxBackend,
-          metadata: input.turnExecutionPolicy
-            ? metadataWithTurnExecutionPolicyV1(
-                acceptedTurnMetadata ?? {},
-                input.turnExecutionPolicy,
-              )
-            : (acceptedTurnMetadata ?? {}),
-          // An edit names the exact withdrawn turn it copies, so the database
-          // resolves the same source for accepted authority (0716).
-          lineage: inheritedSourceTurn
-            ? { actor: input.actor.type, editedFromTurnId: inheritedSourceTurn.id }
-            : { actor: input.actor.type },
-          ...initiatorColumns(frozenInitiator),
-          initiatingHumanSubjectId: acceptedInitiatingHumanSubjectId,
-          personalConnectionDelegations: inheritedSourceTurn
-            ? inheritedSourceTurn.personalConnectionDelegations
-            : (input.personalConnectionDelegations ?? []),
-          mcpAccountBindings: acceptedAccounts.bindings,
-          connectionAccountIntent: inheritedSourceTurn
-            ? parseConnectionAccountIntent(inheritedSourceTurn.connectionAccountIntent)
-            : parseConnectionAccountIntent(input.connectionAccountIntent),
-          xaiProviderAccountAuthoritySnapshot,
-          claudeProviderAccountAuthoritySnapshot,
-          subscriptionAuthority,
-          createdAt: now,
-          updatedAt: now,
-        },
-        "prompt",
-        "promptCodecVersion",
-      ),
-    )
-    .returning();
-  if (!turn) throw new SessionControlInvariantError("Prompt turn was not inserted");
-  await copySubscriptionAuthorityCompatInTransaction(db, [
-    { kind: "session_turn", workspaceId: input.workspaceId, id: turn.id },
-  ]);
+  const turn = await insertSessionTurn(db, {
+    turn: {
+      id: turnId,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      triggerEventId: acceptedEventId,
+      temporalWorkflowId: workflowId,
+      status: "queued",
+      promptRouting: routing,
+      position: effectiveDelivery === "steer" ? 0 : existingQueued.length + 1,
+      prompt: input.text,
+      annotations,
+      modelContext: effectiveModelContext,
+      resources: input.resources,
+      tools: [],
+      toolsProvided: false,
+      model: input.turnExecutionPolicy?.productModelId ?? input.model ?? session.model,
+      reasoningEffort:
+        input.turnExecutionPolicy?.reasoningEffort ??
+        input.reasoningEffort ??
+        (session.reasoningEffort as ReasoningEffort),
+      latencyMode:
+        input.turnExecutionPolicy?.latencyMode ??
+        input.latencyMode ??
+        (session.latencyMode as LatencyMode),
+      sandboxBackend: session.sandboxBackend,
+      metadata: input.turnExecutionPolicy
+        ? metadataWithTurnExecutionPolicyV1(acceptedTurnMetadata ?? {}, input.turnExecutionPolicy)
+        : (acceptedTurnMetadata ?? {}),
+      // An edit names the exact withdrawn turn it copies, so the database
+      // resolves the same source for accepted authority (0716).
+      lineage: inheritedSourceTurn
+        ? { actor: input.actor.type, editedFromTurnId: inheritedSourceTurn.id }
+        : { actor: input.actor.type },
+      createdAt: now,
+      updatedAt: now,
+    },
+    origin: {
+      source: input.source,
+      // An edit resubmits the same logical message: keep where it entered.
+      surface: sessionTurnSurfaceOrNull(editedSourceTurn?.surface) ?? input.surface ?? null,
+      billingOrigin: input.billingOrigin ?? null,
+    },
+    authority: {
+      initiator: frozenInitiator,
+      initiatingHumanSubjectId: acceptedInitiatingHumanSubjectId,
+      personalConnectionDelegations: inheritedSourceTurn
+        ? inheritedSourceTurn.personalConnectionDelegations
+        : (input.personalConnectionDelegations ?? []),
+      mcpAccountBindings: acceptedAccounts.bindings,
+      connectionAccountIntent: inheritedSourceTurn
+        ? parseConnectionAccountIntent(inheritedSourceTurn.connectionAccountIntent)
+        : parseConnectionAccountIntent(input.connectionAccountIntent),
+      xaiProviderAccountAuthoritySnapshot,
+      claudeProviderAccountAuthoritySnapshot,
+      subscriptionAuthority,
+      executionContextTurnId: null,
+      scheduledTaskRunId: null,
+    },
+  });
   await input.captureTurnAuthority?.(db, turn.id);
   let committedTurn = turn;
   const personalResourceExpectedAuthorityEpoch =
@@ -3259,6 +3371,54 @@ export async function submitHumanPromptInTransaction(
       },
       occurredAt: now,
     });
+  }
+  // `add_or_send`: mark the carrier for the running turn when that turn may
+  // read it as its own sender's input. Decided under the session lock, after
+  // the carrier's own authority was captured, so it is compared with exactly
+  // what the running turn runs with. Unmarked, it is a plain queued Send.
+  const addToTurnId =
+    input.delivery === "add_or_send" &&
+    effectiveDelivery === "send" &&
+    routing === "queued_for_execution" &&
+    !waitsForMachineOwner &&
+    !isQueueEditSubmission &&
+    before.state === "active" &&
+    !session.admissionBlock &&
+    session.activeTurnId !== null
+      ? await turnAdditionTargetInTransaction(db as unknown as Database, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          activeTurnId: session.activeTurnId,
+          carrierId: turnId,
+          carriesCredentialUpdates:
+            (input.mcpCredentialUpdates?.length ?? 0) > 0 ||
+            input.personalResourceAttachment !== undefined,
+        })
+      : null;
+  if (addToTurnId) {
+    const [markedTurn] = await db
+      .update(schema.sessionTurns)
+      .set({
+        metadata: {
+          ...committedTurn.metadata,
+          delivery: TURN_ADDITION_DELIVERY,
+          [TURN_ADDITION_TARGET_METADATA_KEY]: addToTurnId,
+        },
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, input.workspaceId),
+          eq(schema.sessionTurns.sessionId, input.sessionId),
+          eq(schema.sessionTurns.id, turnId),
+        ),
+      )
+      .returning();
+    if (!markedTurn) {
+      throw new SessionControlInvariantError("Added prompt turn metadata was not updated");
+    }
+    committedTurn = markedTurn;
   }
   eventValues.push({
     accountId: input.accountId,

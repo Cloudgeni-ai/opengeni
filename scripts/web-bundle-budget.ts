@@ -55,13 +55,75 @@ export type PageGraph = Readonly<{
  * composer's microphone uses learned to reopen a silent microphone and move its
  * live transcript to the new input (about 8 KB raw, 1.6 KB gzip, on main's
  * 5.15 MB and 5.42 MB raw then).
+ * The first load and sign-in page were measured again on 8 Dec 2026, when
+ * meetings learned to keep images pinned to a moment: the image shapes in the
+ * recordings contract and the desktop app-shot route that sends a shortcut's
+ * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
+ * on main's 2.32 MB and 2.34 MB raw then.
+ * The two chat pages were measured again on 9 Dec 2026, when the Inbox became
+ * one calm list (#8722): its grouped rows and the Inbox settings moving to
+ * Preferences shift the entry-aware split, which adds one small shared chunk
+ * and about 4.5 KB raw (1.5 KB gzip) on main's 5.20 MB and 5.48 MB raw then.
+ * The question form's choice rows and secret field, which that split had put
+ * in a chunk every new chat loads, now stay with the form.
+ * The Console pages were measured again on 9 Dec 2026, when the shared list
+ * rows learned a desktop column header and page headers a sized ⋯ menu (calm
+ * management pages): about 2.5 KB raw (0.6 KB gzip) on main's 2.73 MB raw then.
+ * The two chat pages were measured again on 10 Dec 2026 for the calm
+ * workbench (chats side by side, the one-tool session panel,
+ * the calm chat header and the Details tool). It adds about 5.7 KB raw (0.9 KB
+ * gzip) to the first load and every page on it, and about 37-40 KB raw (14 KB
+ * gzip, 4 files) to the chat pages, the side pane and Details loading on
+ * demand.
+ * The two chat pages were measured again on 10 Dec 2026 for calm phones and
+ * instant pages (#8719): the pasted-text chip, the New Chat audience gates
+ * that decide when a paste may upload, the shared model picker and the
+ * tap-to-reveal reply actions add about 15-16 KB raw (8 KB gzip, 1 file) on
+ * main's 5.24 MB and 5.53 MB raw then.
+ * The two chat pages were measured again on 11 Dec 2026, when the chat header
+ * showed who can see a chat and its agent or model beside the title again
+ * (#8834): the visibility mark, the agent read and the composer's model mark
+ * add one small shared chunk and about 6 KB raw (2.2 KB gzip) on main's
+ * 5.29 MB and 5.58 MB raw then.
+ * The first load and sign-in page were measured again on 13 Dec 2026 (main
+ * plus #8895), when the chat header's controls became 44 px touch boxes on
+ * phones: their touch-only rules add about 2.4 KB of CSS to every page, on
+ * main's 2.35 MB and 2.37 MB raw then.
+ * The first load, sign-in page and Console pages were measured again on
+ * 13 Dec 2026, when update approvals learned to show what changes (#8909).
+ * The changes view's strings join the shared message catalog, and the line
+ * diff's row builder moves into the contracts text diff the Console already
+ * loads, so web and mobile share it; the new shared modules shift the
+ * entry-aware split. Against main then, that adds about 1 KB raw (0.4 KB less
+ * gzip) and one file to the first load and sign-in page, and about 6-7 KB raw
+ * (1.6-1.8 KB gzip) and three small files to each Console page. The Skill
+ * review code itself loads only with a chat.
+ * The two chat pages were measured again on 15 Dec 2026 (main plus #8971),
+ * when a tool refused for a missing card started asking for the card in the
+ * chat. A chat now carries the card checkout and its return, the step that
+ * continues the chat once the card is verified, the failed turn's Add a card
+ * and Retry, and the new refusal event in the timeline; the row itself and
+ * the dialog load on demand. That adds about 29 KB raw (10 KB gzip) and one
+ * small shared chunk on main's 5.33 MB and 5.62 MB raw then.
+ * The four Console pages that do not load the members and usage page were
+ * measured again on 16 Dec 2026, when the model picker's shared modules learned
+ * the Google Antigravity subscription (its name, payer text and Gemini mark).
+ * Against main then that adds about 0.8 KB gzip to each of them; the other
+ * pages stay inside their headroom.
+ * The first load, sign-in page and those four Console pages were measured
+ * again on 16 Dec 2026 (main plus #8975), when the composer learned to keep
+ * host model context frozen with a message through submission and every
+ * retry, including after a restart. Against main then that adds about 2.9 KB
+ * raw (0.9 KB gzip) to the first load and sign-in page and about 2.7 KB raw
+ * (0.8 KB gzip) to each of those Console pages, with no new files; the chat
+ * pages stay inside their headroom.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_301_840, gzip: 611_475, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_375_185, gzip: 634_041, files: 54 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_158_274, gzip: 1_516_418, files: 144 },
+    measured: { raw: 5_358_467, gzip: 1_584_721, files: 156 },
   },
   {
     name: "new chat in a workspace",
@@ -70,39 +132,41 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_432_883, gzip: 1_606_635, files: 162 },
+    measured: { raw: 5_647_126, gzip: 1_679_410, files: 176 },
   },
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_324_000, gzip: 620_381, files: 60 },
+    measured: { raw: 2_399_449, gzip: 643_945, files: 61 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_707_719, gzip: 751_153, files: 82 },
+    measured: { raw: 2_790_183, gzip: 776_419, files: 84 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_707_346, gzip: 751_042, files: 81 },
+    measured: { raw: 2_789_810, gzip: 776_306, files: 83 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_726_836, gzip: 757_936, files: 83 },
+    measured: { raw: 2_810_178, gzip: 783_393, files: 85 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_748_283, gzip: 765_862, files: 86 },
+    measured: { raw: 2_832_278, gzip: 791_657, files: 88 },
   },
   {
     name: "Console members or usage opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
     // 7 Dec 2026: the Billing page it embeds gained the shared PlanCard and
     // inline credit rows (#8603).
-    measured: { raw: 2_879_728, gzip: 812_250, files: 102 },
+    // 10 Dec 2026: main's later pages plus the shared management primitives'
+    // quiet icon button and detail-header inline actions (#8729).
+    measured: { raw: 2_932_423, gzip: 829_020, files: 108 },
   },
 ];
 

@@ -14,7 +14,8 @@ So a member without their own Linear connection sees the same Linear issues
 as everyone else, an app can use an API key without exposing it, and writes
 and rules run where the page can't skip them. Scheduled refreshes and inbound
 events stay with [data syncs](app-sync.md) and [app webhooks](app-webhooks.md);
-server code serves requests from the app's page.
+server code serves requests from the app's page, and a shared data sync can
+run it on a schedule ([Server code](app-sync.md#server-code)).
 
 Code: `packages/contracts/src/app-server.ts` (schemas, limits),
 `packages/db/src/app-server.ts`, `apps/api/src/app-server/` (service, run
@@ -108,6 +109,7 @@ installer publishes the code again.
 4. Inside, a setup module (evaluated before the app's modules) routes
    `console` and the global `fetch` to the request being served; a wrapper
    builds `env` for the request (`viewer`, `app`, `trigger`, `runId`,
+   `syncRunId` only for [syncs](app-sync.md) to deduplicate retries,
    `tools`, `data`, `fetch`) and answers with the logs so far at the
    deadline. These in-isolate limits are advisory, since the app's code runs
    in the same isolate: the gateway and the API read the result bounded.

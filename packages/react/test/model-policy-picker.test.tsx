@@ -135,6 +135,7 @@ describe("ModelPolicyPicker", () => {
           latencyMode="standard"
           connectModelsHref="/settings?section=models"
           claudeSubscriptionAvailable={claudeSubscriptionAvailable}
+          antigravitySubscriptionAvailable={claudeSubscriptionAvailable}
           onModelChange={() => {}}
           onEffortChange={() => {}}
           onLatencyModeChange={() => {}}
@@ -149,8 +150,46 @@ describe("ModelPolicyPicker", () => {
         ...(claudeSubscriptionAvailable ? ["billing-class-icon-claude_subscription"] : []),
         "billing-class-icon-supergrok_subscription",
       ]);
+      expect(marks.includes("billing-class-icon-antigravity_subscription")).toBe(
+        claudeSubscriptionAvailable,
+      );
     },
   );
+
+  test("selecting Gemini from the personal subscription keeps its full model id", async () => {
+    const id = "antigravity/gemini-3.1-pro";
+    const selected: string[] = [];
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={[
+          ...MODELS,
+          {
+            ...MODELS[0]!,
+            id,
+            label: "Gemini 3.1 Pro",
+            shortLabel: "Gemini 3.1 Pro",
+            source: "antigravity",
+            provider: "antigravity-subscription",
+            providerLabel: "Google Antigravity (Gemini)",
+            credentialSource: { kind: "connected_subscription", provider: "antigravity" },
+          },
+        ]}
+        model={MODELS[0]!.id}
+        effort="medium"
+        latencyMode="standard"
+        onModelChange={(model) => selected.push(model)}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Google Antigravity (Gemini)");
+    const choice = container.querySelector<HTMLButtonElement>(
+      `[data-testid="model-picker-choice-${id}"]`,
+    )!;
+    expect(choice.textContent).toContain("Gemini 3.1 Pro");
+    await act(async () => choice.click());
+    expect(selected).toEqual([id]);
+  });
 
   test("subscription groups are named by their provider alone", () => {
     const rows = projectClientModelRows(englishText, [
@@ -824,6 +863,25 @@ describe("ModelPolicyPicker", () => {
     expect(row.querySelector('[aria-label="Selected"]')).toBeTruthy();
     expect(row.getAttribute("aria-description")).toBeNull();
   });
+  test("a redirected model id checks the row of the model it now runs on", async () => {
+    const successor: ClientModel = { ...MODELS[0]!, aliases: ["codex/gpt-5.5-sol"] };
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={[successor, MODELS[1]!]}
+        model="codex/gpt-5.5-sol"
+        effort="medium"
+        latencyMode="standard"
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    const selectedRows = [...container.querySelectorAll('[data-testid^="model-picker-choice-"]')]
+      .filter((row) => row.querySelector('[aria-label="Selected"]'))
+      .map((row) => row.getAttribute("data-testid"));
+    expect(selectedRows).toEqual([`model-picker-choice-${successor.id}`]);
+  });
+
   test("renders the polished model, effort, and Fast trigger from ClientModel data", async () => {
     const container = await mount(
       <ModelPolicyPicker
@@ -1695,5 +1753,148 @@ describe("Models settings presentation", () => {
     );
     expect(container.querySelector('section[aria-label="Acme keys"]')).not.toBeNull();
     expect(container.querySelectorAll('[data-testid^="model-picker-choice-"]')).toHaveLength(1);
+  });
+
+  test("an inheriting first choice: checked while it is followed, and choosing its model makes it the setting's own", async () => {
+    const calls: string[] = [];
+    const render = (selected: boolean) => (
+      <ModelPolicyPickerMenu
+        models={MODELS}
+        model={MODELS[0]!.id}
+        effort="medium"
+        latencyMode="standard"
+        inheritOption={{
+          label: "Workspace default",
+          model: MODELS[0]!.id,
+          selected,
+          onSelect: () => calls.push("inherit"),
+        }}
+        onModelChange={(model) => calls.push(`model:${model}`)}
+        onEffortChange={(effort) => calls.push(`effort:${effort}`)}
+        onLatencyModeChange={() => {}}
+      />
+    );
+    const container = await mount(render(true));
+    const inherit = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-picker-choice-inherit"]',
+    )!;
+    // First, named with what it resolves to, and the only checked choice.
+    expect(container.querySelector('[data-testid^="model-picker-choice-"]')).toBe(inherit);
+    expect(inherit.textContent).toContain("Workspace default");
+    expect(inherit.textContent).toContain(MODELS[0]!.label);
+    expect(container.querySelectorAll('[aria-label="Selected"]')).toHaveLength(1);
+    expect(inherit.querySelector('[aria-label="Selected"]')).not.toBeNull();
+    const own = container.querySelector<HTMLButtonElement>(
+      `[data-testid="model-picker-choice-${MODELS[0]!.id}"]`,
+    )!;
+    await act(async () => own.click());
+    expect(calls).toEqual([`model:${MODELS[0]!.id}`, "effort:medium"]);
+    // Its own model chosen: that row is checked, and the inheriting one can be chosen again.
+    await act(async () => mounted!.root.render(render(false)));
+    expect(own.querySelector('[aria-label="Selected"]')).not.toBeNull();
+    expect(inherit.querySelector('[aria-label="Selected"]')).toBeNull();
+    // A click on the current row still names it, so the host can tell it from
+    // a Thinking choice.
+    calls.length = 0;
+    await act(async () => own.click());
+    expect(calls).toEqual([`model:${MODELS[0]!.id}`, "effort:medium"]);
+    await act(async () => inherit.click());
+    expect(calls.at(-1)).toBe("inherit");
+  });
+
+  test("with no model to choose, a pinned setting can still go back to inheriting", async () => {
+    const calls: string[] = [];
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={[]}
+        model="codex/gone"
+        effort="medium"
+        latencyMode="standard"
+        connectModelsHref="/settings"
+        inheritOption={{
+          label: "Workspace default",
+          selected: false,
+          onSelect: () => calls.push("inherit"),
+        }}
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    const inherit = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-picker-choice-inherit"]',
+    );
+    expect(inherit).not.toBeNull();
+    await act(async () => inherit!.click());
+    expect(calls).toEqual(["inherit"]);
+  });
+
+  test("a Default thinking choice follows the inherited level without changing the model", async () => {
+    const calls: string[] = [];
+    const render = (effortInherited: boolean) => (
+      <ModelPolicyPickerMenu
+        models={MODELS}
+        model={MODELS[0]!.id}
+        effort="medium"
+        latencyMode="standard"
+        inheritOption={{
+          label: "Workspace default",
+          model: MODELS[0]!.id,
+          selected: false,
+          onSelect: () => calls.push("inherit"),
+          effort: {
+            label: "Default",
+            selected: effortInherited,
+            onSelect: () => calls.push("effort:default"),
+          },
+        }}
+        onModelChange={(model) => calls.push(`model:${model}`)}
+        onEffortChange={(effort) => calls.push(`effort:${effort}`)}
+        onLatencyModeChange={() => {}}
+      />
+    );
+    const container = await mount(render(false));
+    const radios = Array.from(container.querySelectorAll<HTMLButtonElement>("[role='radio']"));
+    const fallback = radios.find((radio) => radio.getAttribute("aria-label") === "Default");
+    // First among the levels, unchecked while the setting pins its own level.
+    expect(radios[0]).toBe(fallback);
+    expect(fallback?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => fallback!.click());
+    expect(calls).toEqual(["effort:default"]);
+    await act(async () => mounted!.root.render(render(true)));
+    expect(fallback?.getAttribute("aria-checked")).toBe("true");
+    expect(container.querySelectorAll("[role='radio'][aria-checked='true']")).toHaveLength(1);
+  });
+
+  test("a level of its own can go back to Default even when its model left the catalog", async () => {
+    const calls: string[] = [];
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={MODELS}
+        model="codex/gone"
+        effort="high"
+        latencyMode="standard"
+        inheritOption={{
+          label: "Workspace default",
+          model: MODELS[0]!.id,
+          selected: false,
+          onSelect: () => calls.push("inherit"),
+          effort: {
+            label: "Default",
+            selected: false,
+            onSelect: () => calls.push("effort:default"),
+          },
+        }}
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    const fallback = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-picker-effort-inherit"]',
+    );
+    expect(fallback).not.toBeNull();
+    await act(async () => fallback!.click());
+    expect(calls).toEqual(["effort:default"]);
   });
 });

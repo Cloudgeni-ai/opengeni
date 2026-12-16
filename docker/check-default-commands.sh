@@ -16,7 +16,7 @@ set -eu
 
 DEFAULT_COMMANDS="
 bash sh
-bun bunx node npm npx
+bun bunx node npm npx corepack
 python python3 pip uv uvx
 ogtool anydoc
 git curl wget ssh jq rg
@@ -79,6 +79,9 @@ trap 'rm -rf "$work"' EXIT
 # npm and npx run on this image's node.
 npm --version >/dev/null || fail "npm does not run"
 npx --version >/dev/null || fail "npx does not run"
+corepack --version >/dev/null || fail "corepack does not run"
+# node is a long-term-support release, which is what projects' engines target.
+node -e 'process.exit(process.release.lts ? 0 : 1)' || fail "node is not an LTS release"
 # GNU time, for `/usr/bin/time -v` resource reports.
 "$(resolve time)" -v true 2>"$work/time" || fail "time -v does not run"
 grep -q 'Maximum resident set size' "$work/time" || fail "time is not GNU time"

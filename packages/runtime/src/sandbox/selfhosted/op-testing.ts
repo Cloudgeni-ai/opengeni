@@ -129,6 +129,9 @@ export interface FakeOpScript {
   /** Refuse every OpStart with this error (e.g. a PROTOCOL refusal from a
    *  runner that does not speak the required op-stream protocol). */
   startError?: AgentError;
+  /** Replay from retention honors flow-control credit as the real runner
+   *  does: data past the attach window waits for an ack granting more. */
+  creditFlow?: boolean;
 }
 
 interface FakeOpRun {
@@ -144,6 +147,8 @@ interface FakeOpRun {
   finalAcked: boolean;
   acks: OpAck[];
   highestGeneration: bigint;
+  /** Credit-flow replay in progress (`FakeOpScript.creditFlow`). */
+  creditReplay?: { subject: string; pending: OpFrame[]; sent: bigint; credit: bigint };
 }
 
 const encoder = new TextEncoder();
@@ -209,9 +214,29 @@ export class FakeOpRunner implements ControlRpc {
       return;
     }
     run.acks.push(ack);
+    const replay = run.creditReplay;
+    if (replay && BigInt(ack.creditBytes) > replay.credit) {
+      replay.credit = BigInt(ack.creditBytes);
+      queueMicrotask(() => this.pumpCreditReplay(run));
+    }
     if (ack.final && BigInt(ack.ackedSeq) >= run.exitSeq) {
       run.finalAcked = true;
     }
+  }
+
+  /** Send retained frames while the consumer's credit covers their data. */
+  private pumpCreditReplay(run: FakeOpRun): void {
+    const replay = run.creditReplay;
+    if (!replay) return;
+    while (replay.pending.length) {
+      const frame = replay.pending[0] as OpFrame;
+      const size = frame.body?.$case === "data" ? BigInt(frame.body.data.bytes.byteLength) : 0n;
+      if (size > 0n && replay.sent + size > replay.credit) return;
+      replay.pending.shift();
+      replay.sent += size;
+      this.transport.deliver(replay.subject, OpFrame.encode(frame).finish());
+    }
+    delete run.creditReplay;
   }
 
   async request(
@@ -241,6 +266,7 @@ export class FakeOpRunner implements ControlRpc {
           BigInt(op.opAttach.fromSeq),
           op.opAttach.attachGeneration,
           connectionInstanceId,
+          BigInt(op.opAttach.windowBytes || "0"),
         );
       case "opQuery":
         return this.handleQuery(req.requestId, op.opQuery.opId, connectionInstanceId);
@@ -334,6 +360,7 @@ export class FakeOpRunner implements ControlRpc {
     fromSeq: bigint,
     generation: string,
     connectionInstanceId: string,
+    windowBytes = 0n,
   ): ControlResponse {
     if (this.releasedOps.has(opId)) {
       return statusOnly(requestId, releasedStatus(opId));
@@ -387,6 +414,11 @@ export class FakeOpRunner implements ControlRpc {
     // > fromSeq, in order, NO fault injection (the runner's ring/spool holds
     // them all under the credit-only ack policy).
     const replay = run.frames.filter((frame) => BigInt(frame.seq) > fromSeq);
+    if (run.script.creditFlow) {
+      run.creditReplay = { subject, pending: replay, sent: 0n, credit: windowBytes };
+      queueMicrotask(() => this.pumpCreditReplay(run));
+      return statusOnly(requestId, this.statusOf(opId, run));
+    }
     queueMicrotask(() => {
       for (const frame of replay) {
         this.transport.deliver(subject, OpFrame.encode(frame).finish());

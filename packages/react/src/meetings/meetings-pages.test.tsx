@@ -34,6 +34,7 @@ const {
 } = await import("./recorder-context");
 const { createMeetingsFixture, ELSEWHERE_RECORDING_ID, FAILED_RECORDING_ID, TEAMMATE_SUBJECT_ID } =
   await import("../testing/meetings-fixture");
+const { recordingImagesChanged } = await import("../hooks/use-recordings");
 
 async function render(node: React.ReactNode, host?: (container: HTMLElement) => void) {
   const container = document.createElement("div");
@@ -1216,7 +1217,10 @@ describe("Meeting page", () => {
       // The transcript has loaded once the header counts its speakers.
       await waitForText(view.container, "4\u00a0speakers");
       await openTab(view.container, "Transcript");
-      const turns = [...view.container.querySelectorAll('ol[aria-label="Transcript"] > li')];
+      const rows = [...view.container.querySelectorAll('ol[aria-label="Transcript"] > li')];
+      // The meeting's two images sit between the turns, at their moments.
+      expect(rows.filter((row) => row.hasAttribute("data-meeting-image")).length).toBe(2);
+      const turns = rows.filter((row) => !row.hasAttribute("data-meeting-image"));
       expect(turns.length).toBeGreaterThan(3);
       for (const turn of turns) {
         // The name once per turn, in the speaker's colour, above one bubble.
@@ -1644,7 +1648,7 @@ describe("Meeting page", () => {
     }
   });
 
-  test("a meeting whose audio retention deleted keeps its transcript and says why", async () => {
+  test("a meeting whose audio was deleted keeps its transcript and says when", async () => {
     const fixture = createMeetingsFixture();
     const view = await render(
       <MeetingDetailPage
@@ -1657,7 +1661,7 @@ describe("Meeting page", () => {
     );
     try {
       await waitForText(view.container, "The audio was deleted on");
-      expect(view.container.textContent).toContain("retention setting");
+      expect(view.container.textContent).toContain("The transcript stays.");
       const again = [...view.container.querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Transcribe again",
       );
@@ -2097,6 +2101,97 @@ describe("Meeting page", () => {
         }),
       );
       expect(view.container.textContent).toContain("Uploading the audio from this device.");
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
+describe("Live recorder on the Meetings list", () => {
+  test("offers adding a picture at this moment once the meeting exists on the server", async () => {
+    const fixture = createMeetingsFixture();
+    const recorder = {
+      state: "recording",
+      recordingId: "recording-live",
+      supported: true,
+      title: null,
+      tracks: [],
+      elapsedMilliseconds: 61_000,
+      systemAudioKind: null,
+      upload: { created: false },
+      recovered: [],
+      uploads: {},
+      retryUpload: () => false,
+      live: null,
+      error: null,
+      stop: async () => {},
+      pause: () => {},
+      resume: () => {},
+    } as unknown as NonNullable<ReturnType<typeof useMeetingRecorder>["recorder"]>;
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={fixture.client}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+      />,
+    );
+    const addImage = () =>
+      [...view.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Add image",
+      ) ?? null;
+    try {
+      await act(async () => view.store.set(recorder, fixture.workspaceId));
+      await settle(50);
+      expect(view.container.textContent).toContain("Stop");
+      // Nowhere to put a picture until the server has the meeting.
+      expect(addImage()).toBeNull();
+      await act(async () =>
+        view.store.set(
+          { ...recorder, upload: { ...recorder.upload!, created: true } },
+          fixture.workspaceId,
+        ),
+      );
+      await waitFor(() => addImage() !== null);
+      expect(addImage()?.getAttribute("title")).toBe(
+        "Add an image to this moment. You can also paste a screenshot.",
+      );
+      // It sits with the controls, before Pause and Stop.
+      const labels = [...view.container.querySelectorAll("button")].map(
+        (button) => button.getAttribute("aria-label") ?? button.textContent?.trim(),
+      );
+      expect(labels.indexOf("Add image")).toBeLessThan(labels.indexOf("Stop"));
+      // No images yet: nothing under the controls.
+      expect(view.container.querySelector('ul[aria-label="Images"]')).toBeNull();
+      // A screenshot from the desktop shortcut (added by another part of the
+      // page) shows under the controls, to open full size.
+      await act(async () => {
+        await fixture.client.createRecordingImage!(fixture.workspaceId, "recording-live", {
+          imageId: "5d6e7f80-91a2-4b3c-8d4e-5f6071829a3b",
+          positionMilliseconds: 61_000,
+          source: "screenshot",
+          mimeType: "image/png",
+          byteLength: 1_000,
+          sha256: "0".repeat(64),
+          context: { app: "Safari", title: "Quarterly plan" },
+        });
+        await recordingImagesChanged("recording-live");
+      });
+      await waitFor(() => view.container.querySelector('ul[aria-label="Images"]') !== null);
+      const strip = view.container.querySelector('ul[aria-label="Images"]')!;
+      expect(strip.textContent).toContain("1:01");
+      expect(
+        strip.querySelector('button[aria-label^="Open Image at 1:01"]')?.getAttribute("aria-label"),
+      ).toContain("Safari");
+      // A click opens it full size.
+      await act(async () =>
+        strip.querySelector<HTMLButtonElement>('button[aria-label^="Open Image at 1:01"]')!.click(),
+      );
+      await waitFor(
+        () => document.querySelector('[role="dialog"][aria-label^="Image at 1:01"]') !== null,
+      );
+      // Let the strip's last read finish before the page goes.
+      await settle();
     } finally {
       await view.unmount();
     }

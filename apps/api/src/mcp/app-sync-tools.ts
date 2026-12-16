@@ -208,7 +208,7 @@ export function registerAppSyncTools(
     "app_sync_run",
     {
       description:
-        "Run an app data sync now (even while paused) and return its result: records read and written, or the error. Use it to check a new sync.",
+        "Run an app data sync now (even while paused, if you set it up) and return its result: records read and written, or the error. Use it to check a new sync.",
       inputSchema: { siteId: AppIdInput, syncId: SyncIdInput },
     },
     call(async ({ siteId, syncId }: { siteId: string; syncId: string }) =>

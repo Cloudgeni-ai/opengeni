@@ -1,6 +1,7 @@
 import { ServerIcon } from "lucide-react";
 import type { ReactElement } from "react";
 
+import { AwsMark, AzureMark, GoogleCloudMark } from "@opengeni/react/ui/cloud-marks";
 import { LogoTile, type LogoTileSize } from "@opengeni/react/ui/logo-tile";
 import { cn } from "@opengeni/react/app/lib/utils";
 
@@ -76,11 +77,17 @@ export function BitwardenMark({ className }: { className?: string }) {
   );
 }
 
-const MARKS: Record<Exclude<VaultProviderId, "external">, () => ReactElement> = {
+// The cloud marks live in packages/react, shared with the agent page.
+export { AwsMark, AzureMark, GoogleCloudMark };
+
+const MARKS: Partial<Record<VaultProviderId, () => ReactElement>> = {
   onepassword: () => <OnePasswordMark />,
   protonpass: () => <ProtonPassMark />,
   keeper: () => <KeeperMark />,
   bitwarden: () => <BitwardenMark />,
+  awssecretsmanager: () => <AwsMark />,
+  azurekeyvault: () => <AzureMark />,
+  gcpsecretmanager: () => <GoogleCloudMark />,
 };
 
 /**
@@ -101,7 +108,5 @@ export function ProviderTile({
     ...(labelled ? { label: PROVIDERS[provider].name } : {}),
     ...(size ? { size } : {}),
   };
-  return (
-    <LogoTile icon={provider === "external" ? <ServerIcon /> : MARKS[provider]()} {...extra} />
-  );
+  return <LogoTile icon={MARKS[provider]?.() ?? <ServerIcon />} {...extra} />;
 }

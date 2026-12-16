@@ -16,7 +16,7 @@ each hosted field keeps encrypted **versions**.
 | Concept | Values |
 |---|---|
 | Vault owner kind | `user` (shown as **Only me**), `workspace`, `organization`, `task` |
-| Vault source | `opengeni` (hosted), `onepassword`, `host` (in-process embedder), `external` (remote embedder), `protonpass`, `keeper`, `bitwarden` |
+| Vault source | `opengeni` (hosted), `onepassword`, `host` (in-process embedder), `external` (remote embedder), `protonpass`, `keeper`, `bitwarden`, and the read-only cloud secret stores `awssecretsmanager`, `azurekeyvault`, `gcpsecretmanager` ([details](external-vaults.md#cloud-secret-stores)) |
 | Vault mode | `read_write`, `read_only` (hosted vaults are always read-write) |
 | Item type | `login`, `api_key`, `note`, `card`, `identity`, `ssh_key`, `file`, `passkey` |
 | Item category | optional lower-case token such as `database` or `bank_account` ([details](external-vaults.md#item-types)) |
@@ -225,8 +225,8 @@ implementation: `packages/contracts/src/secret-references.ts`,
 
 Exec caps: 256 KiB of env per command and 100 KiB per value. Larger or binary
 values return `too_large` or `binary_value` with a `secretfile` hint.
-OpenSandbox has no file writer, so commands with references fail there with an
-unsupported-routing error.
+A backend without a private file writer fails commands with references with
+an unsupported-routing error.
 
 Hand-off tools exist because an agent once wrote an unescaped reference into
 `session_create` (26 October 2026): the tool received the value and stored it
@@ -437,7 +437,7 @@ every command. A password manager that does not answer within about 15 seconds
 skips its entries the same way; that lookup is not cancelled, so it can
 still use an "Allow once" approval and be recorded in the audit trail even
 though the command ran without the value. A managed sandbox that cannot receive the env
-file (for example an OpenSandbox backend, which has no private file writes)
+file (a backend without private file writes)
 runs the command without the profile and says so once. An agent with secrets
 turned off runs without the profile and without a note. An entry waiting for
 the person's approval is asked for once per attempt; approving it with "Allow once" covers one command, so use a
@@ -468,6 +468,9 @@ variable, the bindings work as before. Host run credentials
 ([credentials.md](credentials.md)) are applied after the profile and win for
 the same variable names. On Connected Machines there are no wrappers, so `gh`
 reads `GH_TOKEN` directly.
+For a self-managed GitLab, put `GITLAB_HOST` (and `GITLAB_SUBFOLDER` for a
+GitLab under a subpath) in the profile next to `GITLAB_TOKEN`: glab 1.126 and
+later send a token only to a host they are told about.
 
 **Rules.** Names use letters, digits and underscores, do not start with a
 digit, are unique ignoring case, and never start with `OPENGENI_` (reserved).
@@ -1045,7 +1048,8 @@ a Personal workspace, removes it with
   not be decoded after the run rebuilt it from its event, so it could not be
   checked. `cell_not_rewritten` means a matched copy is still stored (it
   changed under the run, a check refused the edit, or something still refers
-  to a matched content blob).
+  to a matched content blob). For `archive_manifest_changed`, retry the scrub:
+  the chat may have returned to live storage while the scrub was running.
 - A session with a turn in progress is skipped (failure `session_active`):
   the turn could write the text again from memory. So is a session being
   moved to long-term storage (`session_archiving`): its export could keep the
@@ -1054,6 +1058,12 @@ a Personal workspace, removes it with
   rechecks this. Before the archive pass, every session listed as live is
   read again: one archived during the run has its archive scrubbed too, and
   one still being moved is reported as `session_archiving`.
+- An applied scrub releases earlier restore copies of the selected chats for
+  cleanup, even if the current chat no longer contains a match. These copies
+  are not in the current manifest. A dry run leaves them alone. Independent
+  backups need their own [recovery procedure](backups.md#archived-chats-need-object-storage).
+  During rollout, repeat any scrub handled by an older API after the recovery
+  window migration: older APIs do not release copies of a now-live chat.
 - An audit event (`session.secret_history.redacted`, or
   `session.secret_history.counted` for a dry run) records the match label,
   sessions and totals, and is written even when the run stops part way

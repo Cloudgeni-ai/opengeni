@@ -46,10 +46,16 @@ describe("session control surface architecture", () => {
     expect(route).not.toContain("newSessionDraft.conflict !== null ||");
   });
 
-  test("new-chat outage shows one calm notice instead of raw errors", async () => {
+  test("new-chat outage shows the composer's one connection line instead of raw errors", async () => {
     const route = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
-    expect(route).toContain("{OPENGENI_UPDATING_NOTICE(t)}");
-    expect(route).toContain("newSessionDraft.unavailable || connectionAccounts.unavailable");
+    // One notice, in the composer: no second "updating" box below it.
+    expect(route).not.toContain("OPENGENI_UPDATING_NOTICE");
+    // The draft and accounts reads both feed that line (connectionWaitState).
+    expect(route).toContain("...connectionWaitState([");
+    expect(route).toContain("unavailable: newSessionDraft.unavailable,");
+    expect(route).toContain(
+      "{ unavailable: connectionAccounts.unavailable, maintenance: connectionAccounts.maintenance }",
+    );
     expect(route).toContain(
       "error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error",
     );
@@ -62,13 +68,17 @@ describe("session control surface architecture", () => {
     const newSession = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
     const existingSession = await source("../../../packages/react/src/app/routes/session.tsx");
     expect(newSession).not.toContain('expandedPanelPresentation="dialog"');
-    expect(newSession).toContain('menuSide="bottom"');
+    // The composer sits at the bottom of Home, so its menus open upward, as in a chat.
+    expect(newSession).toContain('menuSide="top"');
+    expect(newSession).not.toContain('menuSide="bottom"');
     expect(newSession).toContain("draftChatSettings={{");
     expect(newSession.match(/<ComposerMobilePlus\b/g)).toHaveLength(1);
     expect(newSession).toContain("agentLearning: draft.agentLearning");
     expect(existingSession).not.toContain('expandedPanelPresentation="dialog"');
     expect(newSession).not.toContain("voiceModel={{");
-    expect(newSession).toContain('modelMenu="split"');
+    // Voice has no caret: its settings open from the button itself.
+    expect(newSession).toContain('modelMenu="context"');
+    expect(newSession).not.toContain('modelMenu="split"');
     const plus = await source(
       "../../../packages/react/src/app/components/composer-mobile-plus.tsx",
     );
@@ -114,10 +124,10 @@ describe("session control surface architecture", () => {
     // narrower than the composer at desktop widths.
     expect(route).not.toContain('className="mx-auto mb-2 w-full max-w-3xl shrink-0 px-4 sm:px-6"');
     // The status row and the composer region share one gutter (narrower when
-    // the chat sits in a panel beside a Site).
-    expect(route).toContain(
-      'const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";',
-    );
+    // the chat sits in a panel beside a Site; a workbench pane is a peer of
+    // the page, so it keeps the page's gutter).
+    expect(route).toContain('const narrowPanel = props.placement === "panel" && !workbenchPane;');
+    expect(route).toContain('const gutter = narrowPanel ? "px-3" : "px-4 sm:px-6";');
     expect(route).toContain(
       'className={cn("mb-1 w-full shrink-0 has-[>div:empty]:hidden", gutter)}',
     );
@@ -230,18 +240,22 @@ describe("session control surface architecture", () => {
 
   test("keeps the folder above the prompt and context actions inside plus on new sessions", async () => {
     const route = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
-    const controls = route.indexOf("controls={");
+    // The quiet row (project, privacy) sits above the composer; inside it the
+    // model picker comes first and voice is the idle main button.
+    const setupRow = route.indexOf("setupRow={");
+    const setup = route.indexOf("<SessionSetupStrip", setupRow);
+    const placement = route.indexOf('placement="above"', setup);
+    const controls = route.indexOf("controls={", setup);
     const model = route.indexOf("<SessionModelControl", controls);
-    const actions = route.indexOf("actions={", model);
-    const voice = route.indexOf("<NewSessionRealtimeControl", model);
-    const header = route.indexOf("header={", voice);
-    const setup = route.indexOf("<SessionSetupStrip", header);
-    expect(controls).toBeGreaterThan(-1);
+    const idle = route.indexOf("idleAction={", model);
+    const voice = route.indexOf("<NewSessionRealtimeControl", idle);
+    expect(setupRow).toBeGreaterThan(-1);
+    expect(setup).toBeGreaterThan(setupRow);
+    expect(placement).toBeGreaterThan(setup);
+    expect(controls).toBeGreaterThan(setup);
     expect(model).toBeGreaterThan(controls);
-    expect(actions).toBeGreaterThan(model);
-    expect(voice).toBeGreaterThan(actions);
-    expect(header).toBeGreaterThan(voice);
-    expect(setup).toBeGreaterThan(header);
+    expect(idle).toBeGreaterThan(model);
+    expect(voice).toBeGreaterThan(idle);
 
     const setupImplementation = await source(
       "../../../packages/react/src/app/components/session/new-session-setup-strip.tsx",
@@ -437,7 +451,9 @@ describe("session control surface architecture", () => {
     expect(list).toMatch(
       /sessionGroupWindowNodes\(\s*nodes,\s*visibleCountForGroup\(key\),\s*activeSessionId,/,
     );
-    expect(list).toContain("visibleForestRows(visibleForest, expanded, activeSessionId)");
+    expect(list).toContain(
+      "visibleForestRows(visibleForest, expanded, activeSessionId, runsRevealed)",
+    );
     expect(list).toContain("visibleNodes={visibleNodesForGroup(");
     expect(list).toContain("Show ${revealCount} more");
   });

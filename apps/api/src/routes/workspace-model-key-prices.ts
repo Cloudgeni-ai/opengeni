@@ -10,6 +10,7 @@ import {
 } from "@opengeni/contracts";
 import { requireAccessGrantAuthorization, type ApiRouteDeps } from "@opengeni/core";
 import {
+  getConnectionMetadata,
   setWorkspaceModelKeyListPrice,
   type ConnectionMetadataWithVerification,
 } from "@opengeni/db";
@@ -19,7 +20,7 @@ import { z } from "zod";
 
 import { parseRequestJson } from "../http/request-body";
 import { requireWorkspaceIntegrationAdministration } from "./connections";
-import { acceptedListPrice } from "./organization-model-providers";
+import { acceptedListPrice, listPriceSettings } from "./organization-model-providers";
 
 // What a workspace's own OpenAI, Azure OpenAI or OpenAI-compatible model key
 // costs. Their providers report no cost, so usage estimates, Insights and
@@ -61,16 +62,33 @@ export function registerWorkspaceModelKeyPriceRoutes(app: Hono, deps: ApiRouteDe
     // settings action, like connecting it.
     requireWorkspaceIntegrationAdministration(access.grant);
     const payload = await parseRequestJson(c, SetWorkspaceModelKeyListPriceRequest);
+    const priceSettings = await listPriceSettings(deps);
+    // Only an Azure OpenAI key's model has a deployment type that sets its rate.
+    const azure =
+      payload.listPrice?.basis === "model" && payload.listPrice.azureDeployment !== undefined
+        ? isAzureModelKey(await getConnectionMetadata(db, workspaceId, connectionId.data))
+        : false;
     const connection = await setWorkspaceModelKeyListPrice(db, {
       accountId: access.grant.accountId,
       workspaceId,
       connectionId: connectionId.data,
       actorSubjectId: access.grant.subjectId,
-      price: acceptedListPrice(settings, payload.listPrice),
+      price: acceptedListPrice(priceSettings, payload.listPrice, { azure }),
     });
     if (!connection) throw new HTTPException(404, { message: "model key not found" });
     return c.json(
-      ConnectionResponse.parse({ connection: withModelKeyListPriceKnown(settings, connection) }),
+      ConnectionResponse.parse({
+        connection: withModelKeyListPriceKnown(priceSettings, connection),
+      }),
     );
   });
+}
+
+function isAzureModelKey(connection: ConnectionMetadataWithVerification | null): boolean {
+  const direct = connection?.metadata.directModelProvider;
+  return (
+    typeof direct === "object" &&
+    direct !== null &&
+    (direct as { provider?: unknown }).provider === "azure_openai"
+  );
 }

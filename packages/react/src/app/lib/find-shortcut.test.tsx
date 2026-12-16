@@ -79,3 +79,32 @@ test("dialogs and editors inside the chat keep their own find", async () => {
     chat.remove();
   }
 });
+
+test("with chats side by side on one root, only the focused pane takes it", async () => {
+  const root = document.createElement("div");
+  const field = document.createElement("textarea");
+  root.append(field);
+  document.body.append(root);
+  let focused = "main";
+  const opened: string[] = [];
+  const main = await renderHook(
+    () =>
+      useFindShortcut({ scope: root, hears: () => focused === "main" }, () => opened.push("main")),
+    {},
+  );
+  const side = await renderHook(
+    () =>
+      useFindShortcut({ scope: root, hears: () => focused === "side" }, () => opened.push("side")),
+    {},
+  );
+  try {
+    expect(press(field)).toBe(true);
+    focused = "side";
+    expect(press(field)).toBe(true);
+    expect(opened).toEqual(["main", "side"]);
+  } finally {
+    await main.unmount();
+    await side.unmount();
+    root.remove();
+  }
+});

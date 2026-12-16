@@ -44,6 +44,9 @@ import {
   readPersonalInstructionsContext,
   readRepositorySkillsContext,
   readSkillCatalogContext,
+  readSkillCatalogUpdateContext,
+  readSessionInstructionsContext,
+  readSkillUpdatesContext,
   readWorkspaceFilesystemContext,
   readWorkspaceGovernanceContext,
   resourceMountPath,
@@ -63,14 +66,17 @@ import {
   reasoningConfigurationItem,
   readReasoningConfiguration,
 } from "@opengeni/codex";
+import { COMPACTION_SUMMARY_MARKER } from "@opengeni/contracts";
 
 export type CompactionItem = Record<string, unknown>;
 
 /**
  * Marker stored on the synthetic summary item so the UI can render it and the
  * next rebuild can exclude old summaries from the retained user-message set.
+ * Defined in `@opengeni/contracts` so readers outside the runtime (the voice
+ * call's startup history) recognize the same item.
  */
-export const COMPACTION_SUMMARY_MARKER = "opengeni_context_summary";
+export { COMPACTION_SUMMARY_MARKER };
 
 export const SUMMARY_BUFFER_TOKENS = 20_000;
 /** Leave input room on models whose entire context is smaller than the normal reserve. */
@@ -2438,17 +2444,22 @@ function isTurnOperationalNotice(item: CompactionItem): boolean {
 /**
  * Skill catalog, repository Skill index, workspace governance, personal
  * instructions and workspace filesystem snapshots
- * are re-added as the latest copy only; agent instruction edits are folded
- * into the system prompt.
+ * are re-added as the latest copy only (Skill index updates folded into one
+ * full index); agent and session instruction edits are folded into the
+ * system prompt of the next prompt epoch, and Skill update notices are
+ * dropped with the earlier reads they were about.
  */
 export function isSessionContextSnapshot(item: CompactionItem): boolean {
   return (
     readSkillCatalogContext(item) !== null ||
+    readSkillCatalogUpdateContext(item) !== null ||
     readRepositorySkillsContext(item) !== null ||
     readWorkspaceGovernanceContext(item) !== null ||
     readWorkspaceFilesystemContext(item) !== null ||
     readPersonalInstructionsContext(item) !== null ||
-    readAgentInstructionsContext(item) !== null
+    readAgentInstructionsContext(item) !== null ||
+    readSessionInstructionsContext(item) !== null ||
+    readSkillUpdatesContext(item) !== null
   );
 }
 

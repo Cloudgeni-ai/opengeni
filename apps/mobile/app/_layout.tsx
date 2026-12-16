@@ -1,8 +1,9 @@
 import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
 import { useRetainedReads } from "@opengeni/react/session";
-import { OpenGeniReactNativeProvider } from "@opengeni/react-native";
-import { Stack } from "expo-router";
+import { OpenGeniNativePendingSends, OpenGeniReactNativeProvider } from "@opengeni/react-native";
+import { Stack, router, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { useEffect, useRef } from "react";
 import { ActivityIndicator, Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -17,7 +18,8 @@ import { FeedbackHost } from "@/feedback/host";
 import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
-import { NotificationRouting } from "@/notifications";
+import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
+import { settleNotedRequest, subscribeRequested, whileSigningIn } from "@/sign-in-return";
 import { canOpenLabRoutes } from "@/store-review";
 
 // A link opened from outside lands on its screen with Home underneath, so Back works.
@@ -27,22 +29,164 @@ void restoreAppearance();
 void restoreOutsideCallTarget();
 
 function NativeEnvironment({ children }: { children: React.ReactNode }) {
-  const { adapters, client } = useAccount();
+  const { adapters, client, account, status } = useAccount();
   // Each signed-in account has its own client, so a conversation opened a
   // moment ago draws at once from memory and refreshes behind it. Switching or
   // signing out replaces the client, which drops everything kept.
   useRetainedReads(client);
+  const loading = (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+      <ActivityIndicator />
+    </View>
+  );
+  // Hydrating a second storage namespace unmounts all consumers. Leave the
+  // one-shot system answer with native until we know which store to mount.
+  if (!account && status === "loading") return loading;
   return (
-    <OpenGeniReactNativeProvider
-      adapters={adapters}
-      loadingFallback={
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <ActivityIndicator />
-        </View>
-      }
-    >
+    <OpenGeniReactNativeProvider adapters={adapters} loadingFallback={loading}>
       {children}
     </OpenGeniReactNativeProvider>
+  );
+}
+
+/**
+ * Sends the signed-in account's messages that were written without a
+ * connection, once it is back, for chats that are not open (an open chat
+ * sends its own). Only with a signed-in client, so none is refused.
+ */
+function PendingSends() {
+  const { status, account, client } = useAccount();
+  if (status !== "ready" || !account) return null;
+  const subjectId = account.subjectId;
+  return (
+    <OpenGeniNativePendingSends
+      key={account.id}
+      client={client}
+      onSendFailed={(target) => {
+        // Named after its chat; a title that can't be read leaves it plain.
+        void client
+          .getSession(target.workspaceId, target.sessionId)
+          .then(
+            (session) => session.title,
+            () => null,
+          )
+          .then((chatTitle) => notifyUnsentMessage({ ...target, subjectId, chatTitle }));
+      }}
+    />
+  );
+}
+
+/**
+ * Opens the place a link or notification asked for once an account has
+ * signed in, when it was turned away to sign in first.
+ */
+function SignInReturn() {
+  const { status, account, accessCheckedAt, reload } = useAccount();
+  const accountId = account?.id ?? null;
+  const subjectId = account?.subjectId ?? null;
+  // The sign-in's return address passes through to Home; the place waits.
+  // (It waits for the sign-in sheet to close too: see holdForSignInSheet.)
+  const signingIn = whileSigningIn(usePathname());
+  // The place last rechecked, so each is checked once.
+  const rechecked = useRef<number | null>(null);
+  useEffect(() => {
+    if (signingIn) return;
+    const settle = () => {
+      const next = settleNotedRequest(
+        status,
+        accountId ? { id: accountId, subjectId, checkedAt: accessCheckedAt } : null,
+      );
+      if (next.open) router.push(next.open as never);
+      // Shown under a sign-in last checked before it was asked for: check it
+      // again, so one that has expired since keeps the place for its sign-in.
+      if (next.recheck !== null && rechecked.current !== next.recheck) {
+        rechecked.current = next.recheck;
+        void reload();
+      }
+    };
+    settle();
+    return subscribeRequested(settle);
+  }, [status, accountId, subjectId, accessCheckedAt, reload, signingIn]);
+  return null;
+}
+
+/**
+ * Screens that need an account (src/sign-in-return.ts lists them) open only
+ * signed in or while the account loads. Signed out, a link or notification
+ * to one lands on Home, which is the sign-in, instead of a screen the server
+ * refuses; the place is opened after signing in.
+ */
+function AppStack() {
+  const { status } = useAccount();
+  return (
+    <Stack screenOptions={{ headerShown: true }}>
+      <Stack.Screen name="index" options={{ title: "Opengeni" }} />
+      <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
+        <Stack.Screen name="lab" />
+        <Stack.Screen name="lab-call" />
+        <Stack.Screen name="lab-meeting" />
+        <Stack.Screen name="lab-app-review" />
+      </Stack.Protected>
+      <Stack.Screen
+        name="add-account"
+        // One sign-in sheet at a time: pushing it again goes to the open one.
+        dangerouslySingular
+        options={{ headerShown: false, presentation: "modal" }}
+      />
+      <Stack.Screen name="feedback" options={{ headerShown: false, presentation: "modal" }} />
+      {/* Open signed out too: deleting the only account signs it out, and the
+          confirmation must stay on screen until Done. */}
+      <Stack.Screen name="delete-account" options={{ title: "Delete account" }} />
+      <Stack.Screen
+        name="open"
+        options={{
+          headerShown: false,
+          animation: "none",
+          presentation: "transparentModal",
+        }}
+      />
+      <Stack.Protected guard={status !== "signedOut"}>
+        {/* The chats menu opens as a drawer (SessionsDrawerHost); this
+            page is for links straight to it, and leaves with the back swipe. */}
+        <Stack.Screen name="sessions" options={{ title: "Sessions" }} />
+        <Stack.Screen name="inbox" options={{ title: "Inbox", animation: "none" }} />
+        {/* The bottom bar's places sit above Home and swap in place, like
+            tabs, so they appear without a slide. */}
+        <Stack.Screen name="artifacts" options={{ title: "Artifacts", animation: "none" }} />
+        <Stack.Screen name="artifact/[id]" options={{ title: "" }} />
+        <Stack.Screen name="meetings" options={{ title: "Meetings", animation: "none" }} />
+        <Stack.Screen name="meeting/[id]" options={{ title: "" }} />
+        <Stack.Screen name="automations" options={{ title: "Automations" }} />
+        <Stack.Screen name="automation/[id]" options={{ title: "" }} />
+        <Stack.Screen name="runs/[id]" options={{ title: "" }} />
+        <Stack.Screen
+          name="automation-new"
+          // A page sheet like Feedback: it opens with the keyboard up, and
+          // a detented form sheet fights the keyboard over the layout.
+          options={{ headerShown: false, presentation: "modal" }}
+        />
+        <Stack.Screen name="session/[id]" options={{ title: "" }} />
+        <Stack.Screen name="settings" options={{ title: "Settings" }} />
+        <Stack.Screen name="ai-providers" options={{ title: "AI providers" }} />
+        <Stack.Screen
+          name="voice-command"
+          // A page sheet, like a new automation: it opens with the keyboard up.
+          options={{ headerShown: false, presentation: "modal" }}
+        />
+        <Stack.Screen name="wake-phrase" options={{ title: "" }} />
+        <Stack.Screen
+          name="workspaces"
+          options={{
+            title: "Workspaces",
+            headerShown: false,
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.55, 1],
+            sheetGrabberVisible: true,
+          }}
+        />
+        <Stack.Screen name="call" options={{ headerShown: false }} />
+      </Stack.Protected>
+    </Stack>
   );
 }
 
@@ -64,86 +208,11 @@ export default function RootLayout() {
                         <StatusBar style="auto" />
                         <NotificationRouting />
                         <AppLinkRouting />
+                        <SignInReturn />
                         <FeedbackHost />
+                        <PendingSends />
                         <SessionsDrawerBackdrop>
-                          <Stack screenOptions={{ headerShown: true }}>
-                            <Stack.Screen name="index" options={{ title: "Opengeni" }} />
-                            <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
-                              <Stack.Screen name="lab" />
-                              <Stack.Screen name="lab-call" />
-                              <Stack.Screen name="lab-meeting" />
-                              <Stack.Screen name="lab-app-review" />
-                            </Stack.Protected>
-                            {/* The chats menu opens as a drawer (SessionsDrawerHost); this
-                    page is for links straight to it, and leaves with the back swipe. */}
-                            <Stack.Screen name="sessions" options={{ title: "Sessions" }} />
-                            <Stack.Screen
-                              name="inbox"
-                              options={{ title: "Inbox", animation: "none" }}
-                            />
-                            {/* The bottom bar's places sit above Home and swap in place, like
-                    tabs, so they appear without a slide. */}
-                            <Stack.Screen
-                              name="artifacts"
-                              options={{ title: "Artifacts", animation: "none" }}
-                            />
-                            <Stack.Screen name="artifact/[id]" options={{ title: "" }} />
-                            <Stack.Screen
-                              name="meetings"
-                              options={{ title: "Meetings", animation: "none" }}
-                            />
-                            <Stack.Screen name="meeting/[id]" options={{ title: "" }} />
-                            <Stack.Screen name="automations" options={{ title: "Automations" }} />
-                            <Stack.Screen name="automation/[id]" options={{ title: "" }} />
-                            <Stack.Screen
-                              name="automation-new"
-                              // A page sheet like Feedback: it opens with the keyboard up, and
-                              // a detented form sheet fights the keyboard over the layout.
-                              options={{ headerShown: false, presentation: "modal" }}
-                            />
-                            <Stack.Screen name="session/[id]" options={{ title: "" }} />
-                            <Stack.Screen name="settings" options={{ title: "Settings" }} />
-                            <Stack.Screen name="ai-providers" options={{ title: "AI providers" }} />
-                            <Stack.Screen
-                              name="delete-account"
-                              options={{ title: "Delete account" }}
-                            />
-                            <Stack.Screen
-                              name="voice-command"
-                              // A page sheet, like a new automation: it opens with the keyboard up.
-                              options={{ headerShown: false, presentation: "modal" }}
-                            />
-                            <Stack.Screen name="wake-phrase" options={{ title: "" }} />
-                            <Stack.Screen
-                              name="workspaces"
-                              options={{
-                                title: "Workspaces",
-                                headerShown: false,
-                                presentation: "formSheet",
-                                sheetAllowedDetents: [0.55, 1],
-                                sheetGrabberVisible: true,
-                              }}
-                            />
-                            <Stack.Screen
-                              name="add-account"
-                              // One sign-in sheet at a time: pushing it again goes to the open one.
-                              dangerouslySingular
-                              options={{ headerShown: false, presentation: "modal" }}
-                            />
-                            <Stack.Screen name="call" options={{ headerShown: false }} />
-                            <Stack.Screen
-                              name="feedback"
-                              options={{ headerShown: false, presentation: "modal" }}
-                            />
-                            <Stack.Screen
-                              name="open"
-                              options={{
-                                headerShown: false,
-                                animation: "none",
-                                presentation: "transparentModal",
-                              }}
-                            />
-                          </Stack>
+                          <AppStack />
                         </SessionsDrawerBackdrop>
                         {/* After the navigator, so the drawer covers its header. */}
                         <SessionsDrawerHost />

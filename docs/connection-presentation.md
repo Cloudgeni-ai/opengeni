@@ -225,6 +225,17 @@ identifies accounts but this connection must be signed in again once) or
 Add account and show the matching sentence instead, and to offer Reconnect on
 an account that needs it.
 
+Each listed connection (and `GET .../connections/:id`) also carries
+`accountLabel`: who it is signed in as (the user's email or name, plus its team
+or workspace), or `null` when no user is named (a team alone is not an
+account). It is read from metadata the same readers already receive and never
+falls back to a name the person gave the connection. OAuth and Nango sign-ins
+record that metadata from the provider at connect or refresh time; a connection
+created directly through the API carries whatever identity its creator
+supplied, exactly as the client-side account rows already show it. It is
+display only, never proof of identity or used to select credentials. Older
+connections stay `null` until reconnected; nothing calls providers to fill it.
+
 Account rows and pickers mark each account "Yours" (the viewer's own) or
 "Shared" (the workspace's), with "From <workspace>" when it was added
 elsewhere. Agents see each account route as `<connector> — <account> · Yours`

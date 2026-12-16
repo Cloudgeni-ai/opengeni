@@ -630,51 +630,9 @@ dev_processes_running() {
   return 0
 }
 
-stack_http_ready() {
-  local timeout="${STACK_PROBE_TIMEOUT:-1}"
-  curl -fsS -m "$timeout" "http://127.0.0.1:${OPENGENI_API_PORT}/healthz" >/dev/null 2>&1 &&
-    curl -fsS -m "$timeout" "http://127.0.0.1:${OPENGENI_WORKER_HTTP_PORT}/healthz" >/dev/null 2>&1 &&
-    curl -fsS -m "$timeout" "http://127.0.0.1:${OPENGENI_TURN_WORKER_HTTP_PORT}/healthz" >/dev/null 2>&1 &&
-    curl -fsS -m "$timeout" "http://127.0.0.1:${OPENGENI_ARTIFACT_MATERIALIZER_HTTP_PORT}/healthz" >/dev/null 2>&1 &&
-    curl -fsS -m "$timeout" "http://127.0.0.1:${OPENGENI_ARTIFACT_OUTBOX_HTTP_PORT}/healthz" >/dev/null 2>&1 &&
-    curl -fsS -m "$timeout" "http://127.0.0.1:${OPENGENI_WEB_PORT}/" >/dev/null 2>&1
-}
-
-wait_for_stack_readiness() {
-  local deadline=$((SECONDS + 60))
-  while ! stack_http_ready; do
-    if ! dev_processes_running; then
-      return 1
-    fi
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "Opengeni dev stack did not become ready within 60 seconds. Stopping all processes." >&2
-      failed_process_status=1
-      return 1
-    fi
-    sleep 0.1
-  done
-  echo "Opengeni dev stack ready: API, workers, artifact services, and web are reachable."
-}
-
-monitor_dev_stack() {
-  local unhealthy_checks=0
-  while dev_processes_running; do
-    if STACK_PROBE_TIMEOUT=5 stack_http_ready; then
-      unhealthy_checks=0
-    else
-      unhealthy_checks=$((unhealthy_checks + 1))
-      # A slow probe under host load is not an outage, and process exits are
-      # caught above. Stop only after about 2 minutes of continuous unreadiness.
-      if [ "$unhealthy_checks" -ge 24 ]; then
-        echo "Opengeni dev stack lost aggregate readiness. Stopping instead of leaving a partial stack running." >&2
-        failed_process_status=1
-        return 1
-      fi
-    fi
-    sleep 5
-  done
-  return 1
-}
+# stack_http_ready, wait_for_stack_readiness and monitor_dev_stack.
+# shellcheck disable=SC1091
+. ./scripts/dev-stack-readiness.sh
 
 default_database_url="postgres://opengeni_app:opengeni_app@127.0.0.1:5432/opengeni"
 if [ -z "${OPENGENI_DATABASE_URL:-}" ] || [ "${OPENGENI_DATABASE_URL}" = "$default_database_url" ]; then
@@ -781,7 +739,14 @@ if [ "${OPENGENI_SANDBOX_SELFHOSTED_ENABLED:-false}" = "true" ]; then
 fi
 
 default_temporal_host="127.0.0.1:7233"
-if [ -z "${OPENGENI_TEMPORAL_HOST:-}" ] || [ "${OPENGENI_TEMPORAL_HOST}" = "$default_temporal_host" ]; then
+if ! opengeni_dev_temporal_enabled; then
+  # Postgres-only: no local Temporal. A loopback host (the .env.example
+  # default) would otherwise make the engine drain a Temporal that is not
+  # running; an explicit remote host is kept for draining it.
+  case "${OPENGENI_TEMPORAL_HOST:-}" in
+  "" | 127.0.0.1:* | localhost:*) export OPENGENI_TEMPORAL_HOST="" ;;
+  esac
+elif [ -z "${OPENGENI_TEMPORAL_HOST:-}" ] || [ "${OPENGENI_TEMPORAL_HOST}" = "$default_temporal_host" ]; then
   export OPENGENI_TEMPORAL_HOST="127.0.0.1:${OPENGENI_TEMPORAL_HOST_PORT}"
 else
   export OPENGENI_TEMPORAL_HOST="$(rewrite_loopback_port "$OPENGENI_TEMPORAL_HOST" "$OPENGENI_TEMPORAL_HOST_PORT")"
@@ -1332,8 +1297,15 @@ fi
 echo "Opengeni worktree stack: project=${COMPOSE_PROJECT_NAME} backend=${OPENGENI_DEV_BACKEND} sandbox=${OPENGENI_SANDBOX_BACKEND}"
 echo "  api=${VITE_API_BASE_URL}  web=http://127.0.0.1:${OPENGENI_WEB_PORT}  bind=${OPENGENI_DEV_BIND_HOST}"
 echo "  postgres=127.0.0.1:${OPENGENI_POSTGRES_HOST_PORT}  nats=${OPENGENI_NATS_URL}"
-echo "  temporal=${OPENGENI_TEMPORAL_HOST}  object-storage=${OPENGENI_OBJECT_STORAGE_ENDPOINT} (${OPENGENI_OBJECT_STORAGE_FIXTURE})"
-if [ "$OPENGENI_DEV_BACKEND" = "native" ]; then
+if opengeni_dev_temporal_enabled; then
+  dev_temporal_summary="temporal=${OPENGENI_TEMPORAL_HOST}"
+  dev_infrastructure_services=(postgres nats temporal)
+else
+  dev_temporal_summary="orchestrator=postgres temporal=${OPENGENI_TEMPORAL_HOST:-off}"
+  dev_infrastructure_services=(postgres nats)
+fi
+echo "  ${dev_temporal_summary}  object-storage=${OPENGENI_OBJECT_STORAGE_ENDPOINT} (${OPENGENI_OBJECT_STORAGE_FIXTURE})"
+if [ "$OPENGENI_DEV_BACKEND" = "native" ] && opengeni_dev_temporal_enabled; then
   echo "  temporal-ui=http://127.0.0.1:${OPENGENI_TEMPORAL_UI_HOST_PORT}"
 fi
 echo "  artifact-materializer=http://127.0.0.1:${OPENGENI_ARTIFACT_MATERIALIZER_HTTP_PORT}  artifact-outbox=http://127.0.0.1:${OPENGENI_ARTIFACT_OUTBOX_HTTP_PORT}"
@@ -1343,9 +1315,9 @@ echo "Opengeni setup: starting ${OPENGENI_DEV_BACKEND} infrastructure (${OPENGEN
 if [ "$OPENGENI_DEV_BACKEND" = "native" ]; then
   bash scripts/dev-native-infra.sh start
 elif [ "$OPENGENI_OBJECT_STORAGE_FIXTURE" = "minio" ]; then
-  docker compose --profile minio up -d postgres nats temporal minio minio-init
+  docker compose --profile minio up -d "${dev_infrastructure_services[@]}" minio minio-init
 else
-  docker compose up -d postgres nats temporal garage
+  docker compose up -d "${dev_infrastructure_services[@]}" garage
   # Configure the Garage fixture with its S3 API; no MinIO client image is needed.
   bun scripts/dev-native-storage.ts provision .
 fi

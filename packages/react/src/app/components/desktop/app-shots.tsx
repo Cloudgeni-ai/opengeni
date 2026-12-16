@@ -2,6 +2,10 @@
 // the person is looking at (another app's) and the app hands it to this page,
 // which attaches it to the composer on screen, or opens a chat to hold it.
 // Nothing is sent: the person adds a sentence and sends, or removes the chip.
+// While this page records a meeting the same shortcut pins the window to the
+// meeting at that moment instead (the meetings recorder takes those, see
+// meetings/desktop-meeting-shots); the person can still send it to a chat
+// from the toast or the app's notification, which comes back here.
 import {
   APP_SHOT_BROWSER_PROFILES_MAX,
   APP_SHOT_TEXT_MAX_CHARS,
@@ -9,6 +13,7 @@ import {
   type AttachedBrowserDevice,
 } from "@opengeni/contracts";
 import type { UseFileAttachmentsResult } from "../../../hooks/use-file-attachments";
+import { APP_SHOT_ORDER, handleDesktopAppShots } from "../../../lib/desktop-app-shots";
 import type { DesktopAppShot, DesktopAppShotResult } from "@opengeni/sdk/desktop-bridge";
 import { useNavigate } from "../../lib/navigation";
 import { useEffect, useRef, useState, type RefObject } from "react";
@@ -240,13 +245,15 @@ export function AppShotCoordinator({ workspaceId }: { workspaceId: string }) {
   const context = useAppContext();
   const navigate = useNavigate();
   const computer = useConnectedComputer(workspaceId);
-  const latest = useRef({ computer, navigate, context, workspaceId });
-  latest.current = { computer, navigate, context, workspaceId };
+  const state: CoordinatorState = { computer, navigate, context, workspaceId };
+  const latest = useRef(state);
+  latest.current = state;
 
   useEffect(() => {
     const bridge = desktopCapability("appShots")?.appShots;
     if (!bridge) return;
-    return bridge.onCapture((result: DesktopAppShotResult) => {
+    // After the meeting being recorded, which takes the captures made during it.
+    return handleDesktopAppShots(APP_SHOT_ORDER.chat, (result: DesktopAppShotResult) => {
       const current = latest.current;
       if (!result.ok) {
         if (result.code === "permission" && result.permission) {
@@ -262,22 +269,9 @@ export function AppShotCoordinator({ workspaceId }: { workspaceId: string }) {
         } else {
           toast.error(result.message);
         }
-        return;
+        return true;
       }
-      if (current.context.clientConfig.fileUploads.enabled !== true) {
-        toast.error("This server doesn't accept attachments, so the app-shot can't be added.");
-        return;
-      }
-      const { shot } = result;
-      void connectedBrowserProfiles(current, shot).then((profiles) => {
-        const delivery: AppShotDelivery = {
-          image: new File([new Uint8Array(shot.image)], appShotFileName(shot), {
-            type: shot.mimeType,
-          }),
-          capture: appShotCaptureFrom(shot, current.computer, profiles),
-        };
-        attachOrOpenChat(current, delivery);
-      });
+      return toChatIfAllowed(current, result.shot);
     });
   }, []);
 
@@ -289,6 +283,29 @@ interface CoordinatorState {
   navigate: ReturnType<typeof useNavigate>;
   context: ReturnType<typeof useAppContext>;
   workspaceId: string;
+}
+
+/** The capture into a composer, when the server takes attachments; false when it doesn't. */
+function toChatIfAllowed(current: CoordinatorState, shot: DesktopAppShot): boolean {
+  if (current.context.clientConfig.fileUploads.enabled !== true) {
+    toast.error("This server doesn't accept attachments, so the app-shot can't be added.");
+    return false;
+  }
+  sendShotToChat(current, shot);
+  return true;
+}
+
+/** The capture into a composer, with the browser profiles it can continue in. */
+function sendShotToChat(current: CoordinatorState, shot: DesktopAppShot): void {
+  void connectedBrowserProfiles(current, shot).then((profiles) => {
+    const delivery: AppShotDelivery = {
+      image: new File([new Uint8Array(shot.image)], appShotFileName(shot), {
+        type: shot.mimeType,
+      }),
+      capture: appShotCaptureFrom(shot, current.computer, profiles),
+    };
+    attachOrOpenChat(current, delivery);
+  });
 }
 
 /**

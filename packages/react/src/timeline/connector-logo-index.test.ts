@@ -68,4 +68,20 @@ describe("connectorLogoIndex", () => {
     );
     expect(connectorLogo(index, "mcp.linear.app")).toBe("/v1/logos/linear.png");
   });
+
+  test("a shared MCP gateway never names one connector, even as its provider domain", () => {
+    const index = connectorLogoIndex(
+      [
+        {
+          providerDomain: "server.smithery.ai",
+          connectionRef: { providerDomain: "smithery.ai" },
+          mcpUrl: "https://server.smithery.ai/notion/mcp",
+          logoAssetPath: "logos/notion.png",
+        },
+      ],
+      url,
+    );
+    expect(connectorLogo(index, "server.smithery.ai")).toBeNull();
+    expect(connectorLogo(index, "smithery.ai")).toBeNull();
+  });
 });

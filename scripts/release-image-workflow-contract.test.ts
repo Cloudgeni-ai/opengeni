@@ -678,7 +678,9 @@ describe("release image workflow contract", () => {
   test("stages Bun dependency patches before the workload image frozen install", async () => {
     const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
     const patchCopy = dockerfile.indexOf("COPY patches patches");
-    const frozenInstall = dockerfile.indexOf("RUN bun install --frozen-lockfile");
+    const frozenInstall = dockerfile.indexOf(
+      "RUN timeout --kill-after=10 180 bun install --frozen-lockfile",
+    );
 
     expect(patchCopy).toBeGreaterThan(-1);
     expect(frozenInstall).toBeGreaterThan(patchCopy);
@@ -688,7 +690,7 @@ describe("release image workflow contract", () => {
     const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
     const installPrefix = dockerfile.slice(
       0,
-      dockerfile.indexOf("RUN bun install --frozen-lockfile"),
+      dockerfile.indexOf("RUN timeout --kill-after=10 180 bun install --frozen-lockfile"),
     );
     const stagedPaths = new Set([
       "package.json",
@@ -733,17 +735,19 @@ describe("release image workflow contract", () => {
         readFile(resolve(root, path), "utf8"),
         readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8"),
       ]);
-      const stageStart = dockerfile.indexOf("AS browserd-source-build");
-      const stageEnd = dockerfile.indexOf("\nFROM ", stageStart);
+      const manifestStart = dockerfile.indexOf("AS workspace-manifests");
+      const stageStart = dockerfile.indexOf("\nFROM ", manifestStart);
+      const manifests = dockerfile.slice(manifestStart, stageStart);
+      const stageEnd = dockerfile.indexOf("\nFROM ", stageStart + 1);
       const stage = dockerfile.slice(stageStart, stageEnd);
       const frozenInstall = stage.indexOf("bun install --frozen-lockfile");
-      const patchCopy = stage.indexOf("COPY patches patches");
       const treeCopy = stage.indexOf("COPY . .");
 
-      expect(stageStart).toBeGreaterThan(-1);
+      expect(manifestStart).toBeGreaterThan(-1);
+      expect(manifests).toContain("COPY patches patches");
+      expect(manifests).not.toContain("COPY . .");
+      expect(stage).toStartWith("\nFROM workspace-manifests AS browserd-source-build\n");
       expect(frozenInstall).toBeGreaterThan(-1);
-      expect(patchCopy).toBeGreaterThan(-1);
-      expect(patchCopy).toBeLessThan(frozenInstall);
       expect(treeCopy).toBeGreaterThan(frozenInstall);
       const installRun = stage.lastIndexOf("\nRUN ", frozenInstall);
       expect(installRun).toBeGreaterThan(-1);
@@ -754,10 +758,10 @@ describe("release image workflow contract", () => {
           source.slice(0, end).matchAll(/^COPY (\S+\/package\.json) \S+\/package\.json$/gmu),
           (match) => match[1]!,
         ).sort();
-      const sandboxStaged = staged(stage, frozenInstall);
+      const sandboxStaged = staged(manifests, manifests.length);
       const workloadStaged = staged(
         workload,
-        workload.indexOf("RUN bun install --frozen-lockfile"),
+        workload.indexOf("RUN timeout --kill-after=10 180 bun install --frozen-lockfile"),
       );
       expect(sandboxStaged).toEqual(workloadStaged);
       expect(sandboxStaged).toEqual([...(await workspaceManifestPaths()).values()].sort());
@@ -783,7 +787,7 @@ describe("release image workflow contract", () => {
     const withoutRuntimeBlock =
       dockerfile.slice(0, runtimeBlockStart) + dockerfile.slice(runtimeBlockEnd);
     const terraformLayer = withoutRuntimeBlock.indexOf(
-      'RUN set -eux; \\\n    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \\\n    case "${arch}" in amd64) terraform_arch=',
+      'RUN set -eux; \\\n    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \\\n    case "${arch}" in \\\n      amd64) terraform_arch=',
     );
     const previousOrdering =
       withoutRuntimeBlock.slice(0, terraformLayer) +
@@ -1334,6 +1338,7 @@ describe("release image workflow contract", () => {
     expect(String(web.with?.["build-args"]).trim().split(/\r?\n/)).toEqual([
       `OPENGENI_DEPLOYMENT_REVISION=${sourceRevision}`,
       "OPENGENI_SERVER_VERSION=${{ steps.meta.outputs.version }}",
+      "OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}",
     ]);
     expect(web.with?.tags).toBe(
       "${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-web:${{ steps.meta.outputs.candidate_tag }}",
@@ -1918,6 +1923,92 @@ describe("release image workflow contract", () => {
       "production_evidence_url:",
     ]) {
       expect(release).not.toContain(forbidden);
+    }
+  });
+
+  test("every built release image and the official chart get a keyless provenance attestation by exact digest", async () => {
+    const attest = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8";
+    type PermissionedWorkflow = {
+      jobs: Record<string, { permissions?: Record<string, string>; steps?: WorkflowStep[] }>;
+    };
+
+    const candidate = Bun.YAML.parse(
+      await workflow("release-candidate.yml"),
+    ) as PermissionedWorkflow;
+    const candidateSteps = candidate.jobs.candidate?.steps ?? [];
+    const anonymous = stepIndex(
+      candidate,
+      "candidate",
+      "Verify candidate images support anonymous pull",
+    );
+    const receipt = stepIndex(candidate, "candidate", "Write immutable candidate receipt");
+    // Image attestations name a digest; the main CI promotion record is a file.
+    const attestations = candidateSteps.filter(
+      (step) => step.uses === attest && step.with?.["subject-digest"] !== undefined,
+    );
+    const roles = [
+      "api",
+      "worker",
+      "web",
+      "sandbox",
+      "relay",
+      "artifact-materializer",
+      "artifact-outbox-dispatcher",
+      "app-runtime",
+      "desktop",
+    ];
+    // Promoted main CI images keep main CI's provenance.
+    const promoted = new Set(["sandbox", "relay", "desktop"]);
+    expect(attestations).toHaveLength(roles.length);
+    for (const role of roles) {
+      const key = role.replaceAll("-", "_");
+      const step = attestations.find(
+        (candidateStep) =>
+          candidateStep.with?.["subject-name"] ===
+          `\${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-${role}`,
+      );
+      expect(step, role).toBeDefined();
+      expect(step!.with).toEqual({
+        "subject-name": `\${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-${role}`,
+        "subject-digest": `\${{ steps.${role}.outputs.digest }}`,
+        "push-to-registry": true,
+      });
+      // Reused hotfix digests were built, and attested, by an earlier run.
+      let condition = `steps.reuse.outputs.${key} != 'true'`;
+      if (promoted.has(role)) condition += ` && steps.main-promoted.outputs.${key} != 'true'`;
+      if (role === "app-runtime") condition += ` && steps.app-runtime.outputs.digest != ''`;
+      expect(step!.if, role).toBe(`\${{ ${condition} }}`);
+      const index = candidateSteps.indexOf(step!);
+      expect(index, role).toBeGreaterThan(candidateSteps.findIndex((s) => s.id === role));
+      // Before the publishing credential is dropped and before any receipt exists.
+      expect(index, role).toBeLessThan(anonymous);
+      expect(index, role).toBeLessThan(receipt);
+    }
+    expect(candidate.jobs.candidate?.permissions).toMatchObject({
+      attestations: "write",
+      "id-token": "write",
+    });
+
+    for (const [file, job, firstWrite] of [
+      ["release.yml", "images", "Write expected release BOM before alias mutation"],
+      ["release-embedded.yml", "release", "Write complete source-bound BOM"],
+    ] as const) {
+      const parsed = Bun.YAML.parse(await workflow(file)) as PermissionedWorkflow;
+      const steps = parsed.jobs[job]?.steps ?? [];
+      const chartAttestations = steps.filter((step) => step.uses === attest);
+      expect(chartAttestations, file).toHaveLength(1);
+      expect(chartAttestations[0]!.with, file).toEqual({
+        "subject-name": "${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/charts/opengeni/opengeni",
+        "subject-digest": "${{ steps.release-chart.outputs.manifest_digest }}",
+        "push-to-registry": true,
+      });
+      const index = steps.indexOf(chartAttestations[0]!);
+      expect(index, file).toBeGreaterThan(steps.findIndex((step) => step.id === "release-chart"));
+      expect(index, file).toBeLessThan(stepIndex(parsed, job, firstWrite));
+      expect(parsed.jobs[job]?.permissions, file).toMatchObject({
+        attestations: "write",
+        "id-token": "write",
+      });
     }
   });
 
@@ -2546,42 +2637,42 @@ ${parser}`,
       {
         jobName: "api-image",
         name: "Build API image",
-        fingerprint: "f9b514069dc7b801a51df6e9f82f995aff9d1dd99dc8b847da7ef99e55aa7a35",
+        fingerprint: "bbe389aea6a778c1bde3bb8199ae41448d2534b89056468ed8d19aaebdefa020",
       },
       {
         jobName: "worker-image",
         name: "Build worker image",
-        fingerprint: "307774ed642aa66817fc7371a48c40cb6f7d63ea8b4e6e8b09cb37c4f75ba487",
+        fingerprint: "babcb4ccc8e913886b06a4466e6621d5db8b96ed463d90e2a0dae79f7975d389",
       },
       {
         jobName: "web-image",
         name: "Build web image",
-        fingerprint: "8be22303b9c3720f675c5dba4f60eb2e24f839eddcc2428841921836a9c4ab09",
+        fingerprint: "d37125364ee0158b27625122a7572776289a8750531324e86360b42ea039242e",
       },
       {
         jobName: "artifact-materializer-image",
         name: "Build artifact materializer image",
-        fingerprint: "6583f0f1b5b4785d1175081c9600003b3a5fdfd486021e69ad60a1ae1da0ec5e",
+        fingerprint: "d48fd8d6def9eef0220db58e7accfcca977aa6e78bd55c3b3fe33292e3e49656",
       },
       {
         jobName: "artifact-outbox-dispatcher-image",
         name: "Build artifact outbox dispatcher image",
-        fingerprint: "aa4f30a4e0931f9585de0395bfa73392c7ea9501c0326f217d49a5b9abb17809",
+        fingerprint: "3d945a5aed73e7c4461e8fc92a7b725eb85925a8933d270ab8c9618afbf15318",
       },
       {
         jobName: "app-runtime-image",
         name: "Build app runtime image",
-        fingerprint: "5dd61ed97d396b6db8309dcaaf28e4ef8619ea7f9dcdca140209ae35db0e45ea",
+        fingerprint: "225da07a50ce4420f5684f97e60b01f32fcf66c4deff230dcaa7942968c99bce",
       },
       {
         jobName: "relay-image",
         name: "Build relay image",
-        fingerprint: "581a68697d8364b519a87099411898b15520eeda56c8b13ca628ac6e6025d444",
+        fingerprint: "35c0c7574eb22b5b48262b4fc562316b9d91b48ca2c86cd1ef0246700b537d54",
       },
       {
         jobName: "sandbox-image",
         name: "Build headless sandbox image",
-        fingerprint: "9116995b607a2ea26ca2e12ed76fe026e64a0cbf3ac4ab319e92943b8fbc66f1",
+        fingerprint: "429a234263c44d6b89dacd4ee71a2a9589241c245b3725b928fd52af0376f021",
       },
     ]);
 
@@ -2630,26 +2721,29 @@ ${parser}`,
       expect(wait.run).toEndWith('--path "$RUNNER_TEMP/artifact-runtime"');
     }
 
-    const expectedCacheScopes = new Map([
-      ["Build API image", "opengeni-ci-api"],
-      ["Build worker image", "opengeni-ci-worker"],
-      ["Build artifact materializer image", "opengeni-ci-artifact-materializer"],
-      ["Build artifact outbox dispatcher image", "opengeni-ci-artifact-outbox-dispatcher"],
-      ["Build app runtime image", "opengeni-ci-app-runtime"],
-      ["Build web image", "opengeni-ci-web"],
-      ["Build relay image", "opengeni-ci-relay"],
-      ["Build headless sandbox image", "opengeni-ci-sandbox"],
+    // Layer caches live in each role's public GHCR package, written only by a
+    // main push, so they never count against the repository's Actions cache.
+    const expectedCachePackages = new Map([
+      ["Build API image", "opengeni-api"],
+      ["Build worker image", "opengeni-worker"],
+      ["Build artifact materializer image", "opengeni-artifact-materializer"],
+      ["Build artifact outbox dispatcher image", "opengeni-artifact-outbox-dispatcher"],
+      ["Build app runtime image", "opengeni-app-runtime"],
+      ["Build web image", "opengeni-web"],
+      ["Build relay image", "opengeni-relay"],
+      ["Build headless sandbox image", "opengeni-sandbox"],
     ]);
     const hasCompleteCacheContract = (
       steps: Array<{ name: string; step: { with: Record<string, string> } }>,
     ) =>
       steps.every(({ name, step }) => {
-        const scope = expectedCacheScopes.get(name);
+        const pkg = expectedCachePackages.get(name);
+        const ref = `ghcr.io/cloudgeni-ai/${pkg}:ci-buildcache`;
         return (
-          scope !== undefined &&
-          step.with["cache-from"] === `type=gha,scope=${scope}` &&
+          pkg !== undefined &&
+          step.with["cache-from"] === `type=registry,ref=${ref}` &&
           step.with["cache-to"] ===
-            `\${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=${scope},ignore-error=true' || '' }}`
+            `\${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=registry,ref=${ref},mode=min,image-manifest=true,oci-mediatypes=true,ignore-error=true' || '' }}`
         );
       });
 
@@ -2659,7 +2753,23 @@ ${parser}`,
     expect(hasCompleteCacheContract(missingExporter)).toBe(false);
     const unconditionalPullRequestExporter = structuredClone(imageSteps);
     unconditionalPullRequestExporter[0]!.step.with["cache-to"] =
-      "type=gha,mode=min,scope=opengeni-ci-api,ignore-error=true";
+      "type=registry,ref=ghcr.io/cloudgeni-ai/opengeni-api:ci-buildcache,mode=min,image-manifest=true,oci-mediatypes=true,ignore-error=true";
     expect(hasCompleteCacheContract(unconditionalPullRequestExporter)).toBe(false);
+    // No workflow image build may return to the Actions cache.
+    expect(ci).not.toContain("type=gha");
+    // Only a main push holds GHCR credentials in the image jobs, so no other
+    // ref can write the shared layer caches or the canary images.
+    for (const imageJob of [
+      ...new Set(imageSteps.map(({ jobName }) => jobName)),
+      "desktop-image",
+    ]) {
+      const logins = (parsed.jobs[imageJob]!.steps as Array<{ uses?: string; if?: string }>).filter(
+        (step) => step.uses?.startsWith("docker/login-action@"),
+      );
+      expect(logins, imageJob).toHaveLength(1);
+      expect(logins[0]!.if, imageJob).toBe(
+        "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+      );
+    }
   });
 });

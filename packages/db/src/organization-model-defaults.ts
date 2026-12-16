@@ -18,7 +18,14 @@ type Row = typeof schema.organizationModelDefaults.$inferSelect;
 
 /** Lenient read: a malformed or newer field resets only itself, never the row. */
 function mapRow(row: Row | undefined): OrganizationModelDefaults {
-  if (!row) return EMPTY_ORGANIZATION_MODEL_DEFAULTS;
+  // The switch is reported even before the first save, so the first list can turn it on.
+  if (!row) {
+    return {
+      ...EMPTY_ORGANIZATION_MODEL_DEFAULTS,
+      includeNewerModels: false,
+      newestModelVersionsOnly: false,
+    };
+  }
   const sessionDefaults = WorkspaceSessionDefaults.safeParse(row.sessionDefaults);
   const thresholds: Record<string, number> = {};
   const stored = row.modelCompactionThresholds;
@@ -42,12 +49,15 @@ function mapRow(row: Row | undefined): OrganizationModelDefaults {
     sessionDefaults: sessionDefaults.success ? sessionDefaults.data : null,
     allowedProviders: row.allowedProviders ?? null,
     allowedModels: row.allowedModels ?? null,
+    // Only a saved list carries the choice (also enforced by the 1985 trigger).
+    includeNewerModels: row.allowedModels != null && row.includeNewerModels === true,
     modelCompactionThresholds: thresholds,
     realtimeVoice,
     realtimeDefaultModel:
       typeof row.realtimeDefaultModel === "string" && row.realtimeDefaultModel.length > 0
         ? row.realtimeDefaultModel
         : null,
+    newestModelVersionsOnly: row.newestModelVersionsOnly === true,
     updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -110,11 +120,15 @@ export async function getOrganizationModelDefaultsForAdministrator(
 export type OrganizationModelDefaultsPatch = {
   /** Undefined keeps it; null makes the default model automatic again. */
   sessionDefaults?: OrganizationModelDefaults["sessionDefaults"] | undefined;
-  /** Undefined keeps both allowlists; otherwise replaces them (null = everything). */
+  /**
+   * Undefined keeps both allowlists; otherwise replaces them (null =
+   * everything). Its undefined `includeNewerModels` keeps the saved choice.
+   */
   modelPolicy?:
     | {
         allowedProviders: string[] | null;
         allowedModels: string[] | null;
+        includeNewerModels?: boolean | undefined;
       }
     | null
     | undefined;
@@ -124,6 +138,8 @@ export type OrganizationModelDefaultsPatch = {
   realtimeVoice?: unknown;
   /** Undefined keeps it; null makes the voice model automatic again. */
   realtimeDefaultModel?: unknown;
+  /** Undefined keeps it: whether pickers show only the newest version of each model. */
+  newestModelVersionsOnly?: boolean | undefined;
 };
 
 /**
@@ -180,6 +196,14 @@ export async function updateOrganizationModelDefaults(
             allowedProviders: input.patch.modelPolicy?.allowedProviders ?? null,
             allowedModels: input.patch.modelPolicy?.allowedModels ?? null,
           };
+    // A policy without a model list (null, or every model) clears the choice; an
+    // omitted policy or choice keeps it.
+    const includeNewerModels =
+      input.patch.modelPolicy === undefined
+        ? current.includeNewerModels === true
+        : policy.allowedModels === null
+          ? false
+          : (input.patch.modelPolicy?.includeNewerModels ?? current.includeNewerModels === true);
     const [row] = await scopedDb
       .update(schema.organizationModelDefaults)
       .set({
@@ -189,10 +213,13 @@ export async function updateOrganizationModelDefaults(
             : input.patch.sessionDefaults,
         allowedProviders: policy.allowedProviders,
         allowedModels: policy.allowedModels,
+        includeNewerModels,
         modelCompactionThresholds: thresholds,
         realtimeVoice,
         realtimeDefaultModel:
           realtimeDefaultModel === undefined ? current.realtimeDefaultModel : realtimeDefaultModel,
+        // Undefined leaves the column as stored.
+        newestModelVersionsOnly: input.patch.newestModelVersionsOnly,
         updatedBySubjectId: input.actorSubjectId,
         updatedAt: new Date(),
       })

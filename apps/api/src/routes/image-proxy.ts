@@ -23,6 +23,11 @@
 //   `default-src 'none'` policy (SVG may use its own inline styles, nothing
 //   else; an <img> never runs SVG scripts and the policy blocks them when the
 //   URL is opened directly) and an inline disposition with a fixed name.
+// - A deployment that allows no outbound requests to hosts it did not
+//   configure turns the proxy off (OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false):
+//   it then answers 404 without fetching anything. The console's policy is
+//   unchanged, so the browser does not load those images directly either;
+//   the page shows its own fallback.
 import {
   DestinationPolicyError,
   RequestDeadlineError,
@@ -40,6 +45,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { IMAGE_PROXY_PATH } from "../http/console-content-security";
+import { REMOTE_IMAGE_FETCH_OFF_MESSAGE } from "../sidebar-link-icon";
 import { PublicSetupRateLimiter } from "./managed-onboarding";
 
 export const IMAGE_PROXY_MAX_BYTES = 10 * 1024 * 1024;
@@ -224,7 +230,11 @@ export function registerImageProxyRoutes(
     ...(options.agentFactory ? { agentFactory: options.agentFactory } : {}),
   };
 
+  const fetchEnabled = deps.settings?.remoteImageFetchEnabled !== false;
+
   app.get(IMAGE_PROXY_PATH, async (c: Context) => {
+    // Turned off for the deployment: nothing is fetched, whoever asks.
+    if (!fetchEnabled) throw new HTTPException(404, { message: REMOTE_IMAGE_FETCH_OFF_MESSAGE });
     // An <img> sends the sign-in cookie or a ticket; it can never send
     // Authorization or an access key header.
     if (c.req.header("authorization") || c.req.header("x-opengeni-access-key"))

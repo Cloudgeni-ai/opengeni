@@ -114,21 +114,44 @@ Opengeni does not scrape `GET /models`. Membership is the reviewed catalog
 ### Built-in OpenAI or Azure — always Responses
 
 Exactly one built-in provider. `OPENGENI_OPENAI_PROVIDER` is `openai` (default)
-or `azure`. In code mode its catalog is `OPENGENI_OPENAI_MODEL` (default
-`gpt-6.2-astra`) and `OPENGENI_OPENAI_ALLOWED_MODELS` (default
-`gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna`). A custom base URL still speaks
-Responses; it does not become Chat Completions.
+or `azure`. In code mode on the public OpenAI API, `OPENGENI_OPENAI_MODEL`
+defaults to `gpt-6.3-astra` and `OPENGENI_OPENAI_ALLOWED_MODELS` defaults to
+`gpt-6.3-astra,gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna`. The runtime
+does not add GPT-6.3 Astra by default to Azure or custom base URLs. A custom
+base URL still speaks Responses; it does not become Chat Completions.
 
 |            | OpenAI                                                                                        | Azure                                                                                                                |
 | ---------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Credential | `OPENGENI_OPENAI_API_KEY` (`OPENAI_API_KEY`)                                                  | API key, static AD token, or deployment identity (below)                                                  |
 | URL        | optional `OPENGENI_OPENAI_BASE_URL` (`OPENAI_BASE_URL`); unset is `https://api.openai.com/v1` | `OPENGENI_AZURE_OPENAI_BASE_URL` (`…/openai/v1`), or `OPENGENI_AZURE_OPENAI_ENDPOINT` + `DEPLOYMENT` + `API_VERSION` |
 
-Hosted GPT image generation is attached only for built-in GPT-5.6 ids on
-`https://api.openai.com/v1`. Built-in Responses knobs:
+Hosted GPT image generation is attached only for reviewed built-in models on
+`https://api.openai.com/v1`, including GPT-6.3 Astra. Built-in Responses knobs:
 `OPENGENI_OPENAI_RESPONSES_TRANSPORT` (`http` default, or `websocket`),
 `OPENGENI_OPENAI_PROVIDER_ITEM_IDS`, `OPENGENI_OPENAI_REASONING_ENCRYPTED_CONTENT`,
-`OPENGENI_WEB_SEARCH_ENABLED`.
+`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE`, `OPENGENI_WEB_SEARCH_ENABLED`.
+
+`prompt_cache_key` on the built-in route: for GPT-5.6 and later model ids
+(`gpt-5.6-*`, `gpt-6*` and later, matched on the upstream model id), the key
+is a versioned SHA-256 of the workspace id. On these models OpenAI and Azure
+OpenAI's prompt-caching guide says the key is not needed to optimize caching and
+only separates cache accounting: requests under different keys never share a
+cached prefix. Production data from a GPT-6.1 Azure route that sends no key
+shows no cache loss up to 70 requests a minute. A per-session key
+therefore made every new session write its whole prompt again, even when the
+workspace had just cached the same tools and instructions. With the workspace
+key, a workspace's sessions can read each other's cached prefix. Different
+workspaces still never share a cache, and the raw id is never sent. Models before
+GPT-5.6 use the key as a routing hint with a per-key throughput limit, and an
+Azure deployment whose name is not a recognized model id cannot be classified,
+so both keep the session id. The classified id is the model the built-in route
+actually serves: the turn's model on OpenAI and on Azure with
+`OPENGENI_AZURE_OPENAI_BASE_URL`, and `OPENGENI_AZURE_OPENAI_DEPLOYMENT` on
+Azure without a base URL, where that one deployment serves every model.
+`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE=session`
+restores the session id for every model. Registry providers send no key, and Codex
+and native Claude keep the session id because they also read it as session
+identity. Nothing the model sees changes.
 
 Responses requests to Azure OpenAI and the OpenAI platform (the built-in
 provider on `https://api.openai.com/v1`, or a workspace or organization key)
@@ -224,8 +247,9 @@ A JSON array of additional providers. The built-in stays. Each entry has one
 (`openai` default). Set `wireProfile: "azure-openai"` with `api: "responses"`
 for a second Azure resource (Azure computer-call normalization). Provider `id`
 matches `[A-Za-z0-9_-]+` and must not collide with the built-in (`openai` /
-`azure`) or another registry provider. List every model; a bare model `id`
-already on the built-in allowlist keeps the built-in route.
+`azure`) or another registry provider. List every model. A model `id` that is
+also on the built-in allowlist is a boot error (`declared by both`), so give
+registry models a prefixed `id` such as `gateway/model`.
 
 Operator-writable `kind`:
 
@@ -249,6 +273,96 @@ digests; credential-like names are refused. Model fields, billing derivation,
 and examples are in [Registry configuration](#registry-configuration). In
 database catalog mode the host JSON still owns transport and credentials; the
 singleton owns membership.
+
+#### LiteLLM or another private gateway
+
+A registry provider's `baseUrl` can be a private address: an in-cluster
+Service name, an RFC 1918 or loopback address, over `http` or `https`. The
+operator sets it, so the private-target rule does not apply to it. Neither
+`OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS` nor
+`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS` is needed, and neither
+changes anything for a registry provider. Those settings decide whether a
+[custom endpoint connected in the console](#a-workspaces-own-openai-compatible-endpoint)
+may use `http` or a private address; with them off, the same gateway
+connected there is refused.
+
+For a LiteLLM proxy at `litellm.litellm.svc.cluster.local:4000` that serves
+the model names `gpt-4o` and `claude-sonnet`, set these on the API and both
+workers:
+
+```dotenv
+LITELLM_API_KEY="<a LiteLLM key>"
+OPENGENI_MODEL_PROVIDERS_JSON='[{"id":"litellm","label":"LiteLLM","api":"chat","baseUrl":"http://litellm.litellm.svc.cluster.local:4000/v1","apiKeyEnv":"LITELLM_API_KEY","models":[{"id":"litellm/gpt-4o","upstreamModelId":"gpt-4o","label":"GPT-4o (LiteLLM)","contextWindowTokens":128000},{"id":"litellm/claude-sonnet","upstreamModelId":"claude-sonnet","label":"Claude Sonnet (LiteLLM)","contextWindowTokens":200000}]}]'
+# Optional: offer only the gateway's models. No OpenAI key is needed for chat then.
+OPENGENI_OPENAI_MODEL=litellm/gpt-4o
+OPENGENI_OPENAI_ALLOWED_MODELS=litellm/gpt-4o,litellm/claude-sonnet
+```
+
+Knowledge indexing and tool search use a separate embedding model, which this
+provider entry does not cover. Without an OpenAI key, point it at the gateway
+too (LiteLLM serves `/embeddings`): set `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL`
+to the gateway's `/v1` URL, `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` to a gateway
+key, and `OPENGENI_DOCUMENT_EMBEDDING_MODEL` and
+`OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS` to an embedding model the gateway
+serves. Otherwise no embedder is available: Knowledge documents stay queued
+until one is configured, and tool search ranks by keywords only. To index
+Knowledge without an embedding endpoint, set
+`OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` instead. That local
+embedder makes no network calls and still indexes Knowledge, but it matches
+shared words rather than meaning, and tool search skips embedding-based ranking
+with it.
+
+With Helm, the JSON and the two model settings go under `config`, and
+`LITELLM_API_KEY` goes in the runtime Secret. When
+`networkPolicy.egress.enabled` is on, add an egress rule for the gateway.
+
+- `baseUrl` is the gateway's OpenAI-compatible root, normally ending in
+  `/v1`. The API and worker processes connect to it directly, with no address
+  check. Inside a container `localhost` is the container itself: the localhost
+  rerouting of console endpoints does not apply, so use the Service name or
+  the host's address.
+- `apiKeyEnv` names the environment variable that holds the gateway key. It
+  is sent as `Authorization: Bearer`. An unset variable is a boot error. A
+  gateway that takes no key is `"kind": "anonymous"` (then no `apiKeyEnv`,
+  `defaultHeaders` or `defaultQuery`), and no `Authorization` header is sent.
+- `api` is `chat` (the default, `POST {baseUrl}/chat/completions`) or
+  `responses` (`POST {baseUrl}/responses`, over HTTP: the Responses WebSocket
+  transport is used only for OpenAI and Azure OpenAI hosts). A turn's
+  requests are streamed. Use `chat` unless every model behind the gateway
+  supports Responses.
+- A model's `id` is what Opengeni lists and stores; `upstreamModelId` is the
+  name the gateway knows (LiteLLM's `model_name`), and defaults to `id`.
+  Opengeni does not read the gateway's `/models`.
+- `defaultHeaders` are added to every request (a team or tag header, for
+  example). `Authorization` cannot be set there.
+- A stalled response stream fails the model call after
+  `OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` without a byte (default five
+  minutes) or `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` without model output,
+  such as only keepalives or status events (default ten). `streamIdleTimeoutMs`
+  and `streamProgressTimeoutMs` on the
+  provider override them for that provider.
+- The model SDK retries a connection failure, `408`, `409`, `429` or `5xx`
+  up to `OPENGENI_OPENAI_MAX_RETRIES` times (default 5). Lower it if the
+  gateway already retries or falls back.
+- A registry model takes text input, calls function tools, and has no
+  reasoning levels or hosted web search unless it declares them
+  (`reasoningEffort`, `capabilities`).
+- With Stripe billing or managed usage limits, each gateway model needs a
+  price in `OPENGENI_MODEL_PRICING_JSON` (a boot error otherwise). Without
+  them nothing more is needed.
+- For an organization with [EU-only inference](eu-only-inference.md) on,
+  declare the gateway's `residency`; an undeclared route is refused.
+
+Covered by `packages/runtime/test/private-gateway-registry-provider.test.ts`
+(a stub gateway on a private address, both private-target settings off and
+on) and, on demand, `packages/runtime/test/litellm-gateway.e2e.ts` (a real
+LiteLLM container, `bun test ./packages/runtime/test/litellm-gateway.e2e.ts`
+with Docker running). The LiteLLM run covers a streamed answer and a whole
+streamed tool loop on both APIs, with LiteLLM forwarding to a stub
+OpenAI-compatible upstream, and LiteLLM's own mock responses. It does not
+cover a real model provider behind LiteLLM (LiteLLM's translation to
+Anthropic, Bedrock or Vertex), reasoning, images, or a gateway behind a
+private certificate authority.
 
 ### Customer OpenAI and Azure OpenAI keys
 
@@ -448,6 +562,93 @@ Responses, gets the plain call. Error bodies these endpoints send as a JSON arra
 (`[{"error": {...}}]`) are read for the provider's message and status, so a
 failed turn names the provider's reason.
 
+##### Google Vertex AI
+
+Vertex AI is connected as a compatible endpoint, for a workspace or for the
+organization, from **Connect provider → Google Vertex AI**. Usage is billed
+to the Google Cloud project, so it draws on that project's credits and
+commitments (a Gemini API key from AI Studio is a separate product with its
+own billing). The step asks for a service account key file, the project ID
+(read from the key file), the region (`global` by default) and the first
+model ID, and saves an ordinary compatible endpoint:
+
+- **Base URL**: `vertexAiBaseUrl` builds
+  `https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi`,
+  or `https://<region>-aiplatform.googleapis.com/v1/projects/<project>/locations/<region>/endpoints/openapi`
+  for a region, or `aiplatform.<us|eu>.rep.googleapis.com` for the `us` and
+  `eu` multi-regions. The API format is Chat Completions. Current Gemini
+  models are served from `global`, `us` and `eu`; a single region answers 404
+  for a model Google does not offer there.
+- **Key**: the whole JSON key file of a Google service account
+  (`"type": "service_account"`), stored encrypted like any endpoint key and
+  never returned. The service account needs the **Vertex AI User** role
+  (`roles/aiplatform.user`) on the project, and the Vertex AI API must be
+  enabled there.
+- **Model ID**: as Vertex AI names it, with its publisher, such as
+  `google/gemini-3.8-flash`. Vertex AI refuses a bare ID, so the console adds
+  `google/` to one.
+
+The base URL alone decides how the endpoint signs in: there is no separate
+provider kind, connection kind or stored flag. `vertexAiEndpointOf` in
+`packages/contracts/src/direct-model-provider.ts` recognizes exactly the
+addresses above (HTTPS, no port, a host that serves the location in the
+path); anything else on a Google `aiplatform` host is refused when saved.
+
+The key file is never sent to Vertex AI or anywhere else. Opengeni signs a
+short assertion with it, exchanges that at `https://oauth2.googleapis.com/token`
+(a fixed address: the key file's own `token_uri` is ignored) for an access
+token with the `cloud-platform` scope, and sends only that token as the
+request's bearer. Tokens last an hour, are cached per key in the process and
+renewed five minutes before they expire; a 401 from Vertex AI discards the
+token so the next request signs in again. A key Google refuses fails the
+request as a 401 that says to reconnect; a failure to reach Google is retried
+like any transient provider error. `packages/network/src/google-service-account.ts`
+owns the exchange, `compatibleEndpointFetch` in
+`packages/runtime/src/model-provider-client.ts` signs each model request, and
+the setup check in `packages/core/src/domain/direct-model-provider.ts` signs
+in the same way before anything is saved.
+
+Two rules keep the key file from being used as a bearer
+(`compatibleModelCredentialRefusal`, enforced when a connection, endpoint or
+replacement key is saved, and again when a request is built):
+
+- a Vertex AI base URL takes only a service account key file, so it has no
+  keyless form and no **Remove key**;
+- a service account key file is accepted only for a Vertex AI base URL.
+
+Reasoning levels are not read from a model listing for Vertex AI (and the key
+is never sent to one). A Gemini model starts with `low`, `medium` and `high`,
+with `medium` as its default (`vertexAiGeminiReasoning` in
+`packages/config/src/index.ts`): every Gemini model takes those three as
+`reasoning_effort`, while `minimal` and `xhigh` are refused by some, so add
+those only for a model known to take them. An administrator can change the
+levels on the endpoint's page, or remove them so that no reasoning parameter
+is sent and the model's own default thinking applies (a lite model then does
+not think at all). Another publisher's model on Vertex AI starts with no
+levels.
+
+A Gemini model (`google/gemini-…`) on a Vertex AI endpoint is a known model on
+a known host, so it differs from an arbitrary compatible server in three ways:
+it accepts images, its prompt caching is recorded as `implicit` (Vertex AI
+caches a repeated prompt prefix by itself; Opengeni adds no markers and reads
+cached input tokens from `usage.prompt_tokens_details.cached_tokens`), and
+`privacy_facts` describes it with the reviewed Google Vertex (Gemini) row
+instead of `unknown`. Implicit caching is best effort on Google's side: a
+repeated prefix is usually read from the cache, but a request can report no
+cached tokens. Other publishers' models on Vertex AI keep the conservative
+capabilities and the `unknown` row. Residency stays unknown for every Vertex
+AI model, so deployments that require EU-only inference refuse these routes.
+
+Vertex AI counts thinking tokens outside `completion_tokens` (OpenAI counts
+them inside) and adds them to `total_tokens`. `chatOutputTokensWithReasoning`
+in `packages/runtime/src/usage-telemetry.ts` adds them to the output count for
+any Chat Completions server whose own total shows that form, in agent turns
+and in direct model calls alike, so output usage includes thinking.
+
+Not supported yet: signing in without a key file (workload identity, or the
+service account of the machine Opengeni runs on), for Google organizations
+that forbid service account keys.
+
 #### Organization OpenAI and Azure OpenAI
 
 Organization owners/admins can connect **OpenAI** and **Azure OpenAI once for
@@ -580,9 +781,32 @@ administrator sets its price with the price button on its row or
 with `{ expectedVersion, listPrice }`. Each model reports its `listPrice` and
 `listPriceKnown`.
 
-A base model's rate is the model's catalogue list rate. Azure's regional and
-data-zone deployments can cost more than that, so their estimate can be low;
-enter the deployment's own rate when that matters.
+A base model's rate is the model's catalogue list rate, which is Azure's
+Global Standard rate. An Azure deployment priced from a base model can also
+name its **deployment type** (`"azureDeployment"`: `global`, `data_zone_us`,
+`data_zone_eu` or `regional`, the Deployment type field in the price dialog),
+and is then priced at Azure's rate for that type: Data Zone Standard is +10%
+in the US data zone, and in the EU data zone +20% for the GPT-6 family (GPT-5.6
+and the embedding models: +10%), per `reviewedAzureDataZonePriceBps`,
+reviewed against the Azure Retail Prices API. A deployment that names no type
+is priced as Global Standard, the type Azure creates by default. Azure
+publishes no Regional Standard rate for these models, so a base-model price
+can't name `regional` (or a data zone without a reviewed rate); enter the
+deployment's own rate instead. Only Azure OpenAI models accept a deployment
+type.
+
+The same rule prices Azure usage everywhere else. A built-in model on an
+Azure OpenAI route, or a registry Azure model priced from a catalogue model,
+takes its deployment type from its residency declaration
+(`OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON` or the provider's `residency`, see
+[EU-only inference](eu-only-inference.md)); with none it is priced as Global
+Standard. Credit debits, usage events, list-cost estimates, task limits,
+allowances and title pricing all use this served price. A route declared
+`azure_regional`, or a data zone without a reviewed rate, has no catalogue
+price: a credit-charging model there needs an explicit
+`OPENGENI_MODEL_PRICING_JSON` rate, and startup says so. Explicit operator
+and administrator rates are the deployment's own price and are never scaled.
+Usage already recorded keeps the cost it was recorded with.
 
 A workspace's own model key works the same way: a new OpenAI or Azure OpenAI
 key takes the base model the provider reports when it is connected (an
@@ -643,6 +867,8 @@ credential.
 
 Canonical: `packages/contracts/src/direct-model-provider.ts`,
 `packages/core/src/domain/direct-model-provider.ts` for the setup check,
+`apps/web/src/components/models/vertex-ai-connect.tsx` for the
+[Google Vertex AI](#google-vertex-ai) step,
 `withDirectModelProviders` in `packages/config/src/index.ts`,
 `loadDirectModelProviderConnection` in `packages/db/src/index.ts`, and the direct
 provider form in `apps/web/src/components/direct-model-provider-connection.tsx`
@@ -849,8 +1075,8 @@ Choose an active deployment default before retiring its old entry.
 ```json
 {
   "schemaVersion": 1,
-  "defaultModel": "gpt-6.2-astra",
-  "builtInModels": ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
+  "defaultModel": "gpt-6.3-astra",
+  "builtInModels": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
   "registryProviders": [],
   "gatewayModels": [],
   "openrouterModels": [],
@@ -1291,7 +1517,20 @@ runtime tools (`exec_command`, `write_stdin`, `apply_patch`, `view_image`,
 and exact session MCP refs marked
 `eager: true`, never the deferred MCP catalogue or Browser/Computer/`generate_image`/
 `generate_video`/`get_video_generation_capabilities` schemas. A search result carries only bounded
-matching definitions. A valid `tool_invoke` call is renamed to the exact real authorized tool and
+matching definitions, and tells the model to call those tools through `tool_invoke` only: the
+request never declares them, and a provider that accepts only declared function names turns a call
+by the tool's own name into a call to a tool the request did declare. A by-name call that a
+provider passes through is still bound. A tool first declared under the earlier call-by-name text is
+declared once more, with the `tool_invoke`-only text, the first time it is loaded again. Every
+adapter sends the `tool_invoke`-only text only to a request that declares `tool_invoke`
+(`requestToolRouter`): a native-search request shows the declaration in the native form (load with
+`tool_search`, then call by name), and a request with no router (tool search turned off for a chat
+that keeps none) names the tools it declares itself as callable by name, or leaves the declaration
+out when it declares none of them. Stored history is not changed. The marker field that selects the
+`tool_invoke`-only text (`invokeOnly`) is additive: a worker from before it reads the same receipt as
+an earlier one and sends the earlier call-by-name text, so during a rolling deploy a chat that moves
+between old and new workers may get the earlier wording and miss the prompt cache, as with any
+release that rewords the prompt ([prompt epochs](prompt-epochs.md#existing-sessions)). A valid `tool_invoke` call is renamed to the exact real authorized tool and
 bound through `resolveMissingFunctionTool` in that same model response before
 normal approval, guardrail, timeout, MCP error, and event handling. Leftover
 historical registration items stay out of provider and user-visible history.
@@ -1647,7 +1886,7 @@ the same membership, connection-readiness, workspace-policy, and provider-health
 decision as the human picker. Its result is one text string in catalog order:
 
 ```text
-Current: gpt-6.2-astra
+Current: gpt-6.3-astra
 - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free | Nemotron 3 Ultra | free | Good for bounded tool-driven work.
 - gpt-6-sol | GPT-6 Sol | credits
 ```
@@ -1819,8 +2058,14 @@ GPT-6 Astra, Sol, and Luna (including their Codex subscription variants)
 advertise runnable **Fast** mode. Fast requests set the provider service tier,
 use a 2× billing multiplier, and fail the turn if the provider response omits
 or downgrades that tier; Opengeni never silently falls back to Standard. The
-GPT-6 family uses the 1.05M context window. A configured GPT-5.6 id still pins
-Codex's 272,000 / 258,400 / 244,800 raw / effective / auto-compact catalog.
+public OpenAI API charges higher rates for the entire request above 272,000
+input tokens on GPT-6, GPT-6.2 and GPT-6.3 Astra. Those built-in direct Astra
+models default to the Codex budget: 272,000 raw, 258,400 effective input and
+automatic compaction at 244,800 tokens. Smaller operator windows and earlier
+compaction settings are respected. To use an extended window, declare the
+model through a registry provider with its own limits. This does not change
+Sol, Luna, Azure, custom endpoints or Codex subscriptions. A configured
+GPT-5.6 id still pins the Codex catalog.
 
 GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra and GPT-6.2 Sol also advertise
 **Ultrafast** (service tier `ultrafast`) where OpenAI serves it. Its billing
@@ -1830,6 +2075,20 @@ offered by the built-in provider only on the direct OpenAI API
 (`api.openai.com`, never Azure OpenAI or another base URL), and on Codex
 subscription models only when a connected account's live model list advertises
 the tier for that model.
+
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+supports Fast but not Ultrafast. On the public API it has a 1,050,000-token
+context window, up to 922,000 input and 128,000 output tokens; the built-in
+provider defaults it to 272,000 as above. Opengeni offers
+fixed reasoning (`low`, `medium`, `high`, `xhigh`, `max`), text and image input,
+and text output. Persistent mode and native audio/video input are not wired.
+The [Codex catalog](https://developers.openai.com/codex/models) uses the same
+upstream slug with a 272,000-token default context window. Opengeni keeps that
+default for the subscription fallback; a connected account must actually offer
+the model. Both built-in routes declare 6.3 Astra as a successor to 6.2 Astra
+for policies that opt in to newer models; an exact saved choice is unchanged.
+Database-managed Codex catalogs still declare their own models and `supersedes`
+edges.
 
 Upstream documentation alone never makes a capability runnable. For example,
 provider support for X search or Responses WebSocket remains `runnable: false`
@@ -2242,6 +2501,14 @@ catalog, but it is only the last resort for new work that names no model. The
 server resolves the default in `packages/core/src/default-session-model.ts`,
 first match wins:
 
+0. `agent`: when the work is with an agent that has its own model (a chat's
+   `agentId`, or an automation's `agentConfig.agentId`), that model with the
+   agent's reasoning level or the model's own default, while whoever the work
+   runs as can select it. Otherwise the steps below apply as for any other
+   work, and an agent's own reasoning level, when it has one, replaces the
+   level of whichever step matched (fitted to that model). See
+   [agents](agents.md#model). The workspace catalog's `defaultSelection` is
+   not about any agent and never reports this step.
 1. `workspace`: the saved workspace default (`settings.sessionDefaults`), while
    it is selectable in the workspace. Its saved reasoning is clamped to the
    highest effort the model supports today at or below it.
@@ -2682,6 +2949,11 @@ cache write / $40 output, Sol the same as GPT-6.1 Sol, both with the exclusive
 272K whole-request boundary (2x input and cache, 1.5x output). They replace
 GPT-6 Astra as defaults and Codex models; GPT-6 Astra keeps its built-in rate so
 deployments, Azure deployments and recorded usage that name it stay priced.
+GPT-6.3 Astra was reviewed on 2026-12-11. Its Standard short-context and
+long-context rates match GPT-6.2 Astra, including 30-minute cache writes. Fast
+is 2× Standard on either side of the 272,000-input-token boundary. No Azure SKU
+price has been verified for GPT-6.3 Astra; the public API rates are not used as
+an Azure estimate.
 The reviewed native Claude models have no
 long-context premium. Claude 1-hour native cache writes use 2x base input,
 rather than the normal 5-minute 1.25x rate. The curated OpenRouter free variant
@@ -2732,6 +3004,91 @@ Completions or native Claude Messages). Usage settles through the same
 turn's account: Codex subscription turns title with `codex/gpt-6-luna`, and
 Claude subscription turns with Claude Haiku 5.5. Endpoint parameters, billing
 and subscription admission are in [`chat-completions.md`](chat-completions.md).
+
+## Google Antigravity subscription (experimental, disabled by default)
+
+This is a personal subscription, not Vertex AI, AI Studio, a hosted agent or an
+imported CLI login. Opengeni signs the person in through the OAuth client of
+Google's own Antigravity CLI and then talks to the service the way that CLI does.
+The deployment supplies that client's id and secret; neither is part of the
+source. Whether Google permits a client other than its own to use a consumer
+subscription is a decision for the deployment's operator.
+
+On a managed deployment, set the same configuration for the API and worker:
+
+- `OPENGENI_ANTIGRAVITY_SUBSCRIPTION_ENABLED=true` (absent or false by default).
+- `OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID` and `OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET`
+  for the OAuth client. Keep the secret in the server secret store.
+- `OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI`: the redirect registered with that
+  client. It is usually a page Google hosts that shows a code to copy, so no
+  Opengeni route receives the redirect. An HTTPS URL, or a loopback HTTP URL, without
+  credentials or a fragment.
+- `OPENGENI_ANTIGRAVITY_CLIENT_VERSION` and `OPENGENI_ANTIGRAVITY_CLIENT_BUILD`: the
+  release (`1.2.3`) and build number of the CLI the deployment presents itself as
+  in its `User-Agent`. They have no defaults and must follow the CLI's releases.
+- `OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS`: comma-separated approved Gemini
+  slugs without the `antigravity/` prefix, as the CLI lists them (for example
+  `gemini-4-neon-high`). Review the deployment context budget for those models:
+  discovery does not establish a token window.
+- Configure the normal managed authentication, shared state-signing and
+  environment encryption keys. Apply the subscription migrations before
+  enabling any connections.
+
+From Models, the signed-in account owner opens Google's sign-in page (authorization
+code with S256 PKCE, the single `flexible-api` consent scope) and pastes the code
+it shows, or the whole address it ends on, back into Models. Opengeni then performs
+the CLI's sign-in sequence: it narrows the grant with two refresh requests (account
+services, then the AI Code scope the model service needs), reads the profile and
+licenses, and loads the assigned project and available models. It does not enroll a
+new project. Only allowed, discovered models are selectable. Reconnect to refresh the
+model list. Never share a personal connection with other users.
+
+### What is sent
+
+Every request to Google leaves through one small HTTP/1.1 client
+(`packages/antigravity-subscription/src/wire.ts`) that writes requests the way Go's
+`net/http` does, so they match what the CLI sends: method, host, path and query, the
+header names in Go's order (`Host`, `User-Agent`, `Content-Length`, the rest sorted,
+`Accept-Encoding: gzip`), no ALPN (so HTTP/1.1) and gzip request bodies with Go's
+gzip header. Sign-in and profile calls carry Go's default `User-Agent`; calls to the
+service carry the CLI's (`antigravity/cli/<version> (aidev_client; os_type=…; arch=…;
+cl=<build>; auth_method=consumer)`) and `X-Aicode-Account-Track: consumer`. The first
+generate request of a turn is preceded by the calls the CLI makes at the start of a run
+(account and tier checks, admin controls, quota, model list, experiments and
+configuration, and, for a new conversation, the trajectory ACL), and the configuration
+is re-read once a minute while a turn runs. Nothing is imitated that is not needed:
+telemetry (`play.googleapis.com`) and the CLI's self-update are never sent.
+
+A generate request is the CLI's: `project`, `requestId`
+(`agent/<conversation>/<epoch ms>/<trajectory>/<step>`), `request` (`contents`,
+`systemInstruction`, `tools` with Gemini Schema `parameters`, `labels`,
+`generationConfig` with the model's own output limit and thinking level, `sessionId`),
+`model`, `userAgent` and `requestType`. A tool's result is sent back in a `model`
+content, as the CLI does, and a model turn's thought signature is replayed on its text
+and function calls. One Opengeni conversation is one CLI conversation: its identifiers
+derive from the session, so every turn names the same one. Sampling settings, stop
+sequences and token limits chosen by Opengeni callers are not sent, because the CLI
+sends none. The CLI's analytics fields not needed to continue a conversation are
+sent with its fixed values.
+
+Because every request has the CLI's order and shape, Google's implicit prompt caching
+sees the same prefix it would see from the CLI: `contents`, `systemInstruction` and
+`tools` stay append-only across a conversation and the per-request fields (`requestId`,
+`labels`) come after them. `apps/worker/test/prompt-prefix-invariant.test.ts` covers
+this route.
+
+The `antigravity/<slug>` route uses the normal subscription custody and
+account-choice machinery. The agent keeps its existing Chat Completions
+history; the adapter projects Gemini contents, client functions, inline
+images and signed calls into the request. Opengeni executes the tools. Earlier
+history is not rewritten. The provider is global, so this route is not eligible
+for EU-only inference. No hosted search, credit opt-in, separate API key or
+alternate model is added by the transport.
+
+The transport can refresh and resend once on an HTTP 401. A 403, 429, dropped
+connection or partial response does not trigger a blind SDK retry. Keep the
+flag off to disable new use; disabling the flag does not delete stored grants.
+Disconnect in Models before disabling if the stored connection should be removed.
 
 ## Evidence-bounded Grok 4.5 support
 
@@ -2924,9 +3281,10 @@ contract's non-workspace modules, Codemode/code-search directives) and a
 workspace/session tail; the prefix gets its own breakpoint so a cold session
 reuses it, and the tools breakpoint yields when all five would apply. The
 workspace environment, sandbox environment and attachment modules then render
-after the other contract modules for every provider. Instruction composition
-records the prefix content-addressed (`packages/runtime/src/system-prompt-cache-prefix.ts`);
-the split never changes the instruction text.
+after the other contract modules for every provider. Each agent supplies its
+own shared prefix (`packages/runtime/src/system-prompt-cache-prefix.ts`). Its
+[prompt epoch](prompt-epochs.md) records the split or the choice of one block;
+neither changes the instruction text.
 Signed thinking is never marked; canonical history is unchanged. One TTL applies
 to every marker: mixed TTLs and `scope: global` are not implemented. This is not
 a guarantee of a hit: prefix changes, expiration and minimum cache sizes still apply.

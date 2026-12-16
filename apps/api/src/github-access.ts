@@ -27,6 +27,7 @@ import {
   getGitHubAppInstallationSummary,
   githubAppMissingSettings,
   listGitHubAppRepositories,
+  findGitHubAppRepositoryBranch,
   listGitHubAppRepositoryBranches,
   listGitHubAppWebhookDeliveries,
   redeliverGitHubAppWebhookDelivery,
@@ -37,6 +38,8 @@ import type {
   GitHubAppWebhookPort,
   GitHubWebhookRedeliveryPort,
 } from "@opengeni/core";
+import { errorMessage } from "@opengeni/contracts/values";
+import { HTTPException } from "hono/http-exception";
 import {
   createGitHubRepositoryCatalog,
   type GitHubRepositoryCatalog,
@@ -97,9 +100,23 @@ export function githubWebhookRedeliveryPort(
     getWebhookUrl: async () => (await getGitHubAppWebhookSetup(settings)).webhookUrl,
     listAttempts: async (cursor) => {
       const page = await listGitHubAppWebhookDeliveries(settings, { cursor });
-      return { attempts: page.attempts, nextCursor: page.nextCursor };
+      return {
+        attempts: page.attempts.map(
+          ({ id, attemptId, guid, deliveredAt, statusCode, redelivery }) => ({
+            id,
+            attemptId,
+            guid,
+            deliveredAt,
+            statusCode,
+            redelivery,
+          }),
+        ),
+        nextCursor: page.nextCursor,
+      };
     },
     redeliver: async (attemptId) => await redeliverGitHubAppWebhookDelivery(settings, attemptId),
+    redeliverExact: async (attemptId) =>
+      await redeliverGitHubAppWebhookDelivery(settings, attemptId),
   };
 }
 
@@ -489,6 +506,25 @@ export function isTransientGitHubRepositoryListFailure(error: unknown): boolean 
   return true;
 }
 
+/**
+ * A GitHub outage (5xx, rate limit, timeout, network) stays a 502 that clients
+ * may retry. GitHub refusing the installation (401, 403, 404) is not an outage:
+ * it is a 409 that asks for a reconnect, so background reads stop retrying it.
+ */
+export function githubRepositoryListRouteError(error: unknown): HTTPException {
+  if (error instanceof GitHubAppConfigurationError) {
+    return new HTTPException(409, {
+      message: JSON.stringify({ message: error.message, missing: error.missing }),
+    });
+  }
+  if (error instanceof GitHubAppApiError && !isTransientGitHubRepositoryListFailure(error)) {
+    return new HTTPException(409, {
+      message: "GitHub no longer grants access to this installation; reconnect GitHub",
+    });
+  }
+  return new HTTPException(502, { message: errorMessage(error) });
+}
+
 function repositoryCatalogFor(deps: ApiRouteDeps): GitHubRepositoryCatalog {
   const source: object = deps.githubAppApi ?? deps.settings;
   let catalog = repositoryCatalogs.get(source);
@@ -683,6 +719,35 @@ function normalizedRepositoryUri(value: string): string {
   const url = new URL(value);
   const path = url.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
   return `https://${url.host.toLowerCase()}/${path}.git`;
+}
+
+/**
+ * The names on the first page (up to 100) of a workspace App repository's
+ * branches, or null when the provider can't list them.
+ */
+/**
+ * The longest of `candidates` that is a branch of a repository from the
+ * workspace catalog, looked up by name so a branch on any page is found; null
+ * when none is or GitHub can't tell.
+ */
+export async function findWorkspaceGitHubRepositoryBranch(
+  deps: ApiRouteDeps,
+  repository: Pick<GitHubRepository, "id" | "installationId">,
+  candidates: readonly string[],
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const input = {
+    installationId: repository.installationId,
+    repositoryId: repository.id,
+    candidates,
+    ...(signal ? { signal } : {}),
+  };
+  const found = deps.githubAppApi?.findRepositoryBranch
+    ? await deps.githubAppApi.findRepositoryBranch(input)
+    : deps.githubAppApi
+      ? null
+      : await findGitHubAppRepositoryBranch(deps.settings, input);
+  return found !== null && candidates.includes(found) ? found : null;
 }
 
 export async function listWorkspaceGitHubRepositoryBranches(

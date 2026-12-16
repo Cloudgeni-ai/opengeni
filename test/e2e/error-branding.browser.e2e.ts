@@ -109,7 +109,7 @@ describe("native embedded error presentation", () => {
             "0px",
           );
           if (mode === "unknown")
-            expect(await alert.innerText()).toContain("Check its status before retrying");
+            expect(await alert.innerText()).toContain("Couldn't confirm it was sent.");
           if (evidenceDirectory)
             await page.screenshot({
               path: `${evidenceDirectory}/${width}-${theme}-${mode}.png`,
@@ -144,10 +144,9 @@ describe("native embedded error presentation", () => {
         await page.goto(
           `${baseUrl}/error-branding-test.html?mode=unknown&custom&composer&theme=${theme}`,
         );
-        await page
-          .getByText(/is updating/u)
-          .first()
-          .waitFor();
+        // A dropped connection is not an update: the one line says it is
+        // reconnecting, without naming the product.
+        await page.locator('[data-og-composer-status="reconnecting"]').first().waitFor();
         expect(await page.locator("body").innerText()).not.toMatch(/opengeni/i);
         if (evidenceDirectory)
           await page.screenshot({
@@ -156,7 +155,7 @@ describe("native embedded error presentation", () => {
           });
         await page.clock.runFor(SERVICE_UPDATING_CALM_WINDOW_MS + 30_000);
         await page
-          .getByText("ACME Assistant: The request could not be confirmed", { exact: false })
+          .getByText("ACME Assistant: Couldn't confirm it was sent", { exact: false })
           .first()
           .waitFor();
         expect(await page.locator("body").innerText()).toContain("Reference: acme-preview.");

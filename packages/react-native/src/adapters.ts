@@ -11,10 +11,18 @@ export interface NativePersistenceAdapter {
   hydrate(): Promise<void>;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  /** Verify this exact value in persistent storage, ordered after earlier writes. */
+  confirmItem?(key: string, value: string): Promise<boolean>;
   removeItem(key: string): void;
   clear(): void;
   flush(): Promise<void>;
   invalidate(): Promise<void>;
+  /**
+   * Every key currently held, as `sessionStorage.key()` and `length` report
+   * them. Optional: without it storage reads as empty to code that lists it,
+   * such as unsent messages kept on the device.
+   */
+  keys?(): string[];
 }
 
 export interface AsyncKeyValueStorage {
@@ -65,6 +73,15 @@ export interface NativeLinkAdapter {
   openUrl(url: string): void;
 }
 
+/** The device's connection, as the system reports it. */
+export interface NativeNetworkAdapter {
+  /**
+   * Called with true when the device has a connection and false when it has
+   * none, on each change. Returns the unsubscribe.
+   */
+  subscribe(listener: (online: boolean) => void): () => void;
+}
+
 export interface OpenGeniReactNativeAdapters {
   lifecycle: NativeLifecycleAdapter;
   persistence: NativePersistenceAdapter;
@@ -73,6 +90,12 @@ export interface OpenGeniReactNativeAdapters {
   fetch: FetchLike;
   /** Optional; without it tapped links open in the system browser. */
   links?: NativeLinkAdapter;
+  /**
+   * Optional; with it the environment's `window` gets `online` and `offline`
+   * events, so messages waiting for a connection go the moment it is back
+   * instead of at their next retry.
+   */
+  network?: NativeNetworkAdapter;
 }
 
 /**
@@ -91,6 +114,8 @@ export function createHydratedPersistenceAdapter(
   let active = true;
   let mutations = Promise.resolve();
   let invalidation: Promise<void> | null = null;
+  // Listed once per change: callers read it index by index.
+  let keyList: string[] | null = null;
 
   const enqueueMutation = (operation: () => Promise<void>) => {
     mutations = mutations.then(operation, operation).catch(() => undefined);
@@ -109,6 +134,7 @@ export function createHydratedPersistenceAdapter(
         const entries = keys.length > 0 ? await storage.multiGet(keys) : [];
         if (!active) return;
         memory.clear();
+        keyList = null;
         for (const [key, value] of entries) {
           if (value !== null) memory.set(key.slice(prefix.length), value);
         }
@@ -122,23 +148,45 @@ export function createHydratedPersistenceAdapter(
     },
     setItem: (key, value) => {
       if (!active) return;
+      if (!memory.has(key)) keyList = null;
       memory.set(key, value);
       enqueueMutation(async () => {
         if (!active) return;
         await storage.setItem(`${prefix}${key}`, value);
       });
     },
+    confirmItem: (key, value) => {
+      // flush() drains best-effort writes, including failed ones. Read the
+      // exact record back before a later draft edit can replace its shadow.
+      const confirmed = mutations.then(async () => {
+        if (!active || !hydrated) return false;
+        const persistedKey = `${prefix}${key}`;
+        const [entry] = await storage.multiGet([persistedKey]);
+        return active && entry?.[0] === persistedKey && entry[1] === value;
+      });
+      mutations = confirmed.then(
+        () => undefined,
+        () => undefined,
+      );
+      return confirmed;
+    },
     removeItem: (key) => {
       if (!active) return;
-      memory.delete(key);
+      if (memory.delete(key)) keyList = null;
       enqueueMutation(async () => {
         if (!active) return;
         await storage.removeItem(`${prefix}${key}`);
       });
     },
+    keys: () => {
+      if (!active || !hydrated) return [];
+      keyList ??= [...memory.keys()];
+      return keyList;
+    },
     clear: () => {
       if (!active) return;
       memory.clear();
+      keyList = null;
       enqueueMutation(async () => {
         if (!active) return;
         await removePersistedNamespace();
@@ -150,6 +198,7 @@ export function createHydratedPersistenceAdapter(
       active = false;
       hydrated = false;
       memory.clear();
+      keyList = null;
       invalidation = (async () => {
         await hydration?.catch(() => undefined);
         await mutations;

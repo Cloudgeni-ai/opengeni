@@ -52,6 +52,7 @@ import { createOpenGeniText, useOpenGeniText, type OpenGeniText } from "@opengen
 import {
   ActivityIndicator,
   PanResponder,
+  Platform,
   Pressable,
   ScrollView,
   Text,
@@ -70,6 +71,8 @@ import {
   DecisionMeta,
 } from "./decision-card";
 import { Icon, type NativeIconName } from "./icon";
+import { NativeReviewChanges } from "./review-changes";
+import { NativeSkillReview, type NativeSkillReviewLoader } from "./skill-review";
 import type { NativeMarkdownRenderer } from "./message-timeline";
 import { withAlpha } from "./primitives";
 import { SecretQuestionField } from "./secret-field";
@@ -123,6 +126,13 @@ export interface HumanInputCardProps {
   secretMessages?: Partial<SecretFieldMessages> | undefined;
   /** The conversation's Markdown renderer, so questions read as the web form does. */
   renderMarkdown?: NativeMarkdownRenderer | undefined;
+  /**
+   * Reads one exact Skill revision, so a "Save this Skill?" question shows
+   * what it saves: an update's changes against the revision it was proposed
+   * against, a new Skill's files. Called with the proposal's reference, and
+   * for an update with `revisionId` set to its `expectedRevisionId`.
+   */
+  loadSkillReview?: NativeSkillReviewLoader | undefined;
 }
 
 const HumanInputMessagesContext = createContext<HumanInputFormMessages>(
@@ -132,6 +142,7 @@ const SecretFieldMessagesContext = createContext<SecretFieldMessages>(
   defaultSecretFieldMessages(createOpenGeniText()),
 );
 const QuestionMarkdownContext = createContext<NativeMarkdownRenderer | undefined>(undefined);
+const SkillReviewLoaderContext = createContext<NativeSkillReviewLoader | undefined>(undefined);
 
 /** Emphasis, code, links, lists or line breaks: text a plain label would show raw. */
 const MARKDOWN_SYNTAX = /[*_`#[\]]|https?:\/\/|\n/;
@@ -186,6 +197,7 @@ export function HumanInputCard({
   messages,
   secretMessages,
   renderMarkdown,
+  loadSkillReview,
 }: HumanInputCardProps) {
   const t = useOpenGeniText();
   const merged = useMemo(
@@ -218,21 +230,23 @@ export function HumanInputCard({
     <HumanInputMessagesContext.Provider value={merged}>
       <SecretFieldMessagesContext.Provider value={mergedSecret}>
         <QuestionMarkdownContext.Provider value={renderMarkdown}>
-          <HumanInputForm
-            key={active.id}
-            request={active}
-            progressLabel={
-              batchTotal.current > 1
-                ? t("native.timeline.decisions.positionOfCurrent", {
-                    position,
-                    current: batchTotal.current,
-                  })
-                : null
-            }
-            submitting={respondingRequestId !== null}
-            error={error ?? null}
-            onSubmit={(response) => onSubmit(active.id, response)}
-          />
+          <SkillReviewLoaderContext.Provider value={loadSkillReview}>
+            <HumanInputForm
+              key={active.id}
+              request={active}
+              progressLabel={
+                batchTotal.current > 1
+                  ? t("native.timeline.decisions.positionOfCurrent", {
+                      position,
+                      current: batchTotal.current,
+                    })
+                  : null
+              }
+              submitting={respondingRequestId !== null}
+              error={error ?? null}
+              onSubmit={(response) => onSubmit(active.id, response)}
+            />
+          </SkillReviewLoaderContext.Provider>
         </QuestionMarkdownContext.Provider>
       </SecretFieldMessagesContext.Provider>
     </HumanInputMessagesContext.Provider>
@@ -305,6 +319,17 @@ function HumanInputForm({
     for (const clear of Object.values(secretClears.current)) clear();
   };
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // Skill questions whose exact proposal has been read and checked: as on the
+  // web, Save fails closed until then when this host can read Skills.
+  const loadSkillReview = useContext(SkillReviewLoaderContext);
+  const [verifiedSkills, setVerifiedSkills] = useState<Record<string, boolean>>({});
+  const skillVerified = useCallback(
+    (id: string, verified: boolean) =>
+      setVerifiedSkills((existing) =>
+        existing[id] === verified ? existing : { ...existing, [id]: verified },
+      ),
+    [],
+  );
   const [collapsed, setCollapsed] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [inFlight, setInFlight] = useState(false);
@@ -330,7 +355,23 @@ function HumanInputForm({
       messages,
     );
     const secret = secretSubmission(subset, secretDrafts, secretValues.current, messages.required);
-    return { result, secret, errors: { ...result.errors, ...secret.errors } };
+    const unreviewed = Object.fromEntries(
+      subset
+        .filter(
+          (question) =>
+            question.skillReview &&
+            loadSkillReview &&
+            !verifiedSkills[question.id] &&
+            (drafts[question.id]?.values ?? []).includes("save"),
+        )
+        .map((question) => [
+          question.id,
+          question.skillReview?.removalOperationId
+            ? t("humanInputForm.loadTheExactSkillProposal")
+            : t("humanInputForm.loadTheExactSkillFiles"),
+        ]),
+    );
+    return { result, secret, errors: { ...result.errors, ...secret.errors, ...unreviewed } };
   };
   const next = () => {
     const { errors: stepErrors } = validate([questions[current]!]);
@@ -499,6 +540,7 @@ function HumanInputForm({
                 error={isSecretQuestion(question) ? undefined : errors[question.id]}
                 disabled={busy}
                 onChange={(change) => update(question.id, change)}
+                onSkillVerified={skillVerified}
               >
                 {isSecretQuestion(question) ? (
                   <SecretQuestionField
@@ -637,6 +679,7 @@ function QuestionControls({
   error,
   disabled,
   onChange,
+  onSkillVerified,
   children,
 }: {
   question: HumanInputQuestion;
@@ -644,6 +687,8 @@ function QuestionControls({
   error?: string | undefined;
   disabled: boolean;
   onChange: (change: (draft: HumanInputAnswerDraft) => HumanInputAnswerDraft) => void;
+  /** Whether a Skill question's exact proposal has been read and checked. */
+  onSkillVerified?: ((questionId: string, verified: boolean) => void) | undefined;
   /** A control that replaces the built-in ones (the secret field). */
   children?: ReactNode;
 }) {
@@ -653,6 +698,12 @@ function QuestionControls({
   const c = theme.colors;
   const messages = useContext(HumanInputMessagesContext);
   const m = useNativeTimelineMessages();
+  const loadSkillReview = useContext(SkillReviewLoaderContext);
+  const questionId = question.id;
+  const verifiedSkill = useCallback(
+    (verified: boolean) => onSkillVerified?.(questionId, verified),
+    [onSkillVerified, questionId],
+  );
   const otherInput = useRef<ComponentRef<typeof TextInput>>(null);
   const multi = question.kind === "multi_select";
   const toggle = (value: string) =>
@@ -699,6 +750,13 @@ function QuestionControls({
   return (
     <View style={{ gap: 10 }}>
       {help ? <QuestionText text={help} tone="muted" style={secondary} /> : null}
+      {question.skillReview && loadSkillReview ? (
+        <NativeSkillReview
+          reference={question.skillReview}
+          load={loadSkillReview}
+          onVerified={verifiedSkill}
+        />
+      ) : null}
       {hint ? (
         <Text
           style={{
@@ -882,7 +940,7 @@ export interface ApprovalStripMessages {
    * needed"); several read "3 waiting".
    */
   status?: string | undefined;
-  /** The tool's readable name, the card's title when the runtime gives none. */
+  /** The tool's readable name, preferred over a runtime title only in the compact loading state. */
   formatToolName: (name: string) => string;
 }
 
@@ -926,6 +984,8 @@ export interface ApprovalStripProps {
    * never changes.
    */
   loadReview?: ApprovalReviewLoader | undefined;
+  /** Set false to show only the heading and account until the review arrives. Defaults to true. */
+  showArgumentsWhileLoading?: boolean | undefined;
   /**
    * With several actions waiting, whether the stack offers "Approve all"
    * (default true). Turn it off when any waiting action should be approved
@@ -939,37 +999,73 @@ export interface ApprovalStripProps {
  * The scrolling part of an approval card. It is as tall as the review and
  * gives up height only when the card would not fit the room it is given (the
  * space between the chat header and the composer, keyboard included); then it
- * scrolls, and the scroll bar shows once (and stays on Android), so a person
- * can see there is more to read before approving.
+ * scrolls. The cue belongs to the scroll frame, not its content: on a short
+ * screen, even a field's "Show all" link can be below the fold.
  */
 function ReviewBody({ children }: { children: ReactNode }) {
-  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const flashed = useRef(false);
-  const size = useRef({ frame: 0, content: 0 });
-  const flashWhenClipped = () => {
-    const { frame, content } = size.current;
-    if (flashed.current || frame === 0 || content <= frame + 1) return;
-    flashed.current = true;
-    scroll.current?.flashScrollIndicators();
-  };
+  const { colors } = useNativeTimelineTheme();
+  const ios = Platform.OS === "ios";
+  // Android's persistentScrollbar stays visible. UIKit's indicator fades,
+  // so use the measured viewport and content to keep a cue at rest on iOS.
+  const [frame, setFrame] = useState(0);
+  const [content, setContent] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const overflow = content - frame;
+  const showIndicator = ios && frame > 0 && overflow > 1;
+  const thumbHeight = showIndicator ? Math.min(frame, Math.max(14, (frame * frame) / content)) : 0;
+  const thumbTop = showIndicator
+    ? (frame - thumbHeight) * Math.min(1, Math.max(0, offset / overflow))
+    : 0;
   return (
-    <ScrollView
-      ref={scroll}
-      style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
-      contentContainerStyle={{ gap: 12 }}
-      nestedScrollEnabled
-      persistentScrollbar
-      onLayout={(event) => {
-        size.current.frame = event.nativeEvent.layout.height;
-        flashWhenClipped();
-      }}
-      onContentSizeChange={(_width, contentHeight) => {
-        size.current.content = contentHeight;
-        flashWhenClipped();
-      }}
-    >
-      {children}
-    </ScrollView>
+    <View style={SHRINK}>
+      <ScrollView
+        style={SHRINK}
+        contentContainerStyle={{ gap: 12 }}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        persistentScrollbar
+        showsVerticalScrollIndicator={!ios}
+        {...(ios
+          ? {
+              onLayout: ({ nativeEvent }) => setFrame(nativeEvent.layout.height),
+              onContentSizeChange: (_width, height) => setContent(height),
+              onScroll: ({ nativeEvent }) => setOffset(Math.round(nativeEvent.contentOffset.y)),
+              scrollEventThrottle: 16,
+            }
+          : null)}
+      >
+        {children}
+      </ScrollView>
+      {showIndicator ? (
+        <View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            right: -8,
+            width: 3,
+            borderRadius: 2,
+            backgroundColor: withAlpha(colors.fg, 0.08),
+          }}
+        >
+          <View
+            testID="og-review-scroll-thumb"
+            style={{
+              position: "absolute",
+              top: thumbTop,
+              height: thumbHeight,
+              left: 0,
+              right: 0,
+              borderRadius: 2,
+              backgroundColor: colors["fg-muted"],
+            }}
+          />
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -1316,6 +1412,7 @@ export function ApprovalStrip({
   onDecide,
   messages: overrides,
   loadReview,
+  showArgumentsWhileLoading = true,
   collapsed: collapsedProp,
   onCollapsedChange,
   allowApproveAll = true,
@@ -1341,6 +1438,8 @@ export function ApprovalStrip({
   const [pending, setPending] = useState<Record<string, "approve" | "reject">>({});
   const [settled, setSettled] = useState<Record<string, "approve" | "reject">>({});
   const [details, setDetails] = useState<Record<string, boolean>>({});
+  // Per approval: whether its Details show the values sent, once toggled.
+  const [sentToggled, setSentToggled] = useState<Record<string, boolean>>({});
   // A decision that did not go through (such as an action only its account's
   // owner can approve): its card says why and can send the same decision
   // again.
@@ -1485,15 +1584,18 @@ export function ApprovalStrip({
   const key = keyOf(approval);
   const toolName = approvalToolName(approval);
   const answer = approvalAnswerLabels(t, toolName);
+  const read = reviews.state(approval);
+  const loading = read.status === "loading";
   const fallback = pendingApprovalReview(approval, {
     formatToolName: messages.formatToolName,
     approveLabel: answer?.approve ?? messages.approve,
+    titleOnly:
+      loading && !showArgumentsWhileLoading
+        ? { t, hasHostFormatter: Boolean(overrides?.formatToolName) }
+        : undefined,
   });
-  const read = reviews.state(approval);
-  const loading = read.status === "loading";
   const loaded = read.status === "loaded" ? read.review : undefined;
-  // An app action's question keeps its Allow / Cancel answers. While its
-  // review loads, the card shows what the call itself says.
+  // An app action's question keeps its Allow / Cancel answers.
   const review = loaded
     ? answer
       ? { ...loaded, approveLabel: answer.approve }
@@ -1533,8 +1635,13 @@ export function ApprovalStrip({
   const canApprove = reviewDecides
     ? loaded.availableActions.includes("approve")
     : fallback.availableActions.includes("approve") || approval.arguments === undefined || loading;
-  const showDetails = details[approval.id] === true;
-  const payload = showDetails ? approvalArgumentsText(approval) : "";
+  // Details may already be open when a failed read is retried.
+  const showDetails = review.detailsAvailable && details[approval.id] === true;
+  const changes = review.changes ?? [];
+  const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
+  // As on the web: open while some fields it sets show only as sent.
+  const showSent = changes.length === 0 || (sentToggled[approval.id] ?? otherFields.length > 0);
+  const payload = showDetails && showSent ? approvalArgumentsText(approval) : "";
   const approveLabel = loaded ? review.approveLabel : (answer?.approve ?? messages.approve);
   const rejectLabel = answer?.reject ?? messages.reject;
   const failure = failures[key];
@@ -1846,7 +1953,39 @@ export function ApprovalStrip({
                 : t("toolActionReview.theDetailsOfThisOlder")}
             </Text>
           ) : null}
-          {showDetails ? (
+          {/* An update's details lead with what it changes, as on the web;
+              the values sent stay one tap away. */}
+          {showDetails && changes.length > 0 ? (
+            <View style={{ gap: 12 }}>
+              {review.status === "pending" && review.changedSinceRequested ? (
+                <View accessibilityRole="alert" style={{ gap: 2 }}>
+                  <Text style={{ ...body, ...fontStyle(theme, 500), color: c.fg }}>
+                    {t("toolActionReview.changedSinceRequested")}
+                  </Text>
+                  <Text style={{ ...small, color: c["fg-muted"] }}>
+                    {t("toolActionReview.changedSinceRequestedDetail")}
+                  </Text>
+                </View>
+              ) : null}
+              <NativeReviewChanges changes={changes} />
+              {otherFields.length > 0 ? (
+                <Text style={{ ...small, color: c["fg-muted"] }}>
+                  {t("toolActionReview.alsoSets", { fields: otherFields.join(", ") })}
+                </Text>
+              ) : null}
+              <View style={{ flexDirection: "row" }}>
+                <DecisionLink
+                  label={
+                    showSent
+                      ? t("toolActionReview.hideSentValues")
+                      : t("toolActionReview.showSentValues")
+                  }
+                  onPress={() => setSentToggled((all) => ({ ...all, [approval.id]: !showSent }))}
+                />
+              </View>
+            </View>
+          ) : null}
+          {showDetails && showSent ? (
             <View
               style={{
                 padding: 12,

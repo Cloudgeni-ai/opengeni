@@ -86,6 +86,10 @@ export type {
   ToolRenderer,
   ToolRendererProps,
 } from "./timeline";
+// So a host component in the conversation can send its own message.
+export { useConversationSend } from "./lib/conversation-send";
+export type { ConversationSend } from "./lib/conversation-send";
+export type { ComposerSendOptions } from "./hooks/use-composer";
 export { SessionConversation, SessionConversationView } from "./components/session-conversation";
 export { useSessionConversation } from "./hooks/use-session-conversation";
 export { useNewConversation } from "./hooks/use-new-conversation";
@@ -128,6 +132,7 @@ export {
 } from "./components/session-chrome";
 export type {
   SessionChromeAgentsSignal,
+  SessionChromeNeedsYou,
   SessionChromeProps,
   SessionChromeSignalId,
   SessionChromeSignalTone,

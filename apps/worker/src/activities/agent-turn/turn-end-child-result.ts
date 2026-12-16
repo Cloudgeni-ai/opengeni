@@ -1,0 +1,64 @@
+import {
+  getSessionGoal,
+  moveChildIdleResultToCurrentEpisode,
+  peekSessionWork,
+  sessionParentAndInputWait,
+  settleSessionIdleWithParentOutbox,
+} from "@opengeni/db";
+import { publishDurableSessionEvents } from "@opengeni/events";
+
+import { notifyParentOfChildIdle, type NotifyServices } from "../parent-wake";
+
+/**
+ * A child whose turn ended with nothing left to do reports its result to its
+ * parent at once, before its own turn-end review work (the workspace capture
+ * and recovery snapshot), instead of after it: that work can take minutes on
+ * a large workspace, and the parent may be waiting on this result. This is
+ * the session workflow's own idle settlement (`markSessionIdle`), taken when
+ * the workflow's peek after the turn would find the session idle: no work, no
+ * held or due wait, and no active goal. A wait a later turn superseded is
+ * still cleared by the workflow after the turn, and that clearing moves the
+ * episode key, so a child still holding any wait does not report early.
+ * Returns the reported episode key, or null when nothing was reported (the
+ * workflow then reports as before).
+ */
+export async function reportChildResultAtTurnEnd(
+  svc: NotifyServices,
+  input: { workspaceId: string; sessionId: string; attemptId: string },
+): Promise<string | null> {
+  const { db } = svc;
+  const session = await sessionParentAndInputWait(db, input.workspaceId, input.sessionId);
+  if (!session.parentSessionId || session.inputWaitTurnId !== null) return null;
+  const peek = await peekSessionWork(db, input.workspaceId, input.sessionId, false, undefined, {
+    attemptId: input.attemptId,
+    writers: "settling",
+  });
+  if (peek.kind !== "idle") return null;
+  const goal = await getSessionGoal(db, input.workspaceId, input.sessionId);
+  if (goal?.status === "active") return null;
+  const settled = await settleSessionIdleWithParentOutbox(db, input.workspaceId, input.sessionId);
+  if (settled.events.length > 0) {
+    await publishDurableSessionEvents(svc.bus, input.workspaceId, input.sessionId, settled.events);
+  }
+  if (settled.action === "stale" || !settled.notifyParent) return null;
+  await notifyParentOfChildIdle(svc, input.workspaceId, input.sessionId, settled.episodeKey);
+  return settled.episodeKey;
+}
+
+/**
+ * After the turn-end work appended its last events, move the reported result
+ * to the episode key the workflow's idle settlement will compute, so that
+ * settlement (on any worker version) finds it delivered and reports nothing
+ * twice (`moveChildIdleResultToCurrentEpisode`).
+ */
+export async function keepChildResultReportedOnce(
+  svc: Pick<NotifyServices, "db">,
+  input: { workspaceId: string; sessionId: string; episodeKey: string },
+): Promise<void> {
+  await moveChildIdleResultToCurrentEpisode(
+    svc.db,
+    input.workspaceId,
+    input.sessionId,
+    input.episodeKey,
+  );
+}

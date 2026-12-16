@@ -723,3 +723,74 @@ test("explicit checkpoint projections preserve accepted and rejected callback de
     driver.options.debug = false;
   }
 });
+
+test("turn writes key their append-only rows by time, so inserts land on the right edge of each id index", async () => {
+  const input = await fixture();
+  const [{ before } = { before: 0 }] = await shared.admin<{ before: number }[]>`
+    select coalesce(max(sequence), 0)::int as before from session_events
+    where session_id = ${input.sessionId}`;
+  const startedAt = Date.now();
+  // Semantic (sequenced on the session) and raw step events, one at a time and
+  // in a batch, as a running turn writes them.
+  for (const type of [
+    "agent.message.completed",
+    "agent.toolCall.created",
+    "agent.toolCall.output",
+  ] as const) {
+    const result = await appendSessionEventsForTurnAttempt(
+      client.db,
+      input.workspaceId,
+      input.sessionId,
+      input.turnId,
+      input.executionGeneration,
+      input.attemptId,
+      [
+        { type, payload: { n: 1 } },
+        { type, payload: { n: 2 } },
+      ],
+    );
+    expect(result.accepted).toBe(true);
+    await Bun.sleep(3);
+  }
+  await appendSessionEvents(client.db, input.workspaceId, input.sessionId, [
+    {
+      type: "agent.message.delta",
+      payload: { text: "generic" },
+      turnId: input.turnId,
+      turnGeneration: input.executionGeneration,
+      turnAttemptId: input.attemptId,
+    },
+  ]);
+  expect(
+    await appendSessionHistoryItems(client.db, {
+      ...input,
+      expectedAttemptId: input.attemptId,
+      expectedExecutionGeneration: input.executionGeneration,
+      items: [{ position: 100, item: { type: "message", role: "assistant", content: "kept" } }],
+    }),
+  ).toBe(true);
+  const finishedAt = Date.now();
+
+  const uuidV7Millis = (id: string) => {
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    return parseInt(id.replaceAll("-", "").slice(0, 12), 16);
+  };
+  const events = await shared.admin<{ id: string; sequence: number }[]>`
+    select id::text, sequence from session_events
+    where session_id = ${input.sessionId} and sequence > ${before}
+    order by sequence`;
+  expect(events.length).toBeGreaterThanOrEqual(7);
+  const millis = events.map((event) => uuidV7Millis(event.id));
+  for (const value of millis) {
+    expect(value).toBeGreaterThanOrEqual(startedAt - 1_000);
+    expect(value).toBeLessThanOrEqual(finishedAt + 1_000);
+  }
+  // Ids follow the order the rows were written in, up to the millisecond.
+  for (let i = 1; i < millis.length; i += 1) {
+    expect(millis[i]!).toBeGreaterThanOrEqual(millis[i - 1]!);
+  }
+  const [history] = await shared.admin<{ id: string }[]>`
+    select id::text from session_history_items
+    where session_id = ${input.sessionId} and position = 100`;
+  expect(uuidV7Millis(history!.id)).toBeGreaterThanOrEqual(startedAt - 1_000);
+});

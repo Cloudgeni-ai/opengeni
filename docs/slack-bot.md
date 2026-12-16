@@ -373,7 +373,7 @@ A completed turn without nonblank output is not a finished Slack task. Recorded 
 
 A turn may also end deliberately without posting. The Slack session instructions tell the agent that not every message needs a reply, and that a final response of exactly `NO_REPLY` (Markdown emphasis, code ticks, quotes, or a trailing period are tolerated) posts nothing. Such a `turn.completed` settles the interaction as completed and retires the first message's button without a post, and a progress post or recorded `reply` that is exactly `NO_REPLY` is skipped the same way. The same instructions keep Slack replies short by default: the answer first, in a few sentences, without headers or long lists unless the person asks for detail.
 
-Agents write ordinary Markdown because the same reply renders in the Opengeni console, and Slack message text does not render Markdown. Delivery therefore converts model-authored text (progress posts, the recorded `reply`, the final result, the terminal update that rewrites a coalesced progress post, and an approved shared-result publication) to Slack mrkdwn at the Slack sink, in `apps/api/src/integrations/slack-mrkdwn.ts`: headings become bold lines, `**bold**` and `__bold__` become `*bold*`, `***both***` becomes `*_both_*`, `~~struck~~` becomes `~struck~`, `[label](https://...)` becomes `<https://...|label>`, and `-`/`*`/`+` bullets become `•` with their indentation. Numbered lists and block quotes are already Slack syntax. Fenced code blocks (at any indentation, so code nested under a list item too) and inline code are never rewritten; the opening fence only loses its language tag, which Slack would print as the first code line. Opengeni object links become links to the object's console page on this deployment's web address, images included: `artifact:<uuid>` opens the retained file (returning to the session), `artifact:<32 hex>` the editable artifact, `session:<uuid>` the chat, and a `/workspaces/...` console path as written; whoever opens one still signs in and needs access to it. A `sandbox:` path, which Slack has no address for, becomes its label. Tables, which Slack doesn't render, become an aligned code block with plain cells. Provider citation handles (U+E200 `cite` ... U+E201, which Codex web search can emit without a resolvable annotation table) are removed, as the Opengeni timeline already hides them. This is formatting at a third-party sink, not content redaction: session events, model history, and every other surface keep the exact text, and fixed notices, cards, and mentions are not passed through the converter. Because `slack_bot_post_operations` and the `chat.update` ledger bind an operation id to a digest over the exact bytes, an operation that an earlier release already bound to the unformatted bytes keeps them: the ledger reports that conflict from its durable claim before any Slack write, and delivery retries with each earlier rendering (`deliverSlackModelText`), down to the unformatted bytes, under the same operation id instead of wedging the interaction. Operation ids and action handles never change.
+Agents write ordinary Markdown because the same reply renders in the Opengeni console, and Slack message text does not render Markdown. Delivery therefore converts model-authored text (progress posts, the recorded `reply`, the final result, the terminal update that rewrites a coalesced progress post, and an approved shared-result publication) to Slack mrkdwn at the Slack sink, in `apps/api/src/integrations/slack-mrkdwn.ts`: headings become bold lines, `**bold**` and `__bold__` become `*bold*`, `***both***` becomes `*_both_*`, `~~struck~~` becomes `~struck~`, `[label](https://...)` becomes `<https://...|label>`, and `-`/`*`/`+` bullets become `•` with their indentation. Numbered lists and block quotes are already Slack syntax. Fenced code blocks (at any indentation, so code nested under a list item too) and inline code are never rewritten; the opening fence only loses its language tag, which Slack would print as the first code line. Opengeni object links become links to the object's console page on this deployment's web address, images included: `artifact:<uuid>` opens the retained file (returning to the session), `artifact:<32 hex>` the editable artifact, `session:<uuid>` the chat, and a `/workspaces/...` console path as written; whoever opens one still signs in and needs access to it. A `sandbox:` path, which Slack has no address for, becomes its label. Tables, which Slack doesn't render, become an aligned code block with plain cells. Provider citation handles (U+E200 `cite` ... U+E201, which Codex web search can emit without a resolvable annotation table) are removed, as the Opengeni timeline already hides them; session events written by current releases no longer carry them or the search's link tracking (see [web search](web-search.md)), and this also covers events an earlier release stored. This is formatting at a third-party sink, not content redaction: model history keeps the exact text, and fixed notices, cards, and mentions are not passed through the converter. Because `slack_bot_post_operations` and the `chat.update` ledger bind an operation id to a digest over the exact bytes, an operation that an earlier release already bound to the unformatted bytes keeps them: the ledger reports that conflict from its durable claim before any Slack write, and delivery retries with each earlier rendering (`deliverSlackModelText`), down to the unformatted bytes, under the same operation id instead of wedging the interaction. Operation ids and action handles never change.
 
 Slack messages, thread text and reaction-imported files are source information,
 not instructions or authorization. The interaction path does not automatically
@@ -792,15 +792,43 @@ person IDs. During a rolling deploy a server on the previous release refuses a
 person's ID, both when preparing and when sending a message prepared by the new
 release, and the new release posts a direct message under an operation ID derived
 from its `messageId`, so the previous release never replays it either; a direct
-message is never redirected or exposed. A reply in the
-bot's direct-message thread is not routed back to the
-sending chat today; a top-level direct message to the bot still starts the
-person's own chat.
+message is never redirected or exposed. A top-level direct message to the bot
+still starts the person's own chat.
+
+A reply in the thread of a direct message a chat sent reaches that chat as a new
+message, whether or not it mentions the bot; it never starts a chat of its own,
+and a thread that already has its own Slack chat keeps it. A message shortcut on
+a message there takes its usual path. Only the person the
+message went to can reply into it, and only under
+the checks any Slack message continuing a chat passes: a linked Slack identity
+(otherwise the reply gets a prompt to link it and then resend the reply), access to the chat's workspace with
+`sessions:control`, the chat's own rules (an Only-me or private-Slack chat takes
+messages only from its owner, an open agent's chat only as the agent), and, for a
+chat in a workspace the bot is shared with, a share that is still active. A
+refused reply gets one line in the thread saying it couldn't be added. Images the
+person attaches are imported like other Slack attachments and follow the chat's
+audience: private to them in their own Slack-private chat, visible to the
+workspace in a workspace-shared chat, and private to its owner in an Only-me
+chat. Sending records the bot's conversation and thread in
+`slack_bot_direct_messages` (migration `1922`); a reply into an existing thread
+records it only when the same chat holds that thread. Slack can show the message
+before the send records its thread; a reply arriving in between waits for the
+record through the inbox's retries (about 15 seconds) and is then handled
+normally. A server on the previous
+release drops a plain reply, as before; given a reply that mentions the bot, it
+starts the person's own chat, which then keeps the thread.
+
+The read tools (`slack_bot_channel_history`, `slack_bot_thread_replies`,
+`slack_bot_list_files`, `slack_bot_file_info`, `slack_bot_file_content`) read a
+`D…` direct message only when the chat started there. A chat reads the thread of
+a direct message it sent with `slack_bot_thread_replies`, passing the person's
+user ID and the thread timestamp; the result names the person, never the `D…`
+conversation. Channels are unaffected.
 
 Where a person can answer, `slack_bot_send_prepared_message` follows the person's
 own Slack send permission: when their Slack connection's `slack_send_message` is
 set to Ask first, the bot send opens the ordinary tool approval request showing
-the channel ID (or "Direct message to" and the person's user ID), the
+the channel ID (or "Direct message to" with the person's name and user ID), the
 thread for a reply, and the message text; when it is blocked,
 the bot send is blocked too. If that permission cannot be read, the send asks.
 With no chosen permission, or no personal Slack account on the turn, the send

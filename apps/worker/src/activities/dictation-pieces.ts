@@ -13,6 +13,29 @@ export type PcmWav = {
 
 /** Read a 16-bit PCM mono WAV file; null when it is anything else. */
 export function readPcmWav(bytes: Uint8Array): PcmWav | null {
+  const layout = pcmWavLayout(bytes);
+  if (!layout) return null;
+  const end = Math.min(
+    bytes.byteLength,
+    layout.dataOffset + (layout.dataBytes ?? bytes.byteLength),
+  );
+  const length = Math.max(0, end - layout.dataOffset);
+  return {
+    sampleRate: layout.sampleRate,
+    data: bytes.subarray(layout.dataOffset, layout.dataOffset + (length - (length % 2))),
+  };
+}
+
+/**
+ * Where a 16-bit PCM mono WAV file's samples are, read from its header
+ * alone (the start of the file), so a long one on disk is never read whole.
+ * `dataBytes` is null when a streamed header left the size unset: the
+ * samples then run to the end of the file. Null when it is anything else.
+ */
+export function pcmWavLayout(
+  header: Uint8Array,
+): { sampleRate: number; dataOffset: number; dataBytes: number | null } | null {
+  const bytes = header;
   if (bytes.byteLength < 12) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (offset: number) =>
@@ -39,9 +62,11 @@ export function readPcmWav(bytes: Uint8Array): PcmWav | null {
     } else if (id === "data") {
       if (!format || sampleRate <= 0) return null;
       // A streamed header may leave the size unset: the data runs to the end.
-      const end = size === 0 || size === 0xffffffff ? bytes.byteLength : body + size;
-      const length = Math.min(end, bytes.byteLength) - body;
-      return { sampleRate, data: bytes.subarray(body, body + (length - (length % 2))) };
+      return {
+        sampleRate,
+        dataOffset: body,
+        dataBytes: size === 0 || size === 0xffffffff ? null : size,
+      };
     }
     offset = body + size + (size % 2);
   }
@@ -51,28 +76,39 @@ export function readPcmWav(bytes: Uint8Array): PcmWav | null {
 /** A WAV file of the samples from `start` up to `end`. */
 export function pcmWavPiece(wav: PcmWav, startSample: number, endSample: number): Uint8Array {
   const data = wav.data.subarray(startSample * 2, endSample * 2);
-  const bytes = new Uint8Array(44 + data.byteLength);
-  const view = new DataView(bytes.buffer);
+  const bytes = new Uint8Array(PCM_WAV_HEADER_BYTES + data.byteLength);
+  writePcmWavHeader(bytes, wav.sampleRate, data.byteLength);
+  bytes.set(data, PCM_WAV_HEADER_BYTES);
+  return bytes;
+}
+
+/** The length of the header `writePcmWavHeader` writes. */
+export const PCM_WAV_HEADER_BYTES = 44;
+
+/**
+ * Write a 16-bit mono PCM WAV header for `dataBytes` of samples at the start
+ * of `bytes`, which the samples follow.
+ */
+export function writePcmWavHeader(bytes: Uint8Array, sampleRate: number, dataBytes: number): void {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, PCM_WAV_HEADER_BYTES);
   const ascii = (offset: number, text: string) => {
     for (let index = 0; index < text.length; index += 1) {
       bytes[offset + index] = text.charCodeAt(index);
     }
   };
   ascii(0, "RIFF");
-  view.setUint32(4, 36 + data.byteLength, true);
+  view.setUint32(4, 36 + dataBytes, true);
   ascii(8, "WAVE");
   ascii(12, "fmt ");
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, wav.sampleRate, true);
-  view.setUint32(28, wav.sampleRate * 2, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   ascii(36, "data");
-  view.setUint32(40, data.byteLength, true);
-  bytes.set(data, 44);
-  return bytes;
+  view.setUint32(40, dataBytes, true);
 }
 
 export type DictationPiecePlan = {

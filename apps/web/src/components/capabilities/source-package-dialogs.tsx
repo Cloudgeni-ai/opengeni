@@ -18,6 +18,7 @@ export function SourcePackageDialogs({
   sourceImport,
   connections,
   canManage,
+  publicSkillSources = true,
   removeTarget,
   onSourceImportOpenChange,
   onKindChange,
@@ -35,6 +36,7 @@ export function SourcePackageDialogs({
   sourceImport: SourceImportState;
   connections: ConnectionMetadata[] | null;
   canManage: boolean;
+  publicSkillSources?: boolean;
   removeTarget: SourceRemoveTarget | null;
   onSourceImportOpenChange: (open: boolean) => void;
   onKindChange: (kind: SourceImportState["kind"]) => void;
@@ -55,6 +57,7 @@ export function SourcePackageDialogs({
         state={sourceImport}
         connections={connections}
         canManage={canManage}
+        publicSkillSources={publicSkillSources}
         onOpenChange={onSourceImportOpenChange}
         onKindChange={onKindChange}
         onUrlChange={onUrlChange}

@@ -223,7 +223,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "adoptBrowserSessionWorkingCopy",
@@ -292,6 +293,30 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "McpConnectionDecision"
     ],
     "response": []
+  },
+  {
+    "id": "antigravityConnectComplete",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/antigravity/connect/complete",
+    "request": [
+      "AntigravityConnectCompleteRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser",
+    "secretFields": [
+      "request.code",
+      "request.connectToken"
+    ]
+  },
+  {
+    "id": "antigravityConnectStart",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/antigravity/connect/start",
+    "request": [
+      "AntigravityConnectStartRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
   },
   {
     "id": "appendArchivedSessionEvents",
@@ -1650,6 +1675,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "createWorkspaceCloudIdentity",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "CreateWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "CreateWorkspaceCloudIdentityResponse"
+    ]
+  },
+  {
     "id": "createWorkspaceGatewayCustomModel",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/gateway-custom-models",
@@ -2253,6 +2289,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "deleteWorkspaceCloudIdentity",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "DeleteWorkspaceCloudIdentityRequest"
+    ],
+    "response": []
+  },
+  {
     "id": "deleteWorkspaceCredentialProvider",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/credential-provider",
@@ -2386,6 +2431,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "browserOnly": "organization recovery is for when someone can't sign in, so each step is proven by that person's own browser sign-in"
   },
   {
+    "id": "disconnectAntigravityAccount",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
+    "request": [],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+  },
+  {
     "id": "disconnectClaudeSubscriptionAccount",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/claude/accounts/:accountId",
@@ -2458,6 +2511,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "workspace:read"
+  },
+  {
+    "id": "dismissBillingCreditNotification",
+    "method": "POST",
+    "path": "/v1/billing/notifications/:notificationId/dismiss",
+    "request": [],
+    "query": [
+      "accountId"
+    ],
+    "response": []
   },
   {
     "id": "downloadEditableArtifactMaterialization",
@@ -3598,7 +3661,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Agent",
       "AgentReadinessListResponse",
-      "AgentResponse"
+      "AgentResponse",
+      "ListAgentCloudIdentitiesResponse"
     ]
   },
   {
@@ -4799,6 +4863,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getSessionDetails",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/details",
+    "request": [],
+    "response": [
+      "SessionDetailsResponse"
+    ],
+    "permission": "sessions:read"
+  },
+  {
     "id": "getSessionInboxMute",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/inbox-mute",
@@ -5179,6 +5253,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:read"
   },
   {
+    "id": "getWorkspaceAttentionCounts",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/attention-counts",
+    "request": [],
+    "response": [
+      "WorkspaceAttentionCounts"
+    ]
+  },
+  {
     "id": "getWorkspaceAwsRole",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/aws-role",
@@ -5218,6 +5301,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "ClaudeSubscriptionUsage"
+    ]
+  },
+  {
+    "id": "getWorkspaceCloudIdentities",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities",
+    "request": [],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
     ]
   },
   {
@@ -5718,6 +5810,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listAgentCloudIdentities",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agents/cloud-identities",
+    "request": [],
+    "response": [
+      "ListAgentCloudIdentitiesResponse"
+    ]
+  },
+  {
     "id": "listAgentInstructionReviews",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/agent-learning/instructions/reviews",
@@ -5821,6 +5922,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "AgentTopologyPageResponse"
     ],
     "permission": "sessions:read"
+  },
+  {
+    "id": "listAntigravityAccounts",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts",
+    "request": [],
+    "response": [
+      "SubscriptionAccountSummary",
+      "SubscriptionPoolSettings"
+    ],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
   },
   {
     "id": "listApiIntegrations",
@@ -7093,6 +7205,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "query": [
       "agentId",
+      "include",
       "limit",
       "offset",
       "sessionId"
@@ -7383,7 +7496,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMemberCandidatesResponse",
       "WorkspaceMemberCandidate"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "listWorkspaceMembers",
@@ -7393,7 +7507,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ListWorkspaceMembersResponse",
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listWorkspaceOpenRouterCustomModels",
@@ -8105,6 +8220,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [],
     "permission": "sessions:create"
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId/verify",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
+    ]
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
+    ]
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/codemode/calls",
@@ -8920,6 +9053,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "publishOrganizationIdentityIssuer",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/identity/publish",
+    "request": [],
+    "response": [
+      "OrganizationIdentityIssuerKeys"
+    ]
+  },
+  {
     "id": "publishSandboxFileArtifact",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/artifacts/publish",
@@ -9270,6 +9412,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "putWorkspaceCloudIdentity",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "PutWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
+    ]
+  },
+  {
     "id": "putWorkspaceCredentialProvider",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/credential-provider",
@@ -9571,11 +9724,21 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "removeWorkspaceCloudIdentity",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId",
+    "request": [
+      "DeleteWorkspaceCloudIdentityRequest"
+    ],
+    "response": []
+  },
+  {
     "id": "removeWorkspaceMember",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId",
     "request": [],
-    "response": []
+    "response": [],
+    "permission": "members:manage"
   },
   {
     "id": "removeWorkspaceSkill",
@@ -10017,6 +10180,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "rotateOrganizationIdentityIssuer",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/identity/rotate",
+    "request": [],
+    "response": [
+      "RotateOrganizationIdentityIssuerResponse"
+    ]
+  },
+  {
     "id": "rotateOrganizationWebhookSecret",
     "method": "POST",
     "path": "/v1/organizations/:organizationId/webhooks/:webhookId/rotate-secret",
@@ -10245,6 +10417,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "limit",
       "order",
       "query",
+      "recentSessions",
       "sessionId"
     ],
     "response": [
@@ -12003,6 +12176,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:publish"
   },
   {
+    "id": "updateWorkspaceCloudIdentity",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId",
+    "request": [
+      "UpdateWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
+    ]
+  },
+  {
     "id": "updateWorkspaceMember",
     "method": "PATCH",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId",
@@ -12011,7 +12195,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "WorkspaceMember"
-    ]
+    ],
+    "permission": "members:manage"
   },
   {
     "id": "updateWorkspaceModelAccessPolicy",

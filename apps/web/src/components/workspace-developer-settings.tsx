@@ -204,7 +204,8 @@ export function WorkspaceDeveloperSettings({
       onNavigate={onNavigate}
       onOpenOrganizationSettings={onOpenOrganizationSettings}
       idLine={
-        canManage && !personal ? (
+        // Anyone who opens Developer may need the ID (scripts, SDK, webhooks).
+        !personal ? (
           <IdLine label="Workspace ID" value={workspaceId} guideHref={DEVELOPER_GUIDE_URL} />
         ) : null
       }

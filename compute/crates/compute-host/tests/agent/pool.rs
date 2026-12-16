@@ -16,11 +16,7 @@ use tokio::time::{Instant, sleep};
 use super::{Delays, Lab, NEVER, World, id, vm_name};
 
 /// The shape [`Lab::create`] gives every sandbox.
-const SHAPE: Shape = Shape {
-    image: None,
-    vcpus: 1,
-    memory_mib: 256,
-};
+const SHAPE: Shape = Shape::new(1, 256);
 
 fn warm(shapes: Vec<Shape>) -> impl FnOnce(&mut HostConfig) {
     move |config| {
@@ -195,6 +191,86 @@ async fn without_a_ready_template_a_sandbox_boots_cold_at_once() {
         2,
         "one cold, one template"
     );
+    lab.assert_clean();
+}
+
+/// A restore keeps the drive its template's VM booted with, so a sandbox
+/// whose disk is scratch (ADR 48) restores a template of its own, booted
+/// with a scratch drive, and never the one other sandboxes of its size
+/// restore; those never get a scratch drive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scratch_sandbox_restores_only_a_template_booted_with_a_scratch_disk() {
+    let lab = warm_lab(Lab::root(), Arc::default(), Delays::default(), vec![SHAPE]).await;
+    wait_ready(&lab).await;
+    let scratch_boots = || lab.world.scratch_boots.load(Ordering::Relaxed);
+    assert_eq!(scratch_boots(), 0, "the kept template takes flushes");
+    let create = |sandbox: Id, scratch: bool| Request::Create {
+        id: sandbox,
+        config: SandboxConfig::new(SHAPE.vcpus, SHAPE.memory_mib, NEVER).with_scratch_disk(scratch),
+    };
+    let scratch_template = |status: &HostStatus| {
+        status
+            .templates
+            .iter()
+            .find(|template| template.scratch_disk)
+            .map(|template| template.state)
+    };
+
+    // No template of its shape yet: it boots cold, on a scratch disk, and
+    // its shape's template is built, also on one.
+    assert_eq!(
+        lab.client.call(&create(id(1), true)).await.unwrap(),
+        Reply::Done
+    );
+    assert!(!memory_saved(&lab.status().await, id(1)));
+    assert_eq!(lab.run(id(1), &["sandbox?"]).await, [""]);
+    lab.wait_until("a ready scratch template", |status| {
+        scratch_template(status) == Some(TemplateState::Ready)
+    })
+    .await;
+    assert_eq!(scratch_boots(), 2, "the cold one and its template");
+    let dirs = templates(&lab.root);
+    assert_eq!(dirs.len(), 2, "{dirs:?}");
+    assert!(
+        dirs.iter().any(|dir| dir
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("1x256+scratch-")),
+        "{dirs:?}"
+    );
+
+    // Now each restores its own kind's template, and nothing boots.
+    let boots = lab.world.boots.load(Ordering::Relaxed);
+    assert_eq!(
+        lab.client.call(&create(id(2), true)).await.unwrap(),
+        Reply::Done
+    );
+    assert_eq!(
+        lab.client.call(&create(id(3), false)).await.unwrap(),
+        Reply::Done
+    );
+    for sandbox in [id(2), id(3)] {
+        assert!(memory_saved(&lab.status().await, sandbox), "{sandbox}");
+        assert_eq!(lab.run(sandbox, &["sandbox?"]).await, [sandbox.to_string()]);
+    }
+    assert_eq!(
+        lab.world.boots.load(Ordering::Relaxed),
+        boots,
+        "none booted"
+    );
+    assert_eq!(scratch_boots(), 2);
+    let inode = |path: PathBuf| std::fs::metadata(path).unwrap().ino();
+    let template_of = |sandbox: Id| {
+        let memory = inode(image_memory(&lab.sandbox_dir(sandbox).join("images")));
+        dirs.iter()
+            .find(|dir| inode(image_memory(&dir.join("images"))) == memory)
+            .map(|dir| dir.file_name().unwrap().to_str().unwrap().to_owned())
+            .unwrap()
+    };
+    assert!(template_of(id(2)).starts_with("1x256+scratch-"));
+    assert!(template_of(id(3)).starts_with("1x256-"));
     lab.assert_clean();
 }
 
@@ -575,11 +651,7 @@ async fn a_surviving_build_keeps_its_claim_on_memory_across_a_restart() {
         eprintln!("skipped: the host has too little memory free");
         return;
     }
-    let big = Shape {
-        image: None,
-        vcpus: 1,
-        memory_mib: mib,
-    };
+    let big = Shape::new(1, mib);
     let policy = |room: u64| HostPolicy {
         memory: Some(MemoryPolicy {
             low_watermark: available - room - big.bytes(),
@@ -729,19 +801,7 @@ async fn template_builds_respect_the_boot_limit() {
             .with(compute_core::Step::Save, 1),
         ..HostPolicy::default()
     };
-    let shapes = vec![
-        SHAPE,
-        Shape {
-            image: None,
-            vcpus: 2,
-            memory_mib: 256,
-        },
-        Shape {
-            image: None,
-            vcpus: 1,
-            memory_mib: 512,
-        },
-    ];
+    let shapes = vec![SHAPE, Shape::new(2, 256), Shape::new(1, 512)];
     let lab =
         Lab::start_configured(Lab::root(), Arc::default(), delays, policy, warm(shapes)).await;
     let deadline = Instant::now() + Duration::from_secs(10);

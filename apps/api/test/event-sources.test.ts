@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { ScheduledTask } from "@opengeni/contracts";
+import { WEBHOOK_FORMAT_PRESETS, type ScheduledTask } from "@opengeni/contracts";
 import type { EventOccurrenceToStart } from "@opengeni/db";
 import {
   eventRouteSecret,
@@ -40,6 +40,7 @@ import {
   getScheduledTask,
   GITHUB_REMOVED_REPOSITORY_HOLD_MS,
   githubInstallationRouteKey,
+  integrationBackendSettingsCache,
   listGitHubInstallationAccessForWorkspace,
   markEventOccurrenceStarted,
   recordEventSourceFeedDelivery,
@@ -58,6 +59,8 @@ import {
   startFakeMcpEventsServer,
 } from "@opengeni/testing/mcp-events-server";
 import { testSettings } from "@opengeni/testing/settings";
+// Microsoft's documented common alert schema payloads; see the fixture's test in core.
+import azureMonitorAlerts from "../../../packages/core/test/fixtures/azure-monitor-common-alert-schema.json";
 import { createApp, type AppDependencies } from "../src/app";
 import {
   dispatchDueEventTriggers,
@@ -109,6 +112,7 @@ async function fixture(options: {
   github?: { webhookSecret: string; appSlug: string; api: AppDependencies["githubAppApi"] };
   eventSourceFetch?: typeof fetch;
   webhookBaseUrl?: string;
+  nangoSecretKey?: string;
 }) {
   const [account] =
     await shared.admin`insert into managed_accounts (name) values ('Event source fixture') returning id`;
@@ -140,6 +144,7 @@ async function fixture(options: {
     eventTriggersEnabled: options.enabled,
     mcpServers: options.mcpServers ?? [],
     ...(options.webhookBaseUrl ? { webhookBaseUrl: options.webhookBaseUrl } : {}),
+    ...(options.nangoSecretKey ? { nangoSecretKey: options.nangoSecretKey } : {}),
     ...(options.github
       ? {
           githubWebhookSecret: options.github.webhookSecret,
@@ -990,6 +995,243 @@ describe("event sources", () => {
         "firing Unlabelled is firing",
       ].sort(),
     );
+  });
+
+  test("an Azure Monitor source reads common alert schema alerts sent to its address with the secret: fired and resolved arrive once each", async () => {
+    const f = await fixture({ enabled: true });
+    // Created as Add a source and the SDK do: a custom webhook with the preset's format.
+    const created = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.owner.headers,
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "custom",
+        name: "Production alerts",
+        format: WEBHOOK_FORMAT_PRESETS["azure-monitor"],
+      }),
+    });
+    expect(created.status).toBe(201);
+    const pending = (await f.json(created)).source;
+    expect(pending).toMatchObject({
+      adapter: "custom",
+      status: "blocked",
+      statusReasonCode: "awaiting_secret",
+      awaitingSigningSecret: true,
+      format: {
+        preset: "azure-monitor",
+        signature: { scheme: "url_token", parameter: "token" },
+        type: { path: "data.essentials.monitorCondition" },
+      },
+    });
+    expect(pending.statusReason).toContain("the address you give Azure Monitor");
+    // The preset names Azure Monitor's two event types before any arrive.
+    const presetTypes = await f.json(
+      await f.app.request(`${f.sources}/${pending.id}/event-types`, { headers: f.owner.headers }),
+    );
+    expect(presetTypes.eventTypes.map((entry: any) => entry.type)).toEqual(["Fired", "Resolved"]);
+    expect(presetTypes.eventTypes[0].fields.map((entry: any) => entry.field)).toContain(
+      "data.data.essentials.severity",
+    );
+
+    const path = new URL(pending.webhookUrl).pathname;
+    const send = async (alert: unknown, query: string) =>
+      await f.app.request(`${path}${query}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: typeof alert === "string" ? alert : JSON.stringify(alert),
+      });
+    // The secret travels in the address, so it must be long and need no escaping there.
+    for (const signingSecret of ["short-secret", "has spaces and symbols ?&= in it"]) {
+      const refused = await f.app.request(`${f.sources}/${pending.id}`, {
+        method: "PATCH",
+        headers: f.owner.headers,
+        body: JSON.stringify({ signingSecret }),
+      });
+      expect(refused.status).toBe(422);
+    }
+    const secret = randomBytes(24).toString("hex");
+    // Until the secret is set nothing is accepted, even with the right one.
+    const fired = azureMonitorAlerts.metricFired;
+    expect((await send(fired, `?token=${secret}`)).status).not.toBe(200);
+    const pasted = await f.app.request(`${f.sources}/${pending.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ signingSecret: secret }),
+    });
+    expect(pasted.status).toBe(200);
+    expect(await f.json(pasted)).toMatchObject({ status: "active", awaitingSigningSecret: false });
+
+    const automation = await f.createAutomation(f.owner.headers, {
+      triggers: [
+        {
+          sourceId: pending.id,
+          eventTypes: ["Fired"],
+          conditions: [
+            { field: "data.data.essentials.severity", op: "in", value: ["Sev3", "Sev4"] },
+          ],
+        },
+      ],
+    });
+    expect(automation.status).toBe(201);
+
+    // A wrong, missing or misplaced secret is refused before the body is read.
+    expect((await send(fired, `?token=${"x".repeat(48)}`)).status).toBe(401);
+    expect((await send(fired, "")).status).toBe(401);
+    expect((await send(fired, `?key=${secret}`)).status).toBe(401);
+    const inHeader = await f.app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+      body: JSON.stringify(fired),
+    });
+    expect(inHeader.status).toBe(401);
+
+    // Microsoft's sample alert, as it fires and then as documented, resolved.
+    const resolved = azureMonitorAlerts.metricResolved;
+    const { resolvedDateTime: _resolvedAt, ...firingEssentials } = resolved.data.essentials;
+    const firing = {
+      ...resolved,
+      data: { ...resolved.data, essentials: { ...firingEssentials, monitorCondition: "Fired" } },
+    };
+    const accepted = await send(firing, `?token=${secret}`);
+    expect(accepted.status).toBe(200);
+    expect(await f.json(accepted)).toMatchObject({ status: "accepted" });
+    // Azure retries a webhook it got no answer from: the same body is kept once.
+    expect((await send(firing, `?token=${secret}`)).status).toBe(200);
+    // The same notification in other bytes is still the same alert firing.
+    expect((await send(JSON.stringify(firing, null, 2), `?token=${secret}`)).status).toBe(200);
+    expect((await send(resolved, `?token=${secret}`)).status).toBe(200);
+    expect((await send(azureMonitorAlerts.activityLogFired, `?token=${secret}`)).status).toBe(200);
+
+    // A body that is not a common alert schema alert fails, saying why.
+    const notJson = await send("alert fired", `?token=${secret}`);
+    expect(notJson.status).toBe(400);
+    expect((await f.json(notJson)).error).toBe("The body is not JSON");
+    const olderSchema = await send(
+      { schemaId: "AzureMonitorMetricAlert", data: { status: "Activated", context: {} } },
+      `?token=${secret}`,
+    );
+    expect(olderSchema.status).toBe(400);
+    expect((await f.json(olderSchema)).error).toBe(
+      'An event has no "data.essentials.monitorCondition" for its type',
+    );
+
+    const { events } = await f.json(
+      await f.app.request(`${f.sources}/${pending.id}/events`, { headers: f.owner.headers }),
+    );
+    const essentials = resolved.data.essentials;
+    expect(
+      events
+        .map((event: { type: string; subject: string }) => `${event.type} ${event.subject}`)
+        .sort(),
+    ).toEqual(["Fired WCUS-R2-Gen2", "Fired test-activityLogAlertRule", "Resolved WCUS-R2-Gen2"]);
+    const firedEvent = events.find(
+      (event: { type: string; subject: string }) =>
+        event.type === "Fired" && event.subject === essentials.alertRule,
+    );
+    expect(firedEvent).toMatchObject({
+      sourceKind: "webhook",
+      summary: essentials.alertRule,
+      url: null,
+      actor: { kind: "unknown", name: null },
+      dataTruncated: false,
+      data: {
+        schemaId: "azureMonitorCommonAlertSchema",
+        data: {
+          essentials: {
+            alertId: essentials.alertId,
+            severity: "Sev3",
+            monitorCondition: "Fired",
+            alertTargetIDs: essentials.alertTargetIDs,
+          },
+          alertContext: resolved.data.alertContext,
+        },
+      },
+    });
+    expect(new Date(firedEvent.occurredAt).toISOString()).toBe("2019-03-22T13:58:24.371Z");
+    const resolvedEvent = events.find((event: { type: string }) => event.type === "Resolved");
+    expect(new Date(resolvedEvent.occurredAt).toISOString()).toBe("2019-03-22T14:03:16.224Z");
+    expect(resolvedEvent.data.data.essentials.alertId).toBe(essentials.alertId);
+    expect(
+      events.find((event: { summary: string }) => event.summary === "Alert rule description"),
+    ).toMatchObject({ type: "Fired", subject: "test-activityLogAlertRule" });
+
+    // The log shows what became of each delivery; the secret is in none of it.
+    const { deliveries } = await f.json(
+      await f.app.request(`${f.sources}/${pending.id}/deliveries?limit=50`, {
+        headers: f.owner.headers,
+      }),
+    );
+    const byStatus = (status: string) =>
+      deliveries.filter((delivery: { status: string }) => delivery.status === status);
+    expect(
+      byStatus("failed")
+        .map((delivery: { reason: string }) => delivery.reason)
+        .sort(),
+    ).toEqual([
+      'An event has no "data.essentials.monitorCondition" for its type',
+      "The body is not JSON",
+    ]);
+    expect(byStatus("rejected").length).toBeGreaterThanOrEqual(4);
+    expect(
+      byStatus("accepted").reduce(
+        (sum: number, delivery: { duplicateCount: number }) => sum + delivery.duplicateCount,
+        0,
+      ),
+    ).toBe(1);
+    expect(
+      byStatus("accepted").flatMap((delivery: { eventTypes: string[] }) => delivery.eventTypes),
+    ).toContain("Resolved");
+    expect(JSON.stringify({ deliveries, events })).not.toContain(secret);
+  });
+
+  test("an agent adds an Azure Monitor source by its preset and gets the address to give the action group", async () => {
+    const f = await fixture({ enabled: true });
+    const owner = await agent(f, f.owner.subjectId);
+    const token = randomBytes(24).toString("hex");
+    const created = await owner.call("event_sources_create_webhook", {
+      name: "Azure alerts",
+      preset: "azure-monitor",
+      signingSecret: token,
+    });
+    expect(created).toEqual({
+      source: {
+        id: expect.any(String),
+        name: "Azure alerts",
+        kind: "webhook",
+        preset: "azure-monitor",
+        status: "active",
+      },
+      registerUrl: expect.stringMatching(
+        /^https:\/\/opengeni\.example\/.+\/[0-9a-f-]+\?token=<secret>$/u,
+      ),
+      note: expect.stringContaining("same secret reference"),
+    });
+    expect(JSON.stringify(created)).not.toContain(token);
+    const address = new URL((created.registerUrl as string).replace("<secret>", token));
+    const delivered = await f.app.request(`${address.pathname}${address.search}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(azureMonitorAlerts.logV2Fired),
+    });
+    expect(delivered.status).toBe(200);
+    const described = await owner.call("event_sources_list", {
+      sourceId: created.source.id as string,
+    });
+    expect(described.source).toMatchObject({ preset: "azure-monitor" });
+    expect(described.eventTypes.map((type: { type: string }) => type.type)).toEqual([
+      "Fired",
+      "Resolved",
+    ]);
+    expect(described.recentDeliveries[0]).toMatchObject({
+      status: "accepted",
+      eventTypes: ["Fired"],
+    });
+    expect(JSON.stringify(described)).not.toContain(token);
+    // A preset this server does not know is refused by the tool's own schema.
+    expect(
+      await owner.call("event_sources_create_webhook", { name: "Other", preset: "azure_monitor" }),
+    ).toEqual({ error: expect.any(String) });
+    await owner.close();
   });
 
   test("a workspace-level caller's webhook belongs to the workspace: everyone uses it, admins and callers manage it", async () => {
@@ -3342,31 +3584,50 @@ describe("GitHub event sources", () => {
     // While Opengeni was down GitHub got no answer for one delivery; another
     // was refused, which asking again can't fix.
     const attempts = [
-      { id: 1, guid: lost, deliveredAt: new Date(now - 4 * 60_000), statusCode: 0 },
-      { id: 2, guid: refused, deliveredAt: new Date(now - 3 * 60_000), statusCode: 400 },
+      {
+        attemptId: "3859604931728113701",
+        guid: lost,
+        deliveredAt: new Date(now - 4 * 60_000),
+        statusCode: 0,
+        redelivery: false,
+      },
+      {
+        attemptId: "3859604931728113702",
+        guid: refused,
+        deliveredAt: new Date(now - 3 * 60_000),
+        statusCode: 400,
+        redelivery: false,
+      },
     ];
-    const redelivered: number[] = [];
+    const redelivered: string[] = [];
     let receiverUrl = "https://opengeni.example/v1/webhooks/github";
     const port: GitHubWebhookRedeliveryPort = {
       appId: `app-${crypto.randomUUID()}`,
       getWebhookUrl: async () => receiverUrl,
       listAttempts: async () => ({
-        attempts: [...attempts].sort((a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime()),
+        // `id` rounded past 2^53, as `response.json()` parses it.
+        attempts: [...attempts]
+          .sort((a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime())
+          .map((attempt) => ({ ...attempt, id: Number(attempt.attemptId) })),
         nextCursor: null,
       }),
-      // GitHub sends the delivery again with its original id, and records the attempt.
       redeliver: async (attemptId) => {
+        throw new Error(`redelivery by a rounded id: ${attemptId}`);
+      },
+      // GitHub sends the delivery again with its original id, and records the attempt.
+      redeliverExact: async (attemptId) => {
         redelivered.push(attemptId);
-        const attempt = attempts.find((candidate) => candidate.id === attemptId)!;
+        const attempt = attempts.find((candidate) => candidate.attemptId === attemptId)!;
         const response = await f.app.request(
           "/v1/webhooks/github",
           signed(body, "pull_request", attempt.guid),
         );
         attempts.push({
-          id: attempts.length + 1,
+          attemptId: String(3_859_604_931_728_113_700n + BigInt(attempts.length + 1)),
           guid: attempt.guid,
           deliveredAt: new Date(),
           statusCode: response.status,
+          redelivery: true,
         });
       },
     };
@@ -3386,16 +3647,26 @@ describe("GitHub event sources", () => {
         )
       ).events.length as number;
 
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 1, unsettled: 1 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 1,
+      unsettled: 1,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
     expect(await stored()).toBe(1);
     // Another replica can't run a pass while this one's is due later.
     expect(
       await reconcileGitHubWebhookDeliveries({ db: db.db, settings: f.settings, github: port }),
     ).toEqual({ ran: false });
     // The next pass sees it delivered and leaves everything alone.
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
     // GitHub sending it once more by itself is still one event.
     await f.app.request("/v1/webhooks/github", signed(body, "pull_request", lost));
     expect(await stored()).toBe(1);
@@ -3407,13 +3678,19 @@ describe("GitHub event sources", () => {
     // While the App sends its webhooks elsewhere, its failures are not ours to repeat.
     receiverUrl = "https://ci.example/hooks/github";
     attempts.push({
-      id: attempts.length + 1,
+      attemptId: String(3_859_604_931_728_113_700n + BigInt(attempts.length + 1)),
       guid: crypto.randomUUID(),
       deliveredAt: new Date(Date.now() - 4 * 60_000),
       statusCode: 502,
+      redelivery: false,
     });
-    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
-    expect(redelivered).toEqual([1]);
+    expect(await reconcile()).toMatchObject({
+      ran: true,
+      redelivered: 0,
+      unsettled: 0,
+      caughtUp: true,
+    });
+    expect(redelivered).toEqual(["3859604931728113701"]);
   });
 
   test("a deployment with a separate webhook address gives that address out", async () => {
@@ -3443,6 +3720,10 @@ describe("Gmail event sources", () => {
   const TOKEN = "gmail-access-token";
   const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
   const GMAIL_MCP = "https://gmailmcp.googleapis.com/mcp/v1";
+  const CALENDAR_MCP = "https://calendarmcp.googleapis.com/mcp/v1";
+  const NANGO_SECRET = "nango-secret-test";
+  const NANGO_CONNECTION = "nango-connection-owner";
+  const NANGO_CONNECTION_AGAIN = "nango-connection-owner-again";
 
   type FakeMessage = {
     id: string;
@@ -3459,23 +3740,46 @@ describe("Gmail event sources", () => {
     let history = 100;
     let expiredBefore = 0;
     let revoked = false;
+    /** The mailbox Gmail reports through the Nango proxy, when not the fixture's. */
+    let nangoProfile: string | null = null;
     const messages: FakeMessage[] = [];
     const requests: string[] = [];
+    /** Requests that came through the Nango proxy, and anything else seen. */
+    const proxied: string[] = [];
+    const elsewhere: string[] = [];
     const reply = (status: number, body: unknown) =>
       new Response(JSON.stringify(body), {
         status,
         headers: { "content-type": "application/json" },
       });
     const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (!url.toString().startsWith(GMAIL)) return reply(404, {});
+      let url = new URL(input instanceof Request ? input.url : String(input));
+      const headers = new Headers(init?.headers);
+      // Nango's proxy: the provider path under /proxy, its origin in a header.
+      const viaNango = url.origin === "https://api.nango.dev" && url.pathname.startsWith("/proxy/");
+      if (viaNango && headers.get("base-url-override") === "https://gmail.googleapis.com") {
+        url = new URL(`https://gmail.googleapis.com${url.pathname.slice(6)}${url.search}`);
+      }
+      if (!url.toString().startsWith(GMAIL)) {
+        elsewhere.push(url.toString());
+        return reply(404, {});
+      }
       const path = url.pathname.replace("/gmail/v1/users/me", "");
       requests.push(path);
-      if (revoked || new Headers(init?.headers).get("authorization") !== `Bearer ${TOKEN}`) {
+      if (viaNango) proxied.push(path);
+      const signedIn = viaNango
+        ? headers.get("authorization") === `Bearer ${NANGO_SECRET}` &&
+          [NANGO_CONNECTION, NANGO_CONNECTION_AGAIN].includes(headers.get("connection-id") ?? "") &&
+          headers.get("provider-config-key") === "google-mail"
+        : headers.get("authorization") === `Bearer ${TOKEN}`;
+      if (revoked || !signedIn) {
         return reply(401, { error: { message: "Invalid Credentials", status: "UNAUTHENTICATED" } });
       }
       if (path === "/profile") {
-        return reply(200, { emailAddress: MAILBOX, historyId: String(history) });
+        return reply(200, {
+          emailAddress: (viaNango ? nangoProfile : null) ?? MAILBOX,
+          historyId: String(history),
+        });
       }
       if (path === "/history") {
         const start = Number(url.searchParams.get("startHistoryId"));
@@ -3529,6 +3833,8 @@ describe("Gmail event sources", () => {
     return {
       fetch,
       requests,
+      proxied,
+      elsewhere,
       receive(from: string, subject: string, extra: Partial<FakeMessage> = {}) {
         history += 1;
         const message = { id: `msg-${history}`, historyId: history, from, subject, ...extra };
@@ -3541,10 +3847,23 @@ describe("Gmail event sources", () => {
       revoke(value: boolean) {
         revoked = value;
       },
+      nangoSignsInAs(mailbox: string | null) {
+        nangoProfile = mailbox;
+      },
     };
   }
 
-  async function gmailFixture() {
+  /** Serve `key` natively or through Nango, deployment-wide (only fixtures with a Nango key read it). */
+  async function switchBackend(key: "gmail" | "google-calendar", backend: "nango" | "native") {
+    const providerConfigKey = key === "gmail" ? "google-mail" : "google-calendar";
+    await shared.admin`insert into integration_backend_revisions
+        (integration_key, backend, nango_provider_config_key, enabled, changed_by, reason)
+      values (${key}, ${backend}, ${backend === "nango" ? providerConfigKey : null}, true,
+        'test', 'event sources test')`;
+    integrationBackendSettingsCache.invalidate();
+  }
+
+  async function gmailFixture(options: { nango?: boolean } = {}) {
     const gmail = fakeGmail();
     const f = await fixture({
       enabled: true,
@@ -3559,8 +3878,23 @@ describe("Gmail event sources", () => {
             subjectScope: "subject",
           },
         },
+        ...(options.nango
+          ? [
+              {
+                id: "google-calendar",
+                name: "Google Calendar",
+                url: CALENDAR_MCP,
+                connectionRef: {
+                  providerDomain: "calendarmcp.googleapis.com",
+                  kind: "oauth2" as const,
+                  subjectScope: "subject" as const,
+                },
+              },
+            ]
+          : []),
       ],
       eventSourceFetch: gmail.fetch,
+      ...(options.nango ? { nangoSecretKey: NANGO_SECRET } : {}),
     });
     const connect = async (subjectId: string, mailbox = MAILBOX) =>
       await createConnection(db.db, {
@@ -3581,6 +3915,47 @@ describe("Gmail event sources", () => {
         metadata: { gmailEmail: mailbox, mcpUrl: GMAIL_MCP },
         createdBySubjectId: subjectId,
       });
+    /** A Gmail account connected through Nango, stored as Nango connections are. */
+    const connectNango = async (
+      subjectId: string,
+      mailbox = MAILBOX,
+      nangoConnectionId = NANGO_CONNECTION,
+      integration: "gmail" | "google-calendar" = "gmail",
+    ) => {
+      const providerConfigKey = integration === "gmail" ? "google-mail" : "google-calendar";
+      const mcpUrl = integration === "gmail" ? GMAIL_MCP : CALENDAR_MCP;
+      return await createConnection(db.db, {
+        accountId: f.workspace.accountId,
+        workspaceId: f.workspace.id,
+        subjectId,
+        providerDomain: `nango:${integration}`,
+        kind: "oauth2",
+        grantedScopes:
+          integration === "gmail"
+            ? ["https://mail.google.com/"]
+            : ["https://www.googleapis.com/auth/calendar"],
+        credentialEncrypted: encryptEnvironmentValue(
+          Buffer.from(f.settings.environmentsEncryptionKey!, "base64"),
+          JSON.stringify({
+            type: "nango",
+            nangoConnectionId,
+            providerConfigKey,
+            integrationKey: integration,
+          }),
+        ),
+        metadata: {
+          mcpUrl,
+          resource: mcpUrl,
+          integrationBackend: "nango",
+          nangoIntegrationKey: integration,
+          nangoProviderConfigKey: providerConfigKey,
+          nangoConnectionId,
+          ...(integration === "gmail" ? { gmailEmail: mailbox } : {}),
+          accountEmail: mailbox,
+        },
+        createdBySubjectId: subjectId,
+      });
+    };
     const createSource = async () =>
       await f.app.request(f.sources, {
         method: "POST",
@@ -3649,6 +4024,7 @@ describe("Gmail event sources", () => {
       ...f,
       gmail,
       connect,
+      connectNango,
       createSource,
       pump,
       dispatch,
@@ -3941,6 +4317,179 @@ describe("Gmail event sources", () => {
     await f.pump();
     expect(f.gmail.requests.length).toBe(reads);
   });
+
+  test("a Gmail account connected through Nango is a source like any other, read through the Nango proxy", async () => {
+    await switchBackend("gmail", "nango");
+    await switchBackend("google-calendar", "nango");
+    try {
+      const f = await gmailFixture({ nango: true });
+      const ready = async (headers = f.owner.headers) =>
+        (await f.json(await f.app.request(`${f.sources}/ready`, { headers }))).sources as Array<{
+          key: string;
+          kind: string;
+          name: string;
+        }>;
+      // The person's native Gmail is not usable while Gmail is served through
+      // Nango, exactly as in their chats.
+      await f.connect(f.owner.subjectId, "native@example.com");
+      expect((await ready()).map((source) => source.kind)).toEqual(["workspace"]);
+      const nativeOnly = await f.createSource();
+      expect(nativeOnly.status).toBe(422);
+      expect(await nativeOnly.text()).toContain("Connect your Gmail account first");
+
+      const connection = await f.connectNango(f.owner.subjectId);
+      // Calendar through Nango has no MCP endpoint to listen to: it is neither
+      // offered nor contacted.
+      await f.connectNango(f.owner.subjectId, MAILBOX, "nango-calendar", "google-calendar");
+      const key = `gmail:${connection.id}`;
+      expect(await ready()).toEqual([
+        { key, kind: "gmail", name: `Gmail (${MAILBOX})` },
+        { key: "workspace", kind: "workspace", name: "This workspace" },
+      ]);
+      expect(f.gmail.elsewhere).toEqual([]);
+      const calendar = await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "mcp", serverId: "google-calendar" }),
+      });
+      expect(calendar.status).toBe(422);
+      expect(await calendar.text()).toContain("Google Calendar doesn't offer events");
+      expect(f.gmail.elsewhere).toEqual([]);
+
+      // The account stays its owner's: nobody else in the workspace can use it.
+      expect((await ready(f.other.headers)).map((source) => source.kind)).toEqual(["workspace"]);
+      const borrowed = await f.createAutomation(f.other.headers, {
+        triggers: [{ sourceId: key, eventTypes: ["message.received"] }],
+      });
+      expect(borrowed.status).toBe(422);
+
+      const created = await f.createSource();
+      expect(created.status).toBe(201);
+      const { source } = await f.json(created);
+      expect(source).toMatchObject({
+        kind: "gmail",
+        name: `Gmail (${MAILBOX})`,
+        ownerSubjectId: f.owner.subjectId,
+      });
+      const [{ connection_id: used }] = await shared.admin`select connection_id from event_sources
+        where id = ${source.id}`;
+      expect(used).toBe(connection.id);
+
+      const automation = await f.automation(source.id);
+      await f.pump();
+      f.gmail.receive("Ada Lovelace <ada@customer.example>", "Order 42 is late");
+      await f.pump();
+      await f.dispatch();
+      expect(await f.queued(automation.id)).toBe(1);
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Order 42 is late" });
+      // Every read went through Nango; Gmail was never called directly.
+      expect(f.gmail.requests.length).toBeGreaterThan(0);
+      expect(f.gmail.proxied).toEqual(f.gmail.requests);
+      // Proxied reads are counted like the Gmail tools' requests.
+      await waitFor(
+        async () =>
+          Number(
+            (
+              await shared.admin`select count(*)::int as count from nango_usage_events
+                where workspace_id = ${f.workspace.id} and kind = 'proxy_request'
+                  and connection_id = ${connection.id} and subject_id = ${f.owner.subjectId}`
+            )[0]!.count,
+          ) >= f.gmail.proxied.length,
+        { timeoutMs: 10_000 },
+      );
+    } finally {
+      await switchBackend("gmail", "native");
+      await switchBackend("google-calendar", "native");
+    }
+  });
+
+  test("a Gmail source keeps its mailbox when Gmail moves to Nango and back, never another person's account", async () => {
+    try {
+      await switchBackend("gmail", "native");
+      const f = await gmailFixture({ nango: true });
+      await f.connect(f.owner.subjectId);
+      const { source } = await f.json(await f.createSource());
+      const automation = await f.automation(source.id);
+      await f.pump();
+      const trigger = async () => (await f.task(automation.id)).events.triggers[0];
+      expect(await trigger()).toMatchObject({ status: "active" });
+
+      // Served through Nango, the source keeps reading with its own sign-in,
+      // exactly as before the move, so nothing that worked stops.
+      await switchBackend("gmail", "nango");
+      f.gmail.receive("Ada Lovelace <ada@customer.example>", "Still native");
+      await f.pump();
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Still native" });
+      expect(await trigger()).toMatchObject({ status: "active" });
+      expect(f.gmail.proxied).toEqual([]);
+
+      // Another person's connection of the same mailbox is never used, nor
+      // the owner's connection of another mailbox.
+      await f.connectNango(f.other.subjectId, MAILBOX, NANGO_CONNECTION);
+      await f.connectNango(f.owner.subjectId, "elsewhere@example.com", "nango-elsewhere");
+      await f.pump();
+      expect(f.gmail.proxied).toEqual([]);
+      expect(await trigger()).toMatchObject({ status: "active" });
+
+      // The owner connecting the same mailbox through Nango, as their chats
+      // now use it (here twice, so the two read alike but for when they were
+      // connected), moves the source to it. Its account is checked first: a
+      // sign-in that turns out to be another mailbox reads no mail.
+      await f.connectNango(f.owner.subjectId);
+      await f.connectNango(f.owner.subjectId, MAILBOX, NANGO_CONNECTION_AGAIN);
+      f.gmail.nangoSignsInAs("someone-else@example.com");
+      const before = f.gmail.requests.length;
+      await f.pump();
+      expect(f.gmail.requests.slice(before)).toEqual(["/profile"]);
+      expect(await trigger()).toMatchObject({
+        status: "blocked",
+        statusReasonCode: "account_changed",
+      });
+      // A mismatch isn't remembered: the next read checks again. Once it is
+      // the mailbox, it reads, and the check isn't repeated every read.
+      f.gmail.nangoSignsInAs(null);
+      const profiles = () => f.gmail.requests.filter((path) => path === "/profile").length;
+      const unchecked = profiles();
+      await f.pump();
+      const checked = profiles();
+      expect(checked).toBe(unchecked + 1);
+      await f.pump();
+      expect(profiles()).toBe(checked);
+      expect(await trigger()).toMatchObject({ status: "active", statusReason: null });
+      f.gmail.receive("Ada Lovelace <ada@customer.example>", "Through Nango");
+      await f.pump();
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Through Nango" });
+      expect(f.gmail.proxied.length).toBeGreaterThan(0);
+      expect(f.gmail.requests.slice(before)).toEqual(f.gmail.proxied);
+
+      // Back on the native backend, its own connection reads it again directly.
+      await switchBackend("gmail", "native");
+      const proxiedBefore = f.gmail.proxied.length;
+      f.gmail.receive("Bob <bob@customer.example>", "Native again");
+      await f.pump();
+      expect((await f.events(source.id))[0]).toMatchObject({ subject: "Native again" });
+      expect(f.gmail.proxied.length).toBe(proxiedBefore);
+
+      // Once the source's own sign-in is gone and the owner has no
+      // connection of the mailbox their chats use, it asks to reconnect and
+      // still never borrows another person's account.
+      await switchBackend("gmail", "nango");
+      await shared.admin`update connections set status = 'revoked'
+        where workspace_id = ${f.workspace.id}
+          and created_by_subject_id = ${f.owner.subjectId}
+          and (provider_domain = 'gmailmcp.googleapis.com' or metadata->>'gmailEmail' = ${MAILBOX})`;
+      const stopped = f.gmail.requests.length;
+      await f.pump();
+      expect(f.gmail.requests.length).toBe(stopped);
+      expect(await trigger()).toMatchObject({
+        status: "blocked",
+        statusReason: "Reconnect Gmail to keep its mail coming",
+        statusReasonCode: "reconnect",
+      });
+    } finally {
+      await switchBackend("gmail", "native");
+    }
+  });
 });
 
 describe("This workspace event sources", () => {
@@ -4089,6 +4638,49 @@ describe("This workspace event sources", () => {
     expect(types.eventTypes.map((entry: { type: string }) => entry.type)).toContain(
       "recording.transcript.ready",
     );
+  });
+
+  test("an automation whose trigger could never fire is refused, saying why", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    const refusal = async (trigger: Record<string, unknown>) => {
+      const response = await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, ...trigger }],
+      });
+      return { status: response.status, text: await response.text() };
+    };
+    const ready = ["recording.transcript.ready"];
+    // The text "true" never equals the true the event carries.
+    const quoted = await refusal({
+      eventTypes: ready,
+      conditions: [
+        { field: "data.purpose", op: "equals", value: "meeting" },
+        { field: "data.recordedByYou", op: "equals", value: "true" },
+      ],
+    });
+    expect(quoted.status).toBe(422);
+    expect(quoted.text).toContain(
+      'Trigger 1, condition 2: data.recordedByYou is true or false, so \\"true\\" never matches it.',
+    );
+    const missing = await refusal({
+      eventTypes: ready,
+      conditions: [{ field: "data.transcriptText", op: "contains", value: "budget" }],
+    });
+    expect(missing.status).toBe(422);
+    expect(missing.text).toContain(
+      'Trigger 1, condition 1: data.transcriptText is not a field of \\"recording.transcript.ready\\" events.',
+    );
+    const unknownType = await refusal({ eventTypes: ["recording.transcript_ready"] });
+    expect(unknownType.status).toBe(422);
+    expect(unknownType.text).toContain("doesn't offer");
+    expect(
+      (
+        await refusal({
+          eventTypes: ready,
+          conditions: [{ field: "data.recordedByYou", op: "equals", value: true }],
+        })
+      ).status,
+    ).toBe(201);
   });
 
   test("a meeting's transcript becoming ready wakes its owner's automation, never someone else's", async () => {

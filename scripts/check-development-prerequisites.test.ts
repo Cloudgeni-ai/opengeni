@@ -6,7 +6,9 @@ import {
   developmentPrerequisiteErrors,
   type PrerequisiteHost,
 } from "./check-development-prerequisites";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { canonicalBunVersion } from "./bun-version";
 
 const requiredBunVersion = await canonicalBunVersion();
@@ -451,6 +453,26 @@ describe("backend-aware read-only preflight", () => {
     expect(result.errors).toHaveLength(3);
   });
 
+  test("Postgres-only native stacks need no Temporal CLI unless they drain Temporal", async () => {
+    const withoutTemporal = () =>
+      fixture({ which: (command) => (command === "temporal" ? null : `/usr/bin/${command}`) });
+    const check = (environment: Record<string, string>) =>
+      collectDevelopmentPrerequisites(
+        { ...prebuilt, environment: { OPENGENI_DEV_BACKEND: "native", ...environment } },
+        withoutTemporal().host,
+      );
+    const temporalErrors = (errors: string[]) =>
+      errors.filter((error) => error.includes("Temporal CLI"));
+    expect(temporalErrors((await check({})).errors)).toHaveLength(1);
+    expect(temporalErrors((await check({ OPENGENI_ORCHESTRATOR: "postgres" })).errors)).toEqual([]);
+    expect(
+      temporalErrors(
+        (await check({ OPENGENI_ORCHESTRATOR: "postgres", OPENGENI_ORCHESTRATOR_DRAIN: "true" }))
+          .errors,
+      ),
+    ).toHaveLength(1);
+  });
+
   test("macOS native supervision is unsupported with either fixture; Windows requires WSL2", async () => {
     const { host } = fixture({ platform: "darwin" });
     for (const storage of ["garage", "minio"]) {
@@ -514,6 +536,68 @@ describe("backend-aware read-only preflight", () => {
       stdout: "",
     });
   }, 6000);
+
+  test("an overrunning probe lets its command stop the helper it started", async () => {
+    if (process.platform === "win32") return;
+    const root = mkdtempSync(join(tmpdir(), "opengeni-preflight-helper-"));
+    try {
+      const pidFile = join(root, "helper.pid");
+      const host = createPrerequisiteHost(process.env, root);
+      // Like the Docker CLI running its compose plugin: the command waits on a
+      // helper process and stops it when it is itself asked to stop. SIGKILL
+      // gave it no chance and left the helper running in the caller's group.
+      const before = Date.now();
+      expect(
+        await host.probe("sh", [
+          "-c",
+          'sleep 30 & helper=$!; echo "$helper" > "$1"; trap \'kill "$helper"; wait "$helper"; exit 143\' TERM; wait "$helper"',
+          "sh",
+          pidFile,
+        ]),
+      ).toEqual({ ok: false, stdout: "" });
+      expect(Date.now() - before).toBeLessThan(4500);
+      const helper = Number(readFileSync(pidFile, "utf8").trim());
+      expect(helper).toBeGreaterThan(0);
+      expect(() => process.kill(helper, 0)).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 6000);
+
+  test("a probe that ignores SIGTERM is still killed after a short grace", async () => {
+    if (process.platform === "win32") return;
+    const root = mkdtempSync(join(tmpdir(), "opengeni-preflight-stubborn-"));
+    try {
+      const pidFile = join(root, "probe.pid");
+      const host = createPrerequisiteHost(process.env, root);
+      const before = Date.now();
+      expect(
+        await host.probe("sh", [
+          "-c",
+          'echo "$$" > "$1"; trap "" TERM; exec sleep 30',
+          "sh",
+          pidFile,
+        ]),
+      ).toEqual({ ok: false, stdout: "" });
+      const elapsed = Date.now() - before;
+      expect(elapsed).toBeGreaterThanOrEqual(3900);
+      expect(elapsed).toBeLessThan(5500);
+      const probe = Number(readFileSync(pidFile, "utf8").trim());
+      // SIGKILL lands asynchronously; the process is gone right after.
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(probe, 0);
+        } catch {
+          break;
+        }
+        await Bun.sleep(10);
+      }
+      expect(() => process.kill(probe, 0)).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 8000);
 
   test("whole-preflight budget prevents further commands after fifteen seconds", async () => {
     const clock = spyOn(Date, "now").mockReturnValue(1000);

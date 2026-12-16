@@ -13,7 +13,6 @@ import {
   createSession,
   completeSelfServiceOrganizationSetup,
   ensureWorkspaceByExternalIdentity,
-  enqueueSessionTurn,
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
   listOrganizationRetentionDeletionObjects,
@@ -25,6 +24,7 @@ import {
   withRlsContext,
   type DbClient,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import {
   getCanonicalHumanIdentityProjection,
   synchronizeCanonicalHumanLoginBindings,
@@ -270,7 +270,7 @@ test("cookie and native preview; admission is idempotent, revokes all sessions a
     latencyMode: "standard",
     sandboxBackend: "none",
   });
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: person.organizationId,
     workspaceId: workspace.id,
     sessionId: serviceSession.id,
@@ -310,6 +310,11 @@ test("cookie and native preview; admission is idempotent, revokes all sessions a
       values (${person.organizationId},${workspaceId},'delete-test','Test site',${`user:${person.userId}`}) returning id`;
     await shared.admin`insert into site_data_files (account_id,workspace_id,site_id,name,content_type,size_bytes,sha256,object_key,scope,owner_principal,created_by)
       values (${person.organizationId},${workspaceId},${site!.id},'sample.txt','text/plain',10,${"a".repeat(64)},${`site-${key}`},'shared','test','test')`;
+    const recordingId = crypto.randomUUID();
+    await shared.admin`insert into recordings (id,account_id,workspace_id,owner_subject_id,title)
+      values (${recordingId},${person.organizationId},${workspaceId},${`user:${person.userId}`},'A meeting')`;
+    await shared.admin`insert into recording_images (account_id,workspace_id,recording_id,id,position_milliseconds,captured_at,source,mime_type,byte_length,sha256,object_key,state,uploaded_at,created_by_subject_id)
+      values (${person.organizationId},${workspaceId},${recordingId},${crypto.randomUUID()},1000,now(),'camera','image/jpeg',10,${"a".repeat(64)},${`image-${key}`},'uploaded',now(),${`user:${person.userId}`})`;
     const artifactId = randomBytes(16).toString("hex");
     const stateHash = `sha256:${"a".repeat(64)}`;
     await shared.admin.begin(async (tx) => {
@@ -417,6 +422,8 @@ test("cookie and native preview; admission is idempotent, revokes all sessions a
     ).toHaveLength(0);
   }
   expect(rt.deletedKeys.sort()).toEqual([
+    "image-personal-key",
+    "image-shared-key",
     "personal-key",
     "shared-key",
     "site-personal-key",
@@ -664,6 +671,12 @@ test("ordinary Postgres retention records Site SQL only after a confirmed gatewa
     values(${owner.organizationId},${seat!.personal_workspace_id},'retention-site','Retained site',${`user:${member.userId}`}) returning id`;
   await shared.admin`insert into site_sql_databases(account_id,workspace_id,site_id,enabled,created_by,updated_by)
     values(${owner.organizationId},${seat!.personal_workspace_id},${site!.id},true,'test','test')`;
+  const meetingId = crypto.randomUUID();
+  await shared.admin`insert into recordings (id,account_id,workspace_id,owner_subject_id,title)
+    values (${meetingId},${owner.organizationId},${seat!.personal_workspace_id},${`user:${member.userId}`},'A meeting')`;
+  await shared.admin`insert into recording_images (account_id,workspace_id,recording_id,id,position_milliseconds,captured_at,source,mime_type,byte_length,sha256,object_key,state,uploaded_at,created_by_subject_id)
+    values (${owner.organizationId},${seat!.personal_workspace_id},${meetingId},${crypto.randomUUID()},1000,now(),'screenshot','image/png',10,${"a".repeat(64)},'retained-image-key','uploaded',now(),${`user:${member.userId}`})`;
+  const deletedImages: string[] = [];
   await updateOrganizationMember(client.db, {
     organizationId: owner.organizationId,
     actorSubjectId: `user:${owner.userId}`,
@@ -722,8 +735,9 @@ test("ordinary Postgres retention records Site SQL only after a confirmed gatewa
         claim: (input) => claimOrganizationRetentionDeletion(client.db, input),
         finalizeDatabase: (input) => finalizeOrganizationRetentionDeletion(client.db, input),
         listObjects: (input) => listOrganizationRetentionDeletionObjects(client.db, input),
-        deleteObject: async () => {
-          throw new Error("Site SQL is not an object storage key");
+        deleteObject: async ({ objectKey }) => {
+          expect(objectKey).toBe("retained-image-key");
+          deletedImages.push(objectKey);
         },
         deleteSiteSql: async (id) => {
           expect(id).toBe(site!.id);
@@ -733,6 +747,9 @@ test("ordinary Postgres retention records Site SQL only after a confirmed gatewa
           return "not_configured";
         },
         recordObjectDeleted: async (input) => {
+          if (input.objectKind === "recording_image") {
+            return recordOrganizationRetentionObjectDeleted(client.db, input);
+          }
           expect(input.objectKind).toBe("site_sql");
           await expect(
             recordOrganizationRetentionObjectDeleted(client.db, {
@@ -765,6 +782,10 @@ test("ordinary Postgres retention records Site SQL only after a confirmed gatewa
   });
   expect(
     await shared.admin`select site_id from site_sql_databases where site_id=${site!.id}`,
+  ).toHaveLength(0);
+  expect(deletedImages).toContain("retained-image-key");
+  expect(
+    await shared.admin`select id from recording_images where recording_id=${meetingId}`,
   ).toHaveLength(0);
 }, 90_000);
 

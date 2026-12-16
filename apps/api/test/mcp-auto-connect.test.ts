@@ -4,6 +4,7 @@ import { organizationAccessPresetPermissions, signDelegatedAccessToken } from "@
 import {
   createDb,
   createManagedOrganization,
+  mintWorkspaceIdentityToken,
   refreshIdJagConnectionCredential,
   type DbClient,
 } from "@opengeni/db";
@@ -97,7 +98,7 @@ const fakeInternet: typeof fetch = (async (input: string | URL | Request, init?:
   return new Response("not found", { status: 404 });
 }) as typeof fetch;
 
-function appSettings() {
+function appSettings(overrides: Record<string, unknown> = {}) {
   return testSettings({
     databaseUrl: shared.adminUrl,
     productAccessMode: "managed",
@@ -107,12 +108,13 @@ function appSettings() {
     integrationsEnabled: true,
     environmentsEncryptionKey: encryptionKey,
     delegationSecret,
+    ...overrides,
   });
 }
 
-function makeApp(): App {
+function makeApp(overrides: Record<string, unknown> = {}): App {
   return createApp({
-    settings: appSettings(),
+    settings: appSettings(overrides),
     db: client.db,
     bus: new MemoryEventBus(),
     workflowClient: {} as never,
@@ -754,4 +756,132 @@ describe("auto-connect, outbound: Opengeni connects members to an outside MCP ap
       outsideApp = null;
     }
   }, 120_000);
+});
+
+describe("Opengeni's issuer: key rotation and a static location for private installs", () => {
+  test("an admin rotates the signing key with no gap; the keys and documents follow", async () => {
+    const app = makeApp();
+    const owner = await person(app, "Ola Nordmann");
+    const { organizationId, workspaceId } = await organizationFor(app, owner);
+    const identity = `/v1/organizations/${organizationId}/identity`;
+    const post = (path: string, cookie = owner.cookie) =>
+      app.request(`${identity}/${path}`, { method: "POST", headers: browser(cookie) });
+
+    // No issuer before a cloud identity or auto-connect creates it.
+    const early = await post("rotate");
+    expect(early.status).toBe(404);
+    expect(await early.text()).toContain("no identity issuer yet");
+
+    // The first cloud identity creates the key, with the next one already published.
+    const saved = await app.request(`/v1/workspaces/${workspaceId}/cloud-identities/azure`, {
+      method: "PUT",
+      headers: browser(owner.cookie),
+      body: JSON.stringify({
+        tenantId: "8f3e1f5c-6a6b-4c1e-9d2f-0a1b2c3d4e5f",
+        clientId: "1a2b3c4d-0000-4000-8000-000000000001",
+      }),
+    });
+    expect(saved.status).toBe(200);
+    const before = (await (await post("publish")).json()) as Record<string, any>;
+    expect({ ...before }).toMatchObject({
+      issuer: `${origin}${identity}`,
+      jwksUri: `${origin}${identity}/jwks.json`,
+      signingKeyId: expect.any(String),
+      nextKeyId: expect.any(String),
+      previousKeyId: null,
+      rotatedAt: null,
+      // No static location configured: nothing to publish, nothing wrong.
+      published: false,
+      message: null,
+    });
+    const kids = async () =>
+      (
+        (await (await app.request(`${identity}/jwks.json`)).json()) as { keys: { kid: string }[] }
+      ).keys
+        .map((key) => key.kid)
+        .sort();
+    expect(await kids()).toEqual([before.signingKeyId, before.nextKeyId].sort());
+
+    // The next key signs only once clouds have had a day to fetch it.
+    const tooSoon = await post("rotate");
+    expect(tooSoon.status).toBe(409);
+    expect(await tooSoon.text()).toContain("Rotate after");
+    await shared.admin`update organization_identity_issuers
+      set next_published_at = now() - interval '25 hours'
+      where account_id = ${organizationId}::uuid`;
+    const rotated = (await (await post("rotate")).json()) as Record<string, any>;
+    expect({ ...rotated }).toMatchObject({
+      promoted: true,
+      signingKeyId: before.nextKeyId,
+      previousKeyId: before.signingKeyId,
+      rotatedAt: expect.any(String),
+    });
+    expect(rotated.nextKeyId).not.toBe(before.nextKeyId);
+    expect(await kids()).toEqual(
+      [rotated.signingKeyId, rotated.nextKeyId, rotated.previousKeyId].sort(),
+    );
+    // Tokens are signed with the promoted key and verify against the published set.
+    const { token } = await mintWorkspaceIdentityToken(client.db, appSettings(), {
+      accountId: organizationId,
+      workspaceId,
+      audience: "api://AzureADTokenExchange",
+    });
+    const keys = await (await app.request(`${identity}/jwks.json`)).json();
+    const verified = await jwtVerify(token, createLocalJWKSet(keys as never), {
+      issuer: `${origin}${identity}`,
+      audience: "api://AzureADTokenExchange",
+    });
+    expect(verified.protectedHeader.kid).toBe(rotated.signingKeyId);
+    expect(verified.payload.sub).toBe(`workspace:${workspaceId}`);
+
+    // A key from before rotation existed has no next key: its first rotation
+    // only publishes one, so no cloud ever sees a token from an unknown key.
+    await shared.admin`update organization_identity_issuers set next_key_id = null,
+      next_public_jwk = null, next_private_key_encrypted = null
+      where account_id = ${organizationId}::uuid`;
+    const staged = (await (await post("rotate")).json()) as Record<string, any>;
+    expect({ ...staged }).toMatchObject({ promoted: false, signingKeyId: rotated.signingKeyId });
+    expect(staged.nextKeyId).toEqual(expect.any(String));
+
+    // Only organization owners and admins rotate.
+    const stranger = await person(app, "Kari Utenfor");
+    expect([403, 404]).toContain((await post("rotate", stranger.cookie)).status);
+  }, 60_000);
+
+  test("a private install names the static location as its issuer and says why publishing failed", async () => {
+    const staticBase = "https://issuer.static.test/opengeni";
+    const app = makeApp({ identityIssuerUrl: staticBase, identityIssuerBucket: "issuer-bucket" });
+    const owner = await person(app, "Per Privat");
+    const { organizationId, workspaceId } = await organizationFor(app, owner);
+    const identity = `/v1/organizations/${organizationId}/identity`;
+    const read = await app.request(`/v1/workspaces/${workspaceId}/cloud-identities`, {
+      headers: browser(owner.cookie),
+    });
+    expect(await read.json()).toMatchObject({
+      issuer: `${staticBase}${identity}`,
+      jwksUri: `${staticBase}${identity}/jwks.json`,
+    });
+    const saved = await app.request(`/v1/workspaces/${workspaceId}/cloud-identities/gcp`, {
+      method: "PUT",
+      headers: browser(owner.cookie),
+      body: JSON.stringify({
+        workloadIdentityProvider:
+          "projects/123456789/locations/global/workloadIdentityPools/opengeni/providers/opengeni",
+      }),
+    });
+    // Publishing failed (no file storage here), and the save still works.
+    expect(saved.status).toBe(200);
+    const discovery = (await (
+      await app.request(`${identity}/.well-known/openid-configuration`)
+    ).json()) as { issuer: string; jwks_uri: string };
+    expect(discovery).toMatchObject({
+      issuer: `${staticBase}${identity}`,
+      jwks_uri: `${staticBase}${identity}/jwks.json`,
+    });
+    const published = (await (
+      await app.request(`${identity}/publish`, { method: "POST", headers: browser(owner.cookie) })
+    ).json()) as Record<string, any>;
+    expect(published).toMatchObject({ published: false, issuer: `${staticBase}${identity}` });
+    expect(published.message).toContain("file storage is not configured");
+  }, 60_000);
 });

@@ -259,6 +259,80 @@ function count(container: ParentNode): string {
   return container.querySelector("[data-bundle-count]")?.textContent ?? "";
 }
 
+describe("BundlesSection with public Skill sources turned off", () => {
+  async function renderSkills(props: {
+    publicSkillSources?: boolean;
+    overview?: boolean;
+    searches: string[];
+  }) {
+    const client = {
+      ...stubClient(false),
+      searchPublicSkills: async (_workspaceId: string, query: string) => {
+        props.searches.push(query);
+        return { items: [], nextCursor: null };
+      },
+    } as unknown as ChatClient<OpenGeniBrowserClient>;
+    const rendered = await render(
+      <BundlesSection
+        section={props.overview ? "all" : "skills"}
+        query="release"
+        client={client}
+        workspaceId="00000000-0000-4000-8000-000000000001"
+        connections={[]}
+        canManage
+        items={catalogItems()}
+        logoUrl={() => null}
+        busyCatalogId={null}
+        onOpenCatalogItem={() => {}}
+        onChanged={() => {}}
+        {...(props.overview ? { onShowCategory: () => {} } : {})}
+        {...(props.publicSkillSources === undefined
+          ? {}
+          : { publicSkillSources: props.publicSkillSources })}
+      />,
+    );
+    // Past the search debounce.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    return rendered;
+  }
+
+  test("the Skills tab shows no public catalog and searches nothing", async () => {
+    const searches: string[] = [];
+    const off = await renderSkills({ publicSkillSources: false, searches });
+    try {
+      expect(off.container.querySelector(".og-skill-discovery")).toBeNull();
+      expect(off.container.textContent).not.toContain("skills.sh");
+      expect(searches).toEqual([]);
+    } finally {
+      await off.unmount();
+    }
+    // The same page with the setting on does search, so the check above means something.
+    const on = await renderSkills({ searches });
+    try {
+      expect(on.container.querySelector(".og-skill-discovery")).not.toBeNull();
+      expect(searches).toEqual(["release"]);
+    } finally {
+      await on.unmount();
+    }
+  });
+
+  test("the overview still lists the workspace's own Skills, without a public search", async () => {
+    const searches: string[] = [];
+    const rendered = await renderSkills({ publicSkillSources: false, overview: true, searches });
+    try {
+      const discovery = rendered.container.querySelector(".og-skill-discovery");
+      expect(discovery).not.toBeNull();
+      expect(discovery!.textContent).toContain("release-operator");
+      expect(discovery!.textContent).not.toContain("skills.sh");
+      expect(searches).toEqual([]);
+    } finally {
+      await rendered.unmount();
+    }
+  });
+});
+
 async function renderSection(
   options: {
     section?: "skills" | "plugins" | "all";

@@ -12,6 +12,8 @@ import { useWaitingOnLabel } from "../../lib/waiting-on";
 // data wiring and passes the real slots.
 import { t } from "../../lib/console-text";
 import { cn } from "../../lib/utils";
+import { inertProps } from "../../../lib/inert";
+import { useWindowLayerIsOpen } from "../../../lib/window-layer";
 import { OPEN_WORKSTREAM_CONTROL_EVENT } from "../../../workstream-control-event";
 import {
   SessionStatus as SessionStatusBadge,
@@ -26,7 +28,11 @@ import type { SessionEventsConnectionState } from "../../../hooks/use-session-ev
 import type { ChatSession as SessionSummary } from "@opengeni/sdk";
 import { SiteOriginLink, SiteOriginMenuItem } from "../session/site-origin-link";
 import { sessionSiteOrigin } from "../../lib/session-site-origin";
-import { sessionAgentRef, sessionAgentSourceLine, useSessionAgent } from "../../lib/session-agent";
+import {
+  sessionAgentRef,
+  sessionAgentSourceLine,
+  useSessionAgentState,
+} from "../../lib/session-agent";
 import { SessionAgentChip } from "../agents/session-agent-chip";
 import {
   ArchiveIcon,
@@ -36,8 +42,8 @@ import {
   CalendarClockIcon,
   CopyIcon,
   GaugeIcon,
+  KeyRoundIcon,
   LinkIcon,
-  LockIcon,
   MoreHorizontalIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
@@ -46,6 +52,7 @@ import {
   PinIcon,
   SearchIcon,
   Share2Icon,
+  ShareIcon,
   ShieldCheckIcon,
   ShieldOffIcon,
   SmartphoneIcon,
@@ -54,8 +61,10 @@ import {
   ZapOffIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Popover } from "radix-ui";
 
 import { BillingClassMark, type BillingClass } from "../billing-class-mark";
+import { TITLE_ITEM_CLASS, TITLE_ITEM_LABEL_CLASS } from "../session/private-session-indicator";
 import { ConnectionPill } from "../common";
 import {
   GrantSessionAdminAccessDialog,
@@ -63,7 +72,12 @@ import {
   SessionAdminAccessMenuItems,
   type SessionAdminAccessControl,
 } from "../session/session-admin-access";
-import { SessionAncestryBreadcrumb } from "../session/subagents";
+import {
+  SessionAncestryBreadcrumb,
+  SessionBackButton,
+  SessionBackMenuItem,
+  sessionBackTarget,
+} from "../session/subagents";
 import { ShareChatDialog } from "../session/share-chat-dialog";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
 import {
@@ -72,6 +86,8 @@ import {
   type SessionHeaderPart,
 } from "./session-header-overflow";
 import { Button } from "../../../ui/button";
+import { MENU_BUTTON_CLASS, MENU_META_CLASS, MENU_SURFACE_CLASS } from "../../../ui/menu-styles";
+import { containedPortal } from "../../../ui/portal-container";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -88,6 +104,7 @@ import {
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
 import { useActionShortcut } from "../../lib/actions/actions-provider";
+import { MenuControlRow } from "./menu-control-row";
 import { useChatOperations } from "../../lib/actions/chat-operations";
 import { RENAME_CURRENT_CHAT_EVENT } from "../../lib/actions/events";
 import { Skeleton } from "../../../ui/skeleton";
@@ -100,7 +117,7 @@ import {
 } from "../../../components/automations/automation-model";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "../../../ui/hover-card";
 import { useSessionStartup } from "../../../lib/session-startup";
-import { isCodexProductModel } from "../../lib/session-model";
+import { billingClassForMissingSelection } from "../../../model-picker-model";
 import {
   SESSION_TITLE_MAX_LENGTH,
   sessionDisplayTitle,
@@ -112,6 +129,8 @@ import { repliesMuteLabel, type SessionRepliesMute } from "../../lib/inbox";
 import { labelEffort, type IntelligenceEffort } from "../../lib/session-tools";
 import type { LatencyMode, Session } from "../../types";
 import { usePage } from "../../lib/navigation";
+import { paneDragProps, usePaneChrome } from "../../lib/workbench-pane";
+import { PaneCloseButton } from "./pane-close-button";
 import { SessionAvatar } from "../session/session-avatar";
 import {
   SessionProfileEditorDialog,
@@ -119,11 +138,68 @@ import {
 } from "../session/session-profile-editor";
 import { useUiEventTarget } from "../../lib/ui-events";
 
+const SharePopoverPortal = containedPortal(Popover.Portal);
+
 const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
   "codex_subscription",
   "claude_subscription",
   "supergrok_subscription",
+  "antigravity_subscription",
 ]);
+
+/**
+ * The calm workbench header (`workbench` feature): the title with who can see
+ * the chat (an icon) and its agent beside it; on the right, a subscription
+ * chat's account and model, then Share, the panel and "…". The header says
+ * nothing about the chat's state: the sidebar, the conversation and the
+ * composer already do. Find keeps its key and sits in "…"; the machine is
+ * under the composer's + > Runs on and in the panel's Details. Clearing a
+ * saved access key is an action, so it sits in "…" too (with a key, never a
+ * lock: the lock beside the title means Only me).
+ */
+export const CALM_HEADER_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
+  "machine",
+  "find",
+  "status",
+  "accessKey",
+]);
+
+/**
+ * What stays in the calm header's row at every width: who can see the chat
+ * (a lock or people) and its agent beside the title, a subscription chat's
+ * account control, and the panel button. The title truncates first; they
+ * never move into "…", which holds actions only.
+ */
+export const CALM_HEADER_PINNED_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
+  "panel",
+  "access",
+  "agent",
+  "model",
+]);
+
+/** Narrower than 13rem: the complement of Tailwind's `max-[13rem]:` (a 320px phone at 200% zoom). */
+const TINY_VIEWPORT_QUERY = "not all and (min-width: 13rem)";
+
+/**
+ * Whether the viewport is narrower than 13rem, tracked as it resizes. A menu
+ * item that only belongs there is mounted rather than hidden with CSS, so it
+ * can't catch the menu's type-ahead at other widths.
+ */
+function useTinyViewport(enabled: boolean): boolean {
+  const [tiny, setTiny] = useState(false);
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      setTiny(false);
+      return;
+    }
+    const query = window.matchMedia(TINY_VIEWPORT_QUERY);
+    const apply = () => setTiny(query.matches);
+    apply();
+    query.addEventListener("change", apply);
+    return () => query.removeEventListener("change", apply);
+  }, [enabled]);
+  return tiny;
+}
 
 export function SessionHeader({
   session,
@@ -263,8 +339,10 @@ export function SessionHeader({
         ? "Waiting to start"
         : undefined;
   const modelId = lastStartedModel?.trim() || session.model;
-  const resolvedBilling: BillingClass =
-    billingClass ?? (isCodexProductModel(modelId) ? "codex_subscription" : "opengeni_credits");
+  // Without a catalog row (still loading, failed, or no longer listed) the
+  // model id says which rail it is on, including Claude and SuperGrok
+  // subscriptions, so their account control never goes missing.
+  const resolvedBilling: BillingClass = billingClass ?? billingClassForMissingSelection(modelId);
   const resolvedModel = modelLabel?.trim() || modelDisplayName(modelId);
   const displayEffort: IntelligenceEffort = lastStartedReasoningEffort ?? session.reasoningEffort;
   const displayLatency: LatencyMode = lastStartedLatencyMode ?? session.latencyMode;
@@ -297,6 +375,11 @@ export function SessionHeader({
   const canPin = !session.archived;
   const [grantAdminOpen, setGrantAdminOpen] = useState(false);
   const shareLinksFeature = useSessionUiFeature("shareLinks");
+  const calm = useSessionUiFeature("workbench");
+  // Side by side with other panes: the header ends with close and moves its
+  // pane when dragged. Share and the panel wait in "…", so every pane's
+  // header shows the same few controls.
+  const pane = usePaneChrome();
   // Only the person who started a top-level chat can share it; the server
   // decides whether links are on at all and says so in the dialog.
   const canShare =
@@ -306,11 +389,19 @@ export function SessionHeader({
     session.createdBy?.kind === "subject" &&
     session.createdBy.subjectId === context.accessContext.subjectId;
   const [shareOpen, setShareOpen] = useState(false);
+  const [sharePopoverOpen, setSharePopoverOpen] = useState(false);
   const canEditProfile = Boolean(onUpdateProfile);
   const [profileOpen, setProfileOpen] = useState(false);
   // Menu actions that move focus (rename input, find field) run after the menu
   // has closed, so its focus restoration cannot steal focus back to the trigger.
   const afterMenuClose = useRef<(() => void) | null>(null);
+  const runAfterMenuClose = (event: Event) => {
+    const action = afterMenuClose.current;
+    if (!action) return;
+    afterMenuClose.current = null;
+    event.preventDefault();
+    action();
+  };
   const chatOps = useChatOperations();
   const findKeys = useActionShortcut("chat.find");
   const copyLinkKeys = useActionShortcut("chat.copyLink");
@@ -319,14 +410,36 @@ export function SessionHeader({
   const panelKeys = useActionShortcut("view.workspacePanel");
   const hasCrumb =
     Boolean(session.parentSessionId) || ancestors.length > 0 || Boolean(lineageError);
+  // On phones the breadcrumb line gives way to a back icon in the title row,
+  // whenever there is somewhere to go back to.
+  const hasBack =
+    sessionBackTarget({
+      parentSessionId: session.parentSessionId,
+      ancestors,
+      loading: lineageLoading,
+      error: lineageError,
+    }) !== null;
   // A chat with an agent names it beside the title; the agent's icon is on the chip.
-  const agent = useSessionAgent(session.workspaceId, sessionAgentRef(session));
+  const agentRef = sessionAgentRef(session);
+  const { info: agent, loading: agentLoading } = useSessionAgentState(
+    session.workspaceId,
+    agentRef,
+  );
   // Where it started, when not here: "Started in Slack by Kari".
   const sourceLine = sessionAgentSourceLine(session);
   const hasSubline = !hasCrumb && sourceLine !== null;
+  // A full-window layer (the workspace panel on a phone or tablet, a maximized
+  // panel, a full-window artifact) is drawn over this header: under it, the
+  // header takes no tap or focus, like the rest of the chat.
+  const coveredByWindowLayer = useWindowLayerIsOpen();
   const overflow = useSessionHeaderOverflow({
     present: SESSION_HEADER_PARTS.filter((part) => {
+      if (calm && (CALM_HEADER_MENU_PARTS.has(part) || CALM_HEADER_PINNED_PARTS.has(part))) {
+        return false;
+      }
       switch (part) {
+        case "back":
+          return hasBack;
         case "panel":
           return Boolean(onToggleInspector);
         case "access":
@@ -352,8 +465,20 @@ export function SessionHeader({
     frozen: rename.editing,
   });
   // In the "…" menu instead of the row (see SESSION_HEADER_PARTS).
-  const inMenu = (part: SessionHeaderPart) => overflow.collapsed.has(part);
+  const inMenu = (part: SessionHeaderPart) =>
+    calm
+      ? CALM_HEADER_MENU_PARTS.has(part) ||
+        (pane !== null && part === "panel") ||
+        (!CALM_HEADER_PINNED_PARTS.has(part) && overflow.collapsed.has(part))
+      : overflow.collapsed.has(part);
   const part = overflow.partRef;
+  const backInRow = hasBack && !inMenu("back");
+  // A subscription chat's account control, the panel button and "…" don't fit
+  // beside the navigation button below 13rem (a 320px phone at 200% zoom):
+  // there the panel button moves into "…", so "…" (with the way back) stays
+  // on screen. The account control can't go into a menu, so it stays.
+  const panelYieldsWhenTiny = calm && isSubscriptionRail;
+  const panelInMenuWhenTiny = useTinyViewport(panelYieldsWhenTiny);
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
   useEffect(() => {
@@ -383,15 +508,21 @@ export function SessionHeader({
     // needs its own surface + a crisp divider to look intentional (and it lifts
     // the dark bar a touch above the canvas too).
     <header
-      data-window-drag
+      data-window-drag={pane ? undefined : ""}
       data-titlebar
-      className="@container/titlebar flex min-h-14 min-w-0 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 pb-1 pl-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-left))] pr-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-right))] pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur supports-[backdrop-filter]:bg-canvas/65"
+      {...paneDragProps(pane, !rename.editing)}
+      aria-hidden={coveredByWindowLayer || undefined}
+      {...inertProps(coveredByWindowLayer)}
+      className="@container/titlebar isolate flex min-h-14 min-w-0 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 pb-1 pl-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-left))] pr-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-right))] pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur supports-[backdrop-filter]:bg-canvas/65"
     >
       {leading}
       {/* Every chat's header is one row of the same height. A child chat's
-          way back is a small line above its title, never beside it. The title
-          keeps a readable width: when the row is too narrow, the least
-          important parts move into the "…" menu (SESSION_HEADER_PARTS). */}
+          way back is a small line above its title; on phones, where that
+          line is too small to tap, it is one back icon that opens the title
+          row. The title keeps a readable width: when the row is too narrow,
+          the least important parts move into the "…" menu, and the back icon
+          follows them only when even the title's minimum doesn't fit
+          (SESSION_HEADER_PARTS). */}
       <div className="flex min-w-0 flex-1 flex-col justify-center">
         <SessionAncestryBreadcrumb
           workspaceId={session.workspaceId}
@@ -399,15 +530,50 @@ export function SessionHeader({
           ancestors={ancestors}
           loading={lineageLoading}
           error={lineageError}
+          hideOnPhones
         />
         <div
           ref={overflow.rowRef}
           data-session-title-row=""
-          className={cn("flex min-w-0 items-center gap-1", (hasCrumb || hasSubline) && "h-7")}
+          className={cn(
+            "flex min-w-0 items-center gap-1",
+            (hasCrumb || hasSubline) && "h-7",
+            // Phones have no breadcrumb line: the way back is in the row or "…".
+            hasBack && "max-sm:h-auto",
+          )}
         >
+          {backInRow ? (
+            <span ref={part("back")} className="flex shrink-0 sm:hidden">
+              <SessionBackButton
+                workspaceId={session.workspaceId}
+                parentSessionId={session.parentSessionId}
+                ancestors={ancestors}
+                loading={lineageLoading}
+                error={lineageError}
+              />
+            </span>
+          ) : null}
           <div
             ref={overflow.titleRef}
-            className={cn("flex min-w-0 items-center gap-1.5", rename.editing && "flex-1")}
+            className={cn(
+              "flex min-w-0 items-center gap-1.5",
+              // The title gives way first, down to a few words; the quiet
+              // items beside it shrink only after that. A 320px phone keeps
+              // the title, both items and the panel button in one row.
+              // An agent chat on a subscription has one more control at the
+              // top right, so on a phone its title may give way further:
+              // every control keeps its whole touch target, whether the
+              // agent's place shows the agent, its loading or "unavailable".
+              // A child chat's back icon on a phone takes 44px of the row, so
+              // its title may go down to the back icon's floor (40px).
+              calm &&
+                ((agent || agentRef) && isSubscriptionRail
+                  ? "min-w-4 shrink-[100] sm:min-w-20"
+                  : backInRow
+                    ? "min-w-10 shrink-[100] sm:min-w-20"
+                    : "min-w-16 shrink-[100] sm:min-w-20"),
+              rename.editing && "flex-1",
+            )}
           >
             {/* A chat's own avatar travels with its title; an agent's is on its chip. */}
             {session.avatar && !agent ? (
@@ -435,15 +601,17 @@ export function SessionHeader({
             />
           </div>
           {/* Below lg (or when the full badge has no room) the lifecycle is a
-              dot beside the title. */}
-          <CompactSessionStatus
-            paused={paused}
-            waiting={Boolean(waiting) || waitingOnLabel !== null}
-            waitingLabel={waitingOnLabel}
-            status={displayStatus}
-            label={startupLabel}
-            always={inMenu("status")}
-          />
+              dot beside the title. The calm header shows no state at all. */}
+          {calm ? null : (
+            <CompactSessionStatus
+              paused={paused}
+              waiting={Boolean(waiting) || waitingOnLabel !== null}
+              waitingLabel={waitingOnLabel}
+              status={displayStatus}
+              label={startupLabel}
+              always={inMenu("status")}
+            />
+          )}
           {accessSlot && !inMenu("access") ? (
             <span ref={part("access")} className="flex shrink-0 items-center">
               {accessSlot}
@@ -459,12 +627,47 @@ export function SessionHeader({
           ) : null}
           {sessionSiteOrigin(session) && !inMenu("site") ? (
             <span ref={part("site")} className="flex shrink-0 items-center">
-              <SiteOriginLink session={session} />
+              <SiteOriginLink session={session} touchTarget />
             </span>
           ) : null}
           {agent && !inMenu("agent") ? (
-            <span ref={part("agent")} className="flex min-w-0 shrink-0 items-center">
-              <SessionAgentChip agent={agent} workspaceId={session.workspaceId} />
+            <span
+              ref={part("agent")}
+              // The title gives way first; the agent shortens only once it is
+              // at its least, and never below its avatar's touch target.
+              className={cn(
+                "flex items-center",
+                calm ? "min-w-7 shrink-[0.01] pointer-coarse:min-w-11" : "min-w-0 shrink-0",
+              )}
+            >
+              <SessionAgentChip agent={agent} workspaceId={session.workspaceId} quiet={calm} />
+            </span>
+          ) : null}
+          {calm && agentRef && !agent && agentLoading ? (
+            // The agent's place while its name loads, never the model first.
+            <span
+              data-session-agent-loading=""
+              role="status"
+              className={TITLE_ITEM_CLASS}
+              aria-busy="true"
+              aria-label="Loading agent"
+            >
+              <Skeleton className="size-4 shrink-0 rounded-full" />
+              <Skeleton className={cn(TITLE_ITEM_LABEL_CLASS, "h-3 w-20")} />
+            </span>
+          ) : null}
+          {calm && agentRef && !agent && !agentLoading ? (
+            // An agent chat whose agent can't be read (deleted, or out of
+            // reach) still runs on that agent: say so, never offer the model.
+            <span
+              data-session-agent-unavailable=""
+              role="img"
+              aria-label="Agent unavailable"
+              title="Agent unavailable"
+              className={TITLE_ITEM_CLASS}
+            >
+              <BotIcon className="size-3.5 shrink-0" aria-hidden />
+              <span className={TITLE_ITEM_LABEL_CLASS}>Agent unavailable</span>
             </span>
           ) : null}
           {onOpenAutomations && !inMenu("automations") ? (
@@ -490,12 +693,28 @@ export function SessionHeader({
           </p>
         ) : null}
       </div>
-      <div ref={overflow.clusterRef} className="flex shrink-0 items-center gap-0.5 lg:gap-2">
-        {/* Provider + model · effort · speed stay one cluster on the action side. */}
-        {inMenu("model") ? null : (
+      {/* Above the title column, within the header's own layer (`isolate`):
+          when even the title's minimum and the pinned controls can't fit (a
+          phone at 200% zoom), the title row runs under this cluster, and "…"
+          (with the way back) stays tappable. */}
+      <div
+        ref={overflow.clusterRef}
+        className="relative z-10 flex shrink-0 items-center gap-0.5 lg:gap-2"
+      >
+        {/* Provider + model · effort · speed stay one cluster on the action side.
+            The calm header shows it only for a subscription chat, at every
+            width (just the account control on a phone): its account control
+            opens what is left on each subscription account. A chat on
+            Opengeni credits or a key shows nothing here; the composer names
+            its model. */}
+        {(calm && !isSubscriptionRail) || inMenu("model") ? null : (
           <div
             ref={part("model")}
-            className="hidden max-w-[18rem] items-center gap-1.5 overflow-hidden text-2xs leading-4 text-fg-muted lg:flex xl:max-w-[22rem]"
+            data-session-header-account={calm ? "" : undefined}
+            className={cn(
+              "max-w-[18rem] items-center gap-1.5 text-2xs leading-4 text-fg-muted xl:max-w-[22rem]",
+              calm ? "flex min-w-0" : "hidden overflow-hidden lg:flex",
+            )}
           >
             {policyLoading ? (
               <span
@@ -504,12 +723,26 @@ export function SessionHeader({
                 aria-label="Loading model"
               >
                 <Skeleton className="h-6 w-11 shrink-0 rounded-full" />
-                <Skeleton className="h-3 w-36" />
+                <Skeleton
+                  className={cn("h-3 w-36", calm && "hidden @min-[40rem]/titlebar:block")}
+                />
               </span>
             ) : (
-              <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium text-fg-muted">
+              <span
+                className={cn(
+                  "inline-flex min-w-0 items-center gap-1.5 font-medium text-fg-muted",
+                  !calm && "truncate",
+                )}
+              >
                 {providerControl}
-                <span className="min-w-0 truncate font-normal">
+                {/* The words only where the header itself has room (a chat
+                    beside another narrows it): the title keeps its space. */}
+                <span
+                  className={cn(
+                    "min-w-0 truncate font-normal",
+                    calm && "hidden @min-[40rem]/titlebar:block",
+                  )}
+                >
                   {policyBits.map((bit, index) => (
                     <span key={bit}>
                       {index > 0 ? " · " : null}
@@ -580,9 +813,11 @@ export function SessionHeader({
             )}
           </div>
         )}
-        <span className={cn("sr-only", !inMenu("status") && "lg:hidden")}>
-          Connection {connectionState}.
-        </span>
+        {calm ? null : (
+          <span className={cn("sr-only", !inMenu("status") && "lg:hidden")}>
+            Connection {connectionState}.
+          </span>
+        )}
         {keyAuthRequired && !inMenu("accessKey") ? (
           <Button
             ref={part("accessKey")}
@@ -593,8 +828,73 @@ export function SessionHeader({
             aria-label="Clear access key"
             className="pointer-coarse:size-11"
           >
-            <LockIcon className="size-4" />
+            <KeyRoundIcon className="size-4" />
           </Button>
+        ) : null}
+        {calm && !pane ? (
+          // The chat's link, behind one quiet icon; phones keep it in "…". Who
+          // can see the chat is beside the title.
+          <Popover.Root open={sharePopoverOpen} onOpenChange={setSharePopoverOpen}>
+            <Popover.Trigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Share"
+                title="Share"
+                data-session-share-trigger=""
+                className="hidden pointer-coarse:size-11 sm:inline-flex"
+              >
+                <ShareIcon className="size-4" />
+              </Button>
+            </Popover.Trigger>
+            <SharePopoverPortal>
+              <Popover.Content
+                side="bottom"
+                align="end"
+                sideOffset={6}
+                collisionPadding={12}
+                aria-label="Share"
+                data-session-share-panel=""
+                className={cn(MENU_SURFACE_CLASS, "z-50 w-72 outline-hidden")}
+                onCloseAutoFocus={runAfterMenuClose}
+              >
+                <button
+                  type="button"
+                  className={MENU_BUTTON_CLASS}
+                  aria-keyshortcuts={copyLinkKeys?.ariaKeys}
+                  onClick={() => {
+                    setSharePopoverOpen(false);
+                    void chatOps.copyLink(session);
+                  }}
+                >
+                  <LinkIcon />
+                  Copy link
+                  {copyLinkKeys ? (
+                    <span
+                      aria-hidden
+                      className={cn(MENU_META_CLASS, "tracking-widest pointer-coarse:hidden")}
+                    >
+                      {copyLinkKeys.label}
+                    </span>
+                  ) : null}
+                </button>
+                {canShare ? (
+                  <button
+                    type="button"
+                    className={MENU_BUTTON_CLASS}
+                    onClick={() => {
+                      afterMenuClose.current = () => setShareOpen(true);
+                      setSharePopoverOpen(false);
+                    }}
+                  >
+                    <Share2Icon />
+                    Share link…
+                  </button>
+                ) : null}
+              </Popover.Content>
+            </SharePopoverPortal>
+          </Popover.Root>
         ) : null}
         {onToggleInspector && !inMenu("panel") ? (
           <Button
@@ -610,7 +910,10 @@ export function SessionHeader({
               (inspectorOpen ? "Hide workspace" : "Open workspace") +
               (panelKeys ? ` (${panelKeys.label})` : "")
             }
-            className="relative pointer-coarse:size-11"
+            className={cn(
+              "relative pointer-coarse:size-11",
+              panelYieldsWhenTiny && "max-[13rem]:hidden",
+            )}
             data-inspector-hint={inspectorHint && !inspectorOpen ? "" : undefined}
           >
             {inspectorOpen ? (
@@ -641,16 +944,19 @@ export function SessionHeader({
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
-            className="w-56"
-            onCloseAutoFocus={(event) => {
-              const action = afterMenuClose.current;
-              if (!action) return;
-              afterMenuClose.current = null;
-              event.preventDefault();
-              action();
-            }}
+            className={calm ? "w-64" : "w-56"}
+            onCloseAutoFocus={runAfterMenuClose}
           >
-            {onToggleInspector && inMenu("panel") ? (
+            {hasBack && inMenu("back") ? (
+              <SessionBackMenuItem
+                workspaceId={session.workspaceId}
+                parentSessionId={session.parentSessionId}
+                ancestors={ancestors}
+                loading={lineageLoading}
+                error={lineageError}
+              />
+            ) : null}
+            {onToggleInspector && (inMenu("panel") || panelInMenuWhenTiny) ? (
               <DropdownMenuItem
                 aria-keyshortcuts={panelKeys?.ariaKeys}
                 onSelect={() => {
@@ -702,6 +1008,7 @@ export function SessionHeader({
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem
+              className={calm && !pane ? "sm:hidden" : undefined}
               aria-keyshortcuts={copyLinkKeys?.ariaKeys}
               onSelect={() => void chatOps.copyLink(session)}
             >
@@ -717,6 +1024,7 @@ export function SessionHeader({
             </DropdownMenuItem>
             {canShare ? (
               <DropdownMenuItem
+                className={calm && !pane ? "sm:hidden" : undefined}
                 onSelect={() => {
                   afterMenuClose.current = () => setShareOpen(true);
                 }}
@@ -746,7 +1054,7 @@ export function SessionHeader({
                 Open in app
               </DropdownMenuItem>
             ) : null}
-            {sandboxSlot ? (
+            {sandboxSlot && !calm ? (
               <div
                 className={cn(
                   "flex min-h-9 items-center px-2 empty:hidden",
@@ -758,10 +1066,10 @@ export function SessionHeader({
             ) : null}
             {/* Parts with no room in the header row (SESSION_HEADER_PARTS). */}
             {accessSlot && inMenu("access") ? (
-              <div className="flex min-h-9 items-center gap-2 px-2 text-sm text-fg-muted">
+              <MenuControlRow data-session-menu-access="" className="justify-between text-fg-muted">
                 Access
                 {accessSlot}
-              </div>
+              </MenuControlRow>
             ) : null}
             {onOpenAutomations && inMenu("automations") ? (
               <AutomationWaitMenuItem
@@ -779,7 +1087,7 @@ export function SessionHeader({
             ) : null}
             {keyAuthRequired && inMenu("accessKey") ? (
               <DropdownMenuItem onSelect={onForgetAccessKey}>
-                <LockIcon />
+                <KeyRoundIcon />
                 Clear access key
               </DropdownMenuItem>
             ) : null}
@@ -843,6 +1151,7 @@ export function SessionHeader({
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
+        {pane ? <PaneCloseButton onClose={pane.close} /> : null}
         {canShare && context ? (
           <ShareChatDialog
             client={context.client}
@@ -1084,7 +1393,7 @@ function useSessionPinToggle(
  * reload. The shared `useInlineRename` hook keeps this behaviour identical to
  * the rail row's rename.
  */
-function SessionTitleEditor(props: {
+export function SessionTitleEditor(props: {
   session: Session;
   rename: InlineRename;
   onCopyLink: () => void;
@@ -1124,7 +1433,8 @@ function SessionTitleEditor(props: {
   }
 
   return (
-    <div className="group/title flex min-w-0 items-center gap-0.5">
+    // With two chats side by side, the one not in use reads quieter.
+    <div className="group/title flex min-w-0 items-center gap-0.5 transition-opacity group-data-[pane-unfocused]/pane:opacity-55">
       {/* Right-click (or long-press) the title to copy it or the chat's link. */}
       <ContextMenu>
         <ContextMenuTrigger asChild>

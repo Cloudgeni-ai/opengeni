@@ -296,7 +296,20 @@ describe("fail-closed change impact", () => {
     expect(plan.guards).toContain("migration-test-budgets");
     expect(plan.guards).toContain("subscription-contract");
     expect(plan.guards).toContain("public-api");
+    expect(plan.guards).toContain("development-bootstrap");
     expect(plan.reasons.some((reason) => reason.path === path)).toBe(true);
+  });
+
+  test("the fresh-clone development bootstrap guard follows scripts/ and the root manifest", () => {
+    for (const path of ["scripts/install-development-tools.ts", "scripts/dev-stack.sh"]) {
+      expect(createImpactPlan([path]).guards, path).toContain("development-bootstrap");
+    }
+    expect(createImpactPlan(["apps/web/src/main.tsx"]).guards).not.toContain(
+      "development-bootstrap",
+    );
+    expect(createImpactPlan(["docs/local-development.md"]).guards).not.toContain(
+      "development-bootstrap",
+    );
   });
 
   test("docs and changeset notes alongside code select only the code's tests", () => {
@@ -353,6 +366,25 @@ describe("fail-closed change impact", () => {
     );
   });
 
+  test("Postgres orchestrator changes run its Temporal handover cases in the service tier", () => {
+    const suite = "test/integration/postgres-orchestrator-temporal.integration.ts";
+    for (const path of [
+      "packages/orchestrator/src/schedules/handover.ts",
+      "apps/api/src/orchestrator/workflow-client.ts",
+      "packages/orchestrator/src/schedules/tick.ts",
+      "apps/worker/src/orchestrator/runtime.ts",
+      "packages/orchestrator/src/schedules/fires.ts",
+      "packages/orchestrator/src/sql/schedules.ts",
+      "packages/config/src/index.ts",
+      "test/integration/helpers/orchestrator.ts",
+      suite,
+    ]) {
+      const plan = createImpactPlan([path]);
+      expect(plan.integrationTests, path).toContain(suite);
+      expect(plan.unitTests, path).not.toContain(suite);
+    }
+  }, 30_000);
+
   test("the subscription contract guard runs on docs-only and focused plans", () => {
     const contract = createImpactPlan(["docs/subscription-accounts.md"]);
     expect(contract.mode).toBe("docs");
@@ -382,7 +414,10 @@ describe("fail-closed change impact", () => {
     expect(sdk.typecheckProjects).toContain("packages/sdk");
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
+      "packages/react/test/rolling-activity-reel.browser.e2e.ts",
+      "packages/react/test/tailwind-bridge-host.browser.e2e.ts",
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -1053,7 +1088,10 @@ describe("fail-closed change impact", () => {
     const tests = discoverTestFiles();
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
+      "packages/react/test/rolling-activity-reel.browser.e2e.ts",
+      "packages/react/test/tailwind-bridge-host.browser.e2e.ts",
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -1303,6 +1341,7 @@ function requiredResult(
     bakeImages?: boolean;
     preImage?: boolean;
     attested?: boolean | undefined;
+    faultInjection?: boolean;
   },
 ): boolean {
   const result = spawnSync(
@@ -1346,6 +1385,9 @@ function requiredResult(
       ...(options.attested === undefined
         ? []
         : ["--argjson", "attested", String(options.attested)]),
+      ...(options.faultInjection === undefined
+        ? []
+        : ["--argjson", "faultInjection", String(options.faultInjection)]),
       "-f",
       "scripts/ci/required-results.jq",
     ],
@@ -1354,6 +1396,126 @@ function requiredResult(
   return result.status === 0;
 }
 
+describe("orchestrator fault-injection selection", () => {
+  test("only orchestrator, orchestrator migration and harness changes (or an unknown set) require it", () => {
+    for (const path of [
+      "packages/orchestrator/src/sessions/coordinator.ts",
+      "apps/worker/src/orchestrator/runtime.ts",
+      "apps/api/src/orchestrator/workflow-client.ts",
+      "packages/db/drizzle/2013_orchestrator_sessions.sql",
+      "packages/db/drizzle/2015_scheduled_task_orchestration.sql",
+      "test/fault-injection/run.ts",
+    ])
+      expect(createImpactPlan([path]).faultInjectionRequired).toBe(true);
+    for (const path of [
+      "packages/browserd/src/index.ts",
+      "apps/web/src/main.tsx",
+      "docs/postgres-orchestrator.md",
+      // A global fence makes the plan full, but not the fault-injection lane.
+      "bun.lock",
+    ])
+      expect(createImpactPlan([path]).faultInjectionRequired).toBe(false);
+    // A batch or main push: full plan, selected by its changed files.
+    expect(
+      createImpactPlan(["apps/web/src/main.tsx"], { forceFull: true }).faultInjectionRequired,
+    ).toBe(false);
+    expect(
+      createImpactPlan(["packages/orchestrator/src/index.ts"], { forceFull: true })
+        .faultInjectionRequired,
+    ).toBe(true);
+    // No trustworthy change set fails closed.
+    expect(createImpactPlan([], { forceFull: true }).faultInjectionRequired).toBe(true);
+  });
+
+  test("orchestrator code outside its directories and migrations touching its tables require it", () => {
+    for (const path of [
+      // Imports the orchestrator (a type import counts) or its directory.
+      "apps/worker/src/index.ts",
+      "apps/api/src/index.ts",
+      "apps/worker/src/turn-task-queue-reader.ts",
+      "scripts/operator/orchestrator-workspace-engine.ts",
+      // Shared with the background workflows.
+      "packages/core/src/orchestrator-workflows.ts",
+      "packages/core/src/workflow-activity-options.ts",
+      // Names an orchestrator table.
+      "packages/db/src/orchestrator-jobs.ts",
+      "packages/db/src/provision-roles.ts",
+      "packages/db/src/scheduled-task-fire-state.ts",
+      // A migration selected by what it touches, not its name.
+      "packages/db/drizzle/1894_scheduled_task_fire_state.sql",
+    ])
+      expect([path, createImpactPlan([path]).faultInjectionRequired]).toEqual([path, true]);
+    for (const path of [
+      // (packages/db/src/index.ts reads scheduled_task_fire_state since main's #8936.)
+      "packages/db/src/raw-rows.ts",
+      "packages/db/drizzle/0977_baseline_01.sql",
+      // Tests that use the orchestrator do not change it; CI planning names its tables.
+      "test/integration/worker-restart.integration.ts",
+      "scripts/operator/orchestrator-workspace-engine.test.ts",
+      "scripts/ci/impact.ts",
+    ])
+      expect([path, createImpactPlan([path]).faultInjectionRequired]).toEqual([path, false]);
+  });
+
+  test("every source file that imports @opengeni/orchestrator requires it", () => {
+    const importers = spawnSync(
+      "git",
+      ["grep", "-lE", "[\"']@opengeni/orchestrator[\"'/]", "--", "apps", "packages", "scripts"],
+      { encoding: "utf8" },
+    )
+      .stdout.split("\n")
+      .filter(
+        (path) =>
+          /\.tsx?$/.test(path) &&
+          !/(?:^|\/)test\/|\.(?:test|integration)\.tsx?$|^scripts\/ci\//.test(path),
+      );
+    expect(importers).toContain("apps/worker/src/index.ts");
+    for (const path of importers)
+      expect([path, createImpactPlan([path]).faultInjectionRequired]).toEqual([path, true]);
+  });
+
+  test("required-results requires the lane only when selected", () => {
+    const lanes = {
+      plan: { result: "success" },
+      "source-contracts": { result: "success" },
+      "unit-shards": { result: "success" },
+      "integration-shards": { result: "success" },
+      "integration-shards-postgres-orchestrator": { result: "success" },
+      "e2e-shards": { result: "success" },
+      "artifact-runtime": { result: "skipped" },
+      "test-suite": { result: "success" },
+      "browser-acceptance": { result: "skipped" },
+      "browserd-real-e2e": { result: "skipped" },
+      "package-contracts": { result: "skipped" },
+      deployment: { result: "success" },
+      images: { result: "skipped" },
+    };
+    const options = {
+      event: "pull_request" as const,
+      mode: "focused" as const,
+      unit: 1,
+      integration: 1,
+      e2e: 1,
+      browser: 0,
+      browserdRealE2e: false,
+      artifactRuntime: false,
+      build: 0,
+      bakeImages: false,
+    };
+    const skipped = { ...lanes, "orchestrator-fault-injection": { result: "skipped" } };
+    const passed = { ...lanes, "orchestrator-fault-injection": { result: "success" } };
+    const failed = { ...lanes, "orchestrator-fault-injection": { result: "failure" } };
+    expect(requiredResult(skipped, { ...options, faultInjection: false })).toBe(true);
+    expect(requiredResult(passed, { ...options, faultInjection: false })).toBe(false);
+    expect(requiredResult(passed, { ...options, faultInjection: true })).toBe(true);
+    expect(requiredResult(skipped, { ...options, faultInjection: true })).toBe(false);
+    expect(requiredResult(failed, { ...options, faultInjection: true })).toBe(false);
+    // An old caller without the argument keeps the every-non-docs rule.
+    expect(requiredResult(passed, options)).toBe(true);
+    expect(requiredResult(skipped, options)).toBe(false);
+  });
+});
+
 describe("workflow fail-closed contracts", () => {
   test("required-results accepts exact selected/skipped topology and rejects missing success", () => {
     const full = {
@@ -1361,6 +1523,7 @@ describe("workflow fail-closed contracts", () => {
       "source-contracts": { result: "success" },
       "unit-shards": { result: "success" },
       "integration-shards": { result: "success" },
+      "integration-shards-postgres-orchestrator": { result: "success" },
       "e2e-shards": { result: "success" },
       "artifact-runtime": { result: "success" },
       "test-suite": { result: "success" },
@@ -1399,6 +1562,21 @@ describe("workflow fail-closed contracts", () => {
     ).toBe(false);
     expect(
       requiredResult(
+        { ...full, "integration-shards-postgres-orchestrator": { result: "failure" } },
+        {
+          event: "pull_request",
+          mode: "full",
+          unit: 1,
+          integration: 1,
+          e2e: 1,
+          browser: 1,
+          artifactRuntime: true,
+          build: 1,
+        },
+      ),
+    ).toBe(false);
+    expect(
+      requiredResult(
         { ...full, "browserd-real-e2e": { result: "skipped" } },
         {
           event: "pull_request",
@@ -1419,6 +1597,7 @@ describe("workflow fail-closed contracts", () => {
           ...full,
           "unit-shards": { result: "skipped" },
           "integration-shards": { result: "skipped" },
+          "integration-shards-postgres-orchestrator": { result: "skipped" },
           "e2e-shards": { result: "skipped" },
           "artifact-runtime": { result: "skipped" },
           "test-suite": { result: "skipped" },
@@ -1484,6 +1663,7 @@ describe("workflow fail-closed contracts", () => {
     for (const name of [
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
       "browser-acceptance",
@@ -1509,6 +1689,7 @@ describe("workflow fail-closed contracts", () => {
       "source-contracts",
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
       "browser-acceptance",
@@ -1563,6 +1744,7 @@ describe("workflow fail-closed contracts", () => {
       "source-contracts",
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "artifact-runtime",
       "test-suite",
@@ -1622,6 +1804,7 @@ describe("workflow fail-closed contracts", () => {
     for (const name of [
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
       "browser-acceptance",

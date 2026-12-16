@@ -262,7 +262,8 @@ describe("responsive production session header", () => {
       await waitStatus.click();
       const waitPanel = page.locator('[data-og-session-chrome-panel="wait"]');
       expect(await waitPanel.innerText()).toContain("resumes sooner if an update arrives");
-      expect(await header.locator("[data-session-wait-badge]").innerText()).toBe("Waiting");
+      // The calm header shows no status; the wait chip and the sidebar say it.
+      expect(await header.locator("[data-session-wait-badge]").count()).toBe(0);
       const waitLabel = page
         .locator(`a[href="/workspaces/${fixture.workspaceId}/sessions/${session.id}"]`)
         .first();
@@ -279,12 +280,11 @@ describe("responsive production session header", () => {
         disposition: "timeout",
       });
       await publishDurableSessionEvents(bus, fixture.workspaceId, session.id, settled.events);
-      // The visible queued status badge reads "Starting" while the turn awaits a
-      // worker (#2979), and its startup feedback lives in the conversation (#3530).
-      await header.locator('[data-status="queued"]:visible', { hasText: /^Starting$/ }).waitFor();
-      await waitStatus.waitFor({ state: "detached" });
-      await header.locator("[data-session-wait-badge]").waitFor({ state: "detached" });
+      // The turn awaiting a worker shows its startup feedback in the
+      // conversation (#3530); the calm header shows no status.
       await page.locator(".og-genie-loading").waitFor();
+      await waitStatus.waitFor({ state: "detached" });
+      expect(await header.locator("[data-status], [data-session-wait-badge]").count()).toBe(0);
       expect(await header.innerText()).not.toContain("Waiting ·");
       expect(await header.innerText()).not.toContain("Done");
     } finally {
@@ -292,7 +292,7 @@ describe("responsive production session header", () => {
     }
   }, 60_000);
 
-  test("the Waiting pill has the same type, height, padding, border and dot as Running", async () => {
+  test("the calm header shows neither Running nor Waiting; the chat says it below", async () => {
     const session = await createSession(dbClient.db, {
       accountId: fixture.accountId,
       workspaceId: fixture.workspaceId,
@@ -331,12 +331,9 @@ describe("responsive production session header", () => {
       const page = await context.newPage();
       await page.goto(sessionUrl({ ...fixture, sessionId: session.id }));
       const header = page.locator("header");
-      const running = header.locator('[data-status="running"]:visible');
-      await running.waitFor();
-      // Measure both pills in the same (dark) theme so the colour check means something.
-      await setTheme(page, "dark");
-      const runningMetrics = await statusPillMetrics(running);
-      await captureStatusPill(page, "running");
+      await header.locator("button[title$='click to rename']").waitFor();
+      expect(await header.locator("[data-status], [data-compact-session-status]").count()).toBe(0);
+      await captureHeader(page, "running");
 
       await waitForSessionInputWithEvent(dbClient.db, fixture.workspaceId, session.id, {
         reason: "Waiting for review",
@@ -364,15 +361,18 @@ describe("responsive production session header", () => {
         events: [{ type: "turn.completed", payload: { reason: "wait_for_input" } }],
       });
       await page.reload();
-      const waiting = header.locator("[data-session-wait-badge]:visible");
-      await waiting.waitFor();
-      expect(await waiting.innerText()).toBe("Waiting");
-      await captureStatusPill(page, "waiting");
-      // Only the colour may differ: the pill's geometry and type match exactly.
-      const { color: waitingColor, ...waitingShape } = await statusPillMetrics(waiting);
-      const { color: runningColor, ...runningShape } = runningMetrics;
-      expect(waitingShape).toEqual(runningShape);
-      expect(waitingColor).not.toBe(runningColor);
+      // The wait is the first chip above the composer, not a header pill.
+      await page
+        .getByTestId("session-chrome-wait")
+        .getByText("Waiting for review", { exact: true })
+        .waitFor();
+      expect(
+        await header
+          .locator("[data-status], [data-compact-session-status], [data-session-wait-badge]")
+          .count(),
+      ).toBe(0);
+      expect(await header.innerText()).not.toMatch(/Waiting|Running|Working|Done/);
+      await captureHeader(page, "waiting");
     } finally {
       await context.close();
     }
@@ -467,6 +467,7 @@ describe("responsive production session header", () => {
         isMobile: true,
         hasTouch: true,
         theme: "light" as const,
+        phoneBack: true,
       },
       {
         name: "phone-320-dark",
@@ -474,6 +475,7 @@ describe("responsive production session header", () => {
         isMobile: true,
         hasTouch: true,
         theme: "dark" as const,
+        phoneBack: true,
       },
       {
         // A 320 CSS-pixel phone at 200% browser zoom has a 160 CSS-pixel
@@ -483,9 +485,11 @@ describe("responsive production session header", () => {
         isMobile: true,
         hasTouch: true,
         theme: "dark" as const,
-        // Everything optional is in the "…" menu here; the title keeps what is left.
+        // Everything optional is in the "…" menu here, the way back to the
+        // parent included; the title keeps what is left.
         minIdentity: 40,
         minTitle: 32,
+        backInMenu: true,
       },
       {
         name: "tablet-768-light",
@@ -523,7 +527,15 @@ describe("responsive production session header", () => {
         await setTheme(page, matrixCase.theme);
         const header = page.locator("header");
         await header.waitFor();
-        await page.getByRole("navigation", { name: "Session ancestry" }).waitFor();
+        const backInMenu = "backInMenu" in matrixCase && matrixCase.backInMenu;
+        await header
+          .locator(
+            backInMenu
+              ? "[aria-label='Session title'], button[title$='click to rename']"
+              : "nav[aria-label='Session ancestry'] a:visible, [data-session-back]:visible",
+          )
+          .first()
+          .waitFor();
 
         await page.screenshot({
           path: `${screenshotDir}/session-header-${screenshotPhase}-${matrixCase.name}.png`,
@@ -538,28 +550,56 @@ describe("responsive production session header", () => {
         expect(metrics.documentOverflow).toBe(false);
         expect(metrics.headerOverflow).toBe(false);
         expect(metrics.headerInsideViewport).toBe(true);
-        const minimums = matrixCase as { minIdentity?: number; minTitle?: number };
+        const minimums = matrixCase as {
+          minIdentity?: number;
+          minTitle?: number;
+          phoneBack?: boolean;
+          backInMenu?: boolean;
+        };
         expect(metrics.identityWidth).toBeGreaterThanOrEqual(minimums.minIdentity ?? 72);
         expect(metrics.titleWidth).toBeGreaterThanOrEqual(minimums.minTitle ?? 40);
-        expect(metrics.backWidth).toBeGreaterThanOrEqual(44);
+        if (minimums.backInMenu) expect(metrics.backWidth).toBeNull();
+        else expect(metrics.backWidth).toBeGreaterThanOrEqual(44);
         expect(metrics.offscreenControls).toEqual([]);
-        // One row at every width: nothing wraps, and the parent link is a
-        // small line above the title rather than a row of its own.
+        // One row at every width: nothing wraps. The parent link is a small
+        // line above the title rather than a row of its own; on phones,
+        // where that line is too small to tap, it is a back icon before the
+        // title, on the title's line. When even the icon would crowd the
+        // title out (160px), it is the first item in "…".
         expect(metrics.headerFlexWrap).toBe("nowrap");
         expect(metrics.headerHeight).toBeLessThanOrEqual(60);
-        expect(metrics.backCenter).toBeLessThan(metrics.titleCenter);
+        if (minimums.phoneBack) {
+          expect(Math.abs(metrics.backCenter! - metrics.titleCenter)).toBeLessThan(2);
+          expect(metrics.backHeight).toBeGreaterThanOrEqual(44);
+        } else if (!minimums.backInMenu) {
+          expect(metrics.backCenter).toBeLessThan(metrics.titleCenter);
+        }
 
         const ancestry = page.getByRole("navigation", { name: "Session ancestry" });
-        if (matrixCase.viewport.width >= 640) {
+        if (minimums.phoneBack || minimums.backInMenu) {
+          expect(await ancestry.isVisible()).toBe(false);
+          expect(await header.locator("[data-session-back]:visible").count()).toBe(
+            minimums.phoneBack ? 1 : 0,
+          );
+        } else {
           // The 32 ancestors before the parent share one menu; the parent is
           // the one link, leading into the title.
-          await ancestry.getByRole("button", { name: "32 earlier sessions" }).waitFor();
+          if (matrixCase.viewport.width >= 640) {
+            await ancestry.getByRole("button", { name: "32 earlier sessions" }).waitFor();
+          }
           expect(await ancestry.getByRole("link").count()).toBe(1);
-        } else {
-          expect(await ancestry.getByRole("link").count()).toBe(1);
+          expect(await header.locator("[data-session-back]").isVisible()).toBe(false);
         }
         await assertHeaderKeyboardOrder(page);
         await expectNoAxeViolations(page, ["header"]);
+        if (minimums.backInMenu) {
+          // A real tap: "…" is the only way back here, so nothing may cover it.
+          await header.getByRole("button", { name: "More session actions" }).tap();
+          const first = page.getByRole("menu").getByRole("menuitem").first();
+          await first.waitFor();
+          expect(await first.getAttribute("aria-label")).toMatch(/^Back to /);
+          await page.keyboard.press("Escape");
+        }
         expect(pageErrors.get(context)).toEqual([]);
       } finally {
         await context.close();
@@ -595,10 +635,13 @@ describe("responsive production session header", () => {
         await page.goto(sessionUrl(fixture));
         const header = page.locator("header");
         await header.waitFor();
-        const breadcrumb = page.getByRole("navigation", { name: "Session ancestry" });
-        await breadcrumb.waitFor();
-        await expectBreadcrumbState(breadcrumb, state);
-        const back = breadcrumb.getByRole("link", { name: new RegExp(`ancestry ${state}`) });
+        // On a phone the way back is the back icon before the title.
+        const back = header.getByRole("link", {
+          name: `Back to parent session; ancestry ${state}`,
+          exact: true,
+        });
+        await back.waitFor();
+        expect(await back.getAttribute("data-session-back")).toBe("");
         expect(await back.getAttribute("href")).toContain(fixture.parentSessionId);
         await assertLocatorInsideViewport(back);
         await assertHeaderKeyboardOrder(page);
@@ -885,36 +928,15 @@ async function setTheme(page: Page, theme: "light" | "dark"): Promise<void> {
   }, theme);
 }
 
-/** Everything about a status pill except its colour. */
-async function statusPillMetrics(pill: ReturnType<Page["locator"]>) {
-  return await pill.evaluate((element) => {
-    const style = getComputedStyle(element);
-    const dot = element.firstElementChild?.getBoundingClientRect();
-    return {
-      color: style.color,
-      fontFamily: style.fontFamily,
-      fontSize: style.fontSize,
-      lineHeight: style.lineHeight,
-      fontWeight: style.fontWeight,
-      height: element.getBoundingClientRect().height,
-      padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft],
-      borderWidth: style.borderTopWidth,
-      borderRadius: style.borderTopLeftRadius,
-      gap: style.columnGap,
-      dot: dot ? [dot.width, dot.height] : null,
-    };
-  });
-}
-
 /** Light and dark crops of the header's right side, for before/after review. */
-async function captureStatusPill(page: Page, state: string): Promise<void> {
+async function captureHeader(page: Page, state: string): Promise<void> {
   const box = await page.locator("header").boundingBox();
   if (!box) throw new Error("missing header box");
   const width = Math.min(560, box.width);
   for (const theme of ["dark", "light"] as const) {
     await setTheme(page, theme);
     await page.screenshot({
-      path: `${screenshotDir}/session-header-${screenshotPhase}-pill-${state}-${theme}.png`,
+      path: `${screenshotDir}/session-header-${screenshotPhase}-${state}-${theme}.png`,
       clip: { x: box.x + box.width - width, y: box.y, width, height: box.height },
     });
   }
@@ -930,8 +952,10 @@ type SessionHeaderMetrics = {
   identityWidth: number;
   titleWidth: number;
   titleCenter: number;
-  backWidth: number;
-  backCenter: number;
+  /** null when the way back is in the "…" menu. */
+  backWidth: number | null;
+  backHeight: number | null;
+  backCenter: number | null;
   paddingTop: number;
   paddingLeft: number;
   paddingRight: number;
@@ -952,9 +976,11 @@ async function sessionHeaderMetrics(page: Page): Promise<SessionHeaderMetrics> {
     const identity = [...header.children].find((element) => element.contains(title));
     if (!(identity instanceof HTMLElement)) throw new Error("missing session identity region");
     const back = [
-      ...document.querySelectorAll<HTMLElement>("nav[aria-label='Session ancestry'] a[href]"),
+      ...document.querySelectorAll<HTMLElement>(
+        "nav[aria-label='Session ancestry'] a[href], header [data-session-back]",
+      ),
     ].find((element) => element.getBoundingClientRect().width > 0);
-    if (!back) throw new Error("missing visible session ancestry control");
+    const backRect = back?.getBoundingClientRect();
     const headerRect = header.getBoundingClientRect();
     const viewportLeft = window.visualViewport?.offsetLeft ?? 0;
     const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
@@ -977,8 +1003,9 @@ async function sessionHeaderMetrics(page: Page): Promise<SessionHeaderMetrics> {
       identityWidth: identity.getBoundingClientRect().width,
       titleWidth: title.getBoundingClientRect().width,
       titleCenter: title.getBoundingClientRect().top + title.getBoundingClientRect().height / 2,
-      backWidth: back.getBoundingClientRect().width,
-      backCenter: back.getBoundingClientRect().top + back.getBoundingClientRect().height / 2,
+      backWidth: backRect?.width ?? null,
+      backHeight: backRect?.height ?? null,
+      backCenter: backRect ? backRect.top + backRect.height / 2 : null,
       paddingTop: Number.parseFloat(style.paddingTop),
       paddingLeft: Number.parseFloat(style.paddingLeft),
       paddingRight: Number.parseFloat(style.paddingRight),
@@ -998,20 +1025,14 @@ async function assertLocatorInsideViewport(locator: ReturnType<Page["getByRole"]
   expect(result.right).toBeLessThanOrEqual(result.viewportRight + 0.5);
 }
 
-async function expectBreadcrumbState(
-  breadcrumb: ReturnType<Page["getByRole"]>,
-  state: "loading" | "unavailable",
-): Promise<void> {
-  await breadcrumb.getByRole("link", { name: new RegExp(`ancestry ${state}`) }).waitFor();
-  expect(await breadcrumb.getByRole("link").getAttribute("aria-label")).toContain(
-    `ancestry ${state}`,
-  );
-}
-
 async function assertHeaderKeyboardOrder(page: Page): Promise<void> {
   const controls = [
     page.getByRole("button", { name: "Open navigation" }),
-    page.getByRole("navigation", { name: "Session ancestry" }).getByRole("link").first(),
+    page
+      .locator(
+        "header nav[aria-label='Session ancestry'] a:visible, header [data-session-back]:visible",
+      )
+      .first(),
     page.locator("header [aria-label='Session title'], header button[title$='click to rename']"),
     page.locator("header").getByRole("button", { name: /^(Pin|Unpin) session$/ }),
     page.getByRole("button", { name: /Open workstream controls$/ }),

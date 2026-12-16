@@ -59,6 +59,12 @@ words (a message sent while the workstream is paused waits and shows as a
 waiting message). Pass `offerQueue: true` as well to offer Queue next to Send.
 Under the default `busySend: "queue"` the screen offers Steer next to Send.
 
+Sending returns a scrolled-up reader to the latest message by default. To
+keep their reading position, set `followOwnSend={false}` on `NativeSessionScreen`
+or `MessageTimeline`. If you use `MessageTimeline` directly, change its
+`followLatestSignal` when the viewer sends. The setting leaves live following at
+the bottom and the **Jump to latest** button unchanged.
+
 Above the composer, `NativeSessionScreen` shows how the agent works: chips for
 the session goal, helper agents and running commands. For people to whom a
 paused goal or a count of helper agents means nothing, pass
@@ -91,6 +97,95 @@ screen readers. The default is no mark.
   renderLiveMark={(state) => <Mascot state={state.kind} />}
 />
 ```
+
+### Attach the current selection to a message
+
+Use `composerOptions` on `useOpenGeniNativeSession` to capture a selection at
+Send, even when two messages have identical text or delivery is delayed.
+
+```tsx
+const controller = useOpenGeniNativeSession({
+  client,
+  workspaceId,
+  sessionId,
+  composerOptions: {
+    sendExtras: () => {
+      const selection = selectionRef.current;
+      return selection ? { hostAttachmentId: selection.id, modelContext: selection.text } : {};
+    },
+    onSubmitted: () => select(undefined),
+    restoreHostAttachment: (id) => {
+      const original = snapshots.get(id);
+      if (!original || selectionRef.current) return false;
+      select(original);
+      return true;
+    },
+  },
+});
+```
+
+Here `select` updates `selectionRef.current` synchronously and updates the UI.
+The host keeps immutable `{ id, text }` snapshots per signed-in account. Use a
+non-secret, opaque ID, not the text. `controller.composer.optimisticMessages`
+exposes `hostAttachmentId` while pending or failed, including after restart
+with persistent storage. The ID stays local. Retry needs no lookup. Edit of a
+refused attachment requires a handler that restores the same ID and text.
+
+Keep the getter pure and synchronous: it can also run during render. `onSubmitted`
+runs synchronously for a fresh Send, Queue or Steer, not for a blocked send
+or a retry of the same operation. It reports local submission, not server
+acceptance. Treat the input as read-only. Ready native files are added to any
+host resources; unresolved uploads still block submission.
+
+`modelContext` goes to the model as part of this user message and is retained
+with it, including in the offline queue. It is not a secret or an instruction.
+
+### Optional context collected on Send
+
+For an established chat, use `composerOptions.prepareModelContext` when a
+message can include a short reading available only at submission:
+
+```ts
+prepareModelContext: async ({ signal, modelContext }) => {
+  const base = modelContext ? JSON.parse(modelContext) : {};
+  const reading = await readOnce({ signal });
+  return signal.aborted || reading == null ? null : JSON.stringify({ ...base, reading });
+},
+```
+
+The callback starts at a fresh foreground Send, Queue or Steer. Take any
+synchronous snapshot before the first await; `onSubmitted` immediately releases
+the selection and sees only the base input. Stop the underlying operation on
+abort. The callback receives `clientEventId`, `signal` and this submission's
+`modelContext` (a string or `undefined`). Return the complete context string,
+including any original fields you want to keep. The example assumes the host
+uses a JSON object; the composer neither parses nor joins strings. Returning
+`null`, a blank string or more than 32768 characters, throwing or being
+interrupted keeps the original context. Don't collect it again in a transport or store it
+separately. The host should bound the wait for an optional reading.
+A Send that carries its own context (`send(text, { modelContext })`, for example
+from a card you draw) keeps that context and doesn't call `prepareModelContext`.
+
+Use `createHydratedPersistenceAdapter` per signed-in account. Custom adapters
+must implement `confirmItem(key, value)` with ordered, persistent readback or
+equivalent positive acknowledgement of that exact value. Returning the
+in-memory mirror or waiting for a best-effort flush isn't enough. A missing
+or failed confirmation stops delivery and leaves Retry available. Restart
+uses the saved input (base alone if interrupted before the result was saved).
+Retry never runs the callback. Edit restores the base selection; sending the
+edited draft is a new submission. Without this option, storage and delivery
+behave as before.
+
+### Sending without a connection
+
+Pass `offlineSendQueue: true` to `useOpenGeniNativeSession` to keep messages
+sent offline on the device and send them once each, in order, when the
+connection is back (also after a restart). Mount `OpenGeniNativePendingSends`
+to send them while their chat is closed, and pass a `network` adapter so they
+go the moment the system reports a connection. The queue lives in the
+`persistence` adapter, so give each signed-in account its own namespace, and
+call that adapter's `invalidate()` when the account signs out so its unsent
+messages are deleted and never sent with another account's credentials.
 
 ### Model levels
 
@@ -158,6 +253,7 @@ import { pendingApprovalReview } from "@opengeni/react/approval-review-model";
 
 <NativeSessionScreen
   controller={controller}
+  showArgumentsWhileLoading={false}
   loadReview={async (approval) => {
     if (approval.display?.toolName !== "move_card") return null; // standard card
     const { cardId } = approval.arguments as { cardId: string };
@@ -175,9 +271,16 @@ import { pendingApprovalReview } from "@opengeni/react/approval-review-model";
 
 The review only changes what the card says; the approval decided is always the
 one the agent asked for, and a review whose `id` is not the approval's is
-ignored. While the review loads, the card shows the tool's title and holds
-Approve (Reject still works). Resolving `null`, or rejecting with a 404
-`OpenGeniApiError`, keeps the standard card. Any other failure shows the
+ignored. While the review loads, the card shows the tool's title and arguments
+and holds Approve (Decline still works). Set `showArgumentsWhileLoading={false}`
+on either component to keep the title and account without showing identifiers
+while your loader looks up names. The loader still receives the full call.
+That loading title uses `toolAction.<toolName>.title`, then your `formatToolName`
+(`messages` on `ApprovalStrip`, `approvalMessages` on `NativeSessionScreen`),
+then the runtime title or the standard tool name.
+With a full client, `NativeSessionScreen` tries the saved review if your loader
+returns `null`. If no review is found (`null` or a 404 `OpenGeniApiError`),
+the standard card appears. Any other failure shows the
 standard card, still decidable, with Try again. `availableActions` decides
 whether Approve is offered, and `approvedBy` / `accountOwnerLabel` say who may
 approve. A question from the tool's MCP server is never read as a review.

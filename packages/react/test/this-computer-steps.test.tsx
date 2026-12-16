@@ -4,6 +4,7 @@ import { registerDom, renderComponent } from "./render-hook";
 import { ThisComputerCard } from "../src/this-computer";
 
 registerDom();
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 
 const WINDOWS =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0 Safari/537.36";
@@ -15,6 +16,8 @@ function useAgent(userAgent: string) {
 
 afterEach(() => {
   sessionStorage.clear();
+  if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+  else Reflect.deleteProperty(navigator, "clipboard");
 });
 
 function card(stepKey?: string, url = "/desktop/download/windows") {
@@ -121,5 +124,31 @@ test("a note for a colleague copies the download link and says the person turns 
   expect(copied).toContain("I'll turn it on myself afterwards");
   expect(r.container.textContent).toContain("Copied.");
   expect(r.container.textContent).toContain("choose “It's installed”");
+  await r.unmount();
+});
+
+test("a store link opens locally but the note and copy fallback use the web listing", async () => {
+  useAgent(WINDOWS);
+  const download = {
+    label: "Get Acme for Windows",
+    url: "ms-windows-store://pdp/?ProductId=EXAMPLE",
+    shareUrl: "https://example.com/store/acme",
+  };
+  const r = await renderComponent(<ThisComputerCard productName="Acme" downloads={[download]} />);
+  expect(link(r.container, download.label).getAttribute("href")).toBe(download.url);
+  const share = button(r.container, "Copy a note for a colleague");
+  let copied = "";
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async (value: string) => void (copied = value) },
+    configurable: true,
+  });
+  await act(async () => share.click());
+  expect(copied).toContain(download.shareUrl);
+  expect(copied).not.toContain(download.url);
+
+  Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+  await act(async () => share.click());
+  expect(r.container.textContent).toContain(`Send them this link instead: ${download.shareUrl}`);
+  expect(r.container.textContent).not.toContain(download.url);
   await r.unmount();
 });

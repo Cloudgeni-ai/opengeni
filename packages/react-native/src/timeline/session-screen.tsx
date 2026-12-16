@@ -8,6 +8,7 @@ import {
   sessionAdmissionCopy,
   sessionAdmissionMachineAccessCopy,
   timelineLivePause,
+  ConversationSendProvider,
   useSessionStart,
   useSessionStartupTimeline,
   type PendingPrompt,
@@ -54,6 +55,7 @@ import {
   type NativeComposerAttachment,
 } from "../stored-file-image";
 import { composerRestingBottom, SessionComposer, type SessionComposerProps } from "./composer";
+import { useLiquidGlass } from "./scroll-edge";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
@@ -108,7 +110,8 @@ import {
 
 export interface NativeSessionScreenProps extends Omit<
   NativeMessageTimelineProps,
-  "items" | "events" | "status" | "trailing"
+  // The screen owns its floating chips and scroll-edge fade.
+  "items" | "events" | "status" | "trailing" | "floatingLeading" | "overlayScrollEdge"
 > {
   controller: OpenGeniNativeSessionController<ChatClient>;
   /** The submitted first message, until its durable history is available. */
@@ -151,6 +154,8 @@ export interface NativeSessionScreenProps extends Omit<
    * saved review. See `ApprovalStrip`'s `loadReview`.
    */
   loadReview?: ApprovalStripProps["loadReview"];
+  /** Whether the card shows the call's arguments while waiting for a review. Defaults to true. */
+  showArgumentsWhileLoading?: ApprovalStripProps["showArgumentsWhileLoading"];
   /**
    * Whether several waiting actions offer Approve all (Decline all always
    * shows). See `ApprovalStrip`'s `allowApproveAll`.
@@ -187,6 +192,11 @@ export interface NativeSessionScreenProps extends Omit<
    * `SessionComposer` would get (queue dock, approvals and attachment chips
    * included), so a host can restyle it or render its own native composer.
    * A floating composer must report its height through `onHeightChange`.
+   * The floating chips sit 8pt above that height, so a composer with clear
+   * room at its top shows them that much higher.
+   * With Liquid Glass (iOS 26), the screen draws the scroll-edge fade above
+   * the composer itself, under the floating chips and jump buttons, and
+   * passes `scrollEdge: false`.
    */
   renderComposer?: ((props: SessionComposerProps) => ReactNode) | undefined;
   /**
@@ -208,6 +218,7 @@ export function NativeSessionScreen({
   humanInputMessages,
   approvalMessages,
   loadReview,
+  showArgumentsWhileLoading,
   allowApproveAll,
   client,
   inChatConnect,
@@ -232,30 +243,38 @@ export function NativeSessionScreen({
         // Like the web: a cancelled or archived chat can't take another message.
         readOnly={status === "cancelled" || controller.archived}
       >
-        <NativeTimelineMessagesProvider messages={timelineMessages}>
-          <SessionScreenBoundary sessionId={controller.sessionId}>
-            <SessionScreenBody
-              controller={controller}
-              composer={composerSlots}
-              trailing={trailing}
-              topBar={topBar}
-              bottomInset={bottomInset}
-              keyboardBottomOffset={keyboardBottomOffset}
-              feedback={feedback}
-              humanInputMessages={humanInputMessages}
-              approvalMessages={approvalMessages}
-              loadReview={loadReview}
-              allowApproveAll={allowApproveAll}
-              client={client}
-              inChatConnect={inChatConnect}
-              models={models}
-              agentSignals={agentSignals}
-              renderComposer={renderComposer}
-              renderMessageActions={hostMessageActions}
-              {...timelineProps}
-            />
-          </SessionScreenBoundary>
-        </NativeTimelineMessagesProvider>
+        <ConversationSendProvider
+          // Host components in the timeline send through the same Send.
+          send={
+            status === "cancelled" || controller.archived ? undefined : controller.composer.send
+          }
+        >
+          <NativeTimelineMessagesProvider messages={timelineMessages}>
+            <SessionScreenBoundary sessionId={controller.sessionId}>
+              <SessionScreenBody
+                controller={controller}
+                composer={composerSlots}
+                trailing={trailing}
+                topBar={topBar}
+                bottomInset={bottomInset}
+                keyboardBottomOffset={keyboardBottomOffset}
+                feedback={feedback}
+                humanInputMessages={humanInputMessages}
+                approvalMessages={approvalMessages}
+                loadReview={loadReview}
+                showArgumentsWhileLoading={showArgumentsWhileLoading}
+                allowApproveAll={allowApproveAll}
+                client={client}
+                inChatConnect={inChatConnect}
+                models={models}
+                agentSignals={agentSignals}
+                renderComposer={renderComposer}
+                renderMessageActions={hostMessageActions}
+                {...timelineProps}
+              />
+            </SessionScreenBoundary>
+          </NativeTimelineMessagesProvider>
+        </ConversationSendProvider>
       </InteractiveAnswerProvider>
     </SingleSendWording>
   );
@@ -315,6 +334,7 @@ function SessionScreenBody({
   humanInputMessages,
   approvalMessages,
   loadReview,
+  showArgumentsWhileLoading,
   allowApproveAll,
   client,
   inChatConnect,
@@ -334,8 +354,9 @@ function SessionScreenBody({
   // it is answered.
   const [approvalsFolded, setApprovalsFolded] = useApprovalStripCollapse(approvals);
   // With the full client, each approval card reads the server's saved review
-  // of its action after any review of the host's own: a Code Mode request
-  // carries no inline arguments, so without it the card can't say what it does.
+  // of its action after any review of the host's own: a large Code Mode
+  // request carries no inline arguments, so without it the card can't say
+  // what it does.
   const reviewWorkspaceId = controller.workspaceId;
   const reviewSessionId = controller.sessionId;
   const approvalReviews = useMemo<ApprovalStripProps["loadReview"]>(() => {
@@ -346,6 +367,15 @@ function SessionScreenBody({
       ? async (approval) => (await loadReview(approval)) ?? (await saved(approval))
       : saved;
   }, [loadReview, client, reviewWorkspaceId, reviewSessionId]);
+  // With the full client, a "Save this Skill?" question shows what it saves.
+  const skillReviews = useMemo<HumanInputCardProps["loadSkillReview"]>(
+    () =>
+      client
+        ? (reference) =>
+            client.readWorkspaceSkill(reviewWorkspaceId, reference.skillId, reference.revisionId)
+        : undefined,
+    [client, reviewWorkspaceId],
+  );
   const composerInput = useRef<ComponentRef<typeof TextInput>>(null);
   const annotationReveal = useRef<AnnotationReveal | null>(null);
   const draftAnnotations = composer.annotations ?? [];
@@ -363,11 +393,15 @@ function SessionScreenBody({
     composer.clearAnnotationReviewTarget?.();
   }, [composer]);
   const [queuedReview, setQueuedReview] = useState<readonly NativeAnnotationLike[] | null>(null);
-  // Each send brings the conversation back to its latest row.
+  // Alert the timeline to a send; its followOwnSend prop controls the jump.
   const [followLatestSignal, setFollowLatestSignal] = useState(0);
   const followLatest = useCallback(() => setFollowLatestSignal((value) => value + 1), []);
   // The composer floats over the conversation; its occupied height insets the timeline.
   const [composerHeight, setComposerHeight] = useState(120);
+  // A glass composer lets the conversation scroll beneath it, under a
+  // scroll-edge fade. The timeline draws that fade, under its floating chips
+  // and jump buttons, so it never dims them.
+  const glass = useLiquidGlass();
   // iOS lifts the whole room with the host's live keyboard frame; Android
   // keeps the composer's own lift, measured against the resized window.
   const keyboardFrame = useNativeKeyboardFrame();
@@ -432,7 +466,8 @@ function SessionScreenBody({
   const status = controller.sessionStatus;
   const paused = queue.effectiveControl?.state === "paused";
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
-  const busy = composer.sending || composer.pausing || composer.resuming;
+  const busy =
+    composer.sending || composer.pausing || composer.resuming || composer.stopping === true;
   const { ratings, rate } = useTurnRatings(feedback);
   const failed = controller.connectionState === "error";
   useAutoRecover(
@@ -441,6 +476,30 @@ function SessionScreenBody({
     controller.refresh,
   );
   const empty = items.length === 0;
+  // Goal, agents and commands float over the conversation's bottom edge,
+  // beside its jump buttons, instead of taking a row above the composer.
+  const sessionSignals =
+    signals.goal || signals.agents || signals.commands ? (
+      <SessionSignals
+        goal={signals.goal ? controller.goal : null}
+        agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
+        commandsCount={
+          signals.commands ? (controller.session.session?.backgroundCommandActivity?.count ?? 0) : 0
+        }
+        onOpenSession={timelineProps.onOpenSession}
+        models={models}
+        readOnly={status === "failed" || status === "cancelled" || controller.archived}
+        renderCommands={() =>
+          client ? (
+            <NativeSessionCommands
+              client={client}
+              workspaceId={controller.workspaceId}
+              sessionId={controller.sessionId}
+            />
+          ) : null
+        }
+      />
+    ) : null;
   // Web order beside Copy: reply feedback, then host actions (fork, share…).
   const renderMessageActions = useCallback(
     (item: AgentMessageItem | UserMessageItem) => {
@@ -492,6 +551,8 @@ function SessionScreenBody({
           onLoadOlder={controller.loadOlder}
           contentInsetBottom={composerHeight + 20}
           overlayInsetBottom={composerHeight}
+          floatingLeading={sessionSignals}
+          overlayScrollEdge={glass}
           renderMessageActions={feedback || hostMessageActions ? renderMessageActions : undefined}
           renderAuthNeeded={renderAuthNeeded}
           renderUserAttachments={
@@ -551,6 +612,7 @@ function SessionScreenBody({
                   error={humanInput.mutationError?.message}
                   messages={humanInputMessages}
                   renderMarkdown={timelineProps.renderMarkdown}
+                  loadSkillReview={skillReviews}
                   onSubmit={(requestId, response) =>
                     humanInput.respond(requestId, response).then(() => undefined)
                   }
@@ -562,6 +624,8 @@ function SessionScreenBody({
         />
         {(renderComposer ?? renderSharedComposer)({
           floating: true,
+          // The timeline draws the scroll-edge fade under its floating controls.
+          scrollEdge: false,
           // The lifted room already clears the keyboard.
           ...(liftFrame ? { liftWithKeyboard: false } : {}),
           onHeightChange: (height) => setComposerHeight(Math.round(height)),
@@ -596,8 +660,9 @@ function SessionScreenBody({
           sending: composer.sending,
           running: controller.runActive,
           paused: paused,
-          pauseBusy: composer.pausing || composer.resuming,
+          pauseBusy: composer.pausing || composer.resuming || composer.stopping === true,
           onPause: () => void composer.pause(),
+          ...(composer.stop ? { onStop: () => void composer.stop?.() } : {}),
           onResume: () => void composer.resume(),
           onAttach: composerSlots?.onAttach ?? (() => void attachments.pickImages()),
           onPasteImages: (files) => void attachments.addFiles(files),
@@ -674,33 +739,6 @@ function SessionScreenBody({
                 fileSource={composer.fileSource ?? attachments.fileSource}
                 onComposerFocus={() => composerInput.current?.focus()}
                 onReviewAnnotations={setQueuedReview}
-                leading={
-                  signals.goal || signals.agents || signals.commands ? (
-                    <SessionSignals
-                      goal={signals.goal ? controller.goal : null}
-                      agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
-                      commandsCount={
-                        signals.commands
-                          ? (controller.session.session?.backgroundCommandActivity?.count ?? 0)
-                          : 0
-                      }
-                      onOpenSession={timelineProps.onOpenSession}
-                      models={models}
-                      readOnly={
-                        status === "failed" || status === "cancelled" || controller.archived
-                      }
-                      renderCommands={() =>
-                        client ? (
-                          <NativeSessionCommands
-                            client={client}
-                            workspaceId={controller.workspaceId}
-                            sessionId={controller.sessionId}
-                          />
-                        ) : null
-                      }
-                    />
-                  ) : null
-                }
               />
               {/* The pause's other approvals stay up while a decision resumes the turn. */}
               {approvals.length > 0 && approvalsDecidable(status) ? (
@@ -710,6 +748,7 @@ function SessionScreenBody({
                   onCollapsedChange={setApprovalsFolded}
                   messages={approvalMessages}
                   loadReview={approvalReviews}
+                  showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
                   onDecide={(id, decision, answer) =>
                     (decision === "approve"

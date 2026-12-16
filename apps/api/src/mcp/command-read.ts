@@ -3,7 +3,7 @@ import {
   COMMAND_OUTPUT_DEFAULT_BYTES,
   COMMAND_OUTPUT_MAX_BYTES,
 } from "@opengeni/db/session-background-commands";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError } from "./tool-refusal";
 
 export const COMMAND_READ_MAX_WAIT_SECONDS = 50;
 export const COMMAND_WAIT_DEFAULT_SECONDS = 45;

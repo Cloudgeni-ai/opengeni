@@ -67,16 +67,23 @@ export {
   shouldSteerOnKey,
   shouldSubmitOnKey,
   FILE_ONLY_MESSAGE_TEXT,
+  listPendingComposerSendTargets,
+  subscribeComposerSends,
 } from "./hooks/use-composer";
+export { STOP_SETTLE_TIMEOUT_MS, useSettlingStop } from "./hooks/use-settling-stop";
 export type {
+  PendingComposerSendTarget,
   ComposerBusySend,
   ComposerControllerState,
   ComposerPolicy,
   InitialComposerDraft,
   ComposerSendExtras,
+  ComposerSendOptions,
   ComposerState,
   UseComposerOptions,
 } from "./hooks/use-composer";
+export { ConversationSendProvider, useConversationSend } from "./lib/conversation-send";
+export type { ConversationSend } from "./lib/conversation-send";
 export { uploadScopeForSession, useFileAttachments } from "./hooks/use-file-attachments";
 export type {
   FileAttachment,
@@ -97,6 +104,7 @@ export type {
   StoredFiles,
 } from "./stored-file-preview";
 export { useTurnQueue, isTurnQueueEvent } from "./hooks/use-turn-queue";
+export { useSteerAllQueued } from "./hooks/use-steer-all-queued";
 export type {
   QueueMutationKind,
   QueueRecallResult,

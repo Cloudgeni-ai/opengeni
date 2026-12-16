@@ -20,6 +20,7 @@ import {
   type WorkspaceClientConfig,
 } from "./lib/workspace-client-config";
 import { markIntegrationConnectRedirect } from "./lib/integration-connect-redirect";
+import { createNewestWins } from "./lib/newest-wins";
 import { userErrorText } from "../ui/api-error";
 import {
   hasWorkspacePermission,
@@ -29,7 +30,7 @@ import {
 import { creationHandoffReconciled } from "./lib/session-creation-handoff";
 import { useConsoleSharedQueries } from "./lib/shared-query";
 import { loadWorkspaceCapabilities } from "./lib/shared-catalog-reads";
-import { useNavigate, usePage, useRouterState } from "./lib/navigation";
+import { useNavigate, usePage, useRouterState, type PageHost } from "./lib/navigation";
 import { useEmbedded, useHostMessageContext, useHostMessageContextTools } from "./lib/app-host";
 import { createWithOpeningContext } from "./lib/message-context";
 import { personalGitHubAllRepositoriesEffectiveAccess } from "@opengeni/contracts/personal-github";
@@ -71,6 +72,7 @@ import {
   bootstrapWaitingPresentation,
   type BootstrapErrorPresentation,
 } from "./lib/bootstrap-error";
+import { deviceOnline } from "../lib/use-calm-service-failure";
 import { readBootstrap } from "./lib/bootstrap-read";
 import { startDeploymentRefresh } from "./lib/deployment-refresh";
 import {
@@ -131,7 +133,14 @@ import { useCapabilityToolDefaults } from "./lib/use-capability-tool-defaults";
 import { useSimplifiedInterface } from "./lib/simplified-interface";
 import { simplifiedInterfaceModelPolicy } from "./lib/simplified-interface-model";
 import { useManualRepositoryCatalogReconciliation } from "./lib/use-manual-repository-catalog-reconciliation";
-import { upsertWorkspace } from "./lib/workspaces";
+import {
+  createWorkspaceChangeLog,
+  workspaceCreated,
+  workspaceInferenceChanged,
+  workspaceRemoved,
+  workspaceUpdated,
+  type WorkspaceListChange,
+} from "./lib/workspaces";
 import { deleteWorkspaceWithReconciliation } from "./lib/workspace-deletion";
 import {
   beginWorkspaceOperation,
@@ -461,6 +470,16 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     accessContextRef.current = accessContext;
   }, [accessContext]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  // Local changes to the list are logged, so a principal-access refresh whose
+  // list was read before them replays them instead of undoing them.
+  const [workspaceChanges] = useState(() => createWorkspaceChangeLog());
+  const changeWorkspaces = useCallback(
+    (change: WorkspaceListChange) => {
+      workspaceChanges.record(change);
+      setWorkspaces(change.apply);
+    },
+    [workspaceChanges],
+  );
   const [managedSelfContext, setManagedSelfContext] = useState<ManagedSelfContext | null>(null);
   const [slackLinkContinuationWorkspaceId, setSlackLinkContinuationWorkspaceId] = useState<
     string | null
@@ -475,7 +494,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const [accessLoading, setAccessLoading] = useState(false);
   const [accessError, setAccessError] = useState<BootstrapErrorPresentation | null>(null);
   const [creditRequired, setCreditRequired] = useState<CreditRequired | null>(null);
-  const [chosenModel, setModel] = useState("gpt-6.2-astra");
+  const [chosenModel, setModel] = useState("gpt-6.3-astra");
   const [chosenReasoningEffort, setReasoningEffort] = useState<IntelligenceEffort>("low");
   const [chosenLatencyMode, setLatencyMode] = useState<LatencyMode>("standard");
   // The simplified interface has no model choice: whatever a default, a
@@ -564,6 +583,8 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const authPrincipalIdRef = useRef<string | null>(null);
   const accessPrincipalIdRef = useRef<string | null>(null);
   const managedSelfContextIdentityRef = useRef<ManagedSelfContextIdentity | null>(null);
+  // Overlapping principal-access refreshes: the newest one wins.
+  const [startPrincipalRefresh] = useState(() => createNewestWins<boolean>());
   // Every default-enabled tool is selected when it first appears. Explicit
   // deselections survive subsequent catalog refreshes.
   const seenCapabilityToolIds = useRef<Set<string>>(new Set());
@@ -861,7 +882,12 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
             onWaiting: (error, elapsedMs) => {
               if (!cancelled) {
                 setConfigError(
-                  bootstrapWaitingPresentation(error, "client_configuration", elapsedMs),
+                  bootstrapWaitingPresentation(
+                    error,
+                    "client_configuration",
+                    elapsedMs,
+                    deviceOnline(),
+                  ),
                 );
               }
             },
@@ -932,7 +958,14 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       waiting: {
         onWaiting: (error, elapsedMs) => {
           if (!cancelled) {
-            setConfigError(bootstrapWaitingPresentation(error, "client_configuration", elapsedMs));
+            setConfigError(
+              bootstrapWaitingPresentation(
+                error,
+                "client_configuration",
+                elapsedMs,
+                deviceOnline(),
+              ),
+            );
           }
         },
       },
@@ -1100,7 +1133,9 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
               !cancelled &&
               ownsPrincipalTransition(principalTransitionIdentity.current, acceptedPrincipal)
             ) {
-              setAccessError(bootstrapWaitingPresentation(error, "workspace_access", elapsedMs));
+              setAccessError(
+                bootstrapWaitingPresentation(error, "workspace_access", elapsedMs, deviceOnline()),
+              );
             }
           },
         },
@@ -1112,6 +1147,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           request: () => readAccess(() => client.listOrganizationMemberships()),
         })
       : Promise.resolve(null);
+    const bootWorkspaceChangesBeforeRead = workspaceChanges.mark();
     void Promise.all([
       readAccess(() => client.getAccessContext()),
       readAccess(() => client.listWorkspaces()),
@@ -1151,7 +1187,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         // different one forgets them before any session route can render.
         claimHumanInputDraftOwner(context.subjectId);
         setAccessContext(context);
-        setWorkspaces(nextWorkspaces);
+        setWorkspaces(workspaceChanges.replay(nextWorkspaces, bootWorkspaceChangesBeforeRead));
         setManagedSelfContext(nextManagedSelfContext);
       })
       .catch((error) => {
@@ -1190,6 +1226,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     client,
     managedAuthRequired,
     invalidatePrincipalWorkspaceState,
+    workspaceChanges,
   ]);
 
   // The workspace URL remains authoritative. This browser-local preference is
@@ -1346,7 +1383,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       });
       return null;
     }
-    setWorkspaces((current) => upsertWorkspace(current, created));
+    changeWorkspaces(workspaceCreated(created));
     captureProductEvent("workspace_created", {
       $insert_id: `workspace_created:${created.id}`,
       account_id: created.accountId,
@@ -1380,7 +1417,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.updateWorkspace(workspaceId, { name }),
       });
       if (update.status === "stale") return null;
-      setWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces(workspaceUpdated(update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to rename workspace", {
@@ -1408,21 +1445,14 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     });
     if (update.status === "stale") return false;
     const response = update.value;
-    setWorkspaces((all) =>
-      all.map((workspace) =>
-        workspace.id === workspaceId
-          ? {
-              ...workspace,
-              inferenceControl: {
-                state: response.state,
-                revision: response.revision,
-                reason: null,
-                changedBy: null,
-                changedAt: new Date().toISOString(),
-              },
-            }
-          : workspace,
-      ),
+    changeWorkspaces(
+      workspaceInferenceChanged(workspaceId, {
+        state: response.state,
+        revision: response.revision,
+        reason: null,
+        changedBy: null,
+        changedAt: new Date().toISOString(),
+      }),
     );
     return true;
   }
@@ -1436,9 +1466,9 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.getWorkspace(workspaceId),
       });
       if (refresh.status === "stale") return;
-      setWorkspaces((current) => upsertWorkspace(current, refresh.value));
+      changeWorkspaces(workspaceUpdated(refresh.value));
     },
-    [captureWorkspaceInvocation, client, ownsWorkspaceInvocation],
+    [captureWorkspaceInvocation, changeWorkspaces, client, ownsWorkspaceInvocation],
   );
 
   // Settings PATCH deep-merges server-side; upsert the returned workspace so the
@@ -1456,7 +1486,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.updateWorkspaceSettings(workspaceId, settings),
       });
       if (update.status === "stale") return null;
-      setWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces(workspaceUpdated(update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to update workspace settings", {
@@ -1481,7 +1511,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           }),
       });
       if (update.status === "stale") return null;
-      setWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces(workspaceUpdated(update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to update the workspace default sandbox environment", {
@@ -1672,7 +1702,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       });
       return false;
     }
-    setWorkspaces((current) => current.filter((workspace) => workspace.id !== workspaceId));
+    changeWorkspaces(workspaceRemoved(workspaceId));
     try {
       const accessRefresh = await runCurrentTransitionInvocation({
         isCurrent: ownsInvocation,
@@ -1960,13 +1990,14 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     workspaceId: string,
     reconnect: boolean,
     connectionId?: string,
+    page: PageHost = hostPage,
   ): Promise<void> {
     const reconnectAccountId = connectionId ?? personalGitHubStatus?.connection?.id;
     try {
       const attempt = await client.beginConnect(workspaceId, {
         providerId: "github-personal",
         ownership: "personal",
-        returnUrl: hostPage.href(),
+        returnUrl: page.href(),
         idempotencyKey: crypto.randomUUID(),
         ...(reconnect && reconnectAccountId ? { reconnectAccountId } : {}),
       });
@@ -1974,7 +2005,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         throw new Error("GitHub did not return an authorization link");
       // The exact-return Connect redirect carries no outcome parameters.
       await markIntegrationConnectRedirect("github", "oauth", { returnsWithOutcome: false });
-      hostPage.assign(attempt.nextAction.url);
+      page.assign(attempt.nextAction.url);
     } catch (error) {
       toast.error("Couldn't open GitHub sign-in", {
         description: userErrorText(error),
@@ -2837,7 +2868,10 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     },
     [navigate, revalidatePrincipalAccess],
   );
-  async function refreshPrincipalAccess(): Promise<boolean> {
+  function refreshPrincipalAccess(): Promise<boolean> {
+    return startPrincipalRefresh(loadPrincipalAccess);
+  }
+  async function loadPrincipalAccess(newer: () => Promise<boolean> | null): Promise<boolean> {
     if (!clientConfig || !authReady) return false;
     let acceptedPrincipal = principalTransitionIdentity.current;
     const acceptedManagedIdentity =
@@ -2855,11 +2889,15 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           request: () => client.listOrganizationMemberships(),
         })
       : Promise.resolve(null);
+    const workspaceChangesBeforeRead = workspaceChanges.mark();
     const [nextAccessContext, nextWorkspaces, nextManagedSelfContext] = await Promise.all([
       client.getAccessContext(),
       client.listWorkspaces(),
       selfContextPromise,
     ]);
+    // A newer refresh started after this one read: it has the later state.
+    const handOver = newer();
+    if (handOver) return await handOver;
     if (!ownsPrincipalTransition(principalTransitionIdentity.current, acceptedPrincipal)) {
       return false;
     }
@@ -2884,7 +2922,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     accessPrincipalIdRef.current = nextAccessContext.subjectId;
     claimHumanInputDraftOwner(nextAccessContext.subjectId);
     setAccessContext(nextAccessContext);
-    setWorkspaces(nextWorkspaces);
+    setWorkspaces(workspaceChanges.replay(nextWorkspaces, workspaceChangesBeforeRead));
     setManagedSelfContext(nextManagedSelfContext);
     return true;
   }
@@ -2901,11 +2939,11 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const contextStartGitHubAppManifestFlow = useLatestCallback(startGitHubAppManifestFlow);
   const contextDisconnectGitHubInstallation = useLatestCallback(disconnectGitHubInstallation);
   const contextToggleGitHubRepository = useLatestCallback(toggleGitHubRepository);
-  const contextConnectPersonalGitHub = useLatestCallback((workspaceId: string) =>
-    beginPersonalGitHubOAuth(workspaceId, false),
+  const contextConnectPersonalGitHub = useLatestCallback((workspaceId: string, page?: PageHost) =>
+    beginPersonalGitHubOAuth(workspaceId, false, undefined, page),
   );
-  const contextReconnectPersonalGitHub = useLatestCallback((workspaceId: string) =>
-    beginPersonalGitHubOAuth(workspaceId, true),
+  const contextReconnectPersonalGitHub = useLatestCallback((workspaceId: string, page?: PageHost) =>
+    beginPersonalGitHubOAuth(workspaceId, true, undefined, page),
   );
   const contextDisconnectPersonalGitHub = useLatestCallback(disconnectPersonalGitHub);
   const contextSavePersonalGitHubRepositories = useLatestCallback(savePersonalGitHubRepositories);

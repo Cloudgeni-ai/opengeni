@@ -1,5 +1,6 @@
 import { ClaudeMark } from "./claude-mark";
 import { GrokMark } from "./grok-mark";
+import { GeminiMark } from "./gemini-mark";
 import { ChatGptMark, ModelMark, modelHasMark } from "./model-mark";
 import { modelDisplayName, modelLogoUrl } from "@opengeni/sdk/model-display";
 import type { ClientModel, LatencyMode, ReasoningEffort } from "@opengeni/sdk";
@@ -68,6 +69,12 @@ export type ModelPolicyPickerProps = {
   /** Catalog-backed rows with availability and billing-class truth. */
   rows?: PickerModelRow[] | undefined;
   model: string;
+  /**
+   * Models the list keeps beside `model` while it shows only the newest
+   * versions: the saved value when `model` is an unsaved draft. Without it,
+   * the value the picker started with (per `sessionKey`) is kept.
+   */
+  keepVisible?: readonly string[] | undefined;
   effort: ReasoningEffort;
   latencyMode: LatencyMode;
   disabled?: boolean | undefined;
@@ -110,6 +117,7 @@ export type ModelPolicyPickerProps = {
   connectModelsHref?: string | undefined;
   /** The deployment offers Claude subscriptions; the connect panel lists Claude too. */
   claudeSubscriptionAvailable?: boolean | undefined;
+  antigravitySubscriptionAvailable?: boolean | undefined;
   /** Classes for the portalled menu surface. Prefer --og-* tokens for theming. */
   contentClassName?: string | undefined;
   /** Inline styles for the portalled menu, applied after inherited --og-* tokens. */
@@ -124,10 +132,41 @@ export type ModelPolicyPickerProps = {
   triggerStyle?: "pill" | "field" | undefined;
   /** Muted text after the model name in the "field" trigger. */
   triggerMeta?: ReactNode;
+  /**
+   * A first choice that follows an inherited setting, such as "Workspace
+   * default", for settings that can inherit. While `selected`, the trigger
+   * shows its label and no model is checked; `model` and `effort` still name
+   * what it resolves to, so the reasoning choice applies to that model.
+   * Choosing a model, even the same one, leaves it. With it set, a model row
+   * click always calls `onModelChange` (even for the current model) before
+   * `onEffortChange`, so the host can tell it from a Thinking choice.
+   */
+  inheritOption?: ModelPolicyPickerInheritOption | undefined;
   messages?: Partial<ModelPolicyPickerMessages> | undefined;
   onModelChange: (modelId: string) => void;
   onEffortChange: (effort: ReasoningEffort) => void;
   onLatencyModeChange: (latencyMode: LatencyMode) => void;
+};
+
+export type ModelPolicyPickerInheritOption = {
+  /** "Workspace default". */
+  label: string;
+  /** The model it resolves to now: its mark and name show on the row. */
+  model?: string | null | undefined;
+  selected: boolean;
+  onSelect: () => void;
+  /**
+   * A first Thinking choice that follows the inherited level ("Default"), for
+   * settings that store the level apart from the model. Choosing it leaves
+   * the model as it is.
+   */
+  effort?:
+    | {
+        label: string;
+        selected: boolean;
+        onSelect: () => void;
+      }
+    | undefined;
 };
 
 const SLIDE_EASE = [0.22, 1, 0.36, 1] as const;
@@ -144,6 +183,7 @@ export function BillingClassMark(props: {
     external: t("modelPolicyPicker.externalProvider"),
     codex_subscription: t("modelPolicyPicker.codex"),
     supergrok_subscription: "SuperGrok",
+    antigravity_subscription: "Google Antigravity (Gemini)",
     claude_subscription: t("modelPolicyPicker.claude"),
     byok: t("modelPolicyPicker.apiKey"),
     organization_byok: t("modelPolicyPicker.apiKey"),
@@ -177,6 +217,8 @@ export function BillingClassMark(props: {
         <ClaudeMark className={mark} />
       ) : props.billingClass === "supergrok_subscription" ? (
         <GrokMark className={mark} />
+      ) : props.billingClass === "antigravity_subscription" ? (
+        <GeminiMark className={mark} />
       ) : (
         <KeyRoundIcon className={mark} aria-hidden />
       )}
@@ -209,23 +251,42 @@ function SelectedModelMark(input: {
       />
     );
   }
-  if (modelLogoUrl(model)) {
-    return <ModelMark model={model} className="text-og-fg" />;
+  return (
+    <ModelPolicyMark
+      billingClass={billingClass}
+      presentation={presentation}
+      model={model}
+      className="text-og-fg"
+    />
+  );
+}
+
+/**
+ * The mark the picker's trigger shows for a model.
+ */
+function ModelPolicyMark(input: {
+  billingClass: PickerBillingClass;
+  presentation?: ModelPolicyPickerGroupPresentation[PickerBillingClass] | undefined;
+  model: Parameters<typeof ModelMark>[0]["model"];
+  className?: string | undefined;
+}) {
+  if (modelLogoUrl(input.model)) {
+    return <ModelMark model={input.model} className={input.className} />;
   }
   if (
-    presentation?.icon !== undefined ||
-    BRANDED_BILLING_CLASSES.has(billingClass) ||
-    !modelHasMark(model)
+    input.presentation?.icon !== undefined ||
+    BRANDED_BILLING_CLASSES.has(input.billingClass) ||
+    !modelHasMark(input.model)
   ) {
     return (
       <BillingClassMark
-        billingClass={billingClass}
-        presentation={presentation}
-        className="text-og-fg"
+        billingClass={input.billingClass}
+        presentation={input.presentation}
+        className={input.className}
       />
     );
   }
-  return <ModelMark model={model} className="text-og-fg" />;
+  return <ModelMark model={input.model} className={input.className} />;
 }
 
 const SCOPED_MARK_LABELS = (t: OpenGeniText): Partial<Record<PickerBillingClass, string>> => ({
@@ -242,6 +303,7 @@ const BRANDED_BILLING_CLASSES: ReadonlySet<PickerBillingClass> = new Set([
   "codex_subscription",
   "claude_subscription",
   "supergrok_subscription",
+  "antigravity_subscription",
 ]);
 
 export function effectiveRows(
@@ -347,6 +409,35 @@ export function useModelPolicyPickerState(props: ModelPolicyPickerProps) {
   return { open, setOpen, rows: effectiveRows(t, props) };
 }
 
+/**
+ * @internal The models a newest-only list keeps beside the current choice:
+ * `keepVisible` when the caller names the saved value, otherwise the value
+ * the picker started with once loaded (per `sessionKey`), so a choice the
+ * person moves away from before saving stays in the list.
+ */
+export function useKeptPickerModels(
+  props: Pick<ModelPolicyPickerProps, "model" | "keepVisible" | "sessionKey" | "loading">,
+): readonly string[] {
+  const loaded = props.loading !== true;
+  const [startedWith, setStartedWith] = useState({
+    key: props.sessionKey,
+    model: props.model,
+    loaded,
+  });
+  if (
+    startedWith.key !== props.sessionKey ||
+    (!startedWith.loaded && (startedWith.model !== props.model || loaded))
+  ) {
+    // The first value seen once loaded.
+    setStartedWith({ key: props.sessionKey, model: props.model, loaded });
+  }
+  // A caller that names the saved value knows best; it replaces the start.
+  return useMemo(
+    () => props.keepVisible ?? [startedWith.model],
+    [props.keepVisible, startedWith.model],
+  );
+}
+
 export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
   const t = useOpenGeniText();
   const contentId = useId();
@@ -358,11 +449,18 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
   );
   const { open, setOpen, rows } = useModelPolicyPickerState(props);
   const selected = findPickerRow(rows, props.model);
+  const keepVisible = useKeptPickerModels(props);
   const needsModel =
     !rows.some((row) => row.selectable) && (rows.length > 0 || Boolean(props.connectModelsHref));
+  const inheriting = props.inheritOption?.selected === true;
+  const modelName = inheriting
+    ? props.inheritOption!.label
+    : (selected?.label ?? fallbackName(props));
   const selectedDescription = needsModel
     ? messages.connectTitle
-    : [selected?.label ?? fallbackName(props), labelReasoningEffort(t, props.effort)].join(" · ");
+    : props.allowModelOptions === false
+      ? modelName
+      : [modelName, labelReasoningEffort(t, props.effort)].join(" · ");
   const triggerTitle = props.keyShortcut
     ? `${messages.label} (${props.keyShortcut.label})`
     : undefined;
@@ -408,7 +506,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
             <SelectedModelMark props={props} selected={selected} />
           )}
           <span className="min-w-0 truncate font-medium">
-            {needsModel ? messages.connectTitle : (selected?.label ?? fallbackName(props))}
+            {needsModel ? messages.connectTitle : modelName}
           </span>
           {props.triggerMeta && !needsModel ? (
             <span className="min-w-0 shrink-[9999] truncate text-og-fg-muted">
@@ -421,6 +519,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
           <Suspense fallback={null}>
             <LazyModelPolicyPickerMenu
               {...props}
+              keepVisible={keepVisible}
               anchor={trigger.currentRef}
               contentId={contentId}
               portalStyle={portalStyle}
@@ -475,7 +574,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
             !needsModel && "text-og-fg",
           )}
         >
-          {needsModel ? messages.connectTitle : (selected?.label ?? fallbackName(props))}
+          {needsModel ? messages.connectTitle : modelName}
         </span>
         <span
           className={cn(
@@ -485,9 +584,14 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
         >
           {needsModel
             ? messages.connectTitle
-            : (selected?.shortLabel ?? selected?.label ?? fallbackName(props))}
+            : inheriting
+              ? modelName
+              : (selected?.shortLabel ?? selected?.label ?? fallbackName(props))}
         </span>
-        {selected && !needsModel && modelOffersEffortChoice(selected.catalog) ? (
+        {selected &&
+        !needsModel &&
+        props.allowModelOptions !== false &&
+        modelOffersEffortChoice(selected.catalog) ? (
           <span
             className="og-model-policy-effort min-w-0 shrink-[9999] truncate"
             title={labelReasoningEffort(t, props.effort)}
@@ -520,6 +624,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
         <Suspense fallback={null}>
           <LazyModelPolicyPickerMenu
             {...props}
+            keepVisible={keepVisible}
             anchor={trigger.currentRef}
             contentId={contentId}
             portalStyle={portalStyle}

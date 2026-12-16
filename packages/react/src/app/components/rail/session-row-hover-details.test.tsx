@@ -38,6 +38,8 @@ const activeControl: SessionListEntry["effectiveControl"] = {
   settlement: null,
 };
 
+const scheduler = { kind: "service", subjectId: "scheduler" } as const;
+
 function entry(overrides: Partial<SessionListEntry> = {}): SessionListEntry {
   return {
     id: "00000000-0000-4000-8000-000000000001",
@@ -138,6 +140,25 @@ describe("SessionRowHoverDetails", () => {
         .textContent ?? "";
     expect(text).toContain("Needs you");
     expect(text).toContain("Waiting on you for 24 min");
+  });
+
+  test("a session that needs your approval says what its card asks", () => {
+    const text =
+      render(
+        entry({
+          status: "requires_action",
+          requiresActionSince: minutesAgo(24),
+          waitingOn: {
+            source: "input",
+            person: null,
+            subjectId: "user:markus",
+            reason: "Attach acme/api to this chat (GitHub)",
+            since: minutesAgo(24),
+          },
+        }),
+      ).textContent ?? "";
+    expect(text).toContain("Waiting on you for 24 min");
+    expect(text).toContain("Attach acme/api to this chat (GitHub)");
   });
 
   test("a session the runtime could not start is stuck, not waiting on you", () => {
@@ -268,9 +289,9 @@ describe("SessionRowHoverDetails", () => {
   });
 
   test("automation and Site origins appear when relevant", () => {
-    expect(render(entry({ scheduledTaskId: "task-1" })).textContent).toContain(
-      "Started by an automation",
-    );
+    expect(
+      render(entry({ scheduledTaskId: "task-1", createdBy: scheduler })).textContent,
+    ).toContain("Started by an automation");
     expect(render(entry({ hasSchedules: true })).textContent).toContain("On a schedule");
     expect(render(entry({ hasSchedules: true, hasUpcomingSchedules: true })).textContent).toContain(
       "On a schedule",
@@ -281,6 +302,7 @@ describe("SessionRowHoverDetails", () => {
       render(
         entry({
           scheduledTaskId: "task-1",
+          createdBy: scheduler,
           hasSchedules: true,
           hasUpcomingSchedules: true,
           waitingForEvents: true,

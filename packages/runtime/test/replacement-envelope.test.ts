@@ -243,7 +243,7 @@ describe("replacement sandbox envelope publication", () => {
     const envelope = await serializeReplacementSandboxEnvelope(
       replacement({ backendId: "modal" } as never, { sandboxId: "sb-replacement" }),
       {
-        backendId: "opensandbox",
+        backendId: "docker",
         sessionState: {
           providerState: { sandboxId: "sb-dead-provider" },
           workspaceArchive: "dGVtcG9yYXJ5LWlubGluZQ==",
@@ -295,7 +295,7 @@ describe("replacement sandbox envelope publication", () => {
         { sandboxId: "sb-replacement" },
       ),
       {
-        backendId: "opensandbox",
+        backendId: "docker",
         sessionState: {
           workspaceArchive: "dGVtcG9yYXJ5LWlubGluZQ==",
           workspaceArchiveRef: ref,
@@ -335,7 +335,7 @@ describe("replacement sandbox envelope publication", () => {
     const envelope = await serializeReplacementSandboxEnvelope(
       replacement({ backendId: "modal" } as never, { sandboxId: "sb-replacement" }),
       {
-        backendId: "opensandbox",
+        backendId: "docker",
         sessionState: {
           workspaceArchiveRef: ref,
           workspaceArchiveMeta: { revision: "wa1:verified" },

@@ -1,20 +1,25 @@
 import { prepareAgentChatCreate } from "../agent-chats";
 import {
+  hidesCreditUsage,
   noteCreditUsageAudience,
   stripCreditUsageForRelayedBrowsers,
 } from "../http/credit-usage-audience";
-import { readSessionResponsePair } from "./session-response-reads";
+import {
+  prewarmSessionCreateResponseReads,
+  readSessionResponsePair,
+} from "./session-response-reads";
 import { sessionChatResponse, type SessionChatResponse } from "./session-chat-response";
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
 import { getRetainedProviderCommand } from "@opengeni/db/retained-provider-commands";
 import {
+  externalActorContinuationForAuthorization,
   assertGoalResumeAllowed,
   GoalResumeBlockedError,
   turnAppActionGrant,
   MissingPermissionRefusal,
   OrgAgentSessionCreateError,
 } from "@opengeni/core";
-import { UnsupportedLatencyModeError } from "@opengeni/config";
+import { UnsupportedLatencyModeError, withCurrentSandboxBackend } from "@opengeni/config";
 import {
   searchSessionMessagesForSubject,
   SessionMessageSearchCursorError,
@@ -85,6 +90,9 @@ import {
 import {
   freezeSessionRealtimeConnectionAccounts,
   managedSessionGroupBackend,
+  readSessionDetails,
+  SessionDetailsCache,
+  sessionDetailsContextUnpaired,
 } from "@opengeni/core";
 import {
   createRealtimeVoiceBilling,
@@ -119,7 +127,11 @@ import {
   loadCodexSessionPointerProjection,
   type CodexSessionPointerProjection,
 } from "../codex-session-pointers";
-import { getToolActionReview, getToolReviewDetailsPage } from "@opengeni/db";
+import {
+  getSessionToolEventBindings,
+  getToolActionReview,
+  getToolReviewDetailsPage,
+} from "@opengeni/db";
 import {
   AcknowledgeStreamRequest,
   ApplySessionGoalRevisionRequest,
@@ -410,6 +422,7 @@ import {
   SessionAuthorizationUnavailableError,
   SessionTenancyManagedHumanRequiredError,
   SessionTenancyPersistenceOutcomeUnknownError,
+  type AccessGrantAuthorization,
   type ResolvedSessionAuthorization,
 } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
@@ -604,6 +617,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       workflowClient.wakeSessionWorkflow(input),
   };
   const workspaceCaptureManifestCache = new WorkspaceCaptureManifestCache();
+  const sessionDetailsCache = new SessionDetailsCache();
+  const PARTIAL_DETAILS_TTL_MS = 2_000;
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
@@ -1024,6 +1039,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         });
       }
       const agentChat = await prepareAgentChatCreate(deps, grant, workspaceId, payload);
+      // The response reads after the commit use more pooled connections at
+      // once than the create does. Ask for them now, so they open while the
+      // create runs instead of holding the response. Only a hint: it writes
+      // nothing, decides nothing and cannot fail the request.
+      await measureSessionCreatePhase(deps.observability, "connection_prewarm", () =>
+        prewarmSessionCreateResponseReads(db, acceptsCompactSessionResponse(c)),
+      );
       const create = () =>
         createSessionForRequest(deps, grant, workspaceId, payload, authorization, agentChat);
       session = await measureSessionCreatePhase(deps.observability, "core_create", () =>
@@ -1212,7 +1234,11 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const raw = c.req.query();
     const parsed = parseRequestQuery(
       SessionMessageSearchRequest,
-      { ...raw, ...(raw.limit !== undefined ? { limit: Number(raw.limit) } : {}) },
+      {
+        ...raw,
+        ...(raw.limit !== undefined ? { limit: Number(raw.limit) } : {}),
+        ...(raw.recentSessions !== undefined ? { recentSessions: Number(raw.recentSessions) } : {}),
+      },
       { status: 400, message: "Invalid session message search request" },
     );
     try {
@@ -1321,6 +1347,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           ...(query.siteConversations ? { siteConversations: query.siteConversations } : {}),
+          ...(query.scheduledRuns ? { scheduledRuns: query.scheduledRuns } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           ...(query.createdBy ? { createdBy: query.createdBy } : {}),
           ...(query.updatedFrom ? { updatedFrom: query.updatedFrom } : {}),
           ...(query.updatedBefore ? { updatedBefore: query.updatedBefore } : {}),
@@ -1399,6 +1429,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           pinned: page.pinned.map(decorateEntry),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           sessions: page.sessions.map(decorateEntry),
@@ -1422,6 +1455,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           pinned: page.pinned.map(decorate),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           sessions: page.sessions.map(decorate),
@@ -1580,10 +1616,45 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
   });
 
+  // Server-to-server companion to the event read, never a browser route.
+  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-event-bindings", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const auth = await requireAccessGrantAuthorization(c, deps, workspaceId, "sessions:read");
+    if (!isToolPresentationRead(c, auth)) throw new HTTPException(404, { message: "Not found" });
+    const input = parseRequestBody(
+      z
+        .object({
+          eventIds: z.array(z.string().uuid()).min(1).max(64),
+          connections: z
+            .array(
+              z
+                .object({ serverId: z.string().min(1).max(256), connectionId: z.string().uuid() })
+                .strict(),
+            )
+            .min(1)
+            .max(128),
+        })
+        .strict(),
+      await c.req.json().catch(() => null),
+      { status: 400, message: "Invalid event selection" },
+    );
+    c.header("Cache-Control", "private, no-store");
+    return c.json(
+      await getSessionToolEventBindings(db, {
+        ...input,
+        accountId: auth.grant.accountId,
+        workspaceId,
+        sessionId: c.req.param("sessionId"),
+      }),
+    );
+  });
+
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-reviews/:approvalId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const auth = await requireAccessGrantAuthorization(c, deps, workspaceId, "sessions:read");
+    const { grant } = auth;
     const input = {
+      expectedTurnId: presentationReviewTurnId(c, auth),
       accountId: grant.accountId,
       workspaceId,
       sessionId: c.req.param("sessionId"),
@@ -1730,6 +1801,53 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         sessionId,
       }),
     );
+  });
+
+  // The chat's Details panel: a cheap summary from stored data, no model calls.
+  app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/details", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const sessionId = c.req.param("sessionId");
+    if (!z.string().uuid().safeParse(sessionId).success) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    const session = await getSessionForSubject(
+      db,
+      workspaceId,
+      sessionId,
+      grant.subjectId,
+      relatedSessionAccessFor(c),
+      "omit",
+    );
+    if (!session) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    c.header("Cache-Control", "private, no-store");
+    const input = {
+      accountId: grant.accountId,
+      workspaceId,
+      subjectId: grant.subjectId,
+      session,
+    };
+    const cacheKey = sessionDetailsCache.key(input);
+    const cached = sessionDetailsCache.get(cacheKey);
+    if (cached) return c.json(cached);
+    let complete = true;
+    const details = await readSessionDetails(deps, input, (part, error) => {
+      complete = false;
+      deps.observability?.warn("session details part unavailable", {
+        part,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    // A part that failed, or a context whose summary has not landed yet, is
+    // retried soon, without every panel open rerunning all parts.
+    sessionDetailsCache.set(
+      cacheKey,
+      details,
+      complete && !sessionDetailsContextUnpaired(details) ? undefined : PARTIAL_DETAILS_TTL_MS,
+    );
+    return c.json(details);
   });
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/background-commands", async (c) => {
@@ -2608,8 +2726,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
       const grant = authorization.grant;
       await requireAiProcessingConsent(c, deps);
-      const beforeCommit = externalContinuationCommitAuthorizer(authorization);
-      const captureLinked = prepareExternalLinkTurnAdmission(authorization);
+      // Sync only reads membership. Use the shared fence throughout, including
+      // linked delegation: a provisioning read would lock the member row before
+      // the session, while a personal machine claim checks it after the session.
+      const membership = { membershipFence: "shared" } as const;
+      const beforeCommit = externalContinuationCommitAuthorizer(authorization, membership);
+      const captureLinked = prepareExternalLinkTurnAdmission(authorization, membership);
       if (
         !z.string().uuid().safeParse(sessionId).success ||
         !z.string().uuid().safeParse(realtimeId).success
@@ -2652,7 +2774,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           undefined,
           // External reauthorization takes the organization-membership lock,
           // which precedes the tenancy fence and the canonical session prefix.
-          Boolean(beforeCommit),
+          beforeCommit ? membership.membershipFence : false,
         );
         await publishRealtimeMutation(grant.accountId, workspaceId, sessionId, result);
         c.header("cache-control", "private, no-store");
@@ -3679,7 +3801,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
                 payload.capabilityId,
               )
             : plugin
-              ? marketplacePluginCapabilityItem(db, workspaceId, payload.capabilityId)
+              ? marketplacePluginCapabilityItem(db, workspaceId, payload.capabilityId, settings)
               : buildCapabilityCatalog({
                   db,
                   workspaceId,
@@ -4512,33 +4634,35 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           mode === "monitoring" ? 40 : 500,
         );
     const dbPayloadMode = resultMode === "compact" ? ("full" as const) : payloadMode;
-    const dbPage = await listSessionEventPage(db, workspaceId, sessionId, {
-      after,
-      ...(before !== undefined ? { before } : {}),
-      limit,
-      direction,
-      payloadMode: dbPayloadMode,
-      includeTypes,
-      excludeTypes,
-      includeClasses: latestClass ? [latestClass] : includeClasses,
-      excludeClasses,
-      ...(retainPresentedToolCalls && !latestClass ? { retainPresentedToolCalls: true } : {}),
-      ...(toolOutputPreview && !latestClass ? { toolOutputPreview: true } : {}),
-      ...(mode === "monitoring" ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES } : {}),
-      ...(latestClass ? { authoritativeLatest: true } : {}),
-    });
     const retainsPresented =
       retainPresentedToolCalls &&
       !latestClass &&
       !!excludeTypes?.includes("agent.toolCall.created");
     // A conversation read that also excludes turn bookkeeping keeps the rows
     // its startup phases draw and those of turns without other steps.
-    const bookkeeping =
+    const keepsBookkeeping =
       retainsPresented &&
       !includeTypes?.length &&
       !includeClasses?.length &&
       !excludeClasses?.length &&
-      SESSION_EVENT_BOOKKEEPING_STEP_TYPES.every((type) => excludeTypes!.includes(type))
+      SESSION_EVENT_BOOKKEEPING_STEP_TYPES.every((type) => excludeTypes!.includes(type));
+    const readPage = async () => {
+      const dbPage = await listSessionEventPage(db, workspaceId, sessionId, {
+        after,
+        ...(before !== undefined ? { before } : {}),
+        limit,
+        direction,
+        payloadMode: dbPayloadMode,
+        includeTypes,
+        excludeTypes,
+        includeClasses: latestClass ? [latestClass] : includeClasses,
+        excludeClasses,
+        ...(retainPresentedToolCalls && !latestClass ? { retainPresentedToolCalls: true } : {}),
+        ...(toolOutputPreview && !latestClass ? { toolOutputPreview: true } : {}),
+        ...(mode === "monitoring" ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES } : {}),
+        ...(latestClass ? { authoritativeLatest: true } : {}),
+      });
+      const bookkeeping = keepsBookkeeping
         ? await conversationBookkeeping(db, workspaceId, sessionId, dbPage, {
             after,
             before,
@@ -4546,6 +4670,23 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             payloadMode: dbPayloadMode,
           })
         : [];
+      return { dbPage, bookkeeping };
+    };
+    // Once the caller has gone, nobody reads this page: cancel its PostgreSQL
+    // statements (the driver joins the protocol cancel before the connection
+    // returns to the pool) and answer 499 with an empty body, as the session
+    // list does for a superseded request.
+    const signal = c.req.raw.signal;
+    let read: Awaited<ReturnType<typeof readPage>>;
+    try {
+      signal.throwIfAborted();
+      read = await withDatabaseQueryCancellation(db, signal, readPage);
+    } catch (error) {
+      if (signal.aborted) return new Response(null, { status: 499 });
+      throw error;
+    }
+    if (signal.aborted) return new Response(null, { status: 499 });
+    const { dbPage, bookkeeping } = read;
     const events =
       bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
     if (resultMode === "compact") {
@@ -5143,6 +5284,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         }),
       );
     } catch (error) {
+      // Core re-checks Steer authority for `steer` and `steer_or_send`; a
+      // refusal reads as "session not found", like the HTTP gate's.
+      if (
+        error instanceof SessionAuthorizationDeniedError ||
+        error instanceof SessionAuthorizationUnavailableError
+      ) {
+        throw sessionAuthorizationHttpError(error);
+      }
       return commandConflictResponse(c, error);
     }
     recordAcceptedApiAdmission(deps.observability, result);
@@ -5514,10 +5663,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
     assertOwnershipEnabled();
     const sessionId = c.req.param("sessionId");
-    const session = await getSession(db, workspaceId, sessionId);
-    if (!session) {
+    const storedSession = await getSession(db, workspaceId, sessionId);
+    if (!storedSession) {
       throw new HTTPException(404, { message: "session not found" });
     }
+    // A session stored on a removed backend (OpenSandbox) reports the backend
+    // it runs on now.
+    const session = withCurrentSandboxBackend(settings, storedSession);
     // Capability truth follows the ACTIVE placement, not the session's managed
     // home lease. A connected machine has no Modal group lease; treating that
     // absence as `cold` makes the client suppress the very viewer attach that
@@ -6126,7 +6278,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       grant,
       accountId: grant.accountId,
       workspaceId,
-      session,
+      // A session stored on a removed backend (OpenSandbox) is served on the
+      // backend it runs on now.
+      session: withCurrentSandboxBackend(settings, session),
       subjectId: grant.subjectId,
       waitSignal: c.req.raw.signal,
       operation,
@@ -6793,6 +6947,7 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/lineage" && verb === "GET") return "session.lineage.read";
   if (suffix === "/background-commands" && verb === "GET") return "session.read";
   if (suffix === "/model-context" && verb === "GET") return "session.read";
+  if (suffix === "/details" && verb === "GET") return "session.read";
   if (suffix === "/configuration" && verb === "GET") return "session.tool_policy.write";
   if (/^\/tool-reviews\/[^/]+(?:\/details)?$/.test(suffix) && verb === "GET") return "session.read";
   if (suffix === "/codex-accounts" && verb === "GET") return "session.read";
@@ -6855,6 +7010,7 @@ export function sessionAuthorizationOperationForHttp(
     return verb === "POST" ? "session.context.write" : null;
   }
   if (suffix === "/events/stream" && verb === "GET") return "session.stream.read";
+  if (suffix === "/tool-event-bindings" && verb === "POST") return "session.events.read";
   if (/^\/events\/[^/]+\/message-preview$/.test(suffix) && verb === "GET")
     return "session.events.read";
   if (suffix === "/events") {
@@ -6876,7 +7032,10 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/control" && verb === "POST") return "session.control";
   if (suffix === "/retry" && verb === "POST") return "session.control";
   if (suffix === "/sandbox-recovery" && ["GET", "POST"].includes(verb)) return "session.control";
-  if (suffix === "/steer" && verb === "POST") return "session.steer";
+  // Same gate as POST /events: `add_or_send` needs only what a Send needs.
+  // `steer` and `steer_or_send` are re-authorized as `session.steer` inside
+  // acceptSessionUserMessageWithOutcome after the body is parsed.
+  if (suffix === "/steer" && verb === "POST") return "session.append";
   if (suffix === "/human-input-requests" && verb === "GET") {
     return "session.human_input.read";
   }
@@ -7101,6 +7260,8 @@ export function sessionListQuery(
   originSiteId: string | undefined;
   siteAccessId: string | undefined;
   siteConversations: "include" | "group" | undefined;
+  scheduledRuns: "group" | undefined;
+  scheduledTaskId: string | undefined;
   limit: string | undefined;
   parentSessionId: string | null | undefined;
   cursor: ReturnType<typeof decodeSessionListCursor> | undefined;
@@ -7210,6 +7371,18 @@ export function sessionListQuery(
     throw new HTTPException(400, { message: 'needsYouOnly requires view="page"' });
   if (mineOnly && !allowCursor)
     throw new HTTPException(400, { message: 'mineOnly requires view="page"' });
+  // Folding is a page shape: only a page can say it folded (its receipt).
+  if (query.scheduledRuns !== undefined && query.scheduledRuns !== "group")
+    throw new HTTPException(400, { message: 'scheduledRuns must be "group"' });
+  const scheduledRuns = query.scheduledRuns === "group" ? ("group" as const) : undefined;
+  if (scheduledRuns && !allowCursor)
+    throw new HTTPException(400, { message: 'scheduledRuns requires view="page"' });
+  const scheduledTaskId = query.scheduledTaskId;
+  // Only a page echoes the filter, which tells a caller it was applied.
+  if (scheduledTaskId !== undefined && !allowCursor)
+    throw new HTTPException(400, { message: 'scheduledTaskId requires view="page"' });
+  if (scheduledTaskId !== undefined && !z.string().uuid().safeParse(scheduledTaskId).success)
+    throw new HTTPException(400, { message: "scheduledTaskId must be an automation id" });
   if (pinsOnly && !includePinned) {
     throw new HTTPException(400, { message: "pinsOnly requires includePinned" });
   }
@@ -7340,7 +7513,8 @@ export function sessionListQuery(
     updatedBefore !== undefined ||
     createdFrom !== undefined ||
     createdBefore !== undefined ||
-    scopeSubjectId !== undefined;
+    scopeSubjectId !== undefined ||
+    scheduledTaskId !== undefined;
   if (pinsOnly && !allowCursor) {
     throw new HTTPException(400, { message: 'pinsOnly requires view="page"' });
   }
@@ -7357,6 +7531,8 @@ export function sessionListQuery(
     originSiteId,
     siteAccessId,
     siteConversations,
+    scheduledRuns,
+    scheduledTaskId,
     parentSessionId:
       parentSessionId === undefined
         ? undefined
@@ -8044,6 +8220,21 @@ export function commandConflictResponse(c: Context, error: unknown): Response {
     return c.json({ code: error.code, message: error.message }, 403);
   }
   throw error;
+}
+
+function isToolPresentationRead(c: Context, auth: AccessGrantAuthorization): boolean {
+  return !!externalActorContinuationForAuthorization(auth) && !hidesCreditUsage(c, auth.grant);
+}
+
+// Only the embedding server ties a saved review to a matched event. Ordinary
+// browser and agent reads keep looking up a review by its approval id alone.
+function presentationReviewTurnId(c: Context, auth: AccessGrantAuthorization) {
+  if (!isToolPresentationRead(c, auth)) return undefined;
+  return parseRequestQuery(
+    z.object({ expectedTurnId: z.string().uuid().optional() }),
+    c.req.query(),
+    { status: 400, message: "Invalid review request" },
+  ).expectedTurnId;
 }
 
 function compactSessionResponse(c: Context): boolean {

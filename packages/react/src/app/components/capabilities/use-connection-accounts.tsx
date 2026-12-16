@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatClient } from "@opengeni/sdk";
+import { isMaintenanceError, type ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import type { CapabilityCatalogItem, ChatSession as Session } from "@opengeni/sdk";
 import type { McpConnectionAccountSelection } from "@opengeni/sdk";
@@ -106,6 +106,8 @@ export function useConnectionAccounts(
     accessDenied: boolean;
     /** The inventory read kept failing because Opengeni was briefly unreachable. */
     unavailable: boolean;
+    /** That failure was the maintenance marker: Opengeni is updating. */
+    maintenance: boolean;
   } | null>(null);
   const request = useRef(0);
   /** When the last inventory read started, for re-reading a stale one on return. */
@@ -159,6 +161,7 @@ export function useConnectionAccounts(
             error: null,
             accessDenied: false,
             unavailable: false,
+            maintenance: false,
           });
           return groups;
         }
@@ -175,6 +178,7 @@ export function useConnectionAccounts(
               : `Couldn't check connected accounts. ${userErrorText(failure)}`,
             accessDenied,
             unavailable: !accessDenied && isTransientServiceFailure(failure),
+            maintenance: !accessDenied && isMaintenanceError(failure),
           });
         }
         return null;
@@ -302,6 +306,10 @@ export function useConnectionAccounts(
     ),
     /** Opengeni was briefly unreachable; `error` is set and Send stays blocked until it returns. */
     unavailable: Boolean(hasNative && canReadConnections === true && unavailable),
+    /** That outage is a signalled update (the maintenance marker). */
+    maintenance: Boolean(
+      hasNative && canReadConnections === true && unavailable && result?.maintenance,
+    ),
     loading: hasNative && canReadConnections !== false && !matches,
     refresh: async (quietRetries?: boolean): Promise<void> => {
       await refresh(quietRetries);

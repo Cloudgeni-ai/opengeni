@@ -2610,6 +2610,36 @@ describe("core Codex failure settlement", () => {
     });
     expect(String(settled.events[0]!.payload.error)).not.toContain("sign-in");
   });
+
+  test("a sibling turn's health quarantine met before dispatch re-places the same turn without a refusal or a count", async () => {
+    const count = spy(db, "countSubscriptionCoreCodexTurnRefusals");
+    const refusal = spy(db, "recordSubscriptionCoreCodexTurnFailure");
+    const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const { deps, settle } = failureDeps(
+      new Error("request fenced", { cause: new db.SubscriptionCoreCodexSourceUnavailableError() }),
+      core,
+    );
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "recovering" });
+    expect(recovery).toHaveBeenCalledWith(
+      {},
+      "workspace-1",
+      expect.objectContaining({
+        reason: "codex_credential_failover",
+        detail: {
+          provider: "codex-subscription",
+          credentialId: "connection-core",
+          failureKind: "source_unavailable",
+        },
+      }),
+    );
+    expect(count).not.toHaveBeenCalled();
+    expect(refusal).not.toHaveBeenCalled();
+    expect(settle).not.toHaveBeenCalled();
+  });
 });
 
 describe("core Codex lease-busy chain", () => {

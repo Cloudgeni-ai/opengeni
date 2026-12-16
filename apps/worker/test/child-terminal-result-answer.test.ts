@@ -7,7 +7,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   getOrCreateSessionSystemUpdateOutbox,
   getSessionHistoryItems,
   getSessionSystemUpdateOutboxByDedupeKey,
@@ -18,6 +17,7 @@ import {
   setSessionGoalStatusWithEvent,
   settleSessionIdleWithParentOutbox,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import type { EventBus } from "@opengeni/events";
 import { notifyParentOfChildIdle, type NotifyServices } from "../src/activities/parent-wake";
 
@@ -146,7 +146,7 @@ async function settleTurn(
 
 /** A new message to an idle session, claimed as its next turn. */
 async function nextTurn(grant: Grant, started: Started, prompt: string): Promise<Started> {
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
     sessionId: started.session.id,

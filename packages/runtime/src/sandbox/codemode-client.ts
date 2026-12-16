@@ -121,6 +121,56 @@ function quote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+const CLIENT_FILE_NAMES = ["ogtool", "client.mjs", "package.json"] as const;
+
+/**
+ * The warm-box check as one POSIX shell program: it succeeds only when the
+ * Node check below would. Node must start, the directory and files must not be
+ * links, ogtool must be executable, and each file must hash to the release
+ * bytes. Hashing three files with sha256sum, shasum or openssl takes a few
+ * milliseconds; starting Node to read and hash the same bytes in JavaScript
+ * took a few hundred, before every first sandbox command of a turn. A box
+ * without any of those tools runs the Node check itself.
+ */
+function warmClientCheck(client: ManagedCodemodeClient, directory: string, verify: string) {
+  const nodeCheck = `node -e ${quote(verify)} 2>/dev/null`;
+  // The Node check reads each file as UTF-8 text. Only bytes that read back as
+  // exactly the release text pass it, so the shell compares those bytes.
+  const sums = CLIENT_FILE_NAMES.map((name) => {
+    const text = client.files[name];
+    const bytes = Buffer.from(text, "utf8");
+    return bytes.toString("utf8") === text
+      ? createHash("sha256").update(bytes).digest("hex")
+      : null;
+  });
+  if (sums.some((sum) => sum === null)) return nodeCheck;
+  return [
+    "(",
+    `root=${quote(directory)}`,
+    "if command -v sha256sum >/dev/null 2>&1; then hasher=sha256sum",
+    "elif command -v shasum >/dev/null 2>&1; then hasher=shasum",
+    "elif command -v openssl >/dev/null 2>&1; then hasher=openssl",
+    `else ${nodeCheck}; exit $?`,
+    "fi",
+    // Read from stdin: sha256sum escapes unusual file names in its output.
+    "matches() {",
+    '  [ -f "$1" ] && [ ! -L "$1" ] || return 1',
+    '  case "$hasher" in',
+    '    sha256sum) got="$(sha256sum < "$1" 2>/dev/null)" || return 1 ;;',
+    '    shasum) got="$(shasum -a 256 < "$1" 2>/dev/null)" || return 1 ;;',
+    '    openssl) got="$(openssl dgst -sha256 < "$1" 2>/dev/null)" || return 1; got="${got##* }" ;;',
+    "  esac",
+    '  got="${got%% *}"',
+    '  [ -n "$got" ] && [ "$got" = "$2" ]',
+    "}",
+    "node --version >/dev/null 2>&1 || exit 1",
+    '[ -d "$root" ] && [ ! -L "$root" ] || exit 1',
+    ...CLIENT_FILE_NAMES.map((name, index) => `matches "$root/${name}" ${sums[index]} || exit 1`),
+    '[ -x "$root/ogtool" ]',
+    ")",
+  ].join("\n");
+}
+
 /** Immutable per-release paths permit old/new workers to share a warm box. */
 export async function installManagedCodemodeClient(
   session: SandboxSessionLike,
@@ -161,6 +211,7 @@ for (const name of ['package.json', 'ogtool', 'client.mjs']) {
   fs.renameSync(tmp, root + '/' + name);
 }
 `;
+  const warm = warmClientCheck(client, directory, verify);
   if (download) {
     // One command whether the box is warm or fresh: verify, otherwise fetch the
     // digest-addressed bytes, install, and verify. Any failure (storage,
@@ -168,7 +219,7 @@ for (const name of ['package.json', 'ogtool', 'client.mjs']) {
     // A subshell scopes `exit` and the cleanup trap to this program.
     const fetchInstall = [
       "(",
-      `if node -e ${quote(verify)} 2>/dev/null; then exit 0; fi`,
+      `if ${warm}; then exit 0; fi`,
       'stage="$(mktemp "${TMPDIR:-/tmp}/opengeni-codemode-client.XXXXXX")" || exit 1',
       "trap 'rm -f -- \"$stage\"' EXIT",
       `curl --fail --location --silent --show-error --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 --output "$stage" ${quote(download.url)} || exit 1`,
@@ -184,7 +235,7 @@ for (const name of ['package.json', 'ogtool', 'client.mjs']) {
     console.warn("Managed Codemode client download failed; staging the release bytes instead", {
       digest,
     });
-  } else if (sandboxCommandExitCode(await run(`node -e ${quote(verify)} 2>/dev/null`)) === 0) {
+  } else if (sandboxCommandExitCode(await run(warm)) === 0) {
     return;
   }
   const editor = session.createEditor?.(runAs);

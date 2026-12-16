@@ -73,35 +73,35 @@ impl Op {
                 ..Default::default()
             }))),
             Op::ExecEcho => PreparedOp::Exec {
-                request: v1::ExecRequest {
+                request: Box::new(v1::ExecRequest {
                     command: vec!["echo hx".to_string()],
                     shell: true,
                     ..Default::default()
-                },
+                }),
                 deadline_after_ms: 0,
             },
             Op::ExecSleep { secs, timeout_ms } => PreparedOp::Exec {
-                request: v1::ExecRequest {
+                request: Box::new(v1::ExecRequest {
                     command: vec!["sleep".to_string(), secs],
                     shell: false,
                     ..Default::default()
-                },
+                }),
                 deadline_after_ms: timeout_ms,
             },
             Op::ExecGen { bytes } => PreparedOp::Exec {
-                request: v1::ExecRequest {
+                request: Box::new(v1::ExecRequest {
                     command: vec![format!("head -c {bytes} /dev/zero | tr '\\0' 'a'")],
                     shell: true,
                     ..Default::default()
-                },
+                }),
                 deadline_after_ms: 0,
             },
             Op::ExecMarker { secs, marker_path } => PreparedOp::Exec {
-                request: v1::ExecRequest {
+                request: Box::new(v1::ExecRequest {
                     command: vec![format!("sleep {secs}; echo done > {marker_path}")],
                     shell: true,
                     ..Default::default()
-                },
+                }),
                 deadline_after_ms: 0,
             },
             Op::FsStat { path } => {
@@ -142,7 +142,7 @@ impl Op {
 enum PreparedOp {
     Control(Box<ReqOp>),
     Exec {
-        request: v1::ExecRequest,
+        request: Box<v1::ExecRequest>,
         deadline_after_ms: u32,
     },
 }
@@ -248,7 +248,7 @@ impl Driver {
         } = prepared
         {
             return self
-                .execute_streamed_exec(subject, label, request, deadline_after_ms, timeout)
+                .execute_streamed_exec(subject, label, *request, deadline_after_ms, timeout)
                 .await;
         }
         let PreparedOp::Control(op) = prepared else {

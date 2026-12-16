@@ -78,14 +78,16 @@ test("a failed attempt at a release newer than the target no longer reads as a f
 });
 
 test("whole-app update bootstrap gate admits fixed Mac builds and preserves other platforms", () => {
+  const blocked = (os: "macos" | "windows" | "linux", agentVersion: string | null) =>
+    machineUpdateBlockedReason({ os, agentVersion, agentCapabilities: {} });
   for (const version of [null, "development", "0.1.27", "0.1.28", "0.1.29-beta.1"]) {
-    expect(machineUpdateBlockedReason("macos", version)).toContain("official Mac installer");
+    expect(blocked("macos", version)).toContain("official Mac installer");
   }
   for (const version of ["0.1.29", "0.1.30", "0.2.0", "1.0.0"]) {
-    expect(machineUpdateBlockedReason("macos", version)).toBeNull();
+    expect(blocked("macos", version)).toBeNull();
   }
-  expect(machineUpdateBlockedReason("linux", "0.1.27")).toBeNull();
-  expect(machineUpdateBlockedReason("windows", "0.1.27")).toBeNull();
+  expect(blocked("linux", "0.1.27")).toBeNull();
+  expect(blocked("windows", "0.1.27")).toBeNull();
 });
 
 // Track started ingestion consumers so afterEach can unsubscribe them (each test
@@ -1663,49 +1665,55 @@ describe("Connected Machine signed self-update orchestration", () => {
     90_000,
   );
 
-  test("rejects a legacy Mac updater before reservation or RPC dispatch", async () => {
-    if (!available) return;
-    const { accountId, workspaceId, enrollment } = await seed({ os: "macos" });
-    await handleHelloPayload(
-      db,
-      undefined,
-      Hello.encode(
-        Hello.fromPartial({
-          agentId: enrollment.id,
+  test.each(["macos", "windows"] as const)(
+    "rejects a legacy Mac updater or packaged Windows agent before reservation or RPC dispatch (%s)",
+    async (os) => {
+      if (!available) return;
+      const { accountId, workspaceId, enrollment } = await seed({ os });
+      await handleHelloPayload(
+        db,
+        undefined,
+        Hello.encode(
+          Hello.fromPartial({
+            agentId: enrollment.id,
+            workspaceId,
+            agentVersion: "0.1.28",
+            ...(os === "windows" ? { capabilities: { appManagedUpdate: true } } : {}),
+            binarySha256: "ab".repeat(32),
+            updateChannel: "stable",
+          }),
+        ).finish(),
+        `agent.${workspaceId}.${enrollment.id}.connection.${CONNECTION_INSTANCE_ID}.hello`,
+      );
+      const requests: ControlRequest[] = [];
+      const app = appFor(
+        busWithAgent({
           workspaceId,
-          agentVersion: "0.1.28",
-          binarySha256: "ab".repeat(32),
-          updateChannel: "stable",
+          agentId: enrollment.id,
+          online: true,
+          onRequest: (request) => requests.push(request),
         }),
-      ).finish(),
-      `agent.${workspaceId}.${enrollment.id}.connection.${CONNECTION_INSTANCE_ID}.hello`,
-    );
-    const requests: ControlRequest[] = [];
-    const app = appFor(
-      busWithAgent({
-        workspaceId,
-        agentId: enrollment.id,
-        online: true,
-        onRequest: (request) => requests.push(request),
-      }),
-      {
-        settings: { ...settings, agentStableVersion: "0.1.29" },
-      },
-    );
-    const response = await app.request(
-      `/v1/workspaces/${workspaceId}/machines/${enrollment.id}/update`,
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${await bearer(accountId, workspaceId, ["enrollments:manage"])}`,
+        {
+          settings: { ...settings, agentStableVersion: "0.1.29" },
         },
-      },
-    );
-    expect(response.status).toBe(422);
-    expect(await response.text()).toContain("official Mac installer");
-    expect(requests).toHaveLength(0);
-    expect((await getEnrollment(db, workspaceId, enrollment.id))?.agentUpdate).toBeNull();
-  });
+      );
+      const response = await app.request(
+        `/v1/workspaces/${workspaceId}/machines/${enrollment.id}/update`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${await bearer(accountId, workspaceId, ["enrollments:manage"])}`,
+          },
+        },
+      );
+      expect(response.status).toBe(422);
+      expect(await response.text()).toContain(
+        os === "windows" ? "Windows app" : "official Mac installer",
+      );
+      expect(requests).toHaveLength(0);
+      expect((await getEnrollment(db, workspaceId, enrollment.id))?.agentUpdate).toBeNull();
+    },
+  );
 
   test("dispatches to the exact process and completes only after the matching successor Hello", async () => {
     if (!available) return;
@@ -2493,6 +2501,72 @@ describe("Connected Machine signed self-update orchestration", () => {
       "the next promotion's request",
     );
     expect(old.updateRequests()).toHaveLength(2);
+  }, 90_000);
+
+  test("a compute sandbox's heartbeat short of disk asks for a longer disk; a machine's never does", async () => {
+    if (!available) return;
+    const { accountId, workspaceId, session, enrollment: machine } = await seed();
+    const agentId = crypto.randomUUID();
+    await createSandboxEnrollment(db, {
+      accountId,
+      workspaceId,
+      sandboxGroupId: session.sandboxGroupId,
+      enrollmentId: agentId,
+      hasDisplay: false,
+      workspaceRoot: "/workspace",
+    });
+    await claimConnection(workspaceId, agentId);
+    const considered: Array<{ id: string; kind: string | undefined; free: string }> = [];
+    const diskGrowth = {
+      consider: (
+        enrollment: { id: string; kind?: string | undefined },
+        heartbeat: { capacity?: { diskFreeBytes: string | number } | undefined },
+      ) => {
+        considered.push({
+          id: enrollment.id,
+          kind: enrollment.kind,
+          free: String(heartbeat.capacity?.diskFreeBytes),
+        });
+        throw new Error("a broken growth never fails ingestion");
+      },
+      whenIdle: async () => {},
+    };
+    const heartbeat = (id: string) =>
+      handleAgentEventPayload(
+        db,
+        undefined,
+        AgentEvent.encode(
+          AgentEvent.fromPartial({
+            agentId: id,
+            event: {
+              $case: "heartbeat",
+              heartbeat: {
+                metrics: {
+                  sampledAtMs: String(Date.now()),
+                  diskUsedBytes: String(7 * 1024 ** 3),
+                  diskTotalBytes: String(8 * 1024 ** 3),
+                },
+                capacity: { diskFreeBytes: String(1024 ** 3) },
+              },
+            },
+          }),
+        ).finish(),
+        `agent.${workspaceId}.${id}.connection.${CONNECTION_INSTANCE_ID}.events`,
+        undefined,
+        null,
+        undefined,
+        undefined,
+        diskGrowth,
+      );
+    await heartbeat(agentId);
+    await heartbeat(machine.id);
+    expect(considered).toEqual([{ id: agentId, kind: "sandbox", free: String(1024 ** 3) }]);
+    // The heartbeat itself was still ingested.
+    const [latest] = await admin<Array<{ enrollmentId: string }>>`
+      select enrollment_id as "enrollmentId" from machine_metrics_latest
+      where enrollment_id = ${agentId}
+    `;
+    expect(latest?.enrollmentId).toBe(agentId);
   }, 90_000);
 
   test("a machine whose agent is already installing another update is postponed, not failed", async () => {

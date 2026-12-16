@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { mountWithRealScheduling, registerDom } from "./render-hook";
+import { SERVICE_MARKS } from "../src/service-marks";
 
 registerDom();
 const { SessionIntegrationCapabilityCard } =
@@ -299,9 +300,8 @@ test("a SharePoint setup card shows the SharePoint mark and name, not a letter",
       returnUrl="https://app.example.com/chat"
     />,
   );
-  expect(html).toMatch(
-    /class="og-session-capability-logo"[^>]*><img [^>]*src="[^"]*sharepoint[^"]*"/,
-  );
+  const logo = html.match(/class="og-session-capability-logo"[^>]*><img [^>]*src="([^"]*)"/);
+  expect(logo?.[1]).toBe(SERVICE_MARKS.sharepoint);
   expect(html).toContain("Connect SharePoint");
 });
 

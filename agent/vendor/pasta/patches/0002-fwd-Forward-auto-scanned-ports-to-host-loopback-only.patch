@@ -1,0 +1,398 @@
+From a71fadb54768e14af2c3c842f3f60a406bbcddd9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?J=C3=B8rgen=20Sandhaug?=
+ <55702375+jorgensandhaug@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 11:11:32 +0000
+Subject: [PATCH 2/3] fwd: Forward auto-scanned ports to host loopback only on
+ its families
+
+With automatic forwarding from the namespace (-T auto, or a range with
+auto), a port that the host listens on is forwarded by a dual-stack
+listener in the namespace, whatever addresses the host listener is bound
+to. Spliced connections keep their loopback address, and with it their
+address family, so a connection on the family the host doesn't listen
+on is accepted in the namespace, fails to connect on the host, and is
+reset.
+
+That breaks "localhost" for any server listening on one family only:
+a client resolving localhost to ::1 and 127.0.0.1 gets its first
+connection accepted and reset, instead of refused, so it never falls
+back to the address that works. Development servers listening only on
+::1 or only on 127.0.0.1 are common.
+
+Record, while scanning, which ports have a listener reachable at the
+IPv4 and at the IPv6 loopback address (a listener on :: counts for
+both, as it's dual-stack by default), and listen in the namespace on
+exactly those families, for forwarding rules without a specific
+address. A port whose host listeners change families is listened on
+again, and a port listened on at non-loopback addresses only isn't
+forwarded at all, as spliced connections can't reach it.
+---
+ fwd.c | 199 +++++++++++++++++++++++++++++++++++++++++++++++++++-------
+ fwd.h |  10 +++
+ 2 files changed, 188 insertions(+), 21 deletions(-)
+
+diff --git a/fwd.c b/fwd.c
+index b2dc074..0db16ec 100644
+--- a/fwd.c
++++ b/fwd.c
+@@ -393,24 +393,50 @@ const struct fwd_rule *fwd_rule_search(const struct fwd_table *fwd,
+ 	return NULL;
+ }
+ 
++/**
++ * sock_loopback_families() - Loopback families a listening socket takes
++ * @fd:		Listening socket bound to a wildcard address
++ *
++ * Return: FWD_LOOPBACK4 and FWD_LOOPBACK6 flags, 0 if it can't be told
++ */
++static unsigned sock_loopback_families(int fd)
++{
++	union sockaddr_inany sa;
++	socklen_t sl = sizeof(sa);
++	int v6only = 0;
++	socklen_t ol = sizeof(v6only);
++
++	if (getsockname(fd, &sa.sa, &sl))
++		return 0;
++	if (sa.sa_family == AF_INET)
++		return FWD_LOOPBACK4;
++	if (sa.sa_family != AF_INET6)
++		return 0;
++	if (getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &ol))
++		return 0;
++	return v6only ? FWD_LOOPBACK6 : FWD_LOOPBACK4 | FWD_LOOPBACK6;
++}
++
+ /** fwd_sync_one() - Create or remove listening sockets for a forward entry
+  * @c:		Execution context
+  * @pif:	Interface to create listening sockets for
+  * @idx:	Rule index
+- * @tcp:	Bitmap of TCP ports to listen for on FWD_SCAN entries
+- * @udp:	Bitmap of UDP ports to listen for on FWD_SCAN entries
++ * @tcp:	Scanning state with TCP ports to listen for on FWD_SCAN entries
++ * @udp:	Scanning state with UDP ports to listen for on FWD_SCAN entries
+  *
+  * Return: 0 on success, -1 on failure
+  */
+ static int fwd_sync_one(const struct ctx *c, uint8_t pif, unsigned idx,
+-			const uint8_t *tcp, const uint8_t *udp)
++			const struct fwd_scan *tcp, const struct fwd_scan *udp)
+ {
+ 	const struct fwd_rule *rule = &c->fwd[pif]->rules[idx];
+ 	const union inany_addr *addr = fwd_rule_addr(rule);
+ 	int *socks = c->fwd[pif]->rulesocks[idx];
++	const struct fwd_scan *scan = NULL;
+ 	const char *ifname = rule->ifname;
+ 	const uint8_t *map = NULL;
+ 	bool bound_one = false;
++	bool by_family;
+ 	unsigned port;
+ 
+ 	assert(pif_is_socket(pif));
+@@ -420,13 +446,24 @@ static int fwd_sync_one(const struct ctx *c, uint8_t pif, unsigned idx,
+ 
+ 	if (rule->flags & FWD_SCAN) {
+ 		if (rule->proto == IPPROTO_TCP)
+-			map = tcp;
++			scan = tcp;
+ 		else if (rule->proto == IPPROTO_UDP)
+-			map = udp;
+-		assert(map);
++			scan = udp;
++		assert(scan);
++		map = scan->map;
+ 	}
+ 
++	/* Connections spliced to the host keep their loopback address, and
++	 * with it their address family. A dual-stack listener for a port the
++	 * host listens on with one family only would accept connections
++	 * that then can't be completed, and reset them: a client trying
++	 * "localhost" would never get to fall back to the other family.
++	 * Listen on exactly the families the host's loopback answers on.
++	 */
++	by_family = scan && pif == PIF_SPLICE && !addr;
++
+ 	for (port = rule->first; port <= rule->last; port++) {
++		const union inany_addr *laddr = addr;
+ 		int fd = socks[port - rule->first];
+ 
+ 		if (map && !bitmap_isset(map, port)) {
+@@ -440,12 +477,36 @@ static int fwd_sync_one(const struct ctx *c, uint8_t pif, unsigned idx,
+ 			continue;
+ 		}
+ 
++		if (by_family) {
++			unsigned want = 0;
++
++			if (bitmap_isset(scan->lo4, port))
++				want |= FWD_LOOPBACK4;
++			if (bitmap_isset(scan->lo6, port))
++				want |= FWD_LOOPBACK6;
++
++			if (fd >= 0 && sock_loopback_families(fd) != want) {
++				/* The host's families changed: listen again */
++				epoll_del(c->epollfd, fd);
++				close(fd);
++				socks[port - rule->first] = fd = -1;
++			}
++
++			if (!want) /* Not reachable from loopback at all */
++				continue;
++
++			if (want == FWD_LOOPBACK4)
++				laddr = &inany_any4;
++			else if (want == FWD_LOOPBACK6)
++				laddr = &inany_any6;
++		}
++
+ 		if (fd >= 0) /* Already listening, nothing to do */ {
+ 			bound_one = true;
+ 			continue;
+ 		}
+ 
+-		fd = pif_listen(c, rule->proto, pif, addr, ifname, port, idx);
++		fd = pif_listen(c, rule->proto, pif, laddr, ifname, port, idx);
+ 		if (fd < 0) {
+ 			char astr[INANY_ADDRSTRLEN];
+ 			int pri = LOG_WARNING;
+@@ -456,7 +517,7 @@ static int fwd_sync_one(const struct ctx *c, uint8_t pif, unsigned idx,
+ 			logmsg(true, false, pri,
+ 			       "Listen failed for %s %s port %s%s%s/%u: %s",
+ 			       pif_name(pif), ipproto_name(rule->proto),
+-			       inany_ntop(addr, astr, sizeof(astr)),
++			       inany_ntop(laddr, astr, sizeof(astr)),
+ 			       ifname ? "%" : "", ifname ? ifname : "",
+ 			       port, strerror_(-fd));
+ 
+@@ -486,14 +547,14 @@ static int fwd_sync_one(const struct ctx *c, uint8_t pif, unsigned idx,
+ 
+ /** struct fwd_listen_args - arguments for fwd_listen_init_()
+  * @c:		Execution context
+- * @tcpmap:	Bitmap of TCP ports to auto-forward
+- * @udpmap:	Bitmap of TCP ports to auto-forward
++ * @tcp:	Scanning state for TCP ports to auto-forward
++ * @udp:	Scanning state for UDP ports to auto-forward
+  * @pif:	Interface to create listening sockets for
+  * @ret:	Return code
+  */
+ struct fwd_listen_args {
+ 	const struct ctx *c;
+-	const uint8_t *tcpmap, *udpmap;
++	const struct fwd_scan *tcp, *udp;
+ 	uint8_t pif;
+ 	int ret;
+ };
+@@ -512,7 +573,7 @@ static int fwd_listen_sync_(void *arg)
+ 		ns_enter(a->c);
+ 
+ 	for (i = 0; i < a->c->fwd[a->pif]->count; i++) {
+-		a->ret = fwd_sync_one(a->c, a->pif, i, a->tcpmap, a->udpmap);
++		a->ret = fwd_sync_one(a->c, a->pif, i, a->tcp, a->udp);
+ 		if (a->ret < 0)
+ 			break;
+ 	}
+@@ -532,7 +593,7 @@ int fwd_listen_sync(const struct ctx *c, uint8_t pif,
+ 		    const struct fwd_scan *tcp, const struct fwd_scan *udp)
+ {
+ 	struct fwd_listen_args a = {
+-		.c = c, .tcpmap = tcp->map, .udpmap = udp->map, .pif = pif,
++		.c = c, .tcp = tcp, .udp = udp, .pif = pif,
+ 	};
+ 
+ 	if (pif == PIF_SPLICE)
+@@ -627,16 +688,92 @@ int fwd_listen_switch(struct ctx *c)
+ #define UDP_LISTEN	0x07
+ #define TCP_LISTEN	0x0a
+ 
++/**
++ * loopback_families4() - Loopback families an IPv4 listener takes
++ * @a4:		Address the listener is bound to
++ *
++ * Return: FWD_LOOPBACK4 if connections to the IPv4 loopback address reach
++ *         it, 0 otherwise
++ */
++static unsigned loopback_families4(const struct in_addr *a4)
++{
++	if (IN4_IS_ADDR_UNSPECIFIED(a4) || IN4_IS_ADDR_LOOPBACK(a4))
++		return FWD_LOOPBACK4;
++	return 0;
++}
++
++/**
++ * loopback_families6() - Loopback families an IPv6 listener takes
++ * @a6:		Address the listener is bound to
++ *
++ * Return: FWD_LOOPBACK6 if connections to the IPv6 loopback address reach
++ *         it, FWD_LOOPBACK4 for the IPv4 one, both for a listener on ::.
++ *         /proc doesn't show IPV6_V6ONLY, so a listener on :: is taken to
++ *         be dual-stack, which is the default.
++ */
++static unsigned loopback_families6(const struct in6_addr *a6)
++{
++	struct in_addr a4;
++
++	if (IN6_IS_ADDR_UNSPECIFIED(a6))
++		return FWD_LOOPBACK4 | FWD_LOOPBACK6;
++	if (IN6_IS_ADDR_LOOPBACK(a6))
++		return FWD_LOOPBACK6;
++	if (IN6_IS_ADDR_V4MAPPED(a6)) {
++		memcpy(&a4, &a6->s6_addr[12], sizeof(a4));
++		return loopback_families4(&a4);
++	}
++	return 0;
++}
++
++/**
++ * procfs_loopback_families() - Loopback families a /proc/net listener takes
++ * @hex:	Local address field of a /proc/net/{tcp,udp}{,6} line: each
++ *		32-bit word of the address in host byte order, as hex digits
++ *
++ * Return: FWD_LOOPBACK4 and FWD_LOOPBACK6 flags
++ */
++static unsigned procfs_loopback_families(const char *hex)
++{
++	size_t len = strlen(hex);
++	uint32_t w[4] = { 0 };
++	struct in6_addr a6;
++	struct in_addr a4;
++	unsigned i;
++
++	if (len != 8 && len != 32)
++		return 0;
++
++	for (i = 0; i < len / 8; i++) {
++		char word[9];
++
++		memcpy(word, hex + i * 8, 8);
++		word[8] = '\0';
++		w[i] = (uint32_t)strtoul(word, NULL, 16);
++	}
++
++	if (len == 8) {
++		a4.s_addr = w[0];
++		return loopback_families4(&a4);
++	}
++
++	memcpy(&a6, w, sizeof(a6));
++	return loopback_families6(&a6);
++}
++
+ /**
+  * procfs_scan_listen() - Set bits for listening TCP or UDP sockets from procfs
+  * @fd:		fd for relevant /proc/net file
+  * @lstate:	Code for listening state to scan for
+  * @map:	Bitmap where numbers of ports in listening state will be set
++ * @lo4:	Bitmap where ports reachable at the IPv4 loopback will be set
++ * @lo6:	Bitmap where ports reachable at the IPv6 loopback will be set
+  *
+  * #syscalls:pasta lseek
+  * #syscalls:pasta ppc64le:_llseek ppc64:_llseek arm:_llseek
+  */
+-static void procfs_scan_listen(int fd, unsigned int lstate, uint8_t *map)
++static void procfs_scan_listen(int fd, unsigned int lstate, uint8_t *map,
++			       uint8_t *lo4, uint8_t *lo6)
+ {
+ 	struct lineread lr;
+ 	unsigned long port;
+@@ -658,15 +795,25 @@ static void procfs_scan_listen(int fd, unsigned int lstate, uint8_t *map)
+ 	}
+ 
+ 	while (lineread_get(&lr, &line) > 0) {
++		char addr[33];
++		unsigned fam;
++
+ 		/* != 2 if conversion fails */
+ 		/* NOLINTNEXTLINE(bugprone-unchecked-string-to-number-conversion,cert-err34-c) */
+-		if (sscanf(line, "%*u: %*x:%lx %*x:%*x %x", &port, &state) != 2)
++		if (sscanf(line, "%*u: %32[0-9A-Fa-f]:%lx %*x:%*x %x",
++			   addr, &port, &state) != 3)
+ 			continue;
+ 
+ 		if (state != lstate)
+ 			continue;
+ 
+ 		bitmap_set(map, port);
++
++		fam = procfs_loopback_families(addr);
++		if (fam & FWD_LOOPBACK4)
++			bitmap_set(lo4, port);
++		if (fam & FWD_LOOPBACK6)
++			bitmap_set(lo6, port);
+ 	}
+ }
+ 
+@@ -700,8 +847,12 @@ static void fwd_scan_ports_tcp(const struct fwd_table *fwd,
+ 		return;
+ 
+ 	memset(scan->map, 0, PORT_BITMAP_SIZE);
+-	procfs_scan_listen(scan->scan4, TCP_LISTEN, scan->map);
+-	procfs_scan_listen(scan->scan6, TCP_LISTEN, scan->map);
++	memset(scan->lo4, 0, PORT_BITMAP_SIZE);
++	memset(scan->lo6, 0, PORT_BITMAP_SIZE);
++	procfs_scan_listen(scan->scan4, TCP_LISTEN, scan->map,
++			   scan->lo4, scan->lo6);
++	procfs_scan_listen(scan->scan6, TCP_LISTEN, scan->map,
++			   scan->lo4, scan->lo6);
+ 	bitmap_and_not(scan->map, PORT_BITMAP_SIZE, scan->map, exclude);
+ }
+ 
+@@ -721,16 +872,22 @@ static void fwd_scan_ports_udp(const struct fwd_table *fwd,
+ 		return;
+ 
+ 	memset(scan->map, 0, PORT_BITMAP_SIZE);
+-	procfs_scan_listen(scan->scan4, UDP_LISTEN, scan->map);
+-	procfs_scan_listen(scan->scan6, UDP_LISTEN, scan->map);
++	memset(scan->lo4, 0, PORT_BITMAP_SIZE);
++	memset(scan->lo6, 0, PORT_BITMAP_SIZE);
++	procfs_scan_listen(scan->scan4, UDP_LISTEN, scan->map,
++			   scan->lo4, scan->lo6);
++	procfs_scan_listen(scan->scan6, UDP_LISTEN, scan->map,
++			   scan->lo4, scan->lo6);
+ 
+ 	/* Also forward UDP ports with the same numbers as bound TCP ports.
+ 	 * This is useful for a handful of protocols (e.g. iperf3) where a TCP
+ 	 * control port is used to set up transfers on a corresponding UDP
+ 	 * port.
+ 	 */
+-	procfs_scan_listen(tcp_scan->scan4, TCP_LISTEN, scan->map);
+-	procfs_scan_listen(tcp_scan->scan6, TCP_LISTEN, scan->map);
++	procfs_scan_listen(tcp_scan->scan4, TCP_LISTEN, scan->map,
++			   scan->lo4, scan->lo6);
++	procfs_scan_listen(tcp_scan->scan6, TCP_LISTEN, scan->map,
++			   scan->lo4, scan->lo6);
+ 
+ 	bitmap_and_not(scan->map, PORT_BITMAP_SIZE, scan->map, exclude);
+ }
+diff --git a/fwd.h b/fwd.h
+index 1b24428..745becf 100644
+--- a/fwd.h
++++ b/fwd.h
+@@ -40,15 +40,25 @@ struct fwd_listen_ref {
+  * @scan4:	/proc/net fd to scan for IPv4 ports when in AUTO mode
+  * @scan6:	/proc/net fd to scan for IPv6 ports when in AUTO mode
+  * @map:	Bitmap describing which ports are forwarded
++ * @lo4:	Ports in @map with a listener reachable at the IPv4 loopback
++ *		address
++ * @lo6:	Ports in @map with a listener reachable at the IPv6 loopback
++ *		address
+  */
+ struct fwd_scan {
+ 	int scan4;
+ 	int scan6;
+ 	uint8_t map[PORT_BITMAP_SIZE];
++	uint8_t lo4[PORT_BITMAP_SIZE];
++	uint8_t lo6[PORT_BITMAP_SIZE];
+ };
+ 
+ #define FWD_PORT_SCAN_INTERVAL		1000	/* ms */
+ 
++/* Loopback address families a listener takes connections on */
++#define FWD_LOOPBACK4			(1U << 0)
++#define FWD_LOOPBACK6			(1U << 1)
++
+ void fwd_rule_init(struct ctx *c);
+ const struct fwd_rule *fwd_rule_search(const struct fwd_table *fwd,
+ 				       const struct flowside *ini,
+-- 
+2.47.3
+

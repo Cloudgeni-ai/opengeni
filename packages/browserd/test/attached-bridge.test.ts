@@ -63,6 +63,41 @@ describe("AttachedBrowserBridgeClient", () => {
     }
   });
 
+  test("names the holder the agent gave this process, so the agent can tell controllers apart", async () => {
+    const fixture = await bridgeFixture((socket, messages) => {
+      const request = messages.at(-1);
+      if (request?.type !== "request") return;
+      writeFrame(socket, {
+        type: "response",
+        protocolVersion: 1,
+        requestId: request.requestId,
+        deviceId: request.deviceId,
+        connectionGeneration: GENERATION,
+        ok: true,
+        payload: { attached: true },
+      });
+    });
+    const previous = process.env.OPENGENI_BROWSERD_BRIDGE_HOLDER;
+    try {
+      const client = await AttachedBrowserBridgeClient.connect({
+        deviceId: DEVICE_ID,
+        connectionGeneration: GENERATION,
+        authorityFile: fixture.authorityFile,
+      });
+      delete process.env.OPENGENI_BROWSERD_BRIDGE_HOLDER;
+      await client.request({ type: "debugger.attach", tabId: "5" });
+      expect(fixture.messages.at(-1)).not.toHaveProperty("holder");
+      process.env.OPENGENI_BROWSERD_BRIDGE_HOLDER = "holder-1";
+      await client.request({ type: "debugger.attach", tabId: "5" });
+      expect(fixture.messages.at(-1)).toMatchObject({ type: "request", holder: "holder-1" });
+      client.close();
+    } finally {
+      if (previous === undefined) delete process.env.OPENGENI_BROWSERD_BRIDGE_HOLDER;
+      else process.env.OPENGENI_BROWSERD_BRIDGE_HOLDER = previous;
+      await fixture.close();
+    }
+  });
+
   test("surfaces a bridge generation fence as retryable", async () => {
     const fixture = await bridgeFixture((socket, messages) => {
       const request = messages.find((message) => message.type === "request");

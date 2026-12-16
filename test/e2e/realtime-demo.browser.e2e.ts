@@ -250,6 +250,55 @@ describe("public realtime React demo browser acceptance", () => {
     expect(failures).toEqual([]);
     await context.close();
   }, 60_000);
+
+  test("settings-only opens the language picker by touch and keeps call actions available", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      reducedMotion: "reduce",
+    });
+    await context.addInitScript(() => {
+      localStorage.setItem(
+        "opengeni:realtime-model:11111111-2222-4333-8444-555555555555",
+        "workspace-elevenlabs/eleven_realtime_v1_max",
+      );
+    });
+    try {
+      const page = await context.newPage();
+      const failures = observePageFailures(page);
+      await page.goto(`${baseUrl}/realtime.html?mode=mock&voiceMenu=settings-only`, {
+        waitUntil: "networkidle",
+      });
+      const existing = page.locator("[data-realtime-existing-composer]");
+      const settings = existing.getByRole("button", { name: "Voice settings" });
+      const language = page.getByRole("menuitem", { name: "Language", exact: true });
+      const swedish = page.getByRole("menuitemradio", { name: "Swedish", exact: true });
+      await settings.tap();
+      await language.tap();
+      await swedish.waitFor();
+      const options = page.getByRole("group", { name: "Language" });
+      expect(
+        await options.evaluate((element) => element.getBoundingClientRect().right),
+      ).toBeLessThanOrEqual(390);
+      await capture(page, "12-settings-only-language-mobile.png");
+      await swedish.tap();
+      expect(await page.evaluate(() => localStorage.getItem("opengeni:realtime-language"))).toBe(
+        "sv",
+      );
+      await existing.getByRole("button", { name: "Start voice" }).tap();
+      await expectPhase(existing.getByTestId("realtime-primary-action"), "listening");
+      await settings.tap();
+      const menu = page.getByRole("menu", { name: "Voice settings" });
+      expect(await menu.textContent()).toContain("Listening");
+      expect(await menu.textContent()).not.toMatch(/Eleven|model|diagnostics/i);
+      await menu.getByRole("menuitem", { name: "End voice conversation" }).tap();
+      await expectLabel(existing.getByTestId("realtime-primary-action"), "Start voice");
+      expect(failures).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
 });
 
 async function openPicker(surface: Locator): Promise<void> {
@@ -292,7 +341,6 @@ async function expectPhase(button: Locator, phase: string): Promise<void> {
         expected,
       { expected: phase, testId: "realtime-primary-action" },
     );
-  expect(await button.getAttribute("data-phase")).toBe(phase);
 }
 
 async function capture(page: Page, name: string): Promise<void> {

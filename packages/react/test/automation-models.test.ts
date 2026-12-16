@@ -19,6 +19,8 @@ import {
   eventConditionsLabel,
   eventSourceAddLabel,
   eventSourceChoiceOf,
+  eventSourceChoiceSecretIsOwn,
+  eventSourceChoices,
   eventSourceKindLabel,
   eventSourceProviderDomain,
   eventSourceStatusBadge,
@@ -28,12 +30,14 @@ import {
   eventTriggersInputFrom,
   eventTriggersShortLabel,
   eventTriggerWords,
+  eventTypeLabel,
   eventTypeIssue,
   eventTypesLabel,
   hasEventTriggerIssues,
   isEventSourceChoice,
   newEventConditionDraft,
   newEventTriggerDraft,
+  pastedWebhookSecretIssue,
   pastedWebhookSetup,
   sameEventTriggers,
   validateEventTriggers,
@@ -469,6 +473,83 @@ describe("event sources", () => {
     expect(isEventSourceChoice("sentry")).toBe(true);
     expect(isEventSourceChoice("tailscale")).toBe(true);
     expect(isEventSourceChoice("zapier")).toBe(false);
+  });
+
+  test("Azure Monitor is a webhook picked by name, whose secret is the person's own", () => {
+    const azureMonitor = {
+      kind: "webhook" as const,
+      adapter: "custom" as const,
+      format: { preset: "azure-monitor" },
+    };
+    expect(isEventSourceChoice("azure-monitor")).toBe(true);
+    expect(eventSourceChoices(t).map((choice) => choice.choice)).toContain("azure-monitor");
+    expect(eventSourceChoiceOf(azureMonitor)).toBe("azure-monitor");
+    expect(eventSourceKindLabel(t, azureMonitor)).toBe("Azure Monitor webhook");
+    expect(eventSourceProviderDomain(azureMonitor)).toBe("azure.microsoft.com");
+    expect(eventSourceAddLabel(t, "azure-monitor")).toBe("Add Azure Monitor");
+    expect(eventSourceSubjectOfChoice(t, "azure-monitor")).toEqual({
+      kind: "webhook",
+      adapter: "custom",
+      format: { preset: "azure-monitor" },
+      name: "Azure Monitor",
+      mcp: null,
+    });
+    // Its event types read as words.
+    expect(eventTypeLabel(t, "Fired", azureMonitor)).toBe("Alert fired");
+    expect(eventTypeLabel(t, "Resolved", azureMonitor)).toBe("Alert resolved");
+    // An action group can't sign, so no secret is ever shown to paste back.
+    expect(eventSourceChoiceSecretIsOwn("azure-monitor")).toBe(true);
+    for (const choice of ["linear", "sentry", "tailscale", "webhook", "github"] as const) {
+      expect(eventSourceChoiceSecretIsOwn(choice)).toBe(false);
+    }
+    expect(pastedWebhookSetup(t, azureMonitor)).toEqual({
+      app: "Azure Monitor",
+      secretName: "secret",
+      urlStep:
+        "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?token= and a long random secret added at the end, and turn on the common alert schema.",
+      secretStep:
+        "Azure Monitor can't sign its deliveries, so the URL carries a secret instead. Paste the secret you added to the URL, at least 24 letters and digits.",
+      ownSecret: true,
+    });
+    expect(
+      createEventSourceRequest(t, { choice: "azure-monitor", name: "", visibility: "workspace" }),
+    ).toEqual({
+      kind: "webhook",
+      adapter: "custom",
+      name: "Azure Monitor",
+      visibility: "workspace",
+      format: WEBHOOK_FORMAT_PRESETS["azure-monitor"],
+    });
+    // The console forms ask for as many characters as the server keeps.
+    const azureSetup = pastedWebhookSetup(t, azureMonitor)!;
+    expect(pastedWebhookSecretIssue("a".repeat(23), azureSetup)).toBe(
+      "Paste the secret you added to the URL, at least 24 letters and digits.",
+    );
+    expect(pastedWebhookSecretIssue("a".repeat(24), azureSetup)).toBeUndefined();
+    // A source whose saved format renames the query parameter says that name.
+    expect(
+      pastedWebhookSetup(t, {
+        ...azureMonitor,
+        format: {
+          preset: "azure-monitor",
+          signature: { scheme: "url_token", parameter: "key" },
+        },
+      })?.urlStep,
+    ).toBe(
+      "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?key= and a long random secret added at the end, and turn on the common alert schema.",
+    );
+    // Another app's hand-written format that can't sign says the same.
+    expect(
+      pastedWebhookSetup(t, {
+        kind: "webhook",
+        adapter: "custom",
+        format: { signature: { scheme: "url_token", parameter: "key" } },
+      }),
+    ).toMatchObject({ app: "the app", ownSecret: true });
+    expect(
+      pastedWebhookSetup(t, { kind: "webhook", adapter: "custom", format: { preset: "linear" } })
+        ?.ownSecret,
+    ).toBeUndefined();
   });
 
   test("a healthy source shows no badge; a held one says why", () => {

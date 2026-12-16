@@ -324,7 +324,7 @@ describe("native branded-host error paths", () => {
         expect(diagnostic).toBe(failure);
         const operation = composer.optimisticMessages![0]!;
         expect(operation).toMatchObject({ state: "failed", outcomeUnknown: true, retryable: true });
-        expect(operation.error).toContain("Check its status before retrying");
+        expect(operation.error).toContain("Couldn't confirm it was sent.");
         expect(operation.error).toContain("Reference: acme-unknown.");
         expect(new Set(keys)).toEqual(new Set([operation.clientEventId]));
         await actRun(() => composer.retryOptimisticMessage!(operation.clientEventId));
@@ -593,7 +593,7 @@ describe("native branded-host error paths", () => {
         expect(view.container.textContent).toContain("ACME");
         expect(view.container.querySelector("textarea")!.value).toBe("A private ACME question");
         if (error instanceof OpenGeniApiError && error.outcomeUnknown)
-          expect(alert.textContent).toContain("Check its status before retrying");
+          expect(alert.textContent).toContain("Couldn't confirm it was sent.");
         if (error instanceof OpenGeniSetupError)
           expect(alert.textContent).toContain("administrator");
         if (error instanceof OpenGeniAllowanceExhaustedError)
@@ -747,11 +747,11 @@ describe("native branded-host error paths", () => {
         // The calm updating line is gone (its exit animation does not run on
         // the virtual clock, so leave the exiting node out of the copy check).
         const visible = view.container.cloneNode(true) as HTMLElement;
-        for (const node of visible.querySelectorAll('[data-og-composer-status="updating"]')) {
+        for (const node of visible.querySelectorAll("[data-og-composer-status]")) {
           node.remove();
         }
         expect(composer.reconnecting).toBe(false);
-        expect(visible.textContent).toContain("ACME: The request could not be confirmed");
+        expect(visible.textContent).toContain("ACME: Couldn't confirm it was sent.");
         expect(visible.textContent).toContain("Reference: acme-unknown.");
         expect(visible.textContent).not.toMatch(/opengeni/i);
         expect(composer.optimisticMessages?.[0]).toMatchObject({

@@ -59,6 +59,7 @@ import {
 } from "./projection";
 import type { MacConsoleState, MacWindowPresence, MacWindows } from "./macos-windows";
 import type { WindowFronting } from "./windows-foreground";
+import type { DesktopInputLease } from "./desktop-input-lease";
 
 type Target = {
   native: ComputerBackendTarget;
@@ -274,6 +275,7 @@ export class CuaComputerBackend implements ComputerBackend {
     private readonly frontWindow: WindowFronting | null,
     private readonly personInput: PersonInputReader | null,
     private readonly agentInput: AgentInput,
+    private readonly desktopInput: DesktopInputLease | null,
     private readonly cursorIdentity?: import("@opengeni/contracts").ComputerCursorIdentity,
   ) {
     this.identity = { platform, adapterId: `opengeni.cua.${platform}.v1` };
@@ -322,6 +324,10 @@ export class CuaComputerBackend implements ComputerBackend {
       /** The input agents send through this process that the person-input
        * reading would also see; shared by every session by default. */
       agentInput?: AgentInput;
+      /** The lease of the desktop this backend's foreground input goes to,
+       * shared with every other session on it (see desktop-input-lease.ts);
+       * none for a desktop of its own. */
+      desktopInput?: DesktopInputLease | null;
     } = {},
   ): Promise<CuaComputerBackend> {
     try {
@@ -342,6 +348,7 @@ export class CuaComputerBackend implements ComputerBackend {
         platform === "windows" ? (options.frontWindow ?? null) : null,
         platform === "macos" ? (options.personInput ?? null) : null,
         options.agentInput ?? processAgentInput,
+        options.desktopInput ?? null,
         options.cursorIdentity,
       );
       await backend.startSession(backend.session);
@@ -991,6 +998,9 @@ export class CuaComputerBackend implements ComputerBackend {
     const known = new Set(this.targetsById.keys());
     const observed = this.observations.get(targetId);
     this.observations.delete(targetId);
+    // Bringing a window to the front changes the desktop every other session
+    // sends foreground input to.
+    const release = this.desktopInput ? await this.desktopInput.acquire() : null;
     try {
       await callDesktop(this.runtime, operation!.name, operation!.args, "caller-settles");
     } catch (error) {
@@ -1005,6 +1015,8 @@ export class CuaComputerBackend implements ComputerBackend {
         false,
         true,
       );
+    } finally {
+      release?.();
     }
     return await this.observeAfter(targetId, acted, known, "", observed);
   }
@@ -1594,6 +1606,23 @@ export class CuaComputerBackend implements ComputerBackend {
         false,
         false,
       );
+    // Windows reads a window's elements wherever it is, but has a picture
+    // only of a window it shows: not of a minimized one, nor of one it keeps
+    // cloaked (on another virtual desktop, or a suspended app's old frame).
+    const windowsHidden = (target: Target | undefined) =>
+      reading === "picture" && this.identity.platform === "windows" && target?.parked === true;
+    const notShown = () =>
+      new ComputerBackendError(
+        "unsupported",
+        `${targetId} is minimized, or Windows is not showing it on this screen (it is on another virtual desktop, or its app is suspended), so it has no picture. Its elements can still be read and used with semantic actions. To see it, bring it to the front (with the bring_to_front desktop tool if you have it, otherwise from the taskbar), then observe it again.`,
+        false,
+        false,
+      );
+    if (windowsHidden(await this.target(targetId))) {
+      // The listing may predate the window coming back on screen.
+      await this.discover();
+      if (windowsHidden(await this.target(targetId))) throw notShown();
+    }
     if (!(await this.target(targetId)).onScreen) {
       // The listing may predate the window coming back on screen.
       await this.discover();
@@ -1620,6 +1649,7 @@ export class CuaComputerBackend implements ComputerBackend {
           false,
         );
       if (!target.onScreen) throw offScreen();
+      if (windowsHidden(target)) throw notShown();
       if (error.code !== "driver_failed") throw error;
       await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAY_MS));
       try {
@@ -3193,7 +3223,10 @@ export class CuaComputerBackend implements ComputerBackend {
     return this.identity.platform === "macos" ? "background" : "foreground";
   }
 
-  /** Windows sends foreground input to whichever window is in front, so the
+  /** Foreground input holds the desktop's lease until it is given back, so
+   * no other session's input or fronting comes in between.
+   *
+   * Windows sends foreground input to whichever window is in front, so the
    * window is brought there first, past a Start menu or Search left open,
    * and the input is refused, with none of it sent, while Windows keeps
    * another window in front. After keyboard input the foreground goes back to
@@ -3204,19 +3237,35 @@ export class CuaComputerBackend implements ComputerBackend {
     windowId: number,
     steps: readonly { name: string; args: Record<string, unknown> }[],
   ): Promise<{ giveBack(): Promise<void> }> {
-    const none = { giveBack: async () => {} };
-    if (!this.frontWindow || !steps.some(inForeground)) return none;
-    const fronted = await this.frontWindow.front(windowId);
-    if (!fronted.front)
-      throw new ComputerBackendError(
-        "unavailable",
-        `Windows kept ${fronted.inFront} in front and would not bring this window forward, so none of this action's input was sent. Close or dismiss that window first, then try again`,
-        false,
-        false,
-      );
-    const frontWindow = this.frontWindow;
-    if (!fronted.previous || steps.some(clicks)) return none;
-    return { giveBack: async () => await frontWindow.giveBack(windowId, fronted.previous) };
+    if (!steps.some(inForeground)) return { giveBack: async () => {} };
+    const release = this.desktopInput ? await this.desktopInput.acquire() : () => {};
+    const releasing = { giveBack: async () => release() };
+    try {
+      if (!this.frontWindow) return releasing;
+      const fronted = await this.frontWindow.front(windowId);
+      if (!fronted.front)
+        throw new ComputerBackendError(
+          "unavailable",
+          `Windows kept ${fronted.inFront} in front and would not bring this window forward, so none of this action's input was sent. Close or dismiss that window first, then try again`,
+          false,
+          false,
+        );
+      const frontWindow = this.frontWindow;
+      const previous = fronted.previous;
+      if (!previous || steps.some(clicks)) return releasing;
+      return {
+        giveBack: async () => {
+          try {
+            await frontWindow.giveBack(windowId, previous);
+          } finally {
+            release();
+          }
+        },
+      };
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 }
 

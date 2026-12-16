@@ -281,6 +281,27 @@ describe("secret history scrub", () => {
     expect(JSON.stringify(report)).not.toContain(FAKE_TOKEN);
   }, 120_000);
 
+  test("a blob row that is a reference is scanned through the workspace's shared value", async () => {
+    if (!available) return;
+    const seeded = await seededSession(OTHER_FAKE);
+    const digest = "a".repeat(64);
+    await shared!.admin`
+      insert into workspace_content_blobs (account_id, workspace_id, digest, value)
+      values (${seeded.scope.accountId}, ${seeded.scope.workspaceId}, ${digest},
+        ${JSON.stringify({ description: `Use ${FAKE_TOKEN} to call it` })}::jsonb)`;
+    await shared!.admin`
+      insert into session_content_blobs (account_id, workspace_id, session_id, digest, value)
+      values (${seeded.scope.accountId}, ${seeded.scope.workspaceId}, ${seeded.sessionId},
+        ${digest}, null)`;
+    const report = await scrubSessionSecretHistory(client.db, seeded.scope, {
+      sessionIds: [seeded.sessionId],
+      matchers: [literalMatcher(FAKE_TOKEN, "test/token")],
+      dryRun: true,
+    });
+    expect(report.failures).toEqual([]);
+    expect(report.tables.session_content_blobs).toMatchObject({ rowsMatched: 1, matches: 1 });
+  }, 120_000);
+
   test("a run removes every stored copy, keeps other text, and a second run is a no-op", async () => {
     if (!available) return;
     const seeded = await seededSession(FAKE_TOKEN);

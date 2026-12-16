@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { TEST_TOOL_VARIABLES } from "../../deploy/helm/opengeni/test/queue-demand-tooling";
 import type { ImpactPlan } from "./impact";
 import {
   describeTestConcurrencyBudget,
@@ -13,6 +14,8 @@ import {
   deterministicShards,
   discoverTestFiles,
   fileUsesProcessGlobalTestState,
+  unitShardWeights,
+  type ShardWeightResolution,
 } from "./workspace";
 import { explicitBunTestPath } from "./run-test-shard";
 
@@ -42,11 +45,19 @@ export function sanitizedTestEnvironment(
   );
   const requireRealDatabase = environment.OPENGENI_REQUIRE_REAL_DB === "1";
   const nativePostgresUrl = environment.OPENGENI_TEST_PG_URL;
+  const installedTestTools = TEST_TOOL_VARIABLES.flatMap((name) => {
+    const path = environment[name]?.trim();
+    return path ? [[name, path] as const] : [];
+  });
   for (const name of Object.keys(environment)) {
     if (name.startsWith("OPENGENI_")) delete environment[name];
   }
   environment.NODE_ENV = "test";
   environment.OPENGENI_TEST_HERMETIC = "1";
+  // The pinned test tools CI installed up front (.github/actions/test-tools)
+  // are not ambient state: tests on a runner refuse to download them, so their
+  // paths must reach the test processes.
+  for (const [name, path] of installedTestTools) environment[name] = path;
   // CI sets this parent flag for the full unit shard because package-local
   // PostgreSQL/FORCE-RLS tests use the unit filename convention. Preserve only
   // the exact fail-closed boolean and its explicitly selected native PostgreSQL
@@ -404,6 +415,7 @@ async function run(
   process.stdout.write(
     `[unit-shard] ${isolated ? "isolated" : "batch"}: ${describeTestConcurrencyBudget(budget)} processPool=${processConcurrency} innerConcurrency=${innerConcurrency} files=${files.join(", ")}\n`,
   );
+  const startedAt = performance.now();
   const child = Bun.spawn(args, {
     cwd: process.cwd(),
     env: sanitizedTestEnvironment(),
@@ -412,25 +424,108 @@ async function run(
     stderr: "inherit",
   });
   const exitCode = await child.exited;
+  process.stdout.write(unitTestFinishedRecord(files, exitCode, performance.now() - startedAt));
   if (exitCode !== 0) {
     process.stderr.write(`[unit-shard] failed: exitCode=${exitCode} files=${files.join(", ")}\n`);
   }
   return exitCode;
 }
 
+/**
+ * The line a shard log gets when a test process ends: its exact files and
+ * elapsed time, which unit-shard-profile.ts reads to time each file.
+ */
+export function unitTestFinishedRecord(
+  files: readonly string[],
+  exitCode: number,
+  elapsedMs: number,
+): string {
+  return `[unit-shard] finished: exitCode=${exitCode} elapsedMs=${Math.round(elapsedMs)} files=${files.join(", ")}\n`;
+}
+
+// The parallel phase's slots on CI's unit shard runners (`concurrency=4` in a
+// shard log). It only estimates a shard's time for planning, and it is a
+// constant because every shard must compute the same plan.
+const PLANNED_PARALLEL_SLOTS = 4;
+
+/**
+ * Packs files by measured time, heaviest first, into the shard whose estimated
+ * time grows least. A shard's estimate is its parallel phase plus its serial
+ * phases, which run one file at a time. The parallel phase runs files in path
+ * order, so its longest file may start last: it is estimated as that file plus
+ * the rest spread over the slots.
+ */
+function measuredUnitTestShards(
+  processes: UnitTestProcessPlan,
+  count: number,
+  weights: ReadonlyMap<string, number>,
+): string[][] {
+  const shards = Array.from({ length: count }, () => ({
+    files: [] as string[],
+    parallelTotal: 0,
+    parallelLongest: 0,
+    serial: 0,
+  }));
+  const estimate = (parallelTotal: number, longest: number, serial: number) =>
+    longest + (parallelTotal - longest) / PLANNED_PARALLEL_SLOTS + serial;
+  const items = Object.entries(processes)
+    .flatMap(([category, tasks]) =>
+      (tasks as UnitTestProcess[]).flatMap((task) =>
+        task.files.map((path) => ({
+          path,
+          parallel: category === "parallel",
+          weight: weights.get(path) ?? 1,
+        })),
+      ),
+    )
+    .sort((left, right) => right.weight - left.weight || left.path.localeCompare(right.path));
+  for (const item of items) {
+    let best = 0;
+    let bestEstimate = Number.POSITIVE_INFINITY;
+    shards.forEach((shard, index) => {
+      const next = item.parallel
+        ? estimate(
+            shard.parallelTotal + item.weight,
+            Math.max(shard.parallelLongest, item.weight),
+            shard.serial,
+          )
+        : estimate(shard.parallelTotal, shard.parallelLongest, shard.serial + item.weight);
+      if (next < bestEstimate) {
+        best = index;
+        bestEstimate = next;
+      }
+    });
+    const shard = shards[best]!;
+    shard.files.push(item.path);
+    if (item.parallel) {
+      shard.parallelTotal += item.weight;
+      shard.parallelLongest = Math.max(shard.parallelLongest, item.weight);
+    } else {
+      shard.serial += item.weight;
+    }
+  }
+  return shards.map((shard) => shard.files.sort());
+}
+
 export function deterministicUnitTestShards(
   root: string,
   files: readonly string[],
   count: number,
+  planning: ShardWeightResolution = unitShardWeights(root),
 ): string[][] {
   const batch: string[] = [];
   const isolated: string[] = [];
   for (const path of new Set(files)) {
     (fileUsesProcessGlobalTestState(root, path) ? isolated : batch).push(path);
   }
-  // Balance each execution category independently: changing ordinary file
-  // weights must not repack the serialized PostgreSQL or wall-clock queues.
   const processes = planUnitTestProcesses(root, batch, isolated, 1);
+  // With measured times, pack every category together by each shard's
+  // estimated time: source size, packed per category, puts the slowest suites
+  // of every category in the same shard and overruns the shard deadline.
+  if (planning.weights) return measuredUnitTestShards(processes, count, planning.weights);
+  // Without them, balance each execution category independently: changing
+  // ordinary file sizes must not repack the serialized PostgreSQL or
+  // wall-clock queues.
   const categories = Object.values(processes).map((category) =>
     deterministicShards(
       root,
@@ -483,10 +578,12 @@ export function resolveUnitTestSelection(
 }
 
 async function main(): Promise<void> {
-  const { selected, index, count, keepGoing } = resolveUnitTestSelection(
-    process.cwd(),
-    process.argv.slice(2),
-  );
+  const args = process.argv.slice(2);
+  const { selected, index, count, keepGoing } = resolveUnitTestSelection(process.cwd(), args);
+  if (args.includes("--plan")) {
+    const planning = unitShardWeights(process.cwd());
+    process.stdout.write(`[unit-shard] planning: ${planning.mode} (${planning.reason})\n`);
+  }
   const batch = selected.filter((path) => !fileUsesProcessGlobalTestState(process.cwd(), path));
   const isolated = selected.filter((path) => fileUsesProcessGlobalTestState(process.cwd(), path));
   // One file per Bun process is the measured safe default: larger batches keep

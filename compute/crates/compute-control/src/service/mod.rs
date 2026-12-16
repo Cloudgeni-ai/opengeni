@@ -7,6 +7,7 @@
 //! each write conditional on the row's version. A write that loses to
 //! another replica's decides again from the row as it is then.
 
+mod grow;
 mod holds;
 mod images;
 mod moves;

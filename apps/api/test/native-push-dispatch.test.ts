@@ -4,6 +4,7 @@ import type { ClaimedNativePushDelivery } from "@opengeni/db";
 import {
   createApnsSender,
   createFcmSender,
+  nativeApnsGrouping,
   nativeCallPushBody,
   nativePushAlert,
   nativePushInterruptionLevel,
@@ -290,6 +291,39 @@ describe("native push presentation", () => {
     expect(notice.data.opengeniCall).toBeUndefined();
   });
 
+  test("one schedule's notes replace each other on the phone across its chats (1957)", () => {
+    const base = delivery().payload;
+    const schedule = { ...base, rule: "agent" as const, collapseKey: "schedule:task-1" };
+    // iOS: one group and one replaced alert per schedule, whichever chat posted.
+    expect(nativeApnsGrouping(schedule)).toEqual({
+      threadId: "schedule:task-1",
+      collapseId: "schedule:task-1",
+    });
+    expect(nativeApnsGrouping({ ...schedule, sessionId: crypto.randomUUID() })).toEqual(
+      nativeApnsGrouping(schedule),
+    );
+    // Android: queued under one collapse key; each alert keeps its own
+    // identifier, so the app dismisses exactly one delivery.
+    const android = nativeFcmMessage({ token: "fcm-token-123", payload: schedule });
+    expect(android.android.collapse_key).toBe("schedule:task-1");
+    expect("tag" in android.data).toBe(false);
+    // The app learns the thread, so a silent repeat doesn't clear the alert.
+    expect(nativePushData(schedule).thread).toBe("schedule:task-1");
+    expect(JSON.parse(android.data.body!).thread).toBe("schedule:task-1");
+    // And which of the thread's alerts is newest, whatever order they arrive in.
+    expect(nativePushData({ ...schedule, threadOrder: 7 }).threadOrder).toBe(7);
+    expect(nativePushData(schedule).threadOrder).toBeUndefined();
+    expect(nativePushData({ ...base, threadOrder: 7 }).threadOrder).toBeUndefined();
+    expect("thread" in nativePushData(base)).toBe(false);
+    // Any other push keeps grouping by its chat, and a notice stays on its own.
+    expect(nativeApnsGrouping({ ...base, rule: "agent" })).toEqual({
+      threadId: base.sessionId,
+      collapseId: `${base.sessionId}:agent`,
+    });
+    const { sessionId: _none, ...notice } = base;
+    expect(nativeApnsGrouping(notice)).toEqual({ threadId: "notices" });
+  });
+
   test("the end of a ring settled elsewhere is a silent Android message that replaces the ring", () => {
     const ended = {
       ...payload,
@@ -385,6 +419,27 @@ describe("FCM sender", () => {
       (await createFcmSender({ serviceAccountJson, fetch: fakeFetch(400).fetcher })(delivery()))
         .outcome,
     ).toBe("failed");
+  });
+
+  test("a send never starts after its lease, even when the token exchange ran long (1957)", async () => {
+    const { calls, fetcher } = fakeFetch(200);
+    // Out of time before anything starts: nothing is sent.
+    const late = createFcmSender({ serviceAccountJson, fetch: fetcher });
+    expect((await late(delivery(), { deadline: Date.now() - 1 })).outcome).toBe("retry");
+    expect(calls).toHaveLength(0);
+    // The token exchange answers after the deadline: the message isn't sent.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const slow = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("oauth2")) await held;
+      return await fetcher(input, init);
+    }) as typeof fetch;
+    const send = createFcmSender({ serviceAccountJson, fetch: slow });
+    const pending = send(delivery(), { deadline: Date.now() + 50 });
+    await Bun.sleep(80);
+    release();
+    expect((await pending).outcome).toBe("retry");
+    expect(calls.filter((call) => call.url.includes("messages:send"))).toHaveLength(0);
   });
 });
 

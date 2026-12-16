@@ -198,8 +198,8 @@ describe("the speaker models' memory", () => {
   });
 
   test("grow a little with the length of the audio", () => {
-    expect(speakerDetectionBytes(0)).toBe(400 * MIB);
-    expect(speakerDetectionBytes(50 * 60_000)).toBe(600 * MIB);
+    expect(speakerDetectionBytes(0)).toBe(650 * MIB);
+    expect(speakerDetectionBytes(50 * 60_000)).toBe(800 * MIB);
     expect(speakerDetectionBytes(undefined)).toBe(speakerDetectionBytes(2 * 60 * 60_000));
   });
 });

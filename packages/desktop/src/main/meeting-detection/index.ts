@@ -25,6 +25,7 @@ import {
   parseUpcomingMeetings,
   type CalendarMeeting,
   type JoinReminder,
+  type ReminderOutcome,
 } from "./reminders";
 
 /** One process using a microphone, as the helper reports it. */
@@ -327,11 +328,18 @@ export const DECLINED_GAP_MS = 5 * 60_000;
  */
 export const STOP_UNANSWERED_MS = 10 * 60_000;
 /**
- * A recording of a calendar meeting still going this long after the meeting
- * was to end, with its call app still on the microphone (a meeting tab left
- * open), asks whether the meeting is over.
+ * The calendar meeting being recorded ended at least this long ago: with its
+ * call app still on the microphone, the calendar alone never asks whether the
+ * meeting is over, since it may be running over. See {@link QUIET_CALL_MS}.
  */
 export const CALENDAR_OVERRUN_MS = 5 * 60_000;
+/**
+ * Nobody else heard this long (the computer audio being recorded, the other
+ * participants, silent) after the calendar meeting ended, with its call still
+ * on the microphone: a meeting tab left open. Then the card asks whether the
+ * meeting is over.
+ */
+export const QUIET_CALL_MS = 15 * 60_000;
 
 /** Stopping a recording nobody answered about: whether it may now, and how. */
 export interface UnansweredStop {
@@ -345,8 +353,9 @@ export type MeetingPrompt =
   /**
    * `where` names the account that records when the app has several, such as
    * "staging.app.opengeni.ai", so the person knows which recording stops. With
-   * `calendar`, it asks because the calendar meeting ended while `app` still
-   * holds the microphone, not because the call let go of it.
+   * `calendar`, it asks because the calendar meeting ended and nobody else has
+   * been heard for {@link QUIET_CALL_MS} while `app` still holds the
+   * microphone, not because the call let go of it.
    */
   | { kind: "stop"; app: CallApp; where?: string; calendar?: boolean }
   /** Not a question: a call started recording without asking. Its button stops it. */
@@ -591,6 +600,14 @@ export class MeetingPrompter {
     return true;
   }
 
+  /** Take back the calendar's question to stop, if it is up; true when it was. */
+  withdrawCalendarQuestion(): boolean {
+    const shown = this.shown?.prompt;
+    if (shown?.kind !== "stop" || !shown.calendar) return false;
+    this.close();
+    return true;
+  }
+
   /** The person acted on the prompt; it is gone. */
   dismissed(prompt: MeetingPrompt): void {
     if (this.shown?.prompt !== prompt) return;
@@ -622,6 +639,13 @@ export class MeetingPrompter {
   /** The call apps holding the microphone now. */
   activeCalls(): string[] {
     return [...this.calls.values()].filter((call) => call.active).map((call) => call.app.id);
+  }
+
+  /** Whether a call holds the microphone: `on` for a few seconds (not a blip), `starting` before. */
+  inCall(now: number): "on" | "starting" | null {
+    const active = [...this.calls.values()].filter((call) => call.active);
+    if (active.some((call) => now - call.since >= PROMPT_AFTER_MS)) return "on";
+    return active.length > 0 ? "starting" : null;
   }
 
   private stillDeclined(id: string, now: number): boolean {
@@ -675,16 +699,24 @@ function startsWhen(meeting: CalendarMeeting, at: number, words: MeetingWords): 
   });
 }
 
+/**
+ * The card's words for `prompt`. A reminder says when its meeting starts as
+ * of `at` (when it showed, by default), so a card that waits can keep saying
+ * it as time passes.
+ */
 export function promptText(
   prompt: MeetingPrompt,
   words: MeetingWords = ENGLISH_MEETING_WORDS,
+  at?: number,
 ): MeetingPromptText {
   if (prompt.kind === "join") {
     const { meeting, replace, shownAt } = prompt.reminder;
     const english = ENGLISH_MEETING_WORDS;
     return {
-      question: meeting.title || (words.untitledMeeting ?? english.untitledMeeting),
-      reason: `${startsWhen(meeting, shownAt, words)} · ${meeting.service}`,
+      question: meeting.private
+        ? (words.privateMeeting ?? english.privateMeeting)
+        : meeting.title || (words.untitledMeeting ?? english.untitledMeeting),
+      reason: `${startsWhen(meeting, at ?? shownAt, words)} · ${meeting.service}`,
       action: replace
         ? (words.joinAndSwitch ?? english.joinAndSwitch)
         : (words.joinAndStart ?? english.joinAndStart),
@@ -725,7 +757,9 @@ export function promptText(
   if (prompt.calendar) {
     return {
       question: words.stopQuestion,
-      reason: words.calendarEnded ?? ENGLISH_MEETING_WORDS.calendarEnded,
+      reason: fillMeetingWords(words.callQuiet ?? ENGLISH_MEETING_WORDS.callQuiet, {
+        minutes: String(Math.round(QUIET_CALL_MS / 60_000)),
+      }),
       action: words.stop,
       dismiss: words.keepRecording,
     };
@@ -742,11 +776,32 @@ export function promptText(
 }
 
 /**
+ * The name a recording of `app`'s call gets, in the host's words. The English
+ * words keep each app's own name for its calls.
+ */
+export function recordingTitle(app: CallApp, words: MeetingWords = ENGLISH_MEETING_WORDS): string {
+  const english = ENGLISH_MEETING_WORDS;
+  const untitled =
+    words.untitledMeeting && words.untitledMeeting !== english.untitledMeeting
+      ? words.untitledMeeting
+      : null;
+  if (app.browser) return untitled ?? app.title;
+  if (words.callTitle && words.callTitle !== english.callTitle) {
+    return fillMeetingWords(words.callTitle, { app: app.name });
+  }
+  return untitled ?? app.title;
+}
+
+/**
  * The request the page gets when the person acts on a prompt: a recording's
  * card stops it; a reminder's records its calendar event, named after it
- * unless it is private on the calendar.
+ * unless it is private on the calendar. A call's recording is named in the
+ * host's `words`.
  */
-export function promptRequest(prompt: MeetingPrompt): DesktopMeetingRequest {
+export function promptRequest(
+  prompt: MeetingPrompt,
+  words: MeetingWords = ENGLISH_MEETING_WORDS,
+): DesktopMeetingRequest {
   if (prompt.kind === "join") {
     const { meeting, replace } = prompt.reminder;
     return {
@@ -757,9 +812,15 @@ export function promptRequest(prompt: MeetingPrompt): DesktopMeetingRequest {
       ...(replace ? { replace: true } : {}),
     };
   }
-  return prompt.kind === "record"
-    ? { kind: "record", app: prompt.app.name, title: prompt.app.title }
-    : { kind: "stop", app: prompt.app.name };
+  if (prompt.kind !== "record") return { kind: "stop", app: prompt.app.name };
+  return {
+    kind: "record",
+    app: prompt.app.name,
+    title: recordingTitle(prompt.app, words),
+    // The app the call is in, so a calendar meeting on another service never
+    // names it. A browser can join any service, so it names none.
+    ...(prompt.app.browser ? {} : { callApp: prompt.app.name }),
+  };
 }
 
 /**
@@ -936,6 +997,13 @@ export interface MeetingDetectionOptions {
   describePage?: (page: MeetingPage) => string | null;
   /** A page started or stopped recording, so the app can mark the account that records. */
   recordingChanged?: () => void;
+  /**
+   * Since when the computer audio being recorded (the other participants)
+   * has been silent: when sound was last heard, or since it started without
+   * any. Null when none is being recorded, so silence can't be told; then a
+   * call left on the microphone is never asked about.
+   */
+  audioQuietSince?: () => number | null;
   /** How long a recording page has to say it stopped. {@link STOP_CONFIRM_MS} by default. */
   stopConfirmMs?: number;
   /** What detection did, a line at a time. Lines name the call app's id, nothing about the call. */
@@ -1003,7 +1071,7 @@ export class MeetingDetection {
   /** Since when a page here records, or null. */
   private recordingSince: number | null = null;
   /** The card's current question, and what to do when another takes its place. */
-  private onCard: { prompt: MeetingPrompt; replaced: () => void } | null = null;
+  private onCard: { prompt: MeetingPrompt; replaced: (by: MeetingPrompt) => void } | null = null;
   /** Checks that the pages a Stop went to stopped recording. */
   private stopCheck: NodeJS.Timeout | null = null;
   /** The pages a Stop went to that haven't said they stopped since. */
@@ -1029,7 +1097,7 @@ export class MeetingDetection {
         enabled: () => this.autoRecord(),
         start: (app) => {
           this.options.log(`Meeting detection: recording a call without asking (${app.id}).`);
-          this.deliver(promptRequest({ kind: "record", app }), { quiet: true });
+          this.deliver(promptRequest({ kind: "record", app }, this.words()), { quiet: true });
         },
         stop: (app) => {
           this.options.log(
@@ -1061,13 +1129,18 @@ export class MeetingDetection {
           recordingSince: () => (this.targetRecords() ? this.recordingSince : null),
           // A meeting whose call the person turned down isn't offered while it goes on.
           callState: (appId) => this.prompter.callState(appId, this.now()),
+          inCall: () => this.prompter.inCall(this.now()),
           // A call that just started, or one that ended, is asked about first.
           // The calendar's question gives way: the reminder offers to switch.
           busy: () => {
             const prompt = this.onCard?.prompt;
-            return prompt?.kind === "record" || (prompt?.kind === "stop" && !prompt.calendar);
+            return (
+              prompt?.kind === "record" ||
+              prompt?.kind === "stopped" ||
+              (prompt?.kind === "stop" && !prompt.calendar)
+            );
           },
-          present: (reminder, done) => this.showCard(joinPrompt(reminder), done),
+          present: (reminder, done) => this.showCard(joinPrompt(reminder), done, setAside),
           join: (reminder) => {
             // Its recording is of this meeting, whichever other is going on.
             this.joined = { meeting: reminder.meeting, at: this.now() };
@@ -1362,7 +1435,9 @@ export class MeetingDetection {
       }
       // Stopping a recording that started without asking stays in the background.
       if (outcome === "chosen" && prompt.kind !== "stopped") {
-        this.deliver(promptRequest(prompt), { quiet: prompt.kind === "recording" });
+        this.deliver(promptRequest(prompt, this.words()), {
+          quiet: prompt.kind === "recording",
+        });
       }
     });
     return {
@@ -1384,13 +1459,18 @@ export class MeetingDetection {
   /** Post a system notification saying what the card says; null when there is none. */
   private notify(prompt: MeetingPrompt, click: () => void): ShownPrompt | null {
     if (!this.options.notify) return null;
-    const text = promptText(this.describe(prompt), this.options.words?.() ?? ENGLISH_MEETING_WORDS);
+    const text = promptText(this.describe(prompt), this.words());
     try {
       return this.options.notify({ title: text.question, body: text.reason, click });
     } catch (error) {
       this.options.log("Meeting detection: couldn't post a notification.", error);
       return null;
     }
+  }
+
+  /** The host's words for the card, notifications and recording names. */
+  private words(): MeetingWords {
+    return this.options.words?.() ?? ENGLISH_MEETING_WORDS;
   }
 
   /** The notification was clicked: show the recording, in the account that records. */
@@ -1419,11 +1499,20 @@ export class MeetingDetection {
 
   /**
    * The calendar meeting being recorded ended {@link CALENDAR_OVERRUN_MS}
-   * ago, but its call still holds the microphone, so the call ending never
-   * asked: ask once whether the meeting is over. A reminder for the next
-   * meeting on the card goes first.
+   * ago and nobody else has been heard for {@link QUIET_CALL_MS}, but its call
+   * still holds the microphone, so the call ending never asked: ask once
+   * whether the meeting is over. The calendar alone doesn't ask: the meeting
+   * may be running over. Someone heard again takes the question back; it may
+   * ask again after another quiet stretch. A reminder for the next meeting on
+   * the card goes first.
    */
   private checkCalendarEnd(now: number): void {
+    const quietSince = this.audioQuietSince();
+    const quiet = quietSince !== null && now - quietSince >= QUIET_CALL_MS;
+    if (!quiet && this.prompter.withdrawCalendarQuestion()) {
+      this.options.log("Meeting detection: someone was heard again; took the question back.");
+      this.askedToStop = false;
+    }
     const since = this.recordingSince;
     // Only the active account's calendar is read, so only its recording is asked about.
     if (!this.reminders || since === null || this.askedToStop) return;
@@ -1431,9 +1520,22 @@ export class MeetingDetection {
     this.recordedMeeting ??= this.reminders.meetingRecorded(since);
     const meeting = this.recordedMeeting;
     if (!meeting || now < meeting.endsAt + CALENDAR_OVERRUN_MS) return;
+    if (!quiet) return;
     if (this.onCard?.prompt.kind === "join") return;
     if (this.prompter.calendarEnded(now)) {
-      this.options.log("Meeting detection: the calendar meeting being recorded ended.");
+      this.options.log(
+        "Meeting detection: the calendar meeting being recorded ended and nobody else has been heard.",
+      );
+    }
+  }
+
+  /** See {@link MeetingDetectionOptions.audioQuietSince}; null when it can't be told. */
+  private audioQuietSince(): number | null {
+    try {
+      return this.options.audioQuietSince?.() ?? null;
+    } catch (error) {
+      this.options.log("Meeting detection: couldn't tell whether the call is silent.", error);
+      return null;
     }
   }
 
@@ -1445,21 +1547,23 @@ export class MeetingDetection {
 
   /**
    * One card at a time, for calls and reminders alike: a new question takes
-   * the place of the one showing, which then counts as timed out.
+   * the place of the one showing, which then counts as timed out, or ends as
+   * `replaced` says for the question that took its place.
    */
-  private showCard(
+  private showCard<Outcome extends string = MeetingPromptOutcome>(
     prompt: MeetingPrompt,
-    done: (outcome: MeetingPromptOutcome) => void,
+    done: (outcome: Outcome | MeetingPromptOutcome) => void,
+    replaced: (by: MeetingPrompt) => Outcome | MeetingPromptOutcome = () => "expired",
   ): ShownPrompt {
-    this.onCard?.replaced();
+    this.onCard?.replaced(prompt);
     let open = true;
-    const finish = (outcome: MeetingPromptOutcome) => {
+    const finish = (outcome: Outcome | MeetingPromptOutcome) => {
       if (!open) return;
       open = false;
       if (this.onCard?.prompt === prompt) this.onCard = null;
       done(outcome);
     };
-    this.onCard = { prompt, replaced: () => finish("expired") };
+    this.onCard = { prompt, replaced: (by) => finish(replaced(by)) };
     const shown = this.options.view.show(this.describe(prompt), finish);
     return {
       close: () => {
@@ -1742,3 +1846,13 @@ const PRESENTED: Record<MeetingPrompt["kind"], string> = {
   stopped: "said the recording stopped by itself",
   join: "offered to join a calendar meeting",
 };
+
+/**
+ * A reminder that gives way to a question about the call before it (it
+ * ended, or its recording stopped by itself) is only set aside: it comes back
+ * once that is answered. One that gives way to a call starting is over: the
+ * person is joining a call.
+ */
+function setAside(by: MeetingPrompt): ReminderOutcome {
+  return by.kind === "stop" || by.kind === "stopped" ? "set-aside" : "expired";
+}

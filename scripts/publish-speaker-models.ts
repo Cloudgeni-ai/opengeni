@@ -7,6 +7,8 @@
 //   stage <dir>            download every pinned source, verify it, and write the
 //                          layer files, config.json and manifest.json into <dir>
 //   check-anonymous [ref]  fetch the manifest without credentials, as a worker does
+//   check-fetch [ref]      download and verify every file without credentials, as a
+//                          worker does, into a temporary directory removed after
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -23,7 +25,10 @@ import {
   speakerModelsManifestBytes,
   type SpeakerModelFile,
 } from "../apps/worker/src/speaker-models/artifact";
-import { fetchSpeakerModelsManifest } from "../apps/worker/src/speaker-models/fetch";
+import {
+  fetchSpeakerModels,
+  fetchSpeakerModelsManifest,
+} from "../apps/worker/src/speaker-models/fetch";
 
 /** The tag that keeps the digest from looking untagged in ghcr; workers never read it. */
 export function speakerModelsTag(digest: string = SPEAKER_MODELS_MANIFEST_DIGEST): string {
@@ -116,9 +121,21 @@ if (import.meta.main) {
     const reference = argument ?? SPEAKER_MODELS_ARTIFACT_REFERENCE;
     await fetchSpeakerModelsManifest({ reference });
     console.error(`${reference} is readable without credentials`);
+  } else if (command === "check-fetch") {
+    const reference = argument ?? SPEAKER_MODELS_ARTIFACT_REFERENCE;
+    const cacheRoot = await mkdtemp(join(tmpdir(), "speaker-models-check-"));
+    try {
+      const startedAt = Date.now();
+      await fetchSpeakerModels({ reference, cacheRoot });
+      console.error(
+        `${reference} downloaded and verified without credentials in ${Date.now() - startedAt} ms`,
+      );
+    } finally {
+      await rm(cacheRoot, { recursive: true, force: true });
+    }
   } else {
     console.error(
-      "usage: publish-speaker-models.ts reference | stage <dir> | check-anonymous [reference]",
+      "usage: publish-speaker-models.ts reference | stage <dir> | check-anonymous [reference] | check-fetch [reference]",
     );
     process.exit(2);
   }

@@ -124,7 +124,7 @@ test("workspace grouping is explicitly serialized without changing default Find"
   expect(requests[2]!.searchParams.get("order")).toBe("newest");
 });
 
-test("newest-first order cannot combine with workspace grouping", () => {
+test("newest-first order combines with workspace grouping", () => {
   expect(
     SessionMessageSearchRequest.safeParse({
       query: "x",
@@ -135,7 +135,7 @@ test("newest-first order cannot combine with workspace grouping", () => {
   expect(
     SessionMessageSearchRequest.safeParse({ query: "x", groupBy: "session", order: "newest" })
       .success,
-  ).toBe(false);
+  ).toBe(true);
   expect(
     SessionMessageSearchRequest.safeParse({ query: "x", groupBy: "session", order: "oldest" })
       .success,

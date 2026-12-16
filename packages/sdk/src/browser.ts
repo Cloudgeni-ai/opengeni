@@ -1,5 +1,6 @@
 /** Browser-console client. Optional SDK surfaces must not enter this eager graph. */
 export { OpenGeniClient as OpenGeniBrowserClient } from "./client";
+export { createTextChoiceFetch } from "./text-choice-fetch";
 export type {
   SessionMessageSearchRequest,
   SessionMessageSearchMatch,

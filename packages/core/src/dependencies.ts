@@ -27,6 +27,7 @@ import type { TranscriptionSegmenter, TranscriptionService } from "./transcripti
 import type { SpeechToTextDeployment } from "./transcription-service/deployment";
 import type { ModelCallService, DecisionCallService } from "./model-call";
 import type { EditableArtifactApplicationPort } from "./editable-artifact-live";
+import type { MessageNamedRepositoryResolver } from "./domain/message-named-repositories";
 import type { ResolvedCatalogSettings } from "./model-catalog";
 import type {
   EditableArtifactAgentApplication,
@@ -82,7 +83,16 @@ export type SessionWorkflowClient = {
      */
     onFailure?: (tx: Database, error: unknown) => Promise<Error | null>;
   }) => Promise<void>;
-  deleteScheduledTaskSchedule: (input: { temporalScheduleId: string }) => Promise<void>;
+  /**
+   * Remove a deleted task's schedule. `workspaceId` and `scheduledTaskId`
+   * (from the cleanup claim) let the Postgres orchestrator also drop the
+   * task's orchestration row; without them only the Temporal Schedule goes.
+   */
+  deleteScheduledTaskSchedule: (input: {
+    temporalScheduleId: string;
+    workspaceId?: string;
+    scheduledTaskId?: string | null;
+  }) => Promise<void>;
   triggerScheduledTask: (input: {
     task: ScheduledTask;
     agentRunUsageIdempotencyKey: string;
@@ -194,6 +204,14 @@ export type SessionWorkflowClient = {
     bundle: { byteLength: number; sha256: string };
   }) => Promise<void>;
   check?: () => Promise<void>;
+  /**
+   * Set only by clients that run the Postgres orchestrator: its readiness
+   * (the API's `/readyz` reports it as `orchestrator`). `temporalCheck` is
+   * then Temporal's part alone, absent when this process does not use
+   * Temporal (`/readyz` then has no `temporal` entry).
+   */
+  orchestratorCheck?: () => Promise<void>;
+  temporalCheck?: () => Promise<void>;
 };
 
 export type DocumentIndexClient = {
@@ -240,6 +258,15 @@ export type ManagedEmailTransport = {
   readonly idempotency: {
     readonly scope: string;
     readonly retentionSeconds: number;
+    /**
+     * True for a provider that delivers but keeps no idempotency key at all
+     * (plain SMTP). `retentionSeconds` is then 0: an `outcome_unknown` send is
+     * never repeated by the server, while a `failed` one, which the provider
+     * definitely did not accept, stays retryable. A transport that sends
+     * nothing (no provider, delivery disabled) also declares 0 but leaves
+     * this unset, so ledgers can tell "cannot deduplicate" from "cannot send".
+     */
+    readonly unkeyed?: boolean;
   };
   send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult>;
 };
@@ -305,6 +332,11 @@ export type AppDependencies = {
    * App credentials; standalone deployments fall back to @opengeni/github.
    */
   githubAppApi?: GitHubAppApiPort;
+  /**
+   * Finds the repositories a person's message names that they can attach
+   * (see messageNamedRepositoryResources). Unset attaches none this way.
+   */
+  messageRepositories?: MessageNamedRepositoryResolver | null;
   /** Optional provider seam for the separately registered Opengeni Lens App. */
   /**
    * Optional host-owned connection credential seam. API-side consumers use
@@ -342,6 +374,7 @@ export type AppDependencies = {
   githubAnonymousFetch?: typeof fetch;
   /** Injectable xAI OAuth/subscription transport for deterministic API/provider tests. */
   xaiFetch?: typeof fetch;
+  antigravityFetch?: import("@opengeni/db").AntigravityFetch;
   /** Injectable Claude usage transport on the shared core, for deterministic API tests. */
   claudeFetch?: typeof fetch;
   /** Injectable Slack Web API transport for deterministic bot-connection tests. */
@@ -437,6 +470,7 @@ export type AcceptSessionUserMessageDependencies = Pick<
   | "sessionAuthorization"
   | "schedulePromptPostCommit"
   | "observability"
+  | "messageRepositories"
 > & {
   workflowClient: Pick<SessionWorkflowClient, "wakeSessionWorkflow">;
   objectStorage: ObjectStorageDependency;

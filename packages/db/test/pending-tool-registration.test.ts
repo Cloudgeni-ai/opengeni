@@ -3,8 +3,13 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { DatabaseTransactionError } from "../src/persistence-errors";
-import { readSessionHistoryToolIdentityPage } from "../src/session-history-tool-identities";
-import { historyCallId, historyItemType } from "../src/session-tool-call-settlement";
+import { readSessionHistoryToolIdentities } from "../src/session-history-tool-identities";
+import {
+  historyCallId,
+  historyItemType,
+  TOOL_RESULT_TYPE_BY_CALL_TYPE,
+} from "../src/session-tool-call-settlement";
+import { lockTurnAttemptWriteFenceTx } from "../src/session-attempt-fence";
 import {
   fromPostgresLosslessJson,
   toPostgresLosslessJson,
@@ -29,6 +34,7 @@ import {
   getActiveSessionHistoryItems,
   appendSessionHistoryItems,
   appendSessionHistoryItemsInTransaction,
+  clearDurablePendingSessionToolCallsInTransaction,
   type PendingSessionToolCallInput,
 } from "../src/index";
 
@@ -185,6 +191,37 @@ async function attemptCount() {
 
 async function receipts(input: PendingSessionToolCallInput) {
   return await shared.admin`SELECT * FROM session_pending_tool_calls WHERE turn_id = ${input.turnId}`;
+}
+
+/**
+ * Clear completed receipts under the turn's write fence, counting the raw
+ * history reads the proof makes and the rows they return.
+ */
+async function proofReads(input: PendingSessionToolCallInput, callIds: string[]) {
+  return await withRlsContext(client.db, input, async (tx) => {
+    const fence = await lockTurnAttemptWriteFenceTx(tx, { ...input, rowProjection: "event" });
+    if (!fence.allowed) throw new Error("Fixture turn is fenced");
+    let reads = 0;
+    let rowsRead = 0;
+    const counted = new Proxy(tx, {
+      get(target, key, receiver) {
+        if (key === "execute")
+          return async (query: Parameters<typeof tx.execute>[0]) => {
+            const result = await target.execute(query);
+            reads += 1;
+            rowsRead += (result as unknown as unknown[]).length;
+            return result;
+          };
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const { cleared } = await clearDurablePendingSessionToolCallsInTransaction(
+      counted,
+      { ...input, callIds },
+      fence,
+    );
+    return { cleared, reads, rowsRead };
+  });
 }
 
 async function checkpoint(
@@ -378,6 +415,88 @@ describe("atomic tool receipt and timeline checkpoints", () => {
     expect(await appendSessionHistoryItems(client.db, { ...historyInput, items: [] })).toBe(true);
   });
 
+  test("a completed call whose pair is not written yet costs one empty probe, however long the turn", async () => {
+    const fixtureInput = (await fixture()).input;
+    // A native tool search completes before the SDK history holds its pair.
+    const input: PendingSessionToolCallInput = {
+      ...fixtureInput,
+      callType: "tool_search_call",
+      callItem: { type: "tool_search_call", call_id: fixtureInput.callId, arguments: {} },
+    };
+    const resultItem = { type: "tool_search_output", call_id: input.callId, tools: [] };
+    await checkpoint(input);
+    await checkpoint(input, resultItem);
+    // A long turn: 2,000 rows of other calls, their results and messages.
+    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+      select ${input.accountId}, ${input.workspaceId}, ${input.sessionId}, ${input.turnId}, 100 + n,
+        case n % 4
+          when 0 then jsonb_build_object('type','function_call','callId','other-' || (n / 4),'name','x','arguments','{}')
+          when 1 then jsonb_build_object('type','function_call_result','callId','other-' || (n / 4),'output','ok')
+          else jsonb_build_object('type','message','role','assistant','content','turn row ' || n)
+        end
+      from generate_series(0, 1999) n`;
+    await shared.admin`analyze session_history_items`;
+    const first = await proofReads(input, [input.callId]);
+    expect(first).toEqual({ cleared: 0, reads: 1, rowsRead: 0 });
+    expect(await receipts(input)).toHaveLength(1);
+    // The application role reaches the rows through the column's index under
+    // row-level security: text equality is leakproof, unlike JSON operators.
+    const plan = await withRlsContext(client.db, input, (tx) =>
+      tx.execute(sql`explain select position from session_history_items
+        where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
+          and turn_id = ${input.turnId}::uuid and tool_call_id = any(${sql.param([input.callId])}::text[])`),
+    );
+    expect(JSON.stringify(plan)).toContain("session_history_items_scope_turn_tool_call_idx");
+    // The later write that carries the pair and the call ID again retires it,
+    // reading only those two rows.
+    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+      values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},3000,
+        ${shared.admin.json(input.callItem as never)}),
+      (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},3001,
+        ${shared.admin.json(resultItem as never)})`;
+    expect(await proofReads(input, [input.callId])).toEqual({ cleared: 1, reads: 1, rowsRead: 2 });
+    expect(await receipts(input)).toHaveLength(0);
+  });
+
+  test("a turn that spans the call ID column proves only pairs written with it, without scanning", async () => {
+    const { input } = await fixture();
+    const later = { ...input, callId: crypto.randomUUID() };
+    later.callItem = {
+      type: "function_call",
+      callId: later.callId,
+      name: "effect",
+      arguments: "{}",
+    };
+    const resultOf = (callId: string) => ({ type: "function_call_result", callId, output: "done" });
+    for (const call of [input, later]) {
+      await checkpoint(call);
+      await checkpoint(call, resultOf(call.callId));
+    }
+    const insert = (position: number, item: Record<string, unknown>) =>
+      shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+        values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},${position},${shared.admin.json(item as never)})`;
+    // A row written before the column existed has no derived call ID.
+    await shared.admin.begin(async (tx) => {
+      await tx`alter table session_history_items disable trigger session_history_items_tool_call_id`;
+      await tx`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+        values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},100,${tx.json(input.callItem as never)})`;
+      await tx`alter table session_history_items enable trigger session_history_items_tool_call_id`;
+    });
+    await insert(101, resultOf(input.callId));
+    await insert(102, later.callItem);
+    await insert(103, resultOf(later.callId));
+    const [legacy] =
+      await shared.admin`select tool_call_id from session_history_items where turn_id = ${input.turnId} and position = 100`;
+    expect(legacy!.tool_call_id).toBeNull();
+    expect(await proofReads(input, [input.callId, later.callId])).toEqual({
+      cleared: 1,
+      reads: 1,
+      rowsRead: 3,
+    });
+    // The call whose call row predates the column stays for turn settlement.
+    expect((await receipts(input)).map((row) => row.call_id)).toEqual([input.callId]);
+  });
+
   test("rollback leaves neither receipt nor created event; retry commits both", async () => {
     const { input } = await fixture();
     await expect(checkpoint(input, undefined, true)).rejects.toThrow(
@@ -540,7 +659,7 @@ describe("atomic tool receipt and timeline checkpoints", () => {
 });
 
 describe("pending tool registration rollback retries", () => {
-  test("receipt identity pages match full history for codec, precedence, malformed fields and pagination", async () => {
+  test("receipt identities match full history for codec, precedence and malformed fields, through the call ID index", async () => {
     const { input } = await fixture();
     const cases: Record<string, unknown>[] = [
       {
@@ -561,6 +680,7 @@ describe("pending tool registration rollback retries", () => {
       { type: "shell_call_output", providerData: { callId: "", call_id: "provider-snake" } },
       { type: "computer_call", providerData: ["ignored"], id: "fallback" },
       { type: "apply_patch_call_output", providerData: "ignored", id: "fallback" },
+      { type: "message", callId: "direct", id: "direct" },
       { type: null, callId: 7, id: [] },
       { type: {}, callId: "identity" },
       { type: "function_call", callId: "nul\0surrogate\ud800" },
@@ -568,10 +688,11 @@ describe("pending tool registration rollback retries", () => {
         type: `${LOSSLESS_JSON_STRING_PREFIX}literal`,
         callId: `${LOSSLESS_JSON_STRING_PREFIX}also-literal`,
       },
+      { type: "tool_search_call", callId: `${LOSSLESS_JSON_STRING_PREFIX}prefixed` },
       { type: "function_call", providerData: { callId: "nested\0\ud800" } },
       {},
     ];
-    let position = 100;
+    let nextPosition = 100;
     for (const codec of [null, 1] as const)
       for (const original of cases) {
         // Legacy JSON cannot contain NUL/lone surrogates; the versioned form can.
@@ -579,19 +700,45 @@ describe("pending tool registration rollback retries", () => {
         const item = { ...original, output: "large retained output".repeat(4000) };
         const encoded = codec === 1 ? toPostgresLosslessJson(item) : item;
         await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item,item_codec_version)
-        values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},${position++},${JSON.stringify(encoded)}::jsonb,${codec})`;
+        values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},${nextPosition++},${shared.admin.json(encoded as never)},${codec})`;
       }
+    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+      values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},${nextPosition++},'null'::jsonb)`;
+    const toolTypes = new Set([
+      ...Object.keys(TOOL_RESULT_TYPE_BY_CALL_TYPE),
+      ...Object.values(TOOL_RESULT_TYPE_BY_CALL_TYPE),
+    ]);
     const before =
-      await shared.admin`select position,item_ordered,item_codec_version from session_history_items
+      await shared.admin`select position,item_ordered,item_codec_version,tool_call_id from session_history_items
       where turn_id=${input.turnId} order by position desc`;
-    const expected = before.map((row) => {
-      const item = fromPostgresLosslessJson(row.item_ordered, row.item_codec_version);
-      return {
-        position: Number(row.position),
-        callId: historyCallId(item),
-        type: historyItemType(item),
-      };
+    const decoded = before.map((row) => {
+      const item = fromPostgresLosslessJson(row.item_ordered, row.item_codec_version) as Record<
+        string,
+        unknown
+      > | null;
+      const callId = item && typeof item === "object" ? historyCallId(item) : null;
+      const type = item && typeof item === "object" ? historyItemType(item) : null;
+      return { position: Number(row.position), callId, type, codec: row.item_codec_version };
     });
+    // The trigger stores the stored (codec) form of historyCallId, only for
+    // tool call and result rows.
+    expect(before.map((row) => row.tool_call_id)).toEqual(
+      decoded.map(({ callId, type, codec }) =>
+        callId !== null && type !== null && toolTypes.has(type)
+          ? codec === 1
+            ? toPostgresLosslessJson(callId)
+            : callId
+          : null,
+      ),
+    );
+    const asked = [
+      ...new Set(decoded.flatMap(({ callId }) => (callId === null ? [] : [callId]))),
+      "absent",
+    ];
+    const expected = decoded
+      .filter(({ type, callId }) => type !== null && toolTypes.has(type) && callId !== null)
+      .map(({ position, callId, type }) => ({ position, callId, type }));
+    expect(expected.length).toBeGreaterThan(10);
     const actual = await withRlsContext(client.db, input, async (tx) => {
       const narrow = new Proxy(tx, {
         get(target, key, receiver) {
@@ -607,34 +754,24 @@ describe("pending tool registration rollback retries", () => {
           return Reflect.get(target, key, receiver);
         },
       });
-      const rows: typeof expected = [];
-      let cursor: number | null = null;
-      for (;;) {
-        const page = await readSessionHistoryToolIdentityPage(narrow, input, cursor, 7);
-        rows.push(...page);
-        if (page.length < 7) return rows;
-        cursor = page.at(-1)!.position;
-      }
+      return await readSessionHistoryToolIdentities(narrow, input, asked);
     });
     expect(actual).toEqual(expected);
-    expect(JSON.stringify(actual).length).toBeLessThan(8000);
     expect(
-      await shared.admin`select position,item_ordered,item_codec_version from session_history_items
-      where turn_id=${input.turnId} order by position desc`,
-    ).toEqual(before);
+      await withRlsContext(client.db, input, (tx) =>
+        readSessionHistoryToolIdentities(tx, input, ["absent", "nul\0surrogate"]),
+      ),
+    ).toEqual([]);
+    expect([
+      ...(await shared.admin`select position,item_ordered,item_codec_version,tool_call_id
+        from session_history_items where turn_id=${input.turnId} order by position desc`),
+    ]).toEqual([...before]);
     const other = await fixture();
     expect(
       await withRlsContext(client.db, other.input, (tx) =>
-        readSessionHistoryToolIdentityPage(tx, input, null, 32),
+        readSessionHistoryToolIdentities(tx, input, asked),
       ),
     ).toEqual([]);
-    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
-      values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},999,'null'::jsonb)`;
-    await expect(
-      withRlsContext(client.db, input, (tx) =>
-        readSessionHistoryToolIdentityPage(tx, input, null, 32),
-      ),
-    ).rejects.toThrow();
   });
 
   test("fixture enforces the non-owner FORCE-RLS application role", async () => {

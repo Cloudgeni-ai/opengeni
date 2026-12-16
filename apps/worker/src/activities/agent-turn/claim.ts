@@ -19,6 +19,8 @@ import {
   getInteractionInterventionResumeForEvent,
   installOrReadTurnExecutionPolicyForAttempt,
   loadModelProviderExecutionInputs,
+  readCommittedTurnFinalAnswer,
+  recordUsageEvent,
   requestSessionTurnRecovery,
   requireSession,
   readCodexCapacityRecovery,
@@ -36,6 +38,7 @@ import {
   environmentsEncryptionKeyBytes,
   settingsForAcceptedSubscriptionTurn,
   resolveTurnExecutionPolicyV1,
+  withCurrentSandboxBackend,
   type Settings,
 } from "@opengeni/config";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities";
@@ -328,7 +331,10 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     control.activityStatus = "unclaimed";
     return { exit: { status: "unclaimed", reason: claim.reason } };
   }
-  const turn = claim.turn;
+  // A turn or session stored on a removed backend (OpenSandbox) continues on
+  // this deployment's backend. Its old box is gone; the lease path restores the
+  // saved /workspace into the new box.
+  const turn = withCurrentSandboxBackend(settings, claim.turn);
   attempt.turnId = turn.id;
   // A compaction runs without connection accounts when they could not be
   // resolved; its request then carries fewer tools and misses the cache.
@@ -591,7 +597,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         early,
       ] as const;
     });
-  let session = loadedSession;
+  let session = withCurrentSandboxBackend(settings, loadedSession);
   if (providerSettingsRead.status === "rejected") throw providerSettingsRead.reason;
   // Started once the capability settings resolved and the session read had
   // not failed; both succeeded to reach here.
@@ -729,6 +735,8 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   billingState.isOwnSubscriptionTurn = funding.isOwnSubscriptionTurn;
   billingState.isCodexTurn = billingIdentity.codexSubscription;
   billingState.isXaiTurn = billingIdentity.xaiSubscription;
+  billingState.isAntigravityTurn =
+    verifiedExecutionPolicy.provider.kind === "antigravity-subscription";
   billingState.isClaudeTurn =
     verifiedExecutionPolicy.provider.kind === "claude-subscription-workspace" ||
     verifiedExecutionPolicy.provider.kind === "claude-subscription-organization" ||
@@ -984,6 +992,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           ? { notStartedToolCallIds: inputSettlement.notStartedToolCallIds }
           : {}),
         ...(inputSettlement.requirePendingSteer ? { requirePendingSteer: true } : {}),
+        ...(inputSettlement.inputWaitReply
+          ? { inputWaitReply: inputSettlement.inputWaitReply }
+          : {}),
       },
       {
         onTiming: (timing) => {
@@ -1065,6 +1076,54 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     durationSeconds: (performance.now() - activityStarted) / 1_000,
   });
   const turnStartSettlementStartedAt = performance.now();
+  // A recovered turn whose answer is already committed settles with it. The
+  // interrupted attempt committed the reply (conversation history and the
+  // shown `agent.message.completed`) and lost the turn before it settled (a
+  // Pause, a lost lease, a worker death, a database restart). Running the
+  // model again from that history would answer the person a second time.
+  // A turn whose answer did not commit, or that has newer input, runs again.
+  const committedAnswer =
+    turn.executionGeneration > 1 &&
+    turn.source !== "compaction" &&
+    !humanInputResume &&
+    !interactionInterventionResume
+      ? await readCommittedTurnFinalAnswer(db, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: attempt.turnId!,
+        })
+      : null;
+  if (committedAnswer !== null) {
+    if (
+      !(await eventing.settle({
+        events: [
+          { type: "turn.completed", payload: { output: committedAnswer } },
+          { type: "session.status.changed", payload: { status: "idle" } },
+        ],
+        turnStatus: "completed",
+        sessionStatus: "idle",
+        activeTurnId: null,
+      }))
+    ) {
+      return { exit: claimedResult({ status: "cancelled" }) };
+    }
+    control.turnMetricOutcome = "completed";
+    control.activityStatus = "idle";
+    await recordUsageEvent(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      eventType: "agent_run.completed",
+      quantity: 1,
+      unit: "run",
+      sourceResourceType: "session_turn",
+      sourceResourceId: attempt.turnId!,
+      sessionId: input.sessionId,
+      turnId: attempt.turnId!,
+      turnAttemptId: input.attemptId,
+      idempotencyKey: `usage:agent_run.completed:${attempt.turnId!}`,
+    });
+    return { exit: claimedResult({ status: "idle" }) };
+  }
   if (sessionUsageLimitRefusal) {
     // The task's usage limit is reached before any provider or sandbox work:
     // a typed non-failure stop that leaves the session usable and pauses an

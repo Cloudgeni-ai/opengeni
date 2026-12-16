@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { Agent, AgentTemplate } from "@opengeni/sdk";
 import { OpenGeniProvider } from "@opengeni/react";
 import { AppContext } from "@opengeni/react/app/app-context";
-import { AgentPage } from "@opengeni/react/app/components/agents/agent-page";
+import { AgentPage, AgentSettingsPage } from "@opengeni/react/app/components/agents/agent-page";
 import { AgentsPage } from "@opengeni/react/app/components/agents/agents-page";
 import { ReadyMadeAgentPreview } from "@opengeni/react/app/components/agents/ready-made-agent-preview";
 import { Button } from "@opengeni/react/ui/button";
@@ -19,12 +19,13 @@ const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const NOW = Date.now();
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 
-type View = "list" | "preview" | "agent";
+type View = "list" | "preview" | "agent" | "settings";
 
 const VIEWS: { value: View; label: string }[] = [
   { value: "list", label: "Agents list" },
   { value: "preview", label: "Ready-made preview" },
   { value: "agent", label: "Agent page" },
+  { value: "settings", label: "Agent settings" },
 ];
 
 const github = (why: string, required = true) => ({
@@ -224,11 +225,25 @@ function agent(patch: Partial<Agent>): Agent {
   } as Agent;
 }
 
+const kitRepository = (index: number, fullName: string, enabled?: boolean) => ({
+  fullName,
+  githubRepositoryId: 1000 + index,
+  githubInstallationId: 77,
+  defaultBranch: "main",
+  ...(enabled === undefined ? {} : { enabled }),
+});
+
 const REVIEWER = agent({
   id: "22222222-2222-4222-8222-000000000001",
   name: "PR reviewer",
   description: "Reviews pull requests when they open and posts one clear review.",
   templateKey: "pr-reviewer",
+  // Three repositories, one of them off.
+  repositories: [
+    kitRepository(0, "platform/api"),
+    kitRepository(1, "platform/web"),
+    kitRepository(2, "platform/docs", false),
+  ],
 });
 const ANALYST = agent({
   id: "22222222-2222-4222-8222-000000000002",
@@ -303,6 +318,7 @@ const TASKS = [
   task({
     id: "44444444-4444-4444-8444-000000000002",
     name: "PR reviewer: Every Monday",
+    status: "paused",
     ownerSubjectId: "kit-ada",
     schedule: {
       type: "calendar",
@@ -419,7 +435,13 @@ const EVENT_TYPES = ["opened", "ready_for_review", "closed"].map((action) => ({
   unavailableReasonDetail: null,
 }));
 
-const REPOSITORIES = ["platform/api", "platform/web"].map((fullName, index) => ({
+const REPOSITORIES = [
+  "platform/api",
+  "platform/web",
+  "platform/docs",
+  "platform/mobile",
+  "platform/infra",
+].map((fullName, index) => ({
   id: 1000 + index,
   fullName,
   name: fullName.split("/")[1],
@@ -431,10 +453,48 @@ const REPOSITORIES = ["platform/api", "platform/web"].map((fullName, index) => (
 }));
 
 function fixtureClient() {
-  const tasks = [...TASKS];
+  let tasks = [...TASKS];
+  // Saves apply in memory, so switches, Remove and Add work on the page.
+  const agents = new Map(AGENTS.map((entry) => [entry.id, entry]));
+  const setStatus = (id: string, status: string) => {
+    tasks = tasks.map((entry) => (entry.id === id ? { ...entry, status } : entry));
+    return tasks.find((entry) => entry.id === id);
+  };
   const client = {
-    listAgents: async () => AGENTS,
-    getAgent: async (_workspaceId: string, id: string) => AGENTS.find((entry) => entry.id === id),
+    listAgents: async () => [...agents.values()],
+    getAgent: async (_workspaceId: string, id: string) => agents.get(id),
+    updateAgent: async (
+      _workspaceId: string,
+      id: string,
+      request: { repositories?: Record<string, unknown>[] } & Record<string, unknown>,
+    ) => {
+      const current = agents.get(id)!;
+      const { expectedVersion: _version, repositories, ...rest } = request;
+      const next = {
+        ...current,
+        ...rest,
+        ...(repositories
+          ? {
+              repositories: repositories.map((entry) => ({
+                ...entry,
+                fullName:
+                  REPOSITORIES.find((repo) => repo.id === entry.githubRepositoryId)?.fullName ??
+                  entry.fullName,
+                defaultBranch: "main",
+              })),
+            }
+          : {}),
+        version: current.version + 1,
+      } as Agent;
+      agents.set(id, next);
+      return next;
+    },
+    pauseScheduledTask: async (_workspaceId: string, id: string) => setStatus(id, "paused"),
+    resumeScheduledTask: async (_workspaceId: string, id: string) => setStatus(id, "active"),
+    deleteScheduledTask: async (_workspaceId: string, id: string) => {
+      tasks = tasks.filter((entry) => entry.id !== id);
+      return { deleted: true };
+    },
     listAgentTemplates: async () => TEMPLATES,
     getAgentReadiness: async (_workspaceId: string, id: string) =>
       id === ANALYST.id ? ANALYST_READINESS : GITHUB_READY,
@@ -490,6 +550,54 @@ function fixtureClient() {
     }),
     getGitHubApp: async () => ({ status: "bound" }),
     catalogAssetUrl: (path: string) => path,
+    listAgentCloudIdentities: async () =>
+      new URLSearchParams(window.location.search).get("mix") === "1"
+        ? [
+            {
+              id: "a0b1c2d3-0000-4000-8000-000000000001",
+              cloud: "aws",
+              name: "AWS read-only",
+              default: true,
+              enabled: true,
+            },
+            {
+              id: "a0b1c2d3-0000-4000-8000-000000000002",
+              cloud: "aws",
+              name: "AWS deploy",
+              default: false,
+              enabled: true,
+            },
+            {
+              id: "c1a2b3c4-0000-4000-8000-000000000001",
+              cloud: "azure",
+              name: "Azure",
+              default: true,
+              enabled: true,
+            },
+          ]
+        : [
+            {
+              id: "c1a2b3c4-0000-4000-8000-000000000001",
+              cloud: "azure",
+              name: "Azure read-only",
+              default: true,
+              enabled: true,
+            },
+            {
+              id: "c1a2b3c4-0000-4000-8000-000000000002",
+              cloud: "azure",
+              name: "Azure admin",
+              default: false,
+              enabled: true,
+            },
+            {
+              id: "c1a2b3c4-0000-4000-8000-000000000003",
+              cloud: "aws",
+              name: "AWS",
+              default: true,
+              enabled: true,
+            },
+          ],
     createAgentFromTemplate: async () => {
       throw new Error("Fixture: adding is not simulated here.");
     },
@@ -526,7 +634,12 @@ function Provider({ children }: { children: ReactNode }) {
           {
             workspaceId: WORKSPACE_ID,
             subjectId: "kit-person",
-            permissions: ["sessions:read", "sessions:create", "scheduled_tasks:manage"],
+            permissions: [
+              "sessions:read",
+              "sessions:create",
+              "scheduled_tasks:manage",
+              "github:use",
+            ],
           },
         ],
         accountGrants: [],
@@ -576,6 +689,8 @@ export default function AgentsJobCardSection() {
                 onBack={() => setView("list")}
                 onAdded={() => setView("agent")}
               />
+            ) : view === "settings" ? (
+              <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={REVIEWER.id} />
             ) : (
               <AgentPage workspaceId={WORKSPACE_ID} agentId={REVIEWER.id} />
             )}

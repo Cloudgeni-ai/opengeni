@@ -42,6 +42,11 @@ import {
   sharedOrganizationSlackBots,
   prepareBotMessage,
   readPreparedBotMessage,
+  recordSlackBotDirectMessage,
+  recordSlackBotDirectMessageThread,
+  sessionSlackBotDirectMessageChannel,
+  getSlackInteractionForSession,
+  type PreparedBotMessage,
   freezeAgentLearningPolicy,
   markSlackBotDeleteOperationProviderStarted,
   markSlackBotPostOperationProviderStarted,
@@ -799,6 +804,7 @@ export async function prepareSlackBotPost(input: {
   });
   let channelId = input.channelId!;
   let text = input.text;
+  let recipientName: string | null = null;
   if (input.userId) {
     if (!input.settings) throw new Error("Slack settings are required to message a person");
     // The link is known before Slack is asked anything, so refuse an
@@ -825,7 +831,7 @@ export async function prepareSlackBotPost(input: {
       },
       target,
     );
-    await client.requireMessageableMember(input.userId);
+    recipientName = (await client.requireMessageableMember(input.userId)).name;
     channelId = input.userId;
   }
   const message = await prepareBotMessage(input.db, {
@@ -841,6 +847,13 @@ export async function prepareSlackBotPost(input: {
     threadTimestamp: input.threadTimestamp ?? null,
     text,
   });
+  if (input.userId) {
+    // The approval card names the person from this row.
+    await recordSlackBotDirectMessage(input.db, {
+      ...directMessageIdentity(input.grant, input.sessionId, message),
+      slackUserName: recipientName,
+    });
+  }
   return {
     messageId: message.id,
     identity: "organization_bot" as const,
@@ -854,6 +867,110 @@ export async function prepareSlackBotPost(input: {
 /** A prepared message saved for one person: its destination is their user id. */
 function isPersonTarget(channelId: string) {
   return /^[UW][A-Z0-9]{2,63}$/.test(channelId);
+}
+
+/**
+ * A bot direct message also holds the person's private requests to their own
+ * agents, so a chat reads one only where it came from (a chat started in that
+ * direct message) or, for a thread, one it sent there itself. Channels are
+ * unchanged. A chat knows a direct message it sent by the person's id, so a
+ * thread is also named that way; the returned channel is the Slack
+ * conversation to read, which callers never show.
+ */
+export async function requireReadableSlackBotConversation(input: {
+  db: Database;
+  grant: AccessGrant;
+  sessionId: string | null;
+  target: { connection: Pick<ConnectionMetadata, "id" | "workspaceId"> };
+  channelId: string;
+  threadTimestamp?: string;
+}): Promise<string> {
+  const person = isPersonTarget(input.channelId);
+  if (!person && !input.channelId.startsWith("D")) return input.channelId;
+  if (input.sessionId) {
+    if (!person) {
+      const origin = await getSlackInteractionForSession(input.db, {
+        accountId: input.grant.accountId,
+        workspaceId: input.grant.workspaceId,
+        sessionId: input.sessionId,
+      });
+      if (
+        origin?.connectionId === input.target.connection.id &&
+        origin.slackChannelId === input.channelId
+      ) {
+        return input.channelId;
+      }
+    }
+    if (input.threadTimestamp) {
+      const sent = await sessionSlackBotDirectMessageChannel(input.db, {
+        accountId: input.grant.accountId,
+        workspaceId: input.target.connection.workspaceId,
+        connectionId: input.target.connection.id,
+        sessionId: input.sessionId,
+        slackThreadTs: input.threadTimestamp,
+        conversation: person
+          ? { slackUserId: input.channelId }
+          : { slackChannelId: input.channelId },
+      });
+      if (sent) return sent;
+    }
+  }
+  throw new Error(
+    "This chat can read a direct message only if it started there, or a thread of a direct message it sent.",
+  );
+}
+
+/**
+ * The thread a sent direct message belongs to, for routing replies to this
+ * chat: the message's own when it started one, or the thread it replied in
+ * when this chat already holds that thread. A reply in someone else's thread
+ * claims nothing.
+ */
+async function sentDirectMessageThread(
+  db: Database,
+  identity: ReturnType<typeof directMessageIdentity>,
+  threadTimestamp: string | null,
+  posted: { channelId: string; timestamp: string },
+) {
+  if (!threadTimestamp) return posted.timestamp;
+  const held = await sessionSlackBotDirectMessageChannel(db, {
+    ...identity,
+    slackThreadTs: threadTimestamp,
+    conversation: { slackChannelId: posted.channelId },
+  });
+  return held ? threadTimestamp : null;
+}
+
+async function recordSentDirectMessageThread(
+  db: Database,
+  identity: ReturnType<typeof directMessageIdentity>,
+  threadTimestamp: string | null,
+  posted: { channelId: string; timestamp: string },
+) {
+  const slackThreadTs = await sentDirectMessageThread(db, identity, threadTimestamp, posted);
+  if (!slackThreadTs) return;
+  await recordSlackBotDirectMessageThread(db, {
+    ...identity,
+    slackChannelId: posted.channelId,
+    slackThreadTs,
+  });
+}
+
+/** The direct-message row of a prepared message, kept with the bot's connection. */
+function directMessageIdentity(
+  grant: AccessGrant,
+  sessionId: string,
+  message: Pick<PreparedBotMessage, "id" | "connectionId" | "homeWorkspaceId" | "channelId">,
+) {
+  return {
+    accountId: grant.accountId,
+    workspaceId: message.homeWorkspaceId,
+    connectionId: message.connectionId,
+    messageId: message.id,
+    sessionWorkspaceId: grant.workspaceId,
+    sessionId,
+    slackUserId: message.channelId,
+  };
 }
 
 /**
@@ -966,7 +1083,17 @@ async function sendPreparedSlackBotPost(input: {
   );
   if (earlier?.status === "completed") {
     const completed = completedPreparedBotPost(message, earlier, operationId);
-    return person ? { ...completed, channelId: person } : completed;
+    if (!person) return completed;
+    // Repairs a thread an interrupted send posted but did not record.
+    if (earlier.slackChannelId && earlier.slackMessageTimestamp) {
+      await recordSentDirectMessageThread(
+        input.db,
+        directMessageIdentity(input.grant, input.sessionId, message),
+        message.threadTimestamp,
+        { channelId: earlier.slackChannelId, timestamp: earlier.slackMessageTimestamp },
+      );
+    }
+    return { ...completed, channelId: person };
   }
   if (!input.grant.permissions.includes("connections:read"))
     throw new Error("connections:read is required to post as the bot");
@@ -995,6 +1122,13 @@ async function sendPreparedSlackBotPost(input: {
       text: message.text,
       ...(identity ? { identity } : {}),
     });
+    // A reply in the message's thread goes to this chat.
+    await recordSentDirectMessageThread(
+      input.db,
+      directMessageIdentity(input.grant, input.sessionId, message),
+      message.threadTimestamp,
+      posted,
+    );
     return { ...posted, channelId: person };
   }
   return client.postMessage({
@@ -1447,7 +1581,7 @@ export class OpenGeniSlackBotClient {
    */
   async requireMessageableMember(userId: string) {
     const user = requiredSlackString(userId, "user_id");
-    await this.withAudit("users.list", async (headers) => {
+    return await this.withAudit("users.list", async (headers) => {
       const payload = await this.call(headers, "users.info", { user });
       const record = slackRecord(payload.user);
       const member = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
@@ -1473,7 +1607,16 @@ export class OpenGeniSlackBotClient {
           `${user} is not a member of this Slack workspace (for example a Slack Connect user); the bot only messages its own members.`,
         );
       }
-      return { userId: user };
+      const profile = slackRecord(record.profile);
+      return {
+        userId: user,
+        // Shown on the send approval card.
+        name:
+          boundedSlackString(profile?.real_name, 256) ||
+          boundedSlackString(profile?.display_name, 256) ||
+          boundedSlackString(record.name, 256) ||
+          null,
+      };
     });
   }
 

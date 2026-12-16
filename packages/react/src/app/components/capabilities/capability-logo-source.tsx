@@ -45,7 +45,7 @@ export function capabilityLogoSource(
  */
 export function capabilityOwnLogoSource(
   item: Pick<CapabilityCatalogItem, "id" | "logoAssetPath"> &
-    Partial<Pick<CapabilityCatalogItem, "metadata" | "mcpUrl">>,
+    Partial<Pick<CapabilityCatalogItem, "metadata" | "mcpUrl" | "source">>,
   catalogAssetUrl: (path: string | null) => string | null,
 ): string | null {
   // Imports retain the upstream URL after applying our curated overrides,
@@ -54,5 +54,13 @@ export function capabilityOwnLogoSource(
     FIRST_PARTY_CAPABILITY_LOGOS[item.id] ??
     catalogAssetUrl(item.logoAssetPath) ??
     capabilityCatalogLogo(item)
+  );
+}
+
+/** A proposed server's logo before it is in the catalog, from its own address. */
+export function proposedServerLogo(endpointUrl: string): string | null {
+  return capabilityLogoSource(
+    { id: "", logoAssetPath: null, mcpUrl: endpointUrl, endpointUrl, source: "manual" },
+    () => null,
   );
 }

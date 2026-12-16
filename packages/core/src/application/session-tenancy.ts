@@ -34,7 +34,11 @@ import {
   type ForkSessionContentResult,
   type TransitionSessionVisibilityResult,
 } from "@opengeni/db";
-import { sandboxBackendServed, unservedSandboxBackendMessage } from "@opengeni/config";
+import {
+  currentSandboxBackendFor,
+  sandboxBackendServed,
+  unservedSandboxBackendMessage,
+} from "@opengeni/config";
 import { HTTPException } from "hono/http-exception";
 import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import {
@@ -663,14 +667,20 @@ export async function forkManagedHumanSession(
   // session with its own box. Apply the create-time backend gate so a row on a
   // backend this deployment does not serve (for example `local` on a cloud
   // deployment) cannot be copied into a fresh host box. Applied receipts were
-  // replayed above; Connected Machine homes are bound to their machine.
+  // replayed above; Connected Machine homes are bound to their machine. A
+  // source on a removed backend (OpenSandbox) is judged by the backend it runs
+  // on now: the fork keeps the stored value and, like its source, is resolved
+  // to the deployment's backend wherever a box is chosen.
+  const forkBackend = source
+    ? currentSandboxBackendFor(deps.settings, source.sandboxBackend)
+    : null;
   if (
-    source &&
-    source.sandboxBackend !== "selfhosted" &&
-    !sandboxBackendServed(deps.settings, source.sandboxBackend)
+    forkBackend &&
+    forkBackend !== "selfhosted" &&
+    !sandboxBackendServed(deps.settings, forkBackend)
   ) {
     throw new HTTPException(422, {
-      message: `This session cannot be forked here: ${unservedSandboxBackendMessage(deps.settings, source.sandboxBackend)}`,
+      message: `This session cannot be forked here: ${unservedSandboxBackendMessage(deps.settings, forkBackend)}`,
     });
   }
   const runtimeConfiguration = runtimeSetupRequested ? await resolveRuntimeConfiguration() : null;

@@ -4,7 +4,6 @@ import { type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   claimSessionWorkForAttempt,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   loadSubscriptionCoreCodexCredential,
   placeSubscriptionCoreCodexTurn,
@@ -12,6 +11,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../../src";
+import { enqueueSessionTurnForTest } from "../../src/session-turn-fixtures";
 import { encryptEnvironmentValue } from "../../src/environment-crypto";
 
 // Derived from the independent restricted-role regression that reproduced the
@@ -68,7 +68,7 @@ export async function ownerlessRefreshFixture(context: OwnerlessRefreshContext, 
   });
   const turn = await withSessionRlsActorContext(
     human ? { subjectId } : { subjectId: "service:subscription-core", initiatingHumanSubjectId: null },
-    () => enqueueSessionTurn(client.db, {
+    () => enqueueSessionTurnForTest(client.db, {
       accountId, workspaceId, sessionId: session.id, triggerEventId: crypto.randomUUID(),
       temporalWorkflowId: `session-${session.id}`, source: "user", prompt: "Refresh regression",
       resources: [], tools: [], model: "codex/gpt-5.5", reasoningEffort: "medium", sandboxBackend: "none", metadata: {},

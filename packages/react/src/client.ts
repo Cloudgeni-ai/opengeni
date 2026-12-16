@@ -234,6 +234,11 @@ export type EmbeddedSessionClientLike<Client extends ChatClient = OpenGeniClient
    * bookkeeping in its reads.
    */
   listEventPage?: Client["listEventPage"] | undefined;
+  /**
+   * Optional: Stop ends the run and leaves the chat idle. Without it, Stop
+   * pauses the conversation instead.
+   */
+  stopSession?: Client["stopSession"] | undefined;
 };
 
 /** Event-read surface shared by hooks that optionally tail a session. */

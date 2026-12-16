@@ -398,8 +398,13 @@ export function SecretsRoute({
   // A provider this server can't connect: its catalog says so, or else its connections.
   const catalogProviders = connectionList.providers;
   const unavailableProviders: ProviderAvailability = useMemo(
-    () => providersUnavailable(catalogProviders, connections),
-    [catalogProviders, connections],
+    () =>
+      providersUnavailable(
+        catalogProviders,
+        connections,
+        canWriteWorkspace || canManageOrganization ? undefined : ["user"],
+      ),
+    [catalogProviders, connections, canWriteWorkspace, canManageOrganization],
   );
   const connectProvider = connectViewProvider(view);
   // A setup link for a provider this server can't connect opens the picker, which says why.

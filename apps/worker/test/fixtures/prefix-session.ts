@@ -10,6 +10,11 @@ import { createHash } from "node:crypto";
 import { spyOn } from "bun:test";
 import type { AgentInputItem } from "@openai/agents";
 import {
+  antigravitySubscriptionRequestStorage,
+  antigravityWire,
+} from "@opengeni/antigravity-subscription";
+import { gunzipSync } from "node:zlib";
+import {
   CODEX_MODEL_ID_PREFIX,
   canonicalizePersistedHistoryItem,
   codexRequestStorage,
@@ -17,6 +22,7 @@ import {
 } from "@opengeni/codex";
 import {
   resolveTurnExecutionPolicyV1,
+  withAntigravitySubscriptionCatalogProvider,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
   type Settings,
@@ -61,7 +67,8 @@ import {
 import { requestBodyText } from "../../../../packages/runtime/src/replayable-json-body";
 import { ARTIFACT_ORIGIN_KEY } from "../../../../packages/runtime/src/provider-history-adapter";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
-import { acceptsPromptCacheKeyForTurn } from "../../src/activities/agent-turn/codex";
+import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
+import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
   historyImagesToOmitForTurn,
   omitOlderHistoryImages,
@@ -100,6 +107,7 @@ export type WireName =
   | "azure-openai"
   | "anthropic"
   | "xai-subscription"
+  | "antigravity-subscription"
   | "chat-completions";
 
 export type Wire = {
@@ -107,7 +115,7 @@ export type Wire = {
   /** Two models of one provider, for a model switch (the same one when it has one). */
   modelIds: readonly [string, string];
   settings: () => Settings;
-  subscription?: "codex-subscription" | "xai-subscription";
+  subscription?: "codex-subscription" | "xai-subscription" | "antigravity-subscription";
   /** Answer one captured request in the provider's own streaming format. */
   respond: (body: Record<string, unknown>, ordinal: number) => Response;
   prefix: (body: Record<string, unknown>) => RequestPrefix;
@@ -345,6 +353,37 @@ export const WIRES: readonly Wire[] = [
     respond: responsesReply,
     prefix: responsesPrefix,
   },
+  {
+    name: "antigravity-subscription",
+    modelIds: ["antigravity/gemini-3-flash", "antigravity/gemini-3-pro"],
+    subscription: "antigravity-subscription",
+    settings: () => withAntigravitySubscriptionCatalogProvider({
+      ...testSettings({ sandboxBackend: "none", webSearchEnabled: false }),
+      antigravitySubscriptionEnabled: true,
+      antigravitySubscriptionModels: ["gemini-3-flash", "gemini-3-pro"],
+      antigravityClientVersion: "1.2.3",
+      antigravityClientBuild: "1000000001",
+    }),
+    respond: (_body, n) => sse([{
+      response: {
+        candidates: [{ index: 0, content: { role: "model", parts: [{ text: `reply ${n}` }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, totalTokenCount: 105 },
+      },
+    }]),
+    prefix: (body) => {
+      // Compare Gemini's actual parts and declarations, not the pre-conversion messages.
+      const request = body.request as {
+        systemInstruction?: unknown;
+        contents: unknown[];
+        tools?: { functionDeclarations: unknown[] }[];
+      };
+      return {
+        system: json(request.systemInstruction ?? null),
+        tools: (request.tools ?? []).flatMap((tool) => tool.functionDeclarations.map(json)),
+        items: request.contents.map(json),
+      };
+    },
+  },
   registry(
     "chat-completions",
     {
@@ -371,6 +410,27 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
   if (!providerHandler) throw new Error(`unexpected provider request to ${url}`);
   return await providerHandler(url, init);
 }) as typeof fetch;
+
+// Antigravity requests leave through its own HTTP client, not `fetch`. Its generate
+// request is handed to the same handler (decompressed); the CLI's other calls get
+// the answers a deployment would.
+antigravityWire.request = async (request) => {
+  if (request.url.includes("streamGenerateContent")) {
+    if (!providerHandler) throw new Error(`unexpected provider request to ${request.url}`);
+    const text = new TextDecoder().decode(gunzipSync(request.body!));
+    return await providerHandler(request.url, { method: request.method, body: text });
+  }
+  if (request.url.endsWith("fetchAvailableModels"))
+    return Response.json({
+      models: Object.fromEntries(
+        ["gemini-3-flash", "gemini-3-pro"].map((slug, index) => [
+          slug,
+          { model: `MODEL_PLACEHOLDER_M${index + 1}`, maxOutputTokens: 4096 },
+        ]),
+      ),
+    });
+  return Response.json({});
+};
 
 // ---------------------------------------------------------------------------
 // Chat state
@@ -408,6 +468,8 @@ export type SessionState = {
   humanInputEnabled: boolean;
   /** Knowledge learning mode; Off drops the save guidance from the prompt. */
   knowledgeLearning: "automatic" | "off";
+  /** The session's own instructions (`sessions.instructions`); null when it has none. */
+  sessionInstructions: string | null;
 };
 
 /** The optional server of `optionalEagerServer`. */
@@ -429,6 +491,7 @@ export const INITIAL_STATE: SessionState = {
   titled: true,
   humanInputEnabled: true,
   knowledgeLearning: "automatic",
+  sessionInstructions: "Track the database migration.",
 };
 
 /** What starts a turn. */
@@ -494,14 +557,27 @@ export type CapturedRequest = {
  * session context channels (Skill catalog, governance, agent instructions)
  * write an item before the first turn that sees a new value, then the turn's
  * message, then the run's own items as the history sink stores them.
+ *
+ * The chat keeps prompt epochs as the database does (docs/prompt-epochs.md):
+ * one per live history (compaction starts the next) and model, storing the
+ * system prompt and tools the epoch's first request rendered. With
+ * `promptEpochs: false` every request goes as rendered, as before epochs.
  */
-export function prefixChat(wire: Wire) {
+export function prefixChat(
+  wire: Wire,
+  chatOptions: { promptEpochs?: boolean; epochs?: Map<string, db.SessionPromptEpoch> } = {},
+) {
+  const promptEpochs = chatOptions.promptEpochs ?? true;
   const requests: CapturedRequest[] = [];
   let history: AgentInputItem[] = [];
   const channels = new Map<string, string>();
   let turns = 0;
   let transition = "start";
   let builtAgentInstructions: string | undefined;
+  /** The live history's generation; compaction moves it on. */
+  let generation = 0;
+  const epochs = chatOptions.epochs ?? new Map<string, db.SessionPromptEpoch>();
+  const epochKey = (modelKey: string) => JSON.stringify([generation, modelKey]);
   /** The history and channels as the latest turn found them, for an attempt restart. */
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };
   /** The stored row of each history item: its turn and when it was written. */
@@ -624,7 +700,9 @@ export function prefixChat(wire: Wire) {
         async (_db, input) => (input as { reasoningEffort: string }).reasoningEffort as never,
       ),
       // The channels frozen in one transaction, where the database freezes
-      // them together, written in the database's order.
+      // them together, written in the database's order. A Skill save appends
+      // only the entries it changed; a change of the session's instructions
+      // since its epoch's system prompt appends one item.
       ...(typeof (db as Record<string, unknown>).ensureSessionTurnContextSnapshots === "function"
         ? [
             spyOn(db as never, "ensureSessionTurnContextSnapshots" as never).mockImplementation(
@@ -635,6 +713,7 @@ export function prefixChat(wire: Wire) {
                   governance: string | null;
                   personalInstructions?: string | null;
                   layout: string | null;
+                  promptEpoch?: { modelKey: string; sessionInstructions: string | null };
                 },
               ) => {
                 if (input.catalog || channels.has("skills")) channelWrites.set("skills", input.catalog);
@@ -645,6 +724,20 @@ export function prefixChat(wire: Wire) {
                 if (personal !== contracts.PERSONAL_INSTRUCTIONS_NONE || channels.has("personal"))
                   channelWrites.set("personal", personal);
                 if (input.layout) channelWrites.set("filesystem", input.layout);
+                if (promptEpochs && input.promptEpoch) {
+                  // The database's channel: the current instructions against
+                  // the epoch's, written when the text differs from what the
+                  // model already reads.
+                  const epoch = epochs.get(epochKey(input.promptEpoch.modelKey));
+                  const current = input.promptEpoch.sessionInstructions;
+                  const text = contracts.sessionInstructionsContextText(
+                    epoch ? epoch.sessionInstructions : current,
+                    current,
+                  );
+                  const delivered =
+                    channels.get("session") ?? contracts.sessionInstructionsUnchangedContextText();
+                  if (text !== delivered) channelWrites.set("session", text);
+                }
                 return {
                   skillCatalog: input.catalog,
                   governance: input.governance,
@@ -712,7 +805,7 @@ export function prefixChat(wire: Wire) {
       metadata: {},
       ...(state.unattendedNow ? { unattended: true } : {}),
       agent: agentConfig(),
-      instructions: null,
+      instructions: state.sessionInstructions,
       resources: [],
       // Connectors stay behind tool search unless a product lists them
       // eagerly (an embedding's opening tools), as a chat's connectors do.
@@ -768,6 +861,43 @@ export function prefixChat(wire: Wire) {
       reasoningEffort: "medium",
       reasoningSource: "session",
     });
+    // The key the worker sends on this route, derived as production derives it.
+    const promptCacheKey = promptCacheKeyForTurn({
+      settings,
+      resolvedModel,
+      upstreamModelId: turnExecutionPolicy.upstreamModelId,
+      workspaceId: SCOPE.workspaceId,
+      sessionId: SCOPE.sessionId,
+    });
+    const promptEpoch = promptEpochs
+      ? createPromptEpochBinding({
+          db: {} as db.Database,
+          accountId: SCOPE.accountId,
+          workspaceId: SCOPE.workspaceId,
+          sessionId: SCOPE.sessionId,
+          turnId,
+          executionGeneration: 1,
+          attemptId,
+          modelKey: contracts.promptEpochModelKey(turnExecutionPolicy),
+          sessionInstructions: state.sessionInstructions?.trim() ?? "",
+          skills: [],
+          // The database's settle: the stored epoch, or the fresh render as a
+          // new one.
+          settle: async (_db, settleInput) => {
+            const key = epochKey(settleInput.modelKey);
+            const stored = epochs.get(key);
+            if (stored) return stored;
+            const epoch: db.SessionPromptEpoch = {
+              generation,
+              modelKey: settleInput.modelKey,
+              ...settleInput.fresh,
+            };
+            epochs.set(key, epoch);
+            return epoch;
+          },
+          read: async (_db, readInput) => epochs.get(epochKey(readInput.modelKey)) ?? null,
+        })
+      : null;
     const credentialId = `fixture-${state.credential}-credential`;
     try {
       const policy = await prepareTurnToolPolicy({
@@ -852,9 +982,7 @@ export function prefixChat(wire: Wire) {
         capabilitySettings: settings,
         nativeImageProviderBinding: null,
         resolvedModel,
-        ...(acceptsPromptCacheKeyForTurn(resolvedModel)
-          ? { promptCacheKey: SCOPE.sessionId }
-          : {}),
+        ...(promptCacheKey ? { promptCacheKey } : {}),
         ...(wire.subscription
           ? {
               codexContext: wire.subscription === "codex-subscription" ? {} : undefined,
@@ -890,9 +1018,20 @@ export function prefixChat(wire: Wire) {
       // database inserts each one before the turn's first item, so the
       // channel written last comes first.
       for (const [channel, value] of [...channelWrites].reverse()) {
-        if (channels.get(channel) === value) continue;
+        const previous = channels.get(channel);
+        if (previous === value) continue;
         channels.set(channel, value);
-        store(turnId, channelItem(channel, value));
+        // A Skill save appends only what changed, where an update can say it.
+        const update =
+          promptEpochs && channel === "skills" && previous !== undefined
+            ? contracts.skillCatalogUpdate(previous, value)
+            : null;
+        store(
+          turnId,
+          update === null
+            ? channelItem(channel, value)
+            : (contracts.skillCatalogUpdateContextItem(update) as unknown as AgentInputItem),
+        );
       }
       if (!options.resume) store(turnId, triggerItem(trigger, state));
 
@@ -939,7 +1078,11 @@ export function prefixChat(wire: Wire) {
               persistedHistoryCount: prepared.persistedHistoryCount,
             },
             settings,
-            { contextCompactionRequested: () => true, onCompactionHandover: () => {} },
+            {
+              contextCompactionRequested: () => true,
+              onCompactionHandover: () => {},
+              ...(promptEpoch ? { promptEpoch: promptEpoch.resolver() } : {}),
+            },
           );
           try {
             for await (const _event of run.toStream()) void _event;
@@ -956,9 +1099,7 @@ export function prefixChat(wire: Wire) {
             model: turnExecutionPolicy.upstreamModelId,
             maxOutputTokens: 4_000,
             preparedRequest: preparedCompactionRequest(built.agent),
-            ...(acceptsPromptCacheKeyForTurn(resolvedModel)
-              ? { promptCacheKey: SCOPE.sessionId }
-              : {}),
+            ...(promptCacheKey ? { promptCacheKey } : {}),
           }).catch(() => {
             // The fixture answers in the streaming form only; the checkpoint
             // request it captured is what the case compares.
@@ -977,6 +1118,7 @@ export function prefixChat(wire: Wire) {
             persistedHistoryCount: prepared.persistedHistoryCount,
           },
           settings,
+          promptEpoch ? { promptEpoch: promptEpoch.resolver() } : {},
         );
         for await (const _event of run.toStream()) void _event;
         await run.completed;
@@ -1098,6 +1240,10 @@ export function prefixChat(wire: Wire) {
      * that many of the newest messages, whole.
      */
     compact(options: { keepNewest?: number } = {}) {
+      // A new live history: the next request starts a new prompt epoch, and
+      // session-instruction items are folded into its system prompt.
+      generation += 1;
+      channels.delete("session");
       const rebuild = (budget?: number) =>
         buildCompactionReplacementHistory(
           history as unknown as Record<string, unknown>[],
@@ -1160,7 +1306,9 @@ function channelItem(channel: string, value: string): AgentInputItem {
           ? contracts.personalInstructionsContextItem(value)
           : channel === "filesystem" && filesystemItem
             ? filesystemItem(value)
-            : agentInstructionsContextItem(value);
+            : channel === "session"
+              ? contracts.sessionInstructionsContextItem(value)
+              : agentInstructionsContextItem(value);
   return item as unknown as AgentInputItem;
 }
 
@@ -1228,6 +1376,17 @@ async function withProviderContext<T>(
       resolveModel: (model) => model,
     };
     return await codexRequestStorage.run(context, run);
+  }
+  if (wire.subscription === "antigravity-subscription") {
+    const token = { accessToken: `token-${credentialId}`, projectId: `project-${credentialId}` };
+    return await antigravitySubscriptionRequestStorage.run({
+      sessionId: SCOPE.sessionId,
+      turnId,
+      getToken: async () => token,
+      refresh: async () => token,
+      beforeProviderDispatch: () => {},
+      onProviderRequestSettled: () => {},
+    }, run);
   }
   if (wire.subscription === "xai-subscription") {
     const token = { accessToken: `token-${credentialId}`, userId: credentialId };

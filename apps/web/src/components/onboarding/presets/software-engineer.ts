@@ -1,7 +1,7 @@
 import type { PersonaPreset } from "./types";
 
 /**
- * "Software engineer". Not yet a ready-made, so left out: the Deployments app.
+ * "For engineering". Not yet a ready-made, so left out: the Deployments app.
  */
 export const SOFTWARE_ENGINEER_PRESET: PersonaPreset = {
   group: "Engineering",

@@ -4,6 +4,8 @@ import {
   pluginMcpUnavailableReason,
   type PluginDiscoveryItem,
 } from "@opengeni/contracts";
+import type { Settings } from "@opengeni/config";
+import { publicSkillSourcesEnabled } from "@opengeni/core";
 import { listInstalledPluginPackages, type Database } from "@opengeni/db";
 import snapshot from "../../../../data/catalog/plugins-snapshot.json";
 
@@ -33,6 +35,42 @@ export const discoverablePlugins: readonly (PluginDiscoveryItem & {
     })),
   )
   .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.id.localeCompare(b.id));
+
+/**
+ * Whether installing the plugin imports Skills. Every Skill component is a
+ * public skills.sh or GitHub source, so where the deployment turned public
+ * Skill sources off (OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false) its install
+ * is refused and the plugin is not offered.
+ */
+export function pluginImportsPublicSkills(item: Pick<PluginDiscoveryItem, "skills">): boolean {
+  return (item.skills?.length ?? 0) > 0;
+}
+
+/**
+ * The indexed plugins discovery offers, by display name. Without public Skill
+ * sources a plugin that imports Skills is left out unless the workspace
+ * already installed it (`readInstalledPluginKeys` runs only then).
+ */
+export async function discoverablePluginsFor(
+  settings: Pick<Settings, "publicSkillSourcesEnabled">,
+  readInstalledPluginKeys: () => Promise<ReadonlySet<string>>,
+): Promise<readonly (typeof discoverablePlugins)[number][]> {
+  if (publicSkillSourcesEnabled(settings)) return discoverablePlugins;
+  const installed = await readInstalledPluginKeys();
+  return discoverablePlugins.filter(
+    (item) => !pluginImportsPublicSkills(item) || installed.has(pluginKey(item)),
+  );
+}
+
+/** The plugin keys installed in the workspace. */
+export async function installedPluginKeys(
+  db: Database,
+  workspaceId: string,
+): Promise<ReadonlySet<string>> {
+  return new Set(
+    (await listInstalledPluginPackages(db, workspaceId)).map((plugin) => plugin.pluginKey),
+  );
+}
 
 function pluginKey(item: Pick<PluginDiscoveryItem, "provider" | "name">): string {
   return `marketplace/${item.provider}/${item.name}`;
@@ -139,31 +177,53 @@ function catalogItem(
   });
 }
 
-let notInstalledItems: { key: string; item: CapabilityCatalogItem }[] | undefined;
+let notInstalledItems:
+  | { key: string; publicSkills: boolean; item: CapabilityCatalogItem }[]
+  | undefined;
 
 /** The indexed plugins that install something, as catalogue entries for this workspace. */
 export async function marketplacePluginCapabilityItems(
   db: Database,
   workspaceId: string,
+  settings: Pick<Settings, "publicSkillSourcesEnabled">,
 ): Promise<CapabilityCatalogItem[]> {
-  return pluginCapabilityItems(
-    new Set((await listInstalledPluginPackages(db, workspaceId)).map((plugin) => plugin.pluginKey)),
-  );
+  return pluginCapabilityItems(await installedPluginKeys(db, workspaceId), {
+    publicSkillSources: publicSkillSourcesEnabled(settings),
+  });
 }
 
-/** The catalogue entries, given the plugin keys installed in the workspace. */
-export function pluginCapabilityItems(installed: ReadonlySet<string>): CapabilityCatalogItem[] {
+/**
+ * The catalogue entries, given the plugin keys installed in the workspace.
+ * Without public Skill sources a plugin that imports Skills cannot be
+ * installed, so it is offered only when it is already installed.
+ */
+export function pluginCapabilityItems(
+  installed: ReadonlySet<string>,
+  options: { publicSkillSources: boolean } = { publicSkillSources: true },
+): CapabilityCatalogItem[] {
   // The index is fixed for the life of the process; only installs vary.
   notInstalledItems ??= discoverablePlugins
     .filter((item) => {
       const parts = installableParts(item);
       return parts.skills.length + parts.servers.length > 0;
     })
-    .map((item) => ({ key: pluginKey(item), item: catalogItem(item, false) }));
-  return notInstalledItems.map(({ key, item }) =>
+    .map((item) => ({
+      key: pluginKey(item),
+      publicSkills: pluginImportsPublicSkills(item),
+      item: catalogItem(item, false),
+    }));
+  return notInstalledItems.flatMap(({ key, publicSkills, item }) =>
     installed.has(key)
-      ? { ...item, enabled: true, lifecycle: { ...item.lifecycle, readiness: "ready" } }
-      : item,
+      ? [
+          {
+            ...item,
+            enabled: true,
+            lifecycle: { ...item.lifecycle, readiness: "ready" },
+          },
+        ]
+      : publicSkills && !options.publicSkillSources
+        ? []
+        : [item],
   );
 }
 
@@ -172,9 +232,10 @@ export async function marketplacePluginCapabilityItem(
   db: Database,
   workspaceId: string,
   capabilityId: string,
+  settings: Pick<Settings, "publicSkillSourcesEnabled">,
 ): Promise<CapabilityCatalogItem | undefined> {
   if (!capabilityId.startsWith(PLUGIN_CAPABILITY_ID_PREFIX)) return undefined;
-  return (await marketplacePluginCapabilityItems(db, workspaceId)).find(
+  return (await marketplacePluginCapabilityItems(db, workspaceId, settings)).find(
     (item) => item.id === capabilityId,
   );
 }

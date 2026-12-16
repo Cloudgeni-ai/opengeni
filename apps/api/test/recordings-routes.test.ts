@@ -8,6 +8,8 @@ import {
 } from "@opengeni/core";
 import {
   applyCreditLedgerEntry,
+  claimRecordingTranscriptVersion,
+  completeRecordingTranscriptVersion,
   createConnection,
   createDb,
   createOrganizationApiKey,
@@ -15,14 +17,19 @@ import {
   encryptEnvironmentValue,
   ensureExternalIdentity,
   getWorkspaceUsage,
+  recordingPreparedTrackObjectKey,
+  recordingSpeakerScanObjectKey,
+  setRecordingTrackPrepared,
   setWorkspaceAllowance,
   withBillingOriginOverride,
   type DbClient,
 } from "@opengeni/db";
+import { Recording } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createSpeechToTextDeployment } from "@opengeni/core/transcription-service";
+import type { AwsCredentialProvider } from "@opengeni/runtime";
 import { createVoiceInputBilling } from "@opengeni/core";
 import { createApp, type AppDependencies } from "../src/app";
 import { meetingKeyterms, meetingLanguage } from "../src/routes/recordings";
@@ -53,6 +60,8 @@ async function fixture(
     settings?: Parameters<typeof testSettings>[0];
     /** What the deployment's speech providers call, such as Azure sign-in. */
     speechFetch?: typeof fetch;
+    /** The AWS identity Amazon Transcribe signs with. */
+    awsCredentials?: AwsCredentialProvider;
     /** What the owner's calendar answers when a meeting starts unnamed. */
     meetingCalendarFetch?: typeof fetch;
   } = {},
@@ -96,6 +105,9 @@ async function fixture(
       const bytes = objects.get(key);
       return bytes ? { bytes } : null;
     },
+    deleteObject: async (key: string) => {
+      objects.delete(key);
+    },
   };
   const started: Started[] = [];
   const speakerScans: string[] = [];
@@ -110,11 +122,14 @@ async function fixture(
     db: db.db,
     bus: new MemoryEventBus(),
     settings,
-    ...(options.speechFetch
+    ...(options.speechFetch || options.awsCredentials
       ? {
           speechToText: createSpeechToTextDeployment(
             { settings, db: db.db },
-            { fetch: options.speechFetch },
+            {
+              ...(options.speechFetch ? { fetch: options.speechFetch } : {}),
+              ...(options.awsCredentials ? { awsCredentials: options.awsCredentials } : {}),
+            },
           ),
         }
       : {}),
@@ -219,12 +234,14 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
 async function capturedRecording(
   scope: Awaited<ReturnType<typeof fixture>>,
   transcription?: Record<string, unknown>,
+  create: Record<string, unknown> = {},
 ): Promise<string> {
   const recordingId = crypto.randomUUID();
   const created = await scope.owner.call("POST", "/recordings", {
     recordingId,
     tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
     ...(transcription ? { transcription } : {}),
+    ...create,
   });
   expect(created.status).toBe(201);
   const bytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1]);
@@ -688,6 +705,144 @@ describe("recording routes", () => {
     expect((await scope.owner.call("GET", `/recordings/${recordingId}`)).status).toBe(404);
   });
 
+  test("deleting a meeting's audio keeps its transcript, speakers and notes; only the owner can", async () => {
+    const scope = await fixture();
+    const recordingId = await capturedRecording(scope, undefined, { visibility: "workspace" });
+    const path = `/recordings/${recordingId}/audio`;
+    const owner = { workspaceId: scope.workspaceId, subjectId: scope.owner.subjectId };
+    // Not while it is still capturing, nor while its transcript is being made.
+    expect(await scope.owner.call("DELETE", path)).toMatchObject({
+      status: 409,
+      body: { error: { details: { code: "still_capturing" } } },
+    });
+    const finalized = await scope.owner.call("POST", `/recordings/${recordingId}/finalize`, {
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(finalized.status).toBe(200);
+    expect(await scope.owner.call("DELETE", path)).toMatchObject({
+      status: 409,
+      body: { error: { details: { code: "transcript_pending" } } },
+    });
+    // The worker transcribes it and keeps a prepared file for playback.
+    const versionId = finalized.body.transcript.id as string;
+    const processingOwner = crypto.randomUUID();
+    await claimRecordingTranscriptVersion(db.db, {
+      ...owner,
+      versionId,
+      processingOwner,
+      leaseSeconds: 600,
+    });
+    await completeRecordingTranscriptVersion(db.db, {
+      ...owner,
+      versionId,
+      processingOwner,
+      languages: ["en"],
+      diarized: true,
+      diarization: "provider",
+      audioMilliseconds: 1_000,
+      segments: [
+        {
+          startMilliseconds: 0,
+          endMilliseconds: 900,
+          trackNumber: 0,
+          speakerLabel: "speaker_0",
+          text: "Ship it on Friday.",
+        },
+      ],
+    });
+    const prepared = recordingPreparedTrackObjectKey({
+      ...owner,
+      recordingId,
+      trackNumber: 0,
+      extension: "m4a",
+    });
+    const scan = recordingSpeakerScanObjectKey({ ...owner, recordingId, trackNumber: 0 });
+    await setRecordingTrackPrepared(db.db, {
+      ...owner,
+      recordingId,
+      trackNumber: 0,
+      objectKey: prepared,
+      bytes: 3,
+      durationMilliseconds: 1_000,
+    });
+    scope.objects.set(prepared, new Uint8Array([1, 2, 3]));
+    scope.objects.set(scan, new Uint8Array([4]));
+    // Another meeting's audio stays.
+    const elsewhere = `workspaces/${scope.workspaceId}/recordings/${crypto.randomUUID()}/0/0-x`;
+    scope.objects.set(elsewhere, new Uint8Array([5]));
+    const audioKeys = () =>
+      [...scope.objects.keys()].filter((key) => key.includes(`/recordings/${recordingId}/`));
+    expect(audioKeys()).toHaveLength(3);
+    const speakers = await scope.owner.call("PATCH", `/recordings/${recordingId}/speakers`, {
+      assignments: [{ label: "speaker_0", name: "Ana" }],
+    });
+    expect(speakers.status).toBe(200);
+    const notes = await scope.owner.call("PUT", `/recordings/${recordingId}/notes/notes`, {
+      body: "## Decisions\n\n- Ship on Friday",
+      expectedRevision: 0,
+    });
+    expect(notes.status).toBe(200);
+    const transcriptBefore = await scope.owner.call("GET", `/recordings/${recordingId}/transcript`);
+    const notesBefore = await scope.owner.call("GET", `/recordings/${recordingId}/notes`);
+
+    // Someone else who sees the shared meeting can't, nor can anyone in a
+    // workspace that doesn't have it; nothing is deleted.
+    expect(await scope.other.call("DELETE", path)).toMatchObject({
+      status: 403,
+      body: { error: { code: "forbidden" } },
+    });
+    const otherWorkspace = await scope.otherWorkspace("Elsewhere");
+    await scope.owner.join(otherWorkspace.id);
+    expect((await scope.owner.callIn(otherWorkspace.id, "DELETE", path)).status).toBe(404);
+    expect(
+      (await scope.owner.call("DELETE", `/recordings/${crypto.randomUUID()}/audio`)).status,
+    ).toBe(404);
+    expect(audioKeys()).toHaveLength(3);
+    expect((await scope.owner.call("GET", `/recordings/${recordingId}`)).body.audioDeletedAt).toBe(
+      null,
+    );
+
+    const deleted = await scope.owner.call("DELETE", path);
+    expect(deleted.status).toBe(200);
+    const recording = Recording.parse(deleted.body);
+    expect(recording).toMatchObject({ id: recordingId, state: "ready" });
+    expect(recording.audioDeletedAt).not.toBeNull();
+    expect(recording.tracks.map((track) => track.playable)).toEqual([false]);
+    expect(recording.transcript).toMatchObject({ id: versionId, state: "complete" });
+    // Every audio object of the meeting is gone, and its chunk rows with it.
+    expect(audioKeys()).toEqual([]);
+    expect(scope.objects.has(elsewhere)).toBe(true);
+    expect(
+      await shared.admin`select 1 from recording_chunks where recording_id = ${recordingId}`,
+    ).toHaveLength(0);
+    // The transcript, its named speaker and the notes stay as they were.
+    const transcriptAfter = await scope.owner.call("GET", `/recordings/${recordingId}/transcript`);
+    expect(transcriptAfter).toEqual(transcriptBefore);
+    expect(transcriptAfter.body.segments.map((segment: { text: string }) => segment.text)).toEqual([
+      "Ship it on Friday.",
+    ]);
+    expect(
+      transcriptAfter.body.speakers.find(
+        (speaker: { label: string }) => speaker.label === "speaker_0",
+      )?.name,
+    ).toBe("Ana");
+    expect(await scope.owner.call("GET", `/recordings/${recordingId}/notes`)).toEqual(notesBefore);
+    // Everyone sees that the audio is gone, and it can't play or be transcribed again.
+    expect((await scope.other.call("GET", `/recordings/${recordingId}`)).body.audioDeletedAt).toBe(
+      recording.audioDeletedAt,
+    );
+    expect(
+      await scope.owner.call("GET", `/recordings/${recordingId}/tracks/0/audio`),
+    ).toMatchObject({ status: 409, body: { error: { details: { code: "audio_deleted" } } } });
+    expect(
+      await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {}),
+    ).toMatchObject({ status: 409, body: { error: { details: { code: "audio_deleted" } } } });
+
+    // Asking again returns the meeting unchanged.
+    expect(await scope.owner.call("DELETE", path)).toEqual(deleted);
+    expect(await scope.owner.call("GET", `/recordings/${recordingId}`)).toEqual(deleted);
+  });
+
   test("an unnamed meeting takes its name from the owner's calendar event; a typed name never asks", async () => {
     const asked: string[] = [];
     const scope = await fixture({
@@ -867,6 +1022,210 @@ describe("recording routes", () => {
     ).toBe(400);
   });
 
+  test("a call that ended before the next meeting keeps its own name; one that ran into it takes the meeting's", async () => {
+    const windows: string[] = [];
+    const scope = await fixture({
+      settings: { googleCalendarEnabled: true },
+      meetingCalendarFetch: (async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        windows.push(`${url.searchParams.get("timeMin")}..${url.searchParams.get("timeMax")}`);
+        return Response.json({
+          items: [
+            {
+              id: "standup",
+              summary: "Product standup",
+              hangoutLink: "https://meet.google.com/abc-defg-hij",
+              start: { dateTime: "2026-12-11T07:25:00Z" },
+              end: { dateTime: "2026-12-11T07:55:00Z" },
+            },
+            {
+              // Never names a meeting: private.
+              id: "private-1on1",
+              summary: "Doctor",
+              visibility: "private",
+              start: { dateTime: "2026-12-11T07:30:00Z" },
+              end: { dateTime: "2026-12-11T07:45:00Z" },
+            },
+          ],
+        });
+      }) as typeof fetch,
+    });
+    await createConnection(db.db, {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      subjectId: scope.owner.subjectId,
+      providerDomain: "calendarmcp.googleapis.com",
+      kind: "oauth2",
+      credentialEncrypted: encryptEnvironmentValue(
+        encryptionKey,
+        JSON.stringify({ access_token: "calendar-token", token_type: "Bearer" }),
+      ),
+      metadata: { mcpUrl: "https://calendarmcp.googleapis.com/mcp/v1" },
+      createdBySubjectId: scope.owner.subjectId,
+    });
+    /** Recorded from `from` to `to` (UTC clock times that morning); its name as it started and once it ended. */
+    const record = async (from: string, to: string, create: Record<string, unknown> = {}) => {
+      const recordingId = await capturedRecording(scope, undefined, {
+        startedAt: `2026-12-11T${from}:00Z`,
+        ...create,
+      });
+      const started = (await scope.owner.call("GET", `/recordings/${recordingId}`)).body;
+      const finalized = await scope.owner.call("POST", `/recordings/${recordingId}/finalize`, {
+        endedAt: `2026-12-11T${to}:00Z`,
+        tracks: [{ trackNumber: 0, chunkCount: 1 }],
+      });
+      expect(finalized.status).toBe(200);
+      const ended = (await scope.owner.call("GET", `/recordings/${recordingId}`)).body;
+      expect(finalized.body.recording).toMatchObject({
+        title: ended.title,
+        titleSource: ended.titleSource,
+      });
+      const name = (recording: { title: string; titleSource: string }) => ({
+        title: recording.title,
+        titleSource: recording.titleSource,
+      });
+      return {
+        id: recordingId,
+        started: name(started),
+        ended: name(ended),
+        metadata: ended.metadata,
+      };
+    };
+    const huddleName = { title: "Slack huddle", titleSource: "app" };
+    const huddle = { title: "Slack huddle", titleSource: "app", callApp: "Slack" };
+    const standup = { title: "Product standup", titleSource: "calendar" };
+
+    // A 2-minute Slack huddle that ended 3 minutes before the meeting.
+    const quick = await record("07:20", "07:22", huddle);
+    expect(quick).toMatchObject({ started: huddleName, ended: huddleName });
+    // The app is kept with it, not in the product's metadata.
+    expect(quick.metadata).toEqual({});
+    // At the end the calendar is read for the recording's own time.
+    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:01.000Z");
+    // Finalizing it again with a later end changes nothing: only the
+    // request that finalizes it names it.
+    const readsBeforeRetry = windows.length;
+    const retried = await scope.owner.call("POST", `/recordings/${quick.id}/finalize`, {
+      endedAt: "2026-12-11T07:40:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(retried.body.recording).toMatchObject(huddleName);
+    expect(windows).toHaveLength(readsBeforeRetry);
+    // The same from a browser tab, which can't tell the app: still its own name.
+    const unnamed = await record("07:20", "07:22");
+    expect(unnamed.ended).toEqual({
+      title: "Recording 2026-12-11 07:20 UTC",
+      titleSource: "default",
+    });
+
+    // Joined in the browser 2 minutes early, and stayed: the meeting's name at the end.
+    const early = await record("07:23", "07:52", { title: "Meeting", titleSource: "app" });
+    expect(early).toMatchObject({
+      started: { title: "Meeting", titleSource: "app" },
+      ended: standup,
+    });
+
+    // On time: named as it starts, and it stays.
+    const onTime = await record("07:25", "07:54", { title: "Meeting", titleSource: "app" });
+    expect(onTime).toMatchObject({ started: standup, ended: standup });
+
+    // A Slack huddle during the Google Meet meeting is another call.
+    const during = await record("07:30", "07:40", huddle);
+    expect(during).toMatchObject({ started: huddleName, ended: huddleName });
+
+    // Still so after the product replaced its own metadata while it recorded,
+    // whatever keys that metadata has.
+    const relabeled = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:30:00Z",
+      ...huddle,
+      metadata: { project: "acme", callApp: { platform: "Slack", id: "huddle-123" } },
+    });
+    expect((await scope.owner.call("GET", `/recordings/${relabeled}`)).body.metadata).toEqual({
+      project: "acme",
+      callApp: { platform: "Slack", id: "huddle-123" },
+    });
+    const patched = await scope.owner.call("PATCH", `/recordings/${relabeled}`, {
+      metadata: { project: "globex" },
+    });
+    expect(patched.body.metadata).toEqual({ project: "globex" });
+    const relabeledEnd = await scope.owner.call("POST", `/recordings/${relabeled}/finalize`, {
+      endedAt: "2026-12-11T07:40:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(relabeledEnd.body.recording).toMatchObject(huddleName);
+
+    // Joined from a private event's reminder: it keeps its app's name even
+    // after the product replaced its metadata, never another event's.
+    const reminded = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:30:00Z",
+      title: "Google Meet",
+      titleSource: "app",
+      calendarEvent: { provider: "google", id: "private-1on1" },
+    });
+    await scope.owner.call("PATCH", `/recordings/${reminded}`, { metadata: { project: "acme" } });
+    const remindedEnd = await scope.owner.call("POST", `/recordings/${reminded}/finalize`, {
+      endedAt: "2026-12-11T07:45:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(remindedEnd.body.recording).toMatchObject({
+      title: "Google Meet",
+      titleSource: "app",
+      metadata: { project: "acme" },
+    });
+
+    // Finalized without an end from the recorder: the time the upload
+    // finished isn't when the call did, so the calendar isn't read.
+    const unended = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:20:00Z",
+      ...huddle,
+    });
+    const readsBeforeUnended = windows.length;
+    const unendedEnd = await scope.owner.call("POST", `/recordings/${unended}/finalize`, {
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(unendedEnd.body.recording).toMatchObject(huddleName);
+    expect(windows).toHaveLength(readsBeforeUnended);
+
+    // The product's metadata never decides it, whatever keys it has.
+    const joinedEarly = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:23:00Z",
+      title: "Meeting",
+      titleSource: "app",
+    });
+    await scope.owner.call("PATCH", `/recordings/${joinedEarly}`, {
+      metadata: { calendarEvent: null },
+    });
+    const joinedEarlyEnd = await scope.owner.call("POST", `/recordings/${joinedEarly}/finalize`, {
+      endedAt: "2026-12-11T07:52:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(joinedEarlyEnd.body.recording).toMatchObject(standup);
+
+    // One created by an earlier release, which kept no hints, keeps its name.
+    const legacy = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:23:00Z",
+      title: "Meeting",
+      titleSource: "app",
+    });
+    await shared.admin`update recordings set name_hints = null where id = ${legacy}::uuid`;
+    const legacyEnd = await scope.owner.call("POST", `/recordings/${legacy}/finalize`, {
+      endedAt: "2026-12-11T07:52:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(legacyEnd.body.recording).toMatchObject({ title: "Meeting", titleSource: "app" });
+
+    // A name a person gave is never replaced; finalizing again changes nothing.
+    const typed = await record("07:23", "07:52", { title: "Pricing chat" });
+    expect(typed.ended).toEqual({ title: "Pricing chat", titleSource: "person" });
+    const asked = windows.length;
+    const again = await scope.owner.call("POST", `/recordings/${early.id}/finalize`, {
+      endedAt: "2026-12-11T07:52:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(again.body.recording).toMatchObject(standup);
+    expect(windows).toHaveLength(asked);
+  });
+
   test("a meeting whose calendar can't be read still starts, named for when it began", async () => {
     const scope = await fixture({
       settings: { googleCalendarEnabled: true },
@@ -893,6 +1252,19 @@ describe("recording routes", () => {
     });
     expect(created.status).toBe(201);
     expect(created.body.recording ?? created.body).toMatchObject({
+      title: "Recording 2026-10-30 13:51 UTC",
+      titleSource: "default",
+    });
+    // Nor does it hold up finishing the recording.
+    const captured = await capturedRecording(scope, undefined, {
+      startedAt: "2026-10-30T13:51:00Z",
+    });
+    const finalized = await scope.owner.call("POST", `/recordings/${captured}/finalize`, {
+      endedAt: "2026-10-30T14:20:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(finalized.status).toBe(200);
+    expect(finalized.body.recording).toMatchObject({
       title: "Recording 2026-10-30 13:51 UTC",
       titleSource: "default",
     });
@@ -929,6 +1301,79 @@ describe("recording routes", () => {
     // A private meeting's notes are as hidden as the meeting.
     expect((await scope.other.call("GET", path)).status).toBe(404);
     expect((await scope.other.call("PUT", `${path}/notes`, { body: "mine now" })).status).toBe(404);
+  });
+
+  test("images: the recorder uploads one to a moment; everyone who sees the meeting sees it", async () => {
+    const scope = await fixture();
+    const recordingId = crypto.randomUUID();
+    await scope.owner.call("POST", "/recordings", {
+      recordingId,
+      visibility: "workspace",
+      tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+    });
+    const path = `/recordings/${recordingId}/images`;
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]);
+    const imageId = crypto.randomUUID();
+    const request = {
+      imageId,
+      positionMilliseconds: 95_000,
+      source: "screenshot",
+      mimeType: "image/png",
+      byteLength: bytes.byteLength,
+      sha256: sha(bytes),
+      width: 1440,
+      height: 900,
+      context: { app: "Browser", title: "Sprint board", text: "Ticket 12 is blocked" },
+    };
+    const reserved = await scope.owner.call("POST", path, request);
+    expect(reserved).toMatchObject({
+      status: 200,
+      body: {
+        image: { id: imageId, state: "pending", url: null, positionMilliseconds: 95_000 },
+        upload: { uploaded: false, method: "PUT" },
+      },
+    });
+    const key = new URL(reserved.body.upload.url).pathname.slice(1);
+    expect(key).toBe(
+      `workspaces/${scope.workspaceId}/recordings/${recordingId}/images/${imageId}-${sha(bytes)}.png`,
+    );
+    // Confirming before the bytes are stored is a retryable 409.
+    expect(await scope.owner.call("POST", `${path}/${imageId}/complete`)).toMatchObject({
+      status: 409,
+      body: { error: { details: { code: "image_not_uploaded" } } },
+    });
+    scope.objects.set(key, bytes);
+    const completed = await scope.owner.call("POST", `${path}/${imageId}/complete`);
+    expect(completed).toMatchObject({ status: 200, body: { image: { state: "uploaded" } } });
+    expect(completed.body.image.url).toContain("signed=get");
+    // Reserving again after a lost answer gets the stored image and no new upload.
+    expect(await scope.owner.call("POST", path, request)).toMatchObject({
+      status: 200,
+      body: { image: { id: imageId, state: "uploaded" }, upload: { uploaded: true, url: null } },
+    });
+    expect(
+      (await scope.owner.call("POST", path, { ...request, sha256: sha(new Uint8Array([7])) }))
+        .status,
+    ).toBe(409);
+
+    // A shared meeting's images are seen by the workspace; only the recorder adds or removes them.
+    const listed = await scope.other.call("GET", path);
+    expect(listed.status).toBe(200);
+    expect(listed.body.images.map((image: { id: string }) => image.id)).toEqual([imageId]);
+    expect(listed.body.images[0].context.text).toBe("Ticket 12 is blocked");
+    expect(
+      (await scope.other.call("POST", path, { ...request, imageId: crypto.randomUUID() })).status,
+    ).toBe(403);
+    expect((await scope.other.call("DELETE", `${path}/${imageId}`)).status).toBe(403);
+    expect(
+      (await scope.owner.call("POST", path, { ...request, mimeType: "image/gif" })).status,
+    ).toBe(400);
+
+    expect((await scope.owner.call("DELETE", `${path}/${imageId}`)).status).toBe(204);
+    expect(scope.objects.has(key)).toBe(false);
+    expect((await scope.owner.call("DELETE", `${path}/${imageId}`)).status).toBe(404);
+    expect((await scope.owner.call("GET", path)).body).toEqual({ images: [] });
+    expect((await scope.owner.call("DELETE", `${path}/not-an-id`)).status).toBe(404);
   });
 
   test("a dictation is private, one microphone, heard by voice input and never listed", async () => {
@@ -2247,6 +2692,48 @@ describe("recording routes", () => {
     expect(admitted.entry).toMatchObject({ available: true, capabilities: { live: true } });
     expect(admitted.entry.unavailableReason).toBeUndefined();
     expect(admitted.liveTranscript).toBe(true);
+  });
+
+  test("the live preview: a client that doesn't speak the live model's protocol is refused for good", async () => {
+    const scope = await fixture({
+      settings: { awsTranscribeRegion: "eu-west-1" },
+      awsCredentials: async () => ({
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "secret",
+        sessionToken: "session",
+      }),
+    });
+    const recordingId = crypto.randomUUID();
+    await scope.owner.call("POST", "/recordings", {
+      recordingId,
+      tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+    });
+    const path = `/recordings/${recordingId}/live-session`;
+    // A client from before Amazon Transcribe names no protocols.
+    const older = await scope.owner.call("POST", path, { trackNumber: 0 });
+    expect(older).toMatchObject({
+      status: 409,
+      body: {
+        error: {
+          retryable: false,
+          details: { code: "not_supported", providerId: "aws-transcribe" },
+        },
+      },
+    });
+    expect(older.body.error.message).toContain("Update the app");
+    const current = await scope.owner.call(
+      "POST",
+      `${path}?protocols=elevenlabs.scribe_realtime,openai.realtime,aws.transcribe_streaming`,
+      { trackNumber: 0 },
+    );
+    expect(current).toMatchObject({
+      status: 201,
+      body: { providerId: "aws-transcribe", protocol: "aws.transcribe_streaming" },
+    });
+    expect(current.body.url).toStartWith(
+      "wss://transcribestreaming.eu-west-1.amazonaws.com:8443/stream-transcription-websocket?",
+    );
+    expect(JSON.stringify(current.body)).not.toContain("secret");
   });
 
   test("the live preview: a single-use grant for the recorder, text for everyone who can see it", async () => {

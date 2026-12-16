@@ -284,6 +284,34 @@ describe("image generation paid-operation fence", () => {
     });
   });
 
+  test("lets a retry switch image models only for the same request, and dispatches its own model", async () => {
+    const input = executionInput({ count: 0 });
+    let digestForModel: ((modelId: string) => string) | undefined;
+    const begun: Array<Record<string, unknown>> = [];
+    await executeImageGenerationOperation(
+      input,
+      operationPorts({
+        prepare: async (_db, _value, options) => {
+          digestForModel = options?.requestDigestForModel;
+          return { operation: { status: "prepared" } as never, created: true };
+        },
+        begin: async (_db, value) => {
+          begun.push(value);
+          return { operation: { status: "provider_started" } as never, started: true };
+        },
+      }),
+    );
+    const otherModel = "openai/gpt-image-2.6-sunburst";
+    expect(digestForModel?.(otherModel)).toBe(
+      imageGenerationOperationIdentity({ ...base, modelId: otherModel }).requestDigest,
+    );
+    expect(digestForModel?.(otherModel)).not.toBe(
+      imageGenerationOperationIdentity({ ...base, modelId: otherModel, prompt: "Another prompt" })
+        .requestDigest,
+    );
+    expect(begun).toEqual([expect.objectContaining({ modelId: base.modelId })]);
+  });
+
   test("leaves an unpriced operation without a credit price", async () => {
     const prepared: Array<Record<string, unknown>> = [];
     await executeImageGenerationOperation(

@@ -254,6 +254,14 @@ impl Sandbox {
         DiskSpace::save(self.size.save)
     }
 
+    /// A restore clears `memory_saved` as soon as the guest runs. Its pager
+    /// still owns the full image booking until the fill ends, even if the
+    /// agent found that fill after a restart.
+    pub(super) fn fetch_space(&self) -> DiskSpace {
+        let memory = self.state.memory_saved || self.local_disk.hydrating;
+        DiskSpace::save(self.size.for_fetch(memory).fetch)
+    }
+
     /// What it books on local disk now: its next save while its VM holds
     /// state no copy has; what its disk may grow by while it is awake or
     /// waking or being fetched; and what a wake from object storage still
@@ -291,7 +299,7 @@ impl Sandbox {
             booked = booked.add(DiskSpace::bytes(self.disk_headroom(whole_disk)));
         }
         if self.local_disk.hydrating || (self.reserves() && self.state.level == Level::Remote) {
-            booked = booked.add(DiskSpace::save(self.size.fetch));
+            booked = booked.add(self.fetch_space());
         }
         booked
     }
@@ -316,7 +324,7 @@ impl Sandbox {
             awake = awake.add(self.save_space());
         }
         if self.local_disk.hydrating || self.state.level == Level::Remote {
-            awake = awake.add(DiskSpace::save(self.size.fetch));
+            awake = awake.add(self.fetch_space());
         }
         awake.saturating_sub(self.disk_booking())
     }
@@ -389,6 +397,24 @@ impl Host {
     pub(super) fn disk_growth(&mut self, id: SandboxId, bytes: u64) {
         if let Some(slot) = self.sandboxes.get_mut(&id) {
             slot.local_disk.growth = bytes;
+            self.mark(id);
+        }
+        self.rebook_disk(id);
+    }
+
+    /// Takes in [`crate::Input::DiskBound`]: `id`'s whole disk may take
+    /// `bytes` from now on, and what it may still grow by changes by as
+    /// much as that bound did. Less than it booked stays booked until the
+    /// next reading, as for [`Self::disk_growth`].
+    pub(super) fn disk_bound(&mut self, id: SandboxId, bytes: u64) {
+        if let Some(slot) = self.sandboxes.get_mut(&id) {
+            let growth = slot.local_disk.growth;
+            slot.local_disk.growth = if bytes >= slot.size.disk {
+                growth.saturating_add(bytes - slot.size.disk)
+            } else {
+                growth.saturating_sub(slot.size.disk - bytes)
+            };
+            slot.size.disk = bytes;
             self.mark(id);
         }
         self.rebook_disk(id);

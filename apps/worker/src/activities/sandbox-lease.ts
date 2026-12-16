@@ -41,6 +41,7 @@ import {
   adoptLegacyModalCheckpointArtifact,
   confirmDrainCold,
   markWarmLeaseInstanceLost,
+  retiredSandboxBoxMayStillRunWriters,
   appendSessionEventToSandboxGroup,
   bindRetainedProcessProviderIdentity,
   claimWorkspaceArchiveCapture,
@@ -50,6 +51,7 @@ import {
   listColdSandboxesOfArchivedChats,
   computeSandboxOfEnrollment,
   leaseMayHaveUntrackedWriters,
+  leaseUsesModalTar,
   releaseWorkspaceArchiveCapture,
   revokeSandboxEnrollment,
   listStaleComputeSandboxEnrollments,
@@ -84,6 +86,7 @@ import {
   recordRecoveredModalProviderCreate,
   markWarmBillingStopCutoff,
   listMeterableWarmLeases,
+  listAsleepMeteredWarmLeaseGroups,
   countInteractionOnlyWarmLeasesByIdle,
   listSandboxViewerForceDrainWorkspaceIds,
   markSandboxCheckpointArtifactDeletePending,
@@ -142,8 +145,10 @@ import {
   sandboxDeadlineMandatoryCaptureLeadMs,
   sandboxProviderMaxRemainingLifetimeMs,
   sandboxWarmRateMicrosPerSecond,
+  RETIRED_OPENSANDBOX_MAX_TTL_SECONDS,
   type Settings,
 } from "@opengeni/config";
+import { isRetiredSandboxBackend } from "@opengeni/contracts";
 import { appendSessionCommandOutput } from "@opengeni/db/session-command-output";
 import { captureConnectedCommandOutput } from "../sandbox-routing";
 import { sandboxLeaseTelemetryKey } from "@opengeni/observability";
@@ -173,6 +178,7 @@ import {
   assertConsistentSandboxProviderIdentity,
   createSandboxClientForBackend,
   deleteModalCheckpointSnapshot,
+  ModalCheckpointBindingFencedError,
   deserializeSandboxSessionStateEnvelope,
   establishSandboxSessionFromEnvelope,
   inspectModalSandboxLifecycle,
@@ -203,6 +209,7 @@ import {
   sandboxProviderInstanceIdFromEnvelope,
   sandboxCommandExitCode,
   sandboxCommandStillRunning,
+  isRetiredSandboxBackendError,
   SelfhostedControlError,
   subjectFor,
   SUPERVISED_STOP_KILL_AFTER_SECONDS,
@@ -239,6 +246,7 @@ import {
   type SandboxIdleCheckpointPlan,
 } from "../sandbox-reaper-contract";
 import { CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES } from "../concurrency";
+import { markActivityPhase } from "../activity-memory-telemetry";
 import { browserCheckpointPrerequisites } from "./browser-deadline-checkpoint";
 import { assertSandboxDrainInputTiming, sandboxDrainTiming } from "../sandbox-reaper-timeout";
 import type { ControlActivityServices as ActivityServices } from "./types";
@@ -264,7 +272,6 @@ import {
   recordSandboxDrainSkipped,
   type SandboxDrainSkipReason,
   recordSandboxWorkspaceSnapshotSize,
-  recordOpenSandboxKubernetesInventoryGauges,
   recordRetainedProcessInventoryGauges,
   recordRetainedProcessReconciliation,
   recordSandboxCheckpointArtifactGauges,
@@ -278,6 +285,7 @@ import {
   recordModalSandboxInventoryGauges,
   recordInteractionOnlyLeaseGauges,
   recordSandboxOrphansTerminated,
+  recordSandboxOrphanSweepFailure,
   recordSandboxCommandContainment,
   recordSandboxIdleInteractionRelease,
   recordSandboxProviderMissingBeforeCapture,
@@ -295,13 +303,10 @@ import {
   recordVerifiedSignupTrialSwitchGauge,
   runtimeMetricsHooksForObservability,
 } from "../observability-metrics";
-import {
-  inspectOpenSandboxKubernetesInventory,
-  type OpenSandboxKubernetesInventory,
-} from "../opensandbox-kubernetes-inventory";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
   persistWorkspaceArchiveCandidate,
+  startModalTarReader,
   putVersion1TarArchiveOrInline,
 } from "../sandbox-archive-storage";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -418,6 +423,7 @@ export type TerminateBoxFn = (
   beforeProviderStop?: () => Promise<void>,
   beforeWorkspaceCapture?: () => Promise<{ archivePublished: boolean }>,
   drainFallback?: SandboxDrainCaptureFallback | null,
+  beginTarRead?: (session: unknown) => ReturnType<typeof startModalTarReader>,
 ) => Promise<boolean | ProviderTerminationOutcome>;
 
 export type SweepModalOrphansFn = (
@@ -428,10 +434,6 @@ export type SweepModalOrphansFn = (
 
 /** Returns how many compute sandboxes it deleted. */
 export type SweepComputeOrphansFn = SweepModalOrphansFn;
-
-export type InspectOpenSandboxKubernetesInventoryFn = (input: {
-  namespace: string;
-}) => Promise<OpenSandboxKubernetesInventory>;
 
 export type SandboxLeaseActivityOptions = {
   /** Override the provider terminate (tests spy this; defaults to the real
@@ -445,8 +447,6 @@ export type SandboxLeaseActivityOptions = {
   sweepComputeOrphans?: SweepComputeOrphansFn;
   /** Only provider discovery is injected; durable recovery remains real. */
   findModalProviderCreateReceipt?: typeof findModalProviderCreateReceipt;
-  /** Override the read-only bounded OpenSandbox Kubernetes projection. */
-  inspectOpenSandboxKubernetesInventory?: InspectOpenSandboxKubernetesInventoryFn;
   /** Override only the read-only provider process probe. The canonical DB
    * settlement remains real in tests and production. */
   probeRetainedProcess?: RetainedProcessProbeFn;
@@ -628,7 +628,7 @@ export async function awaitProviderCaptureWithLatePublication<T>(input: {
   observeLatePublicationFailure: (error: unknown) => void;
   /** Called once the detached late path has fully settled (after publication
    * or failure handling), never on the in-budget path. */
-  onLateSettled?: () => void;
+  onLateSettled?: () => void | Promise<void>;
 }): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const timeoutError = input.timeoutError;
@@ -646,9 +646,9 @@ export async function awaitProviderCaptureWithLatePublication<T>(input: {
     // durable archive publication: never provider teardown or a cold commit from
     // an activity Temporal has already rejected. A replaced claim fences this
     // callback; Modal candidates then flow to artifact-ledger GC.
-    const settled = () => {
+    const settled = async () => {
       try {
-        input.onLateSettled?.();
+        await input.onLateSettled?.();
       } catch {
         // Settlement bookkeeping cannot surface as an unhandled rejection.
       }
@@ -728,7 +728,7 @@ type SandboxDrainSkip = {
   reason: SandboxDrainSkipReason | null;
   backend: string | null;
   /** Diagnostic only: what an open-request wait is waiting for. */
-  blocker?: "supervised_command" | "open_request";
+  blocker?: "supervised_command" | "open_request" | "retired_backend_box";
   admissionIds?: string[];
 };
 
@@ -1002,6 +1002,7 @@ export function createSandboxLeaseActivities(
       beforeProviderStop,
       beforeWorkspaceCapture,
       drainFallback,
+      beginTarRead,
     ) =>
       await terminateProviderBox(
         settings,
@@ -1019,13 +1020,12 @@ export function createSandboxLeaseActivities(
         beforeProviderStop,
         beforeWorkspaceCapture,
         drainFallback,
+        beginTarRead,
       ));
   const sweepModalOrphans: SweepModalOrphansFn =
     options.sweepModalOrphans ?? sweepModalOrphansForConfiguredBackend;
   const sweepComputeOrphanSandboxes: SweepComputeOrphansFn =
     options.sweepComputeOrphans ?? sweepComputeOrphansForConfiguredBackend;
-  const inspectOpenSandboxInventory =
-    options.inspectOpenSandboxKubernetesInventory ?? inspectOpenSandboxKubernetesInventory;
   const probeRetainedProcess = options.probeRetainedProcess ?? probeRetainedProcessAtProvider;
   const probeDrainableProvider = options.probeDrainableProvider ?? probeDrainableProviderReadiness;
   const resumeIdleCheckpointSession =
@@ -1168,10 +1168,9 @@ export function createSandboxLeaseActivities(
   }
 
   /** Checkpoint one warm box between turns. Reuses the turn's warm checkpoint
-   * path with an idle owner: the exact capture claim requires that only
-   * viewers, interactions and active background commands hold the
-   * box and that no other request is open, then the native Modal snapshot runs
-   * around them and is published one generation behind the workspace. */
+   * path with an idle owner. The claim checks the remaining holders under
+   * lock: only interactions for tar, also viewers and active commands for
+   * native Modal snapshots. Publish one generation behind the workspace. */
   async function checkpointIdleSandboxLease(
     input: SandboxIdleCheckpointActivityInput,
   ): Promise<SandboxIdleCheckpointActivityResult> {
@@ -1220,7 +1219,10 @@ export function createSandboxLeaseActivities(
         expectedInstanceId: target.instanceId,
       });
       if (!stamped) return skipped("lease_fenced");
-      if (!providerWorkspaceCaptureIsPointInTime(lease.backend, lease.resumeState)) {
+      if (
+        !providerWorkspaceCaptureIsPointInTime(lease.backend, lease.resumeState) &&
+        !leaseUsesModalTar(lease.backend, lease.resumeState)
+      ) {
         return skipped("capture_policy");
       }
       if (lease.archiveComplete && !leaseMayHaveUntrackedWriters(lease)) return skipped("clean");
@@ -1429,6 +1431,7 @@ export function createSandboxLeaseActivities(
     try {
       const service = await services();
       const { db, settings, observability } = service;
+      markActivityPhase("parent_updates");
       const parentUpdates = await reconcilePendingParentSystemUpdates(service, 100).catch(
         (error) => {
           observability.warn("system-update outbox reconciliation failed", {
@@ -1437,6 +1440,7 @@ export function createSandboxLeaseActivities(
           return { claimed: 0, delivered: 0, failed: 1 };
         },
       );
+      markActivityPhase("session_list_snapshots");
       const expiredSessionListSnapshots = await reapExpiredSessionListSnapshots(db, 500).catch(
         (error) => {
           observability.warn("session-list snapshot reconciliation failed", {
@@ -1462,6 +1466,7 @@ export function createSandboxLeaseActivities(
       // Connected Machine commands are not managed-sandbox lease state. Their
       // immutable launch locators must reconcile even when managed ownership is
       // disabled, otherwise an exact runner exit/loss proof can remain stranded.
+      markActivityPhase("connected_commands");
       await reconcileConnectedMachineBackgroundCommands(
         db,
         settings,
@@ -1471,11 +1476,13 @@ export function createSandboxLeaseActivities(
         undefined,
         service.wakeSessionWorkflow,
       );
+      markActivityPhase("connected_command_output");
       await reconcileConnectedCommandOutputReleases(db, settings, observability, service.bus);
 
       // Disabling new lease ownership cannot strand a previously dispatched
       // operation. This only attributes a positive receipt; normal draining
       // already runs in both ownership modes.
+      markActivityPhase("modal_creates");
       try {
         await reconcileModalProviderCreates(
           db,
@@ -1492,12 +1499,8 @@ export function createSandboxLeaseActivities(
       if (!settings.sandboxOwnershipEnabled) {
         // Inventory remains useful while provider ownership is intentionally
         // disabled, and this scheduled activity is its single projection owner.
-        await refreshQueueLeaseAndCreditGauges(
-          db,
-          settings,
-          observability,
-          inspectOpenSandboxInventory,
-        );
+        markActivityPhase("gauges");
+        await refreshQueueLeaseAndCreditGauges(db, settings, observability);
         return {
           metered,
           forceDrained,
@@ -1509,6 +1512,7 @@ export function createSandboxLeaseActivities(
       // Warm metering and cost-stop run after current drain children launch.
       // Freshly force-drained billing rows are admission-fenced immediately and
       // receive their own provider child on the next bounded schedule tick.
+      markActivityPhase("warm_metering");
       const meterResult = await accrueWarmTick(db, settings, observability);
       metered = meterResult.accrued;
       const forceDrainWorkspaceIds = new Set<string>();
@@ -1529,6 +1533,7 @@ export function createSandboxLeaseActivities(
           error: errorMessage(error),
         });
       }
+      markActivityPhase("force_drain");
       forceDrained = await forceDrainOverLimitWorkspaces(
         db,
         settings,
@@ -1540,6 +1545,7 @@ export function createSandboxLeaseActivities(
       // hold each workspace and organization to its viewer-only box limits.
       // Drained boxes get their provider child on a following sweep, as any
       // other drain.
+      markActivityPhase("viewer_bounds");
       try {
         const bounds = await boundViewerOnlyWarmBoxes(
           { db, settings, observability },
@@ -1560,6 +1566,7 @@ export function createSandboxLeaseActivities(
       // a spent daily box-time budget, or (idleDrainAllHolders) a box no turn
       // holds that nobody used for the idle window, or a box of a young
       // unpaid organization that never started a turn (youngTurnlessBoxSeconds).
+      markActivityPhase("compute_bounds");
       try {
         const bounds = await boundComputeBoundedWarmBoxes(
           { db, settings, observability },
@@ -1579,6 +1586,7 @@ export function createSandboxLeaseActivities(
       }
       // The unpaid fleet's pressure and box time (fleet limits), recorded for
       // alerting; admission enforces them.
+      markActivityPhase("unpaid_fleet");
       try {
         await observeUnpaidSandboxFleet({ db, settings, observability });
       } catch (error) {
@@ -1590,6 +1598,7 @@ export function createSandboxLeaseActivities(
       // Terminal-owner process reconciliation is ancillary to lease dispatch.
       // Exact provider proof is durably checkpointed before settlement; every
       // ambiguous outcome remains claimed/deferred for another sweep.
+      markActivityPhase("retained_processes");
       await reconcileTerminalRetainedProcesses(
         db,
         settings,
@@ -1602,6 +1611,7 @@ export function createSandboxLeaseActivities(
 
       // A request or PTY left on a Modal box whose lease epoch has ended can
       // never progress once that box is gone; settle it on exact proof.
+      markActivityPhase("ended_epoch_blockers");
       await settleEndedEpochBlockers(
         db,
         settings,
@@ -1610,21 +1620,25 @@ export function createSandboxLeaseActivities(
         endedEpochProbeBackoff,
       );
 
+      markActivityPhase("modal_orphans");
       try {
         modalOrphansTerminated = await sweepModalOrphans(settings, db, observability);
         recordSandboxOrphansTerminated(observability, modalOrphansTerminated);
       } catch (error) {
+        recordSandboxOrphanSweepFailure(observability, "modal", error);
         observability.warn("sandbox reaper: Modal orphan sweep failed", {
           error: errorMessage(error),
         });
       }
 
+      markActivityPhase("compute_orphans");
       try {
         recordSandboxOrphansTerminated(
           observability,
           await sweepComputeOrphanSandboxes(settings, db, observability),
         );
       } catch (error) {
+        recordSandboxOrphanSweepFailure(observability, "compute", error);
         observability.warn("sandbox reaper: compute orphan sweep failed", {
           error: errorMessage(error),
         });
@@ -1632,12 +1646,14 @@ export function createSandboxLeaseActivities(
 
       // Before the checkpoint GC, so the snapshots of a sandbox forgotten
       // here go in the same pass.
+      markActivityPhase("archived_chat_sandboxes");
       await forgetColdSandboxesOfArchivedChats(db, observability).catch((error) => {
         observability.warn("sandbox reaper: archived chats' sandbox sweep failed", {
           error: errorMessage(error),
         });
       });
 
+      markActivityPhase("checkpoint_gc");
       const checkpointGc = await gcSandboxCheckpointArtifacts(db, settings, observability).catch(
         (error) => {
           observability.warn("sandbox reaper: checkpoint artifact GC failed", {
@@ -1647,11 +1663,14 @@ export function createSandboxLeaseActivities(
         },
       );
 
+      markActivityPhase("gauges");
       await refreshQueueLeaseAndCreditGauges(
         db,
         settings,
         observability,
-        inspectOpenSandboxInventory,
+        // The warm leases this sweep already read for metering: the gauges
+        // need the same list, so it is not read and held a second time.
+        meterResult.leasesRead ? meterResult.leases : undefined,
       );
 
       if (
@@ -2054,7 +2073,16 @@ export async function forgetColdSandboxesOfArchivedChats(
   return result;
 }
 
-async function gcSandboxCheckpointArtifacts(
+/**
+ * A deletion the credential fence refused (the checkpoint's Modal binding is
+ * not this deployment's) counts apart from other failures: the settle stops
+ * retrying it after a few refusals in a row (delete_fenced, migration 1934).
+ */
+export function checkpointDeleteFailureOutcome(error: unknown): "delete_refused" | "delete_failed" {
+  return error instanceof ModalCheckpointBindingFencedError ? "delete_refused" : "delete_failed";
+}
+
+export async function gcSandboxCheckpointArtifacts(
   db: ActivityServices["db"],
   settings: ActivityServices["settings"],
   observability: ActivityServices["observability"],
@@ -2101,7 +2129,7 @@ async function gcSandboxCheckpointArtifacts(
       }
     } catch (error) {
       failed += 1;
-      recordSandboxCheckpointArtifactOutcome(observability, "delete_failed");
+      const outcome = checkpointDeleteFailureOutcome(error);
       const retryAfterMs = Math.min(
         6 * 60 * 60_000,
         5_000 * 2 ** Math.min(claim.deleteAttempts, 17),
@@ -2113,11 +2141,13 @@ async function gcSandboxCheckpointArtifacts(
         error: errorMessage(error),
         retryAfterMs,
       }).catch(() => false);
+      recordSandboxCheckpointArtifactOutcome(observability, outcome);
       observability.warn("sandbox reaper: checkpoint artifact delete failed", {
         artifactId: claim.id,
         providerBackend: claim.providerBackend,
         objectKind: claim.objectKind,
         attempt: claim.deleteAttempts,
+        refused: outcome === "delete_refused",
         error: errorMessage(error),
       });
     }
@@ -3301,6 +3331,33 @@ async function reconcileTerminalRetainedProcesses(
               };
             }
           }
+        } else if (isRetiredSandboxBackend(process.providerBackend)) {
+          // Nothing can reach a box on a removed backend. Its command is lost
+          // with the box once the box can no longer be running.
+          try {
+            const retired = await retiredBoxMayStillRunWriters(db, settings, {
+              accountId: process.accountId,
+              workspaceId: process.workspaceId,
+              sandboxGroupId: process.sandboxGroupId,
+              leaseEpoch: process.leaseEpoch,
+              instanceId: process.providerInstanceId,
+              backend: process.providerBackend,
+            });
+            wholeBoxGone = !retired.mayStillRun;
+            observation = retired.mayStillRun
+              ? { status: "deferred", reason: "provider_running" }
+              : {
+                  status: "proved",
+                  proof: { outcome: "lost", exitCode: null, reason: "provider_instance_not_found" },
+                };
+          } catch (error) {
+            observability.warn("sandbox reaper: retired-backend command check failed", {
+              processId: process.id,
+              providerBackend: process.providerBackend,
+              error: errorMessage(error),
+            });
+            observation = { status: "deferred", reason: "provider_error" };
+          }
         } else {
           try {
             const command = await commandPersistence.load();
@@ -4281,6 +4338,8 @@ async function accrueWarmTick(
   accrued: number;
   workspaceIds: Set<string>;
   leases: MeterableWarmLease[];
+  /** Whether `leases` is the complete warm-lease list (its read succeeded). */
+  leasesRead: boolean;
 }> {
   const workspaceIds = new Set<string>();
   let accrued = 0;
@@ -4291,12 +4350,18 @@ async function accrueWarmTick(
     observability.warn("sandbox reaper: warm-lease read failed", {
       error: errorMessage(error),
     });
-    return { accrued, workspaceIds, leases };
+    return { accrued, workspaceIds, leases, leasesRead: false };
   }
   for (const lease of leases) {
     workspaceIds.add(lease.workspaceId);
   }
-  await forEachWithConcurrency(leases, SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, async (lease) => {
+  // A sleeping box has nothing to meter until it wakes, yet each accrual
+  // locks its lease row and commits. Staging held thousands of sleeping
+  // boxes, so this pass committed hundreds of empty transactions a second.
+  // One read per workspace finds them; a failed read meters as before.
+  const asleep = await asleepMeteredWarmLeases(db, observability, leases);
+  const due = leases.filter((lease) => !asleep.has(`${lease.workspaceId}:${lease.sandboxGroupId}`));
+  await forEachWithConcurrency(due, SANDBOX_MAINTENANCE_ITEM_CONCURRENCY, async (lease) => {
     try {
       const rate =
         settings.sandboxWarmBillingMode === "usage_only"
@@ -4325,7 +4390,45 @@ async function accrueWarmTick(
       });
     }
   });
-  return { accrued, workspaceIds, leases };
+  return { accrued, workspaceIds, leases, leasesRead: true };
+}
+
+/** `workspaceId:sandboxGroupId` of listed leases whose box sleeps, already metered. */
+async function asleepMeteredWarmLeases(
+  db: ActivityServices["db"],
+  observability: ActivityServices["observability"],
+  leases: readonly MeterableWarmLease[],
+): Promise<Set<string>> {
+  const byWorkspace = new Map<string, { accountId: string; sandboxGroupIds: string[] }>();
+  for (const lease of leases) {
+    const entry = byWorkspace.get(lease.workspaceId) ?? {
+      accountId: lease.accountId,
+      sandboxGroupIds: [],
+    };
+    entry.sandboxGroupIds.push(lease.sandboxGroupId);
+    byWorkspace.set(lease.workspaceId, entry);
+  }
+  const asleep = new Set<string>();
+  await forEachWithConcurrency(
+    [...byWorkspace],
+    SANDBOX_MAINTENANCE_ITEM_CONCURRENCY,
+    async ([workspaceId, entry]) => {
+      try {
+        const groups = await listAsleepMeteredWarmLeaseGroups(db, {
+          accountId: entry.accountId,
+          workspaceId,
+          sandboxGroupIds: entry.sandboxGroupIds,
+        });
+        for (const group of groups) asleep.add(`${workspaceId}:${group}`);
+      } catch (error) {
+        observability.warn("sandbox reaper: asleep warm-lease read failed", {
+          workspaceId,
+          error: errorMessage(error),
+        });
+      }
+    },
+  );
+  return asleep;
 }
 
 /**
@@ -4337,14 +4440,8 @@ export async function refreshIdleSandboxReaperProjections(input: {
   db: ActivityServices["db"];
   settings: ActivityServices["settings"];
   observability: ActivityServices["observability"];
-  inspectOpenSandboxInventory?: InspectOpenSandboxKubernetesInventoryFn;
 }): Promise<void> {
-  await refreshQueueLeaseAndCreditGauges(
-    input.db,
-    input.settings,
-    input.observability,
-    input.inspectOpenSandboxInventory ?? inspectOpenSandboxKubernetesInventory,
-  );
+  await refreshQueueLeaseAndCreditGauges(input.db, input.settings, input.observability);
 }
 
 /**
@@ -4380,7 +4477,8 @@ async function refreshQueueLeaseAndCreditGauges(
   db: ActivityServices["db"],
   settings: ActivityServices["settings"],
   observability: ActivityServices["observability"],
-  inspectOpenSandboxInventory: InspectOpenSandboxKubernetesInventoryFn,
+  /** The complete warm-lease list when the caller already read it. */
+  warmLeases?: readonly MeterableWarmLease[],
 ): Promise<void> {
   await Promise.all([
     (async () => {
@@ -4478,7 +4576,10 @@ async function refreshQueueLeaseAndCreditGauges(
       async () => {
         recordInteractionOnlyLeaseGauges(
           observability,
-          await countInteractionOnlyWarmLeasesByIdle(db, await listMeterableWarmLeases(db)),
+          await countInteractionOnlyWarmLeasesByIdle(
+            db,
+            warmLeases ?? (await listMeterableWarmLeases(db)),
+          ),
         );
       },
     ),
@@ -4488,24 +4589,6 @@ async function refreshQueueLeaseAndCreditGauges(
         await countExpiredDrainingSandboxLeases(db),
       );
     }),
-    ...(settings.sandboxBackend === "opensandbox" &&
-    settings.openSandboxKubernetesInventoryNamespace
-      ? [
-          refreshSandboxInventoryGauge(
-            observability,
-            "opensandbox_kubernetes",
-            "OpenSandbox Kubernetes",
-            async () => {
-              recordOpenSandboxKubernetesInventoryGauges(
-                observability,
-                await inspectOpenSandboxInventory({
-                  namespace: settings.openSandboxKubernetesInventoryNamespace!,
-                }),
-              );
-            },
-          ),
-        ]
-      : []),
     (async () => {
       let accountIds: string[] = [];
       try {
@@ -4970,6 +5053,35 @@ async function sweepModalOrphansForConfiguredBackend(
  * stopped. The caller applies the provider's durable takeover policy and the
  * claim deadline. Ambiguity preserves the old claim and therefore the files.
  */
+/** Whether a box on a removed backend may still be running open work: see
+ * retiredSandboxBoxMayStillRunWriters. Bounded by the longest TTL the box
+ * could have left after its last renewal by an older version. */
+async function retiredBoxMayStillRunWriters(
+  db: ActivityServices["db"],
+  settings: ActivityServices["settings"],
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    leaseEpoch: number;
+    instanceId: string;
+    backend: string;
+  },
+): Promise<{ mayStillRun: boolean }> {
+  return await retiredSandboxBoxMayStillRunWriters(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sandboxGroupId: input.sandboxGroupId,
+    expectedEpoch: input.leaseEpoch,
+    expectedInstanceId: input.instanceId,
+    maxLifetimeMs:
+      sandboxProviderMaxRemainingLifetimeMs(
+        settings,
+        input.backend as Settings["sandboxBackend"],
+      ) ?? RETIRED_OPENSANDBOX_MAX_TTL_SECONDS * 1000,
+  });
+}
+
 async function probeDrainableProviderReadiness(
   settings: ActivityServices["settings"],
   lease: LeaseSnapshot,
@@ -4987,7 +5099,10 @@ async function probeDrainableProviderReadiness(
       backendOverride: backend as never,
     });
   } catch (error) {
-    if (isProviderSandboxNotFoundError(backend, error)) return "missing";
+    // A removed backend's box is treated as missing only here, in the drain,
+    // after retiredBoxMayStillRunWriters showed it can no longer run open work.
+    if (isProviderSandboxNotFoundError(backend, error) || isRetiredSandboxBackendError(error))
+      return "missing";
     throw error;
   }
   if (established.instanceId !== lease.instanceId) {
@@ -5128,6 +5243,23 @@ async function terminateDrainableBox(
     throw new Error(
       `sandbox backend ${backend} workspace capture would replace the fenced live instance`,
     );
+  }
+
+  if (lease.instanceId && isRetiredSandboxBackend(backend)) {
+    // Nothing can reach a box on a removed backend, so its absence proves
+    // nothing. Its open work is settled only once it can no longer be running.
+    const retired = await retiredBoxMayStillRunWriters(db, settings, {
+      accountId,
+      workspaceId: row.workspaceId,
+      sandboxGroupId: row.sandboxGroupId,
+      leaseEpoch: lease.leaseEpoch,
+      instanceId: lease.instanceId,
+      backend,
+    });
+    if (retired.mayStillRun) {
+      skip.blocker = "retired_backend_box";
+      return skipWith("mutation_in_progress");
+    }
   }
 
   const captureTimeoutMs = attempt.captureTimeoutMs;
@@ -5511,6 +5643,7 @@ async function terminateDrainableBox(
       if (!archiveMetadata) {
         throw new Error("Sandbox snapshot publication requires a verified archive descriptor");
       }
+      const revalidated = typeof archiveBase64 === "object" ? archiveBase64.revalidated : undefined;
       const published = await putVersion1TarArchiveOrInline({
         backend: lease.backend,
         objectStorage,
@@ -5529,11 +5662,14 @@ async function terminateDrainableBox(
       });
       result = await persistWorkspaceArchiveCandidate({
         objectStorage,
-        ...(published.workspaceArchiveRef ? { ref: published.workspaceArchiveRef } : {}),
+        ...(published.workspaceArchiveRef && !revalidated
+          ? { ref: published.workspaceArchiveRef }
+          : {}),
         persist: () =>
           persistDrainSnapshot(db, {
             ...baseInput,
             workspaceArchiveMeta: archiveMetadata,
+            ...(revalidated ? { revalidatedAt: revalidated.at } : {}),
             ...published,
             ...(checkpointArtifactId ? { checkpointArtifactId } : {}),
           }),
@@ -5669,6 +5805,18 @@ async function terminateDrainableBox(
             }
           : undefined,
         drainFallback,
+        captureClaim && leaseUsesModalTar(backend, lease.resumeState)
+          ? (session) =>
+              startModalTarReader(
+                db,
+                accountId,
+                row.workspaceId,
+                lease,
+                captureClaim!.id,
+                session,
+                objectStorage,
+              )
+          : undefined,
       );
   const terminated = typeof termination === "boolean" ? termination : termination.terminated;
   if (!terminated) {
@@ -6040,6 +6188,7 @@ export async function terminateProviderBox(
   beforeProviderStop?: () => Promise<void>,
   beforeWorkspaceCapture?: () => Promise<{ archivePublished: boolean }>,
   drainFallback?: SandboxDrainCaptureFallback | null,
+  beginTarRead?: (session: unknown) => ReturnType<typeof startModalTarReader>,
 ): Promise<ProviderTerminationOutcome> {
   const durableBackendId = (lease.resumeBackendId ?? lease.backend) as string;
   const backend = sandboxBackendForSdkBackendId(durableBackendId) ?? durableBackendId;
@@ -6254,7 +6403,12 @@ export async function terminateProviderBox(
       sessionState = resumed.sessionState;
     }
   } catch (error) {
-    if (isProviderSandboxNotFoundError(client.backendId, error)) {
+    // A removed backend's box counts as gone only in the drain, which reaches
+    // here after retiredBoxMayStillRunWriters showed it can no longer run open work.
+    if (
+      isProviderSandboxNotFoundError(client.backendId, error) ||
+      isRetiredSandboxBackendError(error)
+    ) {
       if (captureDisposition === "capture_required") {
         observability.info("sandbox reaper: drainable box already gone before workspace capture", {
           ...logIdentity,
@@ -6308,7 +6462,8 @@ export async function terminateProviderBox(
       : null;
   // Physical capture bookkeeping for this worker: released once the capture
   // and its spool are settled, or by the late path that inherits them.
-  let releaseSettlingCapture: (error?: unknown) => void = () => undefined;
+  let releaseSettlingCapture: (error?: unknown) => Promise<void> = async () => {};
+  let reader: Awaited<ReturnType<typeof startModalTarReader>> = null;
   // Workspace size at snapshot time, for metrics only.
   const recordCapturedSize = (
     descriptor: Parameters<typeof workspaceSizeFromArchiveDescriptor>[0],
@@ -6477,7 +6632,16 @@ export async function terminateProviderBox(
   }
   try {
     if (captureDisposition === "capture_required" && session?.persistWorkspace) {
-      releaseSettlingCapture = trackSettlingDrainCapture(lease);
+      // A reduced save changes the session's exclusion list and may abandon
+      // on failure. Keep its original exclusive claim and provider gate.
+      reader = omitPaths ? null : ((await beginTarRead?.(session)) ?? null);
+      // The durable reader already covers this process. Tracking it twice
+      // would also hold back a mandatory rotation after a user re-armed it.
+      if (reader) releaseSettlingCapture = reader.finish;
+      else {
+        const releaseLocal = trackSettlingDrainCapture(lease);
+        releaseSettlingCapture = async (error) => releaseLocal(error);
+      }
       // The budget bounds only this attempt's wait, never the capture: a slow
       // but finite capture keeps reading and publishes late, and the retry
       // that finds it still settling here defers instead of starting another.
@@ -6494,6 +6658,7 @@ export async function terminateProviderBox(
         {
           requestId: providerCaptureRequestId ?? randomUUID(),
           strategy: liveCapturePolicy.strategy,
+          ...(reader ? { modalTarReader: reader.options } : {}),
           providerTimeoutMs: effectiveSandboxDrainProviderSnapshotTimeoutMs(
             settings,
             settings.sandboxSnapshotTimeoutMs,
@@ -6514,6 +6679,7 @@ export async function terminateProviderBox(
         ),
         publishLate: async (archive) => {
           try {
+            if (reader && !(await reader.mayPublishDrain(providerCaptureRequestId))) return;
             const result = await persistArchive(
               archive.kind === "host_spool" ? archive : archive.base64,
               archive.descriptor,
@@ -6566,8 +6732,8 @@ export async function terminateProviderBox(
           // A snapshot slower than the wait is the case the size matters for.
           observeFailedCaptureSize();
         },
-        onLateSettled: () => {
-          releaseSettlingCapture(lateFailure);
+        onLateSettled: async () => {
+          await releaseSettlingCapture(lateFailure);
           markLateSettled();
         },
       });
@@ -6576,7 +6742,7 @@ export async function terminateProviderBox(
   } catch (error) {
     // Every rejection except the caller's own timeout means the capture has
     // settled; a timed-out capture is released by its late path instead.
-    if (!(error instanceof SandboxProviderCaptureTimeoutError)) releaseSettlingCapture(error);
+    if (!(error instanceof SandboxProviderCaptureTimeoutError)) await releaseSettlingCapture(error);
     else lateSettlementPending = true;
     if (isProviderSandboxNotFoundError(client.backendId, error)) {
       observability.info("sandbox reaper: box gone during workspace capture", {
@@ -6647,6 +6813,8 @@ export async function terminateProviderBox(
   } else if (verifiedArchive) {
     let wrote: boolean;
     try {
+      if (reader && !(await reader.mayPublishDrain(providerCaptureRequestId)))
+        return { terminated: false, providerMissingBeforeCapture: false };
       ({ wrote } = await persistArchive(
         verifiedArchive.kind === "host_spool" ? verifiedArchive : verifiedArchive.base64,
         verifiedArchive.descriptor,
@@ -6666,7 +6834,7 @@ export async function terminateProviderBox(
       try {
         await disposeWorkspaceArchive(verifiedArchive);
       } finally {
-        releaseSettlingCapture();
+        await releaseSettlingCapture();
       }
     }
     if (!wrote) {

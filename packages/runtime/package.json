@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/runtime",
-  "version": "6.47.0",
+  "version": "6.56.1",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -84,7 +84,6 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@alibaba-group/opensandbox": "0.1.11",
     "@aws-sdk/credential-provider-node": "3.972.78",
     "@grpc/grpc-js": "1.14.7",
     "@modelcontextprotocol/client": "2.3.1",
@@ -94,6 +93,7 @@
     "@openai/agents-core": "0.14.3",
     "@openai/agents-extensions": "0.14.3",
     "@opengeni/agent-proto": "workspace:*",
+    "@opengeni/antigravity-subscription": "workspace:*",
     "@opengeni/capabilities": "workspace:*",
     "@opengeni/codemode": "workspace:*",
     "@opengeni/codex": "workspace:*",
@@ -115,9 +115,9 @@
     "modal": "0.9.0",
     "openai": "6.47.0",
     "postal-mime": "2.7.5",
-    "protobufjs": "7.6.5",
+    "protobufjs": "7.6.6",
     "sharp": "0.35.5",
-    "ws": "8.21.1",
+    "ws": "8.23.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

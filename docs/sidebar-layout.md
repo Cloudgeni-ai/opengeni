@@ -175,6 +175,10 @@ linked in the caller's sidebar: its `/favicon.ico`, fetched by the server
 under the outbound network policy (https only, at most 2 redirects and
 100 KB, raster images only, kept a day). A site that isn't in the caller's
 sidebar, or has no such icon, is a 404.
+A deployment that set `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` asks no
+site: the route answers 404, `/v1/config/client` reports
+`remoteImageFetch: false`, and the web app shows the default link icon without
+calling it ([Outbound lookups](deployment.md#outbound-lookups)).
 
 An app package installer (or any integration) adds an app to the default with
 one call:
@@ -269,7 +273,9 @@ Both are in the workspace-admin tool family and need `workspace:read`.
 An App opened from the sidebar is a page of Opengeni's own, not an
 Artifacts view:
 
-- It fills the main area, with no toolbar, and its own address is the page
+- It fills the main area below a slim header. **More app actions → Open app
+  full screen** fills the window with the same running App. **Back** or
+  **Escape** returns to the page. Its own address is the page
   URL: `/workspaces/<id>/apps/<appId>/<path>` (its query and fragment, if any,
   in `?at=`). Back, Forward, reload and copied links keep the App where it was.
 - It follows Opengeni's light or dark theme, and can use Opengeni's look (see

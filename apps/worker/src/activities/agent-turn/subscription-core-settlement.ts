@@ -118,6 +118,8 @@ export type CoreRefusalBinding = {
   credential: CoreRefusalCredential;
   /** The provider's classification of a failed model request (null: not a refusal). */
   classify: (error: unknown) => ProviderErrorOutcome | null;
+  /** A permission denial is not evidence that a different account may answer. */
+  terminalForbidden?: boolean;
   /**
    * Joins the turn's in-flight observations of the leased connection (a
    * provider that reports quota per response) before the refusal is recorded
@@ -147,8 +149,8 @@ function causeHasCoreCode(error: unknown, code: string): boolean {
  * Failure settlement of a core turn's definitive refusal: the provider's
  * classification becomes a shared outcome, the refusal is recorded against
  * the leased connection, and the same turn re-places within the per-turn
- * bound (another account, or a durable wait). A graceful source disconnect
- * re-places without a refusal. Returns the settled result, or the typed
+ * bound (another account, or a durable wait). A graceful source disconnect,
+ * or a health quarantine met before dispatch, re-places without a refusal. Returns the settled result, or the typed
  * terminal failure when automatic re-placement was not possible (null: not
  * an account refusal, so the generic failure path settles the turn). The
  * caller runs this only when no request outcome is unknown and the lease
@@ -161,6 +163,7 @@ export async function settleCoreSubscriptionRefusal(
 ): Promise<{ result: RunAgentTurnResult | null; failure: SubscriptionCoreCodexTurnError | null }> {
   const { error, db, eventing, attempt } = deps;
   const outcome = binding.classify(error);
+  const terminalForbidden = binding.terminalForbidden && outcome?.kind === "forbidden";
   const joinObservations = async () => {
     await binding.joinObservations?.(deps, core).catch(() => undefined);
   };
@@ -170,15 +173,21 @@ export async function settleCoreSubscriptionRefusal(
   const disconnected =
     causeHasCoreCode(error, "subscription_core_source_disconnected") ||
     (!!outcome &&
+      !terminalForbidden &&
       (await binding
         .isSourceDisconnected(db, core.identity, core.connectionId)
         .catch(() => false)));
-  if (disconnected) {
+  // A health quarantine of the leased source (written by any turn's refusal)
+  // met at the pre-dispatch fence: this turn's authority is intact, so it
+  // re-places like its siblings, without a refusal of its own.
+  const quarantined =
+    !disconnected && causeHasCoreCode(error, "subscription_core_source_unavailable");
+  if (disconnected || quarantined) {
     await joinObservations();
     const settled = await failOverCoreSubscriptionTurn(
       deps,
       core,
-      "source_disconnected",
+      disconnected ? "source_disconnected" : "source_unavailable",
       binding.failover,
     );
     if (settled) return { result: settled, failure: null };
@@ -192,6 +201,16 @@ export async function settleCoreSubscriptionRefusal(
       outcome,
       credential: binding.credential,
     });
+    // A denied permission updates the exact account's health, but may not
+    // authorize a new request on another account.
+    if (terminalForbidden) {
+      const failure = subscriptionCoreAccountRefusedFailure(
+        "forbidden",
+        binding.displayName,
+        "user",
+      );
+      return { result: null, failure };
+    }
     if (recorded.receipt && eventing.publish && attempt.turnId && eventing.turnStartedPublished) {
       const settled = await failOverCoreSubscriptionTurn(
         deps,
@@ -203,7 +222,7 @@ export async function settleCoreSubscriptionRefusal(
     }
   }
   const refusal =
-    disconnected || causeHasCoreCode(error, "subscription_core_access_lost")
+    disconnected || quarantined || causeHasCoreCode(error, "subscription_core_access_lost")
       ? "access_lost"
       : outcome?.kind === "unauthorized"
         ? "sign_in"

@@ -149,7 +149,11 @@ export type OrganizationMemberCapabilities = {
   canOffboard: boolean;
 };
 
-/** Mirrors migration 0263's owner/admin/member transition authority. */
+/**
+ * Mirrors the membership command's owner/admin/member transition authority
+ * (migration 0263; since 1945 an admin can also make a member an admin). An
+ * admin acts only on members, so they cannot undo an admin they made.
+ */
 export function organizationMemberCapabilities(
   actorRole: OrganizationMembershipRole | null,
   target: Pick<OrganizationMember, "role" | "status">,
@@ -182,7 +186,7 @@ export function organizationMemberCapabilities(
       actorRole === "owner" && !isLastActiveOwner
         ? ["owner", "admin", "member"]
         : actorRole === "admin"
-          ? ["member"]
+          ? ["admin", "member"]
           : [],
     canSuspend: target.status === "active" && !isLastActiveOwner,
     canReactivate: target.status === "suspended",
@@ -191,18 +195,20 @@ export function organizationMemberCapabilities(
   };
 }
 
+/** Owners invite anyone; admins invite members and admins, never owners. */
 export function canInviteOrganizationRole(
   actorRole: OrganizationMembershipRole | null,
   invitedRole: OrganizationMembershipRole,
 ): boolean {
-  return actorRole === "owner" || (actorRole === "admin" && invitedRole === "member");
+  return actorRole === "owner" || (actorRole === "admin" && invitedRole !== "owner");
 }
 
+/** The same reach as inviting: an admin never revokes an owner invitation. */
 export function canRevokeOrganizationInvitation(
   actorRole: OrganizationMembershipRole | null,
   invitedRole: OrganizationMembershipRole,
 ): boolean {
-  return actorRole === "owner" || (actorRole === "admin" && invitedRole === "member");
+  return actorRole === "owner" || (actorRole === "admin" && invitedRole !== "owner");
 }
 
 export function validRetentionDays(value: number): boolean {

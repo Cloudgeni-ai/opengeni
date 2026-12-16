@@ -18,7 +18,6 @@ import {
   countSubscriptionCoreCodexTurnRefusals,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   evaluateSubscriptionCoreCodexPlacement,
   fenceCodexResetRedemptionSend,
@@ -54,6 +53,7 @@ import {
   type DbClient,
   type SubscriptionCoreTurnIdentity,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { encryptEnvironmentValue } from "../src/environment-crypto";
 
@@ -271,7 +271,7 @@ async function runningTurn(
     ? { subjectId: "service:subscription-core", initiatingHumanSubjectId: org.ownerSubjectId }
     : { subjectId: org.ownerSubjectId };
   const turn = await withSessionRlsActorContext(actor, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org.accountId,
       workspaceId: input.workspaceId,
       sessionId,

@@ -2,6 +2,8 @@ export * from "./billing-credit-notifications";
 export { readSessionAttachmentFiles } from "./domain/session-file-access";
 export {
   assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
+  compatibleModelCredentialRefusal,
   COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
   compatibleModelBaseUrlRefusal,
   discoverCompatibleModelReasoning,
@@ -59,6 +61,7 @@ export * from "./domain/vaults/external-provider-connections";
 export * from "./domain/vaults/remote-provider-runtime";
 export * from "./domain/vaults/provider-sync";
 export * from "./workflow-wake-contract";
+export * from "./orchestrator-workflows";
 export * from "./user-presence";
 export * from "./product-usage-metrics";
 
@@ -94,6 +97,7 @@ export * from "./recording-transcription";
 export * from "./recording-transcription-request";
 export * from "./xai-operation-availability";
 export * from "./recording-transcription-azure";
+export * from "./recording-transcription-aws";
 export * from "./provider-request";
 export * from "./model-catalog";
 export * from "./model-provider-credentials";
@@ -141,10 +145,14 @@ export * from "./domain/capabilities";
 export * from "./domain/mcp-credential-content-flow";
 export * from "./domain/organization-connectors";
 export * from "./domain/mcp-auto-connect";
+export * from "./domain/cloud-identities";
+export * from "./domain/cloud-secret-stores";
+export * from "./domain/organization-identity-issuer";
 export * from "./domain/native-mcp-connection-admission";
 export * from "./domain/skill-imports";
 export * from "./domain/skill-search";
 export * from "./domain/github-skill-source";
+export * from "./domain/public-skill-sources";
 export * from "./domain/encryption-key";
 export * from "./domain/vaults";
 export * from "./domain/credential-profiles";
@@ -165,6 +173,7 @@ export {
 export * from "./domain/resources";
 export * from "./domain/github-repository-bindings";
 export * from "./domain/github-action-policies";
+export * from "./domain/session-details";
 export * from "./domain/session-tool-policy";
 export * from "./domain/agent-config-resolution";
 export * from "./domain/scheduled-tasks";
@@ -172,7 +181,12 @@ export * from "./domain/scheduled-task-access";
 export * from "./domain/scheduled-task-account-audit";
 export * from "./domain/scheduled-task-audience";
 export * from "./domain/scheduled-task-clock";
+export {
+  scheduledTaskWorkspaceRunSubjectId,
+  workspaceRunTargetExceedsCeiling,
+} from "./domain/scheduled-task-run-as";
 export * from "./domain/automation-templates";
+export * from "./domain/agent-model";
 export * from "./domain/agents";
 export * from "./agent-templates";
 export * from "./app-templates";
@@ -187,6 +201,7 @@ export * from "./domain/site-audience";
 export * from "./domain/project-audience";
 export * from "./domain/file-audience";
 export * from "./domain/sessions";
+export * from "./domain/message-named-repositories";
 export * from "./domain/session-links";
 export { UNATTENDED_REQUEST_GOAL } from "./domain/unattended-request-goal";
 export * from "./domain/session-resource-removal";

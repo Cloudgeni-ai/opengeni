@@ -29,6 +29,13 @@ export function serviceInitiatorFromHeaders(
       message: "x-opengeni-service-initiator must not use the reserved console-test: prefix",
     });
   }
+  // A schedule that runs as the workspace records `scheduled-task:<id>` as its
+  // creator (scheduled-task-run-as.ts); callers can't name one.
+  if (name.startsWith("scheduled-task:")) {
+    throw new HTTPException(422, {
+      message: "x-opengeni-service-initiator must not use the reserved scheduled-task: prefix",
+    });
+  }
   let context: Record<string, string | number | boolean> = {};
   if (rawContext !== null) {
     try {

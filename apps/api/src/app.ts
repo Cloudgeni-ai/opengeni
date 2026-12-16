@@ -133,6 +133,7 @@ import {
   type ErrorCode,
   type FirstPartyMcpToolName,
   type Session,
+  API_MAX_REQUEST_BODY_BYTES,
 } from "@opengeni/contracts";
 import {
   createDocumentServices,
@@ -150,6 +151,7 @@ import {
   ConnectAttemptConflictError,
   ConnectAttemptNotFoundError,
   configureChildLifecycleNotices,
+  configurePolicyPredecessorResolver,
   configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   configureWorkspaceControlRequestLockTimeoutMs,
@@ -222,6 +224,7 @@ import {
   missingPermissionHttpError,
   sessionMissingHttpError,
   scheduledTaskTargetAccessHttpError,
+  scheduledTaskSyncHttpError,
   sessionUsageLimitHttpError,
   workspaceControlBusyHttpError,
 } from "./http/api-error";
@@ -276,6 +279,7 @@ import {
   requireAccessContext,
   requirePermission,
   releaseManagedAuthRequestActorLease,
+  deploymentPolicyPredecessorResolver,
   resolveCatalogSettings,
   resolveWorkspaceCatalogSettings,
   resolveCallerWorkspaceModelSelections,
@@ -425,6 +429,7 @@ import { registerSecretRedactionRoutes } from "./routes/secret-redactions";
 import { registerOrganizationIntegrationPolicyRoutes } from "./routes/organization-integration-policy";
 import { registerOrganizationConnectorRoutes } from "./routes/organization-connectors";
 import { registerSuperGrokRoutes } from "./routes/supergrok";
+import { registerAntigravityRoutes } from "./routes/antigravity";
 import { registerConnectionRoutes } from "./routes/connections";
 import { registerNangoRoutes } from "./routes/nango";
 import { registerWorkspaceModelKeyPriceRoutes } from "./routes/workspace-model-key-prices";
@@ -470,6 +475,7 @@ import { registerChannelRoutes } from "./routes/channels";
 import { registerSidebarLayoutRoutes } from "./routes/sidebar-layout";
 import { registerRigRoutes } from "./routes/rigs";
 import { registerScheduledTaskRoutes } from "./routes/scheduled-tasks";
+import { registerWorkspaceAttentionRoutes } from "./routes/workspace-attention";
 import { registerEventSourceRoutes } from "./routes/event-sources";
 import { registerAutomationTemplateRoutes } from "./routes/automation-templates";
 import { registerAgentRoutes } from "./routes/agents";
@@ -553,6 +559,7 @@ import {
 } from "./routes/ai-processing-consent";
 import { registerAccountDeletionRoutes } from "./routes/account-deletion";
 import { registerAppearanceRoutes } from "./routes/appearance";
+import { registerModelPickerPreferencesRoutes } from "./routes/model-picker-preferences";
 import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
@@ -572,6 +579,7 @@ import { registerTeamsBotRoutes } from "./integrations/teams-bot";
 import { registerSlackInteractionRoutes } from "./integrations/slack-interactions";
 import { resolveSignedStateSecret } from "./signed-state-secret";
 import { githubAppBoundReader } from "./github-access";
+import { createMessageNamedRepositoryResolver } from "./message-named-repositories";
 
 export { allowedCorsOrigin } from "./http/cors";
 
@@ -597,7 +605,7 @@ export { workflowIdForSession } from "@opengeni/core";
 import { nangoBackendsFor, nangoReplacedSocialProviders } from "@opengeni/core";
 export { replaySessionEvents, sseSessionStream, sseWorkspaceControlStream } from "./http/sse";
 
-export const API_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
+export { API_MAX_REQUEST_BODY_BYTES };
 const managedAuthReaperDatabases = new WeakSet<object>();
 const MANAGED_AUTH_REAPER_INTERVAL_MS = 60_000;
 
@@ -681,6 +689,9 @@ export function createAppComposition(
   // Pause) run inside API-originated db commands; install the boot-validated
   // rollout flag once for this process.
   configureChildLifecycleNotices({ enabled: deps.settings.childLifecycleNoticesEnabled });
+  // Model policies that include newer models read catalog predecessors in
+  // subscription funding checks too.
+  configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(deps.db, deps.settings));
   // Internal accounts on the billing terms from before the app/API split.
   configureBillingLegacyAccounts(deps.settings.billingLegacyAccountIds);
   // Saved secret values in tool output are fingerprinted with this key, the
@@ -905,6 +916,11 @@ export function createAppComposition(
         : deps.decisions,
     ...(sandboxClient ? { sandboxClient } : {}),
     resumeBoxById,
+    // Repositories a person's message names are attached with it.
+    messageRepositories:
+      deps.messageRepositories !== undefined
+        ? deps.messageRepositories
+        : createMessageNamedRepositoryResolver(() => routeDeps),
   };
   // Every readiness check (routes, Opengeni's own tools, app sync, an admin's
   // resume) reads the GitHub App as the GitHub integration page does.
@@ -1280,7 +1296,8 @@ export function createAppComposition(
                   },
                 )
               : null;
-          observeInteractionRouteOutcome(observability, {
+          const interactionFailure = observeInteractionRouteOutcome(observability, {
+            context: c,
             method: c.req.method,
             route,
             status,
@@ -1313,6 +1330,7 @@ export function createAppComposition(
             spanId: span.spanId,
             correlationId,
             ...(sdkVersion ? { sdkVersion } : {}),
+            ...interactionFailure,
             ...(rejection ? rejectionLogAttributes(rejection) : {}),
             ...(rejection ? rejectedTargetLogAttributes(url.pathname) : {}),
             ...(rejection
@@ -1324,6 +1342,7 @@ export function createAppComposition(
             ...(await delegatedRequestLogAttributes(
               c.req.raw.headers,
               resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+              { interactionFailed: !!interactionFailure },
             )),
           });
         } catch (error) {
@@ -1337,7 +1356,8 @@ export function createAppComposition(
             durationSeconds,
           });
           const rejection = httpRejectionFactsFromError(error, errorCode, status);
-          observeInteractionRouteOutcome(observability, {
+          const interactionFailure = observeInteractionRouteOutcome(observability, {
+            context: c,
             method: c.req.method,
             route,
             status,
@@ -1360,6 +1380,25 @@ export function createAppComposition(
             error,
           });
           logHttpFailure(c, status, errorCode, error);
+          // An exception escaping onError has no HTTP completion line.
+          if (interactionFailure) {
+            try {
+              observability.info("Interaction request failed", {
+                method: c.req.method,
+                route,
+                status,
+                correlationId,
+                ...interactionFailure,
+                ...(await delegatedRequestLogAttributes(
+                  c.req.raw.headers,
+                  resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+                  { interactionFailed: true },
+                )),
+              });
+            } catch {
+              // Preserve the original failure.
+            }
+          }
           throw error;
         }
       }),
@@ -1509,6 +1548,7 @@ export function createAppComposition(
   registerNativeAppAuthRoutes(app, routeDeps);
   registerAiProcessingConsentRoutes(app, routeDeps);
   registerAppearanceRoutes(app, routeDeps);
+  registerModelPickerPreferencesRoutes(app, routeDeps);
   registerAccountDeletionRoutes(app, routeDeps);
   registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {
@@ -1857,6 +1897,9 @@ export function createAppComposition(
             settings: deps.settings,
             ...(catalogSettings ? { catalogSettings } : {}),
             objectStorage: routeDeps.objectStorage,
+            liveTranscriptionOrigins: [...speechToText.registry.values()].flatMap(
+              (provider) => provider.liveOrigins ?? [],
+            ),
           }),
         );
       consoleContentSecurity = { expiresAt: now + 60_000, value };
@@ -2051,13 +2094,24 @@ export function createAppComposition(
       ClientConfig.parse({
         deploymentRevision: deps.settings.deploymentRevision,
         claudeSubscriptionEnabled: deps.settings.claudeSubscriptionEnabled,
+        ...(deps.settings.antigravitySubscriptionEnabled &&
+        deps.settings.productAccessMode === "managed"
+          ? { antigravitySubscriptionEnabled: true }
+          : {}),
         ...(deps.settings.claudeCodeApiKeyEnabled ? { claudeCodeApiKeyEnabled: true } : {}),
         ...(azureOpenAIDeploymentIdentityAvailable(deps.settings)
           ? { azureOpenAIDeploymentIdentity: true }
           : {}),
         connectedMachines: deps.settings.sandboxSelfhostedEnabled,
+        publicSkillSources: deps.settings.publicSkillSourcesEnabled,
+        remoteImageFetch: deps.settings.remoteImageFetchEnabled,
         ...(orgAgentsEnabled ? { orgAgents: true } : {}),
         artifactExport: deps.settings.artifactMaterializerDeployed,
+        mcpRegistryDiscovery: deps.settings.mcpRegistryDiscoveryEnabled,
+        // The /desktop routes answer 404 when the release lookup is off and no
+        // version is pinned, so the console must not link to them then.
+        desktopDownloads:
+          deps.settings.desktopReleaseLookupEnabled || Boolean(deps.settings.desktopStableVersion),
         browserExtension: browserExtension(deps.settings),
         apiContractRevision: OPENGENI_API_CONTRACT_REVISION,
         ...(deps.settings.serverVersion ? { serverVersion: deps.settings.serverVersion } : {}),
@@ -2103,6 +2157,8 @@ export function createAppComposition(
           enabled: sessionUsageLimitsProducerEnabled(deps.settings),
         },
         eventTriggers: { enabled: eventTriggersEnabled(deps.settings) },
+        // Clients offer "Runs as: The workspace" only on servers that accept it.
+        scheduledTaskRunAsWorkspace: true,
         fileUploads: {
           enabled: objectStorage !== null,
           maxSizeBytes: objectStorage?.maxSinglePutSizeBytes ?? 5_000_000_000,
@@ -3135,6 +3191,7 @@ export function createAppComposition(
   registerOrganizationIntegrationRoutes(app, routeDeps);
   registerEntraSsoRoutes(app, routeDeps);
   registerScheduledTaskRoutes(app, routeDeps);
+  registerWorkspaceAttentionRoutes(app, routeDeps);
   registerEventSourceRoutes(app, routeDeps);
   registerAutomationTemplateRoutes(app, routeDeps);
   registerBotTemplateRoutes(app, routeDeps);
@@ -3155,6 +3212,7 @@ export function createAppComposition(
   registerOrganizationConnectorRoutes(app, routeDeps);
   registerModelConnectionAccessRoutes(app, routeDeps);
   registerSuperGrokRoutes(app, routeDeps);
+  registerAntigravityRoutes(app, routeDeps);
   registerClaudeSubscriptionAccountRoutes(app, routeDeps);
   registerSubscriptionUsagePoolRoutes(app, routeDeps);
   registerTranscriptionRoutes(app, routeDeps);
@@ -3224,6 +3282,7 @@ export function createAppComposition(
             workspaceControlBusyHttpError(rawError) ??
             regionRestrictedHttpError(rawError) ??
             scheduledTaskTargetAccessHttpError(rawError) ??
+            scheduledTaskSyncHttpError(rawError) ??
             agentConfigHttpError(rawError) ??
             modelUnavailableHttpError(rawError) ??
             modelPolicyRefusedHttpError(rawError) ??
@@ -3852,9 +3911,11 @@ function boundedCorrelationId(value: string | undefined): string | null {
   return value;
 }
 
-type ReadinessCheckName = "db" | "nats" | "temporal";
 type ReadinessCheck = () => Promise<void> | void;
-type ReadinessChecks = Record<ReadinessCheckName, ReadinessCheck>;
+// `temporal` is absent only in Postgres-only mode, `orchestrator` present only
+// when the Postgres orchestrator runs: default-mode output is unchanged.
+type ReadinessChecks = Record<"db" | "nats", ReadinessCheck> &
+  Partial<Record<"temporal" | "orchestrator", ReadinessCheck>>;
 type ReadinessCheckResult = { ok: boolean; error?: string };
 
 function readinessChecks(deps: AppDependencies): ReadinessChecks {
@@ -3878,12 +3939,26 @@ function readinessChecks(deps: AppDependencies): ReadinessChecks {
         }
       }
     },
-    temporal:
-      deps.readinessChecks?.temporal ??
-      deps.workflowClient.check ??
-      (() => {
-        throw new Error("Temporal readiness check unavailable");
-      }),
+    ...readinessWorkflowChecks(deps),
+  };
+}
+
+function readinessWorkflowChecks(
+  deps: AppDependencies,
+): Partial<Record<"temporal" | "orchestrator", ReadinessCheck>> {
+  const client = deps.workflowClient;
+  const unavailable = () => {
+    throw new Error("Temporal readiness check unavailable");
+  };
+  if (!client.orchestratorCheck) {
+    return { temporal: deps.readinessChecks?.temporal ?? client.check ?? unavailable };
+  }
+  // The Postgres orchestrator runs: report it on its own, and Temporal only
+  // when this process uses Temporal.
+  const temporal = deps.readinessChecks?.temporal ?? client.temporalCheck;
+  return {
+    ...(temporal ? { temporal } : {}),
+    orchestrator: client.orchestratorCheck,
   };
 }
 
@@ -4002,6 +4077,14 @@ const routeLabelPatterns: Array<{
     pattern:
       /^\/v1\/organizations\/[^/]+\/codex\/accounts\/[^/]+(?:\/(activate|allocator|extra-credits))?$/,
     label: "/v1/organizations/:organizationId/codex/accounts/:accountId",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/antigravity\/(accounts|connect\/(?:start|complete))$/,
+    label: (match) => `/v1/workspaces/:workspaceId/antigravity/${match[1]}`,
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/antigravity\/accounts\/[^/]+$/,
+    label: "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
   },
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/supergrok\/connect\/(start|poll)$/,
@@ -4697,6 +4780,10 @@ const routeLabelPatterns: Array<{
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/social\/posts$/,
     label: "/v1/workspaces/:workspaceId/social/posts",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/attention-counts$/,
+    label: "/v1/workspaces/:workspaceId/attention-counts",
   },
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/connections$/,

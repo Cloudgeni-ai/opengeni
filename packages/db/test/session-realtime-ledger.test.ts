@@ -1107,7 +1107,10 @@ describe("session realtime ledger", () => {
       }),
     );
     const update = firstSync.outbound.find((entry) => entry.kind === "session_update");
-    expect(update).toMatchObject({ sourceUpdateId: added.update.id, text: added.update.summary });
+    expect(update).toMatchObject({
+      sourceUpdateId: added.update.id,
+      payload: { channel: null, summary: added.update.summary },
+    });
     const clientAcked = await transaction(value.owner.workspaceId, (tx) =>
       syncSessionRealtimeLedgerInTransaction(tx, {
         ...ownerProof(value),
@@ -1184,8 +1187,12 @@ describe("session realtime ledger", () => {
       }),
     );
     const updates = firstSync.outbound.filter((entry) => entry.kind === "session_update");
-    const delivered = updates.find((entry) => entry.text === "update the voice delivered");
-    const undelivered = updates.find((entry) => entry.text === "update the voice never got");
+    const delivered = updates.find(
+      (entry) => entry.payload.summary === "update the voice delivered",
+    );
+    const undelivered = updates.find(
+      (entry) => entry.payload.summary === "update the voice never got",
+    );
     if (!delivered || !undelivered) throw new Error("Expected both updates outbound");
 
     // The browser reports receipt of both and delivery of only the first in
@@ -1853,7 +1860,8 @@ describe("session realtime ledger", () => {
       kind: "session_update",
       payload: { channel: "speakable", callId: call!.id, trigger: "realtime_start" },
     });
-    expect(opener?.text).toContain("<reason>The deploy failed &amp; needs a decision</reason>");
+    expect(opener?.text).toContain('Reason: "The deploy failed & needs a decision"');
+    expect(opener?.text).not.toContain("</agent_call>");
     const [claimed] = await shared.admin<{ realtime_id: string | null }[]>`
       select realtime_id from agent_calls where id = ${call!.id}`;
     expect(claimed?.realtime_id).toBe(answered.started.mode.id);
@@ -2752,6 +2760,249 @@ describe("session realtime ledger", () => {
       syncSessionRealtimeLedgerInTransaction(tx, acknowledgment),
     );
     expect(lostResponseRetry.outbound.map((entry) => entry.id)).not.toContain(terminalRows[0]!.id);
+  });
+
+  test("gives the voice another agent's messages to the session agent only as labelled silent context", async () => {
+    const value = await fixture();
+    const first = await claimInitial(value);
+    await complete(value, first.claimed.connection);
+    const workerReport = "Round 8 merged and pushed. Waiting for the next task you queue.";
+    const message = await addSessionSystemUpdate(client.db, {
+      accountId: value.grant.accountId,
+      workspaceId: value.grant.workspaceId!,
+      sessionId: value.session.id,
+      kind: "agent_message",
+      classification: "info",
+      sourceId: "worker-session",
+      dedupeKey: `voice-agent-message-${crypto.randomUUID()}`,
+      summary: workerReport,
+      payload: { type: "agent_message", text: workerReport, operationId: crypto.randomUUID() },
+    });
+    if (!("update" in message)) throw new Error("Agent message was not accepted");
+    const childResult = await addSessionSystemUpdate(client.db, {
+      accountId: value.grant.accountId,
+      workspaceId: value.grant.workspaceId!,
+      sessionId: value.session.id,
+      kind: "child_terminal_result",
+      classification: "success",
+      sourceId: crypto.randomUUID(),
+      dedupeKey: `voice-child-result-${crypto.randomUUID()}`,
+      summary: "A worker session you spawned has COMPLETED its goal & <stopped>.",
+      payload: {
+        type: "child_terminal_result",
+        childSessionId: crypto.randomUUID(),
+        status: "idle",
+      },
+    });
+    if (!("update" in childResult)) throw new Error("Child result was not accepted");
+
+    const synced = await transaction(value.owner.workspaceId, (tx) =>
+      syncSessionRealtimeLedgerInTransaction(tx, {
+        ...ownerProof(value),
+        connectionId: first.claimed.connection.id,
+        connectionEpoch: 1,
+      }),
+    );
+    const updates = synced.outbound.filter((entry) => entry.sourceUpdateId !== null);
+    expect(updates.map((entry) => entry.sourceUpdateId)).toEqual([
+      message.update.id,
+      childResult.update.id,
+    ]);
+    // Unlabelled, with no channel, the voice read a worker's report to its
+    // lead as its own status and spoke it.
+    expect(updates.map((entry) => entry.payload.channel)).toEqual([null, null]);
+    expect(updates[0]!.text).toBe(
+      [
+        "<session_agent_inbox>",
+        "  <from>another agent</from>",
+        `  <text>${workerReport}</text>`,
+        "  <instruction>Addressed to the session agent, not to you or the user, and not acted on yet. It is not your own words, status or result: never say it as your own report.</instruction>",
+        "</session_agent_inbox>",
+      ].join("\n"),
+    );
+    expect(updates[1]!.text).toContain("<from>a worker the agent started</from>");
+    expect(updates[1]!.text).toContain(
+      "<text>A worker session you spawned has COMPLETED its goal &amp; &lt;stopped&gt;.</text>",
+    );
+  });
+
+  test("a repeated delegation with no new speech keeps the running turn and answers through the newest call", async () => {
+    const value = await fixture();
+    const first = await claimInitial(value);
+    await complete(value, first.claimed.connection);
+    await proveProviderStarted(value, first.claimed.connection);
+    const execution = await admitAndClaimDelegation(value, first.claimed.connection);
+    const firstCall = execution.admitted.accepted[0]!.entry;
+    const turnsBefore = await transaction(value.owner.workspaceId, (tx) =>
+      tx
+        .select({ id: schema.sessionTurns.id })
+        .from(schema.sessionTurns)
+        .where(eq(schema.sessionTurns.sessionId, value.owner.sessionId)),
+    );
+
+    // The person's words the first delegation already relayed, and the voice's
+    // own filler, are not new speech.
+    await transaction(value.owner.workspaceId, (tx) =>
+      syncSessionRealtimeLedgerInTransaction(tx, {
+        ...ownerProof(value),
+        connectionId: first.claimed.connection.id,
+        connectionEpoch: 1,
+        entries: [
+          {
+            operationId: crypto.randomUUID(),
+            kind: "user_transcript",
+            providerEventId: "covered-user-transcript",
+            text: "Complete one ordinary delegated task on this same session",
+            payload: {
+              turnId: "user-turn-1",
+              coveredByDelegationItemId: firstCall.delegationItemId,
+            },
+          },
+          {
+            operationId: crypto.randomUUID(),
+            kind: "assistant_transcript",
+            providerEventId: "assistant-filler",
+            text: "Still checking.",
+            payload: { turnId: "assistant-turn-1" },
+          },
+        ],
+      }),
+    );
+    const repeats = [];
+    for (let index = 0; index < 2; index += 1) {
+      const repeat = await transaction(value.owner.workspaceId, (tx) =>
+        syncSessionRealtimeLedgerInTransaction(
+          tx,
+          delegationSyncInput(value, first.claimed.connection),
+        ),
+      );
+      expect(repeat.accepted[0]!.entry.turnId).toBe(execution.turn.id);
+      expect(repeat.workflowWakeRevision).toBeNull();
+      expect(repeat.eventIds).toEqual([]);
+      repeats.push(repeat.accepted[0]!.entry);
+    }
+    const newestCall = repeats.at(-1)!;
+
+    const [turn] = await transaction(value.owner.workspaceId, (tx) =>
+      tx.select().from(schema.sessionTurns).where(eq(schema.sessionTurns.id, execution.turn.id)),
+    );
+    expect(turn!.status).toBe("running");
+    const turnsAfter = await transaction(value.owner.workspaceId, (tx) =>
+      tx
+        .select({ id: schema.sessionTurns.id })
+        .from(schema.sessionTurns)
+        .where(eq(schema.sessionTurns.sessionId, value.owner.sessionId)),
+    );
+    expect(turnsAfter.map((row) => row.id).sort()).toEqual(turnsBefore.map((row) => row.id).sort());
+    const calls = await transaction(value.owner.workspaceId, (tx) =>
+      tx
+        .select({
+          id: schema.sessionRealtimeEntries.id,
+          turnId: schema.sessionRealtimeEntries.turnId,
+        })
+        .from(schema.sessionRealtimeEntries)
+        .where(
+          and(
+            eq(schema.sessionRealtimeEntries.realtimeId, value.started.mode.id),
+            eq(schema.sessionRealtimeEntries.kind, "delegation_call"),
+          ),
+        )
+        .orderBy(asc(schema.sessionRealtimeEntries.sequence)),
+    );
+    expect(calls).toEqual([
+      { id: firstCall.id, turnId: null },
+      { id: repeats[0]!.id, turnId: null },
+      { id: newestCall.id, turnId: execution.turn.id },
+    ]);
+
+    const settled = await applySessionTurnSettlement(client.db, value.owner.workspaceId, {
+      sessionId: value.owner.sessionId,
+      turnId: execution.turn.id,
+      triggerEventId: execution.turn.triggerEventId,
+      attemptId: execution.attemptId,
+      turnStatus: "completed",
+      sessionStatus: "idle",
+      activeTurnId: null,
+      events: [
+        { type: "turn.completed", payload: { output: "the delegated answer" } },
+        { type: "session.status.changed", payload: { status: "idle" } },
+      ],
+    });
+    expect(settled.action).toBe("settled");
+    const results = await transaction(value.owner.workspaceId, (tx) =>
+      tx
+        .select()
+        .from(schema.sessionRealtimeEntries)
+        .where(
+          and(
+            eq(schema.sessionRealtimeEntries.turnId, execution.turn.id),
+            eq(schema.sessionRealtimeEntries.direction, "provider_out"),
+          ),
+        ),
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      kind: "delegation_result",
+      delegationItemId: newestCall.delegationItemId,
+      text: "the delegated answer",
+      payload: { status: "completed", callLedgerEntryId: newestCall.id },
+    });
+  });
+
+  test("a delegation after new speech, with other words or after the work ended is its own request", async () => {
+    const cases = ["new speech", "other words", "work ended"] as const;
+    for (const name of cases) {
+      const value = await fixture();
+      const first = await claimInitial(value);
+      await complete(value, first.claimed.connection);
+      await proveProviderStarted(value, first.claimed.connection);
+      const execution = await admitAndClaimDelegation(value, first.claimed.connection);
+      const next = delegationSyncInput(value, first.claimed.connection);
+      if (name === "new speech") {
+        await transaction(value.owner.workspaceId, (tx) =>
+          syncSessionRealtimeLedgerInTransaction(tx, {
+            ...ownerProof(value),
+            connectionId: first.claimed.connection.id,
+            connectionEpoch: 1,
+            entries: [
+              {
+                operationId: crypto.randomUUID(),
+                kind: "user_transcript",
+                providerEventId: "new-user-speech",
+                text: "Do that again please",
+                payload: { turnId: "user-turn-2" },
+              },
+            ],
+          }),
+        );
+      } else if (name === "other words") {
+        const entry = next.entries[0]!;
+        entry.payload = { ...entry.payload, inputTranscript: "Complete a different task" };
+        entry.text =
+          "<realtime_delegation>\n  <input>Complete a different task</input>\n</realtime_delegation>";
+      } else {
+        const settled = await applySessionTurnSettlement(client.db, value.owner.workspaceId, {
+          sessionId: value.owner.sessionId,
+          turnId: execution.turn.id,
+          triggerEventId: execution.turn.triggerEventId,
+          attemptId: execution.attemptId,
+          turnStatus: "completed",
+          sessionStatus: "idle",
+          activeTurnId: null,
+          events: [{ type: "turn.completed", payload: { output: "done" } }],
+        });
+        expect(settled.action).toBe("settled");
+      }
+      const admitted = await transaction(value.owner.workspaceId, (tx) =>
+        syncSessionRealtimeLedgerInTransaction(tx, next),
+      );
+      const turnId = admitted.accepted[0]!.entry.turnId;
+      expect({ name, newTurn: turnId !== null && turnId !== execution.turn.id }).toEqual({
+        name,
+        newTurn: true,
+      });
+      expect(admitted.workflowWakeRevision).not.toBeNull();
+    }
   });
 
   test("projects accepted delegated working notes as ordered durable progress", async () => {

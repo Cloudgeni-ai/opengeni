@@ -114,6 +114,12 @@ function ComposerActionsMenu(props: ComposerMobilePlusProps) {
   const dialogFocusOwnerRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<Panel>("root");
+  // Every way of closing the menu, including a row that closes it itself,
+  // brings the next "+" back to the root level.
+  const setMenuOpen = (next: boolean) => {
+    setOpen(next);
+    if (!next) setPanel("root");
+  };
   const openNonce = props.openRequest?.nonce;
   useEffect(() => {
     if (openNonce === undefined || !props.openRequest) return;
@@ -134,17 +140,15 @@ function ComposerActionsMenu(props: ComposerMobilePlusProps) {
     const handle = window.setTimeout(preloadComposerMenus, 1500);
     return () => window.clearTimeout(handle);
   }, []);
-  // The usage limit panel holds a text field, which a menu cannot contain, so
-  // it always opens as a dialog.
   const dialogOpen =
     open &&
     panel !== "root" &&
-    (panel === "usage-limit" ||
-      (panel !== "tools" &&
-        panel !== "capabilities" &&
-        panel !== "settings" &&
-        panel !== "visibility" &&
-        props.expandedPanelPresentation === "dialog"));
+    panel !== "tools" &&
+    panel !== "more" &&
+    panel !== "capabilities" &&
+    panel !== "settings" &&
+    panel !== "visibility" &&
+    props.expandedPanelPresentation === "dialog";
   // The retired menu's deferred callback must observe the current owner,
   // including after the lazy panel has changed presentation or unmounted.
   dialogFocusOwnerRef.current = dialogOpen;
@@ -153,18 +157,14 @@ function ComposerActionsMenu(props: ComposerMobilePlusProps) {
     <Dialog
       open={dialogOpen}
       onOpenChange={(next) => {
-        if (!next) {
-          setOpen(false);
-          setPanel("root");
-        }
+        if (!next) setMenuOpen(false);
       }}
     >
       <DropdownMenu
         open={open && !dialogOpen}
         onOpenChange={(next) => {
           if (dialogOpen) return;
-          setOpen(next);
-          if (!next) setPanel("root");
+          setMenuOpen(next);
         }}
       >
         <DropdownMenuTrigger asChild>
@@ -189,7 +189,7 @@ function ComposerActionsMenu(props: ComposerMobilePlusProps) {
               triggerRef={triggerRef}
               panel={panel}
               setPanel={setPanel}
-              setOpen={setOpen}
+              setOpen={setMenuOpen}
               dialogOpen={dialogOpen}
               dialogFocusOwnerRef={dialogFocusOwnerRef}
             />

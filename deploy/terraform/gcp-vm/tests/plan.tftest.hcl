@@ -154,6 +154,47 @@ run "hosts_upgrade_in_place_from_the_bucket" {
     condition     = strcontains(google_storage_bucket_object.host_env[0].content, "export ADVERTISE='private'") && strcontains(google_storage_bucket_object.host_env[0].content, "export PUBLIC_IP='198.51.100.7'") && strcontains(google_storage_bucket_object.host_env[0].content, "export SHARED=''")
     error_message = "hosts behind the stack are dialled privately, block their own public address to guests and own their machine"
   }
+  assert {
+    condition     = alltrue([for o in google_storage_bucket_object.host_env : !strcontains(o.content, "HOST_ARGS")])
+    error_message = "without host_args the hosts get no HOST_ARGS"
+  }
+}
+
+run "host_args_reach_every_host" {
+  command   = apply
+  state_key = "reach"
+
+  variables {
+    host_count                 = 1
+    opengeni_vm_runs_sandboxes = true
+    stack_instance_type        = "n2-standard-8"
+    host_args                  = "--reach api.internal.example.com:443 --reach 10.80.5.20:5432"
+  }
+
+  assert {
+    condition     = alltrue([for o in concat(google_storage_bucket_object.host_env, google_storage_bucket_object.vm_host_env) : endswith(o.content, "export SHARED='${o.name == "hosts/opengeni-vm.env" ? "1" : ""}'\nexport HOST_ARGS='--reach api.internal.example.com:443 --reach 10.80.5.20:5432'\n")]) && length(google_storage_bucket_object.vm_host_env) == 1
+    error_message = "every host's settings, the stack machine's own included, carry host_args as HOST_ARGS"
+  }
+}
+
+run "refuses_host_args_with_shell_characters" {
+  command = plan
+
+  variables {
+    host_args = "--reach x:443'; reboot; '"
+  }
+
+  expect_failures = [var.host_args]
+}
+
+run "refuses_host_args_repeating_an_install_flag" {
+  command = plan
+
+  variables {
+    host_args = "--reach api.internal.example.com:443 --memory-profile bare-metal"
+  }
+
+  expect_failures = [var.host_args]
 }
 
 run "identity_documents_open_https_to_everyone" {
@@ -343,6 +384,10 @@ run "one_machine_runs_opengeni_and_its_sandboxes" {
   assert {
     condition     = google_storage_bucket_object.vm_host_env[0].name == "hosts/opengeni-vm.env" && strcontains(google_storage_bucket_object.vm_host_env[0].content, "export PUBLIC_IP=''") && strcontains(google_storage_bucket_object.vm_host_env[0].content, "export HUGE_PCT='45'") && strcontains(google_storage_bucket_object.vm_host_env[0].content, "export CONTROL_URL='https://10.80.0.10:30843'") && strcontains(google_storage_bucket_object.vm_host_env[0].content, "export SHARED='1'")
     error_message = "its own host joins the local compute-control, keeps Opengeni's public address reachable, shares the machine and leaves memory to Opengeni"
+  }
+  assert {
+    condition     = endswith(google_storage_bucket_object.vm_host_env[0].content, "export SHARED='1'\n")
+    error_message = "without host_args its own host gets no HOST_ARGS"
   }
   assert {
     condition     = strcontains(google_storage_bucket_object.stack_env.content, "export HOST_SECRETS='opengeni-vm=${google_secret_manager_secret.vm_host[0].id}'")

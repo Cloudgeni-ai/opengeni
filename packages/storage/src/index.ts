@@ -6,9 +6,17 @@ import type {
   StorageSharedKeyCredential,
   BlobDownloadResponseParsed,
   BlobGetPropertiesResponse,
+  BlobSASSignatureValues,
+  BlobServiceClient as AzureBlobServiceClient,
 } from "@azure/storage-blob";
 import type { GetObjectCommandOutput, S3ClientConfig } from "@aws-sdk/client-s3";
 import type { GetSignedUrlConfig, StorageOptions } from "@google-cloud/storage";
+import {
+  azureBlobIdentityCredential,
+  azureBlobTokenCredential,
+  azureBlobTokenSource,
+  createAzureUserDelegationKeySource,
+} from "./azure-blob-identity";
 
 export * from "./bounded-object-read";
 export * from "./bounded-object-write";
@@ -806,14 +814,8 @@ function isGcsVersionMismatch(error: unknown): boolean {
 }
 
 function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectStorage | null {
-  const { BlobServiceClient, BlobSASPermissions, generateBlobSASQueryParameters } = azureSdk();
-  const sharedKey = azureSharedKeyCredential(settings);
-  const requestServiceClient = settings.objectStorageAzureConnectionString
-    ? BlobServiceClient.fromConnectionString(settings.objectStorageAzureConnectionString)
-    : new BlobServiceClient(azureBlobServiceUrl(settings), sharedKey);
-  const presignServiceClient = settings.objectStorageAzureEndpoint
-    ? new BlobServiceClient(azureBlobServiceUrl(settings), sharedKey)
-    : requestServiceClient;
+  const { BlobSASPermissions } = azureSdk();
+  const { requestServiceClient, presignServiceClient, signSas } = azureBlobAccess(settings);
   const requestContainerClient = requestServiceClient.getContainerClient(
     settings.objectStorageBucket,
   );
@@ -829,16 +831,13 @@ function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectSt
       const expiresIn = args.expiresInSeconds ?? UPLOAD_URL_TTL_SECONDS;
       const expiresAt = new Date(Date.now() + expiresIn * 1000);
       const blobClient = presignContainerClient.getBlockBlobClient(args.key);
-      const sas = generateBlobSASQueryParameters(
-        {
-          containerName: settings.objectStorageBucket,
-          blobName: args.key,
-          permissions: BlobSASPermissions.parse("cw"),
-          expiresOn: expiresAt,
-          contentType: args.contentType,
-        },
-        sharedKey,
-      ).toString();
+      const sas = await signSas({
+        containerName: settings.objectStorageBucket,
+        blobName: args.key,
+        permissions: BlobSASPermissions.parse("cw"),
+        expiresOn: expiresAt,
+        contentType: args.contentType,
+      });
       return {
         url: `${blobClient.url}?${sas}`,
         requiredHeaders: {
@@ -853,25 +852,22 @@ function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectSt
       const expiresIn = args.expiresInSeconds ?? DOWNLOAD_URL_TTL_SECONDS;
       const expiresAt = new Date(Date.now() + expiresIn * 1000);
       const blobClient = presignContainerClient.getBlobClient(args.key);
-      const sas = generateBlobSASQueryParameters(
-        {
-          containerName: settings.objectStorageBucket,
-          blobName: args.key,
-          permissions: BlobSASPermissions.parse("r"),
-          expiresOn: expiresAt,
-          ...(args.responseContentDisposition
-            ? { contentDisposition: args.responseContentDisposition }
-            : {}),
-        },
-        sharedKey,
-      ).toString();
+      const sas = await signSas({
+        containerName: settings.objectStorageBucket,
+        blobName: args.key,
+        permissions: BlobSASPermissions.parse("r"),
+        expiresOn: expiresAt,
+        ...(args.responseContentDisposition
+          ? { contentDisposition: args.responseContentDisposition }
+          : {}),
+      });
       return {
         url: `${blobClient.url}?${sas}`,
         expiresAt,
       };
     },
     async putObject(args) {
-      // Authenticated in-process upload via the shared-key Azure client (no SAS).
+      // Authenticated in-process upload with the client's own sign-in (no SAS).
       const blobClient = requestContainerClient.getBlockBlobClient(args.key);
       const body = Buffer.from(args.body);
       await blobClient.upload(body, body.byteLength, {
@@ -1036,6 +1032,76 @@ function isAzureVersionMismatch(error: unknown): boolean {
     typeof error === "object" &&
     (error as { statusCode?: unknown }).statusCode === 412
   );
+}
+
+/**
+ * The Azure clients and SAS signer for the configured sign-in. Shared Key
+ * signs URLs with the account key. An identity signs in with an Entra token
+ * for every server-side call and signs URLs as user delegation SAS, so no
+ * operation needs Shared Key.
+ */
+function azureBlobAccess(settings: ObjectStorageSettings): {
+  requestServiceClient: AzureBlobServiceClient;
+  presignServiceClient: AzureBlobServiceClient;
+  signSas: (values: BlobSASSignatureValues & { expiresOn: Date }) => Promise<string>;
+} {
+  const { BlobServiceClient, generateBlobSASQueryParameters } = azureSdk();
+  const auth = settings.objectStorageAzureAuth;
+  if (auth === "deployment_identity" || auth === "managed_identity") {
+    const accountName = settings.objectStorageAzureAccountName;
+    if (!accountName) {
+      throw new Error(
+        `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=${auth} needs OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME`,
+      );
+    }
+    const client = new BlobServiceClient(
+      azureBlobServiceUrl(settings),
+      azureBlobTokenCredential(
+        azureBlobTokenSource(
+          azureBlobIdentityCredential({ ...settings, objectStorageAzureAuth: auth }),
+        ),
+      ),
+    );
+    const delegationKey = createAzureUserDelegationKeySource(async (startsOn, expiresOn) => {
+      const key = await client.getUserDelegationKey(startsOn, expiresOn);
+      return {
+        signedObjectId: key.signedObjectId,
+        signedTenantId: key.signedTenantId,
+        signedStartsOn: key.signedStartsOn,
+        signedExpiresOn: key.signedExpiresOn,
+        signedService: key.signedService,
+        signedVersion: key.signedVersion,
+        ...(key.signedDelegatedUserTenantId
+          ? { signedDelegatedUserTenantId: key.signedDelegatedUserTenantId }
+          : {}),
+        value: key.value,
+      };
+    });
+    return {
+      requestServiceClient: client,
+      presignServiceClient: client,
+      async signSas(values) {
+        return generateBlobSASQueryParameters(
+          values,
+          await delegationKey(values.expiresOn),
+          accountName,
+        ).toString();
+      },
+    };
+  }
+  const sharedKey = azureSharedKeyCredential(settings);
+  const requestServiceClient = settings.objectStorageAzureConnectionString
+    ? BlobServiceClient.fromConnectionString(settings.objectStorageAzureConnectionString)
+    : new BlobServiceClient(azureBlobServiceUrl(settings), sharedKey);
+  return {
+    requestServiceClient,
+    presignServiceClient: settings.objectStorageAzureEndpoint
+      ? new BlobServiceClient(azureBlobServiceUrl(settings), sharedKey)
+      : requestServiceClient,
+    async signSas(values) {
+      return generateBlobSASQueryParameters(values, sharedKey).toString();
+    },
+  };
 }
 
 function azureSharedKeyCredential(settings: ObjectStorageSettings): StorageSharedKeyCredential {

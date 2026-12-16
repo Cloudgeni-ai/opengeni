@@ -349,7 +349,7 @@ export async function listSubscriptionCorePersonalConnectionRowsInTransaction(
 ): Promise<SubscriptionCoreConnectionRow[]> {
   if (!input.subjectId.startsWith("user:")) return [];
   await setSubjectRlsContext(tx, input.subjectId);
-  return await rawRows<SubscriptionCoreConnectionRow>(
+  const rows = await rawRows<SubscriptionCoreConnectionRow>(
     tx,
     sql`select personal.id::text as id, personal.label, personal.account_email,
         personal.plan_type, personal.provider_account_id, personal.status, personal.last_error,
@@ -363,6 +363,16 @@ export async function listSubscriptionCorePersonalConnectionRowsInTransaction(
         ${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.subjectId}
       ) personal`,
   );
+  // Catalog, funding and the session chooser see the same intersection as
+  // placement. A missing or invalid discovery result is never unrestricted.
+  const verified = provider.adapter.verifiedModelIds;
+  if (!verified) return rows;
+  return rows.map((row) => ({
+    ...row,
+    allowed_model_ids: verified(row.provider_state ?? {}).filter(
+      (id) => row.allowed_model_ids == null || row.allowed_model_ids.includes(id),
+    ),
+  }));
 }
 
 /**

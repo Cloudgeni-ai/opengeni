@@ -36,6 +36,19 @@ export function historyItemType(item: Record<string, unknown>): string | null {
   return typeof item.type === "string" ? item.type : null;
 }
 
+const TOOL_RESULT_TYPES: ReadonlySet<string> = new Set(
+  Object.values(TOOL_RESULT_TYPE_BY_CALL_TYPE),
+);
+
+/**
+ * The call ID a history item settles when it is a tool result (a function,
+ * computer, shell, apply-patch or tool-search result), else null.
+ */
+export function toolResultCallId(item: Record<string, unknown>): string | null {
+  const type = historyItemType(item);
+  return type !== null && TOOL_RESULT_TYPES.has(type) ? historyCallId(item) : null;
+}
+
 /**
  * Person-facing projection of a call whose command was proven never sent. The
  * call's model-visible result is written separately into history.

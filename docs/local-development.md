@@ -20,6 +20,15 @@ NVM or another custom executable directory, add `PATH` to
 can find it.
 
 Run `bun run dev:check` to collect missing prerequisites without starting services.
+`bun run dev`, `dev:check` and `dev:tools` work straight after `git clone`,
+before `node_modules` exists: the launcher checks prerequisites using only Bun
+built-ins, then `bun run dev` runs `bun install --frozen-lockfile` on every start.
+Keep that pre-install code free of package imports; the
+`scripts/check-development-bootstrap.ts` CI guard enforces it.
+A cold first start can take a few minutes while services compile for the first
+time. The launcher reports which services it is still waiting for every 30
+seconds and stops after `OPENGENI_DEV_READINESS_TIMEOUT_SECONDS` (default 600),
+listing the services that never answered; a service that exits stops it at once.
 The native infrastructure path additionally needs PostgreSQL server/client tools
 (`pg_config`, `psql`, `pg_isready`, `initdb`, `pg_ctl`) with `pgcrypto` and
 `vector` extensions, NATS server, Temporal CLI and the selected object-storage
@@ -59,7 +68,7 @@ on the application's "Page not found" screen.
 The native infrastructure path is intended for Linux/WSL2 hosts without Docker.
 It changes a copied `OPENGENI_SANDBOX_BACKEND=docker` default to
 the in-process `local` sandbox provider, while preserving explicit remote
-providers such as Modal or OpenSandbox. Fresh storage uses Garage; existing
+providers such as Modal. Fresh storage uses Garage; existing
 native MinIO state is preserved, and incompatible provider changes fail with a
 diagnostic rather than silently using empty storage. MinIO remains an explicit
 compatibility option (`OPENGENI_OBJECT_STORAGE_FIXTURE=minio`). Switching an
@@ -211,6 +220,32 @@ The control and turn workers poll separate Temporal task queues, so both must ru
 A stack with only the control worker serves the API and web app normally but never
 executes an agent turn.
 
+### Without Temporal
+
+With `OPENGENI_ORCHESTRATOR=postgres` in `.env`, the Postgres orchestrator
+coordinates sessions, turns, background jobs and schedules
+([design](postgres-orchestrator.md)). `bun run dev` then starts and waits for
+PostgreSQL, NATS and object storage only, on both the Docker and the native
+backend, and the native prerequisites no longer need the Temporal CLI. A
+loopback `OPENGENI_TEMPORAL_HOST` (for example in a `.env` copied from an
+older `.env.example`) is cleared so the engine does not try to drain a
+Temporal that is not running; a remote host is kept. Set
+`OPENGENI_ORCHESTRATOR_DRAIN=true` to start local Temporal as well and test a
+cutover.
+
+For manual startup, leave `temporal` out. `.env.example` leaves
+`OPENGENI_TEMPORAL_HOST` unset; if your `.env` still sets it to a loopback
+address, clear it, which `bun run dev` would otherwise do for you (an empty
+value counts as unset):
+
+```bash
+docker compose up -d postgres nats garage
+export OPENGENI_TEMPORAL_HOST=
+```
+
+A Temporal container left running from an earlier default-mode start is not
+stopped automatically; `bun run dev:down` stops it.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and configure at least:
@@ -288,9 +323,13 @@ OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING=...
 
 `OPENGENI_OBJECT_STORAGE_BUCKET` maps to the Azure Blob container. The API uses
 SAS URLs for browser upload/download and server-side reads for document
-indexing. Docker/local sandboxes mount Azure Blob through rclone; Modal
-sandboxes receive attached Azure Blob files through sandbox file
-materialization before the agent starts.
+indexing. Sandboxes receive attached Azure Blob files through sandbox file
+materialization before the agent starts. To run without a storage key (Shared
+Key turned off on the account), set
+`OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity` or `managed_identity`
+with `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME` instead of the connection
+string; see "Azure Blob without Shared Key" in
+[deployment.md](deployment.md#azure-blob-without-shared-key).
 
 AWS S3 uses `OPENGENI_OBJECT_STORAGE_BACKEND=aws-s3` plus
 `OPENGENI_OBJECT_STORAGE_REGION`; prefer IRSA/EKS Pod Identity over static keys.
@@ -336,22 +375,6 @@ instruction, without retrying actions or restarting a live browser. After updati
 the deployment setting, use a fresh sandbox to verify the new image; existing
 sandbox leases retain their image and open tabs.
 
-### OpenSandbox
-
-For OpenSandbox runs, set `OPENGENI_SANDBOX_BACKEND=opensandbox`, a private
-`OPENGENI_OPENSANDBOX_BASE_URL`, `OPENGENI_OPENSANDBOX_API_KEY`, an
-immutable `OPENGENI_OPENSANDBOX_IMAGE` digest, and configured object storage.
-Kubernetes deployments can use the optional pinned upstream platform wrapper
-under `deploy/stacks`; it keeps the lifecycle service private and its lifecycle
-routes Secret-backed. Exec and files stay on that ClusterIP server-proxy.
-Channel B uses signed URI-mode ingress when
-`OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true` (default off: lifecycle proxy,
-in-box curl, and API frame-proxy). OpenSandbox v1 uses exact ID-addressed
-attach, renewable provider TTL, and portable `/workspace` tar archives in
-object storage. A desktop-class image advertises ttyd PTY and
-desktop/recording; native OpenSandbox snapshots and `runAs` stay unavailable.
-See [`deployment.md` § Optional OpenSandbox Kubernetes provider](deployment.md#optional-opensandbox-kubernetes-provider).
-
 ### Document indexing
 
 Document indexing depends on:
@@ -371,6 +394,10 @@ own identity (`AZURE_TENANT_ID` and `AZURE_CLIENT_ID` with
 user role on the resource. Without that identity or base URL, embeddings report
 themselves unavailable and no other key is tried. Curation inherits the token
 only when it uses the same base URL.
+
+[Document embeddings](deployment.md#document-embeddings) lists which endpoint
+and credential each configuration uses, and what a deployment without an
+embedding credential does.
 
 Typical uploads include PDF, Word, PowerPoint, Excel, OpenDocument,
 plain-text/structured-text, email, and common image formats. The standalone API

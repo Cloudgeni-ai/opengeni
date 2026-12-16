@@ -189,6 +189,12 @@ export function Assistant() {
 }
 ```
 
+`compiled.css` is for products that don't use Tailwind v4. A product built with
+Tailwind v4 imports the Tailwind bridge into its own Tailwind entry instead, so
+its own utilities on its markup inside the chat (`hidden`, `content-[…]`) keep
+winning; see
+[Tailwind v4 hosts](../packages/react/README.md#tailwind-v4-hosts-use-the-bridge).
+
 `baseUrl` makes the component create the browser `OpenGeniClient` for the
 mount and use the workspace the proxy resolved for the signed-in user, which
 the proxy reports in its client config (`workspaceId`). The provider form,
@@ -295,6 +301,16 @@ What users see is the UI's decision, not the proxy's: component props
 `features` choose the surfaces, and the stock UI also hides controls the user's
 permissions do not allow. See
 [Product relay](design/product-relay.md) for the design.
+
+For a host view that should not edit another view's draft or queued prompts,
+pass `composerOptions={{ draftPersistence: "local" }}` and
+`chromeProps={{ queueReadOnly: true }}` to `SessionConversation` (or under
+`OpenGeniChat`'s `conversationProps`). The local draft lives in memory; Send
+and Steer use the regular message routes, not the server draft. Queued prompts
+can still be steered, but not recalled, edited, removed, or reordered in that
+view. These are UI choices, not an authorization boundary: enforce host
+permissions in the relay too. Without these props, draft syncing and queue
+controls are unchanged.
 
 The handler is JavaScript. A Django, Rails, Go, PHP, or Java backend implements
 the same relay in its own framework instead of running a Node sidecar: see
@@ -1438,6 +1454,13 @@ and its resolver also applies to `Markdown` rendered by a custom
 subtree. An unresolved target renders as text marked unavailable, never as a
 broken link, and the Site tool row hides its Open action.
 
+In React, `resolveLink` also receives `file` targets for sent attachments.
+An image keeps its thumbnail and opens in the lightbox by default, even if
+your resolver handles files. To open it beside the conversation instead,
+return `{ open: () => showFile(target.fileId), openImageAttachments: true }`
+for a `file` target. This also works with `href`. Resolve during render and
+open only in the callback. Images still in the composer are unaffected.
+
 #### Interactive answers
 
 When an agent offers concrete options to choose from, the bundled `visualize`
@@ -1474,6 +1497,21 @@ so check it before navigating. Opengeni object links (`artifact:`, `sandbox:`,
 `resolution` (how the resolvers would open it, or `null`). Draw them your own
 way, such as a chip for a meeting, or return `undefined` for any link with a
 `target` to keep Opengeni's drawing.
+
+A card you draw (from `renderLink`, a tool renderer or your own message part)
+can start a turn itself: `useConversationSend()` from `@opengeni/react/session`
+(also exported by `@opengeni/react/session-ui`) returns
+`send(text, { modelContext })`, or `undefined` while the chat can't take a
+message. The `modelContext` goes with that one message only and is frozen into
+it, so a retry sends the same bytes; the person's typed draft and your
+`sendExtras` stay as they are. It wins over React Native's
+`prepareModelContext`, which isn't called for that message. Files and
+annotations already in the box go with
+the message, and an annotation without a note yet makes `send` return `false`.
+`SessionConversation` and React Native's
+`NativeSessionScreen` provide it; a custom `MessageTimeline` wraps itself in
+`ConversationSendProvider`. See
+[Send from your own components](../docs-site/integrate/conversation-ui.mdx#send-from-your-own-components).
 
 A non-React frontend applies the same rule with `parseOpenGeniLink(href)` from
 `@opengeni/sdk`, which classifies an agent href into `file`, `sandbox-file`,

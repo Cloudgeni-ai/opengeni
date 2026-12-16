@@ -9,7 +9,7 @@ import type { Session } from "../types";
 import { useOptionalAppContext } from "../app-context";
 import {
   sessionSlackAgentInfo,
-  useSessionAgentInfo,
+  useSessionAgentRead,
   type SessionAgentInfo,
   type SessionAgentRef,
 } from "../../session-avatar-model";
@@ -49,7 +49,15 @@ export function useSessionAgent(
   workspaceId: string,
   ref: SessionAgentRef | null,
 ): SessionAgentInfo | null {
+  return useSessionAgentState(workspaceId, ref).info;
+}
+
+/** `useSessionAgent`, and whether its read is still on its way. */
+export function useSessionAgentState(
+  workspaceId: string,
+  ref: SessionAgentRef | null,
+): { info: SessionAgentInfo | null; loading: boolean } {
   const context = useOptionalAppContext();
   // Read the client only for a chat with an agent.
-  return useSessionAgentInfo(workspaceId, ref, () => context?.client);
+  return useSessionAgentRead(workspaceId, ref, () => context?.client);
 }

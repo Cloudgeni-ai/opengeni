@@ -120,8 +120,22 @@ describe("speaker models publish workflow", () => {
     expect(push.run).toContain('[ "$pushed" = "$DIGEST" ]');
   });
 
-  test("cannot fail a release while images still bake the models", () => {
-    expect(job["continue-on-error"]).toBe(true);
+  test("fails the release when workers could not pull the models", () => {
+    // Worker images no longer bake them (docker/opengeni.Dockerfile).
+    const dockerfile = readFileSync(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
+    expect(dockerfile).toContain("ARG OPENGENI_WORKER_SPEAKER_MODELS=fetched\n");
+    expect(job["continue-on-error"]).toBeUndefined();
+    const anonymous = step("Check a worker can pull it without credentials");
+    expect(anonymous.if).toBeUndefined();
+    expect(anonymous.run).toContain("bun scripts/publish-speaker-models.ts check-anonymous");
+    expect(anonymous.run).toContain("exit 1");
+    const full = step("Fetch every file without credentials, as a worker does");
+    expect(full.if).toBe("${{ steps.existing.outputs.published != 'true' }}");
+    expect(full.run).toContain("bun scripts/publish-speaker-models.ts check-fetch");
+    expect(full.run).toContain("exit 1");
+    const names = steps.map((candidate) => candidate.name);
+    expect(names.indexOf(full.name!)).toBeGreaterThan(names.indexOf("Log out of GHCR"));
+    expect(names.indexOf(full.name!)).toBeGreaterThan(names.indexOf(anonymous.name!));
   });
 
   for (const [file, caller, needs] of [

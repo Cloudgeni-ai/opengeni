@@ -41,6 +41,7 @@ export type AgentRunAdmissionDenial =
   /** The person's own subscription needs a paid plan (Pro or higher). */
   | "subscription_plan_required"
   | "subscription_api_unavailable"
+  | "subscription_unavailable"
   | "allowance_exhausted"
   | "monthly_model_cost_limit"
   | "monthly_agent_run_limit";
@@ -87,17 +88,20 @@ export async function agentRunAdmissionDenial(
     subjectId: input.initiatingHumanSubjectId ?? null,
     ...(input.acceptedTurn ? { acceptedTurn: input.acceptedTurn } : {}),
   });
+  const coreFunding = await coreRoutedSubscriptionFunding(services.db, services.settings, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    model: input.model,
+    subjectId: input.initiatingHumanSubjectId ?? null,
+    ...(input.acceptedTurn ? { acceptedTurn: input.acceptedTurn } : {}),
+  });
+  if (input.model.startsWith("antigravity/") && coreFunding !== true)
+    return "subscription_unavailable";
   const funding = modelFundingForAdmission(
     services.settings,
     input.model,
     codexBilled,
-    await coreRoutedSubscriptionFunding(services.db, services.settings, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      model: input.model,
-      subjectId: input.initiatingHumanSubjectId ?? null,
-      ...(input.acceptedTurn ? { acceptedTurn: input.acceptedTurn } : {}),
-    }),
+    coreFunding,
   );
   const externallyBilled = funding.fundedWithoutCredits;
   if (funding.ownSubscription && subscriptionsRefused) return "subscription_api_unavailable";

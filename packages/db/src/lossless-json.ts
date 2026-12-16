@@ -15,8 +15,6 @@ const MAX_JSON_DEPTH = 512;
  * column and must never be decoded based on content shape alone.
  */
 export const LOSSLESS_CONTENT_CODEC_VERSION = 1 as const;
-export const LOSSLESS_CONTENT_WRITER_APPLICATION_NAME =
-  "opengeni-lossless-v1-session-variable-sets-v1";
 
 export function withLosslessContentWriteVersion<
   const ContentKey extends string,
@@ -335,7 +333,7 @@ function decodeTaggedString(value: string, prefix: string): string | null {
   return bytes.toString("utf16le");
 }
 
-function isPostgresSafeString(value: string): boolean {
+export function isPostgresSafeString(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
     if (code === 0) return false;
@@ -348,6 +346,16 @@ function isPostgresSafeString(value: string): boolean {
     if (code >= 0xdc00 && code <= 0xdfff) return false;
   }
   return true;
+}
+
+/** True for JSON strings or object keys PostgreSQL cannot represent literally. */
+export function hasPostgresIncompatibleJsonStrings(value: unknown): boolean {
+  if (typeof value === "string") return !isPostgresSafeString(value);
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(hasPostgresIncompatibleJsonStrings);
+  return Object.entries(value).some(
+    ([key, item]) => !isPostgresSafeString(key) || hasPostgresIncompatibleJsonStrings(item),
+  );
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

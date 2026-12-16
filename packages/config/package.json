@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/config",
-  "version": "6.47.0",
+  "version": "6.56.1",
   "description": "Opengeni runtime configuration: settings resolution, deployment knobs, and config validation shared across the server packages.",
   "license": "Apache-2.0",
   "repository": {
@@ -37,6 +37,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
+    "@opengeni/antigravity-subscription": "workspace:*",
     "@opengeni/codex": "workspace:*",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/xai-subscription": "workspace:*",

@@ -211,9 +211,10 @@ export function showsSubscriptionAccountMenu(state: SubscriptionAccountState): b
 /**
  * The subscription whose accounts a chat's header offers, or null for a chat
  * that does not run on a subscription. Codex product models are Codex
- * subscriptions even before the catalog lists them, and so are Claude
- * subscription model ids. The workspace catalog leaves `credentialSource`
- * out, so its public provider id and rail decide for the rest.
+ * subscriptions even before (or after) the catalog lists them, and so are
+ * Claude subscription and SuperGrok model ids. The workspace catalog leaves
+ * `credentialSource` out, so its public provider id and rail decide for the
+ * rest.
  */
 export function subscriptionAccountProvider(
   modelId: string,
@@ -221,6 +222,8 @@ export function subscriptionAccountProvider(
 ): string | null {
   if (isCodexProductModel(modelId)) return "codex";
   if (isClaudeSubscriptionModelId(modelId)) return "claude";
+  if (modelId.startsWith("supergrok/")) return "xai";
+  if (modelId.startsWith("antigravity/")) return "antigravity";
   return model ? connectedSubscriptionProvider(model) : null;
 }
 

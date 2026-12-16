@@ -442,8 +442,18 @@ describe("first-party MCP tool visibility policy", () => {
       const descriptions = new Map(tools.map((tool) => [tool.name, tool.description ?? ""]));
       expect(descriptions.get("session_pause")).toContain("including descendants");
       expect(descriptions.get("session_pause")).toContain(
-        "pausing an ancestor also stops this caller",
+        "pausing an ancestor also pauses this caller",
       );
+      // Stop is Pause's option for a sub-chat the agent abandons or replaces.
+      expect(descriptions.get("session_pause")).toContain(
+        "To abandon or replace a sub-chat instead, set stop",
+      );
+      expect(
+        Object.keys(
+          (tools.find((tool) => tool.name === "session_pause")?.inputSchema.properties ??
+            {}) as Record<string, unknown>,
+        ),
+      ).toContain("stop");
       // Queue and Steer read like a person's two modes, each naming the other.
       // The runtime discovery test ranks these exact first sentences against a
       // realistic connected catalog, so plain "send a message to a session"
@@ -459,6 +469,18 @@ describe("first-party MCP tool visibility policy", () => {
       );
       expect(descriptions.get("session_steer")).toContain(
         "To add information without changing what a session is doing now, use session_queue_message instead.",
+      );
+      // Messaging another agent wakes it and costs it a turn, and relayed
+      // direction keeps the person's own words.
+      expect(descriptions.get("session_queue_message")).toContain(
+        "Message another agent only when it needs to act or answer: each message wakes it and costs it a turn, so do not send acknowledgements, thanks or unchanged status.",
+      );
+      const relayDirection =
+        "When relaying a person's direction, quote their own words rather than restating them as a stricter or looser specification.";
+      expect(descriptions.get("session_queue_message")).toContain(relayDirection);
+      expect(descriptions.get("session_steer")).toContain(relayDirection);
+      expect(descriptions.get("session_events")).toContain(
+        "To reread a whole conversation, page through this default view with nextCursor and keep notes outside your context (for example a scratch file); do not pull view=tools, view=debug or raw events for that.",
       );
       expect(descriptions.get("session_queue_message")).toContain("Queued is not delivered");
       expect(descriptions.get("session_queue_message")).toContain(
@@ -496,7 +518,7 @@ describe("first-party MCP tool visibility policy", () => {
         })),
       }).catalog;
       const declarations = generateCodemodeDeclarations(catalog);
-      expect(declarations).toContain("pausing an ancestor also stops this caller");
+      expect(declarations).toContain("pausing an ancestor also pauses this caller");
       // Declarations keep each description's opening, which carries the mode.
       expect(declarations).toContain(
         "Like a person's Queue in the chat, a session that is mid-turn",
@@ -592,6 +614,10 @@ describe("first-party MCP tool visibility policy", () => {
     expect(description).toContain("keep the same reason and pass the time remaining");
     expect(description).toContain(
       "If less than the schema minimum remains or the deadline has passed, a turn that only answered a question and consumed no other machine input may end without a new wait",
+    );
+    // Such a turn still gets one deadline wake: the wait stays held.
+    expect(description).toContain(
+      "may end without a new wait, and the deadline still wakes you once to recheck what you were waiting for",
     );
     expect(description).toContain("say how the deadline changed");
     // Session-specific guidance (goals, children, Steer, Codemode) lives in the

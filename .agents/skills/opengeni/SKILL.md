@@ -87,10 +87,6 @@ Then open the smallest source files that answer the question:
   Inspect provider-owned trusted pages, routing capture/settlement and
   `sandbox/turn-tool-cancellation.ts` together; bounded shell presentation is not
   lossless output, and observation failure is not physical quiescence.
-  OpenSandbox wire validation and invocation-local dispatch proof live in
-  `sandbox/providers/opensandbox-command-stream.ts`; its adapter's exact-ID
-  physical observer does not consume output. Missing first identity after an
-  attempted dispatch remains unknown and joined, never synthetic terminal proof.
   Daytona's registered exact native binding and framed command collection live
   in `sandbox/providers/daytona-command-{binding,frames}.ts` and
   `daytona-framed-command.ts`; inspect routing's awaited output-release cleanup

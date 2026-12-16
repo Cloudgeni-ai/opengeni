@@ -26,8 +26,10 @@ import {
 } from "@opengeni/runtime";
 import {
   codeSearchDeploymentPolicy,
+  contextInputBudgetTokens,
   modelSpendsCredits,
   policyChargesCreditsForModel,
+  policyPredecessorIdsForModel,
   settingsWithResolvedModelContext,
   workspaceCreditSwitchAllows,
   type Settings,
@@ -343,6 +345,18 @@ export async function prepareGovernanceAndModel(
   const systemUpdatesRead = startedEarly(
     listSessionSystemUpdatesForTurn(db, input.workspaceId, input.sessionId, turn.id),
   );
+  // The person this turn works for (a worker's turn carries the person who
+  // started its chat) brings their own instructions; nobody else's apply. The
+  // agent's instruction tools resolve the same frozen person.
+  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
+  const personalInstructionsRead = startedEarly(
+    personalSubjectId
+      ? readPersonalInstructionsForPrompt(db, {
+          workspaceId: input.workspaceId,
+          subjectId: personalSubjectId,
+        })
+      : Promise.resolve(null),
+  );
   const agentHumanInputEnabled = resolveWorkspaceAgentHumanInputEnabled(workspace.settings);
   // The session's decision was frozen when it was created, so only a
   // deliberate switch-off (deployment or workspace Off), or undoing one,
@@ -391,16 +405,7 @@ export async function prepareGovernanceAndModel(
     },
     { sharedSkillReader: true },
   );
-  // The person this turn works for (a worker's turn carries the person who
-  // started its chat) brings their own instructions; nobody else's apply. The
-  // agent's instruction tools resolve the same frozen person.
-  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
-  const personalInstructions = personalSubjectId
-    ? await readPersonalInstructionsForPrompt(db, {
-        workspaceId: input.workspaceId,
-        subjectId: personalSubjectId,
-      })
-    : null;
+  const personalInstructions = await personalInstructionsRead;
   const workspaceGovernance =
     [renderedGovernance, promptPersonaChangeNote].filter(Boolean).join("\n\n") || null;
   // The pinned prompt keeps its earlier-settings instructions until the chat
@@ -482,7 +487,29 @@ export async function prepareGovernanceAndModel(
         )
       : null;
   const lazyToolTransport = lazyToolTransportForTurn(resolvedModel);
-  const modelInputPolicy = modelAttachmentInputPolicyForTurn(resolvedModel);
+  // Bind the provider/model catalog's context policy to every model-facing
+  // path for this turn. In particular, Codex subscription turns must not
+  // inherit the deployment's OpenAI/Azure mode or 1.05M context defaults:
+  // raw window, effective ceiling, and auto-compact limit are distinct live
+  // catalog values and must reach pre-turn compaction, history guards, and
+  // every model call together.
+  const turnContextSettings = resolvedModel
+    ? settingsWithResolvedModelContext(
+        runSettings,
+        resolvedModel.configured,
+        workspace.settings,
+        organizationModelDefaults,
+      )
+    : runSettings;
+  const turnInputBudgetTokens =
+    contextInputBudgetTokens(turnContextSettings) || turnContextSettings.contextWindowTokens;
+  const modelInputPolicy = modelAttachmentInputPolicyForTurn(
+    resolvedModel,
+    Math.min(
+      turnContextSettings.contextAutoCompactThresholdTokens ?? turnInputBudgetTokens,
+      turnInputBudgetTokens,
+    ),
+  );
   // The shared input policy combines model modality with the supported wire
   // transport, including typed image projection for vision-capable Chat models.
   const supportsImageInput = modelInputPolicy.supportsImageInput;
@@ -542,20 +569,7 @@ export async function prepareGovernanceAndModel(
         searchRecords,
       ),
     );
-  // Bind the provider/model catalog's context policy to every model-facing
-  // path for this turn. In particular, Codex subscription turns must not
-  // inherit the deployment's OpenAI/Azure mode or 1.05M context defaults:
-  // raw window, effective ceiling, and auto-compact limit are distinct live
-  // catalog values and must reach pre-turn compaction, history guards, and
-  // every model call together.
-  eventing.modelRunSettings = resolvedModel
-    ? settingsWithResolvedModelContext(
-        runSettings,
-        resolvedModel.configured,
-        workspace.settings,
-        organizationModelDefaults,
-      )
-    : runSettings;
+  eventing.modelRunSettings = turnContextSettings;
   // EU-ONLY INFERENCE — the attempt's settings were narrowed right after the
   // claim (settingsWithTurnInferenceResidency), so resolution above already
   // refused a non-EU route; refuse an unresolved one too, before any model call.
@@ -582,6 +596,8 @@ export async function prepareGovernanceAndModel(
         chargesCredits: resolvedModel
           ? modelSpendsCredits(capabilitySettings, resolvedModel.configured)
           : policyChargesCreditsForModel(capabilitySettings, turnExecutionPolicy.productModelId),
+        predecessorModelIds: () =>
+          policyPredecessorIdsForModel(capabilitySettings, turnExecutionPolicy.productModelId),
       });
       if (!verdict.allowed) {
         throw new WorkspaceModelPolicyBlockedError(

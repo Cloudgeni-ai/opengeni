@@ -133,22 +133,9 @@ export const SANDBOX_REQUIRED_ENV: Record<SandboxBackend, SandboxEnvBackendSpec>
     required: ["OPENGENI_VERCEL_TOKEN", "OPENGENI_VERCEL_PROJECT_ID"],
     optional: ["OPENGENI_VERCEL_TEAM_ID", "OPENGENI_VERCEL_RUNTIME"],
   },
-  opensandbox: {
-    required: [
-      "OPENGENI_OPENSANDBOX_BASE_URL",
-      "OPENGENI_OPENSANDBOX_API_KEY",
-      "OPENGENI_OPENSANDBOX_IMAGE",
-    ],
-    optional: [
-      "OPENGENI_OPENSANDBOX_TTL_SECONDS",
-      "OPENGENI_OPENSANDBOX_USE_SERVER_PROXY",
-      "OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS",
-      "OPENGENI_OPENSANDBOX_SIGNED_ENDPOINT_TTL_SECONDS",
-      "OPENGENI_OPENSANDBOX_CHANNEL_B_PUBLIC_BASE_URL",
-      "OPENGENI_OPENSANDBOX_INTERACTION_FRAME_PROXY",
-      "OPENGENI_OPENSANDBOX_POOL_REF",
-    ],
-  },
+  // Removed. Kept only so a stored contract still parses; parseDeploymentContract
+  // refuses to plan it.
+  opensandbox: { required: [], optional: [] },
   // selfhosted carries NO per-backend creds — the user's own machine is reached
   // over the agent's enrollment; the enrollment-signing + relay-token secrets are
   // deployment-level (a runtime secret), not per-active-backend required creds.
@@ -209,6 +196,8 @@ export const SANDBOX_LIFECYCLE_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_SANDBOX_VIEWER_HOLDER_TTL_MS",
   "OPENGENI_SANDBOX_INTERACTION_HOLDER_TTL_MS",
   "OPENGENI_SANDBOX_WARMING_TIMEOUT_MS",
+  "OPENGENI_SANDBOX_DIRECT_OPERATION_DEADLINE_MS",
+  "OPENGENI_SANDBOX_DIRECT_OPERATION_FAILURE_WINDOW_MS",
 ];
 
 /** Optional request-admission tuning for the API. The workspace control-prefix
@@ -255,6 +244,15 @@ export const EVENT_TRIGGERS_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_EVENT_TRIGGERS_ENABLED",
   "OPENGENI_WEBHOOK_BASE_URL",
   "OPENGENI_AUTOMATION_MAX_CHAIN_DEPTH",
+];
+
+/** Workspace cloud identities (docs/credentials.md#cloud-identities), on the
+ * API and workers; valueEnv passthroughs emitted only when set. The external-ID
+ * AWS role opt-in, and a private install's public issuer location. */
+export const CLOUD_IDENTITY_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED",
+  "OPENGENI_IDENTITY_ISSUER_URL",
+  "OPENGENI_IDENTITY_ISSUER_BUCKET",
 ];
 
 /** Agent configuration rollout switches (sessions.agent_config, migration
@@ -353,6 +351,16 @@ export const API_CONNECTED_SUBSCRIPTIONS_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED",
 ];
 
+/** Operator switches for the API's two public lookups (both default on in
+ * @opengeni/config): the public MCP registry search and the desktop release
+ * lookup on the release host. valueEnv passthroughs emitted only when set, so
+ * an unset deploy env leaves the defaults. See docs/deployment.md "Outbound
+ * lookups". */
+export const OUTBOUND_LOOKUP_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED",
+  "OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED",
+];
+
 /** Amazon Bedrock (docs/amazon-bedrock.md). None is a secret: AWS credentials
  * come from the pod's identity (IRSA, EKS Pod Identity), never from this env. */
 export const BEDROCK_PASSTHROUGH_ENV: readonly string[] = [
@@ -362,6 +370,38 @@ export const BEDROCK_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_BEDROCK_MODEL_DISCOVERY",
   "OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN",
 ];
+
+/** Operator switches for outbound requests to hosts the operator did not
+ * configure (both default on in @opengeni/config): public Skill search and
+ * import (skills.sh, api.github.com), read by the API and the workers, and the
+ * API's image fetches for the console (image proxy, sidebar link icons, custom
+ * MCP server icons). valueEnv passthroughs emitted only when set, so an unset
+ * deploy env leaves the defaults. See docs/deployment.md "Outbound lookups". */
+export const OUTBOUND_FETCH_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED",
+  "OPENGENI_REMOTE_IMAGE_FETCH_ENABLED",
+];
+
+/** Profiles without Terraform deploy reviewed Helm values files and never
+ * render runtime.env, so they forward a set outbound-fetch or outbound-lookup
+ * switch as a Helm `config.` value instead. The value is normalized to
+ * `true`/`false` (the
+ * spellings @opengeni/config accepts) so the generated command stays a plain
+ * literal; anything else stops the plan instead of reaching the boot check. */
+function outboundFetchHelmValueArgs(env: Record<string, string | undefined>): string {
+  let args = "";
+  for (const key of [...OUTBOUND_FETCH_PASSTHROUGH_ENV, ...OUTBOUND_LOOKUP_PASSTHROUGH_ENV]) {
+    const raw = env[key];
+    if (raw === undefined || raw.trim() === "") continue;
+    const normalized = raw.trim().toLowerCase();
+    let value: "true" | "false";
+    if (["true", "1", "yes", "y", "on"].includes(normalized)) value = "true";
+    else if (["false", "0", "no", "n", "off"].includes(normalized)) value = "false";
+    else throw new Error(`${key} must be true or false, got ${JSON.stringify(raw)}`);
+    args += ` --set-string config.${key}=${value}`;
+  }
+  return args;
+}
 
 /** A Bedrock-only deployment needs no OpenAI key; one that sets it still passes it. */
 function openAiKeyRequired(env: Record<string, string | undefined>): boolean {
@@ -515,13 +555,29 @@ export const DatabaseSpec = z.object({
 export type DatabaseSpec = z.infer<typeof DatabaseSpec>;
 
 export const TemporalSpec = z.object({
-  mode: DependencyMode.exclude(["disabled"]),
+  // "disabled" is valid only with orchestrator.backend=postgres (a Postgres-only
+  // install); the contract refinement enforces that.
+  mode: DependencyMode,
   namespace: z.string().min(1).default("default"),
   taskQueue: z.string().min(1).default("opengeni-runs-ts"),
   external: ExternalServiceRef.optional(),
   managed: ManagedServiceRef.optional(),
 });
 export type TemporalSpec = z.infer<typeof TemporalSpec>;
+
+export const OrchestratorBackend = z.enum(["temporal", "postgres"]);
+export type OrchestratorBackend = z.infer<typeof OrchestratorBackend>;
+
+export const OrchestratorDrain = z.enum(["auto", "true", "false"]);
+export type OrchestratorDrain = z.infer<typeof OrchestratorDrain>;
+
+// OPENGENI_ORCHESTRATOR / OPENGENI_ORCHESTRATOR_DRAIN (docs/postgres-orchestrator.md).
+// Absent means the Temporal orchestrator with drain auto, exactly as before.
+export const OrchestratorSpec = z.object({
+  backend: OrchestratorBackend.default("temporal"),
+  drain: OrchestratorDrain.default("auto"),
+});
+export type OrchestratorSpec = z.infer<typeof OrchestratorSpec>;
 
 export const NatsSpec = z.object({
   mode: DependencyMode.exclude(["managed", "disabled"]),
@@ -598,6 +654,7 @@ export const DeploymentContract = z
     runtime: RuntimeSpec,
     database: DatabaseSpec,
     temporal: TemporalSpec,
+    orchestrator: OrchestratorSpec.optional(),
     nats: NatsSpec,
     objectStorage: ObjectStorageSpec,
     secrets: SecretsSpec,
@@ -690,6 +747,14 @@ export const DeploymentContract = z
       contract.temporal.external,
       contract.temporal.managed,
     );
+    if (contract.temporal.mode === "disabled" && contract.orchestrator?.backend !== "postgres") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["temporal", "mode"],
+        message:
+          "temporal.mode=disabled requires orchestrator.backend=postgres; the Temporal orchestrator needs a Temporal endpoint",
+      });
+    }
     requireModeReference(
       ctx,
       ["objectStorage"],
@@ -743,7 +808,85 @@ export function contractForProfile(
   overlay: ProductOverlayId = "none",
   env: Record<string, string | undefined> = process.env,
 ): DeploymentContract {
-  return applyProductOverlay(deploymentProfiles[profile], overlay, env);
+  return applyOrchestratorEnv(applyProductOverlay(deploymentProfiles[profile], overlay, env), env);
+}
+
+/**
+ * Applies OPENGENI_ORCHESTRATOR and OPENGENI_ORCHESTRATOR_DRAIN to a contract.
+ * Unset (or temporal with drain auto) returns the contract unchanged. With the
+ * Postgres orchestrator, Temporal stays in the plan only while the processes
+ * would still run it to drain old work: drain true, or drain auto with
+ * OPENGENI_TEMPORAL_HOST set (the same rule the runtime applies). Otherwise
+ * the plan has no Temporal dependency, checks or settings.
+ */
+export function applyOrchestratorEnv(
+  contract: DeploymentContract,
+  env: Record<string, string | undefined> = process.env,
+): DeploymentContract {
+  const backendInput = env.OPENGENI_ORCHESTRATOR?.trim() || undefined;
+  const drainInput = env.OPENGENI_ORCHESTRATOR_DRAIN?.trim().toLowerCase() || undefined;
+  if (!backendInput && !drainInput) return contract;
+  const backend = OrchestratorBackend.safeParse(backendInput ?? "temporal");
+  if (!backend.success) {
+    throw new Error(
+      `OPENGENI_ORCHESTRATOR must be temporal or postgres, got ${JSON.stringify(backendInput)}`,
+    );
+  }
+  const drain = OrchestratorDrain.safeParse(drainInput ?? "auto");
+  if (!drain.success) {
+    throw new Error(
+      `OPENGENI_ORCHESTRATOR_DRAIN must be auto, true or false, got ${JSON.stringify(drainInput)}`,
+    );
+  }
+  if (backend.data === "temporal" && drain.data === "auto") return contract;
+  const keepsTemporal =
+    backend.data === "temporal" ||
+    drain.data === "true" ||
+    (drain.data === "auto" && Boolean(env.OPENGENI_TEMPORAL_HOST?.trim()));
+  return parseDeploymentContract({
+    ...contract,
+    orchestrator: { backend: backend.data, drain: drain.data },
+    temporal: keepsTemporal
+      ? contract.temporal
+      : {
+          mode: "disabled",
+          namespace: contract.temporal.namespace,
+          taskQueue: contract.temporal.taskQueue,
+        },
+  });
+}
+
+/**
+ * Fills OPENGENI_ORCHESTRATOR, OPENGENI_ORCHESTRATOR_DRAIN and
+ * OPENGENI_TEMPORAL_HOST from Terraform outputs when the environment does not
+ * set them, so runtime artifacts follow the orchestrator chosen in tfvars.
+ */
+export function deploymentEnvWithTerraformOrchestrator(
+  env: Record<string, string | undefined>,
+  terraformOutputs: TerraformOutputs,
+): Record<string, string | undefined> {
+  const helmSetValues = terraformOutputObject(terraformOutputs, "helm_set_values");
+  const out = { ...env };
+  const defaults: Record<string, string | undefined> = {
+    OPENGENI_ORCHESTRATOR: helmSetValues["orchestrator.backend"],
+    OPENGENI_ORCHESTRATOR_DRAIN: helmSetValues["orchestrator.drain"],
+    OPENGENI_TEMPORAL_HOST: terraformOutputString(terraformOutputs, "temporal_host"),
+  };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (!out[key]?.trim() && value) out[key] = value;
+  }
+  return out;
+}
+
+function temporalDisabled(contract: DeploymentContract): boolean {
+  return contract.temporal.mode === "disabled";
+}
+
+function postgresOrchestratorValuesFile(contract: DeploymentContract): string | null {
+  if (!temporalDisabled(contract) || contract.runtime.platform !== "kubernetes") return null;
+  return contract.profile === "single-node-kubernetes"
+    ? "deploy/helm/opengeni/values.postgres-orchestrator.single-node.example.yaml"
+    : "deploy/helm/opengeni/values.postgres-orchestrator.multi-node.example.yaml";
 }
 
 export function applyProductOverlay(
@@ -824,7 +967,7 @@ export interface DeploymentStackPlan {
 }
 
 export interface PlatformDependencyPlan {
-  id: "nats" | "temporal" | "opensandbox";
+  id: "nats" | "temporal";
   lifecycle: "officialChart" | "external";
   namespace: string;
   releaseName: string;
@@ -1457,8 +1600,18 @@ export const deploymentProfiles: Record<DeploymentProfileId, DeploymentContract>
   }),
 };
 
+/** Why a contract that still selects the removed OpenSandbox backend is refused. */
+export const RETIRED_OPENSANDBOX_CONTRACT_MESSAGE =
+  "sandbox.backend=opensandbox: OpenSandbox was removed from Opengeni. Set sandbox.backend to compute " +
+  "(Opengeni compute; its hosts need /dev/kvm) or selfhosted (Connected Machines). See the release " +
+  "notes for removing the leftover OpenSandbox components.";
+
 export function parseDeploymentContract(input: unknown): DeploymentContract {
-  return DeploymentContract.parse(input);
+  const contract = DeploymentContract.parse(input);
+  if (contract.sandbox.backend === "opensandbox") {
+    throw new Error(RETIRED_OPENSANDBOX_CONTRACT_MESSAGE);
+  }
+  return contract;
 }
 
 export function preflightChecksFor(contract: DeploymentContract): PreflightCheck[] {
@@ -1494,20 +1647,22 @@ export function preflightChecksFor(contract: DeploymentContract): PreflightCheck
   checks.push(
     check("postgres-migrations", true, "Verify migrations can run safely and idempotently."),
   );
-  checks.push(
-    check(
-      "temporal-connectivity",
-      true,
-      "Verify API and workers can reach the configured Temporal endpoint.",
-    ),
-  );
-  checks.push(
-    check(
-      "temporal-worker-task-queue",
-      true,
-      "Verify workers can poll the configured namespace and task queue.",
-    ),
-  );
+  if (!temporalDisabled(contract)) {
+    checks.push(
+      check(
+        "temporal-connectivity",
+        true,
+        "Verify API and workers can reach the configured Temporal endpoint.",
+      ),
+    );
+    checks.push(
+      check(
+        "temporal-worker-task-queue",
+        true,
+        "Verify workers can poll the configured namespace and task queue.",
+      ),
+    );
+  }
   checks.push(
     check("nats-pubsub", true, "Verify API and workers can publish and subscribe through NATS."),
   );
@@ -1618,8 +1773,9 @@ export function requiredRuntimeEnvVars(
     "OPENGENI_BILLING_MODE",
     "OPENGENI_ENTITLEMENTS_MODE",
     "OPENGENI_USAGE_LIMITS_MODE",
-    "OPENGENI_TEMPORAL_NAMESPACE",
-    "OPENGENI_TEMPORAL_TASK_QUEUE",
+    ...(temporalDisabled(contract)
+      ? []
+      : ["OPENGENI_TEMPORAL_NAMESPACE", "OPENGENI_TEMPORAL_TASK_QUEUE"]),
     "OPENGENI_SANDBOX_BACKEND",
     "OPENGENI_OPENAI_PROVIDER",
     "OPENGENI_OPENAI_MODEL",
@@ -1658,7 +1814,7 @@ export function requiredRuntimeEnvVars(
   if (runtimeDatabaseUrlRequired(contract)) {
     vars.push("OPENGENI_DATABASE_URL");
   }
-  if (contract.temporal.mode !== "inCluster") {
+  if (contract.temporal.mode !== "inCluster" && !temporalDisabled(contract)) {
     vars.push("OPENGENI_TEMPORAL_HOST");
   }
   if (contract.nats.mode !== "inCluster") {
@@ -1702,7 +1858,9 @@ export function requiredRuntimeEnvVars(
         ? ["OPENGENI_MANAGED_EMAIL_DELIVERY"]
         : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "ses"
           ? ["OPENGENI_MANAGED_EMAIL_DELIVERY", "OPENGENI_SES_REGION", "OPENGENI_EMAIL_FROM"]
-          : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
+          : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "smtp"
+            ? ["OPENGENI_MANAGED_EMAIL_DELIVERY", "OPENGENI_SMTP_HOST", "OPENGENI_EMAIL_FROM"]
+            : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
       "OPENGENI_GITHUB_APP_ID",
       "OPENGENI_GITHUB_CLIENT_ID",
       "OPENGENI_GITHUB_CLIENT_SECRET",
@@ -1946,6 +2104,7 @@ function createdResourceClasses(contract: DeploymentContract): string[] {
       "Azure Key Vault",
       "Azure Blob container",
       "optional Azure Database for PostgreSQL",
+      "optional virtual network, private endpoints, and private DNS zones",
     );
   } else if (contract.runtime.cloud === "aws" && contract.profile === "aws-managed") {
     out.unshift(
@@ -1966,14 +2125,22 @@ function createdResourceClasses(contract: DeploymentContract): string[] {
       "optional Cloud SQL PostgreSQL",
     );
   } else if (contract.profile === "single-node-kubernetes") {
-    out.push("persistent single-node Postgres/Temporal/NATS/Garage services and local volumes");
+    out.push(
+      temporalDisabled(contract)
+        ? "persistent single-node Postgres/NATS/Garage services and local volumes"
+        : "persistent single-node Postgres/Temporal/NATS/Garage services and local volumes",
+    );
   } else if (
     contract.database.mode === "inCluster" ||
     contract.temporal.mode === "inCluster" ||
     contract.nats.mode === "inCluster" ||
     contract.objectStorage.mode === "inCluster"
   ) {
-    out.push("disposable in-cluster Postgres/Temporal/NATS/Garage fixtures");
+    out.push(
+      temporalDisabled(contract)
+        ? "disposable in-cluster Postgres/NATS/Garage fixtures"
+        : "disposable in-cluster Postgres/Temporal/NATS/Garage fixtures",
+    );
   }
   if (usesOfficialPlatformChart(contract, "nats")) {
     out.push("official NATS Helm release in opengeni-platform namespace");
@@ -2055,24 +2222,15 @@ function deployCommands(
   if (contract.profile === "local-compose") {
     return ["bun run dev"];
   }
+  // A Postgres-only plan layers the orchestrator values file after the
+  // profile's values; every other plan renders exactly as before.
+  const orchestratorValuesFile = postgresOrchestratorValuesFile(contract);
+  const orchestratorValuesArg = orchestratorValuesFile ? ` --values ${orchestratorValuesFile}` : "";
   if (contract.profile === "single-node-kubernetes") {
     const namespace = contract.runtime.namespace ?? "opengeni";
     const release = contract.runtime.releaseName;
-    const values = helmValuesFile ?? "deploy/helm/opengeni/values.single-node.example.yaml";
-    const opensandbox = platformDependencies.find((dependency) => dependency.id === "opensandbox");
-    // kubectl refuses to mix --from-env-file with --from-file or
-    // --from-literal, so the generated kustomization builds the Secrets and
-    // OpenSandbox's keys are merged into the runtime Secret afterwards
-    // (kubectl encodes them, so any character in a value is safe); an unset
-    // variable stops the command instead of saving an empty key.
-    const sandboxSecretCommands = opensandbox
-      ? [
-          `kubectl -n ${namespace} create secret generic opengeni-runtime --from-literal=OPENGENI_OPENSANDBOX_API_KEY="\${OPENGENI_OPENSANDBOX_API_KEY:?}" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="\${OPENGENI_OPENSANDBOX_IMAGE:?}" --dry-run=client -o yaml | kubectl -n ${namespace} patch secret opengeni-runtime --type merge --patch-file /dev/stdin`,
-        ]
-      : [];
-    const sandboxValueArgs = opensandbox
-      ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
-      : "";
+    const values = `${helmValuesFile ?? "deploy/helm/opengeni/values.single-node.example.yaml"}${orchestratorValuesArg}`;
+    const outboundValueArgs = outboundFetchHelmValueArgs(env);
     const drainUpgradeCommand =
       `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values} ` +
       `${HELM_APPLICATION_DRAIN_ARGS} --wait --timeout 10m`;
@@ -2080,7 +2238,6 @@ function deployCommands(
       `kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -`,
       "bun run deployment:single-node-secrets -- --out-dir .agent/generated/single-node/secrets",
       `kubectl -n ${namespace} apply -k .agent/generated/single-node/secrets`,
-      ...sandboxSecretCommands,
       ...platformDependencies.flatMap((dependency) => dependency.installCommands),
       ...helmApplicationDrainCommands({
         contract,
@@ -2089,22 +2246,16 @@ function deployCommands(
         drainUpgradeCommand,
         env,
       }),
-      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs} --wait --timeout 15m`,
+      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${outboundValueArgs} --wait --timeout 15m`,
     ];
   }
   if (contract.profile === "local-kubernetes") {
-    const opensandbox = platformDependencies.find((dependency) => dependency.id === "opensandbox");
-    const sandboxSecretArgs = opensandbox
-      ? ' --from-literal=OPENGENI_OPENSANDBOX_API_KEY="$OPENGENI_OPENSANDBOX_API_KEY" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="$OPENGENI_OPENSANDBOX_IMAGE"'
-      : "";
-    const sandboxValueArgs = opensandbox
-      ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
-      : "";
+    const outboundValueArgs = outboundFetchHelmValueArgs(env);
     const namespace = contract.runtime.namespace ?? "opengeni-local";
     const release = contract.runtime.releaseName;
-    const values = helmValuesFile ?? "deploy/helm/opengeni/values.local-kubernetes.example.yaml";
+    const values = `${helmValuesFile ?? "deploy/helm/opengeni/values.local-kubernetes.example.yaml"}${orchestratorValuesArg}`;
     const drainUpgradeCommand =
-      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs} ` +
+      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values} ` +
       `${HELM_APPLICATION_DRAIN_ARGS} --wait --timeout 10m`;
     const localImageCommands = [
       "docker build --platform linux/amd64 -f docker/opengeni.Dockerfile --target api -t opengeni-api:local-k8s .",
@@ -2115,7 +2266,7 @@ function deployCommands(
     return [
       ...localImageCommands,
       `kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-runtime-local-k8s --from-literal=OPENGENI_ACCESS_KEY="$OPENGENI_ACCESS_KEY" --from-literal=OPENGENI_DATABASE_URL="postgres://opengeni_app:opengeni_app@opengeni-local-postgres:5432/opengeni" --from-literal=OPENGENI_MIGRATIONS_DATABASE_URL="postgres://opengeni:opengeni@opengeni-local-postgres:5432/opengeni" --from-literal=OPENGENI_APP_DATABASE_USER=opengeni_app --from-literal=OPENGENI_APP_DATABASE_PASSWORD=opengeni_app${sandboxSecretArgs} --dry-run=client -o yaml | kubectl apply -f -`,
+      `kubectl -n ${namespace} create secret generic opengeni-runtime-local-k8s --from-literal=OPENGENI_ACCESS_KEY="$OPENGENI_ACCESS_KEY" --from-literal=OPENGENI_DATABASE_URL="postgres://opengeni_app:opengeni_app@opengeni-local-postgres:5432/opengeni" --from-literal=OPENGENI_MIGRATIONS_DATABASE_URL="postgres://opengeni:opengeni@opengeni-local-postgres:5432/opengeni" --from-literal=OPENGENI_APP_DATABASE_USER=opengeni_app --from-literal=OPENGENI_APP_DATABASE_PASSWORD=opengeni_app --dry-run=client -o yaml | kubectl apply -f -`,
       ...platformDependencies.flatMap((dependency) => dependency.installCommands),
       ...helmApplicationDrainCommands({
         contract,
@@ -2124,7 +2275,7 @@ function deployCommands(
         drainUpgradeCommand,
         env,
       }),
-      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs} --wait --timeout 15m`,
+      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${outboundValueArgs} --wait --timeout 15m`,
     ];
   }
   const commands: string[] = [
@@ -2153,7 +2304,7 @@ function deployCommands(
   const generatedValuesArg = terraformRoot
     ? ` --values .agent/generated/${contract.profile}/helm-values.generated.yaml`
     : "";
-  const valuesArg = `${helmValuesFile ? ` --values ${helmValuesFile}` : ""}${generatedValuesArg}`;
+  const valuesArg = `${helmValuesFile ? ` --values ${helmValuesFile}` : ""}${orchestratorValuesArg}${generatedValuesArg}`;
   const release = contract.runtime.releaseName;
   const namespace = contract.runtime.namespace ?? "opengeni";
   const drainUpgradeCommand =
@@ -2392,72 +2543,6 @@ function platformDependencyPlans(contract: DeploymentContract): PlatformDependen
       ],
     });
   }
-  if (contract.sandbox.backend === "opensandbox") {
-    const opensandboxNamespace = "opensandbox-system";
-    const dataplaneNamespace = "opensandbox";
-    const generatedDir = `.agent/generated/${contract.profile}/opensandbox`;
-    const chartArchive = `${generatedDir}/opensandbox-0.2.0.tgz`;
-    const batchSandboxTemplate =
-      contract.runtime.cloud === "azure"
-        ? "deploy/stacks/opensandbox-batchsandbox-template.azure.yaml"
-        : "deploy/stacks/opensandbox-batchsandbox-template.yaml";
-    out.push({
-      id: "opensandbox",
-      lifecycle: "officialChart",
-      namespace: opensandboxNamespace,
-      releaseName: "opensandbox",
-      chartRepoName: null,
-      chartRepoUrl: null,
-      chartName: "opensandbox-group/OpenSandbox@88004c989e334ffd7811acbe193cddcd9014f14e",
-      valuesFile: "deploy/stacks/official-opensandbox.values.yaml",
-      runtimeEnv: {
-        OPENGENI_OPENSANDBOX_BASE_URL:
-          "http://opensandbox-server.opensandbox-system.svc.cluster.local",
-      },
-      requiredEnvVars: ["OPENGENI_OPENSANDBOX_API_KEY", "OPENGENI_OPENSANDBOX_IMAGE"],
-      requiredSecretKeys: ["opensandbox-api-key/api-key"],
-      installCommands: [
-        `mkdir -p ${generatedDir}`,
-        `scripts/operator/prepare-opensandbox-chart.sh ${generatedDir}`,
-        `kubectl create namespace ${opensandboxNamespace} --dry-run=client -o yaml | kubectl apply -f -`,
-        `kubectl create namespace ${dataplaneNamespace} --dry-run=client -o yaml | kubectl apply -f -`,
-        `kubectl -n ${opensandboxNamespace} create secret generic opensandbox-api-key --from-literal=api-key="$OPENGENI_OPENSANDBOX_API_KEY" --dry-run=client -o yaml | kubectl apply -f -`,
-        `scripts/operator/ensure-opensandbox-secure-access-secret.sh ${opensandboxNamespace} opensandbox-secure-access`,
-        `kubectl -n ${opensandboxNamespace} create configmap opensandbox-secure-access-runtime-config --from-file=materialize-secure-access-config.py=scripts/operator/opensandbox-materialize-secure-access-config.py --dry-run=client -o yaml | kubectl apply -f -`,
-        `kubectl apply -f ${batchSandboxTemplate}`,
-        "kubectl apply -f deploy/stacks/opensandbox-controller-metrics-service.yaml",
-        `helm upgrade --install opensandbox ${chartArchive} --namespace ${opensandboxNamespace} --values deploy/stacks/official-opensandbox.values.yaml --post-renderer scripts/operator/opensandbox-image-post-renderer.sh --wait --timeout 15m`,
-      ],
-      verifyCommands: [
-        `helm lint ${chartArchive} --values deploy/stacks/official-opensandbox.values.yaml`,
-        `kubectl -n ${opensandboxNamespace} rollout status deployment/opensandbox-controller-manager --timeout=300s`,
-        `kubectl -n ${opensandboxNamespace} rollout status deployment/opensandbox-server --timeout=300s`,
-        `kubectl -n ${opensandboxNamespace} get svc opensandbox-server -o jsonpath='{.spec.type}' | grep -qx ClusterIP`,
-        `kubectl -n ${opensandboxNamespace} get svc opensandbox-ingress-gateway -o jsonpath='{.spec.type}' | grep -qx ClusterIP`,
-        `kubectl -n ${opensandboxNamespace} rollout status deployment/opensandbox-ingress-gateway --timeout=300s`,
-        `kubectl -n ${opensandboxNamespace} get secret opensandbox-secure-access -o jsonpath='{.data.active-key}' | grep -q .`,
-        `kubectl -n ${opensandboxNamespace} get configmap opensandbox-secure-access-runtime-config -o go-template='{{index .data "materialize-secure-access-config.py"}}' | grep -q materialize`,
-        `kubectl -n ${opensandboxNamespace} get svc opensandbox-controller-metrics -o jsonpath='{.spec.type}' | grep -qx ClusterIP`,
-        `kubectl -n ${opensandboxNamespace} get secret opensandbox-api-key -o jsonpath='{.data.api-key}' | grep -q .`,
-        `kubectl get crd batchsandboxes.sandbox.opensandbox.io pools.sandbox.opensandbox.io sandboxsnapshots.sandbox.opensandbox.io`,
-      ],
-      destroyCommands: [
-        `kubectl -n ${dataplaneNamespace} delete batchsandboxes.sandbox.opensandbox.io,pools.sandbox.opensandbox.io --all --ignore-not-found --wait=true --timeout=15m`,
-        `helm uninstall opensandbox --namespace ${opensandboxNamespace} --ignore-not-found`,
-        `kubectl delete namespace ${dataplaneNamespace} ${opensandboxNamespace} --ignore-not-found --wait=true --timeout=15m`,
-        "kubectl delete crd batchsandboxes.sandbox.opensandbox.io pools.sandbox.opensandbox.io sandboxsnapshots.sandbox.opensandbox.io --ignore-not-found",
-      ],
-      notes: [
-        "OpenSandbox is lifecycle-managed from the exact upstream source commit and checksums in deploy/stacks/opensandbox-source.lock; its templates are not copied into the Opengeni app chart.",
-        "The lifecycle service is ClusterIP-only and its lifecycle routes are API-key authenticated. Exec and files stay on that private server-proxy. Channel B (browserd, noVNC, ttyd) uses the ClusterIP ingress gateway in URI mode with OSEP-0011 signed endpoints; put a TLS terminator in front of that ClusterIP in production rather than forking the upstream Service to LoadBalancer.",
-        "Official server v0.2.2 ignores OPENSANDBOX_SECURE_ACCESS_* env. The image post-renderer adds an initContainer that materializes [ingress.secure_access] into a writable runtime TOML from Secret opensandbox-secure-access so keys never enter git or the server ConfigMap. Helm 4 cannot pass a script to --post-renderer; use helm template | scripts/operator/opensandbox-image-post-renderer.sh | kubectl apply -f -.",
-        contract.runtime.cloud === "azure"
-          ? "The Azure BatchSandbox template requires the optional Terraform sandbox node pool label and taint contract."
-          : "The generic BatchSandbox template has no cloud-specific node selector and works on ordinary Kubernetes or k3s nodes.",
-        "Native OpenSandbox snapshots remain disabled; Opengeni portable workspace archives in object storage are authoritative in v1.",
-      ],
-    });
-  }
   return out;
 }
 
@@ -2490,9 +2575,13 @@ function planNotes(contract: DeploymentContract): string[] {
       "Temporal is intentionally outside the Opengeni app chart; use Temporal Cloud, an existing endpoint, or the official Temporal Helm chart.",
     );
   }
-  if (contract.sandbox.backend === "opensandbox") {
+  if (temporalDisabled(contract)) {
     notes.push(
-      "OpenSandbox is optional and planned only because this deployment explicitly selects sandbox.backend=opensandbox; the default Modal and other backend plans are unchanged.",
+      "The Postgres orchestrator runs without Temporal: the plan installs no Temporal server and sets no Temporal settings. Moving an existing release off Temporal follows the Postgres orchestrator section of docs/deployment.md.",
+    );
+  } else if (contract.orchestrator?.backend === "postgres") {
+    notes.push(
+      "The Postgres orchestrator starts new work while the processes keep running Temporal to drain the work it still owns. Remove Temporal only after it owns nothing (docs/deployment.md).",
     );
   }
   if (contract.profile === "single-node-kubernetes") {
@@ -2785,13 +2874,22 @@ function runtimeEnvValues(
                   valueEnv("OPENGENI_SES_ENDPOINT_URL", env.OPENGENI_SES_ENDPOINT_URL),
                   valueEnv("OPENGENI_SES_CONFIGURATION_SET", env.OPENGENI_SES_CONFIGURATION_SET),
                 ]
-              : [
-                  requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
-                  valueEnv(
-                    "OPENGENI_EMAIL_FROM",
-                    env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
-                  ),
-                ]),
+              : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "smtp"
+                ? [
+                    // The operator's own relay: no Resend key, and no built-in
+                    // sender, because only the operator knows what it accepts.
+                    valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "smtp"),
+                    requiredEnv("OPENGENI_SMTP_HOST", env.OPENGENI_SMTP_HOST),
+                    requiredEnv("OPENGENI_EMAIL_FROM", env.OPENGENI_EMAIL_FROM),
+                    ...MANAGED_EMAIL_SMTP_OPTIONAL_ENV.map((key) => valueEnv(key, env[key])),
+                  ]
+                : [
+                    requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
+                    valueEnv(
+                      "OPENGENI_EMAIL_FROM",
+                      env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
+                    ),
+                  ]),
           valueEnv(
             "OPENGENI_GITHUB_APP_MANIFEST_BASE_URL",
             env.OPENGENI_GITHUB_APP_MANIFEST_BASE_URL ?? publicBaseUrl,
@@ -2847,36 +2945,45 @@ function runtimeEnvValues(
     ...(contract.product.usageLimitsMode === "static"
       ? [requiredEnv("OPENGENI_STATIC_USAGE_LIMITS_JSON", env.OPENGENI_STATIC_USAGE_LIMITS_JSON)]
       : []),
-    envOrRequiredRuntime(
-      "OPENGENI_TEMPORAL_HOST",
-      terraformOutputString(terraformOutputs, "temporal_host") ??
-        platformRuntimeEnv(contract, "OPENGENI_TEMPORAL_HOST") ??
-        env.OPENGENI_TEMPORAL_HOST,
-      contract.temporal.mode !== "inCluster" && !usesOfficialPlatformChart(contract, "temporal"),
-    ),
-    valueEnv(
-      "OPENGENI_TEMPORAL_NAMESPACE",
-      terraformOutputString(terraformOutputs, "temporal_namespace") ?? contract.temporal.namespace,
-    ),
-    valueEnv(
-      "OPENGENI_TEMPORAL_TASK_QUEUE",
-      terraformOutputString(terraformOutputs, "temporal_task_queue") ?? contract.temporal.taskQueue,
-    ),
-    valueEnv("OPENGENI_TEMPORAL_TLS_ENABLED", env.OPENGENI_TEMPORAL_TLS_ENABLED ?? "false"),
-    valueEnv("OPENGENI_TEMPORAL_API_KEY", env.OPENGENI_TEMPORAL_API_KEY),
-    valueEnv("OPENGENI_TEMPORAL_TLS_SERVER_NAME", env.OPENGENI_TEMPORAL_TLS_SERVER_NAME),
-    valueEnv(
-      "OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64",
-      compactBase64Env(env.OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64),
-    ),
-    valueEnv(
-      "OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64",
-      compactBase64Env(env.OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64),
-    ),
-    valueEnv(
-      "OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64",
-      compactBase64Env(env.OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64),
-    ),
+    // A Postgres-only plan (temporal.mode=disabled) carries no Temporal
+    // settings; the orchestrator itself is set through Helm values.
+    ...(temporalDisabled(contract)
+      ? []
+      : [
+          envOrRequiredRuntime(
+            "OPENGENI_TEMPORAL_HOST",
+            terraformOutputString(terraformOutputs, "temporal_host") ??
+              platformRuntimeEnv(contract, "OPENGENI_TEMPORAL_HOST") ??
+              env.OPENGENI_TEMPORAL_HOST,
+            contract.temporal.mode !== "inCluster" &&
+              !usesOfficialPlatformChart(contract, "temporal"),
+          ),
+          valueEnv(
+            "OPENGENI_TEMPORAL_NAMESPACE",
+            terraformOutputString(terraformOutputs, "temporal_namespace") ??
+              contract.temporal.namespace,
+          ),
+          valueEnv(
+            "OPENGENI_TEMPORAL_TASK_QUEUE",
+            terraformOutputString(terraformOutputs, "temporal_task_queue") ??
+              contract.temporal.taskQueue,
+          ),
+          valueEnv("OPENGENI_TEMPORAL_TLS_ENABLED", env.OPENGENI_TEMPORAL_TLS_ENABLED ?? "false"),
+          valueEnv("OPENGENI_TEMPORAL_API_KEY", env.OPENGENI_TEMPORAL_API_KEY),
+          valueEnv("OPENGENI_TEMPORAL_TLS_SERVER_NAME", env.OPENGENI_TEMPORAL_TLS_SERVER_NAME),
+          valueEnv(
+            "OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64",
+            compactBase64Env(env.OPENGENI_TEMPORAL_TLS_ROOT_CA_CERTIFICATE_BASE64),
+          ),
+          valueEnv(
+            "OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64",
+            compactBase64Env(env.OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64),
+          ),
+          valueEnv(
+            "OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64",
+            compactBase64Env(env.OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64),
+          ),
+        ]),
     envOrRequiredRuntime(
       "OPENGENI_NATS_URL",
       platformRuntimeEnv(contract, "OPENGENI_NATS_URL") ?? env.OPENGENI_NATS_URL,
@@ -2892,14 +2999,14 @@ function runtimeEnvValues(
     valueEnv("OPENGENI_OPENAI_PROVIDER", inferredOpenAiProvider(env)),
     valueEnv(
       "OPENGENI_OPENAI_MODEL",
-      env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6.2-astra",
+      env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? defaultAstraModel(env),
     ),
     valueEnv(
       "OPENGENI_OPENAI_ALLOWED_MODELS",
       env.OPENGENI_OPENAI_ALLOWED_MODELS ??
         env.OPENGENI_OPENAI_MODEL ??
         env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ??
-        "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna",
+        defaultOpenAiAllowedModels(env),
     ),
     valueEnv("OPENGENI_OPENAI_REASONING_EFFORT", env.OPENGENI_OPENAI_REASONING_EFFORT ?? "low"),
     valueEnv(
@@ -3103,6 +3210,9 @@ function runtimeEnvValues(
   for (const key of EVENT_TRIGGERS_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
+  for (const key of CLOUD_IDENTITY_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
   for (const key of AGENT_CONFIG_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
@@ -3127,7 +3237,13 @@ function runtimeEnvValues(
   for (const key of API_CONNECTED_SUBSCRIPTIONS_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
+  for (const key of OUTBOUND_LOOKUP_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
   for (const key of BEDROCK_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
 
@@ -3148,6 +3264,15 @@ function inferredOpenAiProvider(env: Record<string, string | undefined>): "opena
   return "openai";
 }
 
+function defaultAstraModel(env: Record<string, string | undefined>): string {
+  return inferredOpenAiProvider(env) === "azure" ? "gpt-6.2-astra" : "gpt-6.3-astra";
+}
+
+function defaultOpenAiAllowedModels(env: Record<string, string | undefined>): string {
+  const previous = "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna";
+  return inferredOpenAiProvider(env) === "azure" ? previous : `gpt-6.3-astra,${previous}`;
+}
+
 function azureOpenAIApiVersionRequired(env: Record<string, string | undefined>): boolean {
   const baseUrl = env.OPENGENI_AZURE_OPENAI_BASE_URL?.replace(/\/+$/, "").toLowerCase();
   return !baseUrl || !baseUrl.endsWith("/openai/v1");
@@ -3164,6 +3289,20 @@ function platformRuntimeEnv(contract: DeploymentContract, key: string): string |
 function requiredEnv(key: string, value: string | undefined): RuntimeEnvEntry {
   return { key, value: nonEmpty(value), required: true };
 }
+
+/** Everything about the SMTP relay except its required host. */
+const MANAGED_EMAIL_SMTP_OPTIONAL_ENV = [
+  "OPENGENI_SMTP_PORT",
+  "OPENGENI_SMTP_TLS_MODE",
+  "OPENGENI_SMTP_ALLOW_PLAINTEXT",
+  "OPENGENI_SMTP_TLS_VERIFY",
+  "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64",
+  "OPENGENI_SMTP_USERNAME",
+  "OPENGENI_SMTP_PASSWORD",
+  "OPENGENI_SMTP_CONNECT_TIMEOUT_MS",
+  "OPENGENI_SMTP_SOCKET_TIMEOUT_MS",
+  "OPENGENI_SMTP_SEND_TIMEOUT_MS",
+] as const;
 
 const MANAGED_AUTH_APPLE_ENV = [
   "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID",
@@ -3300,19 +3439,35 @@ function addRuntimeConfigHelmValues(
   values["config.OPENGENI_USAGE_LIMITS_MODE"] = contract.product.usageLimitsMode;
   values["config.OPENGENI_API_HOST"] = "0.0.0.0";
   values["config.OPENGENI_API_PORT"] = "8000";
-  values["config.OPENGENI_TEMPORAL_NAMESPACE"] = contract.temporal.namespace;
-  values["config.OPENGENI_TEMPORAL_TASK_QUEUE"] = contract.temporal.taskQueue;
+  if (temporalDisabled(contract)) {
+    // Terraform omits Temporal values for temporal.mode=none; drop them for an
+    // environment-selected Postgres-only plan too.
+    for (const key of Object.keys(values)) {
+      if (key.startsWith("config.OPENGENI_TEMPORAL_")) {
+        delete values[key];
+      }
+    }
+  } else {
+    values["config.OPENGENI_TEMPORAL_NAMESPACE"] = contract.temporal.namespace;
+    values["config.OPENGENI_TEMPORAL_TASK_QUEUE"] = contract.temporal.taskQueue;
+  }
+  if (contract.orchestrator) {
+    // Written only when the environment selected a non-default orchestrator,
+    // so default generated values are unchanged. Overrides Terraform's value.
+    values["orchestrator.backend"] = contract.orchestrator.backend;
+    values["orchestrator.drain"] = contract.orchestrator.drain;
+  }
   values["config.OPENGENI_SANDBOX_BACKEND"] = contract.sandbox.backend;
   values["config.OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED"] =
     env.OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED ?? "false";
   values["config.OPENGENI_OPENAI_PROVIDER"] = inferredOpenAiProvider(env);
   values["config.OPENGENI_OPENAI_MODEL"] =
-    env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6.2-astra";
+    env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? defaultAstraModel(env);
   values["config.OPENGENI_OPENAI_ALLOWED_MODELS"] =
     env.OPENGENI_OPENAI_ALLOWED_MODELS ??
     env.OPENGENI_OPENAI_MODEL ??
     env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ??
-    "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna";
+    defaultOpenAiAllowedModels(env);
   values["config.OPENGENI_OPENAI_REASONING_EFFORT"] = env.OPENGENI_OPENAI_REASONING_EFFORT ?? "low";
   values["config.OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS"] =
     env.OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS ?? "low,medium,high,xhigh,max";

@@ -11,6 +11,7 @@ import {
   configuredModels,
   isModelAvailableForNewSelection,
   modelSpendsCredits,
+  policyPredecessorIdsForModel,
   configuredModelNotes,
   configuredOpenRouterWorkspaceProductModelIds,
   configuredOpenRouterOrganizationProductModelIds,
@@ -26,6 +27,7 @@ import {
   withWorkspaceOpenRouterCatalogProvider,
   withWorkspaceOpperCatalogProvider,
   withXaiSubscriptionCatalogProvider,
+  withAntigravitySubscriptionCatalogProvider,
   WORKSPACE_GATEWAY_MODEL_ID_PREFIX,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
   WORKSPACE_OPENROUTER_PROVIDER_ID,
@@ -324,6 +326,63 @@ export async function resolveCatalogSettings(
     version: row.version,
     modelNotes: configuredModelNotes(settings),
   };
+}
+
+const POLICY_PREDECESSOR_CATALOG_TTL_MS = 30_000;
+
+/**
+ * Catalog predecessors for the model-policy checks inside the database layer
+ * (subscription placement and funding), read from the deployment catalog with
+ * the subscription overlays. The catalog is re-read at most every 30 seconds,
+ * so a catalog update reaches these checks as it reaches the rest of the
+ * process. Install it with `configurePolicyPredecessorResolver`; a catalog
+ * that can't be read gives no predecessors, so those checks match exact ids.
+ *
+ * A caller holding a transaction passes it: on a miss the catalog is read
+ * through that transaction (in a savepoint, so a failed read can't abort
+ * it), never through another pool connection and never by waiting on a read
+ * another caller started. A full pool can't deadlock on the catalog.
+ */
+export function deploymentPolicyPredecessorResolver(
+  db: Database,
+  envSettings: Settings,
+): (modelId: string, readDb?: Database) => Promise<readonly string[]> {
+  let cached: { expiresAt: number; settings: Promise<Settings>; resolved?: Settings } | null = null;
+  const read = async (from: Database) => {
+    const resolved = await resolveCatalogSettings(from, envSettings);
+    let overlay = resolved.settings;
+    if (overlay.codexSubscriptionEnabled) overlay = withCodexCatalogProvider(overlay);
+    if (overlay.supergrokSubscriptionEnabled) overlay = withXaiSubscriptionCatalogProvider(overlay);
+    if (overlay.antigravitySubscriptionEnabled)
+      overlay = withAntigravitySubscriptionCatalogProvider(overlay);
+    return overlay;
+  };
+  const remember = (expiresAt: number, settings: Promise<Settings>) => {
+    const entry: NonNullable<typeof cached> = { expiresAt, settings };
+    settings.then(
+      (value) => {
+        entry.resolved = value;
+      },
+      () => {
+        if (cached === entry) cached = null;
+      },
+    );
+    cached = entry;
+    return settings;
+  };
+  const catalog = async (readDb: Database | undefined) => {
+    const now = Date.now();
+    const fresh = cached && cached.expiresAt > now ? cached : null;
+    if (!readDb) {
+      return await (fresh?.settings ?? remember(now + POLICY_PREDECESSOR_CATALOG_TTL_MS, read(db)));
+    }
+    if (fresh?.resolved) return fresh.resolved;
+    return await remember(
+      now + POLICY_PREDECESSOR_CATALOG_TTL_MS,
+      readDb.transaction(async (savepoint) => await read(savepoint as Database)),
+    );
+  };
+  return async (modelId, readDb) => policyPredecessorIdsForModel(await catalog(readDb), modelId);
 }
 
 /**
@@ -693,6 +752,8 @@ export type WorkspaceModelSelectionInput = {
   policy: WorkspaceModelPolicyContract | null;
   codexSubscriptionActive: boolean;
   xaiSubscriptionActive?: boolean;
+  /** Product ids admitted by this person's verified subscription and account policy. */
+  antigravityModelIds?: readonly string[];
   workspaceGatewayConnectionActive?: boolean;
   workspaceOpenRouterConnectionActive?: boolean;
   workspaceOpperConnectionActive?: boolean;
@@ -757,6 +818,17 @@ export type WorkspaceModelSelection = {
   credentialReadiness: ModelCredentialReadinessV1;
   policyAllowed: boolean;
   availability: ModelAvailabilityV1;
+  /**
+   * The older models on the same route this model is a newer version of,
+   * nearest first (`policyPredecessorIdsForModel`). Omitted when none.
+   */
+  newerVersionOf?: readonly string[];
+  /**
+   * True when the policy allows this model only because a list that includes
+   * newer versions names an older one. Derived defaults prefer models a list
+   * names itself, so turning that switch on never changes a default.
+   */
+  allowedOnlyAsNewerVersion?: true;
   /** Declared speeds no account serving this workspace offers; see the observation. */
   unavailableLatencyModes?: readonly LatencyMode[];
 };
@@ -785,6 +857,7 @@ function credentialReadinessFor(input: {
   provider: ReturnType<typeof configuredProviders>[number] | undefined;
   codexSubscriptionActive: boolean;
   xaiSubscriptionActive: boolean;
+  antigravitySubscriptionActive: boolean;
   workspaceGatewayConnectionActive: boolean;
   workspaceOpenRouterConnectionActive: boolean;
   workspaceOpperConnectionActive: boolean;
@@ -798,14 +871,16 @@ function credentialReadinessFor(input: {
   const source = input.model.credentialSource;
   if (source.kind === "connected_subscription") {
     const active =
-      source.provider === "xai"
-        ? input.xaiSubscriptionActive
-        : source.provider === "claude"
-          ? (input.model.providerId === claudeProviderId("claude_subscription", "workspace")
-              ? input.workspaceClaudeConnections
-              : input.claudeConnections
-            )?.claude_subscription?.active === true
-          : input.codexSubscriptionActive;
+      source.provider === "antigravity"
+        ? input.antigravitySubscriptionActive
+        : source.provider === "xai"
+          ? input.xaiSubscriptionActive
+          : source.provider === "claude"
+            ? (input.model.providerId === claudeProviderId("claude_subscription", "workspace")
+                ? input.workspaceClaudeConnections
+                : input.claudeConnections
+              )?.claude_subscription?.active === true
+            : input.codexSubscriptionActive;
     return active
       ? { status: "ready", reason: null, basis: "connection", checkedAt: null }
       : {
@@ -1025,6 +1100,10 @@ export function resolveWorkspaceModelSelection(
   const xaiSettings = input.settings.supergrokSubscriptionEnabled
     ? withXaiSubscriptionCatalogProvider(codexSettings)
     : codexSettings;
+  const subscriptionSettings = withAntigravitySubscriptionCatalogProvider(
+    xaiSettings,
+    input.antigravityModelIds ?? [],
+  );
   const directCatalogSettings = (settings: Settings) => {
     const direct = withOrganizationDirectCatalogProviders(settings, input.organizationDirect ?? {});
     return input.organizationCompatibleEndpoints
@@ -1040,7 +1119,7 @@ export function resolveWorkspaceModelSelection(
               withOrganizationGatewayCatalogProvider(
                 withWorkspaceOpenRouterCatalogProvider(
                   withWorkspaceGatewayCatalogProvider(
-                    xaiSettings,
+                    subscriptionSettings,
                     input.workspaceGatewayCustomModels ?? [],
                   ),
                   input.workspaceOpenRouterCustomModels ?? [],
@@ -1078,16 +1157,26 @@ export function resolveWorkspaceModelSelection(
     .filter((model) => isModelAvailableForNewSelection(catalogSettings, model.id))
     .map((model) => {
       const provider = providers.get(model.providerId);
+      const predecessorModelIds = () => policyPredecessorIdsForModel(catalogSettings, model.id);
       const verdict = evaluateWorkspaceModelPolicy(input.policy, {
         providerId: model.providerId,
         modelId: model.id,
         chargesCredits: modelSpendsCredits(catalogSettings, model),
+        predecessorModelIds,
       });
       const allowedByConnections = modelAllowedByConnections(
         input.connectionModelRestrictions ?? {},
         model.id,
       );
       const policyAllowed = verdict.allowed && allowedByConnections;
+      const allowedOnlyAsNewerVersion =
+        policyAllowed &&
+        input.policy != null &&
+        !evaluateWorkspaceModelPolicy(input.policy, {
+          providerId: model.providerId,
+          modelId: model.id,
+          chargesCredits: modelSpendsCredits(catalogSettings, model),
+        }).allowed;
       // Name the credit switch only when it is the sole reason; an allowlist
       // or connection restriction keeps the generic policy reason.
       const creditsDisabled =
@@ -1097,13 +1186,19 @@ export function resolveWorkspaceModelSelection(
         input.policy != null &&
         evaluateWorkspaceModelPolicy(
           { ...input.policy, allowCreditModels: true },
-          { providerId: model.providerId, modelId: model.id, chargesCredits: true },
+          {
+            providerId: model.providerId,
+            modelId: model.id,
+            chargesCredits: true,
+            predecessorModelIds,
+          },
         ).allowed;
       const credentialReadiness = credentialReadinessFor({
         model,
         provider,
         codexSubscriptionActive: input.codexSubscriptionActive,
         xaiSubscriptionActive: input.xaiSubscriptionActive === true,
+        antigravitySubscriptionActive: input.antigravityModelIds?.includes(model.id) === true,
         workspaceGatewayConnectionActive: input.workspaceGatewayConnectionActive === true,
         workspaceOpenRouterConnectionActive: input.workspaceOpenRouterConnectionActive === true,
         workspaceOpperConnectionActive: input.workspaceOpperConnectionActive === true,
@@ -1120,10 +1215,13 @@ export function resolveWorkspaceModelSelection(
       });
       const unavailableLatencyModes =
         input.observations?.[model.definitionVersion]?.unavailableLatencyModes;
+      const newerVersionOf = predecessorModelIds();
       return {
         model,
         credentialReadiness,
         policyAllowed,
+        ...(newerVersionOf.length ? { newerVersionOf } : {}),
+        ...(allowedOnlyAsNewerVersion ? { allowedOnlyAsNewerVersion: true as const } : {}),
         ...(unavailableLatencyModes?.length ? { unavailableLatencyModes } : {}),
         availability: availabilityFor({
           model,

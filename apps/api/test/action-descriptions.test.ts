@@ -42,6 +42,25 @@ describe("action descriptions", () => {
     expect(actionDescription(grant)).toContain("to buy credits use createBillingCheckout");
   });
 
+  // A Free organization's owner asks the agent to verify their card: the
+  // agent finds the action and learns that it returns a page for the person.
+  test("verifying a card is found in the words people use", () => {
+    const found = (query: string) => searchActions({ query, limit: 20, offset: 0 }).actions;
+    for (const query of ["verify card", "add a card", "card verification"]) {
+      const setup = found(query).find(
+        (action) => action.id === "createBillingCardVerificationSession",
+      );
+      expect([query, setup?.description]).toEqual([
+        query,
+        expect.stringContaining("give the person the link"),
+      ]);
+    }
+    const status = ACTION_CATALOG.find((entry) => entry.id === "getBillingCardVerification")!;
+    expect(actionDescription(status)).toContain("billing portal is not a verified card");
+    const portal = ACTION_CATALOG.find((entry) => entry.id === "createBillingPortalSession")!;
+    expect(actionDescription(portal)).toContain("createBillingCardVerificationSession");
+  });
+
   test("descriptions name the provider and the scope", () => {
     expect(
       actionDescription({

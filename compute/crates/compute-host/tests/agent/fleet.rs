@@ -30,6 +30,7 @@ use super::{Delays, END_QUICKLY, Lab, NEVER, PAUSE_SOON, id, vm_name};
 fn config(sleep: SleepConfig) -> SandboxConfig {
     SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         vcpus: 1,
         memory_mib: 256,
@@ -249,7 +250,7 @@ const ENDS_WHEN_ASKED: SleepConfig = SleepConfig {
 /// it boots on the host that adopts it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_sandbox_whose_memory_is_not_kept_is_handed_off_with_its_files_alone() {
-    let (one, two, shelf) = hosts().await;
+    let (one, two, gauge, shelf) = handed_to_a_gauged_host(&[]).await;
     let sandbox = id(41);
     one.create(sandbox, ENDS_WHEN_ASKED).await;
     one.run(sandbox, &["set gone", "write on-disk"]).await;
@@ -264,6 +265,9 @@ async fn an_idle_sandbox_whose_memory_is_not_kept_is_handed_off_with_its_files_a
         "nothing of its memory was written"
     );
 
+    // The new host asks for the whole copy. Only its files fit, and
+    // claiming it reveals that those are all it has.
+    read_disk(&two, &gauge, 128 << 20).await;
     assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
     let adopted = two.current(sandbox).await;
     assert_eq!(adopted.level, LevelName::Remote);
@@ -1206,6 +1210,28 @@ async fn handed_to_a_gauged_host(sandboxes: &[Id]) -> (Lab, Lab, DiskGauge, Path
     (one, two, gauge, shelf)
 }
 
+/// Only the files fit. A whole copy with programs must still be refused;
+/// a files-only adoption books no image before or after the claim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_files_only_adoption_fits_without_room_for_a_memory_image() {
+    let sandbox = id(1);
+    let (one, two, gauge, _shelf) = handed_to_a_gauged_host(&[sandbox]).await;
+    assert_eq!(hand_off_keeping_memory(&one, sandbox, 1).await, Reply::Done);
+    read_disk(&two, &gauge, 128 << 20).await;
+    assert_eq!(
+        code(&adopt(&two, sandbox, 2).await),
+        Some(ErrorCode::HostFull)
+    );
+    assert_eq!(
+        adopt_as(&two, sandbox, 3, config(NEVER), false).await,
+        Reply::Done
+    );
+    assert!(two.status().await.disk.unwrap().free > 0);
+    assert_eq!(two.run(sandbox, &["disk"]).await, ["on-disk"]);
+    one.assert_clean();
+    two.assert_clean();
+}
+
 /// An adopt books the first wake without the copy's disk before it claims
 /// the store's copy, then books it again with the copy's own disk: a copy
 /// this host has no disk for is refused there, before anything of it is
@@ -1855,14 +1881,16 @@ async fn a_hand_off_during_an_adopts_removal_is_told_to_try_again() {
     assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
     assert_eq!(two.run(sandbox, &["get"]).await, ["moved"]);
 
-    let adopting = tokio::spawn({
-        let owned = two.handle.owned(OwnerEpoch(3));
-        async move {
-            owned
-                .adopt(sandbox, config(NEVER), OwnerEpoch(3), false)
-                .await
-        }
-    });
+    // A request that beats the adopt is correctly told NotFound: this
+    // host has never held ownership 3. Send the adopt on the first poll
+    // rather than racing the hand-offs against a spawned task's start.
+    assert_eq!(
+        code(&hand_off(&two, sandbox, 3).await),
+        Some(ErrorCode::NotFound)
+    );
+    let owned = two.handle.owned(OwnerEpoch(3));
+    let mut adopting = std::pin::pin!(owned.adopt(sandbox, config(NEVER), OwnerEpoch(3), false));
+    assert!(futures::poll!(&mut adopting).is_pending());
     // Until the adopt is let claim the store's copy, it is still under
     // way: the earlier copy's removal, then the claim.
     // One under the ownership being replaced is stale; one under the new
@@ -1880,9 +1908,9 @@ async fn a_hand_off_during_an_adopts_removal_is_told_to_try_again() {
         );
         sleep(Duration::from_millis(200)).await;
     }
-    assert!(!adopting.is_finished());
+    assert!(futures::poll!(&mut adopting).is_pending());
     claims.add_permits(1);
-    adopting.await.unwrap().unwrap();
+    adopting.await.unwrap();
     let adopted = two.current(sandbox).await;
     assert_eq!(adopted.owner_epoch, 3);
     assert_eq!(two.run(sandbox, &["get"]).await, ["moved"]);

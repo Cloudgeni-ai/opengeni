@@ -2,9 +2,9 @@ import { Building2Icon, WebhookIcon, WorkflowIcon } from "lucide-react";
 
 import type { CapabilityCatalogItem, EventSource } from "@opengeni/sdk";
 
-import gmailLogo from "../../assets/gmail.ico";
-import { connectorLogo, connectorLogoIndex } from "../../timeline/connector-logo-index";
+import { connectionLogos } from "../../app/lib/connection-logos";
 import { useOpenGeniText } from "../../messages/runtime";
+import { SERVICE_MARKS } from "../../service-marks";
 import { LogoTile, logoTileHue, type LogoTileSize } from "../../ui/logo-tile";
 import {
   eventSourceChoiceOf,
@@ -21,31 +21,24 @@ export type EventSourceLogoSubject = Pick<EventSource, "kind" | "adapter" | "nam
   Pick<EventSourceChoiceSubject, "format">;
 
 /**
- * Logos from a capability catalog: the app's own logo for GitHub, Slack,
- * Gmail, Linear, Sentry and apps with a webhook preset such as Tailscale, and
- * the MCP server's logo for an MCP source.
+ * Logos from a capability catalog, found the way every connection's logo is
+ * (see `connectionLogos`): the app's own logo for GitHub, Slack, Gmail,
+ * Linear, Sentry and apps with a webhook preset such as Tailscale or Azure
+ * Monitor, and the MCP server's logo (or its site icon) for an MCP source.
  * Build it once per catalog.
  */
 export function eventSourceLogoResolver(
-  catalog: readonly Pick<
+  catalog: readonly (Pick<
     CapabilityCatalogItem,
     "id" | "runtime" | "providerDomain" | "mcpUrl" | "connectionRef" | "logoAssetPath"
-  >[],
+  > &
+    Partial<Pick<CapabilityCatalogItem, "source" | "metadata" | "endpointUrl">>)[],
   assetUrl: (logoAssetPath: string) => string | null | undefined,
 ): EventSourceLogoResolver {
-  const index = connectorLogoIndex(catalog, (path) => (path ? assetUrl(path) : null));
+  const logos = connectionLogos(catalog, (path) => (path ? (assetUrl(path) ?? null) : null));
   return (source) => {
-    if (source.kind === "mcp" && source.mcp) {
-      const serverId = source.mcp.serverId;
-      const item = catalog.find(
-        (entry) => entry.runtime.mcpServerId === serverId || entry.id === serverId,
-      );
-      if (!item) return null;
-      return item.logoAssetPath
-        ? (assetUrl(item.logoAssetPath) ?? null)
-        : connectorLogo(index, item.providerDomain);
-    }
-    return connectorLogo(index, eventSourceProviderDomain(source));
+    if (source.kind === "mcp" && source.mcp) return logos.forServer(source.mcp.serverId);
+    return logos.forDomain(eventSourceProviderDomain(source));
   };
 }
 
@@ -65,7 +58,7 @@ function GitHubMark() {
 }
 
 /** Bundled marks for sources whose app the host's catalog may not carry a logo for. */
-const BUNDLED_LOGO: Partial<Record<EventSourceChoice, string>> = { gmail: gmailLogo };
+const BUNDLED_LOGO: Partial<Record<EventSourceChoice, string>> = { gmail: SERVICE_MARKS.gmail };
 
 /**
  * The tile for a source: its app's logo when the host resolves one, else a

@@ -37,6 +37,22 @@ This confirms transport settlement, not server processing or consumer storage.
 Receipt failure remains an unknown publication outcome; it does not authorize
 replaying the publication. Ordinary queued publication stays unchanged.
 
+`client.rs` and `lib.rs` also add `Client::round_trip`, a PING that settles on
+the server's PONG. The server answers PINGs in order, after handling what the
+connection sent before each one, so this confirms the server processed what
+that connection carried, which `flush` does not. It confirms subscriptions,
+which a reconnect replays, but earlier publications only when no reconnect
+came in between: a publication lost with the old connection is not replayed,
+and the new connection still answers. `Client::publish_round_trip` covers a
+publication: its PUB and PING enter the connection in one command, so a
+reconnect fails the receipt instead. The handler queues one
+entry per PING in flight (keepalive, drain and round trip) and settles the
+front one on each PONG. Round-trip PINGs don't count toward the keepalive's
+missed-PONG limit. Like publication receipts, a waiting round trip fails when
+its connection ends; a replacement connection cannot answer it. Its tests in
+`flush_custody_tests.rs` use real TCP fixtures that hold back the PONG or
+drop the connection that carried the PUB.
+
 A separate local change in `tls.rs` reads the platform trust store on the
 blocking pool and keeps its first successful result for the process, instead
 of reading it on the async worker for every dial. On macOS that read can block

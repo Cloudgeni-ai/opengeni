@@ -402,6 +402,16 @@ pub struct SandboxConfig {
     /// a disk at rest holds only what its files use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_mib: Option<u32>,
+    /// Its disk is scratch: nothing on it needs to survive its host losing
+    /// power while it runs, so the guest is offered no flush and its
+    /// `fsync` ends in the host's memory, as it did before
+    /// [ADR 47](../../docs/adr/0047-a-sandboxs-disk-passes-its-guests-flushes-on.md)
+    /// ([ADR 48](../../docs/adr/0048-a-scratch-sandboxs-disk-takes-no-flushes.md)).
+    /// Omitted, the disk passes its guest's flushes on. A host of an
+    /// earlier release ignores it and passes them on, so such a sandbox is
+    /// slower there, never less durable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scratch_disk: bool,
     /// The private destinations it may reach besides the internet, by the
     /// names of what hosts offer (`compute-host --offer`), sorted and each
     /// once: it is placed only on a host that offers every one, which opens
@@ -432,6 +442,7 @@ impl SandboxConfig {
             sleep,
             image: None,
             disk_mib: None,
+            scratch_disk: false,
             reach: Vec::new(),
             link: None,
         }
@@ -448,6 +459,14 @@ impl SandboxConfig {
     #[must_use]
     pub fn with_disk_mib(mut self, disk_mib: u32) -> Self {
         self.disk_mib = Some(disk_mib);
+        self
+    }
+
+    /// The same, with a scratch disk when `scratch`; see
+    /// [`Self::scratch_disk`].
+    #[must_use]
+    pub fn with_scratch_disk(mut self, scratch: bool) -> Self {
+        self.scratch_disk = scratch;
         self
     }
 
@@ -481,6 +500,7 @@ impl SandboxConfig {
             sleep,
             image,
             disk_mib,
+            scratch_disk,
             reach,
             link: _,
         } = self;
@@ -491,6 +511,7 @@ impl SandboxConfig {
             && *sleep == other.sleep
             && *image == other.image
             && *disk_mib == other.disk_mib
+            && *scratch_disk == other.scratch_disk
             && *reach == other.reach
     }
 
@@ -767,6 +788,29 @@ pub enum Request {
     Restart {
         /// Its id.
         id: Id,
+    },
+    /// Make a sandbox's disk at least `disk_mib` MiB long where it is,
+    /// without moving it or ending anything in it
+    /// ([ADR 49](../../docs/adr/0049-a-disk-grows-where-its-sandbox-runs.md)):
+    /// the host books the longer disk in its disk book, lengthens the
+    /// disk's file (its new end a hole that takes no disk until written),
+    /// records the length and tells the sandbox's VM, if it has one, that
+    /// its drive grew, so its guest grows its file system as it runs. A
+    /// sandbox with no VM is told at its next wake, and one kept only in
+    /// the store gets the length at its next fetch. A disk already that
+    /// long stays as it is, and its VM is told its length again. Answered
+    /// once all that is done. Refused with [`ErrorCode::Busy`] while the
+    /// sandbox is being created, removed or handed off, or a step holds
+    /// its disk (ask again shortly), with [`ErrorCode::HostFull`] when the
+    /// host's disk cannot book the longer disk, with
+    /// [`ErrorCode::Broken`] for a broken sandbox, and by a host from
+    /// before this request with [`ErrorCode::Invalid`].
+    GrowDisk {
+        /// Its id.
+        id: Id,
+        /// The least length its disk is to have, in MiB, at most
+        /// [`MAX_DISK_MIB`].
+        disk_mib: u32,
     },
     /// Report every sandbox and host counters.
     Status,
@@ -1211,6 +1255,10 @@ pub struct TemplateStatus {
     /// The image its sandboxes start as; omitted, the host's base image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageId>,
+    /// Its sandboxes' disks offer their guests no flush
+    /// ([`SandboxConfig::scratch_disk`]); omitted, they pass them on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scratch_disk: bool,
     pub state: TemplateState,
     /// Ready sandboxes of the shape: restored, warm and paused, waiting
     /// for a create to claim one.
@@ -1365,6 +1413,7 @@ mod tests {
     fn configs_are_validated() {
         let mut config = SandboxConfig {
             disk_mib: None,
+            scratch_disk: false,
             reach: Vec::new(),
             image: None,
             vcpus: 2,
@@ -1419,6 +1468,31 @@ mod tests {
         assert_eq!(json["disk_mib"], 16);
         let read: SandboxConfig = serde_json::from_value(json).unwrap();
         assert_eq!(read, sized);
+    }
+
+    /// A scratch disk is part of what makes a create the same sandbox; a
+    /// config without one reads and writes as before, so an earlier host
+    /// reads what a later control service sends.
+    #[test]
+    fn a_scratch_disk_is_part_of_the_sandbox_and_omitted_when_not() {
+        let config = SandboxConfig::new(2, 1024, SleepConfig::default());
+        assert!(
+            !config.scratch_disk,
+            "a disk passes flushes on unless asked"
+        );
+        let scratch = config.clone().with_scratch_disk(true);
+        assert!(scratch.validate().is_ok());
+        assert!(!scratch.same_sandbox(&config));
+        assert!(scratch.same_sandbox(&scratch.clone()));
+
+        let json = serde_json::to_value(&config).unwrap();
+        assert!(json.get("scratch_disk").is_none(), "{json}");
+        let read: SandboxConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(read, config);
+        let json = serde_json::to_value(&scratch).unwrap();
+        assert_eq!(json["scratch_disk"], true);
+        let read: SandboxConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(read, scratch);
     }
 
     /// What a sandbox reaches is a short, sorted list of offer names, part
@@ -1516,6 +1590,22 @@ mod tests {
         let parsed: SleepConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, kept);
         assert!(parsed.rules().keep_memory);
+    }
+
+    /// Growing a disk where it is reads and writes as `grow_disk`, with
+    /// the least length it asks for.
+    #[test]
+    fn a_disk_growth_round_trips() {
+        let json = r#"{"op":"grow_disk","id":"0193f3c27a1b7cde8f00112233445566","disk_mib":16384}"#;
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            request,
+            Request::GrowDisk {
+                disk_mib: 16384,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&request).unwrap(), json);
     }
 
     #[test]

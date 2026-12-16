@@ -26,7 +26,7 @@ import {
 import { getSessionLinks } from "@opengeni/db";
 import * as z from "zod/v4";
 import { resolveMember } from "./notification-tools";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => { content: { type: "text"; text: string }[] };
 

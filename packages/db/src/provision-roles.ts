@@ -1,5 +1,6 @@
 import postgres from "postgres";
 import { databaseBootConnectOptions } from "./boot-connect";
+import { orchestratorJobsSchema } from "./orchestrator-jobs";
 import type { RlsStrategy } from "./database";
 import {
   DEFERRED_RUNTIME_PRIVATE_ROUTINES,
@@ -7,6 +8,8 @@ import {
   RUNTIME_READ_INSERT_TABLES,
   RUNTIME_READ_INSERT_UPDATE_TABLES,
   RUNTIME_READ_ONLY_TABLES,
+  RUNTIME_READ_UPDATE_DELETE_TABLES,
+  RUNTIME_UPDATE_COLUMNS,
   RUNTIME_READ_UPDATE_TABLES,
   SUBSCRIPTION_CUTOVER_READ_ONLY_TABLES,
   VAULT_RUNTIME_ROUTINES,
@@ -559,6 +562,18 @@ async function grantAppRoleIfSchemaExists(
   const runtimeFullDmlTables = `ARRAY[${RUNTIME_FULL_DML_TABLES.map(literal).join(", ")}]`;
   const runtimeReadOnlyTables = `ARRAY[${RUNTIME_READ_ONLY_TABLES.map(literal).join(", ")}]`;
   const runtimeReadUpdateTables = `ARRAY[${RUNTIME_READ_UPDATE_TABLES.map(literal).join(", ")}]`;
+  const runtimeReadUpdateDeleteTables = `ARRAY[${RUNTIME_READ_UPDATE_DELETE_TABLES.map(literal).join(", ")}]`;
+  // table -> "(column, …)" for a column-limited UPDATE; absent means the whole table.
+  const runtimeUpdateColumns = `${literal(
+    JSON.stringify(
+      Object.fromEntries(
+        Object.entries(RUNTIME_UPDATE_COLUMNS).map(([table, columns]) => [
+          table,
+          `(${columns.map(identifier).join(", ")})`,
+        ]),
+      ),
+    ),
+  )}::jsonb`;
   const runtimeReadInsertTables = `ARRAY[${RUNTIME_READ_INSERT_TABLES.map(literal).join(", ")}]`;
   const runtimeReadInsertUpdateTables = `ARRAY[${RUNTIME_READ_INSERT_UPDATE_TABLES.map(literal).join(", ")}]`;
   // (provider, table) pairs: read-only once the provider's cutover receipt exists.
@@ -617,6 +632,10 @@ async function grantAppRoleIfSchemaExists(
     "create_additional_managed_organization(text,text,text,text,uuid)",
     "create_managed_organization(text,text,text,uuid)",
     "assert_organization_shared_workspace_administrator(uuid,uuid,text)",
+    // A workspace's own Who has access page (list who can be added, add,
+    // change a role): migrate-then-provision installations need these too.
+    "assert_workspace_member_management_candidate(uuid,uuid,text,text)",
+    "list_workspace_member_management_candidates(uuid,uuid,text)",
     "open_organization_shared_workspace_administration_capability(uuid,uuid,text)",
     "close_organization_shared_workspace_administration_capability(uuid)",
     "create_organization_shared_workspace(uuid,text,text,text,text,uuid)",
@@ -729,6 +748,23 @@ BEGIN
       IF to_regclass(format('%I.%I', ${literal(schema)}, runtime_table)) IS NOT NULL THEN
         EXECUTE format(
           'GRANT SELECT, UPDATE ON TABLE %I.%I TO %I',
+          ${literal(schema)},
+          runtime_table,
+          ${literal(role)}
+        );
+      END IF;
+    END LOOP;
+    FOREACH runtime_table IN ARRAY ${runtimeReadUpdateDeleteTables} LOOP
+      IF to_regclass(format('%I.%I', ${literal(schema)}, runtime_table)) IS NOT NULL THEN
+        EXECUTE format(
+          'GRANT SELECT, DELETE ON TABLE %I.%I TO %I',
+          ${literal(schema)},
+          runtime_table,
+          ${literal(role)}
+        );
+        EXECUTE format(
+          'GRANT UPDATE %s ON TABLE %I.%I TO %I',
+          coalesce(${runtimeUpdateColumns} ->> runtime_table, ''),
           ${literal(schema)},
           runtime_table,
           ${literal(role)}
@@ -2388,11 +2424,6 @@ BEGIN
       'subscription_person_preference_visible(uuid,uuid,text,text)',
       'subscription_apps_designation_allowed(uuid,uuid,uuid)',
       'subscription_apps_designation_manage_allowed(uuid,uuid,uuid)',
-      'guard_subscription_connection_scope()',
-      'guard_subscription_turn_session_reference()',
-      'guard_subscription_connection_reference()',
-      'reset_subscription_binding_cache_clock()',
-      'guard_subscription_binding_provider()',
       'authorize_subscription_service_session_access(uuid,uuid,uuid,uuid,text)'
     ] LOOP
       IF to_regprocedure('opengeni_private.' || routine_signature) IS NOT NULL THEN
@@ -2768,6 +2799,10 @@ BEGIN
       'evaluate_promotion_abuse(uuid)',
       'set_promotion_detector_mode(text,text)',
       'set_free_credit_signup_cutoff(timestamptz,text,text,bigint)',
+      'set_seat_exempt_email_domains(text[],text,text,bigint)',
+      'seat_exempt_email_domains()',
+      'seat_exempt_subject(text,text[])',
+      'seat_exempt_invitation(text,text,text[])',
       'set_signup_network_velocity(jsonb,text,text,bigint)',
       'evaluate_signup_network_velocity(uuid)',
       'signup_network_velocity_settings(text)',
@@ -2863,12 +2898,6 @@ BEGIN
     IF to_regprocedure('opengeni_private.enqueue_automatic_session_title_fanout_v1(uuid,uuid,uuid,uuid)') IS NOT NULL THEN
       EXECUTE format(
         'GRANT EXECUTE ON FUNCTION opengeni_private.enqueue_automatic_session_title_fanout_v1(uuid, uuid, uuid, uuid) TO %I',
-        ${literal(role)}
-      );
-    END IF;
-    IF to_regprocedure('opengeni_private.enforce_automatic_session_title_policy_v1()') IS NOT NULL THEN
-      EXECUTE format(
-        'GRANT EXECUTE ON FUNCTION opengeni_private.enforce_automatic_session_title_policy_v1() TO %I',
         ${literal(role)}
       );
     END IF;
@@ -2972,7 +3001,59 @@ BEGIN
         );
       END IF;
     END LOOP;
+    -- Migration 2014: the Postgres orchestrator's job queue (pg-boss) lives in
+    -- <schema>_jobs (opengeni_jobs for public). Its tables are not
+    -- tenant-scoped; the runtime role gets DML and EXECUTE and owns nothing.
+    IF EXISTS (
+      SELECT 1 FROM pg_namespace WHERE nspname = ${literal(orchestratorJobsSchema(schema))}
+    ) THEN
+      EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', ${literal(orchestratorJobsSchema(schema))}, ${literal(role)});
+      EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', ${literal(orchestratorJobsSchema(schema))}, ${literal(role)});
+      EXECUTE format(
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO %I',
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
+      );
+      EXECUTE format(
+        'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO %I',
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
+      );
+      EXECUTE format(
+        'GRANT USAGE ON TYPE %I.job_state TO %I',
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
+      );
+    END IF;
   END IF;
+  -- A trigger fires its function whatever the writing role holds; EXECUTE
+  -- would only let the runtime role attach it to a table of its own
+  -- (migrations 1968 and 1989). Last, so no grant above restores it, and over
+  -- the same functions as 1989: every trigger function the owner of sessions
+  -- owns in the data schema and the opengeni_ schemas, including one a later
+  -- migration created with PUBLIC's default grant, and
+  -- ensure_workspace_session_activity_revision, which only the activity
+  -- revision trigger calls, as the owner. Extension members are left alone.
+  FOR routine_signature IN
+    SELECT p.oid::pg_catalog.regprocedure::text
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE p.proowner = (
+        SELECT c.relowner FROM pg_catalog.pg_class c
+        WHERE c.relname = 'sessions'
+          AND c.relnamespace = pg_catalog.to_regnamespace(pg_catalog.quote_ident(${literal(schema)}))
+      )
+      AND (n.nspname = ${literal(schema)} OR n.nspname LIKE 'opengeni\\_%')
+      AND (p.prorettype IN ('pg_catalog.trigger'::pg_catalog.regtype,
+          'pg_catalog.event_trigger'::pg_catalog.regtype)
+        OR p.oid = pg_catalog.to_regprocedure(
+          'opengeni_private.ensure_workspace_session_activity_revision(text,uuid,uuid)'))
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+          AND d.objid = p.oid AND d.deptype = 'e'
+      )
+  LOOP
+    EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',
+      routine_signature, ${literal(role)});
+  END LOOP;
 END $$;
 `);
 }

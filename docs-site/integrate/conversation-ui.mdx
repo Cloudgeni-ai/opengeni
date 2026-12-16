@@ -27,6 +27,8 @@ icon: "palette"
 
 The new-chat composer is the same as the follow-up one: attachments, your `conversationProps.composerProps`, and the model picker when offered. Files attached to the first message are added to the new chat.
 
+Sending returns a scrolled-up reader to the latest message by default. To keep their reading position while sending, pass `conversationProps={{ followOwnSend: false }}` to `OpenGeniChat`, or `followOwnSend={false}` to `SessionConversation`, `SessionConversationView`, `SessionApp`, or `MessageTimeline`. React Native's `NativeSessionScreen` and `MessageTimeline` take the same prop. It leaves live following at the bottom and **Jump to latest** unchanged. Opengeni's own web and mobile apps keep the reader's position when they send.
+
 Live voice is off unless you turn it on, because each call is paid from your Opengeni credits per minute and asks the browser for the microphone. Pass `conversationProps={{ realtimeVoice: true }}`. The composer then shows a voice button when your workspace has a voice model available (for example hosted GPT Live). Starting voice in a new chat creates an empty conversation and starts the call there; typed text and attachments remain an unsent draft, not an invented first message. The user talks, the voice model answers, hands work to the agent in the same chat, and the transcript appears in the timeline.
 
 The indicator shown while the agent starts says "Thinking…". Use `conversationProps={{ genieLoading: { phrases: ["One moment…"] } }}` for your own copy, or `genieLoading.render` for your own visual.
@@ -250,13 +252,52 @@ Notification exceptions are reported as browser errors; they cannot make an
 accepted send appear failed. Context is ordinary model-visible content, not an
 authorization mechanism or a place for secrets.
 
+### Send from your own components
+
+A component you draw inside the conversation (a tool renderer, a link card, a custom message part) can start a turn with its own text and its own hidden context, for example the orders a person picked in a list:
+
+```tsx
+import { useState } from "react";
+import { useConversationSend } from "@opengeni/react/session-ui";
+
+function OrderPicker({ orders }: { orders: { id: string }[] }) {
+  const send = useConversationSend(); // undefined while the chat can't take a message
+  const [picked, setPicked] = useState<string[]>([]);
+  return (
+    <button
+      disabled={!send || picked.length === 0}
+      onClick={() =>
+        void send?.(`Ship ${picked.length} orders`, {
+          modelContext: `Picked orders: ${picked.join(", ")}`,
+        })
+      }
+    >
+      Ship picked
+    </button>
+  );
+}
+```
+
+`send(text, { modelContext })` goes through the same Send as the composer, so it queues or steers while the agent works. The `modelContext` goes with that one message only, in place of `sendExtras.modelContext` (your other extras still apply), and is frozen into it: a retry sends the same bytes. On React Native it also wins over `composerOptions.prepareModelContext`, which isn't called for that message. The person's typed draft stays in the box and your `sendExtras` aren't changed. As with any send that passes its own text, such as an interactive-answer pick, files and annotations already in the box go with the message (the annotations also stay in the box), and while an annotation in the box has no note yet, `send` returns `false` and sends nothing. `SessionConversation` and React Native's `NativeSessionScreen` provide the hook; a custom `MessageTimeline` wraps itself in `ConversationSendProvider` with its composer's `send`. The composer's own `send`, `sendToQueue`, `sendAlternate` and `steer` take the same options. A send without options is unchanged.
+
 `chromeProps`, `humanInputProps` and `approvalProps` customize stock status
 panels and decision presentation without replacing their action handlers.
 `timelineProps` accepts domain-aware `turnSummary`, a `renderAuthNeeded`
 connection action, and an `emptyState`; history, navigation and annotations
 stay stock.
 `realtimeVoiceProps` provides optional connected-account state and voice
-autostart handoff; live voice remains opt-in as before.
+autostart handoff; live voice remains opt-in. Set
+`realtimeVoiceProps={{ modelMenu: "settings-only" }}` when you want to keep
+language selection and call actions without showing model or provider names,
+including in status and error messages. Language selection is available when
+the selected voice supports it and applies when the user starts a call.
+`modelMenu: "context"` removes the caret beside the voice button; the same
+settings open on right-click or long-press, upward from the button.
+
+The send button is also the Stop control: while the agent works and the box is
+empty it shows Stop, typing brings Send back (Send queues the message), and
+Escape stops. Stop ends the current run without pausing the chat. `StopButton`
+is deprecated and renders nothing.
 
 ## A new conversation in your own layout
 
@@ -314,6 +355,20 @@ and `newChatFinishingUploads` in `labels`.
 ```
 
 `--og-color-link` colors text links in chat replies and across the components; they are always underlined too.
+
+### Tailwind v4 products
+
+If your product uses Tailwind v4, don't import `compiled.css`. Add the bridge to your own Tailwind entry CSS instead:
+
+```css
+@import "tailwindcss";
+@import "@opengeni/react/styles.css";
+@import "@opengeni/react/responsive.css";
+@import "@opengeni/react/app.css";
+@source "../node_modules/@opengeni/react/src";
+```
+
+`@source` is relative to that CSS file. `compiled.css` is a separate Tailwind build with the same utility names, so on your own markup inside the chat (a tool renderer, a custom message part, a link card) its copy of a utility such as `inline-flex` would beat your `hidden` or `content-[…]`. With the bridge, one Tailwind build orders your utilities and the components' together, and the `--og-*` variables work the same.
 
 Dark is the default. Add `data-og-theme="light"` for the light theme and `data-og-density="compact"` for narrow panels:
 

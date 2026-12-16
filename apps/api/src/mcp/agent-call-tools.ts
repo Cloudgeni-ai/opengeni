@@ -24,6 +24,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { currentAgentCall, finishAgentCall } from "../agent-calls";
 import { personLabel, requireMember } from "./notification-tools";
+import { ToolRefusal } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => {
   content: { type: "text"; text: string }[];
@@ -66,7 +67,7 @@ const REFUSALS: Record<AgentCallRefusal, (who: string) => string> = {
 function outcomeMessage(call: AgentCallRow, who: string): string {
   switch (call.state) {
     case "answered":
-      return `${who} answered. You are now on a voice call with them in this chat: the voice side opens by saying why you called, and what they ask for reaches you as new messages here. End this turn now.`;
+      return `${who} answered. The voice opens the call using your reason. Your reply can also be spoken. End this turn without repeating the introduction or reason. What they ask for reaches you as new messages here.`;
     case "declined":
       return `${who} declined the call. This chat can't call them again for ${AGENT_CALL_DECLINE_COOLDOWN_MINUTES} minutes.`;
     case "missed":
@@ -103,7 +104,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
       description: [
         "Phone the person who owns this session: their phone rings with the system's incoming-call screen, and if they answer you talk by voice in this chat.",
         "Only for something that cannot wait and needs them live: an outage or emergency, a decision blocking urgent work, or when they asked you to call. Everything else goes through notify_user.",
-        "reason: a few words shown on the ring screen and in the chat, saying why you call ('Production is down', 'Need a yes on the refund').",
+        "reason: briefly say what you need and what it is for, without assuming they can see the chat ('Sign in to check the renewal date'). It can appear on the lock screen, is shown in the chat and guides the spoken opening.",
         "It rings for up to 40 seconds and returns answered, declined or missed. Answered means they are on the line: end your turn, and the call carries on in this chat. A missed call leaves them a missed-call notice with your reason. Every call interrupts them, so before calling again weigh how urgent it is and whether they asked you to call.",
         "It only rings phones where the person turned agent calls on; otherwise you get placed: false with why. recipient (optional): call another member of this workspace instead, by person id, email or name, which works only if they let teammates' agents call them.",
       ].join(" "),
@@ -129,7 +130,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
         attempt().callerTurnId,
       );
       if (!owner) {
-        throw new Error(
+        throw new ToolRefusal(
           "This session works for no person (an API key or service started it), so there is nobody to call.",
         );
       }
@@ -201,7 +202,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
           callId: placed.call.id,
           outcome: "cancelled",
         });
-        throw new Error("The calling turn was replaced before the call rang.");
+        throw new ToolRefusal("The calling turn was replaced before the call rang.");
       }
       const signal = extra.signal;
       const deadline = Date.parse(placed.call.ringUntil);

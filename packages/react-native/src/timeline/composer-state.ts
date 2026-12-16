@@ -2,13 +2,13 @@ import type { OpenGeniText } from "@opengeni/react/messages";
 import { withAlpha } from "./colors";
 
 /** What the composer's single trailing control does right now. */
-export type ComposerTrailingMode = "send" | "pause" | "resume" | "call" | "idle";
+export type ComposerTrailingMode = "send" | "stop" | "pause" | "resume" | "call" | "idle";
 
 /**
  * Send wins whenever there is something to send (a message to a running agent
- * joins the queue); otherwise resume a paused workstream or pause a running
- * one; an otherwise empty composer offers a call when the host has one, and
- * else shows a quiet, disabled send.
+ * joins the queue); otherwise resume a workstream paused elsewhere or stop a
+ * running one (Pause for a host without Stop); an otherwise empty composer
+ * offers a call when the host has one, and else shows a quiet, disabled send.
  */
 export function composerTrailingMode(input: {
   value: string;
@@ -17,10 +17,12 @@ export function composerTrailingMode(input: {
   running?: boolean | undefined;
   canResume: boolean;
   canPause: boolean;
+  canStop?: boolean | undefined;
   canCall: boolean;
 }): ComposerTrailingMode {
   if (input.value.trim().length > 0 || input.canSend) return "send";
   if (input.paused && input.canResume) return "resume";
+  if (input.running && input.canStop) return "stop";
   if (input.running && input.canPause) return "pause";
   return input.canCall ? "call" : "idle";
 }

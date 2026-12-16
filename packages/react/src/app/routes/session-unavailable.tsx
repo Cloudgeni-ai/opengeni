@@ -16,10 +16,12 @@ import {
   resolveAuthorizedSessionWorkspace,
 } from "../lib/session-deep-link";
 import { workspaceSessionsPath } from "../lib/routes";
-import { usePage } from "../lib/navigation";
+import { usePage, usePageIsScoped } from "../lib/navigation";
 
 export function SessionUnavailableRoute(props: { workspaceId: string; sessionId: string }) {
   const page = usePage();
+  // A pane beside the page's chat never moves the whole window to its chat.
+  const besidePage = usePageIsScoped();
   const context = useAppContext();
   const [state, setState] = useState<"resolving" | "not-found" | "error" | "transient">(
     "resolving",
@@ -78,6 +80,10 @@ export function SessionUnavailableRoute(props: { workspaceId: string; sessionId:
       if (cancelled) return;
       if (resolution.status === "resolved") {
         transientStreakRef.current = null;
+        if (besidePage) {
+          setState("not-found");
+          return;
+        }
         page.assign(
           canonicalSessionDeepLinkTarget(
             resolution.workspaceId,
@@ -121,6 +127,7 @@ export function SessionUnavailableRoute(props: { workspaceId: string; sessionId:
     };
   }, [
     page,
+    besidePage,
     context.accessContext.workspaceGrants,
     context.client,
     sessionWorkspaceIds,

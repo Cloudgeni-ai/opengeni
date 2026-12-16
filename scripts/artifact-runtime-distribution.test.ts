@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalArtifactKernelBuildReceiptBytes } from "../packages/artifact-tool/kernel/bindings/package-receipt";
 import {
+  classifyRuntimeProducerJobs,
   publishArtifactRuntime,
+  RUNTIME_PRODUCER_JOB,
   runtimeDownloadAccept,
   runtimeSourceComparePath,
   validateRuntimeProducer,
@@ -177,6 +179,8 @@ async function fixture() {
     mutateAfterReads: number;
     immutable: boolean;
     listing: RuntimeSourceArtifact[];
+    jobs: { name: string; status: string; conclusion: string | null }[];
+    reads: string[];
   } = {
     tag: null,
     release: null,
@@ -184,15 +188,33 @@ async function fixture() {
     mutateAfterReads: Infinity,
     immutable: true,
     listing: targets.map((t) => t.artifact),
+    // A run that built the runtime lists the reusable workflow's own jobs.
+    jobs: [
+      { name: "Plan CI", status: "completed", conclusion: "success" },
+      ...RUNTIME_NATIVE_TARGETS.map((target) => ({
+        name: `${RUNTIME_PRODUCER_JOB} / Native smoke receipt (${target})`,
+        status: "completed",
+        conclusion: "success",
+      })),
+    ],
+    reads: [],
   };
   const assetBytes = new Map<number, Buffer>();
   const mutations: string[] = [];
   const read = async (path: string): Promise<any> => {
+    state.reads.push(path);
     if (path === "actions/runs/10") {
       state.runReads++;
       return {
         ...producer,
         run_attempt: state.runReads > state.mutateAfterReads ? 2 : producer.run_attempt,
+      };
+    }
+    if (path.startsWith("actions/runs/10/attempts/1/jobs?")) {
+      const page = Number(new URL(path, "https://api.github.invalid/").searchParams.get("page"));
+      return {
+        total_count: state.jobs.length,
+        jobs: structuredClone(state.jobs.slice((page - 1) * 100, page * 100)),
       };
     }
     if (path.startsWith("compare/")) {
@@ -376,6 +398,79 @@ test("rejects archive corruption, missing or duplicate target before any publica
     await expect(publishArtifactRuntime(f.options)).rejects.toThrow();
     expect(f.mutations).toHaveLength(0);
   }
+});
+
+test("a CI run that deliberately skipped the runtime build is a clean no-op", async () => {
+  // A non-head commit of a multi-commit batch landing: CI succeeds, the
+  // runtime call is skipped and the run's only artifact is its batch receipt.
+  const f = await fixture();
+  f.state.jobs = [
+    { name: "Plan CI", status: "completed", conclusion: "success" },
+    { name: RUNTIME_PRODUCER_JOB, status: "completed", conclusion: "skipped" },
+  ];
+  f.state.listing = [];
+  expect(await publishArtifactRuntime(f.options)).toEqual({ skipped: "runtime_not_built" });
+  expect(f.mutations).toEqual([]);
+  expect(f.state.reads.some((path) => path.includes("/artifacts?"))).toBe(false);
+  expect(f.state.reads.some((path) => path.startsWith("releases/"))).toBe(false);
+});
+
+test("a CI run that built the runtime but lacks its artifacts fails and names them", async () => {
+  const f = await fixture();
+  const [first, second] = RUNTIME_NATIVE_TARGETS;
+  f.state.listing = f.state.listing.filter(
+    (artifact) =>
+      artifact.name !== runtimeArtifactName(sourceSha, first!) &&
+      artifact.name !== runtimeArtifactName(sourceSha, second!),
+  );
+  f.state.listing.push(structuredClone(f.state.listing[0]!));
+  const failure = publishArtifactRuntime(f.options);
+  await expect(failure).rejects.toThrow(
+    `missing ${runtimeArtifactName(sourceSha, first!)}, ${runtimeArtifactName(sourceSha, second!)}`,
+  );
+  await expect(failure).rejects.toThrow(`duplicated ${f.state.listing[0]!.name} (2 copies)`);
+  await expect(failure).rejects.toThrow("built the runtime");
+  expect(f.mutations).toEqual([]);
+});
+
+test("the runtime build is never assumed skipped from missing artifacts alone", async () => {
+  for (const jobs of [
+    // No producer job at all: unknown, not a skip.
+    [{ name: "Plan CI", status: "completed", conclusion: "success" }],
+    // The call itself failed, was cancelled, or is mixed with its own jobs.
+    [{ name: RUNTIME_PRODUCER_JOB, status: "completed", conclusion: "failure" }],
+    [{ name: RUNTIME_PRODUCER_JOB, status: "completed", conclusion: "cancelled" }],
+    [
+      { name: RUNTIME_PRODUCER_JOB, status: "completed", conclusion: "skipped" },
+      {
+        name: `${RUNTIME_PRODUCER_JOB} / WASM smoke receipt`,
+        status: "completed",
+        conclusion: "success",
+      },
+    ],
+  ]) {
+    const f = await fixture();
+    f.state.jobs = jobs;
+    f.state.listing = [];
+    await expect(publishArtifactRuntime(f.options)).rejects.toThrow(RUNTIME_PRODUCER_JOB);
+    expect(f.mutations).toEqual([]);
+  }
+});
+
+test("the producer's jobs are read across every page of its attempt", async () => {
+  const f = await fixture();
+  f.state.jobs = [
+    ...Array.from({ length: 150 }, (_, index) => ({
+      name: `Unit tests (shard ${index})`,
+      status: "completed",
+      conclusion: "success",
+    })),
+    { name: RUNTIME_PRODUCER_JOB, status: "completed", conclusion: "skipped" },
+  ];
+  expect(await publishArtifactRuntime(f.options)).toEqual({ skipped: "runtime_not_built" });
+  expect(f.state.reads.filter((path) => path.includes("/jobs?"))).toHaveLength(2);
+  // The first page alone has no producer job and would not decide anything.
+  expect(() => classifyRuntimeProducerJobs(f.state.jobs.slice(0, 100))).toThrow("unknown");
 });
 
 test("run changes fail before mutation or keep uploaded bytes unpublished", async () => {

@@ -21,6 +21,7 @@ import type {
   ExternalVaultProviderFactories,
   OnePasswordVaultProviderFactory,
 } from "@opengeni/core";
+import type { BackgroundCommandCredentialsState } from "../background-command-credentials-contract";
 
 // Signal (start-if-needed) a session's Temporal workflow so a queued turn it
 // cannot otherwise observe gets claimed. Used to wake a PARENT session's
@@ -48,6 +49,14 @@ export type SignalCodexCapacityWorkflow = (input: {
   workflowId: string;
   wakeRevision: number;
 }) => Promise<void>;
+
+/**
+ * Start the renewal that keeps an attempt's cloud identity files for the
+ * session's background commands still running after its turn.
+ */
+export type StartBackgroundCommandCredentialRenewal = (
+  state: BackgroundCommandCredentialsState,
+) => Promise<"started" | "already_running">;
 
 /** Start the versioned, per-box sandbox reaper from the history-stable legacy
  * activity. The legacy Schedule workflow must keep its exact historical
@@ -137,6 +146,8 @@ export type SharedActivityServices = {
   startSessionTitleWorkflow?: StartSessionTitleWorkflow | null;
   startRecordingWorkflow?: StartRecordingWorkflow | null;
   startRigProviderImageRefresh?: StartRigProviderImageRefresh | null;
+  /** Hosts without it remove run credentials when the turn ends, as before. */
+  startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal | null;
   // §7.5 P3 — host-entitlements port, the WORKER half of the same seam the API
   // edge exposes on `AppDependencies`. When set, `ensureRunAllowed` (turn-entry
   // AND the mid-stream budget valve) delegates the funding decision to
@@ -207,7 +218,7 @@ export type ActivityServices = ControlActivityServices &
 
 export type CodexCapacityWaitRef = {
   /** Absent only for Temporal histories written before provider-tagged waits. */
-  provider?: "codex" | "xai" | "claude" | "api_key";
+  provider?: "codex" | "xai" | "claude" | "antigravity" | "api_key";
   waiterId: string;
   generation: number;
   nextCheckAt: string;
@@ -544,6 +555,7 @@ export type DispatchScheduledTaskRunInput = {
 } & (
   | {
       triggerType: Extract<ScheduledTaskTriggerType, "scheduled">;
+      clockRevision?: number;
       agentRunUsageIdempotencyKey?: never;
       initiator?: never;
       credentialRestriction?: never;
@@ -590,6 +602,7 @@ export type DispatchScheduledTaskRunResult =
         | "scheduled_task_paused"
         /** A clock fire merged into a catch-up run or into the same local time's fire. */
         | "scheduled_fire_merged"
+        | "scheduled_fire_obsolete"
         | "scheduled_authority_exhausted"
         | "scheduled_run_terminal"
         | "scheduled_execution_unrepresentable"

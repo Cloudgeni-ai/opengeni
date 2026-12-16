@@ -25,7 +25,6 @@ import {
   createDb,
   createScheduledTask,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   importArchivedSession,
   SUBSCRIPTION_PROVIDER_CUTOVER_MIGRATIONS,
@@ -33,6 +32,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import {
   rawRows,
   withRestoredSessionActivityRlsContext,
@@ -307,7 +307,7 @@ async function acceptedTurn(sessionId: string, subjectId: string | null): Promis
     ? { subjectId }
     : { subjectId: CORE_SUBJECT, initiatingHumanSubjectId: null };
   const turn = await withSessionRlsActorContext(actor, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org!.accountId,
       workspaceId: org!.personalWorkspaceId,
       sessionId,

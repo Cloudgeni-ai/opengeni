@@ -677,7 +677,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
         (routine) =>
           routine.name === "site_session_cancellation_capability_active(uuid, uuid, uuid, uuid)",
       )?.configuration,
-    ).toContain("search_path=pg_catalog");
+    ).toContain("search_path=pg_catalog, pg_temp");
     const retired = new Set<string>(Object.values(RETIRING_FEATURE_TABLES).flat());
     const present = new Set(posture.tables.map((table) => table.name));
     // Only explicitly retiring objects may be absent. Compare exact names,
@@ -1271,6 +1271,45 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
         )
       `);
     });
+  });
+
+  test("migrate-then-provision lets the runtime manage a workspace's own members", async () => {
+    if (!available) return;
+    expect(appRoleExistedBeforeMigration).toBe(false);
+
+    // The Who has access page checks who can be added and changes roles
+    // through these; without EXECUTE every change there is refused (42501).
+    const routines = await admin<
+      Array<{ name: string; appExecute: boolean; publicExecute: boolean }>
+    >`
+      SELECT
+        procedure.proname AS name,
+        has_function_privilege('opengeni_app', procedure.oid, 'EXECUTE') AS "appExecute",
+        exists (
+          SELECT 1
+          FROM aclexplode(coalesce(procedure.proacl, acldefault('f', procedure.proowner))) acl
+          WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+        ) AS "publicExecute"
+      FROM pg_proc procedure
+      JOIN pg_namespace namespace ON namespace.oid = procedure.pronamespace
+      WHERE namespace.nspname = ${SCHEMA}
+        AND procedure.proname IN (
+          'assert_workspace_member_management_candidate',
+          'list_workspace_member_management_candidates'
+        )
+      ORDER BY procedure.proname`;
+    expect([...routines]).toEqual([
+      {
+        name: "assert_workspace_member_management_candidate",
+        appExecute: true,
+        publicExecute: false,
+      },
+      {
+        name: "list_workspace_member_management_candidates",
+        appExecute: true,
+        publicExecute: false,
+      },
+    ]);
   });
 
   test("migrate-then-provision grants only the Company Brain preference proposal capability", async () => {

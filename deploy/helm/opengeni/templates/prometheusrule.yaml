@@ -23,7 +23,6 @@
 {{- $scrapeInterval := ((.Values.observability).serviceMonitor).interval | default "30s" }}
 {{- $reaperPeriodMs := int (default "30000" (index .Values.config "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS")) }}
 {{- $fullName := include "opengeni.fullname" . }}
-{{- $opensandboxEnabled := eq (default "none" (index .Values.config "OPENGENI_SANDBOX_BACKEND")) "opensandbox" }}
 {{- $modalEnabled := eq (default "none" (index .Values.config "OPENGENI_SANDBOX_BACKEND")) "modal" }}
 {{- if le $inventoryFreshnessSeconds 0 }}
 {{- fail "observability.prometheusRule.inventoryFreshnessSeconds must be positive" }}
@@ -243,36 +242,6 @@ spec:
               (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="modal_provider"} < {{ $inventoryFreshnessSeconds }})
             )
         {{- end }}
-        {{- if $opensandboxEnabled }}
-        - record: opengeni:opensandbox_batchsandboxes:fresh_max
-          expr: |
-            max by (phase) (
-              opengeni_opensandbox_batchsandboxes{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-              and on (job, instance)
-              (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"} < {{ $inventoryFreshnessSeconds }})
-            )
-        - record: opengeni:opensandbox_workload_pods:fresh_max
-          expr: |
-            max by (condition) (
-              opengeni_opensandbox_workload_pods{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-              and on (job, instance)
-              (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"} < {{ $inventoryFreshnessSeconds }})
-            )
-        - record: opengeni:opensandbox_cleanup_stuck:fresh_max
-          expr: |
-            max(
-              opengeni_opensandbox_cleanup_stuck{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-              and on (job, instance)
-              (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"} < {{ $inventoryFreshnessSeconds }})
-            )
-        - record: opengeni:opensandbox_expiration_overdue:fresh_max
-          expr: |
-            max(
-              opengeni_opensandbox_expiration_overdue{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
-              and on (job, instance)
-              (time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"} < {{ $inventoryFreshnessSeconds }})
-            )
-        {{- end }}
         # Node-relative protection cannot rely on a container memory limit: the
         # single-node profile intentionally leaves the resource-based turn worker
         # unbounded so Temporal can tune concurrency against real headroom. These
@@ -378,13 +347,13 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: 'A session has been stuck in recovery with nothing running for more than 10 minutes past its recovery due time.'
-            description: A recovery is due at its closed attempt plus the backoff its turn.recovery.requested event recorded (provider Retry-After or connectivity pacing); opengeni_session_recovery_scheduled counts sessions still legitimately inside that backoff and never fires this alert. Inspect the bounded state label. quiescence_missing (due at the attempt close) requires exact Temporal activity-loss and writer-settlement proof; projection_stale is safe to replay through the exact idempotent quiescence receipt transaction. A session paused by its own, an ancestor, or its workspace control is not counted as projection_stale until it is resumed.
-            headline: 'A session stuck in recovery with nothing running'
+            summary: 'A session has no active turn attempt more than 10 minutes past its recovery due time.'
+            description: 'opengeni_session_recovery_scheduled counts sessions still in timed backoff, not workflow wakes. A quiescence_missing attempt is due at close. For projection_stale, the attempt has quiesced and the recorded backoff has expired, but a sandbox rotation may still block the next attempt.'
+            headline: 'Session recovery overdue: {{ "{{ $labels.state }}" }}'
             value: '{{ "{{ $value | humanizeDuration }}" }} past its recovery due time'
-            user_impact: 'The affected user sees a session that stays in a recovering state and never continues; their work is saved but stalled.'
-            next_step: 'Escalate to an engineer: check the recovery state in Grafana (projection_stale can be replayed safely; quiescence_missing needs Temporal activity-loss proof first).'
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+            user_impact: 'The turn has not resumed. A workspace save may still be pending.'
+            next_step: 'For projection_stale, check the recovery reason, sandbox rotation and last checkpoint before any repair. For quiescence_missing, verify Temporal activity loss and writer settlement first.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#overdue-session-recovery
         - alert: OpenGeniSessionRecoveryMonitorStale
           expr: |
             absent(opengeni_session_recovery_monitor_fresh{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="worker-control"}) == 1
@@ -400,21 +369,144 @@ spec:
             headline: 'Session-recovery monitor not reporting'
             user_impact: 'No user-visible impact by itself; we just cannot see stuck sessions until it recovers.'
             next_step: 'Check that the worker-control pods are running and being scraped; restore the monitor before trusting session-recovery alerts.'
+        # The Postgres orchestrator's stuck-work checker
+        # (docs/postgres-orchestrator.md, "Stuck work"). Its series exist only
+        # where the Postgres engine runs, so a default (Temporal) release has
+        # nothing for these to match. Every case is a bug in the normal path:
+        # the checker's log line carries the ids.
+        - alert: OpenGeniOrchestratorStuckWorkRepaired
+          # Any repair in the last 15 minutes. Items the checker could not
+          # repair (action none) page through the persistent alert below.
+          expr: |
+            sum by (kind, action) (
+              increase(opengeni_orchestrator_stuck_work_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},action!="none"}[15m])
+            ) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The Postgres orchestrator found {{ "{{ $labels.kind }}" }} work that had stopped progressing and repaired it ({{ "{{ $labels.action }}" }}).'
+            headline: 'Stuck orchestrator work repaired: {{ "{{ $labels.kind }}" }}'
+            value: '{{ "{{ printf `%.0f` $value }}" }} in 15 minutes'
+            user_impact: 'The affected sessions, schedules or background jobs were delayed by at least the kind''s grace period, then continued.'
+            next_step: 'Find the worker log lines "Postgres orchestrator stuck work: kind=..." for the ids and fix the normal path that missed them.'
+            description: The checker found work past its grace period that no loop, tick or lane had moved, and repaired it through the engine's normal fenced path (a wake, a lease release, a lost-turn sweep, a schedule nudge, a lane wake or a pg-boss supervise pass). Nothing ran twice; the delay is the cost.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#stuck-work
+        - alert: OpenGeniOrchestratorStuckWorkPersistent
+          # Items still stuck one check interval after their grace period at
+          # three checks in a row: the repair did not clear them, or there is
+          # no local repair (a turn-lane job, a schedule without a tick).
+          expr: |
+            max by (kind) (
+              opengeni_orchestrator_stuck_work_persistent{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 0
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Postgres orchestrator work of kind {{ "{{ $labels.kind }}" }} has stayed stuck across several stuck-work checks.'
+            headline: 'Orchestrator work stays stuck: {{ "{{ $labels.kind }}" }}'
+            value: '{{ "{{ printf `%.0f` $value }}" }} items still stuck'
+            user_impact: 'Some users'' sessions, schedules or background jobs are not progressing and will not recover on their own.'
+            next_step: 'Follow the runbook for this kind: the checker''s log lines give the ids, action and reason (no_local_repair, awaiting_health, repair_failed).'
+            description: Stuck work the checker could not move. no_local_repair means the process that would repair it (a turn worker, a tick) is missing; awaiting_health means the checker's database access has not been healthy for a full lease yet; repair_failed means its repair ran and the item is still stuck.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#stuck-work
+        - alert: OpenGeniOrchestratorStuckCheckStale
+          expr: |
+            time() - max by (scope) (
+              opengeni_orchestrator_stuck_check_last_success_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 300
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'No Postgres orchestrator worker has completed a stuck-work check for {{ "{{ $labels.scope }}" }} in over 5 minutes.'
+            headline: 'Orchestrator stuck-work checker not reporting'
+            value: 'last check {{ "{{ $value | humanizeDuration }}" }} ago'
+            user_impact: 'No user-visible impact by itself; stuck sessions, schedules or jobs would not be repaired or alerted on until it recovers.'
+            next_step: 'Check the control workers'' logs for "stuck-work check failed" and their database access.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#stuck-work
+        # Gaps the stuck-work checker cannot see because no control worker
+        # runs the engine (it runs the checker too); each reported by a
+        # process that does run (the API's liveness watch, every activated
+        # process). Series exist only where the Postgres engine is active.
+        - alert: OpenGeniOrchestratorOverdueWork
+          # Only while no stuck-work checker of schedules and jobs reports:
+          # with one running, its persistent alert pages for the same items.
+          expr: |
+            max by (kind) (
+              opengeni_orchestrator_postgres_overdue_work{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 0
+            unless on () (time() - max(opengeni_orchestrator_stuck_check_last_success_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},scope="schedules+jobs"}) < 300)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Postgres-owned {{ "{{ $labels.kind }}" }} are more than five minutes late and no stuck-work checker is running.'
+            headline: 'Postgres orchestrator work overdue: {{ "{{ $labels.kind }}" }}'
+            value: '{{ "{{ printf `%.0f` $value }}" }} overdue'
+            user_impact: 'Scheduled tasks or background jobs in workspaces on the Postgres engine are not starting.'
+            next_step: 'Check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto and are ready.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#5-operations
+        - alert: OpenGeniOrchestratorCoordinatorMissing
+          expr: |
+            max by (task_queue) (
+              opengeni_orchestrator_unattended_due_sessions{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Sessions on the Postgres engine have been due for over a minute and no control worker runs the engine.'
+            headline: 'No Postgres session coordinator running'
+            value: '{{ "{{ printf `%.0f` $value }}" }} sessions waiting'
+            user_impact: 'Messages to sessions in workspaces on the Postgres engine are accepted but no turn starts.'
+            next_step: 'Check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto and are ready.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#5-operations
+        - alert: OpenGeniOrchestratorEngineNotRunning
+          # The engine retries its start on every 30 s check.
+          expr: |
+            max by (pod) (
+              opengeni_orchestrator_engine_not_running{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Workspaces are listed for the Postgres engine (or the cutover marker exists) but the engine has not started in pod {{ "{{ $labels.pod }}" }}.'
+            headline: 'Postgres orchestrator engine not running'
+            user_impact: 'Workspace moves to Postgres wait; sessions of listed workspaces keep running on Temporal or on other pods.'
+            next_step: 'Read the pod''s "Postgres orchestrator could not start" warnings; usually a database grant or Temporal connection. A pod that logs "OPENGENI_ORCHESTRATOR_DRAIN=false but" never runs the engine: set it to auto.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#31-per-workspace-selection
+        - alert: OpenGeniOrchestratorListenDisconnected
+          expr: |
+            max by (pod) (
+              opengeni_orchestrator_listen_connected{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The Postgres orchestrator''s LISTEN connection in pod {{ "{{ $labels.pod }}" }} has been down for 10 minutes.'
+            headline: 'Postgres orchestrator LISTEN disconnected'
+            user_impact: 'Turns on the Postgres engine start a few seconds later (wake-ups wait for the polls); nothing is lost.'
+            next_step: 'Check the pod''s database connectivity and whether its connection goes through a transaction pooler, which cannot LISTEN.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#5-operations
         # Readiness stays up when only a required runtime EXECUTE grant is
-        # missing (an unsafe posture still fails readiness), so this alert is
-        # what makes the broken feature visible.
+        # missing, or the runtime role or PUBLIC can execute an owner trigger
+        # function (an unsafe posture still fails readiness), so this alert is
+        # what makes the broken feature or restored grant visible.
         - alert: OpenGeniRuntimeDatabaseGrantMissing
           expr: max by (component) (opengeni_runtime_database_degraded_findings{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
           for: 10m
           labels:
             severity: warning
           annotations:
-            summary: 'The runtime database role is missing an EXECUTE grant that this release needs; pods stay ready, but the features behind those routines fail.'
-            headline: 'Runtime database grant missing'
+            summary: 'The runtime database role is missing an EXECUTE grant that this release needs, or holds one on an owner trigger function; pods stay ready.'
+            headline: 'Runtime database grants differ from this release'
             value: '{{ "{{ printf `%.0f` $value }}" }} finding(s)'
-            user_impact: 'Features that call the affected database routines fail with a permission error; everything else keeps working.'
-            next_step: 'Read the "Runtime database posture is degraded" warning for the routine names, then apply the migration or grant that provides them.'
-            description: Startup and readiness report a missing required runtime EXECUTE grant as degraded instead of failing. The strict posture check in the migration job and the compatibility workflow still rejects it.
+            user_impact: 'A missing grant makes the features that call the affected routines fail with a permission error; an extra trigger function grant has no user impact. Everything else keeps working.'
+            next_step: 'Read the "Runtime database posture is degraded" warning for the routine names, then apply the migration or grant that provides them, or rerun role provisioning to revoke a trigger function grant.'
+            description: Startup and readiness report a missing required runtime EXECUTE grant, or runtime or PUBLIC EXECUTE on an owner trigger function, as degraded instead of failing. The strict posture check in the migration job and the compatibility workflow still rejects it.
         # Runnable prompts, not prompts held behind a running turn, a Pause,
         # a capacity wait or a required human action. Time queued behind an
         # active turn in the same chat is normal serialization and never pages.
@@ -713,6 +805,24 @@ spec:
             next_step: 'Check the provider''s status page; usually self-heals when the provider recovers; if it lasts over 30 min, switch the default model or contact the provider.'
             description: The provider request boundary is failing independently of sandbox and tool preparation. Correlate provider terminal phases and first-byte availability before retrying or rerouting work.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # The first scrape may already contain the only hit. Keep that sample
+        # across pod replacement, and expire it by event time, not scrape time.
+        - alert: OpenGeniToolCatalogLimitReached
+          expr: |
+            time() - max by (reason, outcome) (
+              max_over_time(opengeni_tool_catalog_limit_last_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])
+            ) < 600
+          for: 0s
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A tool catalog was {{ "{{ $labels.outcome }}" }} because it exceeded a limit.'
+            headline: 'Tool catalog {{ "{{ $labels.outcome }}" }}: {{ "{{ $labels.reason }}" }}'
+            value: 'Last hit {{ "{{ $value | humanizeDuration }}" }} ago'
+            user_impact: 'Agents may lack tools even when the integration is connected. A permissions screen may be unable to load the list.'
+            next_step: 'Check the API and worker metrics by reason and the tool_catalog_degraded logs. Compare response pages, schema sizes and counts across integrations.'
+            description: A single trim or refusal in the last ten minutes is enough. Reduce redundant definitions or page oversized responses. Confirm the expected tools are present in a fresh catalog.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniMcpStrictConnectFailed
           expr: |
             sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="strict",outcome=~"failed|refused_by_policy|auth_needed"}[5m])) > 0
@@ -829,7 +939,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} of tool calls failed (10 min)'
             user_impact: 'Agents hit errors when using tools, so tasks take longer or fail.'
             next_step: 'Split by outcome in Grafana: auth_needed means users must reconnect; timeouts or transport errors point at a tool server outage.'
-            description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused because of the caller's own arguments (outcome rejected, the agent's mistake rather than a tool failure) remain visible in Grafana but do not page operators.
+            description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused as designed because of the caller's arguments or the current state (outcome rejected, not a tool failure) remain visible in Grafana but do not page operators.
         - alert: OpenGeniMcpToolOutcomeUncertain
           expr: |
             sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome="outcome_uncertain"}[5m])) > 0
@@ -1244,156 +1354,6 @@ spec:
             user_impact: 'New Free and plan-less users may be refused a sandbox until the warm count falls; paid organizations are unaffected.'
             next_step: 'Check which accounts hold the warm boxes (opengeni_sandbox_fleet_warm_boxes); pressure releases on its own below pressureReleaseWarmBoxes.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#unpaid-fleet-limits
-        {{- if $opensandboxEnabled }}
-        - alert: OpenGeniOpenSandboxApiThrottled
-          expr: |
-            sum(increase(opengeni_sandbox_provider_api_throttles_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},backend="opensandbox"}[10m])) > 0
-            or
-            sum(increase(rest_client_requests_total{namespace="opensandbox-system",code="429"}[10m])) > 0
-          for: 1m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'OpenSandbox API requests are being rate-limited (HTTP 429).'
-            headline: 'OpenSandbox API rate-limiting us'
-            value: '{{ "{{ printf `%.0f` $value }}" }} throttled request(s) (10 min)'
-            user_impact: 'Sandbox starts may be slower while requests are throttled.'
-            next_step: 'Check OpenSandbox server and Kubernetes API capacity before load increases.'
-            description: Opengeni received an HTTP 429 while creating or renewing an OpenSandbox sandbox. Inspect server and Kubernetes API capacity before retry pressure grows.
-        - alert: OpenGeniOpenSandboxTtlRenewalFailed
-          expr: sum(increase(opengeni_sandbox_ttl_renewals_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},backend="opensandbox",outcome="failed"}[10m])) > 0
-          for: 1m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'A running OpenSandbox sandbox could not extend its lifetime.'
-            headline: 'OpenSandbox sandbox lifetime renewal failed'
-            value: '{{ "{{ printf `%.0f` $value }}" }} failed renewal(s) (10 min)'
-            user_impact: 'A running sandbox may be shut down early by the provider, interrupting that user''s work.'
-            next_step: 'Find the sandbox in the worker logs and check OpenSandbox health before its expiry passes.'
-            description: An exact live OpenSandbox instance could not refresh its provider expiry. Correlate the worker log by workspace, sandbox group, lease epoch, attempt, and opaque sandbox ID before the provider TTL elapses.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxPoolDepleted
-          expr: |
-            (
-              opensandbox_pool_status_available{namespace="opensandbox"}
-              < opensandbox_pool_spec_buffer_min{namespace="opensandbox"}
-            )
-            or
-            (
-              opensandbox_pool_status_available{namespace="opensandbox"} == 0
-              and opensandbox_pool_status_allocated{namespace="opensandbox"} >= opensandbox_pool_spec_pool_max{namespace="opensandbox"}
-              and opensandbox_pool_spec_pool_max{namespace="opensandbox"} > 0
-            )
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'An OpenSandbox pool has no spare warm sandboxes left.'
-            headline: 'OpenSandbox warm pool empty'
-            value: '{{ "{{ printf `%.0f` $value }}" }} warm sandbox(es) available'
-            user_impact: 'New sandboxes start slower because no pre-warmed ones are ready.'
-            next_step: 'Check node capacity and the pool''s limits; raise the pool size if the demand is real.'
-            description: Available Pool Pods are below the configured warm buffer or the Pool is fully allocated at PoolMax.
-        - alert: OpenGeniOpenSandboxInventoryStale
-          expr: |
-            min(
-              time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"}
-            ) > {{ $inventoryFreshnessSeconds }}
-            or absent(opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="opensandbox_kubernetes"})
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'OpenSandbox workload inventory has stopped updating.'
-            headline: 'OpenSandbox inventory not updating'
-            user_impact: 'No direct user impact, but OpenSandbox health alerts are blind until it recovers.'
-            next_step: 'Check worker-control health and its access to the Kubernetes API.'
-            description: No control replica has completed a fresh bounded Kubernetes projection. Workload threshold alerts intentionally fail closed until the list-only inventory refresh recovers.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxPodPending
-          expr: opengeni:opensandbox_workload_pods:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},condition="pending"} > 0
-          for: 10m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'An OpenSandbox sandbox pod has been waiting to be scheduled for 10 minutes.'
-            headline: 'OpenSandbox sandbox stuck waiting to start'
-            value: '{{ "{{ printf `%.0f` $value }}" }} pod(s) pending'
-            user_impact: 'Some users'' sandboxes are not starting, so their agents wait.'
-            next_step: 'Check the pod''s scheduling events, node capacity and image pulls.'
-            description: Inspect the matching BatchSandbox, scheduler reason, image state, node-pool capacity, Pod/IP limits, and resource requests.
-        - alert: OpenGeniOpenSandboxImagePullFailed
-          expr: opengeni:opensandbox_workload_pods:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},condition="image_pull"} > 0
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'An OpenSandbox sandbox cannot download its container image.'
-            headline: 'OpenSandbox cannot download its sandbox image'
-            value: '{{ "{{ printf `%.0f` $value }}" }} pod(s) failing to pull'
-            user_impact: 'New sandboxes fail to start.'
-            next_step: 'Check registry access, that the pinned image digest exists, and pull credentials.'
-            description: Inspect registry reachability, digest existence, pull credentials, and node cache state without logging credential material.
-        - alert: OpenGeniOpenSandboxControllerError
-          expr: |
-            sum(increase(controller_runtime_reconcile_errors_total{namespace="opensandbox-system"}[10m])) > 0
-            or
-            absent(kube_pod_status_ready{namespace="opensandbox-system",pod=~"opensandbox-controller-manager-.*",condition="true"}) == 1
-            or
-            sum(kube_pod_status_ready{namespace="opensandbox-system",pod=~"opensandbox-controller-manager-.*",condition="true"} == 1) < 1
-            or
-            sum(increase(kube_pod_container_status_restarts_total{namespace="opensandbox-system",pod=~"opensandbox-controller-manager-.*",container="manager"}[10m])) > 0
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'The OpenSandbox controller is unavailable or repeatedly failing.'
-            headline: 'OpenSandbox controller failing'
-            user_impact: 'Sandboxes may not be created or cleaned up.'
-            next_step: 'Check the controller pod''s readiness, restarts and logs in opensandbox-system.'
-            description: The pinned controller metrics endpoint reports reconcile errors; Kubernetes readiness and restart truth remain independent backstops.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxCapacityExhausted
-          expr: opengeni:opensandbox_workload_pods:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},condition="unschedulable"} > 0
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'OpenSandbox sandboxes cannot be scheduled because the cluster is out of capacity.'
-            headline: 'Cluster out of room for sandboxes'
-            value: '{{ "{{ printf `%.0f` $value }}" }} pod(s) unschedulable'
-            user_impact: 'New sandboxes cannot start, so agents that need one are stuck.'
-            next_step: 'Add node capacity or check quotas, taints and node-pool maximums.'
-            description: Inspect node-pool maximums, Pod/IP ceilings, quota, CPU, memory, ephemeral storage, taints, and selectors before increasing create concurrency.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxCleanupStuck
-          expr: opengeni:opensandbox_cleanup_stuck:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} > 0
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'An OpenSandbox sandbox is stuck deleting.'
-            headline: 'OpenSandbox sandbox stuck deleting'
-            value: '{{ "{{ printf `%.0f` $value }}" }} stuck'
-            user_impact: 'No user impact; leftover resources keep costing money.'
-            next_step: 'Identify the exact resource in Kubernetes before touching any finalizer.'
-            description: At least one BatchSandbox has remained deleting with finalizers past the cleanup threshold. Use Kubernetes inventory to identify the exact resource before any manual finalizer action.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        - alert: OpenGeniOpenSandboxExpirationOverdue
-          expr: opengeni:opensandbox_expiration_overdue:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} > 0
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'An OpenSandbox sandbox is still present after its provider expiry.'
-            headline: 'OpenSandbox sandbox outlived its expiry'
-            value: '{{ "{{ printf `%.0f` $value }}" }} overdue'
-            user_impact: 'No user impact; it keeps consuming capacity and money.'
-            next_step: 'Check controller health and the resource''s finalizers and owner.'
-            description: The bounded inventory reports at least one BatchSandbox beyond the 180-second provider TTL cleanup bound. Verify controller health, finalizers, and exact resource ownership in Kubernetes.
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
-        {{- end }}
         - alert: OpenGeniAccountDeletionBlocked
           expr: |
             max by (state) (opengeni_account_deletion_requests{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state=~"terminal|overdue|stalled"}) > 0
@@ -1436,6 +1396,18 @@ spec:
             value: '{{ "{{ printf `%.0f` $value }}" }} terminated (30 min)'
             user_impact: 'No user impact; sandboxes were leaking and have been cleaned up.'
             next_step: 'No action if rare; if it keeps firing, investigate why sandboxes lose their lease.'
+        - alert: OpenGeniSandboxOrphanSweepAnswerTooLarge
+          # The last failure's time, not a counter: a counter's first sample on
+          # a fresh or restarted worker is already 1, which increase() misses.
+          expr: time() - max(max_over_time(opengeni_sandbox_orphan_sweep_last_failure_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},reason="response_too_large"}[30m])) < 1800
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The compute sandbox list is larger than the worker will read, so the orphan sweep is not running.'
+            headline: 'Compute orphan sweep stopped: sandbox list too large'
+            value: 'last failed {{ "{{ $value | humanizeDuration }}" }} ago'
+            user_impact: 'No immediate user impact; abandoned compute sandboxes are not being cleaned up and keep costing money.'
+            next_step: 'Reduce the number of compute sandboxes or page the compute control sandbox list.'
         - alert: OpenGeniSandboxRotationOverdue
           expr: opengeni:sandbox_rotation_backlog:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},kind="overdue"} > 0
           for: 10m
@@ -1570,8 +1542,37 @@ spec:
             headline: 'Old sandbox checkpoint cannot be deleted'
             value: '{{ "{{ printf `%.0f` $value }}" }} checkpoint(s) stuck'
             user_impact: 'No user impact; leftover checkpoints cost storage.'
-            next_step: 'Often expected after credential rotation; check the artifact binding and deletion error, and never delete it with other credentials.'
-            description: A provider-bound checkpoint deletion has failed for 15m. Credential/workspace rotation is a common intentional fence; inspect the artifact binding and deletion error instead of deleting under ambient credentials.
+            next_step: 'Check the artifact binding and deletion error, and never delete it with other credentials.'
+            description: A provider-bound checkpoint deletion has failed for 15m. A checkpoint whose binding this deployment's credential does not own stops retrying after 5 refusals in a row (state delete_fenced, see OpenGeniSandboxCheckpointDeletionFenced) and is resolved by the owner-only resolve_fenced_sandbox_checkpoint_artifacts_v1 (docs/compute-backend.md); anything still failing here is another error. Inspect the binding and deletion error instead of deleting under ambient credentials.
+        - alert: OpenGeniSandboxCheckpointDeletionFenced
+          # Informational: fenced checkpoints are expected after a deliberate
+          # credential or environment move. It shows for an hour after their
+          # number first appears (a release before 1934 reports no series, so
+          # the migration's backfill shows up as a first sample; a gap in the
+          # inventory counts only if the whole hour before had no sample) or
+          # grows, and then resolves on its own; it never notifies.
+          expr: |
+            (
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"} > 0
+              unless
+              max_over_time(opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"}[1h] offset 1h)
+            )
+            or
+            (
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"}
+              >
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"} offset 1h
+            )
+          labels:
+            severity: info
+          annotations:
+            summary: 'Old sandbox checkpoints were made under a Modal binding this deployment no longer owns, so GC stopped trying to delete them.'
+            headline: 'Old sandbox checkpoints left for their owner'
+            value: '{{ "{{ printf `%.0f` $value }}" }} checkpoint(s) fenced'
+            user_impact: 'No user impact; leftover checkpoints cost storage in the Modal environment that owns them.'
+            next_step: 'If the credential move was not intended, fix it and requeue them; otherwise delete them with the owning credential and record it.'
+            description: Checkpoint GC refused 5 times in a row to delete these checkpoints because their Modal binding (workspace and environment) differs from this deployment's credential, so they are delete_fenced. List them with the owner-only list_fenced_sandbox_checkpoint_artifacts_v1 and resolve them with resolve_fenced_sandbox_checkpoint_artifacts_v1, requeue if this deployment owns the binding again, or reserve them, delete their objects with the owning credential and record deleted. Never delete them with another credential.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/compute-backend.md
         - alert: OpenGeniRetainedProcessTerminalOwnerBacklog
           expr: sum(opengeni:retained_processes_terminal_owner_backlog:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
           for: 15m
@@ -1686,7 +1687,7 @@ spec:
         - alert: OpenGeniSandboxInventoryProjectionStale
           expr: |
             min by (domain) (
-              time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain!~"opensandbox_kubernetes|modal_provider|interaction_idle"}
+              time() - opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain!~"modal_provider|interaction_idle"}
             ) > {{ $inventoryFreshnessSeconds }}
             or absent(opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="leases"})
             or absent(opengeni_sandbox_inventory_refresh_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},domain="checkpoint_artifacts"})
@@ -1856,6 +1857,23 @@ spec:
             next_step: 'Check worker logs for memory-guard errors and that host/cgroup memory files are readable.'
             description: The hard headroom protection is degraded. Restore readable host/cgroup memory signals and the graceful worker lifecycle before admitting sustained turn load.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        {{- if ne (default "" (index .Values.config "OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT") | trim) "none" }}
+        # A control worker without baked speaker models fetches them at start,
+        # in seconds to a minute; meeting transcripts wait for it meanwhile.
+        - alert: OpenGeniRecordingSpeakerModelsUnavailable
+          expr: |
+            max by (component, pod) (opengeni_recording_speaker_models_available{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="none"}) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A control worker has had no recording speaker models for 30 minutes (pod {{ "{{ $labels.pod }}" }}).'
+            headline: 'Meeting speaker models missing on a control worker'
+            user_impact: 'Meeting transcripts that reach this worker wait for the models and are retried on another worker; if every control worker lacks them, new meeting transcripts stay in Transcribing and then fail.'
+            next_step: 'Read the worker log "recording speaker models fetch failed": check the registry is reachable (ghcr.io and pkg-containers.githubusercontent.com on 443) and the cache volume has room. To roll back, build the worker with OPENGENI_WORKER_SPEAKER_MODELS=baked.'
+            description: opengeni_recording_speaker_models_available{source="none"} has stayed at 1. The worker retries the fetch with backoff and never stops for it; fetch outcomes are in opengeni_recording_speaker_models_fetches_total.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/recordings.md#speaker-models-in-the-worker-image
+        {{- end }}
         # ── Opengeni-hosting node pressure ───────────────────────────────────
         - alert: OpenGeniNodeMemoryPressureStalled
           expr: |
@@ -2072,12 +2090,17 @@ spec:
             user_impact: 'Agent output appears in the app with a delay and everything feels sluggish.'
             next_step: 'Check Postgres lock waits and their blockers, CPU, connections and slow queries.'
             description: appendSessionEvents p99 is above 1s for 10m, with at least {{ $sessionEventMinSamples }} appends in the window. This measures the durable write path, not model time or NATS delivery. Lock contention can slow writes without high database CPU.
+        # The critical tier pages a person, so it must mean a sustained breach.
+        # A 15m window dilutes a burst of a few minutes that lifts p99 just
+        # past 2s; such bursts are the warning's to show. keep_firing_for keeps
+        # one breach from resolving and paging again while p99 hovers at 2s.
         - alert: OpenGeniEventAppendLatencyCritical
           expr: |
-            histogram_quantile(0.99, sum by (le) (rate(opengeni_session_event_append_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[5m]))) > 2
+            histogram_quantile(0.99, sum by (le) (rate(opengeni_session_event_append_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m]))) > 2
             and on()
-            sum(increase(opengeni_session_event_append_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[5m])) >= {{ $sessionEventMinSamples }}
-          for: 5m
+            sum(increase(opengeni_session_event_append_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m])) >= {{ $sessionEventMinSamples }}
+          for: 10m
+          keep_firing_for: 10m
           labels:
             severity: critical
           annotations:
@@ -2086,7 +2109,7 @@ spec:
             value: 'p99 {{ "{{ $value | humanizeDuration }}" }}'
             user_impact: 'Agent replies stream slowly or stall, and the app may time out.'
             next_step: 'Check Postgres lock waits and their blocking transactions, then compare database CPU, connection pressure and slow queries. Do not scale pods on this alert alone.'
-            description: Durable session-event writes are slow (p99 above 2s with at least {{ $sessionEventMinSamples }} appends in 5m). Row or advisory lock waits can cause this even with CPU headroom; the latency alone does not distinguish contention from database or connection saturation.
+            description: Durable session-event writes are slow, p99 above 2s over 15m for 10m with at least {{ $sessionEventMinSamples }} appends in the 15m. Shorter bursts show only as the warning. The alert keeps firing for 10m after p99 drops back. Row or advisory lock waits can cause this even with CPU headroom; the latency alone does not distinguish contention from database or connection saturation.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniEventPublishLatencyHigh
           expr: |
@@ -2534,18 +2557,19 @@ spec:
           # max through its scale-down stabilization while load is already gone.
           # Fire only while a scaling metric is at or above its target, i.e. the
           # autoscaler would add pods if maxReplicas allowed it.
+          # Compare each exporter's own samples before collapsing replicas.
+          # An exporter handover must not create two alerts or reset the hold.
           expr: |
-            (
-              kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-              >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-            )
-            and on (namespace, horizontalpodautoscaler)
-            (
-              max by (namespace, horizontalpodautoscaler) (
+            max by (cluster, namespace, horizontalpodautoscaler) (
+              (
+                kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+                >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+              )
+              and ignoring (metric_name, metric_target_type, container, exported_container)
+              (
                 kube_horizontalpodautoscaler_status_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-                / on (namespace, horizontalpodautoscaler, metric_name, metric_target_type)
-                (kube_horizontalpodautoscaler_spec_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}} > 0)
-              ) >= 1
+                >= (kube_horizontalpodautoscaler_spec_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}} > 0)
+              )
             )
           for: 15m
           labels:

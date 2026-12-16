@@ -89,3 +89,21 @@ test("retirement cannot be a default or grant a missing accepted policy", () => 
     config.settingsForAcceptedSubscriptionTurn(retired, null as never, request),
   ).toThrow();
 });
+
+test("a redirected Codex id stays selectable as an alias of its live successor", () => {
+  const { base, model, document } = fixture();
+  const redirected = config.applyModelCatalogDocument(base, {
+    ...document,
+    codexModels: [{ ...model, aliases: ["codex/old-model"] }],
+  });
+  const settings = config.withCodexCatalogProvider(redirected);
+  expect(config.isModelAvailableForNewSelection(settings, "codex/old-model")).toBe(true);
+  expect(config.isModelAvailableForNewSelection(settings, "codex/unknown-model")).toBe(false);
+  const retired = config.withCodexCatalogProvider(
+    config.applyModelCatalogDocument(base, {
+      ...document,
+      codexModels: [{ ...model, aliases: ["codex/old-model"], retired: true }],
+    }),
+  );
+  expect(config.isModelAvailableForNewSelection(retired, "codex/old-model")).toBe(false);
+});

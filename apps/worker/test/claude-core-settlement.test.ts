@@ -689,6 +689,76 @@ describe("Claude refusal settlement on the core", () => {
     });
   });
 
+  test("a sibling turn's health quarantine met before dispatch re-places the same turn without a refusal or a count", async () => {
+    // Another turn's 403 quarantined the connection this turn still leases;
+    // the pre-dispatch fence then refused this turn's next request.
+    const runtime = coreRuntime({});
+    const recovery = recoveringRecovery();
+    const error = new Error("request fenced", {
+      cause: db.SUBSCRIPTION_CORE_CLAUDE.errors.sourceUnavailable(),
+    });
+    const { deps, releaseCurrent, settle } = failureDeps(error, core());
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "recovering" });
+    expect(runtime.apply).not.toHaveBeenCalled();
+    expect(runtime.count).not.toHaveBeenCalled();
+    expect(settle).not.toHaveBeenCalled();
+    expect(releaseCurrent).toHaveBeenCalledTimes(1);
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      reason: "claude_credential_failover",
+      detail: { provider: "claude-subscription", failureKind: "source_unavailable" },
+    });
+    expect(
+      (recovery.mock.calls[0]![2] as { detail: Record<string, unknown> }).detail.failoverCount,
+    ).toBeUndefined();
+  });
+
+  test("a quarantine re-placement still spends the serving failover bound", async () => {
+    coreRuntime({});
+    const recovery = spy(db, "requestSessionTurnRecovery");
+    spy(db, "readSubscriptionCoreTurnFailoverBudget").mockResolvedValue({
+      changes: 4,
+      refusals: 0,
+      steps: 4,
+    });
+    spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+    const { deps, settle } = failureDeps(
+      new Error("request fenced", {
+        cause: db.SUBSCRIPTION_CORE_CLAUDE.errors.sourceUnavailable(),
+      }),
+      core(),
+    );
+    Object.assign(deps.settings, { subscriptionCrossProviderFailoverEnabled: true });
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+    expect(recovery).not.toHaveBeenCalled();
+    const settled = settle.mock.calls[0]![0] as {
+      events: Array<{ type: string; payload: Record<string, unknown> }>;
+    };
+    expect(settled.events[0]).toMatchObject({
+      type: "turn.failed",
+      payload: { code: "subscription_failover_exhausted", failoverSteps: 4 },
+    });
+  });
+
+  test("a real loss of access stays terminal: no re-placement", async () => {
+    const runtime = coreRuntime({});
+    const recovery = spy(db, "requestSessionTurnRecovery");
+    spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+    const { deps, settle } = failureDeps(
+      new Error("request fenced", { cause: db.SUBSCRIPTION_CORE_CLAUDE.errors.accessLost() }),
+      core(),
+    );
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+    expect(runtime.apply).not.toHaveBeenCalled();
+    expect(recovery).not.toHaveBeenCalled();
+    const settled = settle.mock.calls[0]![0] as {
+      events: Array<{ payload: Record<string, unknown> }>;
+    };
+    expect(settled.events[0]!.payload).toMatchObject({
+      code: "subscription_account_refused",
+      refusal: "access_lost",
+    });
+  });
+
   test("an unknown request outcome never records a refusal or re-places", async () => {
     const runtime = coreRuntime({});
     const recovery = spy(db, "requestSessionTurnRecovery");

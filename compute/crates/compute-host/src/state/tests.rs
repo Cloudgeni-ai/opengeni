@@ -27,6 +27,7 @@ impl Rng {
 fn config() -> SandboxConfig {
     SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         image: None,
         vcpus: 1,

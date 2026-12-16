@@ -109,6 +109,7 @@ import {
   renewSandboxProviderExpiration,
   type BrowserControlPlacementSession,
   type ComputerControlFrame,
+  type ControllerRequestTracker,
   type ExpectedComputerFrameEvidence,
 } from "@opengeni/runtime/sandbox";
 import type { Context, Hono } from "hono";
@@ -135,7 +136,6 @@ import {
   controllerCacheAllowsHostFetch,
   controllerCachedUrlIsUsable,
   controllerHasCacheableDataPlane,
-  shouldPersistControllerDataPlaneUrl,
   withCachedController,
 } from "../controller-data-plane";
 import {
@@ -193,7 +193,19 @@ type ComputerPlacement = {
   /** Where an attached device's Chrome profile is stored: its machine's
    *  enrollment workspace, which can be another workspace. */
   attachedDeviceWorkspaceId?: string;
+  /** Run each controller request under the API-direct request that reached
+   *  this placement (`ChannelAHandle.trackControllerRequest`). */
+  trackControllerRequest?: ControllerRequestTracker;
 };
+
+/** Bind controller requests to the API-direct request that reached this
+ *  placement: refused once it stops, and its holder stays while one is in
+ *  flight. */
+function controllerRequestTracking(placement: ComputerPlacement): {
+  trackRequest?: ControllerRequestTracker;
+} {
+  return placement.trackControllerRequest ? { trackRequest: placement.trackControllerRequest } : {};
+}
 
 type ActiveComputerControllerCallback<T> = (input: {
   client: BrowserControlClient;
@@ -382,7 +394,7 @@ export function registerComputerSessionRoutes(
         : null;
       if (prepared && isTerminalOperation(prepared.operation.state)) {
         const parsed = ComputerSessionMutationResponse.parse(prepared);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       }
 
@@ -546,7 +558,7 @@ export function registerComputerSessionRoutes(
         },
       );
       const parsed = ComputerSessionMutationResponse.parse(response);
-      observeLifecycleResult(deps.observability, startedAtMs, parsed);
+      observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
       return context.json(
         parsed,
         parsed.operation.state === "completed" && !parsed.operation.replayed ? 201 : 200,
@@ -844,7 +856,7 @@ export function registerComputerSessionRoutes(
             },
           ),
       );
-      observeComputerActionResult(deps.observability, startedAtMs, request, result);
+      observeComputerActionResult(deps.observability, startedAtMs, request, result, context);
       return context.json(result);
     },
   );
@@ -1021,15 +1033,7 @@ export function registerComputerSessionRoutes(
                 );
                 const attachment =
                   (!viewGrant.scopedRfbInput && managedLinuxPlacement) ||
-                  placementUsesInteractionFrameProxy(placement.lease?.backend, {
-                    openSandboxSignedEndpoints: deps.settings.openSandboxSignedEndpoints,
-                    ...(typeof deps.settings.openSandboxInteractionFrameProxy === "boolean"
-                      ? {
-                          openSandboxInteractionFrameProxy:
-                            deps.settings.openSandboxInteractionFrameProxy,
-                        }
-                      : {}),
-                  })
+                  placementUsesInteractionFrameProxy(placement.lease?.backend)
                     ? createInteractionFrameProxyAttachment({
                         requestUrl: context.req.url,
                         publicBaseUrl: deps.settings.publicBaseUrl,
@@ -1206,7 +1210,7 @@ export function registerComputerSessionRoutes(
             ).catch(() => undefined);
           }
           const parsed = ComputerSessionMutationResponse.parse(prepared);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
 
@@ -1247,7 +1251,7 @@ export function registerComputerSessionRoutes(
             record.session.placement,
           ).catch(() => undefined);
           const parsed = ComputerSessionMutationResponse.parse(completed);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
 
@@ -1318,7 +1322,7 @@ export function registerComputerSessionRoutes(
           },
         );
         const parsed = ComputerSessionMutationResponse.parse(response);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         throw computerRouteError(error);
@@ -1490,6 +1494,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: handle.lease.instanceId,
               session: handle.homeSession,
               lease: handle.lease,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -1553,6 +1558,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId,
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
+              trackControllerRequest: handle.trackMachineControllerRequest,
               screenControlAllowed,
             });
           }
@@ -1574,6 +1580,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: handle.lease.instanceId,
               session: handle.homeSession,
               lease: handle.lease,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           if (resolved.kind === "selfhosted") {
@@ -1585,6 +1592,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: resolved.providerInstanceId ?? resolved.sandboxId,
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
+              trackControllerRequest: handle.trackMachineControllerRequest,
               screenControlAllowed,
             });
           }
@@ -1630,7 +1638,6 @@ export function registerComputerSessionRoutes(
       (lease.liveness !== "warm" && lease.liveness !== "draining") ||
       lease.instanceId !== binding.placementInstanceId ||
       !lease.controllerDataPlaneUrl ||
-      (lease.backend === "opensandbox" && deps.settings.openSandboxSignedEndpoints) ||
       !controllerCachedUrlIsUsable(lease.controllerDataPlaneUrl)
     ) {
       return null;
@@ -1655,29 +1662,9 @@ export function registerComputerSessionRoutes(
     ) {
       return placement;
     }
-    if (placement.lease.backend === "opensandbox" && deps.settings.openSandboxSignedEndpoints) {
-      if (!placement.lease.controllerDataPlaneUrl) return placement;
-      const lease = await recordLeaseControllerDataPlaneUrl(deps.db, {
-        accountId: grant.accountId,
-        workspaceId,
-        sandboxGroupId: placement.placement.sandboxGroupId,
-        expectedEpoch: placement.lease.leaseEpoch,
-        expectedInstanceId: placement.lease.instanceId,
-        controllerDataPlaneUrl: null,
-      });
-      return lease ? { ...placement, lease } : placement;
-    }
     const endpoint = await placement.session.resolveExposedPort(BROWSER_CONTROL_PORT);
     const url = buildStreamUrl(endpoint);
-    if (
-      !shouldPersistControllerDataPlaneUrl({
-        backend: placement.lease.backend,
-        signedEndpoints: deps.settings.openSandboxSignedEndpoints,
-        url,
-      })
-    ) {
-      return placement;
-    }
+    if (!controllerCachedUrlIsUsable(url)) return placement;
     const lease = await recordLeaseControllerDataPlaneUrl(deps.db, {
       accountId: grant.accountId,
       workspaceId,
@@ -1706,14 +1693,12 @@ export function registerComputerSessionRoutes(
       placement.placement.kind === "sandbox_group" ? placement.placement.sandboxGroupId : null;
     return await withCachedController({
       cachedUrl:
-        sandboxGroupId &&
-        cachedUrl &&
-        !(placement.lease?.backend === "opensandbox" && deps.settings.openSandboxSignedEndpoints) &&
-        controllerCachedUrlIsUsable(cachedUrl)
-          ? cachedUrl
-          : null,
+        sandboxGroupId && cachedUrl && controllerCachedUrlIsUsable(cachedUrl) ? cachedUrl : null,
       createCachedClient: (url) =>
-        new BrowserControlClient(controllerOnlySession(url), { adminToken }),
+        new BrowserControlClient(controllerOnlySession(url), {
+          adminToken,
+          ...controllerRequestTracking(placement),
+        }),
       prepareCachedClient: async (client) => {
         if (origin) await client.addAllowedOrigins([origin]);
       },
@@ -1733,6 +1718,7 @@ export function registerComputerSessionRoutes(
           adminToken,
           nativeAuthority: nativeControllerAuthority(workspaceId, placement),
           ...(origin ? { allowedOrigins: [origin] } : {}),
+          ...controllerRequestTracking(placement),
         });
         return client;
       },
@@ -1799,14 +1785,12 @@ export function registerComputerSessionRoutes(
       let sourceSession: Session | null = sourceRead.value;
       if (record.session.placement?.kind === "connected_machine") {
         const machineId = record.session.placement.sandboxId;
-        // Another agent chat that now works on the Desktop's machine (a
-        // child given the Desktop by its parent, say) reaches it by its own
-        // route when the chat that opened it has moved elsewhere.
+        // Another agent chat that works on the Desktop's machine (a child
+        // given the Desktop by its parent, say) reaches it by its own route,
+        // even while the chat that opened it works there too.
         const callerId = agentCallerSessionId(grant);
         const caller =
-          sourceSession?.activeSandboxId !== machineId &&
-          callerId !== null &&
-          callerId !== record.sourceSessionId
+          callerId !== null && callerId !== record.sourceSessionId
             ? await requireSourceSession(deps, workspaceId, callerId)
             : null;
         const routed = connectedInteractionRouteSession(machineId, sourceSession, caller);
@@ -2068,6 +2052,7 @@ export function registerComputerSessionRoutes(
         adminToken,
         nativeAuthority: nativeControllerAuthority(record.session.workspaceId, placement),
         ...(origin ? { allowedOrigins: [origin] } : {}),
+        ...controllerRequestTracking(placement),
       })
     ).client;
   }
@@ -2086,6 +2071,7 @@ export function registerComputerSessionRoutes(
         placementInstanceId: placement.placementInstanceId,
       }),
       nativeAuthority: nativeControllerAuthority(record.session.workspaceId, placement),
+      ...controllerRequestTracking(placement),
     });
   }
 

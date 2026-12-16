@@ -632,7 +632,10 @@ export function CatalogItemPage({
               />
             </div>
           </DetailSection>
-        ) : health.state === "attention" ? (
+        ) : health.state === "attention" &&
+          // A plain sign-out is already said once, by the header's status and
+          // its Reconnect; a notice would only say it again.
+          (missingPersonalAccount || destinationError || !reconnect) ? (
           <DetailSection>
             <Notice
               tone={missingPersonalAccount ? "muted" : "waiting"}
@@ -799,13 +802,10 @@ export function CatalogItemPage({
               : "Choose a Codex account for Apps in workspace settings first."}
           </p>
         ) : null}
-        {connectedScope ? (
+        {/* "Who can use it" beside the page already says whose it is. */}
+        {connectedScope && carriedFrom ? (
           <p className="mt-4 mb-0 text-xs leading-4.5 text-fg-muted">
-            {carriedFrom
-              ? `You connected it only for yourself in ${carriedFrom}. ${OWNERSHIP_HELP.personal}`
-              : connectedScope === "personal"
-                ? OWNERSHIP_HELP.personal
-                : OWNERSHIP_HELP.workspace}
+            {`You connected it only for yourself in ${carriedFrom}. ${OWNERSHIP_HELP.personal}`}
           </p>
         ) : null}
       </DetailSection>
@@ -839,6 +839,7 @@ export function CatalogItemPage({
       {connectionAccounts ? (
         <CatalogConnectedAccounts
           item={item}
+          repairInHeader={Boolean(primary && reconnect)}
           workspaceId={workspaceId}
           workspaces={workspaces}
           {...connectionAccounts}

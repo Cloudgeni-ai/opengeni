@@ -242,7 +242,7 @@ test("bounded production-owner inventory discovers unenrolled orgs and eligible 
     securityDefiner: true,
     publicExecute: false,
     execute: true,
-    configuration: ["search_path=pg_catalog"],
+    configuration: ["search_path=pg_catalog, pg_temp"],
   });
   expect(
     evaluateRuntimeDatabasePosture(

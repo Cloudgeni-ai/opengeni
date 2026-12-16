@@ -1,4 +1,5 @@
 import { getSessionRootId } from "@opengeni/db";
+import { resourcesIncludeRepository, type ResourceRef } from "@opengeni/contracts";
 import {
   assertTokenRepositoriesAttached,
   attachedRepositoryResources,
@@ -26,6 +27,7 @@ import {
   assertGitCredentialRenewalTransportUnchanged,
   gitCredentialAuthorityForTurn,
   mintSandboxCodemodeToken,
+  mintPersonalGitHubRunGitCredentials,
   mintRunGitCredentials,
   mintRunGitCredentialBinding,
   sandboxEnvironmentForRun,
@@ -33,6 +35,16 @@ import {
   type MintedRunGitCredentials,
   type MintedSandboxCodemodeToken,
 } from "../environment";
+import {
+  composeTransientExecEnvironments,
+  connectedMachinePersonalGitBrokerOrigin,
+  createPersonalGitExecEnvironment,
+  personalGitHubSetupUrl,
+  personalGitHubGatewayProxyPass,
+  personalRepositoryUrisForMachine,
+} from "./connected-machine-personal-git";
+
+export { connectedMachinePersonalGitBrokerOrigin };
 import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
 import { expandMcpAccountRoutes } from "../mcp-account-routes";
@@ -48,6 +60,7 @@ import {
 } from "../codemode-token-renewal";
 import {
   bindRunCredentialResolver,
+  CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
   runCredentialAuthNeededPayloads,
   runCredentialModelNote,
 } from "../run-credentials";
@@ -125,6 +138,30 @@ export type PrepareRunCredentialsDeps = {
   connectionScope: { accountId: string; workspaceId: string };
   runWorkspaceMutationForSandbox: SandboxTurnRuntime["runWorkspaceMutationForSandbox"];
 };
+
+/**
+ * The repositories an attempt's Git credentials cover: the turn's own, plus
+ * each one a person approved attaching during the turn, kept only once a mint
+ * that covers it produced credentials. A failed mint (thrown, or nothing
+ * minted) leaves the set as it was, so later renewals don't ask for that
+ * repository too and fail for the turn's other repositories.
+ */
+export function turnGitCredentialResources(base: readonly ResourceRef[]) {
+  const attached: ResourceRef[] = [];
+  const current = (): ResourceRef[] => [...base, ...attached];
+  return {
+    current,
+    async mintWith<T>(
+      resource: Extract<ResourceRef, { kind: "repository" }>,
+      mint: (resources: ResourceRef[]) => Promise<T | undefined>,
+    ): Promise<T | undefined> {
+      const added = !resourcesIncludeRepository(current(), resource.uri);
+      const minted = await mint(added ? [...current(), resource] : current());
+      if (minted !== undefined && added) attached.push(resource);
+      return minted;
+    },
+  };
+}
 
 /**
  * Write a turn's run credential files. The first write of an attempt
@@ -212,6 +249,14 @@ async function prepareRunCredentialsObserved(
   const platformGitResources = turnResources.filter(
     (resource) => resource.kind !== "repository" || repositoryHasExplicitGitConnection(resource),
   );
+  // Plus repositories a person approved attaching during this turn
+  // (same-turn-repository-attach.ts). Later mints and renewals of the attempt
+  // cover them too; live session membership still narrows every mint.
+  const gitCredentialTargets = turnGitCredentialResources(platformGitResources);
+  const credentialResources = gitCredentialTargets.current;
+  // The newest credentials minted for those repositories; later setups and
+  // renewals of the attempt start from them instead of the turn's first mint.
+  let latestGitCredentials: MintedRunGitCredentials | undefined;
   // Credential targets follow the same accepted-account narrowing as execution.
   // A canonical connection without an accepted account does not execute, and
   // account-qualified aliases never inherit an attachment's product headers.
@@ -221,6 +266,10 @@ async function prepareRunCredentialsObserved(
     bindings: turn.mcpAccountBindings,
   });
 
+  // Set when this turn binds no credentials but must still withdraw the Azure
+  // and GCP files an earlier turn left for its background commands (the
+  // session switched to a paused identity, for instance).
+  let withdrawEarlierCloudFiles = false;
   const runCredentialResolver =
     effectiveRunCredentialBackend === "none" || effectiveRunCredentialBackend === "selfhosted"
       ? null
@@ -246,6 +295,9 @@ async function prepareRunCredentialsObserved(
                 turn,
                 attemptId: input.attemptId,
                 effectiveSandboxBackend: effectiveRunCredentialBackend,
+                onWithdrawEarlierCloudFiles: () => {
+                  withdrawEarlierCloudFiles = true;
+                },
               }),
           ),
           cancellationSignal,
@@ -297,6 +349,10 @@ async function prepareRunCredentialsObserved(
     },
   );
   renewals.runMcpCredentials = runMcpCredentials;
+  if (runCredentialResolver?.backgroundCloudIdentities) {
+    renewals.backgroundCloudIdentities = () =>
+      runCredentialResolver.backgroundCloudIdentities?.() ?? null;
+  }
   runMcpCredentials.replace(initialRunCredentialMaterial);
   let currentRunCredentialMaterial = initialRunCredentialMaterial;
   if (initialRunCredentialMaterial) {
@@ -350,9 +406,9 @@ async function prepareRunCredentialsObserved(
   // (resumeBoxForTurn -> establishSandboxSessionFromEnvelope, below) AND the
   // agent (runtime.buildAgent, below). sandboxEnvironmentForRun mints a FRESH
   // run-scoped git provider tokens on every call, so a second call would
-  // yield DIFFERENT token values and re-introduce the manifest-env delta the
-  // SDK's provided-session guard throws on — the box and the agent MUST share
-  // this same object. A machine-primary turn skips the (inert) token mint entirely
+  // yield DIFFERENT token values and the agent's manifest would no longer
+  // describe the box — the box and the agent MUST share this same object.
+  // A machine-primary turn skips the (inert) token mint entirely
   // (the machine uses its own git creds); the SAME base env still feeds the box +
   // the agent, so env-parity holds.
   // TOKEN-BROKER (B1): sandboxEnvironmentForRun now returns the STABLE manifest
@@ -454,6 +510,52 @@ async function prepareRunCredentialsObserved(
           : {}),
       })
     : undefined;
+  // Git for the chat's Your GitHub repositories on a Connected Machine acts as
+  // the person: each command carries this attempt's own short-lived broker
+  // pass and routes in its process environment, never on the machine's disk
+  // or shared Git config (connected-machine-personal-git.ts). Minted on the
+  // first command that runs there, so managed sandboxes never mint it.
+  const initialPersonalRepositoryUris = personalRepositoryUrisForMachine(platformGitResources);
+  const machineGitBrokerOrigin = connectedMachinePersonalGitBrokerOrigin(runSettings);
+  const transientPersonalGitEnvironment =
+    initialPersonalRepositoryUris.length > 0
+      ? createPersonalGitExecEnvironment({
+          mint: async () =>
+            await mintPersonalGitHubRunGitCredentials(
+              runSettings,
+              await attachedRepositoryResources(liveSession, platformGitResources),
+              {
+                scope: connectionScope,
+                ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+                gitCredentials: connectionCredentials?.gitCredentials,
+                personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+                authorizeGitHubTokenMint,
+                ...(machineGitBrokerOrigin
+                  ? { personalGitBrokerOrigin: machineGitBrokerOrigin }
+                  : {}),
+              },
+            ),
+          repositoryUris: initialPersonalRepositoryUris,
+          brokerOrigin: machineGitBrokerOrigin,
+          setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
+          // gh acts as the person too, on agents that support it.
+          githubGateway: true,
+          gatewayProxyPass: personalGitHubGatewayProxyPass(runSettings),
+          onError: (error) => {
+            observability.warn("Your GitHub is unavailable for Git on a Connected Machine", {
+              sessionId: input.sessionId,
+              turnId: attempt.turnId,
+              errorClass: error instanceof Error ? error.name : typeof error,
+            });
+          },
+        })
+      : undefined;
+  const transientExecEnvironment = transientPersonalGitEnvironment
+    ? composeTransientExecEnvironments(
+        transientCodemodeEnvironment,
+        transientPersonalGitEnvironment,
+      )
+    : transientCodemodeEnvironment;
 
   // This attempt's own file: it seeds and renews only this one, so a process
   // an earlier attempt started keeps that attempt's (now refused) bearer and
@@ -490,7 +592,7 @@ async function prepareRunCredentialsObserved(
         async () => {
           const minted = await mintRunGitCredentials(
             runSettings,
-            await attachedRepositoryResources(liveSession, platformGitResources),
+            await attachedRepositoryResources(liveSession, credentialResources()),
             {
               scope: connectionScope,
               ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
@@ -512,6 +614,7 @@ async function prepareRunCredentialsObserved(
     initial: MintedRunGitCredentials | undefined,
     initialSandbox?: ResumedTurnSandbox,
   ): Promise<void> => {
+    initial = latestGitCredentials ?? initial;
     if (!initial || initial.bindings.length === 0) return;
     const previous = renewals.gitCredentialRenewals;
     renewals.gitCredentialRenewals = [];
@@ -529,7 +632,7 @@ async function prepareRunCredentialsObserved(
         mint: async () => {
           const binding = await mintRunGitCredentialBinding(
             runSettings,
-            await attachedRepositoryResources(liveSession, platformGitResources),
+            await attachedRepositoryResources(liveSession, credentialResources()),
             initialBinding.provider,
             initialBinding.credentialBindingId,
             {
@@ -611,6 +714,38 @@ async function prepareRunCredentialsObserved(
       return;
     }
     renewals.gitCredentialRenewals = controllers;
+  };
+
+  /**
+   * Mint this attempt's Git credentials again to cover `resource`, a
+   * repository a person approved attaching during the turn. Later lazy
+   * setups and renewals use the new credentials. Undefined on a Connected
+   * Machine (it uses its own Git credentials) or when nothing needs a token.
+   */
+  const mintGitCredentialsForAttachedRepository = async (
+    resource: Extract<ResourceRef, { kind: "repository" }>,
+  ): Promise<MintedRunGitCredentials | undefined> => {
+    if (activeSandboxBackend === "selfhosted") return undefined;
+    const minted = await gitCredentialTargets.mintWith(
+      resource,
+      async (resources) =>
+        await mintRunGitCredentials(
+          runSettings,
+          await attachedRepositoryResources(liveSession, resources),
+          {
+            scope: connectionScope,
+            ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+            gitCredentials: connectionCredentials?.gitCredentials,
+            personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+            authorizeGitHubTokenMint,
+          },
+        ),
+    );
+    // Nothing minted keeps the credentials this attempt already holds.
+    if (!minted) return undefined;
+    latestGitCredentials = minted;
+    runGitCredentialsMint = Promise.resolve(minted);
+    return minted;
   };
 
   const mintCodemodeToken = async (): Promise<MintedSandboxCodemodeToken | undefined> =>
@@ -750,7 +885,44 @@ async function prepareRunCredentialsObserved(
     initialMaterial: NormalizedRunCredentialMaterial | null,
     initialSandbox?: ResumedTurnSandbox,
   ): Promise<SoftSetupFailure | null> => {
-    if (!runCredentialResolver) return null;
+    if (!runCredentialResolver) {
+      // One identity per cloud: files an earlier turn left for its background
+      // commands go once this turn's selection has none (their renewal sees
+      // its generation is gone and stops).
+      if (withdrawEarlierCloudFiles && credentialSession && !renewals.runCredentialRenewalClosed) {
+        const targetSandbox = sandboxState.resolvedSandbox ?? initialSandbox;
+        if (!targetSandbox) {
+          throw new Error("Run credential mutation has no exact sandbox lease target");
+        }
+        // The turn itself needs nothing from this: a failure is logged, and
+        // the earlier files still go when their commands end or their
+        // identity is paused or removed.
+        try {
+          await runWorkspaceMutationForSandbox(
+            targetSandbox,
+            "runCredentialClear",
+            async () =>
+              await clearRunCredentials(
+                credentialSession,
+                input.sessionId,
+                eventing.toolCancellationFenceRef.current
+                  ? eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
+                      eventing.toolCancellationFenceRef.current,
+                    )
+                  : undefined,
+              ),
+          );
+        } catch (error) {
+          throwIfTurnOperationCancelled(cancellationSignal);
+          observability.warn("Earlier cloud identity files could not be withdrawn", {
+            sessionId: input.sessionId,
+            turnId: attempt.turnId,
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        }
+      }
+      return null;
+    }
     const previous = renewals.runCredentialRenewal;
     renewals.runCredentialRenewal = null;
     await previous?.stop();
@@ -819,6 +991,10 @@ async function prepareRunCredentialsObserved(
               eventing.toolCancellationFenceRef.current,
             )
           : undefined;
+        // Files of an identity whose renewal failed (a successor's first
+        // exchange, say) stay for the background commands using them while
+        // they are young enough.
+        const keepLiveDirectories = runCredentialResolver.keptCloudDirectories?.() ?? [];
         const failure = await writeRunCredentialFilesSoftly({
           initial: pruneOtherAttempts,
           write: async () =>
@@ -836,6 +1012,12 @@ async function prepareRunCredentialsObserved(
                   Object.keys(material.environment).length === 0 &&
                   material.files.length === 0
                     ? { prunePreviousGenerations: true }
+                    : {}),
+                  ...(keepLiveDirectories.length > 0
+                    ? {
+                        keepLiveDirectories,
+                        keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
+                      }
                     : {}),
                   ...(commandRunner ? { commandRunner } : {}),
                 }),
@@ -943,10 +1125,11 @@ async function prepareRunCredentialsObserved(
     sandboxCodemodeToken,
     sandboxCodemodeTokenExpiresAt,
     sandboxCodemodeTokenFile,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     initialGitCredentials,
     startRunGitCredentialsMint,
     attachGitCredentialRenewal,
+    mintGitCredentialsForAttachedRepository,
     prepareCodemodeTokenSeed,
     attachCodemodeTokenRenewal,
     attachRunCredentialRenewal,

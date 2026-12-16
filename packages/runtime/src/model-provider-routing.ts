@@ -36,6 +36,7 @@ import {
 import {
   chatRouteHoistsSystemMessages,
   projectHistoryForProvider,
+  requestToolRouter,
   responsesRouteDeclaresAdditionalTools,
   responsesRouteHoistsSystemMessages,
   withArtifactOrigin,
@@ -53,11 +54,15 @@ import {
 import { instrumentedModelFetch } from "./model-provider-client";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
+import {
+  ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
+  AntigravitySubscriptionReloginRequired,
+} from "@opengeni/antigravity-subscription";
 
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
-import { modelUsageTokenCountOrNull } from "./usage-telemetry";
+import { chatOutputTokensWithReasoning, modelUsageTokenCountOrNull } from "./usage-telemetry";
 import {
   ResponsesStreamingTerminalError,
   responsesStreamingTerminalError,
@@ -155,6 +160,7 @@ function chatRequest(
       ? request.input
       : (projectHistoryForProvider(request.input, "chat", {
           hoistsSystemMessages: chatRouteHoistsSystemMessages(modelId),
+          toolRouter: requestToolRouter(request.tools),
           ...(artifactScope !== undefined ? { artifactScope } : {}),
         }) as ModelRequest["input"]);
   return projectChatReasoning(
@@ -283,6 +289,8 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
     if (isUnknownFinishReason(chatCompletionFinishReason(response.providerData))) {
       throw new UnknownModelFinishReasonError();
     }
+    const outputTokens = chatOutputTokensWithReasoning(response.providerData?.usage);
+    if (outputTokens !== undefined) response.usage.outputTokens = outputTokens;
     const inputTokensDetails = chatInputTokenDetails(response.providerData?.usage);
     if (inputTokensDetails) {
       response.usage.inputTokensDetails = [sdkChatInputTokenDetails(inputTokensDetails)];
@@ -313,11 +321,15 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
     let reasoningDetails: Record<string, unknown>[] | undefined;
     let reportedCostUsd: string | undefined;
     let inputTokensDetails: Record<string, unknown> | undefined;
+    let outputTokens: number | undefined;
     for await (const event of super.getStreamedResponse(this.request(request))) {
       if (event.type === "model") {
         const rawUsage = (event.event as { usage?: unknown } | undefined)?.usage;
         // Mirror the SDK's last non-null usage snapshot, not a sum of chunks.
-        if (rawUsage) inputTokensDetails = chatInputTokenDetails(rawUsage);
+        if (rawUsage) {
+          inputTokensDetails = chatInputTokenDetails(rawUsage);
+          outputTokens = chatOutputTokensWithReasoning(rawUsage);
+        }
         reportedCostUsd =
           opperReportedCostUsd((event.event as { usage?: unknown } | undefined)?.usage) ??
           reportedCostUsd;
@@ -356,11 +368,14 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
             response: withOpperReportedCost<typeof event.response>(
               {
                 ...event.response,
-                ...(inputTokensDetails
+                ...(inputTokensDetails || outputTokens !== undefined
                   ? {
                       usage: {
                         ...event.response.usage,
-                        inputTokensDetails: sdkChatInputTokenDetails(inputTokensDetails),
+                        ...(outputTokens === undefined ? {} : { outputTokens }),
+                        ...(inputTokensDetails
+                          ? { inputTokensDetails: sdkChatInputTokenDetails(inputTokensDetails) }
+                          : {}),
                       },
                     }
                   : {}),
@@ -627,6 +642,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
           : (projectHistoryForProvider(request.input, "responses", {
               declaresAdditionalTools: responsesRouteDeclaresAdditionalTools(this.provider.kind),
               ...(this.hoistsSystemMessages ? { runtimeNoticesAsMachineInput: true } : {}),
+              toolRouter: requestToolRouter(request.tools),
               artifactScope: scope,
               ...(isRejectedArtifact ? { isRejectedArtifact } : {}),
             }) as ModelRequest["input"]);
@@ -778,6 +794,15 @@ export class MultiProviderModelProvider implements ModelProvider {
         settingsForRunScopedModelResolution(this.settings, modelName),
         modelName,
       );
+      if (
+        modelName.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX) &&
+        (!this.settings.antigravitySubscriptionEnabled ||
+          resolved?.provider.kind !== "antigravity-subscription")
+      ) {
+        throw new AntigravitySubscriptionReloginRequired(
+          "Google Antigravity is unavailable for this account or model. Check your subscription in Models.",
+        );
+      }
       if (resolved) {
         // Fail-loud floor (defense in depth): a `codex/<slug>` id must only ever
         // resolve through the synthetic codex-subscription provider (which installs

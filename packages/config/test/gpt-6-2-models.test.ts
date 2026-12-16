@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { CODEX_FALLBACK_MODEL_SLUGS } from "@opengeni/codex/constants";
 import {
   calculateModelUsageCostBreakdown,
-  codexUpstreamModelSlugs,
-  configuredAllowedModels,
   configuredModelListPricingSchedules,
   configuredModelPricingSchedules,
   configuredModels,
@@ -13,7 +10,6 @@ import {
   getSettings,
   organizationConnectedModelListPrice,
   productLabelForModelId,
-  productShortLabelForModelId,
   resolveTurnExecutionPolicyV1,
   selectModelPricing,
   TurnExecutionPolicyModelUnavailableError,
@@ -58,25 +54,11 @@ describe("GPT-6.2 Astra and Sol", () => {
     expect(selectModelPricing(schedule, 272_001)).toEqual(rates(long));
   });
 
-  test("are the built-in OpenAI and Codex defaults in place of GPT-6 Astra", () => {
+  test("remain selectable on built-in OpenAI and Codex", () => {
     const settings = getSettings({
       OPENGENI_ENV: "test",
       OPENGENI_CODEX_SUBSCRIPTION_ENABLED: "true",
     });
-    expect(settings.openaiModel).toBe("gpt-6.2-astra");
-    expect(configuredAllowedModels(settings)).toEqual([
-      "gpt-6.2-astra",
-      "gpt-6.2-sol",
-      "gpt-6-sol",
-      "gpt-6-luna",
-    ]);
-    expect([...CODEX_FALLBACK_MODEL_SLUGS]).toEqual([
-      "gpt-6.2-astra",
-      "gpt-6.2-sol",
-      "gpt-6-sol",
-      "gpt-6-luna",
-    ]);
-    expect(codexUpstreamModelSlugs(settings)).toEqual([...CODEX_FALLBACK_MODEL_SLUGS]);
     const models = configuredModels(withCodexCatalogProvider(settings));
     for (const slug of ["gpt-6.2-astra", "gpt-6.2-sol"]) {
       for (const id of [slug, `codex/${slug}`]) {
@@ -149,8 +131,6 @@ describe("GPT-6.2 Astra and Sol", () => {
   test("have product labels", () => {
     expect(productLabelForModelId("codex/gpt-6.2-astra")).toBe("GPT-6.2 Astra");
     expect(productLabelForModelId("gpt-6.2-sol")).toBe("GPT-6.2 Sol");
-    expect(productShortLabelForModelId("codex/gpt-6.2-astra")).toBe("6.2 Astra");
-    expect(productShortLabelForModelId("gpt-6.2-sol")).toBe("6.2 Sol");
   });
 });
 
@@ -189,6 +169,6 @@ describe("GPT-6 Astra after its removal from the defaults", () => {
         listPricingModelId: "gpt-6-astra",
       }),
     ).toEqual({ listPrice: { basis: "model", modelId: "gpt-6-astra" }, listPriceKnown: true });
-    expect(productShortLabelForModelId("codex/gpt-6-astra")).toBe("6 Astra");
+    expect(productLabelForModelId("codex/gpt-6-astra")).toBe("GPT-6 Astra");
   });
 });

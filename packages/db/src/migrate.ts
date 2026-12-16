@@ -2,11 +2,24 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
+import { databaseServiceName, plainApplicationName } from "./application-name";
+import {
+  assertSandboxBackendNotRetired,
+  assertUpgradeWorkloadsSandboxBackendNotRetired,
+} from "@opengeni/config";
 import { databaseBootConnectOptions } from "./boot-connect";
 import { sql as drizzleSql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as databaseSchema from "./schema";
 import { BASELINE_MIGRATIONS, SQUASHED_MIGRATIONS } from "./migration-baseline";
+import {
+  LOCK_FIRST_MIGRATIONS,
+  ORDINARY_MIGRATION_LOCK_ATTEMPTS,
+  ORDINARY_MIGRATION_FINAL_LOCK_TIMEOUT,
+  ORDINARY_MIGRATION_LOCK_RETRY_MS,
+  ORDINARY_MIGRATION_LOCK_TIMEOUT,
+} from "./migration-lock-plans";
+import { stripComments } from "./migration-sql";
 import {
   RELEASE_DIRECTIVE,
   migrationDeploymentMode,
@@ -55,12 +68,21 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "1891_session_opening_search_backfill.sql": {
     "opengeni.session_opening_search_backfill": "1",
   },
+  // sessions' owner-only sessions_scheduled_task_id_backfill policy (1924-1927).
+  "1926_sessions_scheduled_task_id_backfill.sql": {
+    "opengeni.sessions_scheduled_task_id_backfill": "1",
+  },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
-  /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\b/is;
+  /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s*\.\s*)?/is;
 export interface ConcurrentIndexMigration {
   indexName: string;
+  /**
+   * The schema the table is qualified with (an index lives in its table's
+   * schema); null for an unqualified table, which is in the current schema.
+   */
+  tableSchema: string | null;
   /** Historical directive metadata; concurrent builds must wait for old snapshots. */
   lockTimeout: string;
   statement: string;
@@ -189,6 +211,10 @@ export function parseConcurrentIndexMigration(
   }
   return {
     indexName: (parsedStatement[2] ?? parsedStatement[3]!).replaceAll('""', '"'),
+    tableSchema:
+      parsedStatement[4] !== undefined
+        ? parsedStatement[4].replaceAll('""', '"')
+        : (parsedStatement[5]?.toLowerCase() ?? null),
     lockTimeout,
     statement,
   };
@@ -197,7 +223,12 @@ export function parseConcurrentIndexMigration(
 export function parseBatchedBackfillMigration(
   file: string,
   sqlText: string,
-): { batchSize: number; lockTimeout: string; statementTimeout: string; statement: string } | null {
+): {
+  batchSize: number;
+  lockTimeout: string;
+  statementTimeout: string;
+  statement: string;
+} | null {
   const lines = sqlText.replaceAll("\r\n", "\n").split("\n");
   const directiveIndex = /^-- deployment-mode: (?:rolling|maintenance)$/.test(
     lines[0]?.trim() ?? "",
@@ -237,6 +268,14 @@ export function parseBatchedBackfillMigration(
   };
 }
 
+/** PostgreSQL rolled the whole implicit transaction back for these. */
+const RETRYABLE_LOCK_FAILURES = new Set(["55P03", "40P01"]);
+
+function isRetryableLockFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && RETRYABLE_LOCK_FAILURES.has(code);
+}
+
 export async function executeMigrationFile(
   sql: postgres.Sql,
   file: string,
@@ -244,6 +283,10 @@ export async function executeMigrationFile(
   options?: Pick<MigrationRuntimeOptions, "preinstalledVector"> & {
     /** Record `file` in schema_migrations atomically with an ordinary body. */
     recordApplied?: boolean;
+    /** Attempts for an ordinary body; defaults to ORDINARY_MIGRATION_LOCK_ATTEMPTS. */
+    lockAttempts?: number;
+    /** Tables locked ACCESS EXCLUSIVE first; defaults to LOCK_FIRST_MIGRATIONS[file]. */
+    lockFirst?: readonly string[];
   },
 ): Promise<void> {
   if (baselineParts.has(file)) {
@@ -299,16 +342,63 @@ export async function executeMigrationFile(
     // ledger row is written. The ledger row ends the same simple query, so a
     // migrator that dies after sending the body (the server still finishes and
     // commits it) never leaves an applied body without its row.
+    // A lock timeout or deadlock leaves nothing behind (no file contains
+    // transaction control), so the body is retried after a short random pause,
+    // like the in-file loops of 1624 and 1807. See migration-lock-plans.ts.
     const receipt = options?.recordApplied
       ? `\n;\nINSERT INTO "schema_migrations" ("name") VALUES ('${file.replaceAll("'", "''")}') ON CONFLICT DO NOTHING;`
       : "";
-    await sql.unsafe(
-      `SELECT
-  pg_catalog.set_config('lock_timeout', '5s', true),
+    const lockFirst = (options?.lockFirst ?? LOCK_FIRST_MIGRATIONS[file] ?? [])
+      .map(
+        (table) =>
+          `LOCK TABLE "${assertIdentifier("lockFirst", table)}" IN ACCESS EXCLUSIVE MODE;\n`,
+      )
+      .join("");
+    const text = (lockTimeout: string) => `SELECT
+  pg_catalog.set_config('lock_timeout', '${lockTimeout}', true),
   pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true),
-  pg_catalog.set_config('opengeni.session_variable_set_attachments_v1', '1', true);\n${sqlText}${receipt}`,
-    );
-    return;
+  pg_catalog.set_config('opengeni.session_variable_set_attachments_v1', '1', true);\n${lockFirst}${sqlText}${receipt}`;
+    const attempts = Math.max(1, options?.lockAttempts ?? ORDINARY_MIGRATION_LOCK_ATTEMPTS);
+    // A body that sets its own lock_timeout chose how long its waits may
+    // stall traffic; rerunning it after a lock timeout would multiply that
+    // stall, so it runs as before retries: one attempt that starts with the
+    // runner's 5 s wait until the body sets its own. A deadlock is still
+    // rerun, and so is a lock-first file, whose first wait is the runner's.
+    const ownLockTimeout = !lockFirst && /\block_timeout\b/i.test(stripComments(sqlText));
+    const started = Date.now();
+    for (let attempt = 1; ; attempt += 1) {
+      const last = attempt >= attempts || Date.now() - started >= ORDINARY_MIGRATION_LOCK_RETRY_MS;
+      try {
+        await sql.unsafe(
+          text(
+            last || ownLockTimeout
+              ? ORDINARY_MIGRATION_FINAL_LOCK_TIMEOUT
+              : ORDINARY_MIGRATION_LOCK_TIMEOUT,
+          ),
+        );
+        return;
+      } catch (error) {
+        if (!isRetryableLockFailure(error)) throw error;
+        const code = (error as { code: string }).code;
+        if (last || (ownLockTimeout && code === "55P03")) {
+          const reason = code === "40P01" ? "deadlock" : "lock timeout";
+          throw Object.assign(
+            new Error(
+              `Migration ${file} failed on a ${reason} after ${attempt} attempt${attempt === 1 ? "" : "s"} in ${Date.now() - started} ms: ${(error as Error).message}`,
+              { cause: error },
+            ),
+            { code },
+          );
+        }
+        // stderr only: release tooling reads stdout receipts.
+        console.warn(
+          `[migrate] ${file}: ${code} on attempt ${attempt} after ${Date.now() - started} ms; retrying`,
+        );
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.random() * Math.min(50 * attempt, 400)),
+        );
+      }
+    }
   }
 
   const [priorSettings] = await sql<{ lock_timeout: string }[]>`
@@ -319,16 +409,23 @@ export async function executeMigrationFile(
   // Aborting those waits rebuilds the same index on every deploy retry.
   await sql`select set_config('lock_timeout', '0', false)`;
   try {
+    // A failed build leaves an invalid index in its table's schema, which is
+    // not always the current one (opengeni_private's tables).
     const [existing] = await sql<Array<{ valid: boolean; ready: boolean }>>`
       select i.indisvalid as valid, i.indisready as ready
       from pg_catalog.pg_class c
       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
       join pg_catalog.pg_index i on i.indexrelid = c.oid
-      where n.nspname = current_schema() and c.relname = ${concurrentIndex.indexName}
+      where n.nspname = coalesce(${concurrentIndex.tableSchema}::text, current_schema())
+        and c.relname = ${concurrentIndex.indexName}
     `;
     if (existing && (!existing.valid || !existing.ready)) {
       const quotedIndexName = `"${concurrentIndex.indexName.replaceAll('"', '""')}"`;
-      await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedIndexName}`);
+      const quotedSchema =
+        concurrentIndex.tableSchema === null
+          ? ""
+          : `"${concurrentIndex.tableSchema.replaceAll('"', '""')}".`;
+      await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedSchema}${quotedIndexName}`);
     }
     await sql.unsafe(concurrentIndex.statement);
   } finally {
@@ -357,7 +454,12 @@ async function baselineSqlForSession(
   preinstalledVector: boolean,
 ): Promise<string> {
   const [session] = await sql<
-    Array<{ schema: string | null; schemaOid: string | null; owner: string; now: string }>
+    Array<{
+      schema: string | null;
+      schemaOid: string | null;
+      owner: string;
+      now: string;
+    }>
   >`
     SELECT current_schema() AS schema,
       (SELECT oid::text FROM pg_catalog.pg_namespace WHERE nspname = current_schema()) AS "schemaOid",
@@ -422,7 +524,10 @@ export function deploymentDepthPolicy(
     options?.maxNestedAgentDepth ??
     (process.env.OPENGENI_MAX_NESTED_AGENT_DEPTH?.trim() || undefined);
   if (raw === undefined) {
-    return { maxNestedAgentDepth: DEFAULT_MAX_NESTED_AGENT_DEPTH, source: "default" };
+    return {
+      maxNestedAgentDepth: DEFAULT_MAX_NESTED_AGENT_DEPTH,
+      source: "default",
+    };
   }
   const value = typeof raw === "number" ? raw : Number(raw);
   if (
@@ -559,7 +664,15 @@ export async function migrate(
     (retirementPath
       ? parseInterruptedTurnRetirementManifest(JSON.parse(await readFile(retirementPath, "utf8")))
       : undefined);
-  const sql = postgres(databaseUrl, { max: 1, ...databaseBootConnectOptions(databaseUrl) });
+  const sql = postgres(databaseUrl, {
+    max: 1,
+    ...databaseBootConnectOptions(databaseUrl),
+    // Named but without the writer receipt: migrations set their own
+    // transaction-local markers where a backfill needs one.
+    connection: {
+      application_name: plainApplicationName(databaseServiceName("opengeni"), "migrate"),
+    },
+  });
   try {
     // Serialize concurrent migrate() runs; the session-level lock is released
     // when the connection closes.
@@ -639,7 +752,10 @@ export async function migrate(
       }
       // Batched backfills and concurrent index builds are resumable, so their
       // row follows them; ordinary bodies record themselves atomically.
-      await executeMigrationFile(sql, file, sqlText, { preinstalledVector, recordApplied: true });
+      await executeMigrationFile(sql, file, sqlText, {
+        preinstalledVector,
+        recordApplied: true,
+      });
       await sql`INSERT INTO "schema_migrations" ("name") VALUES (${file}) ON CONFLICT DO NOTHING`;
       appliedThisRun.push(file);
     }
@@ -746,7 +862,13 @@ export async function planMigrations(
   migrationsDir = SHIPPED_MIGRATIONS_DIRECTORY,
 ): Promise<MigrationPlan> {
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
-  const sql = postgres(databaseUrl, { max: 1, ...databaseBootConnectOptions(databaseUrl) });
+  const sql = postgres(databaseUrl, {
+    max: 1,
+    ...databaseBootConnectOptions(databaseUrl),
+    connection: {
+      application_name: plainApplicationName(databaseServiceName("opengeni"), "migrate"),
+    },
+  });
   let applied: Set<string>;
   try {
     if (schema) assertIdentifier("OPENGENI_DB_SCHEMA", schema);
@@ -769,7 +891,10 @@ export async function planMigrations(
     if (applied.has(file)) continue;
     const sqlText = await readFile(join(migrationsDir, file), "utf8");
     sources.set(file, sqlText);
-    pending.push({ name: file, deploymentMode: migrationDeploymentMode(sqlText) });
+    pending.push({
+      name: file,
+      deploymentMode: migrationDeploymentMode(sqlText),
+    });
   }
   return {
     phaseProtocol: 1,
@@ -782,6 +907,12 @@ export async function planMigrations(
 /** Command-line entry. Bundled release images call this explicitly; see
  * scripts/assemble-server-runtime.ts. */
 export async function runMigrateCli(): Promise<void> {
+  // A deployment that still selects a removed sandbox backend fails here, before
+  // any database change: the app would refuse to start on it anyway. The chart
+  // also passes the backend each enabled workload will get, so this is the live
+  // check for installs whose Helm render could not read their Secrets.
+  assertSandboxBackendNotRetired(process.env.OPENGENI_SANDBOX_BACKEND);
+  assertUpgradeWorkloadsSandboxBackendNotRetired(process.env);
   const phase = migrationPhaseFromArgs(process.argv, process.env.OPENGENI_MIGRATION_PHASE);
   if (process.argv.includes("--plan")) {
     console.log(JSON.stringify(await planMigrations(), null, 2));

@@ -23,8 +23,12 @@ import { t } from "../lib/console-text";
 export function useDraftAttachments(
   workspaceId: string,
   scope: "workspace" | "personal" = "workspace",
+  pasteUploadsReady: boolean | "unavailable" = true,
 ): UseFileAttachmentsResult {
-  return useFileAttachments({ workspaceId, scope });
+  // New Chat's own draft: a paste still uploading when the person leaves comes
+  // back when they open New Chat again in this workspace, and uploads again
+  // once the chat's audience is known.
+  return useFileAttachments({ workspaceId, scope, draftKey: "new-chat", pasteUploadsReady });
 }
 
 /**
@@ -79,6 +83,10 @@ export function ConsoleComposer(props: {
   header?: ReactNode | undefined;
   controls?: ReactNode | undefined;
   actions?: ReactNode | undefined;
+  /** In Send's place while the composer is empty and idle: one round primary button (voice). */
+  idleAction?: ReactNode | undefined;
+  /** Right before Stop and Send; see ChatComposer `actionsEnd`. */
+  actionsEnd?: ReactNode | undefined;
   commandContext?: SlashCommandContext | undefined;
   onClearView?: (() => void) | undefined;
   /** Route-specific composer copy, including an exact disabled-send explanation. */
@@ -130,6 +138,8 @@ export function ConsoleComposer(props: {
         attachButtonClassName={props.controlsLeading ? "hidden" : undefined}
         controlsStart={props.controls}
         actionsStart={props.actions}
+        idleAction={props.idleAction}
+        actionsEnd={props.actionsEnd}
         transcriptionSuppressed={props.transcriptionSuppressed === true}
         {...(transcription ? { transcription } : {})}
       />

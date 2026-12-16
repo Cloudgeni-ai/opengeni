@@ -130,6 +130,8 @@ const NO_RECORD_READ = [
   "updateSiteSidebarState",
   "updateSkillReach",
   "updateVideoGenerationPolicy",
+  // Its identity is one entry of the read's `identities` list.
+  "updateWorkspaceCloudIdentity",
   "updateWorkspaceMember",
 ];
 

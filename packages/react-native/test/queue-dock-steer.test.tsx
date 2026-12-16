@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
-import { createElement, type ComponentType, type ReactNode } from "react";
-import type { useTurnQueue } from "@opengeni/react/session";
+import { act, createElement, type ReactNode } from "react";
+import type { ComposerState, useTurnQueue } from "@opengeni/react/session";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
@@ -111,9 +111,7 @@ mock.module("react-native-reanimated", () => ({
 registerDom();
 
 type TurnQueue = ReturnType<typeof useTurnQueue>;
-const { QueueDock } = (await import("../src/timeline/queue-dock")) as {
-  QueueDock: ComponentType<{ queue: TurnQueue }>;
-};
+const { QueueDock } = await import("../src/timeline/queue-dock");
 
 function steerQueue(overrides: Partial<TurnQueue>): TurnQueue {
   return {
@@ -139,6 +137,138 @@ function steerQueue(overrides: Partial<TurnQueue>): TurnQueue {
     ...overrides,
   } as TurnQueue;
 }
+
+function waitingTurn(id: string) {
+  return {
+    id,
+    version: 1,
+    status: "queued",
+    prompt: `Message ${id}`,
+    metadata: { delivery: "send" },
+    resources: [],
+  } as unknown as TurnQueue["queue"][number];
+}
+
+function captureSteers() {
+  const calls: string[][] = [];
+  const queue = (ids: string[], overrides: Partial<TurnQueue> = {}) =>
+    steerQueue({
+      queue: ids.map(waitingTurn),
+      steerTurn: async (id) => {
+        calls.push([id]);
+        return true;
+      },
+      steerTurns: async (turnIds) => {
+        calls.push([...turnIds]);
+        return true;
+      },
+      ...overrides,
+    });
+  return { calls, queue };
+}
+
+test("the collapsed chip steers the whole queue in one command; individual rows stay single", async () => {
+  const { calls, queue } = captureSteers();
+  const view = await renderComponent(<QueueDock queue={queue(["b", "a"])} />);
+  try {
+    const row = view.container.querySelector<HTMLButtonElement>(
+      '[aria-label="Steer queued prompt 2"]',
+    )!;
+    await act(async () => row.click());
+    expect(calls).toEqual([["a"]]);
+    await act(async () => view.container.querySelector("button")!.click());
+    expect(view.container.textContent).not.toContain("Message b");
+    const chip = view.container.querySelector<HTMLButtonElement>(
+      '[aria-label="Steer 2\u00a0queued messages"]',
+    );
+    expect(chip?.textContent).toBe("Steer 2");
+    await act(async () => chip!.click());
+    expect(calls).toEqual([["a"], ["b", "a"]]);
+    expect(view.container.textContent).not.toContain("Message b");
+  } finally {
+    await view.unmount();
+  }
+});
+
+type Send = NonNullable<ComposerState["optimisticMessages"]>[number];
+
+function placing(clientEventId: string, overrides: Partial<Send> = {}): Send {
+  return {
+    clientEventId,
+    delivery: "send",
+    destination: "queue",
+    state: "sending",
+    occurredAt: new Date().toISOString(),
+    text: `Placing ${clientEventId}`,
+    annotations: [],
+    resources: [],
+    ...overrides,
+  };
+}
+
+function dock(queue: TurnQueue, optimisticMessages: Send[]) {
+  return (
+    <QueueDock
+      queue={queue}
+      composer={{
+        draftPersistence: "local",
+        draftRevision: 0,
+        hasDraftContent: () => false,
+        applyDraft: () => {},
+        optimisticMessages,
+      }}
+    />
+  );
+}
+
+test("one tap waits for placement, skips failed and withdrawn messages and leaves later sends alone", async () => {
+  const { calls, queue } = captureSteers();
+  const view = await renderComponent(
+    dock(queue(["a"]), [placing("b"), placing("c"), placing("d")]),
+  );
+  try {
+    const chip = () =>
+      view.container.querySelector<HTMLButtonElement>(
+        '[aria-label^="Steer "][aria-label$="messages"]',
+      )!;
+    expect(chip()?.textContent).toBe("Steer 4");
+    await act(async () => chip().click());
+    expect(chip().disabled).toBe(true);
+    expect(calls).toEqual([]);
+    const confirmed = placing("b", { state: "queued", turnId: "b", appliedQueueVersion: 2 });
+    await view.rerender(dock(queue(["a"]), [confirmed, placing("c", { state: "failed" })]));
+    expect(calls).toEqual([]);
+    await view.rerender(dock(queue(["a", "b", "later"]), [confirmed]));
+    expect(calls).toEqual([["a", "b"]]);
+    expect(chip().textContent).toBe("Steer 3");
+    await view.rerender(dock(queue(["a", "b", "later"]), []));
+    expect(calls).toEqual([["a", "b"]]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a just-sent message can be steered before the first queue read, but not after it starts", async () => {
+  const { calls, queue } = captureSteers();
+  const view = await renderComponent(dock(queue([]), [placing("a")]));
+  try {
+    expect(view.container.textContent).toContain("1\u00a0queued");
+    const chip = view.container.querySelector<HTMLButtonElement>(
+      '[aria-label="Steer latest queued message"]',
+    )!;
+    await act(async () => chip.click());
+    expect(calls).toEqual([]);
+    await view.rerender(
+      dock(queue(["later"], { snapshot: { version: 2 } as TurnQueue["snapshot"] }), [
+        placing("a", { state: "queued", turnId: "a", appliedQueueVersion: 2 }),
+      ]),
+    );
+    expect(calls).toEqual([]);
+    expect(view.container.textContent).toContain("1\u00a0queued");
+  } finally {
+    await view.unmount();
+  }
+});
 
 test("a waiting Steer shows nothing in the queue dock, only a failed action, and no Send now", async () => {
   const steer = {
@@ -169,9 +299,34 @@ test("a waiting Steer shows nothing in the queue dock, only a failed action, and
   await view.unmount();
 });
 
+test("a local composer cannot check a waiting prompt out into the server draft", async () => {
+  const turn = {
+    id: "turn-1",
+    version: 1,
+    status: "queued",
+    prompt: "First follow-up",
+    metadata: { delivery: "send" },
+    resources: [],
+  } as unknown as TurnQueue["queue"][number];
+  const queue = steerQueue({ queue: [turn] });
+  const draftActions = { draftRevision: 0, hasDraftContent: () => false, applyDraft: () => {} };
+  for (const draftPersistence of ["durable", "local"] as const) {
+    const view = await renderComponent(
+      <QueueDock queue={queue} composer={{ ...draftActions, draftPersistence }} />,
+    );
+    try {
+      expect(view.container.querySelector('[aria-label="Edit queued prompt 1"]') !== null).toBe(
+        draftPersistence === "durable",
+      );
+      expect(view.container.querySelector('[aria-label="Steer queued prompt 1"]')).not.toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
 test("one Send: waiting messages without Queue or Steer words and no Steer actions", async () => {
   const { SingleSendWording } = await import("@opengeni/react/messages");
-  const Dock = QueueDock as ComponentType<{ queue: TurnQueue; singleSend?: boolean }>;
   const waiting = (id: string, prompt: string) =>
     ({
       id,
@@ -189,7 +344,7 @@ test("one Send: waiting messages without Queue or Steer words and no Steer actio
 
   const single = await renderComponent(
     <SingleSendWording>
-      <Dock queue={steerQueue({ queue: turns })} singleSend />
+      <QueueDock queue={steerQueue({ queue: turns })} singleSend />
     </SingleSendWording>,
   );
   expect(single.container.textContent).toContain("2\u00a0waiting");
@@ -198,7 +353,7 @@ test("one Send: waiting messages without Queue or Steer words and no Steer actio
   await single.unmount();
 
   // Without one Send the dock still offers Steer.
-  const choice = await renderComponent(<Dock queue={steerQueue({ queue: turns })} />);
+  const choice = await renderComponent(<QueueDock queue={steerQueue({ queue: turns })} />);
   expect(choice.container.textContent).toContain("2\u00a0queued");
   expect(words(choice.container)).toMatch(/steer/i);
   await choice.unmount();

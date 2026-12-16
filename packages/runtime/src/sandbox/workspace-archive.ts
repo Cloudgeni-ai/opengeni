@@ -13,13 +13,21 @@ import {
   type WorkspaceArchiveDescriptor,
   type WorkspaceTreeFingerprint,
 } from "@opengeni/contracts";
-import { withSandboxProviderCapture } from "./provider-operation-gate";
+import {
+  withSandboxProviderCapture,
+  withSandboxProviderOperation,
+} from "./provider-operation-gate";
 import {
   escapeWorkspaceGlobPattern,
   workspaceTarExcludeArgs,
   workspaceTopLevelExcludeGlobs,
 } from "./workspace-tar-excludes";
 import type { VerifiedHostWorkspaceArchive } from "./archive-spool";
+import type { ChannelASession } from "./channel-a";
+import {
+  executeSynchronousCommand,
+  SynchronousCommandOutcomeUnknownError,
+} from "./synchronous-command";
 import {
   captureHostWorkspaceArchive,
   fingerprintHostWorkspace,
@@ -72,6 +80,18 @@ export async function captureWorkspaceArchiveForStorage(
   const root = hostBackedWorkspaceRoot(target);
   const stream = objectStorageAvailable && !root ? workspaceTarStreamSession(session) : null;
   if (stream) {
+    // Read-only streaming tar never pauses or replaces the box. Its worker
+    // registered a revocable publication claim before entering here. A real
+    // arrival can now invalidate it; don't still block that caller locally.
+    if (
+      options.modalTarReader &&
+      target.state?.workspacePersistence === "tar" &&
+      !options.omitPaths?.length
+    ) {
+      return await withSandboxProviderOperation(session, async () =>
+        captureStreamedOrVerifiedWorkspaceArchive(session, stream, capturedAtMs, options),
+      );
+    }
     return await withSandboxProviderCapture(
       session,
       async () =>
@@ -308,8 +328,8 @@ type WorkspaceSession = {
    * explicit provider policy to bypass replacing/unledgered native capture. */
   persistWorkspaceTar?: () => Promise<Uint8Array | undefined>;
   /** Top-level globs the session's own archive leaves out beyond the
-   * manifest's ephemeral paths (compute and OpenSandbox: their restore
-   * staging and backup folders). */
+   * manifest's ephemeral paths (compute: its restore staging and backup
+   * folders). */
   workspaceArchiveExcludedGlobs?: () => readonly unknown[];
   state?: {
     workspacePersistence?: unknown;
@@ -330,6 +350,11 @@ type SdkLocalArchiveFile = { path: string; content: Uint8Array };
  */
 export type WorkspaceArchiveCaptureOptions = {
   requestId: string;
+  modalTarReader?: {
+    previous?: TarWorkspaceArchiveDescriptor;
+    reopen: () => Promise<VerifiedHostWorkspaceArchive | null>;
+    onWrite?: () => void;
+  };
   strategy?: "configured" | "portable_tar";
   /**
    * Hard provider-side timeout for this capture, where the provider has one
@@ -587,6 +612,8 @@ function execFailureDiagnostic(value: unknown): string {
   return stderr.length > 0 ? `${status}, stderr=${stderr}` : status;
 }
 
+const ROOT_DIRECTORY_RACE = "tar: .: file changed as we read it";
+
 function isTransientRootDirectoryFingerprintRace(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const result = value as {
@@ -604,7 +631,7 @@ function isTransientRootDirectoryFingerprintRace(value: unknown): boolean {
   return result.stderr
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .some((line) => line === "tar: .: file changed as we read it");
+    .some((line) => line === ROOT_DIRECTORY_RACE);
 }
 
 function shellQuote(value: string): string {
@@ -1150,6 +1177,33 @@ async function fingerprintHostBackedWorkspace(
   return fingerprintSdkLocalProjection(directories, files);
 }
 
+// The SDK can yield while hashing a large tree, even after printing its digest.
+// When native collection is installed, observe the original process through
+// exit and EOF. Do not parse a partial banner or start a second probe.
+async function workspaceDigestProbe(
+  target: WorkspaceSession,
+  run: NonNullable<WorkspaceSession["exec"]>,
+  cmd: string,
+  yieldTimeMs: number,
+): Promise<unknown> {
+  const args = { cmd, yieldTimeMs, maxOutputTokens: 1_000 };
+  const session = target as ChannelASession;
+  // Native SDK collection wraps execCommand. Keep the preferred structured
+  // exec path and adapters without that collector on their existing contract.
+  if (target.exec || !session.getSynchronousCommandOutput) return await run.call(target, args);
+  try {
+    const result = await executeSynchronousCommand(session, args);
+    if (result.exitCode === 0) return { stdout: result.stdout };
+    // Preserve only the known retry signal. Provider stderr may contain paths.
+    if (isTransientRootDirectoryFingerprintRace(result))
+      return { exitCode: 1, stderr: ROOT_DIRECTORY_RACE };
+    return null;
+  } catch (error) {
+    if (error instanceof SynchronousCommandOutcomeUnknownError) return null;
+    throw error;
+  }
+}
+
 async function fingerprintRemoteWorkspace(
   target: WorkspaceSession,
 ): Promise<WorkspaceTreeFingerprint> {
@@ -1167,11 +1221,7 @@ async function fingerprintRemoteWorkspace(
   let result: unknown;
   let match: RegExpMatchArray | null = null;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
-    result = await run.call(target, {
-      cmd,
-      yieldTimeMs: 120_000,
-      maxOutputTokens: 1_000,
-    });
+    result = await workspaceDigestProbe(target, run, cmd, 120_000);
     match = stdoutFromExecResult(result)
       .trim()
       .match(/^OPENGENI_WORKSPACE_FINGERPRINT_V1 ([a-f0-9]{64}) ([0-9]+) ([0-9]+) ([0-9]+)$/);
@@ -1280,15 +1330,16 @@ export async function readRemoteWorkspaceContentManifest(
       "sandbox session cannot execute the workspace content probe",
     );
   }
-  const result = await run.call(target, {
-    cmd: workspaceContentManifestCommand(
+  const result = await workspaceDigestProbe(
+    target,
+    run,
+    workspaceContentManifestCommand(
       workspaceRoot(target),
       workspaceFingerprintExcludes(target),
       workspaceFingerprintExcludeGlobs(target),
     ),
-    yieldTimeMs: 300_000,
-    maxOutputTokens: 1_000,
-  });
+    300_000,
+  );
   const match = stdoutFromExecResult(result)
     .trim()
     .match(/^OPENGENI_WORKSPACE_CONTENTS_V1 ([a-f0-9]{64}) ([0-9]+) ([0-9]+) ([0-9]+)$/);
@@ -1605,7 +1656,19 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
   }
   await target.assertWorkspaceCaptureAuthority?.();
   const before = await fingerprintSandboxWorkspace(target);
-  const spool = await captureWorkspaceTarStreamToSpool(stream);
+  const reader = options?.modalTarReader;
+  let reused: VerifiedHostWorkspaceArchive | null = null;
+  if (
+    reader?.previous &&
+    stream.workspaceTarDigest &&
+    fingerprintsEqual(before, reader.previous.workspace) &&
+    (await stream.workspaceTarDigest().catch(() => null)) === reader.previous.archiveSha256
+  ) {
+    // Even after a byte-for-byte source match, check the stored bytes. A
+    // missing or corrupt object needs a new upload with a fresh key.
+    reused = await reader.reopen();
+  }
+  const spool = reused?.spool ?? (await captureWorkspaceTarStreamToSpool(stream, reader?.onWrite));
   try {
     if (spool.byteSize === 0) {
       throw new WorkspaceArchiveIntegrityError(
@@ -1622,6 +1685,7 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
         { retryable: true },
       );
     }
+    if (reused) return reused;
     return {
       kind: "host_spool",
       spool,

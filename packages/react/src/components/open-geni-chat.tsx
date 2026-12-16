@@ -75,7 +75,8 @@ export type OpenGeniChatProps = ClientOverride<ChatClient> &
     newChat?: boolean | undefined;
     /**
      * Forwarded to the conversation (message rendering, tool renderers,
-     * composer...). `attachments`, `modelPicker`, `modelPickerProps`, and
+     * composer...). Set `followOwnSend: false` here to keep the viewer's reading
+     * position when they send. `attachments`, `modelPicker`, `modelPickerProps`, and
      * `composerProps` also apply to the new-chat composer.
      */
     conversationProps?: Omit<

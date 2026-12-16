@@ -776,6 +776,61 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
       await Promise.all([mcp.close(), server.close()]);
     }
   }, 60_000);
+  test("without public Skill sources, a plugin that imports Skills is neither found nor carded", async () => {
+    if (!shared) return;
+    const selection: FirstPartyMcpToolName[] = [
+      "capability_catalog_search",
+      "capability_authorization_request",
+    ];
+    const attempt = await seedAttempt(false, selection);
+    const server = buildOpenGeniMcpServer(
+      {
+        settings: testSettings({ publicSkillSourcesEnabled: false }),
+        db: client.db,
+        bus: new MemoryEventBus(),
+      } as ApiRouteDeps,
+      {
+        accountId: workspace.accountId,
+        workspaceId: workspace.workspaceId,
+        subjectId: "worker:first-party-mcp",
+        permissions: ["workspace:read"],
+        principalKind: "agent_attempt",
+        metadata: { ...attempt, firstPartyMcpTools: selection },
+      },
+    );
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const mcp = new Client({ name: "plugin-discovery-off-test", version: "1" });
+    await server.connect(st);
+    await mcp.connect(ct);
+    try {
+      const sentry = "plugin:marketplace/anthropic/sentry";
+      const search = async (query: string) =>
+        (
+          mcpJson(
+            await mcp.callTool({
+              name: "capability_catalog_search",
+              arguments: { query, limit: 20 },
+            }),
+          ) as { matches: Array<{ capabilityId: string }> }
+        ).matches.map((match) => match.capabilityId);
+      expect(await search("Sentry plugin")).not.toContain(sentry);
+      // A plugin with only MCP servers is still offered.
+      expect(await search("Gmail plugin")).toContain("plugin:marketplace/openai/gmail");
+      const request = await mcp.callTool({
+        name: "capability_authorization_request",
+        arguments: { capabilityId: sentry, rationale: "Triage the errors you asked about." },
+      });
+      expect(request.isError).toBe(true);
+      expect(
+        (await listSessionEvents(client.db, workspace.workspaceId, attempt.sessionId)).some(
+          (event) => event.type === "tool.auth_needed",
+        ),
+      ).toBe(false);
+    } finally {
+      await Promise.all([mcp.close(), server.close()]);
+    }
+  }, 60_000);
+
   test("a plugin whose MCP server the catalog also offers as a connection names that connection", async () => {
     if (!shared) throw new Error("Real PostgreSQL fixture required");
     const connectionId = `mcp:personal-mail-${crypto.randomUUID()}`;

@@ -17,6 +17,9 @@ export type CreditBalance = {
   stripeEnabled: boolean;
   /** Any positive balance, including promotional credit for other models. */
   someCredit: boolean;
+  /** The balance itself, for a place that shows it (the chat's Details). */
+  balanceMicros: number;
+  currency: string;
 };
 
 export function useCreditBalance(
@@ -48,6 +51,8 @@ export function useCreditBalance(
           billingEnabled: data.mode !== "disabled",
           stripeEnabled: data.mode === "stripe",
           someCredit: data.balance.balanceMicros > 0,
+          balanceMicros: data.balance.balanceMicros,
+          currency: data.balance.currency,
         }
       : null,
     settled: true,

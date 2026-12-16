@@ -144,6 +144,31 @@ describe("observability", () => {
     expect(registry.getSingleMetric("x_nodejs_heap_size_total_bytes")).toBeUndefined();
   });
 
+  test("a Bun scrape reports the real heap used and external memory, not 0", async () => {
+    // prom-client sets both from the heap-total gauge's collect, which is
+    // dropped on Bun; they must still be measured at every scrape.
+    const sample = (metrics: string, name: string) => {
+      const lines = metrics
+        .split("\n")
+        .filter((line) => line.startsWith(`${name}{`) || line.startsWith(`${name} `));
+      expect(lines, name).toHaveLength(1);
+      return Number(lines[0]!.split(" ").at(-1));
+    };
+    const registry = new Registry();
+    collectDefaultMetrics({ register: registry, prefix: "x_" });
+    dropBunUnsuitableDefaultMetrics(registry, "x_", { bun: "1.3.0" });
+    const direct = await registry.metrics();
+    expect(sample(direct, "x_nodejs_heap_size_used_bytes")).toBeGreaterThan(1024 * 1024);
+    expect(sample(direct, "x_nodejs_external_memory_bytes")).toBeGreaterThan(0);
+    expect(direct).toContain("# HELP x_nodejs_heap_size_used_bytes Process heap size used");
+    expect(direct).toContain("# HELP x_nodejs_external_memory_bytes Node.js external memory");
+
+    const obs = createObservability(settings, { component: "worker", now: () => 1 });
+    const scraped = await obs.prometheusMetrics();
+    expect(sample(scraped, "opengeni_nodejs_heap_size_used_bytes")).toBeGreaterThan(1024 * 1024);
+    expect(sample(scraped, "opengeni_nodejs_external_memory_bytes")).toBeGreaterThan(0);
+  });
+
   test("records identity-free Insights timing with an exact two-second target bucket", async () => {
     const obs = createObservability(settings, { component: "api", now: () => 1 });
     const observe = workspaceInsightsMetricObserver(obs);

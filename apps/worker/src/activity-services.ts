@@ -8,6 +8,7 @@ import {
 } from "@opengeni/config";
 import {
   configureChildLifecycleNotices,
+  configurePolicyPredecessorResolver,
   configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   createDb,
@@ -19,8 +20,10 @@ import { createNatsEventBus } from "@opengeni/events";
 import { configureSecretRedactionKey, secretRedactionKeyConfigured } from "@opengeni/vaults";
 import { createObservability } from "@opengeni/observability";
 import {
+  cloudSecretStoreFactories,
   createRemoteExternalVaultFactories,
   installComputeAgentPlane,
+  deploymentPolicyPredecessorResolver,
   resolveCatalogSettings,
 } from "@opengeni/core";
 import { createObjectStorage } from "@opengeni/storage";
@@ -54,6 +57,7 @@ export function createSharedActivityServices(
       const dbClient = dependencies.db
         ? null
         : createDb(settings.databaseUrl, {
+            serviceName: "worker",
             ...(searchPath ? { searchPath } : {}),
             rlsStrategy: settings.rlsStrategy,
             ...databasePoolOptions(settings),
@@ -64,6 +68,9 @@ export function createSharedActivityServices(
       const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
       const db = dependencies.db ?? dbClient!.db;
       const resolvedSettings = (await resolveCatalogSettings(db, settings)).settings;
+      // Model policies that include newer models read catalog predecessors in
+      // subscription placement and funding too.
+      configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(db, settings));
       // Child lifecycle notice producers are process-global in @opengeni/db;
       // install the boot-validated rollout flag once for this worker.
       configureChildLifecycleNotices({ enabled: settings.childLifecycleNoticesEnabled });
@@ -116,6 +123,8 @@ export function createSharedActivityServices(
         startVideoGenerationWorkflow: dependencies.startVideoGenerationWorkflow ?? null,
         startRecordingWorkflow: dependencies.startRecordingWorkflow ?? null,
         startRigProviderImageRefresh: dependencies.startRigProviderImageRefresh ?? null,
+        startBackgroundCommandCredentialRenewal:
+          dependencies.startBackgroundCommandCredentialRenewal ?? null,
         startSessionTitleWorkflow: environmentsEncryptionKeyBytes(settings)
           ? (dependencies.startSessionTitleWorkflow ?? null)
           : null,
@@ -133,6 +142,7 @@ export function createSharedActivityServices(
             ? {
                 ...createRemoteExternalVaultFactories(settings),
                 ...createNativeExternalVaultFactories(settings),
+                ...cloudSecretStoreFactories(db, settings),
               }
             : dependencies.externalVaultProviders,
       };

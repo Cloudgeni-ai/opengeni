@@ -45,6 +45,7 @@ import {
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
 import { cn } from "../../lib/utils";
+import { APP_DRAG_TYPE, SESSION_WORKSPACE_DRAG_TYPE } from "../../lib/workbench";
 import { visualTreeDepth } from "../../lib/session-rail";
 import type { RailAggregateStatus } from "../../lib/sessions-group";
 import type { SessionSiteOrigin } from "../../lib/session-site-origin";
@@ -182,15 +183,16 @@ export function SiteSessionGroupHeading({
         aria-current={active ? "page" : undefined}
         // Without conversations there is no status to announce.
         aria-label={`Open ${origin.title}${badgeLabel}. App${pinned ? ". Pinned" : ""}${count > 0 ? `, ${conversations}. ${summary.label}` : ""}`}
-        // Drag onto a project to move the row there, like a chat row.
-        draggable={canMove}
+        // Drag onto a project to move the row there, like a chat row, or onto
+        // the canvas to open the app beside what's there.
+        draggable
+        data-app-drag={origin.siteId}
         onDragStart={(event) => {
-          if (!canMove) {
-            event.preventDefault();
-            return;
-          }
           event.stopPropagation();
           event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData(APP_DRAG_TYPE, origin.siteId);
+          event.dataTransfer.setData(SESSION_WORKSPACE_DRAG_TYPE, workspaceId);
+          if (!canMove) return;
           event.dataTransfer.setData(
             SITE_DRAG_TYPE,
             JSON.stringify({

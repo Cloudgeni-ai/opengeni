@@ -1,4 +1,5 @@
 import type { Session, SessionListEntry } from "./index";
+import { sessionActivity } from "./session-activity";
 import {
   deriveAutomaticSessionTitlePreview,
   deriveSessionDisplayTitle,
@@ -25,6 +26,7 @@ export type SessionListEntryInput = Omit<
   | "avatar"
   | "agentId"
   | "latestTurn"
+  | "activity"
 > & {
   /** Absent from older servers' rows and SDK-projected sessions. */
   description?: string | null | undefined;
@@ -107,10 +109,12 @@ export function sessionListEntry(session: SessionListEntryInput): SessionListEnt
     archiveVersion: session.archiveVersion ?? 0,
     treeStats: session.treeStats,
     requiresActionSince: session.requiresActionSince,
+    ...(session.scheduledRuns ? { scheduledRuns: session.scheduledRuns } : {}),
     awaitingConnectionSince: session.awaitingConnectionSince,
     // Lets lists tell a runtime-held session apart from one waiting on a person.
     ...(session.admissionBlock !== undefined ? { admissionBlock: session.admissionBlock } : {}),
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
+    activity: sessionActivity(session),
   };
 }

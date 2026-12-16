@@ -66,6 +66,7 @@ export default defineConfig({
     "src/model-picker-order.ts",
     "src/model-display.ts",
     "src/secret-use-approval.ts",
+    "src/inbox-attention.ts",
   ],
   format: ["esm"],
   target: "es2022",
@@ -81,6 +82,7 @@ export default defineConfig({
     "@opengeni/contracts/browser-storage",
     "@opengeni/contracts/mcp-endpoint",
     "@opengeni/contracts/session-titles",
+    "@opengeni/contracts/session-activity",
     "@opengeni/contracts/session-list-entries",
     "@opengeni/contracts/session-final-reply",
     "@opengeni/contracts/session-history",
@@ -94,5 +96,6 @@ export default defineConfig({
     "@opengeni/contracts/tool-review-presentation",
     "@opengeni/contracts/message-time-zone",
     "@opengeni/contracts/values",
+    "@opengeni/contracts/inbox-attention",
   ],
 });

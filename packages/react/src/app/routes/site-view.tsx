@@ -13,12 +13,16 @@ import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import {
   ArrowLeftRightIcon,
   ArrowLeftIcon,
+  CheckIcon,
+  ChevronDownIcon,
   LinkIcon,
   MessageSquareIcon,
+  MoreHorizontalIcon,
   PanelLeftCloseIcon,
   PanelRightCloseIcon,
   PlusIcon,
   SquareArrowOutUpRightIcon,
+  XIcon,
 } from "lucide-react";
 import {
   lazy,
@@ -35,8 +39,9 @@ import {
   type RefObject,
 } from "react";
 import { SiteView } from "../../artifacts";
-import { useArtifactLabels } from "../../components/artifacts/artifact-chrome";
+import { siteLiveStateText, useArtifactLabels } from "../../components/artifacts/artifact-chrome";
 import type { SiteLiveState } from "../../components/artifacts/artifact-sandbox";
+import { useDeviceOnline } from "../../lib/use-calm-service-failure";
 import { AppServerStatusLine } from "../components/artifacts/app-server-status";
 import { SiteVersionMenu } from "../components/artifacts/site-version-menu";
 import { useArtifactsBackLink } from "../components/artifacts/artifact-page-chrome";
@@ -45,7 +50,20 @@ import type {
   NewConversationCreateOptions,
 } from "../../hooks/use-new-conversation";
 import { Button } from "../../ui/button";
-import { SiteActionsMenu, SiteTitleMenu } from "../components/artifacts/site-header-controls";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../../ui/dropdown-menu";
+import {
+  SiteActionsMenu,
+  SiteTitleMenu,
+  useSiteFullScreen,
+} from "../components/artifacts/site-header-controls";
 import { ResizeHandle } from "../../ui/resize-handle";
 import { Skeleton } from "../../ui/skeleton";
 import { useAppContext, type SessionCreationHandoff } from "../app-context";
@@ -61,13 +79,22 @@ import {
 } from "../components/artifacts/site-public-link";
 import { useAppApi } from "../lib/app-api";
 import { useChatOperations } from "../lib/actions/chat-operations";
+import { readChatDirectory, useChatDirectoryVersion } from "../lib/actions/chat-directory";
 import { useConsoleSiteToolBridge, useConsoleSiteViewer } from "../lib/console-site";
-import { Link, useNavigate, usePage, useRouter } from "../lib/navigation";
+import { Link, pageBesideAt, ScopedPage, useNavigate, usePage, useRouter } from "../lib/navigation";
 import { hasWorkspacePermission } from "../lib/permissions";
 import type { SiteViewArtifactsReturn } from "../lib/routes";
 import { sessionDisplayTitle } from "../lib/session-rename";
 import { sessionSiteOrigin } from "../lib/session-site-origin";
-import { SessionUiFeaturesOff } from "../lib/session-ui-features";
+import { SessionUiFeaturesOff, useSessionUiFeature } from "../lib/session-ui-features";
+import { useWorkbench } from "../lib/workbench";
+import {
+  PaneChromeContext,
+  paneDragProps,
+  usePaneChrome,
+  type PaneChrome,
+} from "../lib/workbench-pane";
+import { PaneCloseButton } from "../components/rail/pane-close-button";
 import {
   SITE_CHAT_DEFAULT_WIDTH,
   SITE_CHAT_MAX_WIDTH,
@@ -76,6 +103,7 @@ import {
   newlyWaitingConversation,
   useSiteChatOpen,
   useSiteChatPanelLayout,
+  useSiteChatStacked,
   type SiteChatPanelLayout,
 } from "../lib/site-chat-panel";
 import { useRecordSiteOpened } from "../lib/site-opened";
@@ -294,7 +322,8 @@ export function SiteViewRoute({
   });
   const barCarriesBack = useWindowBarCarriesBack(titleInWindowBar);
   // Full screen is the route's so opening the form can leave it first.
-  const [fullScreen, setFullScreen] = useState(false);
+  const screen = useSiteFullScreen(!publishing && artifact?.status === "active");
+  const { fullScreen, setFullScreen } = screen;
   const publishingSearch = useCallback(
     (open: boolean) => ({
       ...back,
@@ -312,7 +341,7 @@ export function SiteViewRoute({
       search: publishingSearch(true),
       state: { sitePublishingFromSite: siteKey },
     });
-  }, [navigate, publishingSearch, siteId, siteKey, workspaceId]);
+  }, [navigate, publishingSearch, setFullScreen, siteId, siteKey, workspaceId]);
   // Back from the form returns focus to the control that opened it.
   const siteColumn = useRef<HTMLDivElement>(null);
   const returnFocus = useRef(false);
@@ -342,13 +371,6 @@ export function SiteViewRoute({
     returnFocus.current = false;
     document.querySelector<HTMLElement>("[data-site-header] [data-site-publication]")?.focus();
   }, [publishing]);
-  // Leaving full screen returns focus to the "…" it was opened from.
-  const wasFullScreen = useRef(fullScreen);
-  useEffect(() => {
-    const left = wasFullScreen.current && !fullScreen;
-    wasFullScreen.current = fullScreen;
-    if (left) document.querySelector<HTMLElement>("[data-site-actions-menu]")?.focus();
-  }, [fullScreen]);
   const site = useMemo(() => siteStateOf(artifact, live.failed), [artifact, live.failed]);
   const { check } = live;
   // Embedded (the phone app's viewer) there is no page URL to keep the Site's
@@ -363,10 +385,14 @@ export function SiteViewRoute({
   // Open or closed per person and app. Until the person chooses, every app
   // offers its chat beside it where there is room for both (a wide window);
   // a narrower one, where the chat stacks under the app, opens it only for
-  // an app they have chatted with (`useSiteChatOpen`).
+  // an app they have chatted with (`useSiteChatOpen`). A narrow pane of a
+  // split counts as narrower.
   const chat = useSiteChatOpen(accessContext.subjectId, siteId);
   const wide = useWideWindow();
-  const chatOpen = chat.chosen ? chat.open : chat.open || wide;
+  // In a narrow pane the chat goes below the Site, as in a narrow window.
+  const frame = useRef<HTMLDivElement>(null);
+  const stacked = useSiteChatStacked(frame);
+  const chatOpen = chat.chosen ? chat.open : chat.open || (wide && !stacked);
   const setChatOpen = chat.setOpen;
   // Hiding and showing move focus to the control that undoes it.
   const [chatFocus, setChatFocus] = useState<"show" | "hide" | null>(null);
@@ -391,6 +417,8 @@ export function SiteViewRoute({
   const [liveState, setLiveState] = useState<SiteLiveState | undefined>(undefined);
   const [reloadToken, setReloadToken] = useState(0);
   const reload = useCallback(() => setReloadToken((value) => value + 1), []);
+  // In a split the page's header is its pane's, as every pane's.
+  const pane = usePaneChrome();
   if (embedded) {
     return (
       <div
@@ -420,7 +448,12 @@ export function SiteViewRoute({
       {/* Focusable, so the menu key or Shift+F10 opens its menu. */}
       <span
         tabIndex={0}
-        className="min-w-0 truncate rounded-sm text-sm font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden"
+        className={cn(
+          "min-w-0 truncate rounded-sm text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+          pane
+            ? "text-[15px] leading-6 font-semibold tracking-[-0.01em] transition-opacity group-data-[pane-unfocused]/pane:opacity-55"
+            : "text-sm font-medium",
+        )}
         title={artifact.title}
       >
         {artifact.title}
@@ -455,7 +488,7 @@ export function SiteViewRoute({
           origin={{ siteId, title: artifact.title }}
           hasVersion={Boolean(artifact.currentVersion)}
           onReload={reload}
-          onFullScreen={fullScreen ? undefined : () => setFullScreen(true)}
+          screen={screen}
         />
       </>
     ) : null;
@@ -463,11 +496,12 @@ export function SiteViewRoute({
   const showChatButton = artifact && !chatOpen ? <ShowChatButton onClick={showChat} /> : null;
   return (
     <div
+      ref={frame}
       className={cn(
         "flex min-h-0 min-w-0 flex-1 max-lg:flex-col",
         // The chat on the left: the Site keeps its place in the page, so
         // moving the chat neither reloads the Site nor restarts the chat.
-        layout.position === "left" && "lg:flex-row-reverse",
+        stacked ? "flex-col" : layout.position === "left" && "lg:flex-row-reverse",
       )}
       data-workspace-scroll-owner="self-managed"
       data-site-chat-position={layout.position}
@@ -480,7 +514,12 @@ export function SiteViewRoute({
         className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       >
         {publishing || fullScreen ? null : (
-          <SiteHeader inWindowBar={titleInWindowBar} column={siteColumn} side={layout.position}>
+          <SiteHeader
+            inWindowBar={titleInWindowBar}
+            column={siteColumn}
+            side={layout.position}
+            pane={pane}
+          >
             {/* In the macOS app these sit on the bar's right; the back link
                 stays (it keeps the list's filters, or the chat it came from)
                 until the bar's own crumb carries them. */}
@@ -506,6 +545,7 @@ export function SiteViewRoute({
             ) : null}
             {siteControls}
             {layout.position === "left" && !titleInWindowBar ? null : showChatButton}
+            {pane ? <PaneCloseButton onClose={pane.close} /> : null}
           </SiteHeader>
         )}
         {publishingSite ? (
@@ -581,32 +621,36 @@ export function SiteViewRoute({
         <ChatFileDropCover relay={relay} enabled={chatOpen} />
       </div>
       <ChatFileDropRelayProvider relay={relay}>
-        <SiteChatPanel
-          key={`${workspaceId}:${siteId}`}
-          workspaceId={workspaceId}
-          siteId={siteId}
-          site={site}
-          retrySite={live.retry}
-          canPublish={canPublish}
-          conversation={conversation}
-          startNew={startNew}
-          page={page}
-          publishing={publishingRequested}
-          artifactsReturn={back}
-          layout={layout}
-          updateLayout={updateLayout}
-          open={chatOpen}
-          onOpen={setChatOpen}
-          onHide={hideChat}
-          onHasConversations={chat.setFallback}
-          agentModel={
-            publication.load.state === "ready" ? (publication.load.link.agentModel ?? null) : null
-          }
-          onEvent={(event) => {
-            // A publish or restore from this conversation shows at once.
-            if (siteMayHaveChanged(event)) check();
-          }}
-        />
+        {/* The app's own chat isn't the pane's header or a pane of its own. */}
+        <PaneChromeContext.Provider value={null}>
+          <SiteChatPanel
+            key={`${workspaceId}:${siteId}`}
+            workspaceId={workspaceId}
+            siteId={siteId}
+            site={site}
+            retrySite={live.retry}
+            canPublish={canPublish}
+            conversation={conversation}
+            startNew={startNew}
+            page={page}
+            publishing={publishingRequested}
+            artifactsReturn={back}
+            layout={layout}
+            updateLayout={updateLayout}
+            stacked={stacked}
+            open={chatOpen}
+            onOpen={setChatOpen}
+            onHide={hideChat}
+            onHasConversations={chat.setFallback}
+            agentModel={
+              publication.load.state === "ready" ? (publication.load.link.agentModel ?? null) : null
+            }
+            onEvent={(event) => {
+              // A publish or restore from this conversation shows at once.
+              if (siteMayHaveChanged(event)) check();
+            }}
+          />
+        </PaneChromeContext.Provider>
       </ChatFileDropRelayProvider>
     </div>
   );
@@ -639,6 +683,7 @@ export function AppPageChat({
   live,
   layout,
   updateLayout,
+  stacked,
   open,
   onOpen,
   onHide,
@@ -648,6 +693,8 @@ export function AppPageChat({
   live: SiteLiveVersion;
   layout: SiteChatPanelLayout;
   updateLayout: (patch: Partial<SiteChatPanelLayout>) => void;
+  /** Below the app, in a frame too narrow for both side by side. */
+  stacked?: boolean;
   open: boolean;
   onOpen: (open: boolean) => void;
   onHide: () => void;
@@ -676,6 +723,7 @@ export function AppPageChat({
       choose={choose}
       layout={layout}
       updateLayout={updateLayout}
+      stacked={stacked}
       open={open}
       onOpen={onOpen}
       onHide={onHide}
@@ -703,12 +751,15 @@ function SiteHeader({
   inWindowBar,
   column,
   side,
+  pane,
   children,
 }: {
   inWindowBar: boolean;
   column: RefObject<HTMLElement | null>;
   /** The chat's side: moving it moves the column without resizing it. */
   side: SiteChatPanelLayout["position"];
+  /** In a split: the pane's header, the same as every pane's. */
+  pane: PaneChrome | null;
   children: ReactNode;
 }) {
   const [right, setRight] = useState<number | null>(null);
@@ -738,7 +789,12 @@ function SiteHeader({
   return (
     <div
       data-site-header=""
-      className="flex h-11 shrink-0 items-center gap-1.5 bg-canvas pr-2 pl-3 sm:pl-4"
+      {...paneDragProps(pane)}
+      className={
+        pane
+          ? "flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
+          : "flex h-11 shrink-0 items-center gap-1.5 bg-canvas pr-2 pl-3 sm:pl-4"
+      }
     >
       {children}
     </div>
@@ -748,6 +804,7 @@ function SiteHeader({
 /** Only while the Site isn't current: Updating or Reconnecting, announced politely. */
 function SiteLiveStateLabel({ state }: { state: SiteLiveState | undefined }) {
   const labels = useArtifactLabels();
+  const online = useDeviceOnline();
   const busy = state === "updating" || state === "reconnecting";
   return (
     <span
@@ -771,9 +828,7 @@ function SiteLiveStateLabel({ state }: { state: SiteLiveState | undefined }) {
                 : "bg-status-waiting ring-4 ring-status-waiting/15",
             )}
           />
-          <span className="max-sm:sr-only">
-            {state === "updating" ? labels.liveUpdating : labels.liveReconnecting}
-          </span>
+          <span className="max-sm:sr-only">{siteLiveStateText(labels, state, online)}</span>
         </>
       ) : null}
     </span>
@@ -966,6 +1021,7 @@ function SiteChatPanel({
   onHide,
   onHasConversations,
   agentModel,
+  stacked = false,
   onEvent,
   choose,
 }: {
@@ -986,6 +1042,8 @@ function SiteChatPanel({
   /** Width and side, remembered per person; shared with the Site beside it. */
   layout: SiteChatPanelLayout;
   updateLayout: (patch: Partial<SiteChatPanelLayout>) => void;
+  /** Below the Site, in a frame too narrow for both side by side. */
+  stacked?: boolean | undefined;
   /** Whether the chat shows; closed, it stays mounted and the Site has the width. */
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -1009,6 +1067,11 @@ function SiteChatPanel({
   const panelId = useId();
   const panel = useRef<HTMLElement>(null);
   const list = useSiteConversations(workspaceId, siteId);
+  // In the web and desktop app any chat can sit beside the app (opened to
+  // the side, dropped here, or picked in the title); the app's own context
+  // and live edits still follow only its own chats.
+  const workbench = useWorkbench();
+  const anyChat = useSessionUiFeature("workbench") && workbench !== null;
   // Opened from one of its chats, or one it has: open unless the person
   // closed it. Known at once for a chat in the address, so it doesn't open late.
   const chatted = Boolean(conversation) || (list.loaded && list.sessions.length > 0);
@@ -1023,6 +1086,8 @@ function SiteChatPanel({
   const [focusRequest, setFocusRequest] = useState(0);
   // A conversation opened by link that isn't among the newest is named once read.
   const [linked, setLinked] = useState<Session | null>(null);
+  // The open conversation as its chat loaded it.
+  const [shownSession, setShownSession] = useState<Session | null>(null);
 
   // The conversation open without a choice is fixed when the Site opens, so
   // activity elsewhere never swaps it out from under the person reading it.
@@ -1073,8 +1138,9 @@ function SiteChatPanel({
   );
   const toSite = choose ?? toSiteRoute;
 
-  // A link may name a conversation that isn't this Site's, or one since
-  // archived or deleted; fall back to the Site's own.
+  // A link may name a conversation that isn't this Site's (beside the app
+  // only where any chat may be), or one since archived or deleted; fall back
+  // to the Site's own.
   const listed = !conversation || list.sessions.some((session) => session.id === conversation);
   // Through a ref: a host's navigate may change identity on every render.
   const fallBack = useRef(() => {});
@@ -1088,9 +1154,9 @@ function SiteChatPanel({
       (session) => {
         if (abort.signal.aborted) return;
         if (
-          sessionSiteOrigin(session)?.siteId !== siteId ||
-          session.parentSessionId !== null ||
-          session.archived
+          session.archived ||
+          (!anyChat &&
+            (sessionSiteOrigin(session)?.siteId !== siteId || session.parentSessionId !== null))
         )
           fallBack.current();
         else setLinked(session);
@@ -1105,7 +1171,7 @@ function SiteChatPanel({
       },
     );
     return () => abort.abort();
-  }, [context.client, conversation, list.loaded, listed, siteId, workspaceId]);
+  }, [anyChat, context.client, conversation, list.loaded, listed, siteId, workspaceId]);
 
   // Load the chat route with the panel, so a chat created here opens (and
   // takes focus below) without waiting for it. A failed load shows when the
@@ -1253,6 +1319,28 @@ function SiteChatPanel({
   const selected =
     list.sessions.find((session) => session.id === selectedId) ??
     (linked?.id === selectedId ? linked : null);
+  // Only the app's own chats hear which app they are about and move it
+  // along with their edits; another chat beside it is just a chat. The chat
+  // as it loads says so too, so an own chat never waits on the app's list.
+  const ownChat =
+    selectedId !== null &&
+    (handedOff !== null ||
+      list.sessions.some((session) => session.id === selectedId) ||
+      (selected !== null && sessionSiteOrigin(selected)?.siteId === siteId) ||
+      (shownSession?.id === selectedId && sessionSiteOrigin(shownSession)?.siteId === siteId));
+  // Another chat beside the app starts its sign-ins from, and comes back to,
+  // its own address; the app's own chats keep the app's.
+  const pageHost = usePage();
+  const chatPage = useMemo(
+    () =>
+      selectedId !== null && !ownChat
+        ? pageBesideAt(
+            pageHost,
+            `/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(selectedId)}`,
+          )
+        : pageHost,
+    [ownChat, pageHost, selectedId, workspaceId],
+  );
   // While composing, the composer's own headline names what to do.
   const title = showComposer
     ? null
@@ -1270,112 +1358,140 @@ function SiteChatPanel({
       hidden={!open}
       style={{ [WIDTH_VARIABLE]: `${width}px` } as CSSProperties}
       data-position={layout.position}
+      data-stacked={stacked ? "" : undefined}
       className={cn(
-        "relative flex min-h-0 shrink-0 flex-col border-border bg-bg lg:w-(--og-site-chat-width) max-lg:h-[55%] max-lg:w-full max-lg:border-t",
-        left ? "lg:border-r" : "lg:border-l",
+        "relative flex min-h-0 shrink-0 flex-col border-border bg-bg",
+        stacked
+          ? "h-[55%] w-full border-t"
+          : cn(
+              "lg:w-(--og-site-chat-width) max-lg:h-[55%] max-lg:w-full max-lg:border-t",
+              left ? "lg:border-r" : "lg:border-l",
+            ),
         // Hidden, not unmounted: the conversation keeps its place and stream.
         !open && "hidden",
       )}
     >
-      <ResizeHandle
-        label="Resize chat"
-        controls={panelId}
-        value={width}
-        min={SITE_CHAT_MIN_WIDTH}
-        max={maxWidth}
-        // The edge toward the Site: dragging toward it widens the chat.
-        edge={left ? "end" : "start"}
-        // Live while dragging without re-rendering the conversation.
-        onResize={(next) => panel.current?.style.setProperty(WIDTH_VARIABLE, `${next}px`)}
-        onResizeEnd={(next) => {
-          panel.current?.style.setProperty(WIDTH_VARIABLE, `${next}px`);
-          updateLayout({ width: next });
-        }}
-        onReset={() => updateLayout({ width: SITE_CHAT_DEFAULT_WIDTH })}
-        onCollapse={onHide}
-        className="max-lg:hidden"
-      />
-      <div className="flex h-11 shrink-0 items-center gap-0.5 pr-2 pl-4">
-        <h2
-          className="min-w-0 flex-1 truncate text-sm font-medium text-fg"
-          title={title ?? undefined}
-        >
-          {title ?? <span className="sr-only">New conversation</span>}
-        </h2>
-        {canCreate ? (
-          <Button
-            type="button"
-            variant={showComposer ? "secondary" : "ghost"}
-            size="sm"
-            className="mr-0.5 pointer-coarse:h-11"
-            onClick={startNew}
+      {stacked ? null : (
+        <ResizeHandle
+          label="Resize chat"
+          controls={panelId}
+          value={width}
+          min={SITE_CHAT_MIN_WIDTH}
+          max={maxWidth}
+          // The edge toward the Site: dragging toward it widens the chat.
+          edge={left ? "end" : "start"}
+          // Live while dragging without re-rendering the conversation.
+          onResize={(next) => panel.current?.style.setProperty(WIDTH_VARIABLE, `${next}px`)}
+          onResizeEnd={(next) => {
+            panel.current?.style.setProperty(WIDTH_VARIABLE, `${next}px`);
+            updateLayout({ width: next });
+          }}
+          onReset={() => updateLayout({ width: SITE_CHAT_DEFAULT_WIDTH })}
+          onCollapse={onHide}
+          className="max-lg:hidden"
+        />
+      )}
+      {anyChat ? (
+        <SiteChatHeader
+          workspaceId={workspaceId}
+          title={title}
+          selectedId={selectedId}
+          own={list.sessions}
+          canCreate={canCreate}
+          left={left}
+          stacked={stacked}
+          panelId={panelId}
+          onChoose={(sessionId) => toSite({ conversation: sessionId })}
+          onNew={startNew}
+          onMove={() => updateLayout({ position: left ? "right" : "left" })}
+          onHide={onHide}
+        />
+      ) : (
+        <div className="flex h-11 shrink-0 items-center gap-0.5 pr-2 pl-4">
+          <h2
+            className="min-w-0 flex-1 truncate text-sm font-medium text-fg"
+            title={title ?? undefined}
           >
-            <PlusIcon aria-hidden="true" className="size-3.5" />
-            New
-          </Button>
-        ) : null}
-        {selectedId ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Copy link to this chat"
-            title="Copy link"
-            data-site-chat-copy-link=""
-            className="text-fg-muted hover:text-fg pointer-coarse:size-11"
-            onClick={() => void chatOps.copyLink({ id: selectedId, workspaceId })}
-          >
-            <LinkIcon aria-hidden="true" className="size-4" />
-          </Button>
-        ) : null}
-        {selectedId ? (
-          <Button
-            asChild
-            variant="ghost"
-            size="icon-sm"
-            className="text-fg-muted hover:text-fg pointer-coarse:size-11"
-          >
-            <Link
-              to="/workspaces/$workspaceId/sessions/$sessionId"
-              params={{ workspaceId, sessionId: selectedId }}
-              aria-label="Open as a full chat"
-              title="Open as a full chat"
+            {title ?? <span className="sr-only">New conversation</span>}
+          </h2>
+          {canCreate ? (
+            <Button
+              type="button"
+              variant={showComposer ? "secondary" : "ghost"}
+              size="sm"
+              className="mr-0.5 pointer-coarse:h-11"
+              onClick={startNew}
             >
-              <SquareArrowOutUpRightIcon aria-hidden="true" className="size-4" />
-            </Link>
+              <PlusIcon aria-hidden="true" className="size-3.5" />
+              New
+            </Button>
+          ) : null}
+          {selectedId ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Copy link to this chat"
+              title="Copy link"
+              data-site-chat-copy-link=""
+              className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+              onClick={() => void chatOps.copyLink({ id: selectedId, workspaceId })}
+            >
+              <LinkIcon aria-hidden="true" className="size-4" />
+            </Button>
+          ) : null}
+          {selectedId ? (
+            <Button
+              asChild
+              variant="ghost"
+              size="icon-sm"
+              className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+            >
+              <Link
+                to="/workspaces/$workspaceId/sessions/$sessionId"
+                params={{ workspaceId, sessionId: selectedId }}
+                aria-label="Open as a full chat"
+                title="Open as a full chat"
+              >
+                <SquareArrowOutUpRightIcon aria-hidden="true" className="size-4" />
+              </Link>
+            </Button>
+          ) : null}
+          {/* Beside the Site only on wide screens; narrower ones stack the chat below. */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={left ? "Move chat to right" : "Move chat to left"}
+            title={left ? "Move chat to right" : "Move chat to left"}
+            className={cn(
+              "text-fg-muted hover:text-fg pointer-coarse:size-11 max-lg:hidden",
+              stacked && "hidden",
+            )}
+            onClick={() => updateLayout({ position: left ? "right" : "left" })}
+          >
+            <ArrowLeftRightIcon aria-hidden="true" className="size-4" />
           </Button>
-        ) : null}
-        {/* Beside the Site only on wide screens; narrower ones stack the chat below. */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={left ? "Move chat to right" : "Move chat to left"}
-          title={left ? "Move chat to right" : "Move chat to left"}
-          className="text-fg-muted hover:text-fg pointer-coarse:size-11 max-lg:hidden"
-          onClick={() => updateLayout({ position: left ? "right" : "left" })}
-        >
-          <ArrowLeftRightIcon aria-hidden="true" className="size-4" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Hide chat"
-          title="Hide chat"
-          aria-controls={panelId}
-          aria-expanded={true}
-          data-site-chat-hide=""
-          className="text-fg-muted hover:text-fg pointer-coarse:size-11"
-          onClick={onHide}
-        >
-          {left ? (
-            <PanelLeftCloseIcon aria-hidden="true" className="size-4" />
-          ) : (
-            <PanelRightCloseIcon aria-hidden="true" className="size-4" />
-          )}
-        </Button>
-      </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Hide chat"
+            title="Hide chat"
+            aria-controls={panelId}
+            aria-expanded={true}
+            data-site-chat-hide=""
+            className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+            onClick={onHide}
+          >
+            {left ? (
+              <PanelLeftCloseIcon aria-hidden="true" className="size-4" />
+            ) : (
+              <PanelRightCloseIcon aria-hidden="true" className="size-4" />
+            )}
+          </Button>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1 flex-col">
         {!list.loaded && !conversation ? (
           list.error ? (
@@ -1413,33 +1529,223 @@ function SiteChatPanel({
           // The regular chat, as on its own page, without the session panel
           // there's no room for beside a Site.
           <SessionUiFeaturesOff features={["dock"]}>
-            <Suspense fallback={<PanelLoading label="Loading conversation" />}>
-              <SessionRoute
-                key={selectedId}
-                workspaceId={workspaceId}
-                sessionId={selectedId}
-                placement="panel"
-                onEvent={onEvent}
-                messageContext={messageContext}
-                // The first prompt and anything typed meanwhile carry over.
-                creationHandoff={handedOff?.creation ?? null}
-                initialDraft={handedOff?.draft}
-                // A voice-first chat starts its call once it opens.
-                realtimeAutostartModel={handedOff?.realtimeModel}
-                onRealtimeAutostartConsumed={() =>
-                  setHandoff((current) =>
-                    current?.sessionId === selectedId
-                      ? { ...current, realtimeModel: undefined }
-                      : current,
-                  )
-                }
-                onNewSession={canCreate ? startNew : undefined}
-              />
-            </Suspense>
+            <ScopedPage page={chatPage}>
+              <Suspense fallback={<PanelLoading label="Loading conversation" />}>
+                <SessionRoute
+                  key={selectedId}
+                  workspaceId={workspaceId}
+                  sessionId={selectedId}
+                  placement="panel"
+                  followOwnSend={false}
+                  onEvent={ownChat ? onEvent : undefined}
+                  messageContext={ownChat ? messageContext : undefined}
+                  onSessionChange={setShownSession}
+                  // The first prompt and anything typed meanwhile carry over.
+                  creationHandoff={handedOff?.creation ?? null}
+                  initialDraft={handedOff?.draft}
+                  // A voice-first chat starts its call once it opens.
+                  realtimeAutostartModel={handedOff?.realtimeModel}
+                  onRealtimeAutostartConsumed={() =>
+                    setHandoff((current) =>
+                      current?.sessionId === selectedId
+                        ? { ...current, realtimeModel: undefined }
+                        : current,
+                    )
+                  }
+                  onNewSession={canCreate ? startNew : undefined}
+                />
+              </Suspense>
+            </ScopedPage>
           </SessionUiFeaturesOff>
         ) : null}
       </div>
     </aside>
+  );
+}
+
+/** How many of the person's other recent chats the title offers beside the app. */
+const RECENT_BESIDE_APP = 5;
+
+/**
+ * The chat panel's header beside an app, as lean as a chat's own: its title
+ * picks the chat (the app's own, a recent one, or a new one), "…" holds the
+ * rest, and × hides the panel.
+ */
+function SiteChatHeader({
+  workspaceId,
+  title,
+  selectedId,
+  own,
+  canCreate,
+  left,
+  stacked,
+  panelId,
+  onChoose,
+  onNew,
+  onMove,
+  onHide,
+}: {
+  workspaceId: string;
+  title: string | null;
+  selectedId: string | null;
+  own: readonly SessionListResponse["sessions"][number][];
+  canCreate: boolean;
+  left: boolean;
+  stacked: boolean;
+  panelId: string;
+  onChoose: (sessionId: string) => void;
+  onNew: () => void;
+  onMove: () => void;
+  onHide: () => void;
+}) {
+  const context = useAppContext();
+  const chatOps = useChatOperations();
+  const navigate = useNavigate();
+  const subjectId = context.accessContext.subjectId ?? "";
+  useChatDirectoryVersion(subjectId);
+  const ownIds = new Set(own.map((session) => session.id));
+  const directory = subjectId ? readChatDirectory(subjectId, workspaceId) : null;
+  const recent = directory
+    ? directory.recent
+        .map((id) => directory.rows.get(id))
+        .filter(
+          (record): record is NonNullable<typeof record> =>
+            record !== undefined &&
+            record.workspaceId === workspaceId &&
+            !record.archived &&
+            !ownIds.has(record.id),
+        )
+        .slice(0, RECENT_BESIDE_APP)
+    : [];
+  const label = title ?? "New conversation";
+  return (
+    <div
+      data-site-chat-header=""
+      className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
+    >
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            data-site-chat-switcher=""
+            aria-label={`Chat: ${label}. Choose another`}
+            className="-ml-1.5 flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-left text-[15px] leading-6 font-semibold tracking-[-0.01em] text-fg outline-hidden hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11"
+          >
+            <span className="truncate">{label}</span>
+            <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-fg-muted" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="w-72">
+          {canCreate ? (
+            <>
+              <DropdownMenuItem onSelect={onNew}>
+                <PlusIcon aria-hidden="true" />
+                New chat with this app
+              </DropdownMenuItem>
+              {own.length > 0 || recent.length > 0 ? <DropdownMenuSeparator /> : null}
+            </>
+          ) : null}
+          {own.length > 0 ? (
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>This app’s chats</DropdownMenuLabel>
+              {own.slice(0, 8).map((session) => (
+                <SwitcherItem
+                  key={session.id}
+                  title={sessionDisplayTitle(session)}
+                  selected={session.id === selectedId}
+                  onSelect={() => onChoose(session.id)}
+                />
+              ))}
+            </DropdownMenuGroup>
+          ) : null}
+          {recent.length > 0 ? (
+            <>
+              {own.length > 0 ? <DropdownMenuSeparator /> : null}
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Recent chats</DropdownMenuLabel>
+                {recent.map((record) => (
+                  <SwitcherItem
+                    key={record.id}
+                    title={record.title}
+                    selected={record.id === selectedId}
+                    onSelect={() => onChoose(record.id)}
+                  />
+                ))}
+              </DropdownMenuGroup>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <span className="flex-1" />
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="More chat actions"
+            title="More"
+            className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+          >
+            <MoreHorizontalIcon aria-hidden="true" className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-56">
+          {selectedId ? (
+            <>
+              <DropdownMenuItem
+                data-site-chat-copy-link=""
+                onSelect={() => void chatOps.copyLink({ id: selectedId, workspaceId })}
+              >
+                <LinkIcon aria-hidden="true" />
+                Copy link
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() =>
+                  void navigate({
+                    to: "/workspaces/$workspaceId/sessions/$sessionId",
+                    params: { workspaceId, sessionId: selectedId },
+                  })
+                }
+              >
+                <SquareArrowOutUpRightIcon aria-hidden="true" />
+                Open as a full chat
+              </DropdownMenuItem>
+            </>
+          ) : null}
+          {/* Beside the app only on wide screens; narrower ones stack the chat below. */}
+          {stacked ? null : (
+            <DropdownMenuItem className="max-lg:hidden" onSelect={onMove}>
+              <ArrowLeftRightIcon aria-hidden="true" />
+              {left ? "Move to the right" : "Move to the left"}
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Hide chat"
+        title="Hide chat"
+        aria-controls={panelId}
+        aria-expanded={true}
+        data-site-chat-hide=""
+        className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+        onClick={onHide}
+      >
+        <XIcon aria-hidden="true" className="size-4" />
+      </Button>
+    </div>
+  );
+}
+
+function SwitcherItem(props: { title: string; selected: boolean; onSelect: () => void }) {
+  return (
+    <DropdownMenuItem onSelect={props.onSelect} aria-current={props.selected ? "true" : undefined}>
+      <span className="min-w-0 flex-1 truncate">{props.title}</span>
+      {props.selected ? <CheckIcon aria-hidden="true" className="ml-auto text-fg-muted" /> : null}
+    </DropdownMenuItem>
   );
 }
 

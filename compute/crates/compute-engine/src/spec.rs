@@ -14,6 +14,10 @@ pub struct Drive {
     pub root: bool,
     /// Whether the guest may only read it.
     pub read_only: bool,
+    /// Whether it is scratch: nothing on it needs to survive its host
+    /// losing power, so the guest's flushes need not reach the host's disk
+    /// (ADR 48).
+    pub scratch: bool,
 }
 
 /// A network interface backed by a host tap device.

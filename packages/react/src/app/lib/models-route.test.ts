@@ -11,6 +11,18 @@ import {
 } from "./models-route";
 
 describe("Models URLs", () => {
+  test("Google Antigravity has only personal account and sign-in links", () => {
+    const account = accountKey("antigravity", "account-1");
+    expect(parseModelsAccount(account)).toBe(account);
+    expect(parseModelsAccount(`org:${account}`)).toBeUndefined();
+    expect(parseModelsView("connect-org:antigravity")).toBeUndefined();
+    const view = parseModelsView("connect:antigravity");
+    expect(view).toBe("connect:antigravity");
+    expect(organizationModelsSearch({ account, view, workspace: undefined })).toEqual({
+      account,
+      view,
+    });
+  });
   test("workspace compaction preferences keep a reloadable settings URL", () => {
     expect(parseModelsView("compaction")).toBe("compaction");
     expect(
@@ -73,6 +85,28 @@ describe("Models URLs", () => {
         view: "connect:claude_code_api",
       }).view,
     ).toBe("connect-org:claude_code_api");
+  });
+
+  test("Google Vertex AI is the compatible endpoint step, marked", () => {
+    expect(parseModelsView("connect:google_vertex")).toBe("connect:google_vertex");
+    expect(parseModelsView("connect-org:google_vertex")).toBe("connect-org:google_vertex");
+    expect(connectStepOf("connect-org:google_vertex")).toEqual({
+      provider: "openai_compatible",
+      organization: true,
+      vertexAi: true,
+    });
+    expect(connectStepOf("connect:google_vertex")).toEqual({
+      provider: "openai_compatible",
+      organization: false,
+      vertexAi: true,
+    });
+    expect(
+      organizationModelsSearch({
+        workspace: undefined,
+        account: undefined,
+        view: "connect:google_vertex",
+      }).view,
+    ).toBe("connect-org:google_vertex");
   });
 
   test("an Azure OpenAI account page is the organization's; both connect steps exist", () => {

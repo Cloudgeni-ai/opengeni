@@ -18,9 +18,23 @@ describe("concurrent-index migration parsing", () => {
       'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "new_index" ON "records" ("id");';
     expect(parseConcurrentIndexMigration("0105_new_index.sql", header + statement)).toEqual({
       indexName: "new_index",
+      tableSchema: null,
       lockTimeout: "5s",
       statement,
     });
+  });
+
+  test("records the table's schema, where the index lives", () => {
+    const parse = (on: string) =>
+      parseConcurrentIndexMigration(
+        "0105_new_index.sql",
+        `${header}CREATE INDEX CONCURRENTLY IF NOT EXISTS new_index ON ${on} (id);`,
+      )?.tableSchema;
+    expect(parse("opengeni_private.inbox_items")).toBe("opengeni_private");
+    expect(parse("ONLY Opengeni_Private . inbox_items")).toBe("opengeni_private");
+    expect(parse('"Odd ""Schema""".records')).toBe('Odd "Schema"');
+    expect(parse("records")).toBeNull();
+    expect(parse('"records"')).toBeNull();
   });
 
   test("rejects multiple statements and unsupported directives", () => {

@@ -1,7 +1,7 @@
 /**
  * How a webhook source is connected, shared by the add flow and the source's
  * page: its URL to copy and how your own app signs its requests. An app's
- * pasted secret uses the shared `PastedWebhookSteps` (also in Add trigger).
+ * pasted secret uses the shared `PastedWebhookSteps` (also in Add automation).
  */
 import { t } from "@opengeni/react/app/lib/console-text";
 import { PastedWebhookSteps, pastedWebhookSetup } from "@opengeni/react/automations";

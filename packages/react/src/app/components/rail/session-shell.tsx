@@ -1,16 +1,17 @@
-import { requestSessionArchive } from "../../lib/archive-session";
 // The session shell every session surface renders: the left rail (fixed and
 // resizable on desktop, an overlay drawer on phones), the canvas top strip with
 // the session header on session routes, and the canvas itself. Surface-owned
 // sections (workspace switcher, navigation extras, footer, banners) come in as
 // slots, so the web app and embeds share one shell and differ only in what they
-// put in it.
-import type { ChatSession as SessionSummary } from "@opengeni/sdk";
+// put in it. Where the host has a workbench, the canvas holds the page's pane
+// and, side by side, the panes the person opened beside it.
 import { MenuIcon, MessagesSquareIcon, Settings2Icon } from "lucide-react";
 import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
+  useMemo,
   lazy,
   useId,
   useRef,
@@ -21,19 +22,13 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { toast } from "../../lib/toast";
 
-import { findPickerRow } from "../../../model-policy";
-import { sessionDisplayTitle, withLineageAutomationFacts } from "../../../session-list-model";
-import { useLastStartedTurnPolicy } from "../../../hooks/use-last-started-turn-policy";
+import { withLineageAutomationFacts } from "../../../session-list-model";
 import { useSessionLineage } from "../../../hooks/use-session-lineage";
 import { Wordmark, WordmarkMark } from "../brand-mark";
-import { SessionHeader } from "./session-header";
 import { SessionStartupProvider } from "../../../lib/session-startup";
-import {
-  requestSessionUsageLimitEditor,
-  sessionUsageLimitCapability,
-} from "../../lib/session-usage-limit";
+import { inertProps } from "../../../lib/inert";
+import { useWindowLayerIsOpen } from "../../../lib/window-layer";
 import { RAIL_DEFAULT_WIDTH, RAIL_MAX_WIDTH, RAIL_MIN_WIDTH, useRail } from "./rail-context";
 import { RailSurface, ShellRail } from "./rail-surface";
 import { CollapsedSessionsButton, SessionList } from "./session-list";
@@ -50,38 +45,49 @@ export {
   SessionShellSlotsProvider,
   type SessionShellSlots,
 } from "./rail-sections";
-import { SessionComputeIndicator } from "../session/sandbox-switcher";
-import { SubscriptionAccountIndicator } from "../session/subscription-account-indicator";
-import { subscriptionAccountProvider } from "../session/subscription-account";
-import { PrivateSessionIndicator } from "../session/private-session-indicator";
 import { Button } from "../../../ui/button";
 import { segmentedOptionClassName, segmentedTrackClassName } from "../../../ui/segmented-styles";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "../../../ui/sheet";
 import { TooltipProvider } from "../../../ui/tooltip";
 import { Link, useNavigate, useRouterState } from "../../lib/navigation";
-import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog";
 import { desktopPlatform } from "../../lib/desktop";
 import { chatHeaderInWindowBar, isSessionRoutePath } from "../../lib/window-bar-row";
 import { useWindowBarRow, WindowBarPageTitle, windowBarRowActive } from "../window-bar";
 import { useAppContext } from "../../app-context";
-import { isPersonalWorkspace } from "../../lib/managed-self-context";
-import { isIntelligenceEffort } from "../../lib/session-tools";
-import { useSessionRepliesMute } from "../../lib/inbox";
 import { appViewerKey } from "../../lib/viewer-key";
-import { useSessionAdminAccess } from "../session/session-admin-access";
-import { applySessionArchiveProjection } from "../../lib/session-pagination";
-import { notifySessionListChanged } from "../../lib/session-list-invalidation";
-import type { Session } from "../../types";
 import { cn } from "../../lib/utils";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
-import { useUiEventTarget } from "../../lib/ui-events";
-import { userErrorText } from "../../../ui/api-error";
+import { PaneUiEvents } from "../../lib/pane-ui-events";
+import {
+  PAGE_PANE_ID,
+  pageCanSplit,
+  routeAtOf,
+  routeItemOf,
+  useWorkbench,
+  useWorkbenchRoute,
+  type PaneItem,
+  type Workbench,
+} from "../../lib/workbench";
+import {
+  fits,
+  isSingle,
+  panesInPageOrder,
+  SINGLE_PAGE,
+  appPageLocation,
+  type PaneRect,
+} from "../../lib/workbench-layout";
+import { PaneChromeContext, type PaneChrome } from "../../lib/workbench-pane";
+import { SessionRouteHeader } from "./session-route-header";
+import {
+  PaneDivider,
+  paneFrameProps,
+  useClosePane,
+  useFocusPane,
+  useWorkbenchRects,
+  WorkbenchDropZone,
+} from "./workbench-grid";
 
-const LazySessionTenancyRouteControl = lazy(() =>
-  import("../session/session-tenancy-control").then(({ SessionTenancyRouteControl }) => ({
-    default: SessionTenancyRouteControl,
-  })),
-);
+const WorkbenchItemPane = lazy(() => import("./workbench-item-pane"));
 
 /** The rail body — shared between the fixed desktop column and the mobile drawer. */
 export function RailBody() {
@@ -279,6 +285,10 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
+  // Where in an app the page is, so an app moved into a pane keeps its page.
+  const appAt = useRouterState({
+    select: (state) => routeAtOf(state.location.pathname, state.location.search),
+  });
   const headerInWindowBar = chatHeaderInWindowBar({
     platform: desktopPlatform,
     mobile: rail.isMobile,
@@ -286,11 +296,12 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
     pathname,
   });
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  // The page's own pane inside it: the whole canvas alone, one pane among others in a split.
+  const pagePaneRef = useRef<HTMLDivElement | null>(null);
   // Every other page's title line is the bar's row instead, as on a chat.
   const pageTitleInWindowBar =
     windowBarRowActive({ platform: desktopPlatform, mobile: rail.isMobile }) &&
     !isSessionRoutePath(pathname);
-  const windowBarRow = useWindowBarRow(canvasRef, headerInWindowBar || pageTitleInWindowBar);
   // Focus returns here when the mobile drawer closes (D9.1): the drawer is a
   // controlled Sheet with no in-tree trigger, so radix can't restore focus on
   // its own — we point it back at the hamburger that opened it.
@@ -352,6 +363,89 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
+  // Chats and apps side by side (lib/workbench.tsx), where the host has room.
+  const workbenchFeature = useSessionUiFeature("workbench");
+  const workbenchContext = useWorkbench();
+  const workbench = workbenchFeature && chatList && !rail.isMobile ? workbenchContext : null;
+  const navigate = useNavigate();
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !workbench) {
+      setCanvasSize(null);
+      return;
+    }
+    const measure = () =>
+      setCanvasSize((current) =>
+        current?.width === canvas.clientWidth && current.height === canvas.clientHeight
+          ? current
+          : { width: canvas.clientWidth, height: canvas.clientHeight },
+      );
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [workbench !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+  const routeItem = routeItemOf(pathname, appAt);
+  // Chats and apps share the canvas with other panes; other pages fill it.
+  const splitPage = workbench !== null && pageCanSplit(pathname);
+  const layout = workbench?.layout ?? SINGLE_PAGE;
+  const splitShown =
+    splitPage &&
+    canvasSize !== null &&
+    !isSingle(layout) &&
+    fits(layout, canvasSize.width, canvasSize.height);
+  const { rects, live, setDraft } = useWorkbenchRects(layout, canvasSize, splitShown);
+  const pageRect = rects?.panes.find((pane) => pane.id === PAGE_PANE_ID) ?? null;
+  const setRoom = workbenchContext?.setRoom;
+  const setSplitShown = workbenchContext?.setSplitShown;
+  const room = splitPage ? canvasSize : null;
+  useEffect(() => {
+    setRoom?.(room);
+  }, [setRoom, room?.width, room?.height]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setSplitShown?.(splitShown);
+  }, [setSplitShown, splitShown]);
+  useEffect(
+    () => () => {
+      setSplitShown?.(false);
+      setRoom?.(null);
+    },
+    [setRoom, setSplitShown],
+  );
+  useWorkbenchRoute({ workbench, pathname, at: appAt });
+  const workspaceId = rail.workspaceId;
+  const openOnPage = useCallback(
+    (item: PaneItem) => {
+      if (item.kind === "chat")
+        void navigate({
+          to: "/workspaces/$workspaceId/sessions/$sessionId",
+          params: { workspaceId, sessionId: item.sessionId },
+        });
+      else {
+        // At the app's own page, if it has one.
+        void navigate(appPageLocation(workspaceId, item.appId, item.href ?? "/"));
+      }
+    },
+    [navigate, workspaceId],
+  );
+  const closePane = useClosePane(workbench, openOnPage);
+  const pageChrome = useMemo<PaneChrome | null>(
+    () => (splitShown ? { paneId: PAGE_PANE_ID, close: () => closePane(PAGE_PANE_ID) } : null),
+    [closePane, splitShown],
+  );
+  // In the macOS app a page's header is the window bar's row, unless the
+  // page shares the canvas: then every pane keeps its header, the same.
+  const pageInWindowBar = (headerInWindowBar || pageTitleInWindowBar) && !splitShown;
+  const windowBarRow = useWindowBarRow(pagePaneRef, pageInWindowBar);
+  const pageFrame = paneFrameProps(pageRect);
+  const focusPage = useFocusPane(workbench, PAGE_PANE_ID);
+
+  const canvas = (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
+  );
+
   return (
     <TooltipProvider delayDuration={300}>
       <div
@@ -405,26 +499,149 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
           </Sheet>
         ) : null}
 
-        {/* Main canvas. */}
+        {/* Main canvas: the page's pane and, side by side, the others. */}
         <div
           ref={canvasRef}
           data-canvas
-          {...windowBarRow}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          data-workbench-split={splitShown ? "" : undefined}
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
-          <WindowBarPageTitle
-            enabled={pageTitleInWindowBar}
-            section={pageTitleInWindowBar ? (windowBarSection?.(pathname) ?? null) : null}
+          {/* Always the same element, so splitting never remounts the page. */}
+          <div
+            ref={pagePaneRef}
+            data-pane={PAGE_PANE_ID}
+            {...windowBarRow}
+            data-pane-unfocused={splitShown && workbench?.focused !== PAGE_PANE_ID ? "" : undefined}
+            style={pageFrame.style}
+            className={cn(
+              "group/pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+              pageFrame.className,
+            )}
+            {...focusPage}
           >
-            <SessionStartupProvider session={context.session}>
-              <CanvasTopStrip hamburgerRef={hamburgerRef} />
-              {canvasBanners}
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
-            </SessionStartupProvider>
-          </WindowBarPageTitle>
+            <PaneChromeContext.Provider value={pageChrome}>
+              <WindowBarPageTitle
+                enabled={pageTitleInWindowBar && !splitShown}
+                section={
+                  pageTitleInWindowBar && !splitShown
+                    ? (windowBarSection?.(pathname) ?? null)
+                    : null
+                }
+              >
+                <SessionStartupProvider session={context.session}>
+                  {/* Always the same element, so crossing the phone width never
+                      remounts the page; without a workbench it passes through. */}
+                  <PaneUiEvents
+                    pane={PAGE_PANE_ID}
+                    enabled={workbench !== null}
+                    focusedPane={workbench?.focusedPaneRef ?? mainPaneFocused}
+                  >
+                    <CanvasTopStrip hamburgerRef={hamburgerRef} />
+                    {canvasBanners ? (
+                      <CoveredByWindowLayer>{canvasBanners}</CoveredByWindowLayer>
+                    ) : null}
+                    {canvas}
+                  </PaneUiEvents>
+                </SessionStartupProvider>
+              </WindowBarPageTitle>
+            </PaneChromeContext.Provider>
+          </div>
+          {workbench && rects
+            ? panesInPageOrder(live).map((leaf) => {
+                const rect = rects.panes.find((pane) => pane.id === leaf.id);
+                if (!leaf.item || !rect) return null;
+                return (
+                  <WorkbenchPaneFrame
+                    key={leaf.id}
+                    paneId={leaf.id}
+                    item={leaf.item}
+                    rect={rect}
+                    workbench={workbench}
+                    onClose={closePane}
+                  />
+                );
+              })
+            : null}
+          {workbench && rects
+            ? rects.dividers.map((divider) => (
+                <PaneDivider
+                  key={`${divider.splitId}:${divider.index}`}
+                  divider={divider}
+                  layout={layout}
+                  onDraft={setDraft}
+                  onCommit={workbench.resize}
+                />
+              ))
+            : null}
+          {workbench && splitPage ? (
+            <WorkbenchDropZone
+              workbench={workbench}
+              layout={layout}
+              rects={rects?.panes ?? null}
+              canvasRef={canvasRef}
+              routeItem={routeItem}
+              splitShown={splitShown}
+              onOpenOnPage={openOnPage}
+            />
+          ) : null}
         </div>
       </div>
     </TooltipProvider>
+  );
+}
+
+/** Without a workbench, the page is the only pane. */
+const mainPaneFocused = () => PAGE_PANE_ID;
+
+/** A pane other than the page's: placed on the canvas, its header closing and moving it. */
+function WorkbenchPaneFrame({
+  paneId,
+  item,
+  rect,
+  workbench,
+  onClose,
+}: {
+  paneId: string;
+  item: PaneItem;
+  rect: PaneRect;
+  workbench: Workbench;
+  onClose: (id: string) => void;
+}) {
+  const frame = paneFrameProps(rect);
+  const focus = useFocusPane(workbench, paneId);
+  const chrome = useMemo<PaneChrome>(
+    () => ({ paneId, close: () => onClose(paneId) }),
+    [onClose, paneId],
+  );
+  return (
+    <section
+      aria-label={item.kind === "chat" ? "Chat" : "App"}
+      data-pane={paneId}
+      data-pane-unfocused={workbench.focused === paneId ? undefined : ""}
+      style={frame.style}
+      className={cn("group/pane flex min-h-0 min-w-0 flex-col overflow-hidden", frame.className)}
+      {...focus}
+    >
+      <PaneChromeContext.Provider value={chrome}>
+        <Suspense fallback={null}>
+          <WorkbenchItemPane paneId={paneId} item={item} workbench={workbench} />
+        </Suspense>
+      </PaneChromeContext.Provider>
+    </section>
+  );
+}
+
+/**
+ * The host's banners sit under the top strip, outside the workspace dock, so
+ * like the strip they take no tap or focus while a full-window layer covers
+ * them. `contents` keeps the wrapper out of the layout.
+ */
+function CoveredByWindowLayer({ children }: { children: ReactNode }) {
+  const covered = useWindowLayerIsOpen();
+  return (
+    <div className="contents" aria-hidden={covered || undefined} {...inertProps(covered)}>
+      {children}
+    </div>
   );
 }
 
@@ -457,6 +674,8 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
     viewer: appViewerKey(context),
   });
   const ancestors = lineage.lineage?.ancestors ?? [];
+  // Under a full-window layer the phone strip takes no tap or focus either.
+  const coveredByWindowLayer = useWindowLayerIsOpen();
 
   // On desktop, the strip only renders when there is something to show.
   if (!rail.isMobile && !showSessionActions) {
@@ -504,7 +723,11 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
   // Opengeni's brand keeps only the menu button, or no strip at all.
   if (!brand && !hamburger) return null;
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-canvas/75 px-3 backdrop-blur sm:px-4">
+    <header
+      aria-hidden={coveredByWindowLayer || undefined}
+      {...inertProps(coveredByWindowLayer)}
+      className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-canvas/75 px-3 backdrop-blur sm:px-4"
+    >
       {hamburger}
       {brand ? (
         <Link
@@ -519,183 +742,5 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
       {/* A page's own controls at the strip's end (an app page's chat button). */}
       <div data-canvas-strip-end="" className="ml-auto flex items-center empty:hidden" />
     </header>
-  );
-}
-
-/** Session-route header: last-admitted model·effort, not the composer next pick. */
-function SessionRouteHeader({
-  session,
-  ancestors,
-  lineageLoading,
-  lineageError,
-  events,
-  hamburger,
-}: {
-  session: Session;
-  ancestors: SessionSummary[];
-  lineageLoading: boolean;
-  lineageError: Error | null;
-  events: import("@opengeni/sdk").SessionEvent[];
-  hamburger: ReactNode;
-}) {
-  const uiEvents = useUiEventTarget("document");
-  const rail = useRail();
-  const context = useAppContext();
-  const lastStarted = useLastStartedTurnPolicy(session.id, {
-    events,
-    pollIntervalMs: 15_000,
-    includeServingModel: true,
-  });
-  const lastStartedModel = lastStarted.policy?.model;
-  const lastStartedReasoningEffort = isIntelligenceEffort(lastStarted.policy?.reasoningEffort)
-    ? lastStarted.policy.reasoningEffort
-    : undefined;
-  const lastStartedLatencyMode = lastStarted.policy?.latencyMode;
-  // Wait for last-started fetch before trusting session.model — creation default
-  // can be a different rail than the newest admitted turn.
-  const policyReady = !lastStarted.loading;
-  const displayModelId = policyReady ? lastStartedModel || session.model : session.model;
-  const navigate = useNavigate();
-  const catalog = useWorkspaceModelCatalog(session.workspaceId);
-  const selectedRow = findPickerRow(catalog.rows, displayModelId);
-  const policyLoading = lastStarted.loading || catalog.loading;
-  const accountProvider = subscriptionAccountProvider(displayModelId, selectedRow?.catalog);
-  const repliesMute = useSessionRepliesMute(session);
-  const sessionAdminAccess = useSessionAdminAccess(session);
-  const adminAccess = useSessionUiFeature("adminAccess") ? sessionAdminAccess : null;
-  const dock = useSessionUiFeature("dock");
-  const archiveInFlight = useRef(false);
-  const onArchiveRef = useRef<((target: Session, archived: boolean) => Promise<void>) | null>(null);
-  const onArchive = useCallback(
-    async (target: Session, archived: boolean) => {
-      if (archiveInFlight.current) return;
-      const accepted = context.captureWorkspaceInvocation(target.workspaceId);
-      if (!accepted) return;
-      archiveInFlight.current = true;
-      try {
-        const updated = await requestSessionArchive(
-          context,
-          target,
-          archived,
-          sessionDisplayTitle(target),
-          (next) => void onArchiveRef.current?.(target, next),
-        );
-        if (!updated) return;
-        if (!context.ownsWorkspaceInvocation(target.workspaceId, accepted)) return;
-        context.setSession((current) =>
-          current?.id === updated.id && current.workspaceId === updated.workspaceId
-            ? applySessionArchiveProjection(current, updated)
-            : current,
-        );
-        notifySessionListChanged({
-          workspaceId: target.workspaceId,
-          sessionId: target.id,
-          archived: updated.archived,
-        });
-      } catch (error) {
-        if (!context.ownsWorkspaceInvocation(target.workspaceId, accepted)) return;
-        toast.error(archived ? "Couldn't archive the chat." : "Couldn't undo the archive.", {
-          description: userErrorText(error),
-        });
-      } finally {
-        archiveInFlight.current = false;
-      }
-    },
-    [context],
-  );
-  onArchiveRef.current = onArchive;
-
-  return (
-    <SessionHeader
-      session={session}
-      ancestors={ancestors}
-      onOpenAutomations={
-        session.hasSchedules
-          ? () =>
-              void navigate({
-                to: "/workspaces/$workspaceId/automations",
-                params: { workspaceId: session.workspaceId },
-                search: { targetSessionId: session.id },
-              })
-          : null
-      }
-      lineageLoading={lineageLoading}
-      lineageError={lineageError}
-      connectionState={context.connectionState}
-      status={session.status}
-      keyAuthRequired={context.keyAuthRequired}
-      onForgetAccessKey={context.forgetAccessKey}
-      inspectorOpen={context.inspectorOpen}
-      inspectorHint={context.inspectorHint === true}
-      onToggleInspector={
-        dock
-          ? () => {
-              if (!context.inspectorOpen && rail.isMobile) rail.setDrawerOpen(false);
-              context.setInspectorOpen((open) => !open);
-            }
-          : undefined
-      }
-      onRename={context.updateSessionTitle}
-      onPin={(target, pinned) =>
-        context.updateSessionPin(target.workspaceId, target.id, pinned, target.pinVersion ?? 0)
-      }
-      onUpdateProfile={context.updateSessionProfile}
-      onMakeAgent={() =>
-        void navigate({
-          to: "/workspaces/$workspaceId/agents/new",
-          params: { workspaceId: session.workspaceId },
-          search: { sourceSessionId: session.id },
-        })
-      }
-      onArchive={onArchive}
-      repliesMute={repliesMute}
-      adminAccess={adminAccess}
-      onOpenUsageLimit={
-        // The editor lives in the session panel's Settings tab.
-        sessionUsageLimitCapability(context.clientConfig) === "absent" || !dock
-          ? null
-          : () => requestSessionUsageLimitEditor(uiEvents)
-      }
-      leading={hamburger}
-      lastStartedModel={lastStartedModel}
-      lastStartedReasoningEffort={lastStartedReasoningEffort}
-      lastStartedLatencyMode={lastStartedLatencyMode}
-      billingClass={selectedRow?.billingClass}
-      modelLabel={selectedRow?.label}
-      modelLogoUrl={selectedRow?.catalog.logoUrl}
-      policyLoading={policyLoading}
-      accessSlot={
-        session.tenancy ? (
-          <Suspense fallback={null}>
-            <LazySessionTenancyRouteControl session={session} events={events} />
-          </Suspense>
-        ) : isPersonalWorkspace(
-            context.workspaces.find((candidate) => candidate.id === session.workspaceId) ?? null,
-            context.managedSelfContext,
-          ) ? (
-          // Without a tenancy record there is no access control to show, but a
-          // Personal workspace chat is still private: say so, read-only.
-          <PrivateSessionIndicator />
-        ) : null
-      }
-      sandboxSlot={
-        <SessionComputeIndicator sessionId={session.id} sandboxBackend={session.sandboxBackend} />
-      }
-      accountSlot={
-        policyReady && accountProvider ? (
-          <SubscriptionAccountIndicator
-            workspaceId={session.workspaceId}
-            sessionId={session.id}
-            organizationId={
-              context.workspaces.find((candidate) => candidate.id === session.workspaceId)
-                ?.accountId ?? null
-            }
-            provider={accountProvider}
-            servingTurnId={lastStarted.policy?.turnId}
-            events={events}
-          />
-        ) : null
-      }
-    />
   );
 }

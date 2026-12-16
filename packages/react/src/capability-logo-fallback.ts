@@ -1,3 +1,4 @@
+import { isReviewedCatalogSource } from "@opengeni/contracts/personal-integration-setup";
 import type { CapabilityCatalogItem } from "@opengeni/sdk";
 import { capabilityDomainIcon } from "./capability-domain-icon";
 import { bundledServiceLogo } from "./connection-service-presentation";
@@ -17,10 +18,13 @@ type LogoFallbackItem = Pick<CapabilityCatalogItem, "id"> &
  */
 export function capabilityCatalogLogo(
   item: Pick<CapabilityCatalogItem, "id"> &
-    Partial<Pick<CapabilityCatalogItem, "metadata" | "mcpUrl">>,
+    Partial<Pick<CapabilityCatalogItem, "metadata" | "mcpUrl" | "source">>,
 ): string | null {
   const bundled = bundledServiceLogo(item);
   if (bundled) return bundled;
+  // Only an import keeps an upstream logo; a hand-added row's is whatever its
+  // author typed, so it gets its site icon instead.
+  if (item.source !== undefined && !isReviewedCatalogSource(item.source)) return null;
   const original = item.metadata?.originalLogoUrl;
   if (typeof original !== "string") return null;
   try {
@@ -48,7 +52,9 @@ export function capabilityLogoFallback(item: LogoFallbackItem): string | null {
  */
 export function capabilitySiteIcon(item: LogoFallbackItem): string | null {
   if (item.logoAssetPath || curatedWithoutLogo(item)) return null;
-  if (!contentHosting().imageProxy) return null;
+  const proxy = contentHosting().imageProxy;
+  // No proxy, or one the deployment turned off: no site icon is guessed.
+  if (!proxy || proxy.unavailable) return null;
   return capabilityDomainIcon(item);
 }
 

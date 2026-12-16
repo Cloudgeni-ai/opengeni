@@ -5,9 +5,15 @@ export const DEFAULT_LOW_BALANCE_THRESHOLD_MICROS = 10_000_000;
 export const BillingAlertSettings = z.object({
   accountId: z.uuid(),
   lowBalanceThresholdMicros: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  /** Whether owners and admins are told about an unusual hour of spending.
+   * On by default. Servers from before this setting omit it; treat that as on. */
+  unusualSpendAlertsEnabled: z.boolean().optional(),
 });
 export type BillingAlertSettings = z.infer<typeof BillingAlertSettings>;
-export const UpdateBillingAlertSettingsRequest = BillingAlertSettings.strict();
+/** Changes only the settings it names; an omitted setting keeps its value. */
+export const UpdateBillingAlertSettingsRequest = BillingAlertSettings.partial({
+  lowBalanceThresholdMicros: true,
+}).strict();
 export type UpdateBillingAlertSettingsRequest = z.infer<typeof UpdateBillingAlertSettingsRequest>;
 
 export const BillingCreditNotificationKind = z.enum([
@@ -34,6 +40,9 @@ export const BillingCreditNotificationDetails = z
     amountMicros: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
     lowBalanceThresholdMicros: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
     lastHourSpendMicros: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    /** Unusual spend: the hour the last hour was compared with. Since the
+     * busiest-hour rule this is the busiest hour of the previous seven days;
+     * older notices hold the average hour. */
     baselineHourlySpendMicros: z.number().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   })
   .strict();

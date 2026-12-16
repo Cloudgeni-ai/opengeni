@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { createElement, type ReactNode } from "react";
+import { createElement, useLayoutEffect, type ReactNode } from "react";
 import Yoga, {
   Align,
   Edge,
@@ -14,7 +14,7 @@ import Yoga, {
 } from "yoga-layout";
 import type { ToolActionReview } from "@opengeni/sdk";
 import type { PendingApproval } from "@opengeni/react/session";
-import { flush, registerDom, renderComponent } from "../../react/test/render-hook";
+import { actRun, flush, registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
  * A five-row approval card (29 Nov 2026) scrolled its rows inside a frame
@@ -42,6 +42,10 @@ type HostProps = {
   accessibilityLabel?: string;
   numberOfLines?: number;
   maxFontSizeMultiplier?: number;
+  testID?: string;
+  onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
+  onContentSizeChange?: (width: number, height: number) => void;
+  onScroll?: (event: { nativeEvent: { contentOffset: { y: number } } }) => void;
 };
 function host(kind: "view" | "text" | "button") {
   return function Host(props: HostProps) {
@@ -53,13 +57,18 @@ function host(kind: "view" | "text" | "button") {
         "data-lines": props.numberOfLines,
         "data-max-scale": props.maxFontSizeMultiplier,
         "aria-label": props.accessibilityLabel,
+        "data-testid": props.testID,
       },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
   };
 }
 /** A scroll view is a frame that clips, around a content container. */
+let reviewScroll: HostProps | undefined;
 function HostScrollView(props: HostProps) {
+  useLayoutEffect(() => {
+    reviewScroll = props;
+  });
   return createElement(
     "div",
     { "data-kind": "scroll", "data-style": JSON.stringify(flatten(props.style)) },
@@ -384,6 +393,7 @@ afterEach(async () => {
   reviews.clear();
   keyboardHeight = 0;
   fontScale = 1;
+  reviewScroll = undefined;
 });
 
 async function layOut(
@@ -422,6 +432,7 @@ async function layOut(
     text: container.textContent ?? "",
     titleElement: title,
     bodyElement: body,
+    container,
     region: layout.box(region),
     dock: layout.box(dock),
     surface: layout.box(surface),
@@ -498,6 +509,32 @@ describe("approval strip layout", () => {
     const open = await layOut(screens.small, [approval("call-1")], 260);
     expect(open.body.height).toBeLessThan(closedBody - 200);
     expectPinned(open);
+  });
+
+  test("a clipped review keeps a visible scroll indicator as the keyboard and reader move", async () => {
+    reviews.set("call-1", review("call-1", 3, "Long text to review before sending. ".repeat(15)));
+    const screen = await layOut(screens.small, [approval("call-1")], 260);
+    const indicator = () =>
+      screen.container.querySelector('[data-testid="og-review-scroll-thumb"]');
+    const top = () => Number(JSON.parse(indicator()?.getAttribute("data-style") ?? "{}").top);
+    const resize = async (height: number, content: number) =>
+      actRun(() => {
+        reviewScroll?.onContentSizeChange?.(300, content);
+        reviewScroll?.onLayout?.({ nativeEvent: { layout: { height } } });
+      });
+
+    expect(screen.body.height).toBeLessThan(screen.bodyContent.height);
+    expectPinned(screen);
+    expect(indicator()).toBeNull();
+    await resize(screen.body.height, screen.bodyContent.height);
+    expect(indicator()).not.toBeNull();
+    expect(top()).toBe(0);
+    await actRun(() => {
+      reviewScroll?.onScroll?.({ nativeEvent: { contentOffset: { y: 80 } } });
+    });
+    expect(top()).toBeGreaterThan(0);
+    await resize(screen.bodyContent.height, screen.bodyContent.height);
+    expect(indicator()).toBeNull();
   });
 
   test("a tall phone gives a long review the room the small one lacks", async () => {

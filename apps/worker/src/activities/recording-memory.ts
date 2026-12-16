@@ -11,7 +11,8 @@ const MIB = 1024 * 1024;
 
 /**
  * Left for the worker itself: its runtime, the other work it runs and the
- * audio a meeting's transcript holds while it is made.
+ * pieces of a meeting a transcript sends at once (its tracks' decoded audio
+ * stays in files, so this doesn't grow with the meeting's length).
  */
 export const WORKER_OWN_BYTES = 640 * MIB;
 
@@ -20,12 +21,13 @@ export const ALIGNER_BYTES = 900 * MIB;
 
 /**
  * One run of speaker detection on `audioMilliseconds` of audio: about
- * 380 MB for 8 minutes and 550 MB for 50, measured, so a fixed part and a
- * little more for each minute. An unknown length counts as two hours.
+ * 650 MB for 8 minutes and 890 MB for two hours on 4 threads, measured,
+ * so a fixed part (the model) and a little more for each minute. An
+ * unknown length counts as two hours.
  */
 export function speakerDetectionBytes(audioMilliseconds: number | undefined): number {
   const minutes = (audioMilliseconds ?? 2 * 60 * 60 * 1_000) / 60_000;
-  return Math.ceil((400 + 4 * minutes) * MIB);
+  return Math.ceil((650 + 3 * minutes) * MIB);
 }
 
 /**

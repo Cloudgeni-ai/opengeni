@@ -4,6 +4,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { useId, useMemo } from "react";
 import {
   groupPickerRowsByBillingClass,
+  newestVersionRows,
   projectClientModelRows,
   type PickerModelRow,
 } from "../model-policy";
@@ -99,7 +100,10 @@ export function ModelPicker({
   const billingGroups = useMemo(
     () =>
       effectiveRows.length > 0
-        ? groupPickerRowsByBillingClass(t, effectiveRows, { codexOnly, selectedId: value })
+        ? groupPickerRowsByBillingClass(t, newestVersionRows(effectiveRows, value), {
+            codexOnly,
+            selectedId: value,
+          })
         : [],
     [effectiveRows, codexOnly, value, t],
   );

@@ -9,11 +9,19 @@ import {
   sourceUsesExplicitTestConcurrency,
   sourceUsesWallClockPerformanceAssertion,
 } from "./run-unit-shard";
-import { changeDistances, createFileDependencyGraph, importClosure } from "./test-dependency-graph";
+import {
+  changeDistances,
+  createFileDependencyGraph,
+  importClosure,
+  TEST_FILE,
+  type FileDependencyGraph,
+} from "./test-dependency-graph";
 import {
   createWorkspaceGraph,
   deterministicShards,
+  discoverTestFiles,
   e2eShardWeights,
+  unitTimeWeights,
   workspaceForPath,
   type WorkspaceGraph,
 } from "./workspace";
@@ -23,12 +31,56 @@ export const PR_UNIT_FILE_CAP = 40;
 /** At most half the sample goes to tests that mention the change by text. */
 export const PR_UNIT_MENTION_CAP = PR_UNIT_FILE_CAP / 2;
 /**
- * The PR's own added or changed unit files always run, up to this many
- * (about 5 minutes at Batch CI's average per-file time), so a mass rename
- * past it defers the rest to Batch with a warning rather than reaching the
- * fast job's 15-minute timeout.
+ * The PR's own added or changed unit files run in the fast checks, cheapest
+ * first, up to this many files and estimated seconds, so the fast job keeps
+ * its 15-minute timeout. The rest still run on the PR: first in the sharded
+ * "PR shared-module tests" job (selectPrSharedTests), and only those past
+ * its shards are deferred to Batch, with a warning. A few slow files (real
+ * PostgreSQL suites that wait on timers) count for their measured time, not
+ * their number.
+ *
+ * With the direct tests' and the sample's budgets, the estimate stays near
+ * half the unit step's room, as for the E2E shards: a new file has no
+ * measured time, and #8574's new PostgreSQL suites took twice to nine times
+ * their source estimate (72 of them took the fast checks to 14m54s).
  */
 export const PR_AUTHORED_UNIT_CAP = 120;
+export const PR_AUTHORED_UNIT_SECONDS = 150;
+/**
+ * A changed file that at most this many unit test files depend on directly
+ * (not counting the PR's own changed tests) is covered by those few tests:
+ * they run beyond the ranked sample. A changed hub (the database client,
+ * config, an access index) reaches hundreds of tests and stays with the
+ * sample. Replaying 40 merges from December 2026 added about 4 files per PR
+ * (median 2.5, at most 26).
+ */
+export const PR_DIRECT_TEST_FAN_IN = 5;
+/**
+ * At most this many such direct tests run, within this many estimated
+ * seconds (as the sample is bounded, so the fast job keeps its 15-minute
+ * timeout); the rest go to the sample.
+ */
+export const PR_DIRECT_UNIT_CAP = 40;
+export const PR_DIRECT_UNIT_SECONDS = 120;
+/**
+ * A changed shared module, such as an access index or a route file, that
+ * at most this many unchanged unit test files depend on directly has all of
+ * them run in PR CI's sharded "PR shared-module tests" job, beside the fast
+ * checks, unless the fast selection already runs them. In the fast job's
+ * ranked sample they tie with the module's hundreds of indirect dependents,
+ * so a broken direct test went unselected (#8591). The database client,
+ * test settings and other mega-hubs (hundreds of direct tests) stay with
+ * the sample and Batch.
+ */
+export const PR_SHARED_TEST_FAN_IN = 80;
+/**
+ * Estimated seconds (estimatedUnitSeconds) per shared-module shard, and at
+ * most this many shards; tests over the cap are deferred to Batch, the most
+ * widely shared module's first. Sized so a shard finishes before the fast
+ * checks usually do.
+ */
+export const PR_SHARED_SHARD_SECONDS = 100;
+export const PR_SHARED_SHARD_CAP = 6;
 /**
  * Estimated seconds one unit file adds to the fast job's unit step, by how
  * run-unit-shard.ts runs it. From Batch CI's per-file times (Batch CI run
@@ -40,6 +92,12 @@ export const PR_AUTHORED_UNIT_CAP = 120;
  */
 export const PR_UNIT_SECONDS = { ordinary: 1, postgres: 5, alone: 8 } as const;
 /**
+ * Unit files the fast job's unit step runs at once (run-unit-shard.ts's
+ * pool on the PR runner): a measured file outside the serial phases adds
+ * this fraction of its own time.
+ */
+export const PR_UNIT_PROCESS_POOL = 2;
+/**
  * The ranked sample's budget in estimated seconds, on top of the PR's own
  * tests and the pinned suites. A broad-impact PR (full mode: a migration,
  * `bun.lock`, a workflow or an unmapped path) usually has no E2E to hide the
@@ -47,9 +105,12 @@ export const PR_UNIT_SECONDS = { ordinary: 1, postgres: 5, alone: 8 } as const;
  */
 export const PR_UNIT_SAMPLE_SECONDS = { focused: 60, full: 30 } as const;
 
-/** A unit file's estimated seconds in the fast job, from its source. */
-export function estimatedUnitSeconds(path: string, source: string | null) {
-  if (source === null) return PR_UNIT_SECONDS.ordinary;
+/** How run-unit-shard.ts runs a unit file, which sets its estimate. */
+export type UnitKind = keyof typeof PR_UNIT_SECONDS;
+
+/** A unit file's kind from its source; null when the source is unreadable. */
+export function unitKind(path: string, source: string | null): UnitKind | null {
+  if (source === null) return null;
   if (
     sourceUsesExplicitTestConcurrency(source) ||
     sourceSaturatesCpu(source) ||
@@ -57,10 +118,74 @@ export function estimatedUnitSeconds(path: string, source: string | null) {
     sourceRequiresExclusiveSharedPostgres(source) ||
     sourceMutatesSharedPostgresRole(source)
   )
-    return PR_UNIT_SECONDS.alone;
-  if (/postgres/i.test(path) || /\bacquire\w*TestDatabase\s*\(/.test(source))
-    return PR_UNIT_SECONDS.postgres;
-  return PR_UNIT_SECONDS.ordinary;
+    return "alone";
+  if (/postgres/i.test(path) || /\bacquire\w*TestDatabase\s*\(/.test(source)) return "postgres";
+  return "ordinary";
+}
+
+/**
+ * A unit file's estimated seconds in the fast job: from its measured time
+ * (milliseconds of its own Bun process, unitTimeWeights) when the profile
+ * has one, otherwise from its source.
+ */
+export function estimatedUnitSeconds(
+  path: string,
+  source: string | null,
+  measuredMilliseconds?: number,
+) {
+  const kind = unitKind(path, source);
+  if (measuredMilliseconds !== undefined && measuredMilliseconds > 0)
+    return measuredMilliseconds / 1000 / (kind === "alone" ? 1 : PR_UNIT_PROCESS_POOL);
+  return PR_UNIT_SECONDS[kind ?? "ordinary"];
+}
+
+/**
+ * The median measured milliseconds of each kind of unit file in a profile.
+ * The profile lists only files that took at least
+ * UNIT_TIME_PROFILE_MINIMUM_MILLISECONDS, so this is the typical time of a
+ * slow file of that kind.
+ */
+export function medianUnitMilliseconds(
+  measured: ReadonlyMap<string, number>,
+  read: (path: string) => string | null = readSource,
+): Partial<Record<UnitKind, number>> {
+  const byKind = new Map<UnitKind, number[]>();
+  for (const [path, milliseconds] of measured) {
+    const kind = unitKind(path, read(path));
+    if (kind && milliseconds > 0) byKind.set(kind, [...(byKind.get(kind) ?? []), milliseconds]);
+  }
+  const medians: Partial<Record<UnitKind, number>> = {};
+  for (const [kind, times] of byKind) {
+    times.sort((left, right) => left - right);
+    medians[kind] = times[Math.floor((times.length - 1) / 2)]!;
+  }
+  return medians;
+}
+
+/**
+ * estimatedUnitSeconds with the measured times of a unit profile, if any.
+ * A file in `unmeasured.paths` that the profile lacks (a PR's new test file)
+ * counts as its kind's measured median instead of the source estimate: new
+ * files written with a change run like the slow files already measured,
+ * well above the fixed guesses.
+ */
+export function unitSecondsWithProfile(
+  measured: ReadonlyMap<string, number> | null,
+  read: (path: string) => string | null = readSource,
+  unmeasured?: {
+    paths: ReadonlySet<string>;
+    medians: Partial<Record<UnitKind, number>>;
+  },
+): (path: string) => number {
+  return (path) => {
+    const source = read(path);
+    const kind = unmeasured?.paths.has(path) ? unitKind(path, source) : null;
+    return estimatedUnitSeconds(
+      path,
+      source,
+      measured?.get(path) ?? (kind ? unmeasured?.medians[kind] : undefined),
+    );
+  };
 }
 
 function readSource(path: string) {
@@ -96,6 +221,25 @@ export type PrSelectionSignals = {
    * `importClosure`).
    */
   promptChanged?: boolean;
+  /**
+   * Distance to the nearest file a changed workspace package.json can change
+   * (manifestReachRoots: its exports decide what importing the package
+   * loads, and the graph does not link an import to the manifest); undefined
+   * when it reaches none.
+   */
+  manifestDistance?: (path: string) => number | undefined;
+  /**
+   * The fewest unit test files that depend directly on any changed file this
+   * test itself depends on directly (imports or names by path), not counting
+   * changed tests; undefined when it depends on none directly.
+   * PR_DIRECT_TEST_FAN_IN or fewer pins the test.
+   */
+  directTestFanIn?: (path: string) => number | undefined;
+  /**
+   * For each changed non-test file, the unchanged unit test files depending
+   * on it directly (changedTestDependents), for the shared-module tests.
+   */
+  directTestDependents?: ReadonlyMap<string, readonly string[]>;
 };
 
 /**
@@ -194,6 +338,20 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     test: "packages/sdk/test/browser-client-surface.test.ts",
     areas: ["packages/sdk/src/", "packages/react/src/", "apps/web/src/"],
   },
+  // Walks the native app's import graph across packages: one root import of
+  // @opengeni/contracts anywhere on it loads every contract schema on device.
+  {
+    test: "packages/react-native/test/contracts-root-boundary.test.ts",
+    areas: [
+      "packages/contracts/src/",
+      "packages/contracts/package.json",
+      "packages/connect/src/",
+      "packages/sdk/src/",
+      "packages/react/src/",
+      "packages/react-native/src/",
+      "apps/mobile/",
+    ],
+  },
   {
     test: "scripts/workflow-execution-graph.test.ts",
     areas: [".github/", "scripts/workflow-execution-graph"],
@@ -207,6 +365,18 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
   {
     test: "packages/db/test/perf-budgets-postgres.test.ts",
     areas: ["packages/db/drizzle/", "packages/db/src/", "packages/db/test/perf-budgets"],
+  },
+  // Maintenance with nothing due, admin probes and limit reads must take no
+  // row lock or transaction ID (they run in read-only transactions). A
+  // migration redefines those SQL functions, which no import reaches, and
+  // their many callers tie on diff mentions, so the sample can miss it.
+  {
+    test: "packages/db/test/read-only-subscription-admin-postgres.test.ts",
+    areas: [
+      "packages/db/drizzle/",
+      "packages/db/src/usage-allowances",
+      "packages/db/src/session-usage-limits",
+    ],
   },
   // Judges the real 1283 migration by the real runtime-posture declarations,
   // and the CLI against a temporary git history.
@@ -522,15 +692,15 @@ export function deferredAuthoredWarning(deferred: readonly string[]) {
 }
 
 /**
- * A GitHub warning naming the PR's own unit files past PR_AUTHORED_UNIT_CAP,
- * which only Batch runs.
+ * A GitHub warning naming the PR's own unit files that fit neither the fast
+ * checks nor the shared-module shards, which only Batch runs.
  */
 export function deferredAuthoredUnitWarning(deferred: readonly string[]) {
   if (deferred.length === 0) return null;
   const escape = (text: string) =>
     text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
   return `::warning title=Authored unit tests deferred to Batch::${escape(
-    `${deferred.length} changed unit test file(s) exceed the PR cap of ${PR_AUTHORED_UNIT_CAP} and run only in Batch:\n${deferred.join("\n")}`,
+    `${deferred.length} changed unit test file(s) fit neither the fast checks nor the shared-module shards and run only in Batch:\n${deferred.join("\n")}`,
   )}`;
 }
 
@@ -551,7 +721,9 @@ export function closureSuiteTests(tests: readonly string[]): string[] {
  * PR CI runs, from the tests Batch would run:
  * - the PR's own added or changed unit files, in every mode but docs, so a
  *   workflow, root-file or patch change that makes Batch run everything no
- *   longer defers the PR's own tests;
+ *   longer defers the PR's own tests: cheapest first, within
+ *   PR_AUTHORED_UNIT_CAP files and PR_AUTHORED_UNIT_SECONDS; the rest are
+ *   returned as `authoredOverflow` for the shared-module shards;
  * - pinned inventory tests (PR_INVENTORY_TESTS) and closure suites
  *   (PR_CLOSURE_SUITES);
  * - a sample of at most PR_UNIT_FILE_CAP files and PR_UNIT_SAMPLE_SECONDS
@@ -588,8 +760,26 @@ export function selectPrFastPlan<T extends Input>(
   const changed = new Set(plan.changedFiles);
   const docs = plan.mode === "docs";
   const byPath = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  // Costed lazily: a source is read only once the sample reaches its group of
+  // equally related tests, not for each of thousands of candidates.
+  const costs = new Map<string, number>();
+  const cost = (path: string) => {
+    let value = costs.get(path);
+    if (value === undefined) costs.set(path, (value = Math.max(0, seconds(path))));
+    return value;
+  };
   const authoredAll = docs ? [] : inventory.filter((path) => changed.has(path)).sort(byPath);
-  const authored = authoredAll.slice(0, PR_AUTHORED_UNIT_CAP);
+  // Cheapest first, so a few slow files leave the fast checks to many quick
+  // ones; the slow ones go to the shared-module shards, which run beside it.
+  const authored: string[] = [];
+  let authoredSeconds = 0;
+  for (const path of [...authoredAll].sort((a, b) => cost(a) - cost(b) || byPath(a, b))) {
+    if (authored.length >= PR_AUTHORED_UNIT_CAP) break;
+    if (authoredSeconds + cost(path) > PR_AUTHORED_UNIT_SECONDS) break;
+    authored.push(path);
+    authoredSeconds += cost(path);
+  }
+  authored.sort(byPath);
   // Inventory tests read other packages' sources, so the impact plan may not
   // list them for a change in their area; they only need to exist.
   const pinnedInventory = PR_INVENTORY_TESTS.filter(
@@ -623,18 +813,33 @@ export function selectPrFastPlan<T extends Input>(
   const pinned = [...new Set([...pinnedInventory, ...closureSuites])].filter(
     (path) => !authored.includes(path),
   );
-  const taken = new Set([...authored, ...pinned]);
+  // A changed pinned suite runs with the pins; nothing else leaves the PR.
+  const authoredOverflow = authoredAll.filter(
+    (path) => !authored.includes(path) && !pinned.includes(path),
+  );
+  // A changed module's own few tests, nearest first: those depending on the
+  // least shared changed file. Any that do not fit go to the sample.
+  const fanIn = (path: string) => signals?.directTestFanIn?.(path) ?? Number.POSITIVE_INFINITY;
+  const directAll = docs
+    ? []
+    : inventory
+        .filter(
+          (path) =>
+            !changed.has(path) && !pinned.includes(path) && fanIn(path) <= PR_DIRECT_TEST_FAN_IN,
+        )
+        .sort((a, b) => fanIn(a) - fanIn(b) || byPath(a, b));
+  const direct: string[] = [];
+  let directSeconds = 0;
+  for (const path of directAll) {
+    if (direct.length >= PR_DIRECT_UNIT_CAP) break;
+    if (directSeconds + cost(path) > PR_DIRECT_UNIT_SECONDS) continue;
+    direct.push(path);
+    directSeconds += cost(path);
+  }
+  const taken = new Set([...authored, ...pinned, ...direct]);
   const candidates = docs ? [] : inventory.filter((path) => !taken.has(path) && !changed.has(path));
   const distance = (path: string) => signals?.distance(path) ?? Number.POSITIVE_INFINITY;
   const mention = (path: string) => signals?.mention(path) ?? 0;
-  // Costed lazily: a source is read only once the sample reaches its group of
-  // equally related tests, not for each of thousands of candidates.
-  const costs = new Map<string, number>();
-  const cost = (path: string) => {
-    let value = costs.get(path);
-    if (value === undefined) costs.set(path, (value = Math.max(0, seconds(path))));
-    return value;
-  };
   // Equally related tests: a touched workspace's own first, then the cheapest.
   // Path order alone always gave a central module's change (the database
   // client, contracts, config) the alphabetically first apps/api tests.
@@ -678,7 +883,7 @@ export function selectPrFastPlan<T extends Input>(
     sampled.push(path);
     sampleSeconds += cost(path);
   }
-  const unitTests = [...authored, ...pinned, ...sampled];
+  const unitTests = [...authored, ...pinned, ...direct, ...sampled];
   const selected = new Set(unitTests);
   const reachable = mentioned.length + near.length;
   const estimatedSeconds = unitTests.reduce((sum, path) => sum + cost(path), 0);
@@ -707,9 +912,14 @@ export function selectPrFastPlan<T extends Input>(
       sampleBudgetSeconds: budget,
       originalCount: inventory.length,
       authoredCount: authored.length,
-      authoredDeferred: authoredAll.slice(PR_AUTHORED_UNIT_CAP),
+      authoredSeconds,
+      authoredBudgetSeconds: PR_AUTHORED_UNIT_SECONDS,
+      // Run by the shared-module shards (selectPrSharedTests), not deferred.
+      authoredOverflow,
       inventoryTests: pinnedInventory,
       closureSuites,
+      directCount: direct.length,
+      directDeferredCount: directAll.length - direct.length,
       mentionedCount: mentioned.length,
       relatedCount: reachable,
       sampledCount: sampled.length,
@@ -728,13 +938,25 @@ export function selectPrFastPlan<T extends Input>(
 export function prSelectionSignals(
   plan: Pick<ImpactPlan, "changedFiles" | "unitTests" | "e2eTests" | "base" | "head">,
   diff?: string,
+  context: { graph?: FileDependencyGraph; workspaces?: Pick<WorkspaceGraph, "byDirectory"> } = {},
 ): { signals?: PrSelectionSignals; warning?: string } {
   try {
-    const graph = createFileDependencyGraph();
+    const graph = context.graph ?? createFileDependencyGraph();
     const distances = changeDistances(graph, plan.changedFiles);
     const harness = changeDistances(graph, plan.changedFiles.filter(isHarnessFile));
+    const manifests = changedManifestWorkspaces(
+      plan.changedFiles,
+      context.workspaces ?? createWorkspaceGraph(),
+    );
+    const manifestOwned = changeDistances(graph, manifestReachRoots(graph, manifests));
     const composition = importClosure(graph, PR_PROMPT_COMPOSITION);
     const promptChanged = plan.changedFiles.some((path) => composition.has(path));
+    const directTestDependents = changedTestDependents(
+      graph,
+      plan.changedFiles,
+      discoverTestFiles().unit,
+    );
+    const directTestFanIn = changedTestFanIn(graph, directTestDependents);
     const text = diff ?? (plan.base && plan.head ? gitDiff(plan.base, plan.head) : "");
     const scores = mentionScores(
       [...plan.unitTests, ...plan.e2eTests],
@@ -753,6 +975,9 @@ export function prSelectionSignals(
         mention: (path) => scores.get(path) ?? 0,
         harnessDistance: (path) => harness.get(path),
         promptChanged,
+        manifestDistance: (path) => manifestOwned.get(path),
+        directTestFanIn,
+        directTestDependents,
       },
     };
   } catch (error) {
@@ -761,6 +986,196 @@ export function prSelectionSignals(
       warning: `::warning title=PR test ranking unavailable::Selected by touched packages only: ${message.replaceAll("\n", " ")}`,
     };
   }
+}
+
+/**
+ * For each changed non-test file, the unit test files (`unitTests`, the
+ * repository's unit inventory) that depend on it directly, in path order.
+ * Changed files are not counted, so a PR adding tests for a module does not
+ * push its existing tests out.
+ */
+export function changedTestDependents(
+  graph: Pick<FileDependencyGraph, "dependencies">,
+  changedFiles: readonly string[],
+  unitTests: readonly string[],
+): Map<string, string[]> {
+  const changed = new Set(changedFiles);
+  const targets = new Set(changedFiles.filter((path) => !TEST_FILE.test(path)));
+  const tests = new Map<string, string[]>();
+  for (const from of [...new Set(unitTests)].sort()) {
+    if (changed.has(from)) continue;
+    for (const target of graph.dependencies.get(from) ?? []) {
+      if (!targets.has(target)) continue;
+      const list = tests.get(target);
+      if (list) list.push(from);
+      else tests.set(target, [from]);
+    }
+  }
+  return tests;
+}
+
+/**
+ * For each test, the fewest unit test files depending directly on any
+ * changed file it depends on directly (changedTestDependents); undefined
+ * when it depends on no changed file directly (signals.directTestFanIn).
+ */
+export function changedTestFanIn(
+  graph: Pick<FileDependencyGraph, "dependencies">,
+  dependents: ReadonlyMap<string, readonly string[]>,
+): (path: string) => number | undefined {
+  return (path) => {
+    let fewest: number | undefined;
+    for (const target of graph.dependencies.get(path) ?? []) {
+      const count = dependents.get(target)?.length;
+      if (count !== undefined && (fewest === undefined || count < fewest)) fewest = count;
+    }
+    return fewest;
+  };
+}
+
+/**
+ * PR CI's shared-module tests: first the PR's own unit files the fast checks
+ * had no room for (selectPrFastPlan's `authoredOverflow`), then every
+ * impacted unit test file depending directly on a changed file that at most
+ * PR_SHARED_TEST_FAN_IN unchanged unit test files depend on directly, beyond
+ * what the fast job already selects. The least shared module's tests go
+ * first; tests past PR_SHARED_SHARD_CAP shards of PR_SHARED_SHARD_SECONDS are
+ * deferred to Batch, which runs the whole impacted set anyway (authored ones
+ * with deferredAuthoredUnitWarning).
+ */
+export function selectPrSharedTests(
+  plan: Pick<ImpactPlan, "mode" | "unitTests">,
+  fastUnitTests: readonly string[],
+  signals: Pick<PrSelectionSignals, "directTestDependents"> | undefined,
+  seconds: (path: string) => number = (path) => estimatedUnitSeconds(path, readSource(path)),
+  authoredOverflow: readonly string[] = [],
+) {
+  const inventory = new Set(plan.unitTests);
+  const fast = new Set(fastUnitTests);
+  const modules =
+    plan.mode === "docs"
+      ? []
+      : [...(signals?.directTestDependents ?? new Map<string, readonly string[]>())]
+          .filter(([, tests]) => tests.length <= PR_SHARED_TEST_FAN_IN)
+          .sort(([a, x], [b, y]) => x.length - y.length || (a < b ? -1 : a > b ? 1 : 0));
+  const budget = PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS;
+  const unitTests: string[] = [];
+  const seen = new Set<string>();
+  const deferred: string[] = [];
+  const authoredDeferred: string[] = [];
+  let authoredCount = 0;
+  let estimatedSeconds = 0;
+  for (const path of [...new Set(authoredOverflow)].sort()) {
+    if (fast.has(path) || !inventory.has(path)) continue;
+    seen.add(path);
+    const cost = Math.max(0, seconds(path));
+    if (estimatedSeconds + cost > budget) {
+      authoredDeferred.push(path);
+      continue;
+    }
+    unitTests.push(path);
+    authoredCount += 1;
+    estimatedSeconds += cost;
+  }
+  for (const [, tests] of modules) {
+    for (const path of tests) {
+      if (seen.has(path) || fast.has(path) || !inventory.has(path)) continue;
+      seen.add(path);
+      const cost = Math.max(0, seconds(path));
+      if (estimatedSeconds + cost > budget) {
+        deferred.push(path);
+        continue;
+      }
+      unitTests.push(path);
+      estimatedSeconds += cost;
+    }
+  }
+  const shards =
+    unitTests.length === 0
+      ? 0
+      : Math.min(
+          PR_SHARED_SHARD_CAP,
+          Math.max(1, Math.ceil(estimatedSeconds / PR_SHARED_SHARD_SECONDS)),
+        );
+  return {
+    unitTests: unitTests.sort(),
+    matrix: shardMatrix(shards),
+    summary: {
+      fanInCap: PR_SHARED_TEST_FAN_IN,
+      authoredCount,
+      authoredDeferred,
+      modules: modules.map(([path, tests]) => ({ path, directTests: tests.length })),
+      selectedCount: unitTests.length,
+      estimatedSeconds,
+      shards,
+      deferred,
+    },
+  };
+}
+
+/**
+ * Whether any React unit file reaches a changed file through what it imports
+ * or names (the selection signals' dependency graph). PR CI runs Batch's
+ * whole React warning-free gate when this holds or the impact plan selects a
+ * React test: the impact plan follows only declared package dependencies,
+ * and React tests also import workspace packages React does not declare
+ * (such as @opengeni/events), which Batch's gate still runs.
+ */
+export function reactTestReachesChange(
+  reactTests: readonly string[],
+  signals: Pick<PrSelectionSignals, "distance" | "manifestDistance"> | undefined,
+): boolean {
+  return (
+    !!signals &&
+    reactTests.some(
+      (path) =>
+        signals.distance(path) !== undefined || signals.manifestDistance?.(path) !== undefined,
+    )
+  );
+}
+
+/** Workspaces whose own package.json the change edits. */
+export function changedManifestWorkspaces(
+  changedFiles: readonly string[],
+  workspaces: Pick<WorkspaceGraph, "byDirectory">,
+): { dir: string; name: string }[] {
+  return changedFiles.flatMap((path) => {
+    const dir = path.endsWith("/package.json") ? path.slice(0, -"/package.json".length) : null;
+    const pkg = dir === null ? undefined : workspaces.byDirectory.get(dir);
+    return dir !== null && pkg ? [{ dir, name: pkg.name }] : [];
+  });
+}
+
+/**
+ * The files changed workspace manifests can change: every file of those
+ * workspaces, and every source file that imports one of them by package
+ * name, which the file graph cannot link once a manifest's exports no longer
+ * resolve.
+ */
+export function manifestReachRoots(
+  graph: Pick<FileDependencyGraph, "files" | "dependencies">,
+  manifests: readonly { dir: string; name: string }[],
+  read: (path: string) => string | null = (path) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return null;
+    }
+  },
+): string[] {
+  if (manifests.length === 0) return [];
+  const names = manifests.map(({ name }) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const specifier = new RegExp(`["'](?:${names.join("|")})(?:/[^"'\\s]*)?["']`);
+  return [...graph.files].filter(
+    (path) =>
+      manifests.some(({ dir }) => path.startsWith(`${dir}/`)) ||
+      (graph.dependencies.has(path) && specifier.test(read(path) ?? "")),
+  );
+}
+
+/** The unit files Batch's React warning-free gate runs (scripts/test-react-clean.ts). */
+export function reactCleanUnitFiles(root = process.cwd()): string[] {
+  return discoverTestFiles(root).unit.filter((path) => path.startsWith("packages/react/"));
 }
 
 if (import.meta.main) {
@@ -774,13 +1189,46 @@ if (import.meta.main) {
   const { signals, warning: signalWarning } = prSelectionSignals(
     plan,
     diffFile ? readFileSync(diffFile, "utf8") : undefined,
+    { workspaces: graph },
   );
   if (signalWarning) console.log(signalWarning);
+  // The PR's own unit files count for their measured time where the profile
+  // has one, and a new one for its kind's measured median; every other file
+  // keeps its source estimate, which the direct, sample and shared-module
+  // budgets are tuned to (escape replays in pr-ci-escapes.test.ts).
+  const unitProfile = unitTimeWeights();
+  console.log(`Unit time profile: ${unitProfile.mode} (${unitProfile.reason})`);
+  const changed = new Set(plan.changedFiles);
+  // Only for the heavy kinds: the profile holds about a third of the
+  // PostgreSQL and run-alone files but about 1% of ordinary ones, whose
+  // median there is not a typical ordinary file's time.
+  const { postgres, alone } = unitProfile.weights
+    ? medianUnitMilliseconds(unitProfile.weights)
+    : {};
+  const unitMedians = {
+    ...(postgres ? { postgres } : {}),
+    ...(alone ? { alone } : {}),
+  };
+  if (unitProfile.weights)
+    console.log(`Unit time medians for new PR files (ms): ${JSON.stringify(unitMedians)}`);
+  const unitSeconds = unitSecondsWithProfile(
+    unitProfile.weights && new Map([...unitProfile.weights].filter(([path]) => changed.has(path))),
+    readSource,
+    { paths: changed, medians: unitMedians },
+  );
   const selected = selectPrFastPlan(
     plan,
     graph.packages.map((pkg) => pkg.dir),
     existsSync,
     signals,
+    unitSeconds,
+  );
+  const shared = selectPrSharedTests(
+    plan,
+    selected.unitTests,
+    signals,
+    unitSeconds,
+    selected.prAdmissionUnits.authoredOverflow,
   );
   // Without a usable profile every file is assumed to take a minute.
   const { weights } = e2eShardWeights();
@@ -806,15 +1254,21 @@ if (import.meta.main) {
         prBrowserE2e: lanes.summary,
         prE2eMatrix: shardMatrix(lanes.e2eShards),
         prBrowserLaneMatrix: browserLaneMatrix(lanes.browserAcceptanceLanes),
+        prReactTestReachesChange: reactTestReachesChange(reactCleanUnitFiles(), signals),
+        // The "PR shared-module tests" job runs these through run-unit-shard.ts.
+        prSharedUnitTests: shared.unitTests,
+        prSharedMatrix: shared.matrix,
+        prSharedUnits: shared.summary,
       },
       null,
       2,
     ),
   );
   console.log(JSON.stringify(selected.prAdmissionUnits));
+  console.log(JSON.stringify(shared.summary));
   console.log(JSON.stringify(lanes.summary));
   const warning = deferredAuthoredWarning(lanes.summary.e2eDeferredAuthored);
   if (warning) console.log(warning);
-  const unitWarning = deferredAuthoredUnitWarning(selected.prAdmissionUnits.authoredDeferred);
+  const unitWarning = deferredAuthoredUnitWarning(shared.summary.authoredDeferred);
   if (unitWarning) console.log(unitWarning);
 }

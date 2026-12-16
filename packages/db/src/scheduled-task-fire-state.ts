@@ -1,6 +1,45 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 
+export class ObsoleteScheduledTaskFire extends Error {
+  constructor() {
+    super("Scheduled task clock changed before admission");
+  }
+}
+
+/** Caller holds the task lock. Use a fresh statement snapshot after any lock wait. */
+export async function requireCurrentScheduledTaskClock(
+  tx: Database,
+  taskId: string,
+  clockRevision: number | undefined,
+): Promise<void> {
+  if (clockRevision === undefined) return; // non-clock producer
+  const [row] = await rawRows<{ clock_revision: number }>(
+    tx,
+    sql`
+    select clock_revision from scheduled_task_fire_state where task_id = ${taskId}::uuid`,
+  );
+  if ((row?.clock_revision ?? 0) !== clockRevision) throw new ObsoleteScheduledTaskFire();
+}
+
+/**
+ * The task's current clock revision (zero before its first clock change),
+ * read in `db`'s snapshot. The Postgres orchestrator stamps it on the fires
+ * it enqueues and on the Temporal schedule it hands a task back to.
+ */
+export async function readScheduledTaskClockRevision(
+  db: Database,
+  input: { workspaceId: string; taskId: string },
+): Promise<number> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    const [row] = await rawRows<{ clock_revision: number }>(
+      scoped,
+      sql`select clock_revision from scheduled_task_fire_state where task_id = ${input.taskId}::uuid`,
+    );
+    return row?.clock_revision ?? 0;
+  });
+}
+
 /**
  * How long a Temporal spec written by the API stays current. The API writes
  * each calendar schedule's spring-forward fires a few years ahead
@@ -14,7 +53,7 @@ export type ScheduledTaskFireClaim = {
   /**
    * False when the fire is not run: a fire at the same or a later time
    * already ran, the fire was already due when a catch-up run started, or a
-   * calendar schedule fired again at the same local minute (clocks went back).
+   * calendar schedule fired again for the same occurrence (clocks went back).
    */
   runs: boolean;
   /** The task's Temporal spec should be written again by the API. */
@@ -33,15 +72,19 @@ export type ScheduledTaskFireClaim = {
  * Temporal starts it in. A fire that ran keeps its claim, so a retry of the
  * same fire runs again.
  *
- * `localTime` (calendar schedules) is the fire's local wall time to the
- * minute: Temporal matches a local time twice on the night clocks go back,
- * and the second match is the same fire.
+ * `localTime` (calendar schedules) is the local wall time, to the minute, of
+ * the schedule occurrence the fire belongs to: Temporal matches a local time
+ * twice on the night clocks go back, and fires some schedules again at
+ * another minute that night (Oslo 01:30 at 02:30 summer time); a later fire
+ * of the same occurrence is the same fire. Any other fire's is its own local
+ * minute (`scheduledTaskCalendarOccurrence`).
  */
 export async function claimScheduledTaskFire(
   db: Database,
   input: {
     workspaceId: string;
     taskId: string;
+    clockRevision?: number;
     firedAt: Date;
     /** When the schedule fires next after this fire. */
     nextFireAt: Date;
@@ -55,6 +98,12 @@ export async function claimScheduledTaskFire(
   const nextFireAt = input.nextFireAt.toISOString();
   const refreshAfter = sql`(${SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS}::bigint * interval '1 millisecond')`;
   return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    if (input.clockRevision !== undefined) {
+      // Never let a superseded fire advance the replacement's catch-up cursor.
+      await scoped.execute(sql`select id from scheduled_tasks where id = ${input.taskId}::uuid
+        and workspace_id = ${input.workspaceId}::uuid for update`);
+      await requireCurrentScheduledTaskClock(scoped, input.taskId, input.clockRevision);
+    }
     // The outer select reads the row as it was before this statement; a task
     // without a row has never had its spec written by this release.
     const [row] = await rawRows<{ runs: boolean; spec_stale: boolean | null }>(
@@ -112,18 +161,20 @@ export async function claimScheduledTaskFire(
  */
 export async function markScheduledTaskTemporalSpecSynced(
   db: Database,
-  input: { workspaceId: string; taskId: string },
+  input: { workspaceId: string; taskId: string; clockRevision?: number },
 ): Promise<void> {
   await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
     await scoped.execute(sql`
       insert into scheduled_task_fire_state as state (
-        task_id, account_id, workspace_id, temporal_spec_synced_at, updated_at
+        task_id, account_id, workspace_id, temporal_spec_synced_at, versioned_spec_synced_at, updated_at
       )
-      select task.id, task.account_id, task.workspace_id, statement_timestamp(), statement_timestamp()
+      select task.id, task.account_id, task.workspace_id, statement_timestamp(), statement_timestamp(), statement_timestamp()
       from scheduled_tasks task
       where task.workspace_id = ${input.workspaceId}::uuid and task.id = ${input.taskId}::uuid
       on conflict (task_id) do update set
         temporal_spec_synced_at = excluded.temporal_spec_synced_at,
-        updated_at = excluded.updated_at`);
+        versioned_spec_synced_at = excluded.versioned_spec_synced_at,
+        updated_at = excluded.updated_at
+      where state.clock_revision = ${input.clockRevision ?? 0}`);
   });
 }

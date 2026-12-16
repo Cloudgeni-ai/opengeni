@@ -644,6 +644,69 @@ fn a_disk_its_pause_trimmed_books_its_whole_bound_until_it_is_read() {
     assert_eq!(rig.booked(), 4 * GIB);
 }
 
+/// A disk made longer where its VM runs (ADR 49) books what it may grow
+/// by at once, before its guest learns of it: the next wake's room counts
+/// the longer disk, and so does its whole bound from then on, after a
+/// pause too. Sent back to the earlier bound, as for a lengthening that
+/// failed, it books what it did before, once a reading shows nothing was
+/// written meanwhile.
+#[test]
+fn a_disk_lengthened_where_it_runs_books_the_longer_disk_at_once() {
+    let mut rig = Rig::new();
+    let size = Size {
+        disk: 4 * GIB,
+        ..Size::whole(GIB)
+    };
+    rig.add_sized(1, saved(), size);
+    rig.add_sized(2, saved(), size);
+    rig.disk(15 * GIB, 10_000);
+    wake(&mut rig, 1);
+    rig.send(Input::DiskGrowth {
+        sandbox: SandboxId(1),
+        bytes: GIB,
+    });
+    rig.disk(15 * GIB, 10_000);
+    assert_eq!(rig.booked(), 2 * GIB, "its save and 1 GiB of growth");
+
+    // Lengthened by 8 GiB, it may grow by 9 GiB.
+    rig.send(Input::DiskBound {
+        sandbox: SandboxId(1),
+        bytes: 12 * GIB,
+    });
+    assert_eq!(rig.booked(), 10 * GIB);
+    // 15 GiB, 1 GiB of it reserved, less 10 GiB booked: a second wake of
+    // 5 GiB does not fit.
+    let actions = rig.hold(2);
+    assert_eq!(started(&actions), []);
+    assert_eq!(
+        host_full(&actions, 2),
+        Some((Resource::Disk, 5 * GIB, 4 * GIB))
+    );
+    rig.release(2);
+
+    // A pause books its whole bound, the longer one.
+    rig.release(1);
+    let actions = rig.at(10);
+    let [(1, Step::Pause, op)] = started(&actions)[..] else {
+        panic!("no pause: {actions:?}");
+    };
+    assert_eq!(rig.booked(), 13 * GIB, "its save and its whole longer disk");
+    rig.finish(1, op);
+
+    // Sent back to the earlier bound, it books that again once read.
+    rig.send(Input::DiskBound {
+        sandbox: SandboxId(1),
+        bytes: 4 * GIB,
+    });
+    rig.disk(15 * GIB, 10_000);
+    assert_eq!(rig.booked(), GIB, "only its save");
+    let actions = rig.hold(1);
+    let [(1, Step::Resume, _)] = started(&actions)[..] else {
+        panic!("no resume: {actions:?}");
+    };
+    assert_eq!(rig.booked(), 5 * GIB, "its save and its whole earlier disk");
+}
+
 #[test]
 fn a_growth_reading_and_a_disk_reading_in_one_batch_count_the_growth_once() {
     let mut rig = Rig::new();
@@ -761,6 +824,49 @@ fn wake_size(save_copies: u64) -> Size {
         save: 16 * GIB * save_copies + EXTRA,
         fetch: 16 * GIB + EXTRA,
         ..Size::whole(16 * GIB)
+    }
+}
+
+#[test]
+fn a_files_only_fetch_needs_no_memory_image_even_when_the_next_save_will() {
+    let size = wake_size(1);
+    for policy in [SleepPolicy::new(SleepRules::RECOMMENDED).unwrap(), rules()] {
+        let mut rig = Rig::new();
+        let next_save = if policy.saves() { size.save } else { 0 };
+        let need = size.disk + (64 << 20) + next_save;
+        rig.add_with(
+            1,
+            State::new(Level::Remote, Durability::Remote, false),
+            size,
+            policy,
+        );
+        rig.disk(need + GIB - 1, 10_000);
+        assert_eq!(
+            host_full(&rig.hold(1), 1),
+            Some((Resource::Disk, need, need - 1))
+        );
+        let [(1, Step::Fetch, op)] = started(&rig.disk(need + GIB, 10_000))[..] else {
+            panic!("the files fit")
+        };
+        assert_eq!(rig.booked(), need);
+        rig.send(Input::Finished {
+            sandbox: SandboxId(1),
+            op,
+            outcome: Outcome::Failed(compute_core::Failure::Transient),
+            wrote: true,
+        });
+        assert_eq!(rig.booked(), need + size.disk + (64 << 20));
+        rig.disk(need + GIB, 10_000);
+        let [(1, Step::Fetch, retry)] = started(&rig.at(60))[..] else {
+            panic!("retry did not fetch")
+        };
+        let [(1, Step::Boot, boot)] = started(&rig.finish(1, retry))[..] else {
+            panic!("files alone boot fresh")
+        };
+        rig.finish(1, boot);
+        assert_eq!(rig.booked(), need, "unread writes still count");
+        rig.disk(need + GIB, 10_000);
+        assert_eq!(rig.booked(), size.disk + next_save, "no pager to wait for");
     }
 }
 

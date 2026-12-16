@@ -1228,8 +1228,18 @@ always stays after them.
   another account. A refusal whose
   receipt could not be recorded, or whose checkpoint did not become durable,
   is not replayed: the turn keeps PR 1's typed terminal copy. Mid-turn loss of
-  access (`subscription_core_access_lost`) stays terminal, the stricter
-  reading; re-placing it is left to a later change.
+  access (`subscription_core_access_lost`: revoked access, a frozen personal
+  authorization that no longer holds, a connection no longer visible to the
+  turn) stays terminal. A health quarantine is not a loss of authority: when
+  the pre-dispatch fence finds the turn's leased connection quarantined by
+  this or any other turn's refusal (request reservation: `error` or
+  `needs_relogin`; credential load: `error`, while a `needs_relogin` load
+  keeps its sign-in path), it raises
+  `subscription_core_source_unavailable`, and settlement re-places the same
+  turn like a graceful disconnect: no refusal receipt of its own and no
+  refusal count, while the serving failover bound and the explicit-pin rule
+  (a pinned turn waits on its account) still apply. Operations without a
+  re-placement path keep reading a quarantine as lost access.
 - **Connection health.** Written only by `SECURITY DEFINER` routines that
   require the enabled cutover, the exact accepted turn's session-access
   capability in the same transaction and that turn's live lease on the

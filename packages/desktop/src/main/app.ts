@@ -5,12 +5,14 @@ import { dirname, join } from "node:path";
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
   Menu,
   nativeTheme,
   net,
+  Notification,
   powerMonitor,
   safeStorage,
   screen,
@@ -67,6 +69,8 @@ import {
   type StoredAccount,
 } from "./accounts";
 import { AppShots, AppShotSettingsStore, MacAppShots } from "./app-shots";
+import { meetingImageNotice } from "./app-shots/meeting-notice";
+import { ScreenPicker, stepAside as stepAsideWindows } from "./app-shots/screen-picker";
 import type { Dictation } from "./dictation";
 import { createDesktopDictation } from "./dictation/electron";
 import { handleDictationIpc } from "./dictation/ipc";
@@ -82,7 +86,11 @@ import {
 } from "./linux-integration";
 import { LOCAL_ORIGIN } from "./local-pages";
 import { macLoginAgentName } from "./mac-login-agent";
-import type { MeetingDetection, MeetingRecording } from "./meeting-detection";
+import {
+  recordedMilliseconds,
+  type MeetingDetection,
+  type MeetingRecording,
+} from "./meeting-detection";
 import { createMeetingDetection } from "./meeting-detection/electron";
 import { handleMeetingDetectionIpc } from "./meeting-detection/ipc";
 import { registerLocalScheme, serveLocalPages } from "./local-protocol";
@@ -182,6 +190,8 @@ export class DesktopShell {
   private readonly inbox: InboxNotifier;
   /** The shortcut that sends the window in front into the composer. */
   private readonly appShots: AppShots;
+  /** The page's list of windows and screens to take a picture of. */
+  private readonly screenPicker: ScreenPicker;
   /** Dictation from anywhere: shortcuts that type speech where the person types. */
   private readonly dictation: Dictation;
   /** Other apps' audio for the web app's meeting recorder. */
@@ -380,6 +390,8 @@ export class DesktopShell {
       dataDir: app.getPath("userData"),
       logDir: app.getPath("logs"),
       iconPath: config.appIconPath,
+      // The other participants' audio, for telling a meeting tab left open after its meeting.
+      audioQuietSince: () => this.systemAudio.quietSince(),
       reveal: () => {
         app.focus({ steal: true });
         this.reveal();
@@ -429,29 +441,48 @@ export class DesktopShell {
       recordingChanged: () => this.broadcast(DESKTOP_IPC.accountsChanged, this.accountsSnapshot()),
       log: (message, caught) => console.warn(message, caught ?? ""),
     });
+    const macAppShots =
+      process.platform === "darwin"
+        ? new MacAppShots({
+            ownPid: process.pid,
+            openSystemSettings: (url) => void shell.openExternal(url),
+            guide: (id, granted) => {
+              if (id && granted) this.permissionGuide.granted();
+              else if (id) this.permissionGuide.show(id);
+              else this.permissionGuide.hide();
+            },
+            requested: () => appShotStore.requested(),
+            markRequested: (id) => appShotStore.markRequested(id),
+            onPermissionsChange: () => this.broadcast(DESKTOP_IPC.appShotsChanged),
+          })
+        : null;
+    const pickerPlatform =
+      process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
+    this.screenPicker = new ScreenPicker({
+      platform: pickerPlatform,
+      getSources: (options) => desktopCapturer.getSources(options),
+      displays: () => screen.getAllDisplays(),
+      ownSourceIds: () => BrowserWindow.getAllWindows().map((window) => window.getMediaSourceId()),
+      stepAside: () => stepAsideWindows(BrowserWindow.getAllWindows(), pickerPlatform),
+      mac: macAppShots,
+      log: (message, caught) => console.warn(message, caught ?? ""),
+    });
     this.appShots = new AppShots({
-      platform:
-        process.platform === "darwin"
-          ? new MacAppShots({
-              ownPid: process.pid,
-              openSystemSettings: (url) => void shell.openExternal(url),
-              guide: (id, granted) => {
-                if (id && granted) this.permissionGuide.granted();
-                else if (id) this.permissionGuide.show(id);
-                else this.permissionGuide.hide();
-              },
-              requested: () => appShotStore.requested(),
-              markRequested: (id) => appShotStore.markRequested(id),
-              onPermissionsChange: () => this.broadcast(DESKTOP_IPC.appShotsChanged),
-            })
-          : null,
+      platform: macAppShots,
       store: appShotStore,
       globalShortcut,
       reveal: () => {
         app.focus({ steal: true });
         this.reveal();
       },
-      deliver: (result) => this.deliverAppShot(result),
+      meeting: () => {
+        const recording = this.meetings.recording();
+        return recording
+          ? { positionMilliseconds: recordedMilliseconds(recording, Date.now()), target: recording }
+          : null;
+      },
+      deliver: (result, meeting) =>
+        this.deliverAppShot(result, meeting as MeetingRecording | undefined),
       onChange: () => this.broadcast(DESKTOP_IPC.appShotsChanged),
       log: (message, caught) => console.warn(message, caught),
     });
@@ -1382,12 +1413,24 @@ export class DesktopShell {
         return false;
       }
     });
+    ipcMain.on(DESKTOP_IPC.appShotsMeetingImage, (event, value: unknown) =>
+      this.meetingImageResult(event, value),
+    );
     ipcMain.on(DESKTOP_IPC.accountsSetWorkspace, (event, workspaceId: unknown) => {
       try {
         const account = this.senderAccount(event);
         if (typeof workspaceId === "string" && /^[0-9a-f-]{36}$/iu.test(workspaceId)) {
           this.store.update(account.id, { workspaceId });
         }
+      } catch {
+        // Ignore messages from anything but an account's own page.
+      }
+    });
+    ipcMain.on(DESKTOP_IPC.inboxChanged, (event) => {
+      try {
+        this.senderAccount(event);
+        // One read of every account at a time; a burst joins the read in flight.
+        void this.inbox.poll();
       } catch {
         // Ignore messages from anything but an account's own page.
       }
@@ -1472,6 +1515,10 @@ export class DesktopShell {
         await this.appShots.requestPermission(id as DesktopAppShotPermissionId);
       }
     });
+    handle(DESKTOP_IPC.screenPickerSources, (_account, kind) =>
+      this.screenPicker.sources(kind === "window" || kind === "screen" ? kind : undefined),
+    );
+    handle(DESKTOP_IPC.screenPickerCapture, (_account, id) => this.screenPicker.capture(id));
     handleSystemAudioIpc({
       ipcMain,
       captures: this.systemAudio,
@@ -1530,15 +1577,53 @@ export class DesktopShell {
   }
 
   /** A capture goes to the account the window shows, once its page has loaded. */
-  private deliverAppShot(result: DesktopAppShotResult): void {
+  private deliverAppShot(result: DesktopAppShotResult, meeting?: MeetingRecording): void {
+    // A capture during a meeting goes to the page that was recording it when
+    // the shortcut was pressed, in whichever account, even if that meeting
+    // has stopped since; anything else (or a page that has closed since) to
+    // a chat in the account the window shows.
+    const page =
+      result.ok && result.meeting && meeting && !(meeting.page as WebContents).isDestroyed()
+        ? (meeting.page as WebContents)
+        : null;
+    if (result.ok && result.meeting && !page) {
+      const { meeting: _closed, ...forChat } = result;
+      result = forChat;
+    }
     const accountId = this.window?.accountId;
-    const contents = accountId ? this.window?.contentsFor(accountId) : null;
+    const contents = page ?? (accountId ? this.window?.contentsFor(accountId) : null);
     if (!contents || contents.isDestroyed()) return;
     const send = () => {
       if (!contents.isDestroyed()) contents.send(DESKTOP_IPC.appShotsCaptured, result);
     };
     if (contents.isLoading()) contents.once("did-finish-load", send);
     else send();
+  }
+
+  /**
+   * The page added a meeting's capture (or couldn't): say so with a system
+   * notification while the app isn't in front. Clicking one shows that page;
+   * for an added image it also asks the page to move it to a chat.
+   */
+  private meetingImageResult(event: IpcMainEvent, value: unknown): void {
+    let account: StoredAccount;
+    try {
+      account = this.senderAccount(event);
+    } catch {
+      return;
+    }
+    const notice = meetingImageNotice(value);
+    if (!notice || BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return;
+    const page = event.sender;
+    const imageId = notice.movesToChat ? (value as { imageId: string }).imageId : null;
+    const banner = new Notification({ title: notice.title, body: notice.body });
+    banner.on("click", () => {
+      if (account.id !== this.window?.accountId) this.showAccount(account.id);
+      else this.reveal();
+      app.focus({ steal: true });
+      if (imageId && !page.isDestroyed()) page.send(DESKTOP_IPC.appShotsSendToChat, imageId);
+    });
+    banner.show();
   }
 
   private accountsChanged(): void {

@@ -26,6 +26,7 @@ export const WORKSPACE_WEBHOOK_EVENT_TYPES = [
   "recording.transcript.current_changed",
   "recording.speakers.updated",
   "recording.notes.updated",
+  "recording.images.updated",
   "recording.deleted",
   "app.record.added",
   "app.record.changed",
@@ -39,6 +40,13 @@ export const WORKSPACE_WEBHOOK_EVENT_TYPES = [
  * not care acknowledges it with any 2xx.
  */
 export const OPENGENI_WEBHOOK_TEST_EVENT_TYPE = "webhook.test";
+
+/**
+ * `details.code` of the 409 for a cloud identity write whose
+ * `expectedUpdatedAt` no longer matches what is saved (changed, set up or
+ * removed meanwhile). Other 409s from the same routes carry other reasons.
+ */
+export const WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE = "cloud_identity_changed";
 
 /**
  * The session, turn and attempt ids of a credential-provider test request

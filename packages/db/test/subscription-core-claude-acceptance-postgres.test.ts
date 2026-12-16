@@ -25,6 +25,7 @@ const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 // Use the shipped provider registration; only the database cutover is staged.
 const productionProviderIds = realRegistry.subscriptionCoreProviderIds();
 const db = await import("../src");
+const { enqueueSessionTurnForTest } = await import("../src/session-turn-fixtures");
 const { rawRows } = await import("../src/database");
 const { decryptEnvironmentValue } = await import("../src/environment-crypto");
 
@@ -175,7 +176,7 @@ async function accept(
       ? { subjectId: org.subjectId }
       : { subjectId: "service:claude-acceptance", initiatingHumanSubjectId: null },
     () =>
-      db.enqueueSessionTurn(client!.db, {
+      enqueueSessionTurnForTest(client!.db, {
         accountId: org.accountId,
         workspaceId,
         sessionId,

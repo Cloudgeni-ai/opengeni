@@ -17,6 +17,7 @@ import {
 import { sql } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
+import postgres from "postgres";
 import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
@@ -207,6 +208,37 @@ async function forgetCollection(scope: Scope) {
 
 const farDeadline = () => Date.now() + 60_000;
 
+const contentLockKey = (scope: Scope) => `session-content-blobs:${scope.sessionId}`;
+
+/**
+ * A session whose first request body was replaced by a second, so the chunks
+ * only the first named are unreferenced, and a third request that names the
+ * first half of the first body again.
+ */
+async function replacedThenPartlyReused(scope: Scope) {
+  await persistModelContextSnapshot(client.db, {
+    ...scope,
+    snapshot: snapshotFixture(1, conversation(3_000, 3_000, "a")),
+  });
+  await persistModelContextSnapshot(client.db, {
+    ...scope,
+    snapshot: snapshotFixture(2, conversation(3_000, 100, "b")),
+  });
+  await age(scope, "1 hour");
+  const referenced = await referencedDigests(scope);
+  const stale = (await blobDigests(scope)).filter((digest) => !referenced.includes(digest));
+  expect(stale.length).toBeGreaterThan(0);
+  return { stale, reused: snapshotFixture(3, conversation(3_000, 1_500, "c")) };
+}
+
+async function until(check: () => Promise<boolean>) {
+  const deadline = Date.now() + 15_000;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for the collector");
+    await Bun.sleep(25);
+  }
+}
+
 describe("session content garbage collection", () => {
   test("the migrated runtime role runs the collection pass without extra grants", async () => {
     if (!shared) return;
@@ -326,6 +358,137 @@ describe("session content garbage collection", () => {
     }
     expect(await collectSessionContentGarbage(client.db, scope, 1_000)).toBeGreaterThan(0);
     expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
+  });
+
+  test("chooses candidates without the content lock; a writer meanwhile keeps its blobs", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    const { stale, reused } = await replacedThenPartlyReused(scope);
+
+    // Holding the catalog table stops the collector while it reads the
+    // session's references, before it deletes anything.
+    const blocker = postgres(shared.adminUrl, { max: 1 });
+    let unblock!: () => void;
+    const unblocked = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    let blocking!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      blocking = resolve;
+    });
+    const holder = blocker.begin(async (tx) => {
+      await tx`lock table session_attempt_tool_catalogs in access exclusive mode`;
+      blocking();
+      await unblocked;
+    });
+    let collecting: Promise<number> | undefined;
+    try {
+      await blocked;
+      collecting = collectSessionContentGarbage(client.db, scope, 10_000);
+      await until(async () => {
+        const [row] = await shared!.admin<{ waiting: number }[]>`
+          select count(*)::int as waiting
+          from pg_locks held
+          join pg_class relation on relation.oid = held.relation
+          where relation.relname = 'session_attempt_tool_catalogs'
+            and held.database = (select oid from pg_database where datname = current_database())
+            and not held.granted`;
+        return (row?.waiting ?? 0) > 0;
+      });
+      // Writers and readers are not kept waiting while candidates are chosen.
+      const free = await withRlsContext(
+        client.db,
+        { accountId: scope.accountId, workspaceId: scope.workspaceId },
+        async (tx) =>
+          (
+            await rawRows<{ free: boolean }>(
+              tx,
+              sql`select pg_try_advisory_xact_lock_shared(hashtextextended(${contentLockKey(scope)}, 0)) as free`,
+            )
+          )[0]!.free,
+      );
+      expect(free).toBe(true);
+      // A request names half of the stale chunks again and commits before the
+      // collector deletes.
+      await persistModelContextSnapshot(client.db, { ...scope, snapshot: reused });
+    } finally {
+      unblock();
+      await holder;
+      await blocker.end();
+    }
+    const deleted = await collecting!;
+
+    const referenced = await referencedDigests(scope);
+    const stored = await blobDigests(scope);
+    expect(referenced.filter((digest) => !stored.includes(digest))).toEqual([]);
+    expect(deleted).toBeGreaterThan(0);
+    expect(deleted).toBeLessThan(stale.length);
+    expect((await getLatestSessionModelContext(client.db, scope)).snapshot).toEqual(reused);
+  });
+
+  test("a candidate a writer refers to between selection and delete survives", async () => {
+    if (!shared) return;
+    const scope = await fixture();
+    const { stale, reused } = await replacedThenPartlyReused(scope);
+
+    // Step one, as the collector runs it without the content lock.
+    const [found] = await shared.admin<
+      { candidates: string[]; seen_snapshots: unknown; seen_catalogs: unknown }[]
+    >`
+      select candidates, seen_snapshots, seen_catalogs
+      from opengeni_private.session_content_garbage_of_v1(
+        ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid,
+        now() - interval '10 minutes', 10000)`;
+    expect([...found!.candidates].sort()).toEqual(stale);
+
+    // A later request refers to some of them again and commits.
+    await persistModelContextSnapshot(client.db, { ...scope, snapshot: reused });
+    const referenced = await referencedDigests(scope);
+    const revived = stale.filter((digest) => referenced.includes(digest));
+    expect(revived.length).toBeGreaterThan(0);
+    expect(revived.length).toBeLessThan(stale.length);
+
+    // Step two, under the content lock.
+    const deleted = await shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${contentLockKey(scope)}, 0))`;
+      const [row] = await tx<{ deleted: number }[]>`
+        select opengeni_private.delete_session_content_garbage_v1(
+          ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid, now() - interval '10 minutes',
+          ${tx.array(found!.candidates)}::text[],
+          ${JSON.stringify(found!.seen_snapshots)}::jsonb,
+          ${JSON.stringify(found!.seen_catalogs)}::jsonb) as deleted`;
+      return row!.deleted;
+    });
+    expect(deleted).toBe(stale.length - revived.length);
+    const stored = await blobDigests(scope);
+    expect(revived.filter((digest) => !stored.includes(digest))).toEqual([]);
+    expect(stale.filter((digest) => stored.includes(digest)).sort()).toEqual(revived);
+    expect((await getLatestSessionModelContext(client.db, scope)).snapshot).toEqual(reused);
+  });
+
+  test("a session with nothing to collect is recorded without taking the content lock", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    await persistModelContextSnapshot(client.db, {
+      ...scope,
+      snapshot: snapshotFixture(1, conversation(3_000, 3_000, "a")),
+    });
+    await age(scope, "1 hour");
+    await withRlsContext(
+      client.db,
+      { accountId: scope.accountId, workspaceId: scope.workspaceId },
+      async (tx) => {
+        // A writer holds the lock shared for its transaction.
+        await lockSessionContentShared(tx, scope.sessionId);
+        expect(await collectSessionContentGarbage(client.db, scope, 1_000)).toBe(0);
+      },
+    );
+    const [recorded] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from opengeni_private.session_content_collections
+      where session_id = ${scope.sessionId}`;
+    expect(recorded!.count).toBe(1);
   });
 
   test("leaves archiving sessions and other workspaces' sessions alone", async () => {

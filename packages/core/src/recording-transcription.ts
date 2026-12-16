@@ -47,6 +47,16 @@ export type RecordingTranscriptionAudio = {
 };
 
 /**
+ * Audio in a file the caller keeps until the call returns, for a long
+ * meeting track that should never sit in memory whole.
+ */
+export type RecordingAudioFile = {
+  path: string;
+  mimeType: string;
+  fileName: string;
+};
+
+/**
  * Who a call is for. Providers that sign in as the workspace (a connected
  * subscription) use it to find that sign-in; the request id is for logs.
  */
@@ -165,6 +175,17 @@ export type RecordingTranscriptionProvider = {
     request: RecordingLiveSessionRequest,
     credentials: RecordingTranscriptionCredentials | null,
   ): Promise<RecordingLiveSessionGrant>;
+  /**
+   * The origins a client connects to for this provider's live sessions
+   * (`wss://host:port`, or `https://host` for a WebRTC offer), which a
+   * browser's Content-Security-Policy allows.
+   */
+  liveOrigins?: readonly string[];
+  /**
+   * The protocol its live sessions speak. The server serves a live model
+   * only to a client that says it speaks this protocol.
+   */
+  liveProtocol?: RecordingLiveProtocol;
 };
 
 export type RecordingTranscriptionErrorCode =
@@ -254,22 +275,42 @@ export type RecordingDiarizerResult = {
 };
 
 /**
+ * What one run of a diarizer did, for telling where a slow transcript's time
+ * went: how much it carried on from an earlier scan rather than going
+ * through again, and how long it waited for memory and then ran.
+ */
+export type RecordingDiarizerRun = {
+  /** The audio it was given. */
+  audioMilliseconds: number;
+  /** The audio an earlier scan had gone through, which it carried on from. */
+  reusedMilliseconds: number;
+  /** How many pieces of audio its model went through now. */
+  modelChunks: number;
+  /** How long it waited for its share of the worker's memory. */
+  waitedMilliseconds: number;
+  /** How long it ran once it had that memory. */
+  ranMilliseconds: number;
+};
+
+/**
  * Tells speakers apart in audio on its own, for models that cannot. Our CPU
  * diarizer implements this; GPU diarizers can later sit behind it too.
  */
 export type RecordingDiarizer = {
   id: string;
   diarize(
-    audio: RecordingTranscriptionAudio,
+    audio: RecordingTranscriptionAudio | RecordingAudioFile,
     options: {
       maxSpeakers?: number | undefined;
       /** Exactly this many speakers, when known. */
       speakers?: number | undefined;
-      /** Windows `scan` already went through, reused rather than scanned again. */
+      /** What `scan` already went through, reused rather than gone through again. */
       cache?: Uint8Array | null | undefined;
       /** How long the audio is, for setting aside the memory it takes. */
       durationMilliseconds?: number | undefined;
       signal?: AbortSignal | undefined;
+      /** Told what the run did, once it succeeds. */
+      onRun?: ((run: RecordingDiarizerRun) => void) | undefined;
     },
   ): Promise<RecordingDiarizerResult>;
   /**
@@ -278,11 +319,13 @@ export type RecordingDiarizer = {
    * scan and the final `diarize` then only go through what is new.
    */
   scan?(
-    audio: RecordingTranscriptionAudio,
+    audio: RecordingTranscriptionAudio | RecordingAudioFile,
     options: {
       cache?: Uint8Array | null | undefined;
       durationMilliseconds?: number | undefined;
       signal?: AbortSignal | undefined;
+      /** Told what the run did, once it succeeds. */
+      onRun?: ((run: RecordingDiarizerRun) => void) | undefined;
     },
   ): Promise<Uint8Array>;
 };
@@ -1187,6 +1230,8 @@ export function createElevenLabsRecordingTranscriptionProvider(
     id: "elevenlabs",
     name: "ElevenLabs",
     funding: "workspace_key",
+    liveOrigins: [new URL(ELEVENLABS_REALTIME_URL).origin],
+    liveProtocol: "elevenlabs.scribe_realtime",
     models: [
       {
         model: "scribe_v2",

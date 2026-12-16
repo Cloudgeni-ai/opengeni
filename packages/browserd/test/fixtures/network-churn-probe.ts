@@ -33,8 +33,14 @@ const runner = await ManagedBrowserRunner.create({
     : {}),
 });
 try {
-  await runner.run(["open", `http://127.0.0.1:${port}/`]);
   const { cdpUrl } = await runner.run<{ cdpUrl: string }>(["get", "cdp-url"]);
+  const devtools = `http://127.0.0.1:${new URL(cdpUrl).port}`;
+  await fetch(`${devtools}/json/new?http://127.0.0.1:${port}/`, { method: "PUT" });
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const listed = (await (await fetch(`${devtools}/json`)).json()) as { title: string }[];
+    if (listed.some((entry) => entry.title === "churn")) break;
+    await Bun.sleep(50);
+  }
   const pages = (await (
     await fetch(`http://127.0.0.1:${new URL(cdpUrl).port}/json`)
   ).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[];

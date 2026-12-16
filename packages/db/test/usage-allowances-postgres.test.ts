@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import {
   acquireOwnerMigratedTestDatabase,
   acquireSharedTestDatabase,
+  foldUsageAllowances,
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
@@ -23,6 +24,7 @@ import {
   RUNTIME_ALLOWANCE_PRIVATE_TABLES,
   saveKnowledgeEntry,
   transitionSessionVisibility,
+  updateOrganizationPrivacyPreferences,
   getWorkspaceUsage,
   initializeSessionStartAtomically,
   grantWorkspaceCredits,
@@ -92,6 +94,10 @@ async function charge(
   });
 }
 
+async function fold(scope: { workspaceId: string }) {
+  await foldUsageAllowances(shared.admin, scope.workspaceId);
+}
+
 describe("usage allowance DB lifecycle", () => {
   test("clear tombstone version is discoverable and exact lost-response replay cannot clear a successor", async () => {
     const scope = await fixture();
@@ -135,6 +141,7 @@ describe("usage allowance DB lifecycle", () => {
         expectedVersion: 0,
       });
       await charge(scope, 20);
+      await fold(scope);
       const [saved] =
         await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
         where workspace_id=${scope.workspaceId}`;
@@ -325,6 +332,56 @@ describe("usage allowance DB lifecycle", () => {
       await pending?.catch(() => undefined);
     }
   });
+  test("allowance mutations hold the organization's membership fence shared", async () => {
+    const scope = await fixture();
+    const [membership] =
+      await shared.admin`select personal_workspace_id from organization_memberships
+      where account_id=${scope.accountId} and subject_id=${scope.subjectId}`;
+    const otherWorkspaceId = String(membership!.personal_workspace_id);
+    const reader = await shared.admin.reserve();
+    try {
+      // Another membership reader of the same organization, for example a
+      // session create or request authentication, holds the fence shared.
+      await reader`begin`;
+      await reader`select pg_advisory_xact_lock_shared(hashtextextended(
+        ${`organization-membership:${scope.accountId}`},0))`;
+      const settled = (work: Promise<unknown>) =>
+        Promise.race([
+          work.then(() => "done"),
+          Bun.sleep(3000).then(() => "waiting on the membership fence"),
+        ]);
+      // The old helper and function took the fence exclusively, so each
+      // mutation queued behind the reader (and every later reader queued
+      // behind it). Mutations of two workspaces now run while it is held.
+      const started = performance.now();
+      expect(
+        await Promise.all([
+          settled(
+            setWorkspaceAllowance(app.db, {
+              ...scope,
+              includedCredits: 100,
+              period: "none",
+              expectedVersion: 0,
+            }),
+          ),
+          settled(
+            grantWorkspaceCredits(app.db, {
+              ...scope,
+              workspaceId: otherWorkspaceId,
+              credits: 5,
+              operationId: crypto.randomUUID(),
+            }),
+          ),
+        ]),
+      ).toEqual(["done", "done"]);
+      expect(performance.now() - started).toBeLessThan(3000);
+    } finally {
+      await reader`rollback`.catch(() => undefined);
+      reader.release();
+    }
+    expect((await getWorkspaceAllowanceState(app.db, scope)).version).toBe(1);
+  });
+
   test("Personal owner participates in the same eligible roster, denominator and member mutation", async () => {
     const scope = await fixture();
     const [membership] =
@@ -454,6 +511,87 @@ describe("usage allowance DB lifecycle", () => {
       where workspace_id=${scope.workspaceId}`;
     expect(expired.some((e) => e.event_type === "usage.exhausted")).toBe(true);
   });
+  test("concurrent maintenance passes and a live read never deadlock over two workspaces", async () => {
+    const x = await fixture();
+    const y = await fixture();
+    for (const scope of [x, y])
+      await setWorkspaceAllowance(app.db, {
+        ...scope,
+        includedCredits: 100,
+        period: "monthly",
+        expectedVersion: 0,
+      });
+    // Catch membership up, so only the due time orders the passes.
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const dueMinutesAgo = (scope: { workspaceId: string }, minutes: number) =>
+      shared.admin`update opengeni_private.workspace_usage_allowances
+        set maintenance_next_at=now()-make_interval(mins=>${minutes})
+        where workspace_id=${scope.workspaceId}`;
+    const waiting = async () => {
+      const [row] = await shared.admin`select count(*)::integer count from pg_locks
+        where locktype='advisory' and not granted
+          and database=(select oid from pg_database where datname=current_database())`;
+      return row!.count as number;
+    };
+    // Resolves once the work has finished or n advisory waits are queued.
+    const settledOrQueued = async (work: Promise<unknown>, n: number) => {
+      const state = { settled: false };
+      void work.then(
+        () => (state.settled = true),
+        () => (state.settled = true),
+      );
+      for (let tries = 0; tries < 200 && !state.settled; tries += 1) {
+        if ((await waiting()) >= n) return;
+        await Bun.sleep(25);
+      }
+    };
+    const [baseline] =
+      await shared.admin`select deadlocks from pg_stat_database where datname=current_database()`;
+    const holder = await shared.admin.reserve();
+    const work: Promise<unknown>[] = [];
+    try {
+      // A live command or debit holds Y, and the first pass orders Y before X.
+      await dueMinutesAgo(x, 2);
+      await dueMinutesAgo(y, 3);
+      await holder`begin`;
+      await holder`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${y.workspaceId}`},0))`;
+      const first = maintainWorkspaceAllowances(app.db, { limit: 100 });
+      work.push(first);
+      await settledOrQueued(first, 1);
+      // A commit in between reorders the workspaces for the second pass.
+      await dueMinutesAgo(y, 1);
+      const second = maintainWorkspaceAllowances(app.db, { limit: 100 });
+      work.push(second);
+      await settledOrQueued(second, 2);
+      // A live read of X (request admission) queues behind whoever holds X.
+      const read = getWorkspaceUsage(app.db, x);
+      work.push(read);
+      await settledOrQueued(read, 3);
+      // Before, the first pass took Y when it was released and then waited
+      // for X, which the second pass held while it waited for Y.
+      await holder`commit`;
+      const outcomes = await Promise.allSettled(work);
+      expect(outcomes.map((outcome) => outcome.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+      ]);
+      const [after] =
+        await shared.admin`select deadlocks from pg_stat_database where datname=current_database()`;
+      expect(after!.deadlocks).toBe(baseline!.deadlocks);
+    } finally {
+      await holder`rollback`.catch(() => undefined);
+      holder.release();
+      await Promise.allSettled(work);
+    }
+    // The workspace a pass skipped stayed due, and a later pass maintains it.
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const states = await shared.admin`select workspace_id, maintenance_next_at>now() as maintained
+      from opengeni_private.workspace_usage_allowances
+      where workspace_id in (${x.workspaceId}, ${y.workspaceId})`;
+    expect(states.map((row) => row.maintained)).toEqual([true, true]);
+  });
+
   test("maintenance enqueue failures retain a retryable page", async () => {
     const scope = await fixture();
     await setWorkspaceAllowance(app.db, {
@@ -720,6 +858,7 @@ describe("usage allowance DB lifecycle", () => {
     });
     // A share of the whole pool: spending a grant doesn't lower it.
     expect(usage.members[0]!.limit).toBe(100);
+    await fold(scope);
     const grants =
       await shared.admin`select operation_id,remaining::integer from opengeni_private.workspace_allowance_grants
       where workspace_id=${scope.workspaceId} order by operation_id`;
@@ -1198,6 +1337,122 @@ describe("usage that spends no Opengeni credits", () => {
       validate_usage_allowance_config('{"includedCredits":1,"period":"none","unbilledUsage":"list_price"}'::jsonb) as good`;
     expect(valid).toEqual({ bad: false, good: true });
   });
+
+  async function personalScope(base: Awaited<ReturnType<typeof fixture>>) {
+    const [membership] =
+      await shared.admin`select personal_workspace_id from organization_memberships
+      where account_id=${base.accountId} and subject_id=${base.subjectId}`;
+    const personal = { ...base, workspaceId: String(membership!.personal_workspace_id) };
+    await shared.admin`insert into workspace_inference_controls(account_id,workspace_id)
+      values(${base.accountId},${personal.workspaceId})`;
+    return personal;
+  }
+
+  test("a Personal workspace counts it toward the organization's per-person limit only when the organization opts in", async () => {
+    const base = await fixture();
+    const personal = await personalScope(base);
+    const turn = await sessionTurn(personal);
+    const sharedTurn = await sessionTurn(base);
+    const organization = (input: {
+      personalWorkspaceMonthlyCredits?: number | null;
+      personalWorkspaceUnbilledUsage?: "ignore" | "list_price";
+    }) =>
+      updateOrganizationPrivacyPreferences(app.db, {
+        organizationId: base.accountId,
+        actorSubjectId: base.subjectId,
+        ...input,
+      });
+
+    // The per-person limit alone keeps today's rule: only credits count.
+    await organization({ personalWorkspaceMonthlyCredits: 100 });
+    await unbilledCall(personal, turn, { listMicros: 500 });
+    // Like a budget's own switch, the choice applies to usage folded after it
+    // changes; this call is folded while it is off.
+    await maintainWorkspaceAllowances(app.db, { limit: 1000, memberLimit: 1000 });
+    let usage = await getWorkspaceUsage(app.db, personal);
+    expect(usage.unbilledUsage).toBe("ignore");
+    expect(usage.workspace).toMatchObject({ limit: 100, used: 0 });
+    expect(
+      await checkWorkspaceAllowance(app.db, { ...personal, fundedWithoutCredits: true }),
+    ).toBeNull();
+
+    const opted = await organization({ personalWorkspaceUnbilledUsage: "list_price" });
+    expect(opted).toMatchObject({
+      personalWorkspaceMonthlyCredits: 100,
+      personalWorkspaceUnbilledUsage: "list_price",
+    });
+    // One rule for the fold and the read, whatever the session's workspace:
+    // it never needs the caller's workspace context, so it never raises.
+    const [rule] = await shared.admin`select
+      usage_allowance_counts_unbilled(${base.accountId}::uuid,${personal.workspaceId}::uuid,null) as personal,
+      usage_allowance_counts_unbilled(${base.accountId}::uuid,${base.workspaceId}::uuid,null) as shared,
+      usage_allowance_counts_unbilled(${base.accountId}::uuid,${personal.workspaceId}::uuid,
+        '{"includedCredits":1,"period":"monthly"}'::jsonb) as own_budget`;
+    expect(rule).toEqual({ personal: true, shared: false, own_budget: false });
+    await unbilledCall(personal, turn, { sourceKey: "first", listMicros: 40 });
+    await unbilledCall(personal, turn, { sourceKey: "first", listMicros: 40 });
+    usage = await getWorkspaceUsage(app.db, personal);
+    expect(usage.unbilledUsage).toBe("list_price");
+    expect(usage.workspace).toMatchObject({ limit: 100, used: 40, status: "ok" });
+    expect(
+      await checkWorkspaceAllowance(app.db, { ...personal, fundedWithoutCredits: true }),
+    ).toBeNull();
+
+    // Folding the queue keeps the count; the limit then stops both kinds of work.
+    await maintainWorkspaceAllowances(app.db, { limit: 1000, memberLimit: 1000 });
+    await unbilledCall(personal, turn, { sourceKey: "second", listMicros: 70 });
+    await maintainWorkspaceAllowances(app.db, { limit: 1000, memberLimit: 1000 });
+    usage = await getWorkspaceUsage(app.db, personal);
+    expect(usage.workspace).toMatchObject({ limit: 100, used: 110, status: "exhausted" });
+    expect(
+      await checkWorkspaceAllowance(app.db, { ...personal, fundedWithoutCredits: true }),
+    ).toMatchObject({ code: "allowance_exhausted", scope: "workspace" });
+    expect(await checkWorkspaceAllowance(app.db, personal)).toMatchObject({
+      code: "allowance_exhausted",
+      scope: "workspace",
+    });
+
+    // Shared workspaces keep their own budgets, or none.
+    await unbilledCall(base, sharedTurn, { listMicros: 300 });
+    const sharedUsage = await getWorkspaceUsage(app.db, base);
+    expect(sharedUsage.unbilledUsage).toBe("ignore");
+    expect(sharedUsage.workspace.used).toBe(0);
+
+    // The organization's choice can stand without a limit: usage is shown.
+    await organization({ personalWorkspaceMonthlyCredits: null });
+    usage = await getWorkspaceUsage(app.db, personal);
+    expect(usage.unbilledUsage).toBe("list_price");
+    expect(usage.workspace).toMatchObject({ limit: null, used: 110 });
+    expect(
+      await checkWorkspaceAllowance(app.db, { ...personal, fundedWithoutCredits: true }),
+    ).toBeNull();
+  });
+
+  test("a Personal workspace's own budget decides over its organization", async () => {
+    const base = await fixture();
+    const personal = await personalScope(base);
+    const turn = await sessionTurn(personal);
+    await updateOrganizationPrivacyPreferences(app.db, {
+      organizationId: base.accountId,
+      actorSubjectId: base.subjectId,
+      personalWorkspaceMonthlyCredits: 10,
+      personalWorkspaceUnbilledUsage: "list_price",
+    });
+    await setWorkspaceAllowance(app.db, {
+      ...personal,
+      includedCredits: 100,
+      period: "monthly",
+      expectedVersion: 0,
+    });
+    await unbilledCall(personal, turn, { listMicros: 500 });
+    await maintainWorkspaceAllowances(app.db, { limit: 1000, memberLimit: 1000 });
+    const usage = await getWorkspaceUsage(app.db, personal);
+    expect(usage.unbilledUsage).toBe("ignore");
+    expect(usage.workspace).toMatchObject({ limit: 100, used: 0 });
+    expect(
+      await checkWorkspaceAllowance(app.db, { ...personal, fundedWithoutCredits: true }),
+    ).toBeNull();
+  });
 });
 
 test("0547 portable owner capabilities cover every SELECT/INSERT/UPDATE and reject direct runtime writes", async () => {
@@ -1534,6 +1789,96 @@ test("private allowance storage binds a dedicated data schema under a non-bypass
   } finally {
     await client?.close();
     await admin.end();
+    await owner.release();
+  }
+}, 240_000);
+
+test("a non-bypass owner's fold and read count a Personal workspace's unbilled usage once its organization opts in", async () => {
+  const owner = await acquireOwnerMigratedTestDatabase("allowance-personal-unbilled");
+  if (!owner) throw new Error("Owner-migrated PostgreSQL database unavailable");
+  let ownerApp: ReturnType<typeof createDb> | undefined;
+  try {
+    await migrate(owner.ownerUrl);
+    await provisionRoles(owner.adminUrl, {
+      appRole: "opengeni_app",
+      appPassword: owner.appPassword,
+      rlsStrategy: "force",
+    });
+    const url = new URL(owner.adminUrl);
+    url.username = "opengeni_app";
+    url.password = owner.appPassword;
+    ownerApp = createDb(url.toString());
+    const db = ownerApp.db;
+    const base = await fixture(db, owner.admin);
+    const [membership] =
+      await owner.admin`select personal_workspace_id from organization_memberships
+      where account_id=${base.accountId} and subject_id=${base.subjectId}`;
+    const personal = { ...base, workspaceId: String(membership!.personal_workspace_id) };
+    await owner.admin`insert into workspace_inference_controls(account_id,workspace_id)
+      values(${base.accountId},${personal.workspaceId})`;
+    const session = await createSession(db, {
+      ...personal,
+      initialMessage: "test",
+      resources: [],
+      metadata: {},
+      model: "scripted",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      createdBy: { kind: "subject", subjectId: personal.subjectId },
+      createdByContext: {},
+    });
+    await initializeSessionStartAtomically(db, {
+      accountId: personal.accountId,
+      workspaceId: personal.workspaceId,
+      sessionId: session.id,
+      reasoningEffortFallback: "low",
+      createdEventPayload: {},
+    });
+    const [turn] =
+      await owner.admin`select id from session_turns where session_id=${session.id} order by created_at limit 1`;
+    const call = (listMicros: number) =>
+      recordModelCallFact(db, {
+        ...personal,
+        sessionId: session.id,
+        turnId: String(turn!.id),
+        sourceKey: crypto.randomUUID(),
+        provider: "deployment-provider",
+        providerApi: "chat",
+        model: "listed-model",
+        billingPath: "external",
+        pricedCostMicros: 0,
+        estimatedProviderCostMicros: listMicros,
+        pricingSource: "configured_list_price",
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 15,
+      });
+    await updateOrganizationPrivacyPreferences(db, {
+      organizationId: base.accountId,
+      actorSubjectId: base.subjectId,
+      personalWorkspaceMonthlyCredits: 100,
+      personalWorkspaceUnbilledUsage: "list_price",
+    });
+    await call(60);
+    // The read replays the queued row under the owner's row security.
+    expect((await getWorkspaceUsage(db, personal)).workspace).toMatchObject({ used: 60 });
+    // The fold applies it: maintenance runs it with the workspace's context.
+    await maintainWorkspaceAllowances(db, { limit: 1000, memberLimit: 1000 });
+    const [queued] = await owner.admin`select count(*)::integer as count
+      from opengeni_private.usage_allowance_pending where workspace_id=${personal.workspaceId}`;
+    expect(queued!.count).toBe(0);
+    await call(60);
+    expect((await getWorkspaceUsage(db, personal)).workspace).toMatchObject({
+      limit: 100,
+      used: 120,
+      status: "exhausted",
+    });
+    expect(
+      await checkWorkspaceAllowance(db, { ...personal, fundedWithoutCredits: true }),
+    ).toMatchObject({ code: "allowance_exhausted", scope: "workspace" });
+  } finally {
+    await ownerApp?.close();
     await owner.release();
   }
 }, 240_000);

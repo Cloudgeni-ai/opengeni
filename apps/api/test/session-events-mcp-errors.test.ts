@@ -304,4 +304,61 @@ describe("session_events avoidable agent errors (real MCP client, PostgreSQL)", 
     expect(terminal.isError).toBe(false);
     expect(JSON.parse(terminal.text).events[0]).toMatchObject({ type: "turn.completed" });
   });
+
+  test("query finds messages by text, newest first, and pages with its cursor", async () => {
+    const search = async (args: Record<string, unknown>) => {
+      const result = await call({ sessionId, ...args });
+      if (result.isError) throw new Error(`session_events failed: ${result.text}`);
+      return JSON.parse(result.text) as {
+        matches: Array<{ sequence: number; role: string; snippet: string }>;
+        nextCursor: string | null;
+      };
+    };
+    // Tool calls and outputs also say "goal"; only messages are searched.
+    const all = await search({ query: "GOAL" });
+    expect(all.matches).toEqual([
+      { sequence: 10, role: "assistant", snippet: "Goal tracked" },
+      { sequence: 1, role: "user", snippet: "Track the goal" },
+    ]);
+    expect(all.nextCursor).toBeNull();
+    const first = await search({ query: "goal", limit: 1 });
+    expect(first.matches.map((match) => match.sequence)).toEqual([10]);
+    const rest = await search({ query: "goal", limit: 1, cursor: first.nextCursor });
+    expect(rest.matches.map((match) => match.sequence)).toEqual([1]);
+    expect(rest.nextCursor).toBeNull();
+    const oldestFirst = await search({ query: "goal", direction: "after" });
+    expect(oldestFirst.matches.map((match) => match.sequence)).toEqual([1, 10]);
+    expect((await search({ query: "no such text" })).matches).toEqual([]);
+    // A hit's sequence is a position for the ordinary read around it.
+    const around = await page({ sessionId, before: 11, limit: 1 });
+    expect(around.events.at(-1)).toMatchObject({ sequence: 10 });
+    const wrongCursor = await call({ sessionId, query: "track", cursor: first.nextCursor });
+    expect(wrongCursor.isError).toBe(true);
+    expect(wrongCursor.text).toContain("repeat the call without cursor");
+    // A message with several occurrences is one hit, and limit counts messages.
+    await appendSessionEvents(db.db, grant.workspaceId, sessionId, [
+      { type: "user.message", payload: { text: "goal, goal and goal again" } },
+    ]);
+    const repeated = await search({ query: "goal", limit: 2 });
+    expect(repeated.matches.map((match) => [match.sequence, match.snippet])).toEqual([
+      [12, "goal, goal and goal again"],
+      [10, "Goal tracked"],
+    ]);
+    const last = await search({ query: "goal", limit: 2, cursor: repeated.nextCursor });
+    expect(last.matches.map((match) => match.sequence)).toEqual([1]);
+    expect(last.nextCursor).toBeNull();
+    // Like every session_events cursor, nextCursor alone continues the search
+    // with its query, direction and page size.
+    const oldestPage = await search({ query: "goal", direction: "after", limit: 1 });
+    expect(oldestPage.matches.map((match) => match.sequence)).toEqual([1]);
+    expect(oldestPage.nextCursor!.length).toBeLessThan(1024);
+    const continued = await search({ cursor: oldestPage.nextCursor });
+    expect(continued.matches.map((match) => match.sequence)).toEqual([10]);
+    const finished = await search({ cursor: continued.nextCursor, limit: 5 });
+    expect(finished.matches.map((match) => match.sequence)).toEqual([12]);
+    expect(finished.nextCursor).toBeNull();
+    const otherQuery = await call({ sessionId, query: "track", cursor: oldestPage.nextCursor });
+    expect(otherQuery.isError).toBe(true);
+    expect(otherQuery.text).toContain("repeat the call without cursor");
+  });
 });

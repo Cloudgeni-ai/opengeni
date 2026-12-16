@@ -75,6 +75,12 @@ export interface PageHeaderProps extends Omit<ComponentPropsWithoutRef<"header">
   meta?: ReactNode | undefined;
   /** Right-aligned actions. Keep one primary action. */
   actions?: ReactNode | undefined;
+  /**
+   * Keep the actions on the title line at every width instead of under the
+   * title on narrow ones. For one quiet icon button, which would otherwise sit
+   * alone on a line of its own on a phone.
+   */
+  actionsInline?: boolean | undefined;
   /** A tab row (LineTabsList or LineTabsNav). Replaces the hairline. */
   tabs?: ReactNode | undefined;
   /** Overrides the provider. */
@@ -94,6 +100,7 @@ export const PageHeader = /* @__PURE__ */ forwardRef<HTMLElement, PageHeaderProp
       context,
       meta,
       actions,
+      actionsInline = false,
       tabs,
       variant: variantProp,
       showIcon,
@@ -131,7 +138,9 @@ export const PageHeader = /* @__PURE__ */ forwardRef<HTMLElement, PageHeaderProp
       >
         <div
           className={cn(
-            "flex min-w-0 flex-col gap-3 @xl/page-header:flex-row @xl/page-header:items-center @xl/page-header:justify-between @xl/page-header:gap-6",
+            actions && actionsInline
+              ? "flex min-w-0 flex-row items-center justify-between gap-3 @xl/page-header:gap-6"
+              : "flex min-w-0 flex-col gap-3 @xl/page-header:flex-row @xl/page-header:items-center @xl/page-header:justify-between @xl/page-header:gap-6",
             ruled && "border-b border-border",
             !tabs && (large ? "pb-6" : "pb-4"),
           )}

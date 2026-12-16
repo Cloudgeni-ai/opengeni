@@ -9,7 +9,14 @@ export const SESSION_STORAGE_PASS_BUDGET_MS = 10 * 60 * 1_000;
 
 export type MaintainSessionStorageResult = {
   contentCompaction: { scanned: number; compacted: number; skipped: number; failed: number };
-  contentCollection: { available: boolean; sessions: number; deleted: number; failed: number };
+  contentCollection: {
+    available: boolean;
+    sessions: number;
+    deleted: number;
+    failed: number;
+    /** Shared workspace values no session names any more. */
+    shared?: { available: boolean; workspaces: number; deleted: number; failed: number };
+  };
 };
 
 export type SessionStorageActivityOptions = {
@@ -92,9 +99,32 @@ export function createSessionStorageActivities(
           sessionId: candidate.sessionId,
           errorName: error instanceof Error ? error.name : "unknown",
         }),
+      onWorkspaceError: (candidate, error) =>
+        observability.warn("shared content collection failed; the workspace is retried later", {
+          workspaceId: candidate.workspaceId,
+          errorName: error instanceof Error ? error.name : "unknown",
+        }),
     });
-    if (contentCollection.deleted > 0 || contentCollection.failed > 0) {
-      observability.info("session content collection pass finished", contentCollection);
+    const shared = contentCollection.shared;
+    if (
+      contentCollection.deleted > 0 ||
+      contentCollection.failed > 0 ||
+      (shared !== undefined && (shared.deleted > 0 || shared.failed > 0))
+    ) {
+      observability.info("session content collection pass finished", {
+        available: contentCollection.available,
+        sessions: contentCollection.sessions,
+        deleted: contentCollection.deleted,
+        failed: contentCollection.failed,
+        ...(shared === undefined
+          ? {}
+          : {
+              sharedAvailable: shared.available,
+              sharedWorkspaces: shared.workspaces,
+              sharedDeleted: shared.deleted,
+              sharedFailed: shared.failed,
+            }),
+      });
     }
 
     return { contentCompaction, contentCollection };

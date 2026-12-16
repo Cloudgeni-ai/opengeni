@@ -560,4 +560,52 @@ describe("scheduled-task agent configuration (real PostgreSQL)", () => {
     const next = await dispatchGeneratedSession(grant, task.id);
     expect(next.session.id).not.toBe(session.id);
   }, 60_000);
+
+  test("skip on a new chat per run names a previous run's chat paused mid-recovery, on every fire", async () => {
+    if (!available) return;
+    const grant = await workspaceGrant();
+    const task = await createScheduledTask(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      createdBy: { kind: "subject", subjectId: grant.subjectId },
+      name: "Skip behind a paused run",
+      status: "active",
+      schedule: { type: "manual" },
+      temporalScheduleId: `scheduled-skip-paused-${crypto.randomUUID()}`,
+      runMode: "new_session_per_run",
+      overlapPolicy: "skip",
+      agentConfig: { prompt: "Check", resources: [], tools: [], metadata: {} } as never,
+      metadata: {},
+      creatorPolicy: null,
+    });
+    const { session } = await dispatchGeneratedSession(grant, task.id);
+    // A person paused that chat while its run was recovering: the session parks
+    // idle with the same recovering turn kept for Resume.
+    await shared!.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      const [turn] = await tx<Array<{ id: string }>>`
+        select id from session_turns where session_id = ${session.id}
+        order by position desc limit 1`;
+      const turnId = turn?.id ?? crypto.randomUUID();
+      if (turn) {
+        await tx`update session_turns set status = 'recovering', finished_at = null
+          where id = ${turnId}`;
+      }
+      await tx`update sessions set status = 'idle', active_turn_id = ${turnId},
+          direct_control_state = 'paused', direct_pause_revision = control_version
+        where id = ${session.id}`;
+    });
+    const { activities: scheduled } = activities();
+    for (let fire = 0; fire < 3; fire += 1) {
+      const skipped = await scheduled.dispatchScheduledTaskRun({
+        workspaceId: grant.workspaceId,
+        taskId: task.id,
+        triggerType: "scheduled",
+        producerKey: `scheduled-skip-paused-${crypto.randomUUID()}`,
+      });
+      expect(skipped.action).toBe("blocked");
+      const [latest] = await listScheduledTaskRuns(client.db, grant.workspaceId, task.id, 10);
+      expect(latest).toMatchObject({ status: "skipped", error: "scheduled_previous_run_paused" });
+    }
+  }, 60_000);
 });

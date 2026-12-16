@@ -14,7 +14,6 @@ import {
   createChannel,
   setSessionChannel,
   deleteSessionTreeIfQuiescent,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   recordModelCallFact,
   recordScheduledTaskAdmissionRefusal,
@@ -28,6 +27,7 @@ import {
   withDatabaseStatementTimeout,
   type DbClient,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -694,7 +694,7 @@ test("recorded model facts report the accepted turn surface to metrics writers",
   );
   for (const surface of ["web", "slack", "scheduled", null] as const) {
     const turn = await withSessionRlsActorContext(actors, () =>
-      enqueueSessionTurn(client.db, {
+      enqueueSessionTurnForTest(client.db, {
         ...scope,
         sessionId: session.id,
         triggerEventId: crypto.randomUUID(),
@@ -805,7 +805,7 @@ test("inventory includes zero-use and terminal runs; the shared metric increment
     }),
   );
   const costTurn = await withSessionRlsActorContext(actors, () =>
-    enqueueSessionTurn(client.db, {
+    enqueueSessionTurnForTest(client.db, {
       ...scope,
       sessionId: costSession.id,
       triggerEventId: crypto.randomUUID(),

@@ -42,6 +42,7 @@ export function createFirstPartyAttemptClient(input: {
     input.fetch ?? globalThis.fetch.bind(globalThis),
     {
       requireHttpsOutsideLocalTest: false,
+      internalDestination: true,
       ...(process.versions.bun ? { pinResolvedDestination: false } : {}),
     },
   );

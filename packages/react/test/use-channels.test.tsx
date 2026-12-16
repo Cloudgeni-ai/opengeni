@@ -124,4 +124,36 @@ describe("useChannels shared cache", () => {
     await sidebar.unmount();
     await composer.unmount();
   });
+
+  test("freshRead never joins another consumer's read, and is listed only by its own", async () => {
+    const project = channel("44444444-4444-4444-8444-444444444444", "Only me notes");
+    const railRead = deferred<Channel[]>();
+    let listCalls = 0;
+    const client = fakeClient({
+      listChannels: async () => {
+        listCalls += 1;
+        // The rail's read took its snapshot before the project existed.
+        return listCalls === 1 ? await railRead.promise : [project];
+      },
+    });
+    const rail = await renderHook(
+      () => useChannels({ client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    const newChat = await renderHook(
+      () => useChannels({ client, workspaceId: WORKSPACE_ID, freshRead: true }),
+      undefined,
+    );
+    await flush();
+    // New Chat read on its own, past the rail's read still in flight.
+    expect(listCalls).toBe(2);
+    expect(newChat.result.current.listed).toBe(true);
+    expect(newChat.result.current.channels).toEqual([project]);
+    // The rail's older snapshot lands later; it doesn't replace the newer one.
+    railRead.resolve([]);
+    await flush();
+    expect(newChat.result.current.channels).toEqual([project]);
+    await rail.unmount();
+    await newChat.unmount();
+  });
 });

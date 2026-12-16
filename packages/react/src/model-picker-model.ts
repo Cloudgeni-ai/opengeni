@@ -10,6 +10,7 @@ import {
   findPickerRow,
   groupPickerRowsByBillingClass,
   modelFundingHint,
+  newestVersionRows,
   payerSummaryForModel,
   projectClientModelRows,
   runnableLatencyModesForModel,
@@ -80,6 +81,7 @@ export const defaultModelPolicyPickerMessages = (t: OpenGeniText): ModelPolicyPi
     external: t("modelPickerModel.providerTermsAndLimitsApply"),
     codex_subscription: t("modelPickerModel.chatgptCodexPlan"),
     supergrok_subscription: t("modelPickerModel.supergrokXaiPlan"),
+    antigravity_subscription: t("modelPickerModel.antigravityPlan"),
     claude_subscription: t("modelPickerModel.claudePlan"),
     byok: t("modelPickerModel.billedToTheConnectedProvider"),
     organization_byok: t("modelPickerModel.billedToTheConnectedProvider"),
@@ -108,6 +110,11 @@ export type ModelPickerInput<TIcon = unknown> = {
   rows?: PickerModelRow[] | undefined;
   hasImageAttachments?: boolean | undefined;
   model: string;
+  /**
+   * Models the list keeps beside `model` while it shows only the newest
+   * versions: the saved value when `model` is an unsaved draft.
+   */
+  keepVisible?: readonly string[] | undefined;
   effort: ReasoningEffort;
   latencyMode: LatencyMode;
   codexOnly?: boolean | undefined;
@@ -148,6 +155,7 @@ export function billingClassForMissingSelection(modelId: string): PickerBillingC
   if (modelId.startsWith("opper/")) return "opengeni_credits";
   if (modelId.startsWith("codex/")) return "codex_subscription";
   if (modelId.startsWith("supergrok/")) return "supergrok_subscription";
+  if (modelId.startsWith("antigravity/")) return "antigravity_subscription";
   return "opengeni_credits";
 }
 
@@ -254,6 +262,7 @@ export type ModelPickerSpeed = {
 
 export type ModelPickerMenuView = {
   messages: ModelPolicyPickerMessages;
+  /** Every row, including older versions the list leaves out; for lookups. */
   rows: ClientPickerModelRow[];
   selected: ClientPickerModelRow | null;
   /** Any row can run; otherwise the surface offers to connect models instead. */
@@ -277,17 +286,23 @@ export function modelPickerMenuView<TIcon>(
   const messages = { ...defaultModelPolicyPickerMessages(t), ...props.messages };
   const rows = effectiveRows(t, props);
   const selected = findPickerRow(rows, props.model);
+  // A redirected (alias) id is the row it now runs on.
+  const currentId = selected?.id ?? props.model;
+  // Older versions a newer selectable version replaces stay out of the list
+  // (only rows marked for it), never the current choice.
+  const keepVisible = props.keepVisible?.map((id) => findPickerRow(rows, id)?.id ?? id);
+  const listed = newestVersionRows(rows, currentId, keepVisible);
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const filtered = rows.filter((row) => {
+  const filtered = listed.filter((row) => {
     const description = groupPresentationFor(props, row.billingClass)?.description;
     const text =
       `${row.label} ${row.id} ${row.providerLabel} ${row.billingClassLabel} ${description === undefined ? payerSummaryForModel(t, row.catalog) : (description ?? "")}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
   const matchingIds = new Set(filtered.map((row) => row.id));
-  const groups = groupPickerRowsByBillingClass(t, rows, {
+  const groups = groupPickerRowsByBillingClass(t, listed, {
     codexOnly: props.codexOnly === true,
-    selectedId: props.model,
+    selectedId: currentId,
     collapseScopes: props.collapseScopes !== false,
   })
     .map((group) => {

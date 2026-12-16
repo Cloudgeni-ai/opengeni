@@ -662,6 +662,86 @@ test("Linux directory relaunch requires complete absence of verified and unverif
   }
 });
 
+test("a browser recorded in an earlier boot counts as exited even when its PID number is reused", async () => {
+  const directory = await mkdtemp("/tmp/og-earlier-boot-");
+  const profileDirectory = join(directory, "profile");
+  await mkdir(profileDirectory);
+  const scriptPath = join(directory, "synthetic-boot.ts");
+  const script = `import * as fs from "node:fs/promises";
+    import { mock } from "bun:test";
+    Object.defineProperty(process, "platform", { value: "linux" });
+    const profileDirectory = ${JSON.stringify(profileDirectory)};
+    const native = { readdir: fs.readdir, readFile: fs.readFile, readlink: fs.readlink, realpath: fs.realpath };
+    const currentBoot = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let profileHolder = false;
+    mock.module("node:fs/promises", () => ({
+      ...fs,
+      async readdir(path, options) {
+        if (path === "/proc") return [{ name: "2001", isDirectory: () => true }];
+        return await native.readdir(path, options);
+      },
+      async readFile(path, options) {
+        if (path === "/proc/sys/kernel/random/boot_id") return currentBoot + "\\n";
+        // PID 2001 now belongs to an unrelated process started in this boot.
+        if (path === "/proc/2001/stat") return "2001 (sleep) S " + Array(18).fill("0").join(" ") + " 999 0 0";
+        if (path === "/proc/2001/cmdline") {
+          const argv = profileHolder ? "/synthetic/chromium --user-data-dir=" + profileDirectory : "/usr/bin/sleep 1000";
+          return Buffer.from(argv + "\\0");
+        }
+        return await native.readFile(path, options);
+      },
+      async readlink(path) {
+        if (path === "/proc/2001/exe") return profileHolder ? "/synthetic/chromium" : "/usr/bin/sleep";
+        return await native.readlink(path);
+      },
+      async realpath(path) { return path.startsWith("/synthetic/") ? path : await native.realpath(path); },
+    }));
+    const { inspectOwnedManagedBrowserProcess } = await import(${JSON.stringify(new URL("../src/runner.ts", import.meta.url).href)});
+    const receipt = { pid: 2001, executablePath: "/synthetic/chromium", profileDirectory,
+      cdpEndpoint: "ws://127.0.0.1:12345/devtools/browser/11111111-1111-4111-8111-111111111111" };
+    const results = [];
+    for (const [scenario, birth, holder] of [
+      ["earlier boot", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb:123", false],
+      ["earlier boot, profile in use", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb:123", true],
+      ["same boot, other start", currentBoot + ":123", false],
+    ]) {
+      profileHolder = holder;
+      try { results.push({ scenario, result: await inspectOwnedManagedBrowserProcess({ ...receipt, birth }) }); }
+      catch (error) { results.push({ scenario, code: error.code, message: error.message }); }
+    }
+    console.log(JSON.stringify(results));`;
+  await writeFile(scriptPath, script, { mode: 0o600 });
+  const child = Bun.spawn([process.execPath, "--no-env-file", scriptPath], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual([
+      { scenario: "earlier boot", result: "exited" },
+      {
+        scenario: "earlier boot, profile in use",
+        code: "process_failed",
+        message: "exact directory launch absence is unproven",
+      },
+      {
+        scenario: "same boot, other start",
+        code: "process_failed",
+        message: "owned browser PID birth changed",
+      },
+    ]);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "owned process attestation rejects identity mismatches and reattaches a proven browser",
   async () => {

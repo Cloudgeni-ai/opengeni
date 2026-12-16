@@ -310,6 +310,12 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "turn_attempt_fence",
   },
+  // A message added to the running turn: its turn.superseded receipt, written
+  // under the running turn's attempt fence.
+  "packages/db/src/index.ts#absorbPendingTurnAdditions": {
+    inserts: 1,
+    contract: "turn_attempt_fence",
+  },
   "packages/db/src/index.ts#appendSessionEventToSandboxGroup": {
     inserts: 1,
     contract: "canonical",
@@ -414,6 +420,12 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "owned_suffix",
   },
+  // Stop's local append helper; stopSessionWorkstreamInTransaction takes the
+  // workspace control prefix and the canonical event-write locks first.
+  "packages/db/src/session-stop.ts#insertEvents": {
+    inserts: 1,
+    contract: "owned_suffix",
+  },
 };
 
 const genericControlWriters = new Set([
@@ -458,7 +470,7 @@ const expectedOwnedSuffixCallers: Record<string, string[]> = {
     "steerQueuedTurnInTransaction",
     "submitHumanPromptInTransaction",
   ],
-  insertEvents: ["settleSessionVisibilityWorkInTransaction"],
+  insertEvents: ["settleSessionVisibilityWorkInTransaction", "stopSessionWorkstreamInTransaction"],
   closePendingSessionToolCallsInTransaction: [
     "armSubscriptionCoreCapacityWait",
     "cancelSessionSubtreeInTransaction",
@@ -468,6 +480,7 @@ const expectedOwnedSuffixCallers: Record<string, string[]> = {
     "applySessionTurnSettlement",
     "requestSessionTurnRecovery",
     "recoverSessionOwner",
+    "stopSessionWorkstreamInTransaction",
     "settleSessionVisibilityWorkInTransaction",
   ],
 };
@@ -542,6 +555,7 @@ const expectedControlPlaneChildOutboxWrappers: Record<string, string[]> = {
   enqueueChildPausedOutboxInTransaction: ["mutateSessionControlInTransaction"],
   enqueueCancelledChildRequiresActionResolvedOutboxInTransaction: [
     "cancelSessionSubtreeInTransaction",
+    "stopSessionWorkstreamInTransaction",
   ],
 };
 

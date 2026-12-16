@@ -1370,7 +1370,25 @@ export async function grantDeferredRuntimeAccess(
     GRANT EXECUTE ON FUNCTION
       opengeni_private.cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)
       TO ${grantee};
+    GRANT EXECUTE ON FUNCTION
+      opengeni_private.workspace_content_garbage_candidates_v1(integer),
+      opengeni_private.collect_workspace_content_garbage_v1(uuid, integer)
+      TO ${grantee};
   `);
+}
+
+/**
+ * Applies a workspace's queued allowance debits and unbilled usage (2020) to
+ * the private counters, grants and video allocations, as the worker's fold
+ * does, so a test can read those tables directly. Allowance reads through
+ * usage_allowance_command include the queue already.
+ */
+export async function foldUsageAllowances(admin: postgres.Sql, workspaceId: string): Promise<void> {
+  await admin.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${workspaceId}`}, 0))`;
+    await tx`select fold_usage_allowance_pending(w.account_id, w.id, null)
+      from workspaces w where w.id = ${workspaceId}::uuid`;
+  });
 }
 
 /**

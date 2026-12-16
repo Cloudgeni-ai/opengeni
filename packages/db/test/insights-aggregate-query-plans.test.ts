@@ -6,7 +6,7 @@ import {
 import postgres from "postgres";
 
 import { createDb, createSession, ensureManagedAccessForUser } from "../src";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
@@ -161,7 +161,7 @@ test("0594 hash-safe organization reads retain missing-session amounts and resto
   const client = createDb(appUrl, { max: 1, rlsStrategy: "force" });
   const app = postgres(appUrl, {
     max: 1,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
   });
   try {
     const userId = `organization-hash-plan-${crypto.randomUUID()}`;

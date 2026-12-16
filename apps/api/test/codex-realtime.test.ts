@@ -217,7 +217,7 @@ describe("session Codex realtime broker", () => {
     expect(capturedAuth?.accessToken).toBe(BEARER_DEFAULT);
     expect(capturedAuth?.chatgptAccountId).toBe("account-bound");
     expect(capturedAuth?.isFedramp).toBe(true);
-    expect(capturedAuth?.clientVersion).toBe("0.167.1");
+    expect(capturedAuth?.clientVersion).toBe("0.177.1");
     expect(capturedInput).toEqual({
       ...request,
       sessionId: "session-one",
@@ -346,6 +346,19 @@ describe("session Codex realtime broker", () => {
     expect(captured?.instructions).toContain(
       "Do not claim that you cannot perform an action or lack access to tools",
     );
+    // A request that seems to reach outside the conversation is still passed
+    // on, never refused aloud while the backend does it.
+    expect(captured?.instructions).toContain(
+      "even when a request seems to reach beyond this conversation, such as passing feedback to the developers.",
+    );
+    expect(captured?.instructions).toContain(
+      "Never say you can't do something you pass on; you may say you are passing it on.",
+    );
+    // A transcript that turns the agent's name into a similar one still
+    // addresses the agent.
+    expect(captured?.instructions).toContain(
+      "When the user addresses you by a name that sounds like yours, they mean you: just answer, and never correct their pronunciation or the transcript.",
+    );
     expect(captured?.instructions).toContain(
       "queued_for_execution means it is waiting behind existing work",
     );
@@ -465,6 +478,16 @@ describe("session Codex realtime broker", () => {
   });
 
   test("never presents as the provider's product and delegates clearly heard requests", () => {
+    // A voice that started with old status in its history said it as current.
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      "The initial conversation items are the earlier conversation of the current session: the user's own words and the assistant's replies.",
+    );
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      "any status, plan, result, approval or mistake in them may be out of date, so never present it as the current state. The current state comes only from live context in this conversation or a backend result; when the user needs it, check with the backend.",
+    );
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain(
+      "The initial conversation items are authoritative context",
+    );
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
       "Never introduce yourself as the underlying model or its provider's product, such as ChatGPT.",
     );

@@ -53,7 +53,12 @@ export interface ThisComputerCardProps {
   /** Where to get the desktop app, outside it. */
   downloadUrl?: string | null;
   /** Host-owned OS-appropriate app downloads. Never inferred from a capability event. */
-  downloads?: readonly { label: string; url: string }[];
+  downloads?: readonly {
+    label: string;
+    url: string;
+    /** Web link for the colleague's note when `url` opens a local app store. Defaults to `url`. */
+    shareUrl?: string;
+  }[];
   /** Host-owned handoff preserving the signed-in account and current destination. */
   openAppUrl?: string | null;
   /** Optional product-owned flow, for apps not using the desktop kit. */
@@ -371,7 +376,7 @@ export function ThisComputerCard({
         {primary}
       </>
     );
-    const shareUrl = absoluteUrl(first.url);
+    const shareUrl = absoluteUrl(first.shareUrl ?? first.url);
     const share = () => {
       const text = catalogText("thisComputer.card.steps.shareText", {
         productName,

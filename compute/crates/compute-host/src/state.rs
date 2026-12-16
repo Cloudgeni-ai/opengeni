@@ -84,7 +84,8 @@ pub(crate) enum Disk {
     Remote,
 }
 
-/// What the host gave a sandbox when it was created, fixed for its life.
+/// What the host gave a sandbox when it was created. Fixed for its life,
+/// except that its disk's length may grow (ADR 49), never shrink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Allocation {
@@ -97,8 +98,8 @@ pub(crate) struct Allocation {
     /// Its disk's length, from when its first files were written, or for
     /// one adopted, its stored copy's grown to the length its config asks
     /// for, which its first fetch makes it. A disk keeps its length, in
-    /// object storage too, whatever base image the host has since; unknown
-    /// only until then, before it is recorded.
+    /// object storage too, whatever base image the host has since, until a
+    /// growth lengthens it; unknown only until then, before it is recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_bytes: Option<u64>,
 }
@@ -336,6 +337,9 @@ pub(crate) struct Change {
     /// The agent link the control service sent last, `None` inside for none;
     /// boxed, as most writes leave it.
     link: Option<Box<Option<compute_protocol::link::AgentLink>>>,
+    /// The least disk the sandbox asks for, in MiB, and its disk's length,
+    /// in bytes, once it was made longer where it is (ADR 49).
+    disk_length: Option<(u32, u64)>,
 }
 
 impl Change {
@@ -430,6 +434,13 @@ impl Change {
         self
     }
 
+    /// Its disk was made at least `bytes` long where it is, as a request
+    /// for at least `disk_mib` MiB asked (ADR 49). Neither ever shrinks.
+    pub fn disk_length(mut self, disk_mib: u32, bytes: u64) -> Self {
+        self.disk_length = Some((disk_mib, bytes));
+        self
+    }
+
     /// The sandbox is no longer this host's: its removal begins and leaves
     /// the store's copy.
     pub fn handed_off(mut self) -> Self {
@@ -487,6 +498,18 @@ impl Change {
         }
         if let Some(link) = self.link {
             record.config.link = *link;
+        }
+        if let Some((disk_mib, bytes)) = self.disk_length {
+            let mib = record
+                .config
+                .disk_mib
+                .map_or(disk_mib, |was| was.max(disk_mib));
+            record.config.disk_mib = Some(mib);
+            let length = record
+                .allocation
+                .disk_bytes
+                .map_or(bytes, |was| was.max(bytes));
+            record.allocation.disk_bytes = Some(length);
         }
     }
 }

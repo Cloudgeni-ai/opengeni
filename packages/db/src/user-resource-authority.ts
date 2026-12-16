@@ -330,11 +330,31 @@ export async function listOwnLoginsTurnedOnInOwnerScope(
   );
 }
 
+/** A subscription standing grant is not a login grant. Resolve only the
+ * owner's accounts explicitly enabled for their turns in this workspace. */
+export async function listOwnSubscriptionsTurnedOnInOwnerScope(
+  scopedDb: Database,
+  input: { accountId: string; workspaceId: string },
+): Promise<Map<string, string>> {
+  return await collectOwnLoginsTurnedOn(
+    input,
+    (cursor) =>
+      listSelfUserResourceAuthoritiesInOwnerScope(scopedDb, {
+        ...input,
+        resourceKind: "subscription_connection",
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      }),
+    "subscription_connection.use",
+  );
+}
+
 async function collectOwnLoginsTurnedOn(
   input: { workspaceId: string },
   readPage: (
     cursor: string | undefined,
   ) => Promise<{ authorities: UserResourceAuthoritySummary[]; nextCursor: string | null }>,
+  action: "connection.use" | "subscription_connection.use" = "connection.use",
 ): Promise<Map<string, string>> {
   const turnedOn = new Map<string, string>();
   let cursor: string | undefined;
@@ -347,7 +367,7 @@ async function collectOwnLoginsTurnedOn(
       const grant = authority.grants.find(
         (each) =>
           each.targetWorkspaceId === input.workspaceId &&
-          each.action === "connection.use" &&
+          each.action === action &&
           each.mode === "always" &&
           each.context === "workspace_shared" &&
           each.status === "active" &&

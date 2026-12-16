@@ -179,6 +179,34 @@ test("a read that fails, is cut short or isn't a record gives nothing", () => {
   expect(toolReviewCurrentValues(plan, ok("text"))).toBe(undefined);
 });
 
+test("a cloud identity update keeps what it leaves out of enabled and an AWS lifetime", () => {
+  const roleArn = "arn:aws:iam::123456789012:role/opengeni-agent";
+  const args = {
+    id: "putWorkspaceCloudIdentity",
+    pathParameters: { cloud: "aws" },
+    body: { roleArn: `${roleArn}-v2`, federation: "web_identity" },
+  };
+  const { plan, changes } = review(
+    args,
+    ok({
+      aws: {
+        roleArn,
+        region: "eu-north-1",
+        durationSeconds: 7200,
+        enabled: false,
+        federation: "web_identity",
+      },
+    }),
+  );
+  expect(plan.arguments).toEqual({ id: "getWorkspaceCloudIdentities" });
+  expect(changes).toContainEqual(
+    expect.objectContaining({ key: "region", before: "eu-north-1", after: null }),
+  );
+  // The server keeps the saved lifetime and pause: no change is shown for them.
+  expect(changes.some((change) => change.key === "durationSeconds")).toBe(false);
+  expect(changes.some((change) => change.key === "enabled")).toBe(false);
+});
+
 test("a workspace AWS role update reads the role and shows what PUT clears", () => {
   const roleArn = "arn:aws:iam::123456789012:role/opengeni-agent";
   const args = { id: "putWorkspaceAwsRole", body: { roleArn: `${roleArn}-v2` } };

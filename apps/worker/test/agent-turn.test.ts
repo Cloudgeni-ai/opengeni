@@ -172,9 +172,9 @@ import {
 import { preemptSandboxTurnForDeadlineRotation } from "../src/activities/agent-turn/sandbox-runtime";
 import {
   connectedMcpConnectors,
-  mcpAccountsNeedingReconnect,
   unavailableMcpConnectorsForPolicy,
 } from "../src/activities/agent-turn/tool-environment";
+import { mcpAccountsNeedingReconnect } from "@opengeni/core";
 import {
   SandboxExecReadinessTimeoutError,
   SandboxProvisionStageError,
@@ -6405,6 +6405,60 @@ describe("transient provider error classifier", () => {
     ]);
   });
 
+  test("a claim refused while authenticating its connection (28P01) retries instead of parking the message", () => {
+    // Fault-injection finding 2: an app-role password rotation surfaced
+    // 28P01 from the claim transaction, which parked accepted work behind an
+    // explicit recheck (requires_action) until someone acted. 28P01 is raised
+    // before any statement ran, so the attempt retries with backoff.
+    const driver = Object.assign(new Error("SECRET password authentication failed"), {
+      name: "PostgresError",
+      code: "28P01",
+    });
+    const claimRefusedAtLogin = new SessionEventPersistenceError(
+      {
+        code: "db_failure",
+        sqlState: "28P01",
+        stage: "session_attempts.claim",
+        eventTypes: ["session.turn.attempt_claimed"],
+        correlationId: "corr-claim-auth-rotation",
+        attempts: 1,
+        retryOutcome: "not_retryable",
+        database: {},
+      },
+      driver,
+    );
+    expect(preClaimAdmissionFailure(claimRefusedAtLogin).details).toEqual([
+      { disposition: "retryable", code: "db_failure" },
+    ]);
+    // The same refusal outside the typed claim boundary is not a permanent
+    // failure of the user's message either.
+    expect(preClaimAdmissionFailure(driver).details).toEqual([
+      { disposition: "retryable", code: "db_failure" },
+    ]);
+    expect(JSON.stringify(preClaimAdmissionFailure(driver))).not.toContain("SECRET");
+    // invalid_authorization_specification (unknown role, no pg_hba entry) is
+    // configuration, not a transient login state: it keeps the durable fence.
+    const misconfiguredRole = new SessionEventPersistenceError({
+      code: "db_failure",
+      sqlState: "28000",
+      stage: "session_attempts.claim",
+      eventTypes: ["session.turn.attempt_claimed"],
+      correlationId: "corr-claim-unknown-role",
+      attempts: 1,
+      retryOutcome: "not_retryable",
+      database: {},
+    });
+    expect(preClaimAdmissionFailure(misconfiguredRole).details).toEqual([
+      {
+        disposition: "blocked",
+        code: "db_failure",
+        sqlState: "28000",
+        reason: "database_claim_rejected",
+        retryPolicy: "explicit_recheck",
+      },
+    ]);
+  });
+
   test("a claim refused for a personal machine's approval or membership names that cause", () => {
     const refusal = (message: string) =>
       new SessionEventPersistenceError(
@@ -7847,20 +7901,38 @@ describe("modelAttachmentInputPolicyForTurn", () => {
   test("never inlines document bytes as input_file", () => {
     expect(
       modelAttachmentInputPolicyForTurn(resolved("responses", true, ["application/pdf"])),
-    ).toEqual({ supportsImageInput: true, inputFileMediaTypes: [] });
+    ).toEqual({
+      supportsImageInput: true,
+      inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 1_500_000,
+    });
     expect(
       modelAttachmentInputPolicyForTurn(resolved("responses", false, ["application/pdf"])),
-    ).toEqual({ supportsImageInput: false, inputFileMediaTypes: [] });
+    ).toEqual({
+      supportsImageInput: false,
+      inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 1_500_000,
+    });
   });
 
   test("delivers images to image-capable chat models while documents use file paths", () => {
     expect(modelAttachmentInputPolicyForTurn(resolved("chat", true, ["application/pdf"]))).toEqual({
       supportsImageInput: true,
       inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 1_500_000,
     });
     expect(modelAttachmentInputPolicyForTurn(resolved("chat", false))).toEqual({
       supportsImageInput: false,
       inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 1_500_000,
+    });
+  });
+
+  test("sizes the pasted-text budget from the turn's input tokens", () => {
+    expect(modelAttachmentInputPolicyForTurn(resolved("chat", false), 200_000)).toEqual({
+      supportsImageInput: false,
+      inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 300_000,
     });
   });
 });

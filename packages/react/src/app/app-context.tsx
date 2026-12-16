@@ -20,6 +20,7 @@ import {
   useRef,
 } from "react";
 import { type ManagedSelfContext } from "./lib/managed-self-context";
+import type { PageHost } from "./lib/navigation";
 import type { SessionChannelProjectionAuthority } from "./lib/session-pins";
 import {
   type IntelligenceEffort,
@@ -230,8 +231,9 @@ export type AppContextValue = {
     signal?: AbortSignal,
     options?: Pick<GitHubRefreshOptions, "userInitiated">,
   ) => Promise<void>;
-  connectPersonalGitHub: (workspaceId: string) => Promise<void>;
-  reconnectPersonalGitHub: (workspaceId: string) => Promise<void>;
+  /** `page` is the chat's own view of the page (a chat beside another), so GitHub returns there. */
+  connectPersonalGitHub: (workspaceId: string, page?: PageHost) => Promise<void>;
+  reconnectPersonalGitHub: (workspaceId: string, page?: PageHost) => Promise<void>;
   disconnectPersonalGitHub: (workspaceId: string) => Promise<boolean>;
   /** `allRepositoriesAccess` turns All my repositories on or off (null); omitted keeps it. */
   savePersonalGitHubRepositories: (

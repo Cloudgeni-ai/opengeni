@@ -46,11 +46,6 @@ import {
   type TelemetryScheduler,
 } from "./telemetry-scheduler";
 import {
-  OPENSANDBOX_BATCHSANDBOX_PHASES,
-  OPENSANDBOX_WORKLOAD_POD_CONDITIONS,
-  type OpenSandboxKubernetesInventory,
-} from "./opensandbox-kubernetes-inventory";
-import {
   MCP_LIFECYCLE_OUTCOMES,
   MCP_LIFECYCLE_POLICIES,
   MCP_SERVER_ORIGINS,
@@ -330,13 +325,6 @@ export function runtimeMetricsHooksForObservability(
         name: "opengeni_sandbox_ttl_renewals_total",
         help: "Total renewable sandbox provider TTL refresh attempts.",
         labels: { backend, outcome },
-      });
-    },
-    onOpenSandboxSignedEndpoint: ({ outcome, port }) => {
-      observability.incrementCounter({
-        name: "opengeni_opensandbox_signed_endpoint_total",
-        help: "OpenSandbox signed Channel B mint and host-fetch outcomes.",
-        labels: { outcome, port: String(port) },
       });
     },
     onWorkspaceCapture: ({ backend, outcome, durationSeconds }) => {
@@ -1528,38 +1516,6 @@ export function recordSandboxLeaseGauges(
   }
 }
 
-export function recordOpenSandboxKubernetesInventoryGauges(
-  observability: Observability,
-  inventory: OpenSandboxKubernetesInventory,
-): void {
-  for (const phase of OPENSANDBOX_BATCHSANDBOX_PHASES) {
-    observability.setGauge({
-      name: "opengeni_opensandbox_batchsandboxes",
-      help: "Current OpenSandbox BatchSandboxes by bounded lifecycle phase.",
-      labels: { phase },
-      value: inventory.batchSandboxPhases[phase],
-    });
-  }
-  for (const condition of OPENSANDBOX_WORKLOAD_POD_CONDITIONS) {
-    observability.setGauge({
-      name: "opengeni_opensandbox_workload_pods",
-      help: "Current OpenSandbox workload Pods by bounded operational condition.",
-      labels: { condition },
-      value: inventory.workloadPodConditions[condition],
-    });
-  }
-  observability.setGauge({
-    name: "opengeni_opensandbox_cleanup_stuck",
-    help: "Current OpenSandbox BatchSandboxes deleting past the cleanup threshold with finalizers.",
-    value: inventory.cleanupStuck,
-  });
-  observability.setGauge({
-    name: "opengeni_opensandbox_expiration_overdue",
-    help: "Current OpenSandbox BatchSandboxes still present past the provider-expiry threshold.",
-    value: inventory.expirationOverdue,
-  });
-}
-
 export const SANDBOX_INVENTORY_PROJECTION_DOMAINS = [
   "leases",
   "checkpoint_artifacts",
@@ -1567,7 +1523,6 @@ export const SANDBOX_INVENTORY_PROJECTION_DOMAINS = [
   "rotation_backlog",
   "retained_processes",
   "expired_drains",
-  "opensandbox_kubernetes",
   "modal_provider",
   "interaction_idle",
   "checkpoint_staleness",
@@ -1850,6 +1805,38 @@ export function recordSandboxOrphansTerminated(observability: Observability, cou
   });
 }
 
+/** A provider orphan sweep that failed. `response_too_large` means the
+ * provider's sandbox list passed the compute control answer bound, so orphans
+ * are not being cleaned up until the list shrinks or is paged. The last
+ * failure's time is also kept as a gauge, so an alert sees a failure however
+ * the worker restarts around it. */
+export function recordSandboxOrphanSweepFailure(
+  observability: Observability,
+  provider: "modal" | "compute",
+  error: unknown,
+  now: number = Date.now(),
+): void {
+  const kind =
+    error && typeof error === "object" && "kind" in error
+      ? (error as { kind: unknown }).kind
+      : null;
+  const labels = {
+    provider,
+    reason: kind === "response_too_large" ? "response_too_large" : "error",
+  };
+  observability.incrementCounter({
+    name: "opengeni_sandbox_orphan_sweep_failures_total",
+    help: "Failed provider-side orphan sandbox sweeps by provider and reason.",
+    labels,
+  });
+  observability.setGauge({
+    name: "opengeni_sandbox_orphan_sweep_last_failure_timestamp_seconds",
+    help: "Unix timestamp of the latest failed provider-side orphan sandbox sweep, by provider and reason.",
+    labels,
+    value: now / 1_000,
+  });
+}
+
 export type SandboxCheckpointArtifactMetricState =
   | "candidate"
   | "current"
@@ -1857,6 +1844,8 @@ export type SandboxCheckpointArtifactMetricState =
   | "delete_pending"
   | "deleting"
   | "delete_failed"
+  | "delete_fenced"
+  | "delete_reserved"
   | "deleted";
 
 export function recordSandboxCheckpointArtifactGauges(
@@ -1870,6 +1859,8 @@ export function recordSandboxCheckpointArtifactGauges(
     "delete_pending",
     "deleting",
     "delete_failed",
+    "delete_fenced",
+    "delete_reserved",
     "deleted",
   ] as const) {
     observability.setGauge({
@@ -1886,6 +1877,7 @@ export type SandboxCheckpointArtifactOutcome =
   | "claimed"
   | "deleted"
   | "delete_failed"
+  | "delete_refused"
   | "tombstone_pruned";
 
 export function recordSandboxCheckpointArtifactOutcome(
@@ -3141,6 +3133,18 @@ export async function measureTurnStartupPhase<T>(
       // Telemetry is not an execution gate.
     }
   }
+}
+
+/** One remote MCP server's cross-turn tool list lookup. */
+export function recordMcpToolListCacheLookup(
+  observability: Observability,
+  outcome: "hit" | "miss",
+): void {
+  observability.incrementCounter({
+    name: "opengeni_mcp_tool_list_cache_lookups_total",
+    help: "Remote MCP tool lists served from the cross-turn cache (hit) or listed live (miss).",
+    labels: { outcome },
+  });
 }
 
 /** Background MCP preparation must not inflate startup phase distributions. */

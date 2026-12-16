@@ -108,8 +108,7 @@ The chart accepts native Kubernetes volume and volume-mount lists at:
 | Optional OTEL collector | `observability.collector.extraVolumes` | `observability.collector.extraVolumeMounts` |
 
 All six default to `[]`. Entries are appended, not substituted for built-in
-volumes. The control worker keeps its OpenSandbox inventory projection when
-enabled; the collector keeps its `config` volume mounted at `/conf`. Worker
+volumes. The collector keeps its `config` volume mounted at `/conf`. Worker
 entries apply to **both** worker roles. Collector entries take effect only when
 `observability.collector.enabled=true`. No other workloads inherit these lists.
 
@@ -135,8 +134,8 @@ change NetworkPolicies, or enable telemetry. Configure each exporter/receiver
 separately to use the mounted paths (the collector accepts its full configuration
 through `observability.collector.config`). Ensure the workload's UID/GID can read
 the files. Keep keys out of values files and source control. Use distinct volume
-names and mount paths: do not collide with built-in `config` or
-`opensandbox-kubernetes-inventory` entries or shadow their mount paths. Values
+names and mount paths: do not collide with built-in entries such as `config`
+or shadow their mount paths. Values
 are emitted as YAML, not evaluated as Helm templates. Secret rotation and any
 required process reload/restart remain the operator's responsibility; external
 Secret contents do not enter the chart's rollout checksum.
@@ -224,11 +223,13 @@ bun scripts/check-worker-queue-demand.ts
 ```
 
 The focused suite requires real binaries: `OPENGENI_HELM` and
-`OPENGENI_PROMTOOL` (or `PATH`) override the test tools. On Linux x64 it downloads
-official Helm 3.19.0 and Prometheus 3.5.0 into a temporary cache, verifies their
-official archive checksums and checks cached binary hashes. It fails rather
-than silently skipping when tooling is unavailable. Application dependencies
-and the lockfile are untouched.
+`OPENGENI_PROMTOOL` (or `PATH`) override the test tools. The pinned versions and
+their official archive digests are in `test/test-tools.json`. CI installs them
+up front with `.github/actions/test-tools` and tests never download on a CI
+runner; locally on Linux x64 the suite downloads the same pinned archives into a
+temporary cache, verifies the pinned digests and reuses a verified install. It
+fails rather than silently skipping when tooling is unavailable. Application
+dependencies and the lockfile are untouched.
 
 ## Upgrade guard
 

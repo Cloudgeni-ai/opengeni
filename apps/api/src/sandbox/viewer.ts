@@ -26,9 +26,12 @@ import {
   hasGitCredentialRepositorySelection,
   resolveStreamTokenSecret,
   settingsForSandboxPlanTier,
+  settingsForSandboxSize,
+  largeSandboxRequest,
   sandboxLifecycleTransitionWaitMs,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
+  withCurrentSandboxBackend,
 } from "@opengeni/config";
 import type { SandboxComputePolicy, SandboxPlanLimit, Settings } from "@opengeni/config";
 import { type AccessGrant, type Session, type StreamUrlRotatedPayload } from "@opengeni/contracts";
@@ -147,9 +150,11 @@ export type ViewerAttachResult = {
  * declares for a turn. Without this, an attach-warmed box was created with the
  * BASE allowlist env only (establishSandboxSessionFromEnvelope's
  * collectSandboxEnvironment default), so the next turn's fuller env (git identity
- * + workspace environment + HOME) introduced a delta and the SDK's
- * `validateNoEnvironmentDelta` threw "Live sandbox sessions cannot change manifest
- * environment variables" — the BLOCKING error this fixes.
+ * + workspace environment + HOME) was missing from the box for its whole life (a
+ * live box keeps the environment it was created with). The SDK used to refuse the
+ * turn over that difference; Opengeni's agents-core patch now keeps the live
+ * box's environment instead, so the parity below is what gives the box the
+ * turn's environment.
  *
  * Mirrors the worker turn's STABLE env (config.stableSandboxEnvironmentForRun +
  * the session's attached, decrypted workspace environment + — for a repo-attached
@@ -157,9 +162,8 @@ export type ViewerAttachResult = {
  * GIT_ASKPASS / GIT_TERMINAL_PROMPT / bot identity). The pointers carry NO rotating
  * value (the token lives in the box FILE the clone hook seeds), so they are
  * attach-reproducible; omitting them cold-created a box whose env lacked keys the
- * next repo turn's manifest declares → the SDK guard threw "Live sandbox sessions
- * cannot change manifest environment variables" whenever a viewer attach (an open
- * session page) won the cold-create race against the first turn.
+ * next repo turn's manifest declares whenever a viewer attach (an open session
+ * page) won the cold-create race against the first turn.
  */
 export async function sessionAttachEnvironment(
   services: ViewerServices,
@@ -248,6 +252,12 @@ export async function attachViewer(
   },
 ): Promise<ViewerAttachResult> {
   const { db, settings } = services;
+  // A session stored on a removed backend (OpenSandbox) attaches on this
+  // deployment's backend, where its saved /workspace is restored.
+  const currentSession = withCurrentSandboxBackend(settings, input.session);
+  if (currentSession !== input.session) {
+    return await attachViewer(services, { ...input, session: currentSession });
+  }
   const { accountId, workspaceId } = input;
   const groupBackend = managedSessionGroupBackend(
     settings.sandboxBackend,
@@ -323,6 +333,9 @@ export async function attachViewer(
         ? runningLimitsOnly(sandboxComputePolicy(settings))
         : sandboxComputePolicy(settings),
       ...(input.waitSignal ? { waitSignal: input.waitSignal } : {}),
+      // A new box is large only where offered and below the organization's
+      // large-box cap, decided under the organization lock.
+      ...largeSandboxRequest(settings, session),
       ...(!input.operationScoped && settings.sandboxViewerIdleDrainMs > 0
         ? { viewerIdleReattachRefusalMs: settings.sandboxViewerIdleDrainMs }
         : {}),
@@ -364,9 +377,8 @@ export async function attachViewer(
       const envelope = await getSandboxSessionEnvelope(db, workspaceId, session.id);
       // Create a cold box with the SAME stable run-environment the worker turn
       // will declare (config base + git identity + decrypted workspace env + HOME)
-      // so the next turn's agent-manifest apply finds an EMPTY environment delta in
-      // the SDK's validateNoEnvironmentDelta (otherwise: "Live sandbox sessions
-      // cannot change manifest environment variables").
+      // so the box carries the environment the next turn's manifest declares (a
+      // live box keeps the environment it was created with).
       const environment = await sessionAttachEnvironment(
         services,
         workspaceId,
@@ -385,10 +397,15 @@ export async function attachViewer(
       // session envelope (a never-warmed cold start).
       const result = await establishApiSandboxSpawner({
         db,
-        // A Free or unpaid organization's box gets the unpaid ceilings.
-        settings: settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
-          paidHistory: acquired.sandboxPaidHistory,
-        }),
+        // A Free or unpaid organization's box gets the unpaid ceilings; a
+        // session that asked for the large size gets it when its admission
+        // granted it (offered, and below the organization's large-box cap).
+        settings: settingsForSandboxSize(
+          settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+            paidHistory: acquired.sandboxPaidHistory,
+          }),
+          acquired.sandboxSize,
+        ),
         accountId,
         workspaceId,
         sandboxGroupId,
@@ -962,6 +979,10 @@ export async function mintDesktopStream(
   input: MintDesktopStreamInput,
 ): Promise<DesktopStreamMint | null> {
   const { db, settings, bus } = services;
+  const currentSession = withCurrentSandboxBackend(settings, input.session);
+  if (currentSession !== input.session) {
+    return await mintDesktopStream(services, { ...input, session: currentSession });
+  }
   const { accountId, workspaceId, session } = input;
   const lease = input.lease;
   // The scoped token's viewerId must be a UUID (StreamTokenPayload). The GET caps
@@ -1052,7 +1073,7 @@ export async function mintDesktopStream(
   let established: EstablishedSandboxSession | undefined;
   try {
     // On a cold-restore (the lease's box is gone) this create() must carry the
-    // SAME stable run-env the turn declares, so a later turn finds no env delta.
+    // SAME stable run-env the turn declares, so the box carries the turn's env.
     const environment = await sessionAttachEnvironment(
       services,
       workspaceId,
@@ -1260,6 +1281,10 @@ export async function mintTerminalStream(
   input: MintTerminalStreamInput,
 ): Promise<TerminalStreamMint | null> {
   const { db, settings } = services;
+  const currentSession = withCurrentSandboxBackend(settings, input.session);
+  if (currentSession !== input.session) {
+    return await mintTerminalStream(services, { ...input, session: currentSession });
+  }
   const { accountId, workspaceId, session } = input;
   const lease = input.lease;
   // Same caps-500 fix as the desktop mint: coerce a non-UUID principal id
@@ -1340,7 +1365,7 @@ export async function mintTerminalStream(
   let established: EstablishedSandboxSession | undefined;
   try {
     // On a cold-restore this create() must carry the SAME stable run-env the turn
-    // declares, so a later turn finds no manifest-env delta.
+    // declares, so the box carries the turn's env.
     const environment = await sessionAttachEnvironment(
       services,
       workspaceId,

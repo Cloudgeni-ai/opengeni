@@ -188,6 +188,12 @@ separately. Pass `conversationProps` for message rendering and tool renderers,
 `createSession` to create chats through your own endpoint, or `sessionId` /
 `onSessionChange` to control the selection (for example from the URL).
 
+Sending returns a scrolled-up reader to the latest message by default. To
+keep their reading position, set `followOwnSend={false}` on `SessionConversation`,
+`SessionConversationView`, `SessionApp`, or `MessageTimeline`. With `OpenGeniChat`,
+pass `conversationProps={{ followOwnSend: false }}`. This leaves live following at
+the bottom and the **Jump to latest** button unchanged.
+
 Live voice is opt-in, because a call spends your credits and asks the browser
 for the microphone. Turn it on with `realtimeVoice={true}` (via `OpenGeniChat`'s
 `conversationProps` too).
@@ -196,8 +202,13 @@ voice model (for example hosted GPT Live with credits): the user talks, the
 voice model answers and hands work to the agent in the same chat, and the
 transcript lands in the timeline. It stays hidden when no model is available
 or when you pass `realtimeVoice={false}`. The voice code loads lazily on first display.
-The voice button never names the voice model (the model menu does, when
-shown), and neither does the React Native call screen. To name the action
+To let users change the voice language (when supported) and manage calls
+without showing model or provider names, pass
+`realtimeVoiceProps={{ modelMenu: "settings-only" }}`. This also keeps names
+out of the voice button's accessibility text, error messages, and menu
+diagnostics. `modelMenu: "none"` removes the menu entirely.
+`modelMenu: "context"` drops the caret beside the voice button and opens the
+same settings on right-click or long-press, upward from the button. To name the action
 after your assistant, set its text through `messages`: on the web,
 `"realtime.realtimeControl.startVoice": "Talk to Ava"`, with
 `"realtime.realtimeControl.tryVoiceAgain"` and
@@ -221,10 +232,11 @@ someone else's product with zero styling:
   cards are opaque mixes of the host background, so a navy app gets navy cards.
   Host-customized `--og-color-*` tokens are kept; `surface="theme"` uses the
   token surfaces as they are.
-- **Run control is Stop, not Pause**: a Stop control appears only while a
-  response runs, and the next message continues a stopped conversation. Opt
-  into the console's workstream Pause with `composerProps={{ runControl: "pause" }}`
-  (`"none"` hides both).
+- **Run control is Stop, not Pause**: while the agent works (including
+  sub-chats and queued work, when the client has a workstream control) and
+  the box is empty, Send turns into Stop, and Escape stops too. The next
+  message continues a stopped conversation. Opt into the console's workstream
+  Pause with `composerProps={{ runControl: "pause" }}` (`"none"` hides both).
 - **No model picker by default**: end users rarely choose models. Pass
   `modelPicker`, or report `modelSelection: true` from the proxy
   (`createSessionProxyHandler({ modelSelection: true })`); `modelSelection: false`
@@ -560,13 +572,20 @@ does not need Tailwind:
 import "@opengeni/react/compiled.css";
 ```
 
+`compiled.css` is for hosts that don't use Tailwind v4. A host that uses
+Tailwind v4 itself must use the [Tailwind v4 bridge](#tailwind-v4-hosts-use-the-bridge)
+instead.
+
 The compiled entry contains the package's Tailwind v4 utilities and tokens,
 omits global Preflight, and scopes every style rule to `.og-root`. Components
 put that class on their standalone roots, including portalled menus, dialogs,
 tooltips, and lightboxes. The low-specificity scope covers both the root element
 itself and its descendants, so utilities work in either shape without resetting
 the host document or globally registering Tailwind's `--tw-*` custom properties.
-Tailwind runtime variables are initialized per element only inside those roots.
+Tailwind runtime variables are initialized per element only inside those roots,
+in Tailwind's lowest cascade layer (`properties`), so host content rendered
+inside a root keeps the values its own layered utilities set, such as a
+`before:content-['·']` separator.
 Independent package defaults inherit without replacing host `--og-*` values;
 derived defaults use scoped effective values so changing a base accent, radius,
 motion, or surface token updates its dependents at runtime.
@@ -579,10 +598,19 @@ Tailwind source bridge below. Some use Tailwind's `dark:` variant, which
 follows the host's own `dark` variant (Tailwind's default is the operating
 system's color scheme), not `data-og-theme`.
 
-The original Tailwind v4 bridge remains available for hosts that intentionally
-want Opengeni utilities compiled into their own Tailwind entry. It renders the
-components the same as `compiled.css` when the entry imports the same
-stylesheets:
+### Tailwind v4 hosts: use the bridge
+
+A host that uses Tailwind v4 must compile Opengeni into its own Tailwind entry
+with this bridge, not import `compiled.css`. `compiled.css` is a separate
+Tailwind build with the same utility names (`hidden`, `inline-flex`,
+`content-[…]`) and its rules sit outside cascade layers, so on the host's own
+markup inside a root (a tool renderer, a custom message part, a link card) the
+package's copy of a utility beats the host's layered one: an element with
+`inline-flex data-[off]:hidden` stays visible. In the bridge one Tailwind build
+orders the host's utilities and the package's together, so the host's
+utilities keep working inside the chat as they do on the rest of its page. The
+bridge renders the components the same as `compiled.css` when the entry
+imports the same stylesheets. In the host's Tailwind entry CSS:
 
 ```css
 @import "tailwindcss";
@@ -1774,6 +1802,14 @@ Use `allowModelOptions={false}` for policies that save only a model identity,
 such as a fallback order. This hides effort and speed controls without changing
 the catalog, payment-source labels, or model eligibility.
 
+Settings that can inherit a model pass `inheritOption` (type
+`ModelPolicyPickerInheritOption`): a first choice such as "Workspace default",
+named with the model it resolves to. While it is `selected`, the trigger shows
+its label and no model is checked; `model` and `effort` still describe what it
+resolves to, so the thinking controls apply to that model. Choosing any model,
+even the inherited one, calls `onModelChange`; choosing the inheriting row calls
+its `onSelect`.
+
 The trigger renders immediately; the searchable popover loads when opened. Hosts
 can translate its search, current-selection, empty-result, attachment-warning, and
 thinking labels through `messages`, and override payment descriptions through
@@ -1936,9 +1972,19 @@ Approve all under it. Approve all is left out while any waiting action has a
 action is approved on its own card. Pass `allowApproveAll={false}` to leave
 Approve all out of a stack always; it can only hide it, never bring it back.
 Decline all stays.
-While a review loads, the card shows what the call itself says and holds
-Approve; approving shows a spinner in the button, and a send that fails says
-so on the card with Try again.
+
+While a review loads, the card shows the call's arguments by default. If your
+loader resolves IDs to names, pass `showArgumentsWhileLoading={false}` to
+`ApprovalSurface` (or set it in `SessionConversation`'s `approvalProps`). The
+card keeps the heading, account and loading status until the review arrives.
+For that heading it prefers `toolAction.<toolName>.title`, then your
+`messages.formatToolName`, then the runtime title or the standard tool name.
+Approve waits either way; Decline stays available. This changes only the pending
+display, not the arguments passed to your loader, the standard card when no
+review is found, or how a failed read is handled. With a full client,
+`SessionConversation` tries the saved review if your loader returns `null`.
+Approving shows a spinner in the button, and a send that fails says so on the
+card with Try again.
 
 Keep
 `selectedApprovalId` and `onSelectedApprovalChange` in the host if a full-page

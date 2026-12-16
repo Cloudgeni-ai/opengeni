@@ -10,7 +10,11 @@ test("unusual spend names the organization, non-production host and top spend gr
   const personal = crypto.randomUUID();
   const result = billingCreditEmail({
     kind: "unusual_spend",
-    details: { availableBalanceMicros: 29_210_986, lastHourSpendMicros: 17_248_466 },
+    details: {
+      availableBalanceMicros: 29_210_986,
+      lastHourSpendMicros: 17_248_466,
+      baselineHourlySpendMicros: 8_100_000,
+    },
     spend: {
       windowHours: 1,
       workspaces: [
@@ -33,7 +37,10 @@ test("unusual spend names the organization, non-production host and top spend gr
   expect(result.subject).not.toMatch(/[\r\n]/);
   expect(result.text).toContain("Sent from staging.app.test.");
   expect(result.text).toContain(
-    "Top spending in the last hour:\n- Dev <script>: $17.20\n- Personal workspaces: $0.03\n- Other usage: $0.02",
+    "Spent in one hour: $17.25.\nBusiest hour in the previous 7 days: $8.10.",
+  );
+  expect(result.text).toContain(
+    "Top spending in that hour:\n- Dev <script>: $17.20\n- Personal workspaces: $0.03\n- Other usage: $0.02",
   );
   expect(result.html).not.toContain("<script>");
   expect(result.html).toContain(

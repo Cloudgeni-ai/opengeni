@@ -2,6 +2,7 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import { Permission } from "./permissions";
+import { UnbilledUsageMetering } from "./usage-allowances";
 
 export const OrganizationMembershipRole = /* @__PURE__ */ defineSchema(() =>
   z.enum(["owner", "admin", "member"]),
@@ -253,6 +254,15 @@ export const OrganizationPrivacySettings = /* @__PURE__ */ defineSchema(() =>
      * and a Personal workspace's own budget wins.
      */
     personalWorkspaceMonthlyCredits: primitives.nonnegativeInteger.safe().nullable(),
+    /**
+     * How usage that spends no Opengeni credits (the person's own model plans
+     * or keys, or models the deployment pays for where credits aren't
+     * billed) counts in a Personal workspace without a budget of its own:
+     * "list_price" counts it at list price toward the monthly limit and the
+     * usage the person sees; "ignore" (the default) counts only credits.
+     * Older servers omit it: only credits count.
+     */
+    personalWorkspaceUnbilledUsage: UnbilledUsageMetering.optional(),
     /** Whether admins see that other people's Only me schedules exist, and can pause them. */
     adminsSeePrivateSchedules: primitives.boolean,
     limits: z.object({
@@ -277,6 +287,7 @@ export const UpdateOrganizationPrivacySettingsRequest = /* @__PURE__ */ defineSc
       personalWorkspaces: z.boolean().optional(),
       /** USD micros a month per person; null removes the limit. */
       personalWorkspaceMonthlyCredits: primitives.nonnegativeInteger.safe().nullable().optional(),
+      personalWorkspaceUnbilledUsage: UnbilledUsageMetering.optional(),
     })
     .strict()
     .refine(
@@ -285,7 +296,8 @@ export const UpdateOrganizationPrivacySettingsRequest = /* @__PURE__ */ defineSc
         value.defaultVisibility !== undefined ||
         value.adminsSeePrivateSchedules !== undefined ||
         value.personalWorkspaces !== undefined ||
-        value.personalWorkspaceMonthlyCredits !== undefined,
+        value.personalWorkspaceMonthlyCredits !== undefined ||
+        value.personalWorkspaceUnbilledUsage !== undefined,
       { message: "Change at least one setting." },
     ),
 );
@@ -574,6 +586,7 @@ export const OrganizationRetentionDeletionObject = /* @__PURE__ */ defineSchema(
       "site_sql",
       "recording_chunk",
       "app_package_export",
+      "recording_image",
     ]),
     sourceId: z.string().min(1).max(2048),
     objectBucket: z.string().min(1).max(1024),

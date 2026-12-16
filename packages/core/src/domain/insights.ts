@@ -1,4 +1,4 @@
-import { configuredStaticUsageLimits, type Settings } from "@opengeni/config";
+import { configuredStaticUsageLimits, sandboxSizeOffered, type Settings } from "@opengeni/config";
 import {
   WorkspaceInsightsSnapshot,
   type InsightsRange,
@@ -654,6 +654,7 @@ export async function getWorkspaceInsights(
     })),
     floor,
     selfhostedEnabled: settings.sandboxSelfhostedEnabled,
+    ...(sandboxSizeOffered(settings, "compute", "large") ? { largeSandboxOffered: true } : {}),
     machinesOnline,
     workspaceCreditUsd: microsToUsd(workspaceCreditMicros),
     priorWorkspaceCreditUsd: microsToUsd(priorWorkspaceCreditMicros),

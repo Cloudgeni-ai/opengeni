@@ -1,0 +1,10 @@
+-- deployment-mode: rolling
+-- Validate separately so scans never run under the expansion's exclusive locks.
+ALTER TABLE subscription_connections VALIDATE CONSTRAINT subscription_connections_provider_chk;
+ALTER TABLE subscription_session_bindings VALIDATE CONSTRAINT subscription_session_bindings_check;
+ALTER TABLE subscription_leases VALIDATE CONSTRAINT subscription_leases_check;
+ALTER TABLE subscription_operation_leases VALIDATE CONSTRAINT subscription_operation_leases_provider_check;
+ALTER TABLE subscription_turn_failures VALIDATE CONSTRAINT subscription_turn_failures_check;
+ALTER TABLE subscription_capacity_waiters VALIDATE CONSTRAINT subscription_capacity_waiters_check;
+ALTER TABLE opengeni_private.subscription_runtime_capabilities
+  VALIDATE CONSTRAINT subscription_runtime_capabilities_provider_chk;

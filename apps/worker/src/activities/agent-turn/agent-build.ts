@@ -14,6 +14,7 @@ import {
 } from "@opengeni/db";
 import { subscriptionCoreVideoGenerationCredentialLease } from "../video-generation-subscription-core";
 import { recoveryAwareSessionInstructions } from "./recovery-warning";
+import type { RepositorySkillReaderMode } from "@opengeni/runtime";
 import { openSuffixApprovedCallIds } from "../open-suffix-resume";
 import {
   formatSkillCatalog,
@@ -76,8 +77,10 @@ import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { managedCodemodeClientDownload } from "./codemode-client-download";
 import { personalGitHubLoginForTurn } from "./personal-github-login";
 import { withSandboxStartupPhases } from "./sandbox-startup-phase";
+import { promptEpochSkillVersions } from "./prompt-epoch";
 import {
   VideoGenerationRejectedResult,
+  promptEpochModelKey,
   resolveAgentToolFamilies,
   type VideoGenerationPolicy,
 } from "@opengeni/contracts";
@@ -207,6 +210,8 @@ export type BuildTurnAgentDeps = {
   toolRouterExpected: boolean;
   /** The session's frozen first-request tools revision (settleSessionFirstRequestToolsRevision). */
   firstRequestToolsRevision: number;
+  /** How `repository_skill_read` is offered, from the chat's prompt epoch (repository-skill-reader.ts); omitted: listed. */
+  repositorySkillReader?: RepositorySkillReaderMode | undefined;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
@@ -216,6 +221,8 @@ export type BuildTurnAgentDeps = {
   /** When set, the "tools" startup step is still open and settles at the eager list join. */
   toolsStepStartedAt?: number | null;
   codexContext: CodexRequestContext | null;
+  /** Replaces chosen tool results the model reads (same-turn-repository-attach.ts). */
+  toolResultFollowUp?: BuildAgentOptions["toolResultFollowUp"];
 };
 
 export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
@@ -279,12 +286,14 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     toolRouterInHistory,
     toolRouterExpected,
     firstRequestToolsRevision,
+    repositorySkillReader,
     videoGenerationAcceptancesByCallId,
     activeSandboxBackend,
     groupBoxBackend,
     postToolPreparationStartedAt,
     codexContext,
     toolsStepStartedAt,
+    toolResultFollowUp,
   } = deps;
   const preparedTools = eventing.preparedTools!;
   // Durable recovery truth is read for every attempt, including reconstruction
@@ -766,7 +775,24 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(activeSandboxBackend !== "selfhosted" && sandboxGitCredentialBindings
           ? { gitCredentialBindings: sandboxGitCredentialBindings }
           : {}),
+        // Fixed for the machine's agent, so the layout item changes only when
+        // the session moves or the agent is upgraded, never per command.
+        ...(activeSandboxBackend === "selfhosted" &&
+        sandboxState.machinePrimarySession?.githubGatewayProxySupported === true
+          ? { connectedMachineGitHubGateway: true }
+          : {}),
       }),
+      // The session's instructions live in its prompt epoch's system prompt;
+      // a change since then (for example through updateSessionAgent) arrives
+      // as one developer item before this turn, and compaction folds it into
+      // the next epoch's system prompt. A Skill whose files changed since the
+      // model was told about it (updateSessionSkills, a saved revision, a
+      // release of a bundled Skill) is named in one developer item.
+      promptEpoch: {
+        modelKey: promptEpochModelKey(turnExecutionPolicy),
+        sessionInstructions: session.instructions ?? null,
+        skills: promptEpochSkillVersions(deps.skillCatalog),
+      },
     },
   );
   // An agent edit made since this chat's system prompt was built reaches the
@@ -896,7 +922,6 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
   );
   const personalGitHubLogin =
     session.agent &&
-    promptBackend !== "selfhosted" &&
     promptBackend !== "none" &&
     runtimeResources.some(
       (resource) =>
@@ -1030,6 +1055,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(deps.deferRepositorySkillIndex || turn.source === "compaction"
           ? { deferRepositorySkillIndex: true }
           : {}),
+        ...(repositorySkillReader !== undefined && repositorySkillReader !== "listed"
+          ? { repositorySkillReader }
+          : {}),
         ...(turn.source === "compaction"
           ? { publishRepositorySkills: async () => null }
           : {
@@ -1095,6 +1123,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         onToolCancellationFence: (fence) => {
           eventing.toolCancellationFenceRef.current = fence;
         },
+        ...(toolResultFollowUp ? { toolResultFollowUp } : {}),
         // TOKEN-BROKER (B1): forward the per-turn git token OFF-MANIFEST as the clone
         // seed. ONLY when the effective backend is NOT selfhosted (the connected
         // machine uses its own git creds — mirrors the skipGitHubToken gate above)
@@ -1244,10 +1273,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
             }
           : // LEGACY global-client fallback (resolveTurnModel returned null → the model
             // is not in the registry, served by the built-in OpenAI/Azure Responses
-            // client).
-            {
-              promptCacheKey: input.sessionId,
-            }),
+            // client). Both branches send the key compaction-prep derived for
+            // this turn, so the turn and its compaction always share one key.
+            { ...(promptCacheKey ? { promptCacheKey } : {}) }),
         onRetainableSessionImageOutput: media.retainSessionImageAtToolBoundary,
         skillCatalog: deps.skillCatalog,
         skillCatalogInHistory: true,

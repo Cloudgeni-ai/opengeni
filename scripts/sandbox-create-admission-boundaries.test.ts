@@ -39,6 +39,8 @@ const RAW_CLIENT_BUILDERS: Record<string, string> = {
     "resumes the exact idle-checkpoint or retained-process box of a lease",
   "apps/worker/src/activities/browser-deadline-checkpoint.ts":
     "resumes the exact box whose browser is checkpointed",
+  "apps/worker/src/activities/background-command-credentials.ts":
+    "resumes the exact box of a lease to renew a running command's cloud credentials",
   "apps/api/src/sandbox/access.ts": "resumes a box by its lease envelope for one operation",
   "apps/api/src/sandbox/viewer.ts": "resumes the enrolled Connected Machine of a session",
   "packages/runtime/src/index.ts":

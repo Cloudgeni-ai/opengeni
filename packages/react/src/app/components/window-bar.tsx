@@ -359,8 +359,9 @@ export function windowBarTrail(
 export function useWindowBarRow(
   canvasRef: RefObject<HTMLElement | null>,
   active: boolean,
+  options?: Parameters<typeof useWindowBarRowLeft>[2],
 ): { "data-window-bar-row"?: "" } {
-  useWindowBarRowLeft(canvasRef, active);
+  useWindowBarRowLeft(canvasRef, active, options);
   return active ? { "data-window-bar-row": "" } : {};
 }
 

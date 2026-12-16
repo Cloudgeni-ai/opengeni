@@ -323,6 +323,7 @@ export function WorkspaceActivity(props: {
               <StatTile
                 label="Warm time"
                 value={formatWarmHours(snap.warmSeconds)}
+                {...(snap.largeSandboxOffered ? { caption: "In standard-sandbox hours" } : {})}
                 {...(delta(snap.warmSeconds, snap.priorWarmSeconds, comparison)
                   ? { delta: delta(snap.warmSeconds, snap.priorWarmSeconds, comparison)! }
                   : {})}

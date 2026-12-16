@@ -8,7 +8,9 @@ import { join } from "node:path";
  * Replays PRs that passed PR CI and then failed a batch on tests PR CI never
  * selected, through the same two commands PR CI runs (impact.ts, then
  * pr-fast-plan.ts), and requires the tests Batch failed on to be selected.
- * Each also requires the PR's own changed unit test files to run.
+ * A unit test counts as selected when the fast checks or the shared-module
+ * shards run it. Each also requires the PR's own changed unit test files to
+ * run.
  */
 type Escape = {
   name: string;
@@ -60,7 +62,11 @@ async function replay(escape: Escape, directory: string) {
   });
   return {
     batch: JSON.parse(readFileSync(impact, "utf8")) as { unitTests: string[]; e2eTests: string[] },
-    pr: JSON.parse(readFileSync(plan, "utf8")) as { unitTests: string[]; e2eTests: string[] },
+    pr: JSON.parse(readFileSync(plan, "utf8")) as {
+      unitTests: string[];
+      prSharedUnitTests: string[];
+      e2eTests: string[];
+    },
   };
 }
 
@@ -77,7 +83,7 @@ describe("PR CI selects the tests that escaped it into a batch", () => {
       );
       const missing: string[] = [];
       for (const { escape, batch, pr } of results) {
-        const unit = new Set(pr.unitTests);
+        const unit = new Set([...pr.unitTests, ...pr.prSharedUnitTests]);
         const e2e = new Set(pr.e2eTests);
         // A test removed from the tree since can no longer escape.
         const present = (path: string) => existsSync(path);

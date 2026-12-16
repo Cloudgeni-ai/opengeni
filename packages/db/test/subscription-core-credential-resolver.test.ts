@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildSubscriptionCoreCredentialResolver,
+  type SubscriptionCoreCredentialLoadOf,
   type SubscriptionCoreLoadedCredentialBase,
   type SubscriptionCoreRefreshPolicy,
   subscriptionCoreRefreshPolicy,
@@ -230,5 +231,41 @@ describe("shared credential resolver forced refresh", () => {
     store.expiresAt = new Date(Date.now() + 1_000);
     expect(await mine.refresh()).toBe(4);
     expect(rotations).toEqual(["other@1", "other@2", "mine@3"]);
+  });
+});
+
+describe("shared credential resolver load outcomes", () => {
+  class AccessLost extends Error {}
+  class SourceUnavailable extends Error {}
+  function quarantinedResolver(withSourceUnavailable: boolean) {
+    return buildSubscriptionCoreCredentialResolver({
+      flightNamespace: `resolver-test-${crypto.randomUUID()}`,
+      connectionId: crypto.randomUUID(),
+      holderKey: "holder",
+      policy: () => ({ windowMs: 60_000, fallbackMs: 3_600_000 }),
+      load: async (): Promise<SubscriptionCoreCredentialLoadOf<Loaded>> => ({
+        kind: "source_unavailable",
+      }),
+      embeddedExpiry: () => null,
+      refresh: async () => ({ kind: "relogin", message: "sign in again", marked: true }),
+      snapshot: (current) => current.token,
+      refreshedSnapshot: () => "rotated",
+      errors: {
+        relogin: (message) => new Relogin(message ?? "relogin"),
+        leaseLost: () => new Error("lease lost"),
+        accessLost: () => new AccessLost("access lost"),
+        ...(withSourceUnavailable
+          ? { sourceUnavailable: () => new SourceUnavailable("quarantined") }
+          : {}),
+      },
+    });
+  }
+
+  test("a quarantined source is reported as unavailable, not as lost access, to a caller that can re-place", async () => {
+    await expect(quarantinedResolver(true).getToken()).rejects.toBeInstanceOf(SourceUnavailable);
+  });
+
+  test("a caller without a re-placement path keeps reading a quarantine as lost access", async () => {
+    await expect(quarantinedResolver(false).getToken()).rejects.toBeInstanceOf(AccessLost);
   });
 });

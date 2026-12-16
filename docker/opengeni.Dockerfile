@@ -3,6 +3,20 @@ ARG BUN_VERSION=1.4.5
 # oven/bun builder images use (checked in source-base), so native modules built
 # or selected there find the same glibc at run time.
 ARG DEBIAN_RELEASE=trixie
+# Whether the worker image carries the recording speaker models (794 MB,
+# about 490 MB compressed). `fetched` leaves them out: a control worker downloads
+# the pinned artifact (OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT), checks
+# every file's sha256 and keeps it in its cache directory; turn workers never
+# use them. `baked` builds them in, preferred over any fetched copy: for
+# clusters that can't reach the registry, and the one-line rollback.
+ARG OPENGENI_WORKER_SPEAKER_MODELS=fetched
+# Whether a build checks the current state of the Debian and Docker archives
+# (debian-archives), so a build cache never replays a package step older than
+# them: `fetch` or `off`. `off` is for a builder whose daemon cannot reach
+# deb.debian.org and download.docker.com itself (offline, or a proxy only RUN
+# steps use): its cached package steps are then reused until something else
+# they depend on changes.
+ARG OPENGENI_ARCHIVE_STATE=fetch
 # Share the frozen-install inputs without tying them to a CPU architecture.
 FROM scratch AS workspace-manifests
 
@@ -20,6 +34,7 @@ COPY examples/site-session-embed/package.json examples/site-session-embed/packag
 COPY examples/tool-server/package.json examples/tool-server/package.json
 COPY packages/agent-host/package.json packages/agent-host/package.json
 COPY packages/agent-proto/package.json packages/agent-proto/package.json
+COPY packages/antigravity-subscription/package.json packages/antigravity-subscription/package.json
 COPY packages/artifact-kernel-wasm-document/package.json packages/artifact-kernel-wasm-document/package.json
 COPY packages/artifact-kernel-wasm-presentation/package.json packages/artifact-kernel-wasm-presentation/package.json
 COPY packages/artifact-kernel-wasm-spreadsheet/package.json packages/artifact-kernel-wasm-spreadsheet/package.json
@@ -45,6 +60,7 @@ COPY packages/jev/package.json packages/jev/package.json
 COPY packages/network/package.json packages/network/package.json
 COPY packages/observability/package.json packages/observability/package.json
 COPY packages/ogtool/package.json packages/ogtool/package.json
+COPY packages/orchestrator/package.json packages/orchestrator/package.json
 COPY packages/react-native/package.json packages/react-native/package.json
 COPY packages/react/package.json packages/react/package.json
 COPY packages/runtime/package.json packages/runtime/package.json
@@ -110,12 +126,70 @@ RUN SOURCE_DATE_EPOCH="$(( $(awk -F: '$1 == "root" { print $3 }' /etc/shadow) * 
   && cp -a /home/bun /out/home/bun \
   && find /out -exec touch -h -d @0 {} +
 
-# The script that makes a system-package layer byte-reproducible, alone, so a
-# RUN that binds it keys its cache on this one file, not the docker/ directory.
+# The two scripts the package install steps run (the layer normalizer and the
+# installed-vs-plan check), alone, so a RUN that binds them keys its cache on
+# these files, not the docker/ directory.
 FROM scratch AS system-layer-normalizer
 COPY docker/normalize-system-layer.sh /normalize-system-layer.sh
+COPY docker/check-package-plan.sh /check-package-plan.sh
 
+# The current state of the Debian and Docker archives the server images
+# install packages from. BuildKit fetches these files on every build, cached
+# or not, and keys each step that binds them on their content, so those steps
+# run again whenever an archive publishes. Without them a build cache (main
+# CI's registry cache, a developer's builder) replayed the steps that apply
+# Debian's updates and install the system packages until something else they
+# depend on changed, so canary images kept packages Debian had already fixed.
+# The steps fetch their own indexes through docker/apt-update-current.sh,
+# which updates until they are no older than these files, so a step is never
+# cached under a newer state than the one its apt saw. Docker's archive is its
+# own stage, so only the package plans (server-package-plans) need to reach
+# it. OPENGENI_ARCHIVE_STATE=off selects variants without the files, which
+# fetch nothing.
+FROM scratch AS debian-archives-fetch
+ARG DEBIAN_RELEASE
+ADD https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}/InRelease /debian/InRelease
+ADD https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}-updates/InRelease /debian-updates/InRelease
+ADD https://deb.debian.org/debian-security/dists/${DEBIAN_RELEASE}-security/InRelease /debian-security/InRelease
+COPY docker/apt-update-current.sh /apt-update-current.sh
+FROM scratch AS docker-archive
+ARG DEBIAN_RELEASE
+ADD https://download.docker.com/linux/debian/dists/${DEBIAN_RELEASE}/InRelease /InRelease
+ADD --chmod=0644 https://download.docker.com/linux/debian/gpg /docker.asc
+FROM scratch AS debian-archives-off
+COPY docker/apt-update-current.sh /apt-update-current.sh
+FROM debian-archives-${OPENGENI_ARCHIVE_STATE} AS debian-archives
+
+# Debian's published stable and security updates for the slim base image, as
+# one byte-reproducible layer. Debian rebuilds its base images only every few
+# weeks, so the base packages (libc, OpenSSL, zstd, shadow, ...) lag behind
+# its security fixes in between. docker/debian-updates.sh upgrades a copy of
+# the target's base natively on the build machine, without a
+# target-architecture step, so web and the sidecars still build for every
+# architecture without emulation. Every build applies the updates Debian has
+# published when it runs, because the step binds debian-archives (unless
+# OPENGENI_ARCHIVE_STATE=off); the same package versions give the same layer
+# digest. A build the script refuses (an update that would remove a package or
+# delete a file) can pass OPENGENI_DEBIAN_UPDATES=skip to ship the base image's
+# packages as they are; CI and release builds take it from the repository
+# variable of that name.
+FROM debian:${DEBIAN_RELEASE}-slim AS debian-target
+FROM scratch AS debian-updates-script
+COPY docker/debian-updates.sh /debian-updates.sh
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS debian-updates
+ARG TARGETARCH
+ARG OPENGENI_DEBIAN_UPDATES=apply
+COPY --from=debian-target / /target/
+RUN --mount=type=bind,from=debian-updates-script,target=/mnt \
+  --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \
+  if [ "$OPENGENI_DEBIAN_UPDATES" = skip ]; then mkdir /out; \
+    echo "debian-updates: skipped (OPENGENI_DEBIAN_UPDATES=skip); the image keeps the base image's packages" >&2; \
+  else sh /mnt/debian-updates.sh /target /out "$TARGETARCH"; fi
+
+# The updates go first, so the account files below stay the authoritative
+# copies.
 FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base
+COPY --link --from=debian-updates /out/ /
 COPY --link --from=bun-layer /out/ /
 COPY --link --from=server-runtime-files /out/ /
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
@@ -130,12 +204,49 @@ ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 # install none (web runs no target-architecture step at all) start from
 # server-runtime-base, which has no /etc/ssl/certs store, and copy this current
 # store instead, built natively from the same Debian release (the package is
-# architecture-independent), pointing OpenSSL-style lookups at it.
+# architecture-independent), pointing OpenSSL-style lookups at it. The step
+# binds debian-archives, so a build cache never keeps an older store, and
+# every time stamp is the epoch, so the same certificates give the same bytes.
 FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store
-RUN apt-get update \
+RUN --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \
+  sh /run/opengeni-debian-archives/apt-update-current.sh /var/lib/apt/lists /run/opengeni-debian-archives -- apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
-  && cp -rL /etc/ssl/certs /out-certs
+  && cp -rL /etc/ssl/certs /out-certs \
+  && find /out-certs -exec touch -h -d @0 {} +
+
+# The exact versions each server image's system-package step installs,
+# resolved natively on the build machine for the target architecture against
+# the current archives (docker/debian-package-plan.sh). Each step binds its
+# own image's list, so its cached, byte-identical layer is reused while those
+# versions are current, and rebuilt when Debian or Docker publishes a new
+# version of any package it installs. Every list names exactly the packages
+# its step installs, docker-ce-cli included
+# (scripts/workload-image-system-packages-contract.test.ts checks this). Docker's
+# archive is HTTPS-only, so the step borrows trust-store's current CA store.
+# With OPENGENI_ARCHIVE_STATE=off every list is empty.
+FROM scratch AS debian-package-plan-script
+COPY docker/debian-package-plan.sh /debian-package-plan.sh
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans-fetch
+ARG DEBIAN_RELEASE
+ARG TARGETARCH
+COPY --from=server-runtime-base /etc/apt/ /target/etc/apt/
+COPY --from=server-runtime-base /var/lib/dpkg/status /target/var/lib/dpkg/status
+RUN --mount=type=bind,from=debian-package-plan-script,target=/mnt \
+  --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \
+  --mount=type=bind,from=docker-archive,target=/run/opengeni-docker-archive \
+  --mount=type=bind,from=trust-store,source=/out-certs,target=/run/opengeni-ca-certificates \
+  printf 'deb [arch=%s signed-by=/run/opengeni-docker-archive/docker.asc] https://download.docker.com/linux/debian %s stable\n' \
+    "$TARGETARCH" "$DEBIAN_RELEASE" >/target/etc/apt/sources.list.d/docker.list \
+  && echo 'Acquire::https::CAInfo "/run/opengeni-ca-certificates/ca-certificates.crt";' \
+    >/etc/apt/apt.conf.d/opengeni-package-plan-ca \
+  && sh /mnt/debian-package-plan.sh /target /out "$TARGETARCH" \
+    "worker=ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini docker-ce-cli" \
+    "api=ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client docker-ce-cli" \
+    "artifact-materializer=bubblewrap ca-certificates util-linux"
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans-off
+RUN mkdir /out && touch /out/worker /out/api /out/artifact-materializer
+FROM server-package-plans-${OPENGENI_ARCHIVE_STATE} AS server-package-plans
 
 FROM oven/bun:${BUN_VERSION} AS source-base
 COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
@@ -148,17 +259,29 @@ COPY --from=workspace-manifests / /app/
 # Retry only this dependency-install boundary, never later builds or doctors.
 # A private retry cache avoids reusing a failed download/extraction without
 # deleting the original cache or changing the frozen dependency selection.
-RUN bun install --frozen-lockfile || { \
+# Each attempt gets 180 seconds. On linux/arm64 this install runs under QEMU and
+# has stalled with no output until the image job's time limit, while a normal
+# install takes under a minute on either architecture. A stalled attempt is
+# stopped and retried like a failed one. Three stalls end this step in about
+# 10 minutes, so even docker-build-retry's second build fits the shortest
+# (25-minute) image job and it fails instead of being cancelled.
+RUN timeout --kill-after=10 180 bun install --frozen-lockfile || { \
       status=$?; \
       for attempt in 1 2; do \
+        case "$status" in \
+          124) echo "bun install did not finish within 180 seconds; retrying with a fresh cache" >&2 ;; \
+          137) echo "bun install was killed (180-second limit or out of memory); retrying with a fresh cache" >&2 ;; \
+          *) echo "bun install exited with status $status; retrying with a fresh cache" >&2 ;; \
+        esac; \
         sleep "$((attempt * 5))" || exit "$?"; \
         retry_cache="$(mktemp -d)" || exit "$?"; \
-        if BUN_INSTALL_CACHE_DIR="$retry_cache" bun install --frozen-lockfile; then \
+        if BUN_INSTALL_CACHE_DIR="$retry_cache" timeout --kill-after=10 180 bun install --frozen-lockfile; then \
           exit 0; \
         else \
           status=$?; \
         fi; \
       done; \
+      echo "bun install failed 3 times; last status $status" >&2; \
       exit "$status"; \
     }
 
@@ -189,15 +312,7 @@ USER bun
 # do not execute unrelated API/materializer prerequisites when targeting it.
 
 # Our own CPU speaker models for meeting recordings (apps/worker/speakers):
-# the Rust executable, cross-built natively for the target with xx, and the
-# pinned open models it loads (pyannote segmentation 3.0, MIT; 3D-Speaker
-# CAM++ "common advanced", trained on about 200,000 Chinese and English
-# speakers, Apache-2.0), both as exported by sherpa-onnx. On real phone and
-# laptop meetings it tells voices apart far better than the VoxCeleb-only
-# models (docs/recordings.md), so it makes the voice vectors that recognise
-# people across recordings. Telling the speakers of one recording apart uses
-# WeSpeaker ResNet34-LM (VoxCeleb, CC-BY-4.0) with the VBx PLDA trained for
-# it (BUT Speech@FIT, as pyannote community-1 ships it, CC-BY-4.0).
+# the Rust executable, cross-built natively for the target with xx.
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.9.0@sha256:c64defb9ed5a91eacb37f96ccc3d4cd72521c4bd18d5442905b95e2226b0e707 AS speakers-xx
 FROM --platform=$BUILDPLATFORM rust:1.97.1-trixie AS speakers-build
 COPY --from=speakers-xx / /
@@ -219,16 +334,27 @@ RUN --mount=type=cache,id=opengeni-speakers-cargo-registry,target=/usr/local/car
     xx-cargo build --locked --release --target-dir /src/speakers/target; \
     install -D -m 0755 "target/${rust_target}/release/opengeni-speakers" /out/bin/opengeni-speakers; \
     xx-verify /out/bin/opengeni-speakers
-ADD --checksum=sha256:24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488 https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2 /tmp/segmentation.tar.bz2
+
+# The pinned open models the executable loads. NVIDIA's Nemotron 3 Diarization
+# (a Streaming Sortformer for up to eight speakers, OpenMDW-1.1, which asks
+# that its license and notices of origin travel with it) tells the speakers of
+# one recording apart, as an fp32 ONNX export of one streaming step. 3D-Speaker
+# CAM++ "common advanced" (trained on about 200,000 Chinese and English
+# speakers, Apache-2.0, as exported by sherpa-onnx) makes the voice vectors that
+# recognise people across recordings: on real phone and laptop meetings it
+# tells voices apart far better than the VoxCeleb-only models (docs/recordings.md).
+# Built only for a `baked` worker (OPENGENI_WORKER_SPEAKER_MODELS); the release
+# workflows publish the same pinned bytes as an OCI artifact for `fetched` ones.
+FROM --platform=$BUILDPLATFORM rust:1.97.1-trixie AS speaker-models
+ARG SORTFORMER_URL=https://huggingface.co/beshkenadze/nemotron-3-diarization-onnx/resolve/1e1e5e2993f9e9558c10a8a72337c769f0ec0516
+ADD --checksum=sha256:1490147a4e20033b821013c8a65056a6876e070ce37cbe4edcbddb753f3f3136 ${SORTFORMER_URL}/nemotron3_step.onnx /tmp/sortformer.onnx
+ADD --checksum=sha256:f5608e00763a20a191022fbb00a43346db5f1ec06828a97a6f4157f7d02b76c8 ${SORTFORMER_URL}/mel_filterbank.f32 /tmp/sortformer-mel-filterbank.f32
+ADD --checksum=sha256:d4417b3c0eabdf7c47032fac2b5b5a7ee83d819a6ddda8fd8eaf74e2b5cc4ac7 ${SORTFORMER_URL}/learnable_sil_emb.f32 /tmp/sortformer-silence.f32
+ADD --checksum=sha256:be21b29b1c69af5b4a4e60a6bd7bc933eec374e52be29d1ebb9e6a17a6588491 ${SORTFORMER_URL}/LICENSE /tmp/sortformer-LICENSE
+ADD --checksum=sha256:33eb2b08c772f4aed0a4be19208e9778b636691c78b3b8eb8217d4350de6c37f ${SORTFORMER_URL}/README.md /tmp/sortformer-README.md
 # Commit-pinned: upstream re-uploaded the GitHub release asset with new bytes.
 ADD --checksum=sha256:aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2 https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx /tmp/embedding.onnx
 ADD --checksum=sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 https://raw.githubusercontent.com/modelscope/3D-Speaker/065629c313eaf1a01c65c640c46d77e61e9607b4/LICENSE /tmp/embedding-LICENSE
-ADD --checksum=sha256:ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/wespeaker_en_voxceleb_resnet34_LM.onnx /tmp/diarization-embedding.onnx
-ADD --checksum=sha256:34a46fc9faeb6a5c8204c840a06b1ca94fc5ac3c52d5460f5bd6c1bf9aa701cf https://raw.githubusercontent.com/wenet-e2e/wespeaker/9fecd6cb4f47475d01761d87c826298dff4ef18c/docs/pretrained.md /tmp/diarization-embedding-LICENSE
-ARG PLDA_URL=https://huggingface.co/pyannote-community/speaker-diarization-community-1/resolve/8a527374977391da736e0daaef26855d949d9685
-ADD --checksum=sha256:325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f ${PLDA_URL}/plda/xvec_transform.npz /tmp/xvec_transform.npz
-ADD --checksum=sha256:9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255 ${PLDA_URL}/plda/plda.npz /tmp/plda.npz
-ADD --checksum=sha256:2db91f9265bd81f1653ff088b5bff22bf6aebebea03328513af65501643f8a31 ${PLDA_URL}/README.md /tmp/plda-LICENSE
 # The word aligner: Meta's Omnilingual ASR CTC 300M (Apache-2.0, about 1,600
 # languages) as exported to int8 ONNX by sherpa-onnx, 365 MB.
 ARG ALIGNMENT_MODEL_URL=https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/6abf1ece20cd2308bdb7d13cd78ec1c44fa4c094
@@ -237,26 +363,38 @@ ADD --checksum=sha256:a7a044c52cb29cbe8b0dc1953e92cefd4ca16b0ed968177b6beab21f9a
 ADD --checksum=sha256:a70a523bafbb595c2844104feb313d204904dac91c3d186c05f22a10a71c7a94 ${ALIGNMENT_MODEL_URL}/LICENSE /tmp/alignment-LICENSE
 # The models are the same bytes on every architecture and in every release.
 # Fixed owner, modes and times make their layer byte-reproducible (the worker
-# copies it with --link), so nodes pull its 320 MB once, not every release.
+# copies it with --link), so nodes pull its 490 MB once, not every release.
 RUN set -eux; \
-  tar -xjf /tmp/segmentation.tar.bz2 -C /tmp; \
   models=/out-models/opt/opengeni/speakers/models; \
   install -d -m 0755 "$models"; \
-  install -m 0444 /tmp/sherpa-onnx-pyannote-segmentation-3-0/model.onnx "$models/segmentation.onnx"; \
-  install -m 0444 /tmp/sherpa-onnx-pyannote-segmentation-3-0/LICENSE "$models/segmentation-LICENSE"; \
+  install -m 0444 /tmp/sortformer.onnx "$models/sortformer.onnx"; \
+  install -m 0444 /tmp/sortformer-mel-filterbank.f32 "$models/sortformer-mel-filterbank.f32"; \
+  install -m 0444 /tmp/sortformer-silence.f32 "$models/sortformer-silence.f32"; \
+  install -m 0444 /tmp/sortformer-LICENSE "$models/sortformer-LICENSE"; \
+  install -m 0444 /tmp/sortformer-README.md "$models/sortformer-README.md"; \
   install -m 0444 /tmp/embedding.onnx "$models/embedding.onnx"; \
   install -m 0444 /tmp/embedding-LICENSE "$models/embedding-LICENSE"; \
-  install -m 0444 /tmp/diarization-embedding.onnx "$models/diarization-embedding.onnx"; \
-  install -m 0444 /tmp/diarization-embedding-LICENSE "$models/diarization-embedding-LICENSE"; \
-  install -m 0444 /tmp/xvec_transform.npz "$models/xvec_transform.npz"; \
-  install -m 0444 /tmp/plda.npz "$models/plda.npz"; \
-  install -m 0444 /tmp/plda-LICENSE "$models/plda-LICENSE"; \
   install -m 0444 /tmp/alignment.onnx "$models/alignment.onnx"; \
   install -m 0444 /tmp/alignment-tokens.txt "$models/alignment-tokens.txt"; \
   install -m 0444 /tmp/alignment-LICENSE "$models/alignment-LICENSE"; \
   chown -R 0:0 /out-models; \
   find /out-models -type d -exec chmod 0755 {} +; \
   find /out-models -exec touch -h -d @0 {} +
+
+# The control worker's speaker models cache, owned by the worker's user. The
+# chart mounts a size-limited volume here so a restarted container keeps it.
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS speaker-models-cache
+RUN install -d -m 0755 /out-models/var/cache/opengeni \
+  && install -d -o 1000 -g 1000 -m 0755 /out-models/var/cache/opengeni/speaker-models \
+  && find /out-models -exec touch -h -d @0 {} +
+
+# The worker's speaker-models layer for each OPENGENI_WORKER_SPEAKER_MODELS value.
+FROM scratch AS worker-speaker-models-fetched
+COPY --from=speaker-models-cache /out-models/ /out-models/
+FROM scratch AS worker-speaker-models-baked
+COPY --from=speaker-models-cache /out-models/ /out-models/
+COPY --from=speaker-models /out-models/ /out-models/
+FROM worker-speaker-models-${OPENGENI_WORKER_SPEAKER_MODELS} AS worker-speaker-models
 
 # The pinned rg builds the worker delivers to managed sandboxes, with the static
 # musl jq committed under agent/vendor/jq/. Pins equal
@@ -299,6 +437,12 @@ ENV NODE_ENV=production
 # ran and the exclude applied. The exclude file is removed at the end so a
 # later apt-get install, here or in an image built FROM this one, gets
 # complete packages.
+# The base packages are already at Debian's current updates (server-runtime-base),
+# and apt-get install takes the current build of every package it adds.
+# The step binds the worker's package plan (server-package-plans), so the build
+# cache keeps this layer only while every version it installs is still current,
+# and fails if it installed any package older than planned (a mirror that has
+# not caught up yet), so a layer is never cached under a plan it is behind.
 # Per-release values (OPENGENI_SERVER_VERSION) are set only after these
 # system packages and the speaker models, so a cached build of a new release
 # reuses both layers. A build that re-runs apt (an uncached release build, or
@@ -308,6 +452,7 @@ ENV NODE_ENV=production
 # exclude is written in the same RUN, so it leaves no layer of its own.
 USER root
 RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  --mount=type=bind,from=server-package-plans,source=/out/worker,target=/run/opengeni-package-plan \
   started="$(date +%s)" \
   && printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
@@ -322,6 +467,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
+  && sh /mnt/check-package-plan.sh /run/opengeni-package-plan \
   && /usr/bin/python3 -c 'import pty' \
   && flagged="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd /dev/null {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u)" \
   && if ! printf '%s\n' "$flagged" | grep -qE '/libGLX_mesa\.so\.0[.0-9]*$'; then echo "the ldd scan did not flag libGLX_mesa, so it did not run or the driver exclude did not apply" >&2; exit 1; fi \
@@ -336,10 +482,12 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && sh /mnt/normalize-system-layer.sh "$started"
 ENV OPENAI_AGENTS_PYTHON=/usr/bin/python3 \
   TESSDATA_PREFIX=/opt/opengeni/tessdata
-COPY --link --from=speakers-build /out-models/ /
+COPY --link --from=worker-speaker-models /out-models/ /
 COPY --from=speakers-build --chown=root:root /out/bin/ /opt/opengeni/speakers/bin/
+# A complete baked copy wins; without one a control worker fetches into the cache.
 ENV OPENGENI_RECORDING_SPEAKERS_BINARY_PATH=/opt/opengeni/speakers/bin/opengeni-speakers \
   OPENGENI_RECORDING_SPEAKER_MODELS_DIR=/opt/opengeni/speakers/models \
+  OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR=/var/cache/opengeni/speaker-models \
   OPENGENI_RECORDING_WORD_ALIGNMENT=true
 COPY --link --from=worker-build /out/runtime-packages/ /
 COPY --from=worker-build --chown=bun:bun /app/.release/server-runtime/worker/ /app/
@@ -352,7 +500,9 @@ USER bun
 # SWC), which the closure leaves out: production runs the prebuilt bundle.
 # The workflow VMs and the worker thread's modules load too, so an SDK upgrade that pulls
 # the compiler in eagerly fails the image, and the compiler must stay absent.
-RUN bun -e "const r = require('node:module').createRequire('/app/apps/worker/dist/process/index.js'); \
+# The worker's user must be able to fill the speaker models cache.
+RUN test -w "$OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR" \
+  && bun -e "const r = require('node:module').createRequire('/app/apps/worker/dist/process/index.js'); \
   if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp'); \
   new (r('@llamaindex/liteparse').LiteParse)({ocrEnabled:false,numWorkers:1}); \
   if (typeof r('@temporalio/worker').Worker.create !== 'function') throw new Error('temporal worker'); \
@@ -419,9 +569,11 @@ ENV NODE_ENV=production
 # Debian's ffmpeg pulls in but nothing here loads, with the same ldd check
 # and the same removal of the exclude file.
 # As in the worker image, OPENGENI_SERVER_VERSION is set after these packages,
-# and the package layer is byte-reproducible.
+# the package layer is byte-reproducible, and it is rebuilt when its package
+# plan changes and must not install anything older than that plan.
 USER root
 RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  --mount=type=bind,from=server-package-plans,source=/out/api,target=/run/opengeni-package-plan \
   started="$(date +%s)" \
   && printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
@@ -433,6 +585,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
+  && sh /mnt/check-package-plan.sh /run/opengeni-package-plan \
   && docker --version \
   && flagged="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd /dev/null {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u)" \
   && if ! printf '%s\n' "$flagged" | grep -qE '/libGLX_mesa\.so\.0[.0-9]*$'; then echo "the ldd scan did not flag libGLX_mesa, so it did not run or the driver exclude did not apply" >&2; exit 1; fi \
@@ -528,9 +681,11 @@ WORKDIR /app
 ENV NODE_ENV=production
 USER root
 RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  --mount=type=bind,from=server-package-plans,source=/out/artifact-materializer,target=/run/opengeni-package-plan \
   started="$(date +%s)" \
   && apt-get update \
   && apt-get install -y --no-install-recommends bubblewrap ca-certificates util-linux \
+  && sh /mnt/check-package-plan.sh /run/opengeni-package-plan \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace \
   && sh /mnt/normalize-system-layer.sh "$started"

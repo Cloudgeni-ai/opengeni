@@ -21,7 +21,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   getSubscriptionCoreCodexCapacityWaitForSession,
   mutateSessionControlInTransaction,
@@ -33,6 +32,7 @@ import {
   withWorkspaceSubjectSessionActivityRls,
   type DbClient,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import {
   CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES,
   createTurnWorkerTuner,
@@ -167,7 +167,7 @@ describe.skipIf(!realDb)(
       );
       const sessionId = session.id;
       const turn = await withSessionRlsActorContext({ subjectId: ownerSubjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId,
           workspaceId,
           sessionId,

@@ -17,6 +17,7 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   "organization-claude-subscription": "Claude plan",
   "claude-subscription": "Claude plan",
   "supergrok-subscription": "SuperGrok plan",
+  "antigravity-subscription": "Google Antigravity plan",
   "opengeni-gateway": "Opengeni credits",
   opengeni: "Opengeni credits",
   "workspace-gateway": "Vercel AI Gateway",

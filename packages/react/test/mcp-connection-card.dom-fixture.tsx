@@ -4,6 +4,7 @@ import type { OpenGeniClient, CapabilityCatalogItem, ConnectionMetadata } from "
 import { OpenGeniApiError } from "@opengeni/sdk";
 import type { AppHost } from "../src/app/lib/app-host";
 import { matchingActiveMcpConnections } from "../src/mcp-connection-status";
+import { SERVICE_MARKS } from "../src/service-marks";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 registerDom();
 const { McpConnectionCard } = await import("../src/components/session-mcp-capability-card");
@@ -1639,16 +1640,16 @@ test("a reviewed service's card speaks its catalog copy and keeps the technical 
   });
   expect(plain.lead).toContain("reviewed Example REST bridge");
 
-  // Gmail's reviewed mark ships with the package. This DOM cannot load it,
-  // and a logo that fails falls back to the service's icon, not two letters.
+  // Gmail's reviewed mark ships with the package as data, so it shows even
+  // where the host serves no files.
   const gmail = await render({
     source: "built_in",
     name: "Gmail",
     metadata: { presentation: { ...presentation, icon: "mail" } },
     mcpUrl: "https://gmailmcp.googleapis.com/mcp/v1",
   });
-  expect(gmail.images.some((src) => src.endsWith("gmail.ico"))).toBe(true);
-  expect(gmail.mark).toBe("icon");
+  expect(gmail.images.some((src) => src === SERVICE_MARKS.gmail)).toBe(true);
+  expect(gmail.mark).toBe("image");
   expect(reviewed.images).toEqual([]);
 
   // A hand-added server keeps its host in the header for the person checking it.

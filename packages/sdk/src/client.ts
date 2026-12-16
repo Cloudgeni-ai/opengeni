@@ -92,6 +92,7 @@ import type {
   OrganizationConnector,
   PreviewOrganizationApiIntegrationRequest,
   SetOrganizationApiIntegrationHereRequest,
+  SubscriptionAccountSummary,
   SubscriptionPoolSettings,
   SubscriptionUsagePoolsResponse,
   UpdateOrganizationConnectorRequest,
@@ -134,6 +135,7 @@ import type {
   SetupConnectionRequest,
   SetupConnectionRequestResponse,
   AgentReadinessListResponse,
+  ListAgentCloudIdentitiesResponse,
   DeleteAgentResponse,
   ListAgentChatsResponse,
   ListAgentRevisionsResponse,
@@ -318,7 +320,7 @@ import {
   type SessionEventStreamTransport,
   type StreamSessionEventsOptions,
 } from "./stream";
-import type { SessionModelContextResponse } from "./model-context";
+import type { SessionDetailsResponse, SessionModelContextResponse } from "./model-context";
 import {
   abortableReadRetryDelay,
   isSafeReadMethod,
@@ -551,6 +553,8 @@ import type {
   SessionAdminAccess,
   GrantSessionAdminAccessRequest,
   WorkspaceModelCatalogResponse,
+  ModelPickerPreferences,
+  UpdateModelPickerPreferencesRequest,
   WorkspaceGatewayCustomModel,
   WorkspaceGatewayCustomModelsResponse,
   CreateWorkspaceGatewayCustomModelRequest,
@@ -974,6 +978,7 @@ import type {
   WorkspaceListPage,
   WorkspaceListPageOptions,
   ListConnectionsResponse,
+  WorkspaceAttentionCounts,
   ListSlackInstallationBindingsResponse,
   SlackInstallationBinding,
   ConnectionResponse,
@@ -1148,6 +1153,18 @@ export type SessionListPageOptions = {
    * Pass `archiveStatus: "all"` to include archived sessions.
    */
   sessionIds?: readonly string[];
+  /**
+   * Only runs of this automation: sessions whose `scheduledTaskId` is it.
+   * Older servers ignore the filter, so the read fails on them.
+   */
+  scheduledTaskId?: string;
+  /**
+   * `group`: runs of one automation that match the page are one row (its
+   * newest run by activity, with `scheduledRuns.count`), and the cursor pages
+   * by rows. Older servers list every run and omit the `scheduledRuns`
+   * receipt; check it before relying on the folding.
+   */
+  scheduledRuns?: "group";
   /** Return only the complete personal pinned projection. */
   pinsOnly?: boolean;
   /** Skip pinned details when the pinned section is loaded separately. Defaults to true. */
@@ -1171,6 +1188,7 @@ const SESSION_PAGE_FILTER_KEYS = [
   "createdFrom",
   "createdBefore",
   "sessionIds",
+  "scheduledTaskId",
 ] as const;
 const SESSION_PAGE_STRING_QUERY_KEYS = [
   "updatedFrom",
@@ -1179,6 +1197,8 @@ const SESSION_PAGE_STRING_QUERY_KEYS = [
   "createdBefore",
   "sortBy",
   "archiveStatus",
+  "scheduledTaskId",
+  "scheduledRuns",
 ] as const;
 
 function hasSessionPageFilters(options: SessionListPageOptions): boolean {
@@ -1670,6 +1690,22 @@ export class OpenGeniClient {
     return this.requestJson("PUT", "/v1/me/appearance", request);
   }
 
+  /**
+   * The signed-in person's own model picker choice, the same in every
+   * organization; null follows their organization's default. Workspace model
+   * catalogs report the result as `newestModelVersionsOnly`.
+   */
+  getModelPickerPreferences(): Promise<ModelPickerPreferences> {
+    return this.requestJson("GET", "/v1/me/model-picker");
+  }
+
+  /** Saves the person's own choice; null follows their organization's default again. */
+  updateModelPickerPreferences(
+    request: UpdateModelPickerPreferencesRequest,
+  ): Promise<ModelPickerPreferences> {
+    return this.requestJson("PUT", "/v1/me/model-picker", request);
+  }
+
   constructor(options: OpenGeniClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.options = options;
@@ -2088,6 +2124,17 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * A cheap summary of one chat for its Details panel: context usage,
+   * connectors needing reconnect, instruction layers and Knowledge scopes.
+   */
+  async getSessionDetails(workspaceId: string, sessionId: string): Promise<SessionDetailsResponse> {
+    return await this.requestJson<SessionDetailsResponse>(
+      "GET",
+      `${sessionPath(workspaceId, sessionId)}/details`,
+    );
+  }
+
   async updateSession(
     workspaceId: string,
     sessionId: string,
@@ -2380,6 +2427,9 @@ export class OpenGeniClient {
         ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
         ...(request.groupBy !== undefined ? { groupBy: request.groupBy } : {}),
         ...(request.order !== undefined ? { order: request.order } : {}),
+        ...(request.recentSessions !== undefined
+          ? { recentSessions: String(request.recentSessions) }
+          : {}),
         ...(request.archiveStatus !== undefined ? { archiveStatus: request.archiveStatus } : {}),
         ...(request.limit !== undefined ? { limit: String(request.limit) } : {}),
         ...(request.cursor !== undefined ? { cursor: request.cursor } : {}),
@@ -2629,6 +2679,11 @@ export class OpenGeniClient {
     if (filtered && response.filtersApplied !== true) {
       throw unsupportedSessionPage("filtered session lists");
     }
+    if (
+      options.scheduledTaskId !== undefined &&
+      response.scheduledTaskId !== options.scheduledTaskId
+    )
+      throw unsupportedSessionPage("automation-filtered session lists");
     if (
       options.originSiteId &&
       (!response.originSiteId ||
@@ -3498,6 +3553,12 @@ export class OpenGeniClient {
       sessionId?: string;
       /** Only automations whose runs are chats with this agent. */
       agentId?: string;
+      /**
+       * Extra per-automation data to add to each one. `runSummary`: its recent
+       * run history (`ScheduledTask.runSummary`). Servers that predate it
+       * ignore it.
+       */
+      include?: ReadonlyArray<"runSummary">;
     } = {},
   ): Promise<ScheduledTask[]> {
     return await this.requestJson<ScheduledTask[]>(
@@ -3509,6 +3570,7 @@ export class OpenGeniClient {
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
         ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.limit !== undefined ? { limit: String(options.limit) } : {}),
+        ...(options.include?.length ? { include: options.include.join(",") } : {}),
       },
     );
   }
@@ -3612,6 +3674,7 @@ export class OpenGeniClient {
       {
         method: "GET",
         headers: { ...this.headers(correlationId), Accept: "application/json" },
+        ...(listOptions?.signal ? { signal: listOptions.signal } : {}),
       },
     );
     assertApiContractResponse(response, this.apiContractStrict);
@@ -3777,6 +3840,30 @@ export class OpenGeniClient {
       ...(options.reason ? { reason: options.reason } : {}),
       ...(options.expectedControlEtag ? { expectedControlEtag: options.expectedControlEtag } : {}),
     });
+  }
+
+  /**
+   * Stop what the session and the sessions it started are doing now. The
+   * running response ends as stopped, questions and approvals close, an
+   * active goal pauses and queued messages return to the composer of whoever
+   * sent them.
+   * The session is not paused: nothing starts again until a new message.
+   */
+  async stopSession(
+    workspaceId: string,
+    sessionId: string,
+    options: { reason?: string; clientEventId?: string } = {},
+  ): Promise<SessionControlResponse> {
+    // The same control route; controlSession's own signature stays unchanged.
+    return await this.requestSessionCommand<SessionControlResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/control`,
+      {
+        action: "stop",
+        clientEventId: options.clientEventId ?? crypto.randomUUID(),
+        ...(options.reason ? { reason: options.reason } : {}),
+      },
+    );
   }
 
   async sendApprovalDecision(
@@ -4284,12 +4371,24 @@ export class OpenGeniClient {
    * however stale your view of the session is. The response's `routing` says
    * which: `accepted_for_steering` for a Steer, otherwise a Send. Servers
    * older than this option reject it with a 422 that names `delivery`.
+   *
+   * `options.delivery: "add_or_send"` adds the message to the running turn
+   * without replacing it: that turn reads it at its next model step, after
+   * the step in flight, and keeps its pending approvals and questions. It
+   * needs only Send's permission and is never a Steer. The response's `turn`
+   * is the message's own turn: when the running turn reads it, that turn ends
+   * `superseded` with `targetTurnId` (and `metadata.addToTurnId`) naming the
+   * running turn, whose answer covers the message; otherwise (no turn
+   * running, another sender's or settings' turn, or the turn ended first) it
+   * runs as its own turn, exactly like a Send. Servers older than this
+   * option reject it with a 422 that names `delivery`; send it with
+   * `sendMessage` then.
    */
   async steerMessage(
     workspaceId: string,
     sessionId: string,
     message: string | SendMessageInput,
-    options: { delivery?: "steer" | "steer_or_send" | undefined } = {},
+    options: { delivery?: "steer" | "steer_or_send" | "add_or_send" | undefined } = {},
   ): Promise<SteerMessageResult> {
     const text = typeof message === "string" ? { text: message } : message;
     assertNoMessageTools(text);
@@ -6367,6 +6466,54 @@ export class OpenGeniClient {
     organizationId: string,
   ): Promise<SubscriptionUsagePoolsResponse> {
     return this.requestJson("GET", `/v1/organizations/${organizationId}/subscription-usage-pools`);
+  }
+
+  /** The signed-in person's accounts only. No shared or organization scope. */
+  async listAntigravityAccounts(workspaceId: string): Promise<{
+    accounts: SubscriptionAccountSummary[];
+    activeAccountId: string | null;
+    source: "user";
+    organizationId: string;
+    settings: SubscriptionPoolSettings;
+  }> {
+    return this.requestJson("GET", `/v1/workspaces/${workspaceId}/antigravity/accounts`);
+  }
+
+  /**
+   * Open Google's sign-in page in the browser. It shows a code; finish with
+   * antigravityConnectComplete. Reconnecting binds sign-in to the existing account.
+   */
+  async antigravityConnectStart(
+    workspaceId: string,
+    accountId?: string,
+  ): Promise<{ authorizationUrl: string; connectToken: string }> {
+    return this.requestJson("POST", `/v1/workspaces/${workspaceId}/antigravity/connect/start`, {
+      scope: "user",
+      accountId,
+    });
+  }
+
+  /** Finish the sign-in with the code (or callback address) Google showed. */
+  async antigravityConnectComplete(
+    workspaceId: string,
+    input: { connectToken: string; code: string },
+  ): Promise<{ outcome: "connected" }> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${workspaceId}/antigravity/connect/complete`,
+      input,
+    );
+  }
+
+  async disconnectAntigravityAccount(
+    workspaceId: string,
+    accountId: string,
+  ): Promise<{ ok: true }> {
+    return this.requestJson(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/antigravity/accounts/${encodeURIComponent(accountId)}`,
+      {},
+    );
   }
 
   async listClaudeSubscriptionAccounts(
@@ -9157,6 +9304,20 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * The workspace's cloud identities an agent can choose in its Can use
+   * (`cloudIdentities`), by name. Any member can read them.
+   */
+  async listAgentCloudIdentities(
+    workspaceId: string,
+  ): Promise<ListAgentCloudIdentitiesResponse["identities"]> {
+    const response = await this.requestJson<ListAgentCloudIdentitiesResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/agents/cloud-identities`,
+    );
+    return response.identities;
+  }
+
   /** Readiness of every agent the caller can see, read in one request (the Agents list). */
   async listAgentReadiness(workspaceId: string): Promise<AgentReadinessListResponse["agents"]> {
     const response = await this.requestJson<AgentReadinessListResponse>(
@@ -9578,6 +9739,7 @@ export class OpenGeniClient {
             sizeBytes,
             ...(sha256 ? { sha256 } : {}),
             ...(input.appShot ? { appShot: input.appShot } : {}),
+            ...(input.pastedText ? { pastedText: input.pastedText } : {}),
           },
           { signal },
         ),
@@ -12437,6 +12599,18 @@ export class OpenGeniClient {
     return response.connections;
   }
 
+  /**
+   * How many things in this workspace need the caller (connections to sign in
+   * to again, automations that are failing), each counting only what the
+   * caller may fix. Servers that predate it answer 404.
+   */
+  async getWorkspaceAttentionCounts(workspaceId: string): Promise<WorkspaceAttentionCounts> {
+    return await this.requestJson<WorkspaceAttentionCounts>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/attention-counts`,
+    );
+  }
+
   /** Secret-free status for the caller's exact personal GitHub connection. */
   async personalGitHubStatus(workspaceId: string): Promise<PersonalGitHubConnectionStatusResponse> {
     return await this.requestJson<PersonalGitHubConnectionStatusResponse>(
@@ -13754,6 +13928,19 @@ export class OpenGeniClient {
     );
   }
 
+  /** Dismisses the notice for the signed-in person, with earlier notices of its kind and the earlier blocking notices it resolved. */
+  async dismissBillingCreditNotification(
+    notificationId: string,
+    options: { accountId?: string } = {},
+  ): Promise<{ ok: boolean }> {
+    return this.requestJson(
+      "POST",
+      `/v1/billing/notifications/${encodeURIComponent(notificationId)}/dismiss`,
+      undefined,
+      options,
+    );
+  }
+
   async getBilling(options: { accountId?: string } = {}): Promise<BillingSummary> {
     return await this.requestJson<BillingSummary>("GET", "/v1/billing", undefined, {
       ...(options.accountId !== undefined ? { accountId: options.accountId } : {}),
@@ -14265,11 +14452,21 @@ export class OpenGeniClient {
     );
   }
 
-  /** Live independently-settled quota + reset-credit overview for every account. */
-  async codexOverview(workspaceId: string): Promise<CodexOverviewResponse> {
+  /**
+   * Independently-settled quota + reset-credit overview for every account.
+   * By default it reads the provider live. `source: "stored"` answers at once
+   * from each account's last saved usage reading and reset count, with no
+   * provider call (reset details are then `count_only`, or `unknown` with no
+   * saved count, and nothing is actionable): show it first, then replace it
+   * with the live overview.
+   */
+  async codexOverview(
+    workspaceId: string,
+    options: { source?: "stored" | "live" } = {},
+  ): Promise<CodexOverviewResponse> {
     return await this.requestJson<CodexOverviewResponse>(
       "GET",
-      `/v1/workspaces/${workspaceId}/codex/overview`,
+      `/v1/workspaces/${workspaceId}/codex/overview${options.source === "stored" ? "?source=stored" : ""}`,
     );
   }
 

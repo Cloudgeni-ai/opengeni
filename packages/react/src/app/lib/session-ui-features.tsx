@@ -40,6 +40,16 @@ export type SessionUiFeatures = Readonly<{
    * when the chosen model's credits run out.
    */
   addCredits: boolean;
+  /**
+   * The calm workbench: a chat header with who can see the chat (an icon)
+   * and its agent beside the title, and on the right only a subscription
+   * chat's account, Share, the panel and "…" (no status; machine and Find in
+   * "…"; the composer names the model), a session panel that opens
+   * one tool at a time from a short list (with the chat's Details), and
+   * chats side by side where the surface has room. Off: the header shows
+   * the model, machine, Find and status, and the panel has a tab strip.
+   */
+  workbench: boolean;
 }>;
 
 export type SessionUiPreset = "app" | "companion" | "embed";
@@ -55,6 +65,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     starters: true,
     shareLinks: true,
     addCredits: true,
+    workbench: true,
   },
   /**
    * First-party side panes (the Excel add-in): everything but admin access,
@@ -69,11 +80,13 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     starters: true,
     shareLinks: true,
     addCredits: false,
+    workbench: true,
   },
   /**
    * A customer product page (the default): the chat list, chats and composer,
    * without Opengeni's brand and suggested tasks, the session panel, admin
-   * access, share links or page-wide shortcuts until the host turns them on.
+   * access, share links, page-wide shortcuts or the workbench layout until
+   * the host turns them on.
    */
   embed: {
     chatList: true,
@@ -84,16 +97,30 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     starters: false,
     shareLinks: false,
     addCredits: true,
+    workbench: false,
   },
 };
-
-const SessionUiFeaturesContext = createContext<SessionUiFeatures>(SESSION_UI_PRESETS.app);
 
 /** Feature switches a host may pass, including names from earlier releases. */
 export type SessionUiFeatureOverrides = Partial<SessionUiFeatures> & {
   /** @deprecated Use `keyboardShortcuts`. */
   newChatShortcut?: boolean | undefined;
+  /**
+   * A chip above each of the person's messages for every repository that
+   * message attached to the chat (picked in the composer or named in its
+   * text). Default on, except in the `embed` preset. Not in the preset table,
+   * so the shared page code stays small; the chat route resolves it.
+   */
+  messageRepositories?: boolean | undefined;
 };
+
+/** The surface's features, its preset and the switches the chat route resolves. */
+type SessionUiSurface = SessionUiFeatures & {
+  preset?: SessionUiPreset;
+  messageRepositories?: boolean | undefined;
+};
+
+export const SessionUiFeaturesContext = createContext<SessionUiSurface>(SESSION_UI_PRESETS.app);
 
 export function SessionUiFeaturesProvider(props: {
   preset?: SessionUiPreset | undefined;
@@ -107,7 +134,7 @@ export function SessionUiFeaturesProvider(props: {
       ? current
       : { ...current, keyboardShortcuts: newChatShortcut };
   const value = useMemo(
-    () => ({ ...SESSION_UI_PRESETS[preset], ...overrides }),
+    () => ({ ...SESSION_UI_PRESETS[preset], ...overrides, preset }),
     // Hosts often pass an inline object; compare by content.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [preset, JSON.stringify(overrides)],

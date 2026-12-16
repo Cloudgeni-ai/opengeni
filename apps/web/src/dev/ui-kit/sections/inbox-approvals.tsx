@@ -2,7 +2,7 @@ import type { InboxItem } from "@opengeni/sdk";
 import { CheckIcon, XIcon } from "lucide-react";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { RowButton } from "@opengeni/react/ui/page-actions";
-import { InboxRow } from "@/routes/inbox";
+import { InboxRow, KindIcon } from "@/components/inbox-row";
 
 import { KitSection, StateCell, StatesGrid } from "../kit";
 
@@ -44,7 +44,7 @@ function Row({ item, before }: { item: InboxItem; before?: boolean }) {
   return (
     <ul className="w-full">
       <InboxRow
-        item={item}
+        icon={<KindIcon item={item} />}
         unread={false}
         title={item.title}
         body={

@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { SESSION_WORKFLOW_WAKE_DISPATCHER_PERIOD_MS } from "@opengeni/core";
 import {
-  QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
-  QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS,
+  SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS,
+  SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS,
 } from "@opengeni/db";
 import { SESSION_RECOVERY_MONITOR_INTERVAL_MS } from "../src/observability-metrics";
 
@@ -30,15 +30,17 @@ describe("durable recovery repair versus its critical alert", () => {
     );
     if (!turnActivity) throw new Error("runAgentTurn heartbeat timeout changed shape");
     const heartbeatTimeoutSeconds = Number(turnActivity[1]) * 60;
-    expect(QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS).toBeGreaterThanOrEqual(heartbeatTimeoutSeconds);
+    expect(SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS).toBeGreaterThanOrEqual(
+      heartbeatTimeoutSeconds,
+    );
 
     // quiescence_missing is due at the attempt's close. A wake delivered after
     // the lease expired runs the reconciliation itself, so the stranding wake
     // precedes the close grace, and the reaper registers its repair wake no
     // later than one dispatcher period after close grace + quiet window.
     const worstRepairSeconds =
-      QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS +
-      QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS +
+      SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS +
+      SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS +
       SESSION_WORKFLOW_WAKE_DISPATCHER_PERIOD_MS / 1_000;
     // The overdue gauge falls only at the monitor's next read after the
     // repair; allow one more minute for scrape, rule evaluation and the woken

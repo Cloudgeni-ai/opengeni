@@ -1,4 +1,5 @@
 import { deprecatePatch, patched, proxyActivities } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 
 const reaperActivity = proxyActivities<
@@ -15,10 +16,7 @@ const reaperActivity = proxyActivities<
     | "recordRecentTurnTimingProfiles"
     | "sweepUnusedNangoConnections"
   >
->({
-  startToCloseTimeout: "5 minutes",
-  retry: { maximumAttempts: 1 },
-});
+>(WORKFLOW_ACTIVITY_OPTIONS.fileUploadSweep);
 
 /** One bounded provider/DB sweep; the Temporal Schedule owns the cadence. */
 export async function fileUploadReaperWorkflow(): Promise<void> {

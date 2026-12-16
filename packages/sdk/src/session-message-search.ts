@@ -5,8 +5,13 @@ export type SessionMessageSearchRequest = {
   /** Workspace-only first hit per session; cannot combine with sessionId. */
   groupBy?: "session" | undefined;
   /** `newest` visits messages newest first (occurrences inside one message
-   * stay in text order). Default `oldest`. Cannot combine with groupBy. */
+   * stay in text order); workspace-wide with `groupBy` or `recentSessions` it
+   * visits the most recently active sessions first. Default `oldest`. */
   order?: "oldest" | "newest" | undefined;
+  /** Workspace search with `order: "newest"` only: search just the N (1–500)
+   * most recently active sessions when the search started, and those that
+   * became at least as recent while it paged. */
+  recentSessions?: number | undefined;
   archiveStatus?: "active" | "archived" | "all" | undefined;
   limit?: number | undefined;
   cursor?: string | undefined;

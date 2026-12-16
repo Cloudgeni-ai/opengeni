@@ -9,6 +9,7 @@ import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
+import { toolActionTitle } from "./tool-action-wording";
 
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
 export const APP_ACTION_TOOL_NAME = "admin_action_call";
@@ -246,20 +247,32 @@ function approvalTargetFacts(approval: PendingApproval): {
  */
 export function pendingApprovalReview(
   approval: PendingApproval,
-  options: { formatToolName: (name: string) => string; approveLabel: string },
+  options: {
+    formatToolName: (name: string) => string;
+    approveLabel: string;
+    /** While loading, use the host's words and account without deriving facts from the call. */
+    titleOnly?: { t: OpenGeniText; hasHostFormatter: boolean } | undefined;
+  },
 ): ToolActionReview {
   const toolName = approvalToolName(approval);
+  const { titleOnly, formatToolName } = options;
+  const args = titleOnly ? undefined : approval.arguments;
+  // A host formatter can localize a supplied title. The SDK's default humanizer
+  // cannot, so it must not replace a title the runtime already supplied.
+  const hostTitle =
+    titleOnly &&
+    (toolActionTitle(titleOnly.t, toolName) ??
+      (titleOnly.hasHostFormatter ? formatToolName(toolName).trim() : undefined));
   const context = {
     kind: "generic" as const,
-    title: approval.display?.title ?? options.formatToolName(toolName),
-    ...approvalTargetFacts(approval),
+    title:
+      hostTitle ||
+      (approval.display?.title ??
+        (titleOnly ? formatApprovalToolName(titleOnly.t, toolName) : formatToolName(toolName))),
+    ...(!titleOnly && approvalTargetFacts(approval)),
   };
   // The host's approve word is given here, so the plain default's code is not kept.
-  const { approveLabelCode: _plainDefault, ...action } = toolReviewAction(
-    toolName,
-    approval.arguments,
-    context,
-  );
+  const { approveLabelCode: _plainDefault, ...action } = toolReviewAction(toolName, args, context);
   return {
     version: 1,
     id: approval.id,
@@ -269,12 +282,12 @@ export function pendingApprovalReview(
     ...action,
     toolName,
     ...(approval.display?.accountLabel ? { accountLabel: approval.display.accountLabel } : {}),
-    ...toolReviewFields(approval.arguments, context, toolName),
+    ...toolReviewFields(args, context, toolName),
     reason: "",
     createdAt: "",
     updatedAt: "",
     approveLabel: options.approveLabel,
     availableActions: approval.arguments === undefined ? [] : ["approve", "reject"],
-    detailsAvailable: approval.arguments !== undefined,
+    detailsAvailable: args !== undefined,
   };
 }

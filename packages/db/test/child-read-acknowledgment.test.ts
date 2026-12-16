@@ -4,10 +4,8 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { MEANINGFUL_SESSION_EVENT_TYPES } from "../src/session-meaningful-events";
-import {
-  LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
-  toPostgresLosslessJson,
-} from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
+import { toPostgresLosslessJson } from "../src/lossless-json";
 import * as schema from "../src/schema";
 import {
   acknowledgeConsumedChildEvents,
@@ -31,7 +29,6 @@ import {
   createDb,
   createRig,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUserWithOrganizationMemberships,
   failSessionWorkBeforeAttemptClaim,
   getSessionForSubject,
@@ -51,6 +48,7 @@ import {
   settleSessionIdleWithParentOutbox,
   withWorkspaceSessionActivityRls,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -394,7 +392,7 @@ async function pauseSession(grant: Grant, sessionId: string): Promise<void> {
 
 /** A queued ordinary human prompt on an idle parent. */
 async function enqueueHumanTurn(grant: Grant, sessionId: string): Promise<void> {
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
     sessionId,
@@ -500,7 +498,7 @@ describe("child read acknowledgment on parent consumption", () => {
     await shared.admin`analyze session_events`;
     const connection = postgres(shared.appUrl, {
       max: 1,
-      connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+      connection: { application_name: writerApplicationName("test") },
     });
     const lookups: string[] = [];
     const generic = drizzle(connection, {

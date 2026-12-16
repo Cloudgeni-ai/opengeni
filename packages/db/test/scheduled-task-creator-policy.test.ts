@@ -12,6 +12,7 @@ import {
 } from "../src";
 import * as database from "../src/database";
 import * as externalLinkTasks from "../src/external-link-work";
+import * as scheduleLifecycle from "../src/scheduled-task-lifecycle";
 
 const accountId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
@@ -136,7 +137,13 @@ function fixture() {
     ),
   );
   track(spyOn(externalLinkTasks, "cloneExternalLinkTaskAuthority").mockResolvedValue(undefined));
-  return { db: handle, writes, statements, row: () => row! };
+  // The PostgreSQL schedule-sync tests cover the save receipt itself.
+  const receipts = track(
+    spyOn(scheduleLifecycle, "enqueueScheduledTaskScheduleReconciliation").mockResolvedValue(
+      undefined,
+    ),
+  );
+  return { db: handle, writes, statements, receipts, row: () => row! };
 }
 
 describe("scheduled task protected creator policy persistence", () => {
@@ -177,6 +184,7 @@ describe("scheduled task protected creator policy persistence", () => {
       creatorFirstPartyPolicy: { firstPartyMcpTools: [], firstPartyMcpPermissions: [] },
     });
     expect(state.row().creatorFirstPartyMcpPermissions).toEqual([]);
+    expect(state.receipts).toHaveBeenCalledTimes(2);
   });
 
   test("a restriction-only snapshot uses existing JSON without selecting defaults", async () => {

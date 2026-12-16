@@ -44,6 +44,7 @@ const input = `@layer theme, base, components, utilities;
 @source not "../src/**/*.dom-fixture.tsx";
 @source not "../src/components/artifacts/visualization-assets";
 @source not "../src/components/artifacts/visualization-assets.gen.ts";
+@source not "../src/components/artifacts/visualization-icons.gen.ts";
 @source not inline("blur collapse filter lowercase ring");
 `;
 
@@ -356,6 +357,14 @@ function extractTailwindInitializers(root: ReturnType<typeof parse>): Declaratio
   return initializers;
 }
 
+/**
+ * The `--tw-*` initializers every element inside a root starts from. They sit
+ * in Tailwind's own `properties` layer, the first layer a Tailwind v4 host
+ * declares, so a host's layered utilities on host content rendered inside a
+ * root (such as a `before:content-['·']` dot) keep their values, while the
+ * package's unlayered utilities still beat them on its own elements. Whichever
+ * stylesheet loads first, `properties` stays the lowest layer.
+ */
 function tailwindInitializerRule(declarations: readonly Declaration[]): string {
   const selectors = [
     ":where(.og-root)",
@@ -368,7 +377,7 @@ function tailwindInitializerRule(declarations: readonly Declaration[]): string {
     ":where(.og-root) *::backdrop",
   ].join(",");
   const body = declarations.map((declaration) => `  ${declaration.toString()};`).join("\n");
-  return `${selectors} {\n${body}\n}`;
+  return `@layer properties {\n${selectors} {\n${body}\n}\n}`;
 }
 
 /**

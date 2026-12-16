@@ -415,6 +415,11 @@ export type SubscriptionCoreCredentialLoad<Credential = unknown> =
   /** The turn, or the connection under its authority, is not visible. */
   | { kind: "not_visible" }
   | { kind: "needs_relogin" }
+  /**
+   * The connection is in a health quarantine (`error`), written by this or
+   * any other turn's refusal. The turn's authority over it is intact.
+   */
+  | { kind: "source_unavailable" }
   | { kind: "unavailable" };
 
 export type SubscriptionCoreRefreshOutcome =
@@ -734,11 +739,14 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         catalogDecides && requiredCatalogEntries !== null && connection.observedModelSlugs != null
           ? {
               ...connection,
-              entitledModelIds: requiredCatalogEntries.every((entry) =>
-                connection.observedModelSlugs!.includes(entry),
-              )
-                ? [productModelId]
-                : [],
+              entitledModelIds:
+                (connection.entitledModelIds === null ||
+                  connection.entitledModelIds.includes(productModelId)) &&
+                requiredCatalogEntries.every((entry) =>
+                  connection.observedModelSlugs!.includes(entry),
+                )
+                  ? [productModelId]
+                  : [],
             }
           : connection,
       ),
@@ -1419,6 +1427,7 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
     // Only this provider's kind of connection (a subscription or an API key).
     if (row.kind !== subscriptionCoreConnectionKind(provider)) return { kind: "unavailable" };
     if (row.status === "needs_relogin") return { kind: "needs_relogin" };
+    if (row.status === "error") return { kind: "source_unavailable" };
     if (row.status !== "active") return { kind: "unavailable" };
     return {
       kind: "loaded",

@@ -1,4 +1,5 @@
-# Exact k3s inputs used by the OpenSandbox portability preview.
+# Exact k3s inputs for scripts/operator/bootstrap-opensandbox-k3s.sh (the VM
+# bootstrap and the compute e2e stack).
 K3S_VERSION=v1.36.1+k3s1
 K3S_INSTALL_SCRIPT_URL=https://raw.githubusercontent.com/k3s-io/k3s/v1.36.1%2Bk3s1/install.sh
 K3S_INSTALL_SCRIPT_SHA256=46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad

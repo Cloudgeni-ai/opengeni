@@ -11,6 +11,7 @@ import {
   RUNTIME_READ_INSERT_TABLES,
   RUNTIME_READ_INSERT_UPDATE_TABLES,
   RUNTIME_READ_ONLY_TABLES,
+  RUNTIME_READ_UPDATE_DELETE_TABLES,
   RUNTIME_READ_UPDATE_TABLES,
   RUNTIME_TABLE_PRIVILEGES,
   RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
@@ -605,7 +606,7 @@ function safePosture(): RuntimeDatabasePosture {
         execute: true,
         publicExecute: false,
         securityDefiner: true,
-        configuration: ["search_path=pg_catalog"],
+        configuration: ["search_path=pg_catalog, pg_temp"],
       },
       {
         // 0988 reads only session tables present in every current posture;
@@ -777,6 +778,24 @@ describe("runtime database posture evaluator", () => {
           `subscription M3 owner-only private routine ${name} is executable`,
         );
       }
+      // A safe private copy does not hide an executable owner-schema copy.
+      const twin = safePosture();
+      const safeCopy = {
+        name,
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        securityDefiner: true,
+        configuration: ["search_path=pg_catalog, public, opengeni_private, pg_temp"],
+      };
+      twin.privateRoutines.push(safeCopy);
+      twin.subscriptionOwnerRoutines = [
+        ...(twin.subscriptionOwnerRoutines ?? []),
+        { ...safeCopy, execute: true },
+      ];
+      expect(evaluateRuntimeDatabasePosture(twin, options)).toContain(
+        `subscription M3 owner-only private routine ${name} is executable`,
+      );
     }
   });
 
@@ -1837,15 +1856,16 @@ describe("runtime database posture evaluator", () => {
         ).length;
       const contracts = hasCurrentMainActivityLedger
         ? ([
-            [FORCE_RLS_TABLES, 340],
+            [FORCE_RLS_TABLES, 341],
             [NON_RLS_RUNTIME_TABLES, 19],
             [RUNTIME_FULL_DML_TABLES, 180],
             [RUNTIME_READ_ONLY_TABLES, 26],
             [readUpdateTables, 1],
-            [RUNTIME_READ_INSERT_TABLES, 47],
+            [RUNTIME_READ_UPDATE_DELETE_TABLES, 0],
+            [RUNTIME_READ_INSERT_TABLES, 48],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 33],
             [PROTECTED_NO_DIRECT_DML_TABLES, 72],
-            [RUNTIME_DML_TABLES, 287],
+            [RUNTIME_DML_TABLES, 288],
           ] as const)
         : ([
             [FORCE_RLS_TABLES, 223],
@@ -1853,6 +1873,7 @@ describe("runtime database posture evaluator", () => {
             [RUNTIME_FULL_DML_TABLES, 136],
             [RUNTIME_READ_ONLY_TABLES, 18],
             [readUpdateTables, 0],
+            [RUNTIME_READ_UPDATE_DELETE_TABLES, 0],
             [RUNTIME_READ_INSERT_TABLES, 39],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 12],
             [PROTECTED_NO_DIRECT_DML_TABLES, 30],
@@ -1864,6 +1885,7 @@ describe("runtime database posture evaluator", () => {
         [RUNTIME_FULL_DML_TABLES, "fullDml"],
         [RUNTIME_READ_ONLY_TABLES, "readOnly"],
         [readUpdateTables, "readUpdate"],
+        [RUNTIME_READ_UPDATE_DELETE_TABLES, "readUpdateDelete"],
         [RUNTIME_READ_INSERT_TABLES, "readInsert"],
         [RUNTIME_READ_INSERT_UPDATE_TABLES, "readInsertUpdate"],
         [PROTECTED_NO_DIRECT_DML_TABLES, "protectedNoDml"],
@@ -2246,7 +2268,7 @@ describe("runtime database posture evaluator", () => {
 
       expect(Object.keys(RUNTIME_TABLE_PRIVILEGES).sort()).toEqual([...RUNTIME_DML_TABLES]);
       const tableCount =
-        (hasCurrentMainActivityLedger ? 342 : 218) +
+        (hasCurrentMainActivityLedger ? 343 : 218) +
         9 +
         12 +
         2 +
@@ -2749,7 +2771,7 @@ describe("runtime database posture evaluator", () => {
         execute: true,
         publicExecute: false,
         securityDefiner: true,
-        configuration: ["search_path=pg_catalog"],
+        configuration: ["search_path=pg_catalog, pg_temp"],
       },
     );
     expect(evaluateRuntimeDatabasePosture(posture, options)).toEqual([]);
@@ -3709,7 +3731,7 @@ describe("runtime database posture evaluator", () => {
           publicExecute: false,
           triggerCallable: false,
           hasDependents: false,
-          configuration: ["search_path=pg_catalog"],
+          configuration: ["search_path=pg_catalog, pg_temp"],
           ...unsafe,
         });
         expect(evaluateRuntimeDatabasePosture(posture, options).length).toBeGreaterThan(0);
@@ -3729,6 +3751,99 @@ describe("runtime database posture evaluator", () => {
     expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(
       "runtime role lacks EXECUTE on private routine current_account_id()",
     );
+  });
+
+  test("requires no runtime EXECUTE on a private trigger function or the activity revision seed", () => {
+    // A trigger fires whatever the writing role holds (1968), and only the
+    // activity revision trigger calls the seed, as the owner.
+    const trigger = "advance_session_execution_context()";
+    const seed = "ensure_workspace_session_activity_revision(text, uuid, uuid)";
+    for (const routine of [
+      { name: trigger, securityDefiner: false, triggerCallable: true },
+      { name: seed, securityDefiner: true },
+    ]) {
+      const posture = safePosture();
+      posture.privateRoutines = posture.privateRoutines.filter(
+        (existing) => existing.name !== routine.name,
+      );
+      posture.privateRoutines.push({
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        ...routine,
+      });
+      expect(evaluateRuntimeDatabasePosture(posture, options)).not.toContain(
+        `runtime role lacks EXECUTE on private routine ${routine.name}`,
+      );
+    }
+    // The same routine, not trigger-callable, still needs the grant.
+    const posture = safePosture();
+    posture.privateRoutines.push({
+      name: trigger,
+      owner: "opengeni_migrator",
+      execute: false,
+      publicExecute: false,
+      securityDefiner: false,
+    });
+    expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(
+      `runtime role lacks EXECUTE on private routine ${trigger}`,
+    );
+  });
+
+  test("rejects runtime or PUBLIC EXECUTE on an owner trigger function, and running processes report it as degraded", () => {
+    // 1968 and 1989 revoke it; a trigger fires whatever the writing role holds.
+    expect(safePosture().tables.some((table) => table.name === "sessions")).toBe(true);
+    const baseline = evaluateRuntimeDatabasePosture(safePosture(), options);
+    const trigger = {
+      owner: "opengeni_migrator",
+      execute: false,
+      publicExecute: false,
+      securityDefiner: false,
+      triggerCallable: true,
+      hasDependents: false,
+      configuration: null,
+    };
+    const posture = safePosture();
+    posture.privateRoutines.push(
+      { ...trigger, name: "future_runtime_trigger()", execute: true },
+      { ...trigger, name: "future_extension_trigger()", execute: true, extensionMember: true },
+      { ...trigger, name: "future_foreign_trigger()", execute: true, owner: "someone_else" },
+      { ...trigger, name: "future_revoked_trigger()" },
+      { ...trigger, name: "future_helper()", execute: true, triggerCallable: false },
+    );
+    posture.targetRoutines.push({
+      ...trigger,
+      name: "future_public_trigger()",
+      publicExecute: true,
+    });
+    // The activity revision seed only its trigger calls (1968, 1989).
+    const seedName = "ensure_workspace_session_activity_revision(text, uuid, uuid)";
+    posture.privateRoutines = posture.privateRoutines.filter(
+      (routine) => routine.name !== seedName,
+    );
+    posture.privateRoutines.push({
+      ...trigger,
+      name: seedName,
+      securityDefiner: true,
+      triggerCallable: false,
+      execute: true,
+    });
+    const expected = [
+      "runtime role or PUBLIC can execute owner trigger function opengeni_private.future_runtime_trigger()",
+      "runtime role or PUBLIC can execute owner trigger function public.future_public_trigger()",
+      `runtime role or PUBLIC can execute owner routine opengeni_private.${seedName}`,
+    ];
+    const findings = evaluateRuntimeDatabasePosture(posture, options);
+    expect(findings.filter((finding) => !baseline.includes(finding))).toEqual(expected);
+    const classified = runtimePosture.classifyRuntimeDatabasePosture(posture, options);
+    expect(classified.degraded).toEqual(expected);
+    expect(classified.fatal).toEqual(baseline);
+    // Without a sessions table there is no migration owner to judge by.
+    const bare = safePosture();
+    bare.tables = bare.tables.filter((table) => table.name !== "sessions");
+    const bareBaseline = evaluateRuntimeDatabasePosture(bare, options);
+    bare.privateRoutines.push({ ...trigger, name: "future_runtime_trigger()", execute: true });
+    expect(evaluateRuntimeDatabasePosture(bare, options)).toEqual(bareBaseline);
   });
 
   test("retired target signatures stay known and retain their retirement violation", () => {
@@ -4304,6 +4419,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "session_goal_revisions",
     "session_message_search_texts",
     "session_content_blobs",
+    "workspace_content_blobs",
     "session_events",
     "session_attempt_model_context_snapshots",
     "session_attempt_tool_catalogs",
@@ -4342,11 +4458,27 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "native_push_devices",
     "native_push_deliveries",
     "session_content_collections",
+    "workspace_content_collections",
     "modal_inventory_read_capabilities",
     "inbox_items",
     "organization_tenancy_inventory_capabilities",
     "usage_maintenance_due",
     "maintenance_claim_capabilities",
+    "insights_usage_charge_pending",
+    "insights_usage_charge_call_changes",
+    "insights_usage_charge_rollups",
+    "insights_usage_charge_rollup_scopes",
+    "insights_usage_charge_fold_cursor",
+    "insights_usage_call_deltas",
+    "insights_usage_attr_changes",
+    "insights_usage_day_rollups",
+    "insights_usage_day_rollup_scopes",
+    "insights_usage_dims",
+    "insights_usage_chat_dims",
+    "activity_model_hours",
+    "activity_usage_hours",
+    "activity_dirty_hours",
+    "activity_scopes",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4369,7 +4501,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     // own granted inventory definer.
     posture.privateRoutines.push({
       ...routine("list_live_modal_sandbox_leases()", true),
-      configuration: ["search_path=pg_catalog"],
+      configuration: ["search_path=pg_catalog, pg_temp"],
     });
     return posture;
   }
@@ -4390,6 +4522,27 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     evaluateRuntimeDatabasePosture(posture, with_).filter((violation) =>
       /event_ingress_routes|runtime definer/.test(violation),
     );
+
+  test("Activity accepts the original schema and future grants, never orphaned functions", () => {
+    const posture = eventPosture(true);
+    const activity = posture.privateRoutines.filter(
+      (entry) => entry.name.includes("activity_") && entry.name.includes("hours_v1("),
+    );
+    expect(activity).toHaveLength(3);
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+    for (const entry of activity) entry.execute = false;
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+    posture.privateTables = posture.privateTables.filter(
+      (table) => !table.name.startsWith("activity_"),
+    );
+    for (const entry of activity) {
+      expect(eventViolations(posture)).toContain(
+        `runtime definer ${entry.name} owner ${entry.owner} does not match its tables' owner`,
+      );
+    }
+    posture.privateRoutines = posture.privateRoutines.filter((entry) => !activity.includes(entry));
+    expect(evaluateRuntimeDatabasePosture(posture, eventOptions)).toEqual([]);
+  });
 
   test("every runtime definer is known, and runtime EXECUTE is required unless deferred", () => {
     const pinnedPaths = [
@@ -4453,6 +4606,13 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "queue_earliest_due_v1(text)",
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+      "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
+      "organization_large_compute_boxes_v1(uuid, uuid)",
+      "workspace_content_garbage_candidates_v1(integer)",
+      "collect_workspace_content_garbage_v1(uuid, integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4467,6 +4627,12 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+      "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
+      "workspace_content_garbage_candidates_v1(integer)",
+      "collect_workspace_content_garbage_v1(uuid, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4555,6 +4721,13 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "nango_connections_in_use_v1(text[])",
       "nango_live_connection_owners_v1(text, text, text, integer)",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+      "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
+      "organization_large_compute_boxes_v1(uuid, uuid)",
+      "workspace_content_garbage_candidates_v1(integer)",
+      "collect_workspace_content_garbage_v1(uuid, integer)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
@@ -4692,7 +4865,7 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
       securityDefiner: true,
       triggerCallable: false,
       hasDependents: false,
-      configuration: ["search_path=pg_catalog"],
+      configuration: ["search_path=pg_catalog, pg_temp"],
     });
     const classified = runtimePosture.classifyRuntimeDatabasePosture(publicDefiner, options);
     expect(classified.fatal).toContain(
@@ -4781,9 +4954,16 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
           unsafe.routine.securityDefiner = !unsafe.routine.securityDefiner;
         }
         const classified = runtimePosture.classifyRuntimeDatabasePosture(unsafe.posture, options);
-        // A combined finding may move to fatal; nothing may become degraded.
+        // A combined finding may move to fatal; nothing may become degraded,
+        // except runtime or PUBLIC EXECUTE on an owner trigger function or the
+        // activity revision seed, which always is (the unsafe change's own
+        // findings stay fatal).
         expect(
-          classified.degraded.filter((finding) => !revocation.degraded.includes(finding)),
+          classified.degraded.filter(
+            (finding) =>
+              !revocation.degraded.includes(finding) &&
+              !finding.startsWith("runtime role or PUBLIC can execute owner "),
+          ),
           `${name}: ${label}`,
         ).toEqual([]);
       }
@@ -4874,9 +5054,10 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
   });
 });
 
-test("catalog-only search paths are accepted with or without pg_temp last, and nothing else", () => {
+test("the catalog-only search path is accepted only with pg_temp last", () => {
   const pins = runtimePosture.pinsCatalogSearchPath;
-  expect(pins(["search_path=pg_catalog"])).toBe(true);
+  // 1931 moved the last routines that pinned exactly pg_catalog.
+  expect(pins(["search_path=pg_catalog"])).toBe(false);
   expect(pins(["search_path=pg_catalog, pg_temp"])).toBe(true);
   expect(pins(["lock_timeout=1s", "search_path=pg_catalog, pg_temp"])).toBe(true);
   expect(pins(["search_path=pg_temp, pg_catalog"])).toBe(false);

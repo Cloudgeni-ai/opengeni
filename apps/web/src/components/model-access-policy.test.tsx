@@ -69,6 +69,7 @@ mock.module("@opengeni/react/ui/confirm-dialog", () => ({
 const {
   AllowedModelsFormPage,
   AllowedModelsRow,
+  allowedAsNewerVersion,
   OpengeniCreditsSwitchRow,
   allowedModelsSummary,
   modelAccessPolicyDraft,
@@ -856,4 +857,296 @@ describe("Use Opengeni credits", () => {
       ),
     ).toBe(0);
   });
+
+  const newerCatalog: WorkspaceModelCatalogModel[] = [
+    model("codex/gpt-6.1-sol", "codex", "Codex"),
+    {
+      ...model("codex/gpt-6.2-sol", "codex", "Codex", false),
+      newerVersionOf: ["codex/gpt-6.1-sol"],
+    },
+    model("codex/gpt-6-astra", "codex", "Codex"),
+  ];
+
+  test("Include newer versions shows only where the server reports it", () => {
+    const older = modelAccessPolicyDraft(
+      { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] },
+      newerCatalog,
+    );
+    expect(older.includeNewerModels).toBeUndefined();
+    expect(modelAccessPolicyRequest(older)).not.toHaveProperty("includeNewerModels");
+    expect(allowedAsNewerVersion({ ...older, includeNewerModels: true }, newerCatalog[1])).toBe(
+      true,
+    );
+    expect(allowedAsNewerVersion(older, newerCatalog[1])).toBe(false);
+    const exact = modelAccessPolicyDraft(
+      { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"], includeNewerModels: false },
+      newerCatalog,
+    );
+    expect(allowedModelsSummary({ saved: exact, models: newerCatalog })).toBe("1 model");
+    const newer = modelAccessPolicyDraft(
+      { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"], includeNewerModels: true },
+      newerCatalog,
+    );
+    expect(allowedModelsSummary({ saved: newer, models: newerCatalog })).toBe("2 models");
+    expect(modelAccessPolicyRequest(newer)).toEqual({
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: true,
+    });
+    // Allowing every model turns the choice off with it.
+    expect(modelAccessPolicyRequest({ ...newer, mode: "unrestricted" })).toEqual({
+      allowedProviders: null,
+      allowedModels: null,
+      includeNewerModels: false,
+    });
+  });
+
+  test("choosing exact models in place of a provider limit saves an exact list", async () => {
+    getWorkspaceModelAccessPolicy.mockImplementation(async () => ({
+      allowedProviders: ["private-provider-id"],
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: true,
+    }));
+    getWorkspaceModelCatalog.mockImplementation(async () => ({ models: newerCatalog }));
+    const view = await render(<ModelAccessPolicySection workspaceId="workspace-a" canManage />);
+    try {
+      const button = (text: string) =>
+        [...view.container.querySelectorAll("button")].find(
+          (candidate) => candidate.textContent?.trim() === text,
+        );
+      await act(async () => button("Choose exact models")!.click());
+      await act(async () => button("Confirm replacement")!.click());
+      await act(async () => {
+        button("Save")!.click();
+        await flush();
+      });
+      const saved = updateWorkspaceModelAccessPolicy.mock.calls[0]![1];
+      expect(saved).toMatchObject({ allowedProviders: null, includeNewerModels: false });
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  test("a list that includes newer versions shows them checked and locked, and saves the choice", async () => {
+    getWorkspaceModelAccessPolicy.mockImplementation(async () => ({
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: false,
+    }));
+    getWorkspaceModelCatalog.mockImplementation(async () => ({ models: newerCatalog }));
+    const view = await render(<ModelAccessPolicySection workspaceId="workspace-a" canManage />);
+    try {
+      const box = (label: string) =>
+        view.container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      expect(view.container.textContent).toContain("Include newer versions");
+      expect(box("codex/gpt-6.2-sol").checked).toBe(false);
+      expect(box("codex/gpt-6.2-sol").disabled).toBe(false);
+      const switches = view.container.querySelectorAll<HTMLButtonElement>('button[role="switch"]');
+      // "Allow every model", then "Include newer versions".
+      expect(switches).toHaveLength(2);
+      await act(async () => switches[1]!.click());
+      expect(box("codex/gpt-6.2-sol").checked).toBe(true);
+      expect(box("codex/gpt-6.2-sol").disabled).toBe(true);
+      expect(box("codex/gpt-6-astra").checked).toBe(false);
+      expect(view.container.textContent).toContain("Newer version of codex/gpt-6.1-sol");
+      expect(view.container.textContent).toContain("Also allow newer versions of checked models.");
+      const save = [...view.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Save",
+      );
+      await act(async () => {
+        save!.click();
+        await flush();
+      });
+      expect(updateWorkspaceModelAccessPolicy.mock.calls[0]![1]).toEqual({
+        allowedProviders: null,
+        allowedModels: ["codex/gpt-6.1-sol"],
+        includeNewerModels: true,
+      });
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  /** A workspace's own list that includes newer versions, with no organization list. */
+  const optedInList: WorkspaceModelAccessPolicy = {
+    allowedProviders: null,
+    allowedModels: ["codex/gpt-6.1-sol"],
+    includeNewerModels: true,
+    source: "workspace",
+    organization: null,
+    allowCreditModels: true,
+  };
+  /** The same choice, with a provider filter on top. */
+  const optedInProviders: WorkspaceModelAccessPolicy = {
+    ...optedInList,
+    allowedProviders: ["private-provider-id"],
+  };
+
+  type FormStep = (form: {
+    click: (text: string) => Promise<void>;
+    toggle: (label: string) => Promise<void>;
+    reload: () => Promise<void>;
+  }) => Promise<void>;
+
+  const transitions: {
+    name: string;
+    policy: WorkspaceModelAccessPolicy;
+    steps: FormStep[];
+    /** The "Include newer versions" switch before saving; null when hidden (not a list). */
+    switchChecked: boolean | null;
+    saves: boolean;
+  }[] = [
+    {
+      name: "inherit on, then off without saving, then a list",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ toggle }) => toggle("Allow every model"),
+      ],
+      switchChecked: false,
+      saves: false,
+    },
+    {
+      name: "inherit on, then off without saving, allowing every model",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+      ],
+      switchChecked: null,
+      saves: false,
+    },
+    {
+      name: "every model, then back to a list",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Allow every model"),
+        ({ toggle }) => toggle("Allow every model"),
+      ],
+      switchChecked: true,
+      saves: true,
+    },
+    {
+      name: "a provider limit, then exact models",
+      policy: optedInProviders,
+      steps: [
+        ({ click }) => click("Choose exact models"),
+        ({ click }) => click("Confirm replacement"),
+      ],
+      switchChecked: false,
+      saves: false,
+    },
+    {
+      name: "exact models, switch on, Undo, then exact models again",
+      policy: optedInProviders,
+      steps: [
+        ({ click }) => click("Choose exact models"),
+        ({ click }) => click("Confirm replacement"),
+        ({ toggle }) => toggle("Include newer versions"),
+        ({ click }) => click("Undo"),
+        ({ click }) => click("Choose exact models"),
+        ({ click }) => click("Confirm replacement"),
+      ],
+      switchChecked: false,
+      saves: false,
+    },
+    {
+      name: "switch off, on, off, then another model",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Include newer versions"),
+        ({ toggle }) => toggle("Include newer versions"),
+        ({ toggle }) => toggle("Include newer versions"),
+        ({ toggle }) => toggle("codex/gpt-6-astra"),
+      ],
+      switchChecked: false,
+      saves: false,
+    },
+    {
+      name: "inherit on and off, a reload, then another model",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ reload }) => reload(),
+        ({ toggle }) => toggle("codex/gpt-6-astra"),
+      ],
+      switchChecked: true,
+      saves: true,
+    },
+  ];
+
+  for (const transition of transitions) {
+    test(`every draft change keeps an explicit newer-versions choice: ${transition.name}`, async () => {
+      getWorkspaceModelAccessPolicy.mockImplementation(async () => ({ ...transition.policy }));
+      getWorkspaceModelCatalog.mockImplementation(async () => ({ models: newerCatalog }));
+      const view = await render(<ModelAccessPolicySection workspaceId="workspace-a" canManage />);
+      try {
+        const button = (text: string) =>
+          [...view.container.querySelectorAll("button")].find(
+            (candidate) => candidate.textContent?.trim() === text,
+          );
+        /** The switch or checkbox in the row that names this label. */
+        const control = (label: string) => {
+          const box = view.container.querySelector<HTMLInputElement>(
+            `input[aria-label="${label}"]`,
+          );
+          if (box) return box;
+          return (
+            [...view.container.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].find(
+              (candidate) => {
+                let row: HTMLElement | null = candidate.parentElement;
+                while (row && row.querySelectorAll('button[role="switch"]').length === 1) {
+                  if (row.textContent?.includes(label)) return true;
+                  row = row.parentElement;
+                }
+                return false;
+              },
+            ) ?? null
+          );
+        };
+        const form = {
+          click: async (text: string) => {
+            const target = button(text);
+            expect(target).toBeDefined();
+            await act(async () => target!.click());
+          },
+          toggle: async (label: string) => {
+            const target = control(label);
+            expect(target).not.toBeNull();
+            await act(async () => target!.click());
+          },
+          reload: async () => {
+            await act(async () => {
+              await invalidateSharedQueries(context.client, [
+                "model-settings",
+                "workspace-access-policy",
+                "workspace-a",
+              ]);
+              await flush();
+            });
+          },
+        };
+        for (const step of transition.steps) await step(form);
+        const newerSwitch = control("Include newer versions");
+        if (transition.switchChecked === null) {
+          expect(newerSwitch).toBeNull();
+        } else {
+          expect(newerSwitch).not.toBeNull();
+          expect(newerSwitch!.getAttribute("aria-checked")).toBe(String(transition.switchChecked));
+        }
+        await act(async () => {
+          button("Save")!.click();
+          await flush();
+        });
+        expect(updateWorkspaceModelAccessPolicy).toHaveBeenCalledTimes(1);
+        expect(updateWorkspaceModelAccessPolicy.mock.calls[0]![1].includeNewerModels).toBe(
+          transition.saves,
+        );
+      } finally {
+        await view.cleanup();
+      }
+    });
+  }
 });
