@@ -329,12 +329,7 @@ impl<S: Store> Service<S> {
         }
         tracing::info!(image = %name, "a create waits for its image's first build");
         let demand = self.demand(config, compute_fleet::Prefer::Any);
-        let memory = demand.memory_on(self.settings.scale_huge_pages);
-        let can_grow = self
-            .settings
-            .capacity_group
-            .as_ref()
-            .is_some_and(|(_, size)| memory <= *size);
+        let can_grow = self.capacity_for(&demand).is_some();
         if self.settings.capacity_wait.is_some() && !can_grow && !self.view.fits_memory(&demand) {
             return Err(Failure::NoCapacity);
         }

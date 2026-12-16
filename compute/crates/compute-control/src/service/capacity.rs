@@ -15,10 +15,28 @@ struct Recent {
 }
 
 impl<S: Store> Service<S> {
+    /// Only the configured new VM shape can justify buying capacity. Check
+    /// locally: waiting for a fixed owner must not depend on a cloud API.
+    pub(super) fn capacity_for(
+        &self,
+        demand: &Demand,
+    ) -> Option<(&dyn crate::group::HostGroup, CapacityNeed)> {
+        let (group, host_mib) = self.settings.capacity_group.as_ref()?;
+        let memory_mib = demand.memory_on(self.settings.scale_huge_pages).max(1);
+        (memory_mib <= *host_mib).then_some((
+            group.as_ref(),
+            CapacityNeed {
+                base: 0,
+                host_mib: *host_mib,
+                memory_mib,
+            },
+        ))
+    }
+
     /// False means another group member cannot help. A wake can still
     /// wait for its owner or a larger fixed host; a new create can fail fast.
     pub(super) async fn signal_capacity(&self, id: Id, demand: &Demand) -> Result<bool, Failure> {
-        let Some((group, memory)) = &self.settings.capacity_group else {
+        let Some((group, mut need)) = self.capacity_for(demand) else {
             return Ok(false);
         };
         let prefix = self
@@ -33,14 +51,7 @@ impl<S: Store> Service<S> {
                     })
             })
             .await?;
-        // Ordinary placement, including larger fixed hosts, was tried
-        // first. Never buy additional VMs of a shape that cannot fit.
-        let Some(need) =
-            self.view
-                .capacity_need(prefix, *memory, self.settings.scale_huge_pages, demand)
-        else {
-            return Ok(false);
-        };
+        need.base = self.view.capacity_base(prefix);
         {
             let mut recent = self.signalled.0.lock().unwrap();
             if recent.swept.is_none_or(|t| t.elapsed().as_secs() >= 30) {

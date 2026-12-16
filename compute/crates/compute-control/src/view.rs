@@ -734,19 +734,7 @@ impl View {
             .any(|h| h.state == HostState::Live && h.target.name.starts_with(prefix))
     }
 
-    pub(crate) fn capacity_need(
-        &self,
-        prefix: &str,
-        memory: u64,
-        huge_pages: bool,
-        demand: &Demand,
-    ) -> Option<crate::store::CapacityNeed> {
-        // Existing machines may have a different size or profile. Their
-        // placement eligibility says nothing about the next VM we can buy.
-        let required = demand.memory_on(huge_pages).max(1);
-        if required > memory {
-            return None;
-        }
+    pub(crate) fn capacity_base(&self, prefix: &str) -> u32 {
         let view = self.read();
         let mut live = 0u32;
         let mut building = 0u32;
@@ -761,11 +749,7 @@ impl View {
                 );
             }
         }
-        Some(crate::store::CapacityNeed {
-            base: live.saturating_sub(building),
-            host_mib: memory,
-            memory_mib: required,
-        })
+        live.saturating_sub(building)
     }
 
     /// The hosts whose names `member` accepts and that the service counts
@@ -954,7 +938,6 @@ mod tests {
         bare.capacity.memory_free_mib = 2048;
         view.apply_all(&[nested, bare.clone()]);
         assert!(!view.fits_memory(&guest));
-        assert!(view.capacity_need("host-", 8192, true, &guest).is_none());
         assert_eq!(
             view.place(&guest, &[], &HashSet::new()),
             Err(Unplaced::NoRoom)
@@ -968,10 +951,8 @@ mod tests {
             view.place(&guest, &[], &HashSet::new()).unwrap().host,
             HostId(2)
         );
-        assert!(view.capacity_need("host-", 8192, true, &guest).is_none());
-        let need = view.capacity_need("host-", 8192, false, &guest).unwrap();
-        assert_eq!((need.host_mib, need.memory_mib), (8192, 4096));
-        assert!(view.capacity_need("other-", 8192, true, &guest).is_none());
+        assert_eq!(view.capacity_base("host-"), 2);
+        assert_eq!(view.capacity_base("other-"), 0);
     }
 
     #[test]

@@ -36,6 +36,7 @@ const BOOT_WITHIN: Duration = Duration::from_secs(3);
 #[derive(Default)]
 struct Compute {
     target_size: AtomicU32,
+    fail_describe: AtomicBool,
     /// Instances by name, with their status.
     instances: Mutex<HashMap<String, String>>,
     /// What the group itself is doing to an instance, by name; `NONE` for
@@ -93,7 +94,10 @@ async fn token() -> Json<Value> {
     Json(json!({ "access_token": "token", "expires_in": 3600 }))
 }
 
-async fn describe(State(compute): State<Arc<Compute>>) -> Json<Value> {
+async fn describe(State(compute): State<Arc<Compute>>) -> Result<Json<Value>, StatusCode> {
+    if compute.fail_describe.load(Ordering::SeqCst) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let mut group = json!({
         "targetSize": compute.target_size.load(Ordering::SeqCst),
         "baseInstanceName": "hosts",
@@ -101,7 +105,7 @@ async fn describe(State(compute): State<Arc<Compute>>) -> Json<Value> {
     if let Some(template) = compute.template.lock().unwrap().clone() {
         group["instanceTemplate"] = template.into();
     }
-    Json(group)
+    Ok(Json(group))
 }
 
 async fn group_action(
@@ -607,6 +611,9 @@ async fn oversized_wake_waits_for_fixed_owner_or_archive_destination() {
             owner.behave(super::room::refuse_wakes);
             (owner, "wake")
         };
+        // The only viable host is fixed. Even the first wake on this
+        // replica must not require the provider to answer describe().
+        compute.fail_describe.store(true, Ordering::SeqCst);
         let path = format!("/v1/sandboxes/{sandbox}/wake");
         let release = async {
             until(Duration::from_secs(5), "fixed host asked", async || {
