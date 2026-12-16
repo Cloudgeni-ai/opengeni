@@ -1492,6 +1492,17 @@ so check it before navigating. Opengeni object links (`artifact:`, `sandbox:`,
 way, such as a chip for a meeting, or return `undefined` for any link with a
 `target` to keep Opengeni's drawing.
 
+A card you draw (from `renderLink`, a tool renderer or your own message part)
+can start a turn itself: `useConversationSend()` from `@opengeni/react/session`
+(also exported by `@opengeni/react/session-ui`) returns
+`send(text, { modelContext })`, or `undefined` while the chat can't take a
+message. The `modelContext` goes with that one message only and is frozen into
+it, so a retry sends the same bytes; the person's draft and your `sendExtras`
+stay as they are. `SessionConversation` and React Native's
+`NativeSessionScreen` provide it; a custom `MessageTimeline` wraps itself in
+`ConversationSendProvider`. See
+[Send from your own components](../docs-site/integrate/conversation-ui.mdx#send-from-your-own-components).
+
 A non-React frontend applies the same rule with `parseOpenGeniLink(href)` from
 `@opengeni/sdk`, which classifies an agent href into `file`, `sandbox-file`,
 `editable-artifact`, or `site` (or `null` for an ordinary link). Download a file

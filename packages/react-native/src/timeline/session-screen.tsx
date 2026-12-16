@@ -8,6 +8,7 @@ import {
   sessionAdmissionCopy,
   sessionAdmissionMachineAccessCopy,
   timelineLivePause,
+  ConversationSendProvider,
   useSessionStart,
   useSessionStartupTimeline,
   type PendingPrompt,
@@ -242,31 +243,38 @@ export function NativeSessionScreen({
         // Like the web: a cancelled or archived chat can't take another message.
         readOnly={status === "cancelled" || controller.archived}
       >
-        <NativeTimelineMessagesProvider messages={timelineMessages}>
-          <SessionScreenBoundary sessionId={controller.sessionId}>
-            <SessionScreenBody
-              controller={controller}
-              composer={composerSlots}
-              trailing={trailing}
-              topBar={topBar}
-              bottomInset={bottomInset}
-              keyboardBottomOffset={keyboardBottomOffset}
-              feedback={feedback}
-              humanInputMessages={humanInputMessages}
-              approvalMessages={approvalMessages}
-              loadReview={loadReview}
-              showArgumentsWhileLoading={showArgumentsWhileLoading}
-              allowApproveAll={allowApproveAll}
-              client={client}
-              inChatConnect={inChatConnect}
-              models={models}
-              agentSignals={agentSignals}
-              renderComposer={renderComposer}
-              renderMessageActions={hostMessageActions}
-              {...timelineProps}
-            />
-          </SessionScreenBoundary>
-        </NativeTimelineMessagesProvider>
+        <ConversationSendProvider
+          // Host components in the timeline send through the same Send.
+          send={
+            status === "cancelled" || controller.archived ? undefined : controller.composer.send
+          }
+        >
+          <NativeTimelineMessagesProvider messages={timelineMessages}>
+            <SessionScreenBoundary sessionId={controller.sessionId}>
+              <SessionScreenBody
+                controller={controller}
+                composer={composerSlots}
+                trailing={trailing}
+                topBar={topBar}
+                bottomInset={bottomInset}
+                keyboardBottomOffset={keyboardBottomOffset}
+                feedback={feedback}
+                humanInputMessages={humanInputMessages}
+                approvalMessages={approvalMessages}
+                loadReview={loadReview}
+                showArgumentsWhileLoading={showArgumentsWhileLoading}
+                allowApproveAll={allowApproveAll}
+                client={client}
+                inChatConnect={inChatConnect}
+                models={models}
+                agentSignals={agentSignals}
+                renderComposer={renderComposer}
+                renderMessageActions={hostMessageActions}
+                {...timelineProps}
+              />
+            </SessionScreenBoundary>
+          </NativeTimelineMessagesProvider>
+        </ConversationSendProvider>
       </InteractiveAnswerProvider>
     </SingleSendWording>
   );

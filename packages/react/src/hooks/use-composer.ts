@@ -52,6 +52,29 @@ export type ComposerSendExtras = Omit<
   "text" | "clientEventId" | "annotations" | "model" | "reasoningEffort" | "latencyMode"
 >;
 
+/**
+ * Options for one Send. They apply to that message only and are frozen into
+ * it like the composer's extras: a retry sends the same bytes, and they never
+ * change the box, the host's `sendExtras` or any later message.
+ */
+export type ComposerSendOptions = {
+  /**
+   * Hidden context for the model with this message only, such as the rows a
+   * person picked in a card. Replaces `sendExtras.modelContext` for this Send.
+   */
+  modelContext?: string | undefined;
+};
+
+/** The host's extras for one Send, with that Send's own options applied. */
+function extrasForSend(
+  extras: ComposerSendExtras,
+  sendOptions: ComposerSendOptions | undefined,
+): ComposerSendExtras {
+  return sendOptions?.modelContext === undefined
+    ? extras
+    : { ...extras, modelContext: sendOptions.modelContext };
+}
+
 /** Unsent local content handed off from a new-conversation composer. */
 export type InitialComposerDraft = {
   text: string;
@@ -804,11 +827,12 @@ export type ComposerState = {
   hasDraftContent: () => boolean;
   /**
    * The ordinary Send. While the agent is working it follows `busySend`:
-   * queue behind the current turn (default) or Steer.
+   * queue behind the current turn (default) or Steer. `options` apply to this
+   * message only (see {@link ComposerSendOptions}).
    */
-  send: (text?: string) => Promise<boolean>;
+  send: (text?: string, options?: ComposerSendOptions) => Promise<boolean>;
   /** Append the draft behind prompts already visible in the queue, whatever `busySend` says. */
-  sendToQueue?: ((text?: string) => Promise<boolean>) | undefined;
+  sendToQueue?: ((text?: string, options?: ComposerSendOptions) => Promise<boolean>) | undefined;
   /** What an ordinary Send does while the agent is working. */
   busySend?: ComposerBusySend | undefined;
   /**
@@ -833,7 +857,7 @@ export type ComposerState = {
    */
   working?: boolean | undefined;
   /** Send the draft the other way: Steer when Send queues, queue when Send steers. */
-  sendAlternate?: ((text?: string) => Promise<boolean>) | undefined;
+  sendAlternate?: ((text?: string, options?: ComposerSendOptions) => Promise<boolean>) | undefined;
   /** Locally acknowledged ordinary sends awaiting durable timeline reconciliation. */
   optimisticMessages?: ComposerOptimisticMessage[] | undefined;
   retryOptimisticMessage?: ((clientEventId: string) => void) | undefined;
@@ -841,7 +865,7 @@ export type ComposerState = {
   restoreOptimisticMessage?: ((clientEventId: string) => void) | undefined;
   removeOptimisticMessage?: ((clientEventId: string) => void) | undefined;
   /** Supersede current direction with the draft. */
-  steer: (text?: string) => Promise<boolean>;
+  steer: (text?: string, options?: ComposerSendOptions) => Promise<boolean>;
   /** Optimistic-to-durable projection for a Steer that has not started yet. */
   steering?: ComposerSteeringState | null | undefined;
   /** Immediate mutation-receipt projection while physical cancellation settles. */
@@ -3384,6 +3408,7 @@ export function useComposer(
       delivery: "send" | "steer",
       explicit?: string,
       steerOrSend = false,
+      sendOptions?: ComposerSendOptions,
     ): Promise<boolean> => {
       const ownedTargetKey = targetKey;
       const ownedGeneration = targetGeneration.current;
@@ -3407,7 +3432,10 @@ export function useComposer(
       );
       // Resolve the extras once: a file-only message (empty text + ≥1 ready
       // resource) is legitimate, so we must not bail on empty text alone.
-      const extras = pending ? {} : resolveSendExtras(sendExtrasRef.current);
+      // A retained uncertain operation keeps the input it was frozen with.
+      const extras = pending
+        ? {}
+        : extrasForSend(resolveSendExtras(sendExtrasRef.current), sendOptions);
       const hasResources = resourcesAtSend.length > 0 || (extras.resources?.length ?? 0) > 0;
       if (
         (!pending && (!annotationsComplete || (!hasText && !hasResources && !hasAnnotations))) ||
@@ -4034,7 +4062,11 @@ export function useComposer(
   );
 
   const sendToQueue = useCallback(
-    async (explicit?: string, steerOrSend = false): Promise<boolean> => {
+    async (
+      explicit?: string,
+      steerOrSend = false,
+      sendOptions?: ComposerSendOptions,
+    ): Promise<boolean> => {
       if (pendingOperationRef.current?.delivery === "send") {
         return await dispatch("send", explicit);
       }
@@ -4046,7 +4078,7 @@ export function useComposer(
       const annotationsComplete = annotationsAtSend.every(
         (annotation) => annotation.note.trim().length > 0,
       );
-      const extras = resolveSendExtras(sendExtrasRef.current);
+      const extras = extrasForSend(resolveSendExtras(sendExtrasRef.current), sendOptions);
       const resources = mergeResources(restoredResourcesRef.current, extras.resources ?? []);
       if (
         !sessionId ||
@@ -4138,7 +4170,11 @@ export function useComposer(
       t,
     ],
   );
-  const steer = useCallback(async (text?: string) => await dispatch("steer", text), [dispatch]);
+  const steer = useCallback(
+    async (text?: string, sendOptions?: ComposerSendOptions) =>
+      await dispatch("steer", text, false, sendOptions),
+    [dispatch],
+  );
   // Send takes its busy path while a turn runs or prompts wait, except in a
   // paused workstream, where it keeps ordinary queueing so a Send never
   // resumes it implicitly.
@@ -4148,7 +4184,7 @@ export function useComposer(
     [],
   );
   const send = useCallback(
-    async (explicit?: string): Promise<boolean> => {
+    async (explicit?: string, sendOptions?: ComposerSendOptions): Promise<boolean> => {
       // A retained uncertain Send keeps its own delivery; only fresh input
       // follows the busy-send preference. Under `steer` the server makes the
       // real choice (`steer_or_send`), atomically with the turn state: this
@@ -4159,15 +4195,22 @@ export function useComposer(
         pendingOperationRef.current?.delivery !== "send" &&
         takesBusyPath()
       ) {
-        return await dispatch("steer", explicit, true);
+        return await dispatch("steer", explicit, true, sendOptions);
       }
-      return await sendToQueue(explicit, busySendRef.current === "steer");
+      return await sendToQueue(explicit, busySendRef.current === "steer", sendOptions);
     },
     [dispatch, sendToQueue, takesBusyPath],
   );
+  const queueSend = useCallback(
+    async (explicit?: string, sendOptions?: ComposerSendOptions): Promise<boolean> =>
+      await sendToQueue(explicit, false, sendOptions),
+    [sendToQueue],
+  );
   const sendAlternate = useCallback(
-    async (explicit?: string): Promise<boolean> =>
-      busySendRef.current === "steer" ? await sendToQueue(explicit) : await steer(explicit),
+    async (explicit?: string, sendOptions?: ComposerSendOptions): Promise<boolean> =>
+      busySendRef.current === "steer"
+        ? await sendToQueue(explicit, false, sendOptions)
+        : await steer(explicit, sendOptions),
     [sendToQueue, steer],
   );
   const alternateSend: ComposerBusySend | null =
@@ -4886,7 +4929,7 @@ export function useComposer(
     requestAnnotationReview,
     hasDraftContent,
     send,
-    sendToQueue,
+    sendToQueue: queueSend,
     busySend,
     singleSend,
     alternateSend: identityMatches ? alternateSend : null,
