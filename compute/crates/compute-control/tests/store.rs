@@ -2005,6 +2005,9 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     let (host, _) = registered(&stores[0], &register(&name(), random(), Vec::new())).await;
     let row = sandbox(host);
     assert_eq!(stores[0].insert(&row).await.unwrap(), Write::Done);
+    stores[0].request_capacity(2).await.unwrap();
+    stores[1].request_capacity(1).await.unwrap();
+    assert_eq!(stores[2].capacity_floor().await.unwrap(), 2);
     drop(stores);
     let again = PostgresStore::connect(&scoped, None, 2).await.unwrap();
     assert_eq!(again.sandbox(row.id).await.unwrap(), Some(row));
@@ -2013,7 +2016,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 13);
+    assert_eq!(version, 14);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))

@@ -182,7 +182,7 @@ resource "azurerm_storage_blob" "stack_env" {
   name                 = "stack/opengeni-vm.env"
   storage_container_id = azurerm_storage_container.config.id
   type                 = "Block"
-  source_content = templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
+  source_content = join("", [local.scaling_env, templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
     archive           = local.archive
     domain            = local.domain
     stack_ip          = local.stack_ip
@@ -210,7 +210,7 @@ resource "azurerm_storage_blob" "stack_env" {
     microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
     microsoft_secret      = var.microsoft_sign_in == null ? "" : azurerm_key_vault_secret.microsoft[0].name
     microsoft_version     = var.microsoft_sign_in == null ? "" : azurerm_key_vault_secret.microsoft[0].value_wo_version
-  })
+  })])
 }
 
 resource "azurerm_storage_blob" "opengeni_vm_script" {
@@ -290,7 +290,7 @@ resource "azurerm_linux_virtual_machine" "stack" {
       error_message = "The Opengeni VM needs opengeni_ref and every image (opengeni_tag, compute_control_tag, sandbox, desktop)."
     }
     precondition {
-      condition     = var.opengeni_vm_runs_sandboxes || var.host_count > 0
+      condition     = var.opengeni_vm_runs_sandboxes || var.host_count > 0 || var.host_scaling != null
       error_message = "Sandboxes need somewhere to run: set host_count to at least 1, or opengeni_vm_runs_sandboxes = true for one machine."
     }
   }

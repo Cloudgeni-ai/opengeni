@@ -130,6 +130,31 @@ pub enum ScaleDecision {
 }
 
 impl ScalePolicy {
+    /// Concurrent misses ask for one more usable host than they saw, not
+    /// one VM each. Booting capacity satisfies this floor. A zero floor
+    /// with nothing awake has no spare target; the normal timed drain
+    /// still checks ownership, holds and archives before removal.
+    #[must_use]
+    pub fn with_demand(&self, view: &GroupView, requested: u32) -> ScaleDecision {
+        let floor = self.min_hosts.max(requested).min(self.max_hosts);
+        if floor == 0 && view.free_memory_mib >= view.memory_mib {
+            return if view.hosts > 0 && view.booting == 0 && view.stalled == 0 {
+                ScaleDecision::Shrink
+            } else {
+                ScaleDecision::Hold
+            };
+        }
+        let mut policy = Self {
+            min_hosts: floor,
+            ..*self
+        };
+        if self.min_hosts == 0 {
+            policy.spare_largest = 0;
+            policy.spare_per_mille = 0;
+        }
+        policy.decide(view)
+    }
+
     /// The spare memory in MiB `view` should keep: its share of the
     /// group's, and at least what the rooms for the largest sandboxes
     /// take.
@@ -358,6 +383,31 @@ mod tests {
         max_hosts: 50,
         shrink_to_target: false,
     };
+
+    #[test]
+    fn zero_suppresses_spare_until_demand_and_counts_boots_once() {
+        let policy = ScalePolicy {
+            min_hosts: 0,
+            max_hosts: 2,
+            ..POLICY
+        };
+        assert_eq!(policy.with_demand(&view(0, 0), 0), ScaleDecision::Hold);
+        assert_eq!(policy.with_demand(&view(1, 100), 0), ScaleDecision::Shrink);
+        assert_eq!(policy.with_demand(&view(1, 99), 0), ScaleDecision::Hold);
+        assert_eq!(
+            policy.with_demand(&view(0, 0), 1),
+            ScaleDecision::Grow { to: 1 }
+        );
+        let booting = GroupView {
+            booting: 1,
+            ..view(0, 0)
+        };
+        assert_eq!(policy.with_demand(&booting, 1), ScaleDecision::Hold);
+        assert_eq!(
+            policy.with_demand(&view(1, 100), u32::MAX),
+            ScaleDecision::Grow { to: 2 }
+        );
+    }
 
     /// Hosts of 30 guaranteed processors each, all of them free, so memory
     /// decides.

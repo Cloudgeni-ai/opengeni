@@ -652,6 +652,27 @@ describe("computeControl", () => {
     );
   });
 
+  test.each(["azure", "aws", "gcp"])("%s shares the cold fleet policy", async (cloud) => {
+    const workingHours = "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1";
+    const manifests = await render({
+      ...enabled,
+      computeControl: {
+        ...enabled.computeControl,
+        [`${cloud}Group`]: "group",
+        scaling: { hostMemoryMib: 8000, min: 0, max: 2, spareLargest: 0, workingHours },
+      },
+    });
+    const args = find(manifests, "Deployment", "cc-opengeni-compute-control").spec.template.spec
+      .containers[0].args;
+    expect(args).toContain(`--${cloud}-group=group`);
+    expect(args).toContain("--scale-min=0");
+    expect(args).toContain("--scale-spare-largest=0");
+    expect(args).toContain(`--scale-working-hours=${workingHours}`);
+    expect(
+      manifests.some((m) => m.data?.OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS === "900000"),
+    ).toBe(true);
+  });
+
   test("grows a GCP group only knowing what a new host offers", async () => {
     const group = "projects/p/zones/z/instanceGroupManagers/hosts";
     const unsized = await helmTemplate({

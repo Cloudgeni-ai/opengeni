@@ -337,6 +337,7 @@ async fn fleet_full(
     setup(&compute);
     let api = serve(Arc::clone(&compute)).await;
     let scaling = Scaling {
+        working_hours: None,
         group: Arc::new(GcpGroup::new(GROUP, &api, Credentials::Metadata(api.clone())).unwrap()),
         policy: ScalePolicy {
             spare_per_mille: 200,
@@ -374,6 +375,59 @@ async fn counted(fleet: &Fleet, host: &FakeHost) -> bool {
 /// of the leader's looks.
 fn past_lapse(fleet: &Fleet) -> Duration {
     fleet.terms.term + fleet.terms.margin + Duration::from_secs(1)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_public_creates_at_zero_wait_for_one_boot() {
+    let compute = Arc::new(Compute::default());
+    let api = serve(compute.clone()).await;
+    let scaling = Scaling {
+        working_hours: None,
+        group: Arc::new(GcpGroup::new(GROUP, &api, Credentials::Metadata(api.clone())).unwrap()),
+        policy: ScalePolicy {
+            spare_per_mille: 200,
+            spare_largest: 2,
+            largest_mib: 4096,
+            largest_cpu_millis: 2000,
+            host_memory_mib: 65536,
+            min_hosts: 0,
+            max_hosts: 3,
+            shrink_to_target: true,
+        },
+        every: Duration::from_millis(100),
+        boot_within: BOOT_WITHIN,
+        shrinking: None,
+    };
+    let fleet = Fleet::start_with(Some(scaling), |settings| {
+        settings.capacity_wait = Some(Duration::from_secs(12));
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 0);
+    let register = async {
+        until(
+            Duration::from_secs(5),
+            "a create wakes the empty group",
+            async || compute.target_size.load(Ordering::SeqCst) == 1,
+        )
+        .await;
+        compute
+            .instances
+            .lock()
+            .unwrap()
+            .insert("hosts-cold".into(), "RUNNING".into());
+        fleet.host("hosts-cold").await
+    };
+    let (a, b, _host) = tokio::join!(fleet.create(json!({})), fleet.create(json!({})), register);
+    assert_ne!(a, b);
+    assert_eq!(
+        compute
+            .asked()
+            .iter()
+            .filter(|s| s.starts_with("resize"))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

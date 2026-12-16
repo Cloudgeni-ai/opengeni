@@ -157,7 +157,7 @@ impl<S: Store> Service<S> {
                     waited_on = Failure::NoCapacity.to_string();
                 }
                 self.full_owner(&row, host, &mut passed, &mut waited_on, deadline)
-                    .await;
+                    .await?;
                 continue;
             }
             let answered = match self
@@ -210,7 +210,7 @@ impl<S: Store> Service<S> {
                     self.view.refused(host, full);
                     waited_on = host_failure(&answered).to_string();
                     self.full_owner(&row, host, &mut passed, &mut waited_on, deadline)
-                        .await;
+                        .await?;
                 }
                 Some(
                     ErrorCode::NotFound
@@ -242,15 +242,37 @@ impl<S: Store> Service<S> {
         passed: &mut Passed,
         waited_on: &mut String,
         deadline: Instant,
-    ) {
+    ) -> Result<(), Failure> {
+        // Do not spend the one handoff attempt before a new member arrives.
+        if self.settings.capacity_wait.is_some()
+            && !passed.asked.contains(&(host, row.ownership.epoch))
+        {
+            let mut elsewhere = passed.avoid.clone();
+            elsewhere.insert(host);
+            if !self
+                .view
+                .has_room_now(&self.placing(row), &row.spec.config.reach, &elsewhere)
+            {
+                self.signal_capacity().await?;
+                self.wait_for_room(
+                    &self.placing(row),
+                    &row.spec.config.reach,
+                    &elsewhere,
+                    deadline,
+                )
+                .await;
+                return Ok(());
+            }
+        }
         if passed.asked.insert((host, row.ownership.epoch))
             && self.hand_on(row, host, &mut passed.avoid, waited_on).await
         {
-            return;
+            return Ok(());
         }
         let full = Refused::Wake(row.id);
         self.wait_while(deadline, || self.view.refuses(host, &full))
             .await;
+        Ok(())
     }
 
     /// Has `host`, the owner of `row`'s sandbox, which refused a wake of it
@@ -434,6 +456,7 @@ impl<S: Store> Service<S> {
         match self.adopt(row, None, exclude).await {
             Ok(()) => Ok(true),
             Err(Failure::NoCapacity) => {
+                self.signal_capacity().await?;
                 *waited_on = Failure::NoCapacity.to_string();
                 Ok(false)
             }

@@ -133,6 +133,8 @@ fn unplaced(unplaced: Unplaced) -> Failure {
 /// How the service runs.
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// Placement may have to wait for a new VM in an elastic fleet.
+    pub capacity_wait: Option<Duration>,
     /// The lease terms hosts are told.
     pub terms: LeaseTerms,
     /// Disk in MiB each sandbox is booked for where it is placed, or the
@@ -220,6 +222,7 @@ impl Default for Settings {
             terms: LeaseTerms::RECOMMENDED,
             disk_mib: 1024,
             wake_within: Duration::from_secs(60),
+            capacity_wait: None,
             build_within: Duration::from_secs(90),
             image: "base".into(),
             sleep: DEFAULT_SLEEP,
@@ -248,6 +251,9 @@ pub struct Service<S> {
     hosts: Hosts,
     archive: Option<ChunkStore>,
     settings: Settings,
+    /// One short-lived capacity signal per replica and observed floor,
+    /// even when many creates and wakes retry at the same time.
+    signalled: tokio::sync::Mutex<Option<(u32, tokio::time::Instant)>>,
     /// Whose turn it is to place each sandbox nobody owns, on this
     /// replica ([`Service::turn`]).
     turns: std::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
@@ -303,6 +309,7 @@ impl<S: Store> Service<S> {
             hosts,
             archive,
             settings,
+            signalled: tokio::sync::Mutex::default(),
             turns: std::sync::Mutex::new(HashMap::new()),
             refused_adopts: std::sync::Mutex::new(HashMap::new()),
         }
@@ -378,8 +385,59 @@ impl<S: Store> Service<S> {
         reach: &[String],
         exclude: &HashSet<HostId>,
     ) -> Result<Target, Failure> {
-        let placement = self.view.place(demand, reach, exclude).map_err(unplaced)?;
+        let placement = self.view.place(demand, reach, exclude).map_err(|why| {
+            if matches!(why, Unplaced::Unoffered(_))
+                && self.settings.capacity_wait.is_some()
+                && self.view.live_count() == 0
+            {
+                Failure::NoCapacity
+            } else {
+                unplaced(why)
+            }
+        })?;
         self.view.target(placement.host).ok_or(Failure::NoCapacity)
+    }
+
+    async fn place_create(
+        &self,
+        demand: &Demand,
+        row: &SandboxRow,
+        exclude: &HashSet<HostId>,
+        until: Option<tokio::time::Instant>,
+        refused: Option<&Answered>,
+    ) -> Result<Target, Failure> {
+        // A placement race on a newly booted host can leave a caller
+        // with only outright refusals. Keep its request and epoch; other
+        // failures are not evidence that more capacity could help.
+        let wait = refused.is_none_or(|r| r.code() == Some(ErrorCode::HostFull));
+        loop {
+            match self.place(demand, &row.spec.config.reach, exclude) {
+                Err(Failure::NoCapacity)
+                    if wait && until.is_some_and(|end| tokio::time::Instant::now() < end) =>
+                {
+                    self.signal_capacity().await?;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    async fn signal_capacity(&self) -> Result<(), Failure> {
+        self.signal_floor(self.view.live_count().saturating_add(1))
+            .await
+    }
+
+    async fn signal_floor(&self, floor: u32) -> Result<(), Failure> {
+        if self.settings.capacity_wait.is_none() {
+            return Ok(());
+        }
+        let mut last = self.signalled.lock().await;
+        if last.is_none_or(|(asked, at)| asked < floor || at.elapsed() >= Duration::from_secs(10)) {
+            self.store.request_capacity(floor).await?;
+            *last = Some((floor, tokio::time::Instant::now()));
+        }
+        Ok(())
     }
 
     /// Whether object storage holds an archive of `id`.
@@ -517,11 +575,18 @@ impl<S: Store> Service<S> {
         let mut exclude = HashSet::new();
         let mut inserted = false;
         // The last refusal of a host that holds nothing of it.
-        let mut refused = None;
+        let mut refused: Option<Answered> = None;
+        let until = self
+            .settings
+            .capacity_wait
+            .map(|wait| tokio::time::Instant::now() + wait);
         // Every host placement can find is tried once: one that refuses
         // holds nothing of it, and refuses before making anything.
         loop {
-            let target = match self.place(&demand, &row.spec.config.reach, &exclude) {
+            let target = match self
+                .place_create(&demand, &row, &exclude, until, refused.as_ref())
+                .await
+            {
                 Ok(target) => target,
                 Err(failure) => {
                     self.forget_if_refused(&row, refused.as_ref()).await?;

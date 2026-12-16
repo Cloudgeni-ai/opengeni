@@ -22,7 +22,17 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_11,
     MIGRATION_12,
     MIGRATION_13,
+    MIGRATION_14,
 ];
+
+// One row per requested fleet size, not per request. No user data or
+// durable job: a cancelled caller simply stops renewing its signal.
+const MIGRATION_14: &str = "
+create table if not exists compute_capacity_requests (
+    floor bigint primary key,
+    expires timestamptz not null
+);
+";
 
 /// Version 1: the tables, made if missing.
 const MIGRATION_1: &str = "

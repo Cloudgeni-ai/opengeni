@@ -323,6 +323,29 @@ impl<S: Store> Service<S> {
             return Ok(self.settings.image_named(name));
         }
         tracing::info!(image = %name, "a create waits for its image's first build");
+        if let Some(wait) = self.settings.capacity_wait {
+            // The first build itself needs a host. Do not wake an idle
+            // group just because a deployment declared image sources.
+            let end = tokio::time::Instant::now() + wait + self.settings.build_within;
+            while tokio::time::Instant::now() < end {
+                self.signal_floor(1).await?;
+                let left = end.saturating_duration_since(tokio::time::Instant::now());
+                if let Some(image) = self
+                    .settings
+                    .images
+                    .built(name, left.min(std::time::Duration::from_secs(10)))
+                    .await
+                {
+                    return Ok(Some(image));
+                }
+                if !self.settings.images.building(name) {
+                    break;
+                }
+            }
+            return Err(Failure::Unavailable(format!(
+                "the image {name} is still being built for this release"
+            )));
+        }
         match self
             .settings
             .images

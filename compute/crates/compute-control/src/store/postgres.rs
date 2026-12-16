@@ -27,6 +27,7 @@ use super::{
 mod connect;
 mod drains;
 mod images;
+mod leadership;
 mod lifecycles;
 mod lost;
 mod pointers;
@@ -724,16 +725,15 @@ impl Store for PostgresStore {
     }
 
     async fn try_lead(&self) -> Result<Option<PostgresLead>> {
-        let client = self.client().await?;
-        let taken: bool = client
-            .query_one("select pg_try_advisory_lock($1)", &[&LEADER_LOCK])
-            .await
-            .map_err(database)?
-            .get(0);
-        // Taken out of the pool either way: a pooled connection must never
-        // carry the lock to a request.
-        let client = deadpool_postgres::Object::take(client);
-        Ok(taken.then_some(PostgresLead(client)))
+        self.try_lead_now().await
+    }
+
+    async fn request_capacity(&self, floor: u32) -> Result<()> {
+        self.request_capacity_now(floor).await
+    }
+
+    async fn capacity_floor(&self) -> Result<u32> {
+        self.capacity_floor_now().await
     }
 
     async fn leads(&self, lead: &mut PostgresLead) -> bool {

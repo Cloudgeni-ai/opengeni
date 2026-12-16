@@ -1981,9 +1981,12 @@ computeControl:
   # Terraform module's host_group output). Empty: hosts are added and
   # removed by hand, and a lost host is fenced only by its own guard.
   gcpGroup: ""
-  # How the service grows gcpGroup. hostMemoryMib, the memory a new host
+  # Alternatively, one Uniform VMSS resource ID, or REGION/ASG.
+  azureGroup: ""
+  awsGroup: ""
+  # How the service grows its group. hostMemoryMib, the memory a new host
   # offers sandboxes (the Terraform module's host_memory_mib output), is
-  # required with gcpGroup; min and max bound the group's size. Other
+  # required with any group; min and max bound the group's size.
   # shrinkAfterSeconds is how long the group must have more spare than it
   # needs, and since it last grew or lost a host, before the leader drains
   # a host to remove it (--scale-shrink-after-s; 0 never shrinks it). Unset,
@@ -1995,7 +1998,7 @@ computeControl:
   # only with a whole host's worth beyond that, which two hosts no larger
   # than a new one never have while any spare is kept (min: 2 keeps two
   # hosts whatever their sizes).
-  # rotateAfterSeconds is how long a host may run before the leader replaces
+  # GCP only: rotateAfterSeconds is how long a host may run before the leader replaces
   # it with a new one from the group's template, one at a time
   # (--scale-rotate-after-s; unset or 0 never). Other --scale-* flags go in
   # extraArgs.
@@ -2003,6 +2006,12 @@ computeControl:
     hostMemoryMib: 0
     min: 1
     max: 10
+    # Local time, weekdays when the window starts, start-end and minimum.
+    # Example: "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
+    workingHours: ""
+    sparePerMille: null
+    spareLargest: null
+    bootWithinSeconds: null
     shrinkAfterSeconds: null
     shrinkToTarget: false
     rotateAfterSeconds: null

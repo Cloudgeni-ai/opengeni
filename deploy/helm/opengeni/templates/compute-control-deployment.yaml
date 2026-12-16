@@ -167,10 +167,29 @@ spec:
             {{- end }}
             - --image-source={{ $name }}={{ $source }}
             {{- end }}
-            {{- if $cc.gcpGroup }}
-            - --gcp-group={{ $cc.gcpGroup }}
+            {{- $groups := compact (list $cc.gcpGroup $cc.azureGroup $cc.awsGroup) }}
+            {{- if gt (len $groups) 1 }}
+            {{- fail "choose one computeControl group: gcpGroup, azureGroup or awsGroup" }}
+            {{- end }}
+            {{- if $groups }}
+            {{- range $setting := list "min" "max" }}
+            {{- if not (regexMatch "^(0|[1-9][0-9]{0,9})$" (toString (index $cc.scaling $setting))) }}
+            {{- fail (printf "computeControl.scaling.%s must be a non-negative integer" $setting) }}
+            {{- end }}
+            {{- end }}
+            {{- $cloud := ternary "gcp" (ternary "azure" "aws" (not (empty $cc.azureGroup))) (not (empty $cc.gcpGroup)) }}
+            - {{ printf "--%s-group=%s" $cloud (first $groups) | quote }}
             {{- if not $cc.scaling.hostMemoryMib }}
-            {{- fail "computeControl.scaling.hostMemoryMib is required with computeControl.gcpGroup (the Terraform module's host_memory_mib output)" }}
+            {{- fail (printf "computeControl.scaling.hostMemoryMib is required with computeControl.%sGroup" $cloud) }}
+            {{- end }}
+            {{- with $cc.scaling.workingHours }}
+            - {{ printf "--scale-working-hours=%s" . | quote }}
+            {{- end }}
+            {{- range $setting, $flag := dict "sparePerMille" "spare-per-mille" "spareLargest" "spare-largest" "bootWithinSeconds" "boot-within-s" }}
+            {{- $value := index $cc.scaling $setting }}
+            {{- if not (kindIs "invalid" $value) }}
+            - {{ printf "--scale-%s=%v" $flag $value | quote }}
+            {{- end }}
             {{- end }}
             - --scale-host-memory-mib={{ int64 $cc.scaling.hostMemoryMib }}
             - --scale-min={{ int64 $cc.scaling.min }}

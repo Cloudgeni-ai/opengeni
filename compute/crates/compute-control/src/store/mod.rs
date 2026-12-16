@@ -511,6 +511,11 @@ pub trait Store: Send + Sync + 'static {
     /// Becomes the leader if no other replica is, without waiting.
     fn try_lead(&self) -> impl Future<Output = Result<Option<Self::Lead>>> + Send;
 
+    /// Renew a short-lived floor after an authenticated placement misses.
+    fn request_capacity(&self, floor: u32) -> impl Future<Output = Result<()>> + Send;
+    /// Highest unexpired floor across all replicas, or zero.
+    fn capacity_floor(&self) -> impl Future<Output = Result<u32>> + Send;
+
     /// Whether `lead` still holds the leadership.
     fn leads(&self, lead: &mut Self::Lead) -> impl Future<Output = bool> + Send;
 

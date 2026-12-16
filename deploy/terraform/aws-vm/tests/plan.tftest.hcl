@@ -40,6 +40,23 @@ variables {
   }
 }
 
+run "elastic_group_keeps_only_the_control_vm_fixed" {
+  command = plan
+  variables {
+    host_count = 0
+    host_scaling = {
+      hostMemoryMib = 8192
+      min           = 0
+      max           = 3
+      workingHours  = "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
+    }
+  }
+  assert {
+    condition     = length(module.elastic) == 1 && length(aws_instance.host) == 0 && length(aws_instance.stack) == 1 && length(aws_secretsmanager_secret.host) == 0
+    error_message = "only the control VM stays fixed; VM enrollment needs no shared certificate"
+  }
+}
+
 run "hosts_get_nested_virtualization_and_locked_metadata" {
   command = plan
 

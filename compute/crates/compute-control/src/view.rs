@@ -697,6 +697,17 @@ impl View {
         hosts
     }
 
+    pub(crate) fn live_count(&self) -> u32 {
+        u32::try_from(
+            self.read()
+                .hosts
+                .values()
+                .filter(|h| h.state == HostState::Live)
+                .count(),
+        )
+        .unwrap_or(u32::MAX)
+    }
+
     /// The hosts whose names `member` accepts and that the service counts
     /// on (not given up on), by name, from one read: what a host group's
     /// members are counted against for autoscaling. A name has one host.

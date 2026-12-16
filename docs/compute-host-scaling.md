@@ -1,0 +1,118 @@
+# Elastic sandbox hosts
+
+Keep the app, compute-control, PostgreSQL and the archive available. Only the
+separate Firecracker VMs scale. Do not put these hosts in a Kubernetes node
+pool or attach another autoscaler, scheduled resize, rolling upgrade or repair
+policy. A generic scale-in can destroy the wrong host. One control database
+owns one group. Do not share that group or its host name prefix with another fleet.
+
+## VM installation
+
+For a **new** `deploy/terraform/azure-vm` or `aws-vm` stack, set these in
+`terraform.tfvars` alongside the normal release, app and networking values:
+
+```hcl
+host_count = 0
+opengeni_vm_runs_sandboxes = false
+host_scaling = {
+  hostMemoryMib      = 9000
+  min                = 0
+  max                = 4
+  workingHours       = "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
+  sparePerMille      = 200
+  spareLargest       = 1
+  shrinkAfterSeconds = 1800
+  bootWithinSeconds  = 600
+}
+```
+
+Size `hostMemoryMib` for the memory the agent reports, not the VM's physical
+RAM. Choose a nested-virtualization size and an image with its cloud agent
+enabled. Leave out `host_scaling` for fixed hosts. The stack VM stays up.
+The VM module uses private control traffic and public outbound connectivity.
+If sandboxes need access to other allowlisted public services, arrange stable
+egress separately; elastic hosts have changing public addresses.
+
+## Existing control or Helm deployment
+
+Use the standalone `deploy/terraform/azure-compute` or `aws-compute` module in
+your own network. Supply the host bundle's object key, checksum and pinned
+base image, control identity and private HTTPS host URL. Allow hosts to dial
+that endpoint and the agent gateway, and control to dial TCP 7443 on each
+host. Provide outbound access to package, image, cloud identity and storage
+services. Keep public inbound access closed. Control needs access to the
+same archive as the hosts. Use the module's `group` output for the chart:
+
+```yaml
+computeControl:
+  enabled: true
+  # Choose one; keep your existing database, keys, TLS and archive settings.
+  azureGroup: /subscriptions/S/resourceGroups/R/providers/Microsoft.Compute/virtualMachineScaleSets/hosts
+  # awsGroup: eu-west-1/hosts
+  # gcpGroup: projects/P/regions/R/instanceGroupManagers/hosts
+  scaling:
+    hostMemoryMib: 9000
+    min: 0
+    max: 4
+    workingHours: "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
+    sparePerMille: 200
+    spareLargest: 1
+    shrinkToTarget: true
+    shrinkAfterSeconds: 1800
+```
+
+For a binary installation use `--azure-group`, `--aws-group` or `--gcp-group`,
+`--scale-host-memory-mib`, `--scale-min`, `--scale-max`, `--scale-working-hours`,
+`--scale-spare-per-mille`, `--scale-spare-largest` and `--scale-shrink-after-s`.
+Pass the entire schedule as one argument. Set the application's
+`OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS=900000` when using a zero floor
+(the chart does this unless explicitly configured). Allow matching proxy
+timeouts. A slow boot keeps the same create request ID on retry.
+
+**Azure:** use a dedicated Uniform VMSS, manual upgrades, no overprovisioning
+or automatic repairs. The control managed identity or workload identity needs
+VM management and Run Command on that set. The host identity reads `config`
+and writes `archive` in the specified storage account. The archive URL is
+`az://archive/fleet`. Host names contain both the slot and the immutable VM ID.
+
+**AWS:** use an on-demand ASG with one instance per capacity unit and new
+instances protected from scale-in. Set the ASG maximum to match control.
+Do not resume suspended replacement or balancing processes. Hosts need SSM
+Agent, IMDSv2 and an instance profile. Control uses an instance role or web
+identity for ASG, EC2 and SSM. The archive URL is `s3://BUCKET/fleet`.
+The module grants command access only to instances tagged by the named ASG.
+
+On both clouds the host generates its key locally. Control obtains a CSR over
+the cloud command channel and sends back only a signed certificate and the
+public CA. Treat the permission to run these commands as root on the hosts.
+Control does not enroll arbitrary machines by hostname. Keep the existing GCP
+identity, zonal/regional group and optional rotation configuration on Google.
+
+## Policy and upgrades
+
+Working hours raise the floor on the listed local weekdays. Start is inclusive,
+end exclusive. An overnight interval belongs to its starting weekday. The
+IANA zone converts each instant to local time: skipped minutes do not occur,
+and both occurrences of a repeated minute follow the same rule. Start early
+enough to cover VM boot time. Outside the window, or without one, `min` applies.
+
+At a zero floor, spare settings alone cannot wake the fleet. A placement miss
+signals the leader across replicas. Concurrent misses at the same live size
+ask for one additional host, counting VMs already booting. The signal expires
+after 30 seconds without refresh. When idle, the leader waits for the configured
+interval, drains one host, archives sleepers and checks for remaining owners.
+It does not force running work to stop. Removal waits at least another 15
+minutes for pending operations. A shrink interval of zero disables shrinking.
+Inspect `/v1/hosts`, the control logs and the provider group together. Failed
+enrollment or an unconfirmed stop is not proof of deletion. A stalled VM can
+occupy the last slot; repair its bootstrap or investigate membership before
+removing it. Do not reduce a provider's maximum below current capacity.
+
+Upgrade control replicas and the app **before** enabling scaling. Keep the
+old configuration during mixed-version operation. The capacity table is
+additive. An old binary cannot understand new provider flags; an old chart
+may ignore new settings. Do not deploy a zero floor while any old replica
+can lead. To roll back, first restore a positive floor and wait for live
+capacity. Drain all old hosts and verify remote copies before replacing or
+destroying infrastructure. Never switch an existing fixed fleet to
+`host_count = 0` as a migration: Terraform would delete the old VMs, not drain them.

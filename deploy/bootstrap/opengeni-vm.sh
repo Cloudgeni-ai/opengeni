@@ -312,7 +312,12 @@ log "chart values"
 # front instead of the profile's Ingress, and this script makes the Secrets
 # instead of the chart.
 stack_values() {
+  local fleet='{}'
+  if [ -n "${HOST_SCALING:-}" ]; then
+    fleet=$(printf '%s' "$HOST_SCALING" | base64 -d) || return 1
+  fi
   jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$nats" --arg ogtag "$OG_TAG" \
+  --argjson fleet "$fleet" \
   --arg cctag "$CC_TAG" --arg archive "$ARCHIVE" --arg hosturl "https://$STACK_IP:$HOSTS_PORT" \
   --arg sandbox "$SANDBOX_IMAGE" --arg desktop "$DESKTOP_IMAGE" --argjson port "$HOSTS_PORT" \
   --argjson cloud "$(cloud_env)" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" \
@@ -365,7 +370,7 @@ stack_values() {
       + (if $mstenant != "" then {OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: $mstenant} else {} end)
       + (if $msonly == "true" then {OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"} else {} end)
     else {} end)),
-    computeControl: {
+    computeControl: ($fleet + {
       enabled: true,
       image: {repository: "opengeni-compute-control", tag: $cctag, pullPolicy: "IfNotPresent"},
       database: {existingSecret: "compute-db"}, keys: {existingSecret: "compute-keys"},
@@ -376,7 +381,7 @@ stack_values() {
       imageSources: {opengeni: $sandbox, "opengeni-desktop": $desktop},
       hostsService: {type: "NodePort", nodePort: $port},
       extraEnv: ($cloud | to_entries | map({name: .key, value: .value}))
-    }
+    })
   }'
 }
 stack_values | with_app_config >/root/stack/values.json
