@@ -600,7 +600,9 @@ button styles do not replace those defaults; avoid targeting SDK descendants
 with higher-specificity host selectors. `packages/react/demo/standalone-controls.html`
 exercises this standalone path with deliberately conflicting host button CSS.
 Tailwind runtime variables are initialized only within those
-roots; independent defaults inherit without replacing host `--og-*` values,
+roots, in Tailwind's lowest `properties` cascade layer, so host content
+rendered inside a root keeps what its own layered utilities set; independent
+defaults inherit without replacing host `--og-*` values,
 while scoped effective values keep derived tokens live. The additive
 `@opengeni/react/styles.css` bridge remains available when a Tailwind v4 host
 intentionally wants to compile the package utilities itself. Import one styling
