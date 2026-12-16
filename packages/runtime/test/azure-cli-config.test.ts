@@ -207,7 +207,10 @@ describe("Azure CLI sign-in directory", () => {
     expect(azCalls()).toEqual([`${configDirectory}|login --service-principal`]);
   });
 
-  test("a rotated secret signs in again on a box that was already signed in", () => {
+  test("a sign-in for another secret is replaced when the box's environment has a new one", () => {
+    // A running box keeps its environment, so this is a directory that
+    // outlived it (a box created from a whole-machine snapshot), not rotation
+    // on a warm box.
     expect(run(loginCommand()).status).toBe(0);
     writeFileSync(azLog, "");
     expect(run(loginCommand(), { env: { ARM_CLIENT_SECRET: "rotated-fake-secret" } }).status).toBe(

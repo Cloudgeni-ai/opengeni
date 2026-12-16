@@ -226,8 +226,11 @@ export type AzureCliLoginCommandOptions = {
  * 2. Create the private configuration directory and select it, unless the
  *    box's environment already names one.
  * 3. Sign in when the directory holds no sign-in, or holds one for a
- *    different service principal or secret, so a rotated secret takes effect
- *    on a box that was already signed in.
+ *    different service principal or secret than the box's environment has.
+ *    A running box keeps the environment it was created with, so this is not
+ *    how a rotated secret reaches it (a new box is); it covers a directory
+ *    that outlived its environment, such as a box created from a
+ *    whole-machine snapshot.
  */
 export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}): string {
   const directory = absoluteDirectory(

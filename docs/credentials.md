@@ -872,10 +872,16 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
   the image does not set `AZURE_EXTENSION_DIR`. They no longer survive a
   replaced box. The stock sandbox image keeps extensions in
   `/opt/az/extensions`.
-- **Rotation.** The hook records which service principal and secret the
-  directory is signed in with and signs in again when the configured one
-  differs, so a rotated secret takes effect at the next turn on a box that was
-  already signed in.
+- **Rotation.** A new secret reaches new sandboxes only. A sandbox that is
+  already running keeps the environment it was created with, like every
+  deployment variable, so the hook and the agent's commands there keep the old
+  secret until that sandbox is replaced by a new one. When you rotate, add the
+  new secret and keep the old one valid until the running sandboxes have been
+  replaced; once the old one is revoked, `az` fails on a sandbox that still
+  has it. The hook also records which service principal and secret the
+  directory is signed in with, and signs in again when the sandbox's
+  environment has a different one. That covers a directory that outlived its
+  environment, for example a sandbox created from a whole-machine snapshot.
 - **Connected Machines.** The hook never runs there and its commands never
   get the line, so the machine's own Azure CLI sign-in is untouched. On the `local` backend the hook's sign-in also goes to
   `/tmp/opengeni-azure-cli`, not to the developer's own `~/.azure`, and the
