@@ -148,6 +148,16 @@ impl Aws {
         target: Option<&str>,
         body: String,
     ) -> Result<reqwest::Response> {
+        let request = self.prepare_signed(service, target, body).await?;
+        Ok(self.http.execute(request).await?)
+    }
+
+    async fn prepare_signed(
+        &self,
+        service: &str,
+        target: Option<&str>,
+        body: String,
+    ) -> Result<reqwest::Request> {
         let url = format!("https://{service}.{}.amazonaws.com/", self.region);
         let mut builder = axum::http::Request::post(&url);
         builder = if let Some(action) = target {
@@ -172,8 +182,7 @@ impl Aws {
             .post(url)
             .headers(request.into_parts().0.headers)
             .body(body)
-            .send()
-            .await?)
+            .build()?)
     }
     async fn query(&self, service: &str, action: &str, params: &[(&str, &str)]) -> Result<String> {
         let version = if service == "ec2" {
@@ -267,19 +276,20 @@ impl Aws {
             activity: Activity,
         }
         let id = self.check(vm).await?;
-        ensure!(
-            self.claims.claim_slot(id, &vm.name, "delete").await?,
-            "instance not empty and drained or already being removed"
-        );
-        // The ASG can still say InService after accepting termination.
-        // Leave ambiguous dispatches interlocked across leader turnover.
         let body = form_urlencoded::Serializer::new(String::new())
             .append_pair("Action", "TerminateInstanceInAutoScalingGroup")
             .append_pair("Version", "2011-01-01")
             .append_pair("InstanceId", id)
             .append_pair("ShouldDecrementDesiredCapacity", "true")
             .finish();
-        let response = self.signed("autoscaling", None, body).await?;
+        // A credential refresh can fail without a dispatch. Claim only
+        // once the signed request is ready; keep ambiguous sends locked.
+        let request = self.prepare_signed("autoscaling", None, body).await?;
+        ensure!(
+            self.claims.claim_slot(id, &vm.name, "delete").await?,
+            "instance not empty and drained or already being removed"
+        );
+        let response = self.http.execute(request).await?;
         let status = response.status();
         let text = response.text().await?;
         if !status.is_success() {
@@ -400,6 +410,7 @@ fn lifecycle_replies() -> std::collections::VecDeque<(&'static str, &'static str
         ("DescribeAutoScalingGroups", ASG),
         ("StartInstances", ""),
         ("DescribeAutoScalingGroups", ASG),
+        ("DescribeAutoScalingGroups", ASG),
         (
             "TerminateInstanceInAutoScalingGroup",
             "<response><TerminateInstanceInAutoScalingGroupResult><Activity><ActivityId>op1</ActivityId></Activity></TerminateInstanceInAutoScalingGroupResult></response>",
@@ -432,6 +443,29 @@ fn lifecycle_replies() -> std::collections::VecDeque<(&'static str, &'static str
         ),
         ("DescribeAutoScalingGroups", ASG),
     ])
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct FailAfterMembership {
+    used: std::sync::atomic::AtomicBool,
+    inner: AwsCredentialProvider,
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl object_store::CredentialProvider for FailAfterMembership {
+    type Credential = object_store::aws::AwsCredential;
+
+    async fn get_credential(&self) -> object_store::Result<std::sync::Arc<Self::Credential>> {
+        if self.used.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(object_store::Error::Generic {
+                store: "fixture",
+                source: "credential refresh failed".into(),
+            });
+        }
+        self.inner.get_credential().await
+    }
 }
 
 #[tokio::test]
@@ -500,6 +534,20 @@ async fn signed_lifecycle_targets_only_current_members_and_requires_proof_of_los
     aws.power(&vm, false).await.unwrap();
     aws.power(&vm, true).await.unwrap();
     let host = super::drained(&store, &vm.name).await;
+    let mut outage = aws.clone();
+    outage.credentials = Arc::new(FailAfterMembership {
+        used: std::sync::atomic::AtomicBool::new(false),
+        inner: aws.credentials.clone(),
+    });
+    assert!(
+        outage
+            .remove(&vm)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("credential refresh failed")
+    );
+    assert_eq!(store.deletions().await.unwrap().len(), 0);
     aws.remove(&vm).await.unwrap();
     let successor = aws.clone();
     assert!(successor.members().await.unwrap()[0].leaving);
