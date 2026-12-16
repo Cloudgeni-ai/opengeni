@@ -758,7 +758,13 @@ the canonical ordinary `Steer` path. The associated
 that durable tail turn; workers perform no hidden next-turn injection. An empty
 tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. A later voice call receives both bounded durable session
 history and bounded prior finalized voice turns as inert, role-labeled startup
-context with an explicit silence instruction. Canonical:
+context with an explicit silence instruction. Startup history is conversation
+only: the user's own words and the assistant's replies from the live
+(post-compaction) history. The compaction checkpoint summary and the agent's
+developer context items (governance, Skill catalog, filesystem, instruction
+diffs, final-reply nudges) never reach the voice, and the voice instructions say
+any status, plan, result or approval in that history may be out of date and is
+never the current state. Canonical:
 `packages/sdk/src/codex-realtime-v3.ts`,
 `packages/db/src/session-realtime-context.ts`, and
 `apps/api/src/session-realtime-context.ts`.
