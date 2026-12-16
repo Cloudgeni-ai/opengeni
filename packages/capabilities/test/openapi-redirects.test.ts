@@ -220,13 +220,24 @@ test("expanded OpenAPI keys remain valid gateway keys and never replace neighbor
     [marker + " 2"]: 4,
     ["x".repeat(512)]: 5,
   };
-  const { invocation } = invoke("items_getcontent", () => Response.json(original));
-  const { data } = await invocation;
-  expect(
-    ToolGatewayResult.parse({ content: [], structuredContent: data }).structuredContent,
-  ).toEqual({
-    [marker + " 3"]: 1,
-    [marker + " 4"]: 2,
+  const server = createOpenApiMcpServer({
+    revision,
+    authority,
+    credentialResolver: {
+      resolve: async () => ({
+        audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+        placements: [
+          { carrier: "header", name: "Authorization", prefix: "Bearer ", value: "secret" },
+        ],
+      }),
+    },
+    transport: directIntegrationTransport(async () => Response.json(original)),
+  });
+  const content = await server.callTool("items_getcontent", { path: { id: "abc" } });
+  const result = ToolGatewayResult.parse({ content, structuredContent: content.structuredContent });
+  expect(result.structuredContent?.data).toEqual({
+    [marker + "/" + "a".repeat(501)]: 1,
+    [marker + "/" + "b".repeat(501)]: 2,
     [marker]: 3,
     [marker + " 2"]: 4,
     ["x".repeat(512)]: 5,

@@ -757,10 +757,14 @@ export class SecretOutputRedactor {
    * identity; binary parts (images, files, data URLs) are left alone.
    */
   redact<T>(value: T): T {
-    return this.redactValue(value, 0) as T;
+    return this.redactValue(value, 0, "result") as T;
   }
 
-  private redactValue(value: unknown, depth: number): unknown {
+  private redactValue(
+    value: unknown,
+    depth: number,
+    scope?: "result" | "content" | "block" | "resource" | "bounded",
+  ): unknown {
     if (typeof value === "string") {
       return MEDIA_DATA_URL.test(value) ? value : this.redactText(value);
     }
@@ -770,7 +774,11 @@ export class SecretOutputRedactor {
     if (Array.isArray(value)) {
       let copy: unknown[] | null = null;
       for (let index = 0; index < value.length; index += 1) {
-        const next = this.redactValue(value[index], depth + 1);
+        const next = this.redactValue(
+          value[index],
+          depth + 1,
+          scope === "content" ? "block" : undefined,
+        );
         if (next !== value[index]) {
           copy ??= value.slice();
           copy[index] = next;
@@ -784,13 +792,25 @@ export class SecretOutputRedactor {
     }
     const record = value as Record<string, unknown>;
     const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
-    let copy: Record<string, unknown> | null = null;
+    const entries = Object.entries(record);
+    let changed = false;
+    let reserved: Set<string> | undefined;
     let suffixes: Map<string, number> | undefined;
-    for (const [field, child] of Object.entries(record)) {
+    for (const entry of entries) {
+      const [field, child] = entry;
       // The bytes of image, audio and file parts are left as they are; text
       // or objects under the same names are scanned.
       if (binary && BINARY_FIELDS.has(field) && isBinaryData(child)) continue;
-      const next = this.redactValue(child, depth + 1);
+      // Only direct structuredContent and MCP metadata keys are bounded.
+      // Their values are arbitrary JSON, even when they reuse those names.
+      let childScope: typeof scope;
+      if (scope === "result" && field === "content") childScope = "content";
+      if (scope === "result" && field === "structuredContent") childScope = "bounded";
+      if (scope === "block" && record.type === "resource" && field === "resource")
+        childScope = "resource";
+      if ((scope === "result" || scope === "block" || scope === "resource") && field === "_meta")
+        childScope = "bounded";
+      const next = this.redactValue(child, depth + 1, childScope);
       // Keep ordinary schema keys intact. Only newly supported complete
       // formats in property names qualify; do not infer secrets from names.
       const masked = replaceSecretRedactionSpans(
@@ -798,12 +818,20 @@ export class SecretOutputRedactor {
         mergeSecretRedactionSpans(newOutputFormats(field).sort((a, b) => a.start - b.start)),
       );
       if (next !== child || masked !== field) {
-        copy ??= { ...record };
-        copy[field] = next;
-        if (masked !== field) this.renameMaskedKey(copy, field, masked, (suffixes ??= new Map()));
+        changed = true;
+        entry[1] = next;
+        if (masked !== field) {
+          reserved ??= new Set(Object.keys(record));
+          entry[0] = this.maskedKey(
+            reserved,
+            masked,
+            (suffixes ??= new Map()),
+            scope === "bounded",
+          );
+        }
       }
     }
-    return copy ?? value;
+    return changed ? Object.fromEntries(entries) : value;
   }
 
   /**
@@ -858,22 +886,22 @@ export class SecretOutputRedactor {
     return copy ?? value;
   }
 
-  private renameMaskedKey(
-    record: Record<string, unknown>,
-    field: string,
+  private maskedKey(
+    reserved: Set<string>,
     masked: string,
     suffixes: Map<string, number>,
-  ): void {
+    bounded = false,
+  ): string {
     // The gateway allows 512 UTF-16 units. Reserve room for a numbered
     // collision without truncating through a marker or a surrogate pair.
-    if (masked.length > 512 || (masked.length > 492 && Object.hasOwn(record, masked)))
+    if (bounded && (masked.length > 512 || (masked.length > 492 && reserved.has(masked))))
       masked = "[redacted secret: key]";
     let name = masked,
       suffix = suffixes.get(masked) ?? 1;
-    while (Object.hasOwn(record, name)) name = `${masked} ${++suffix}`;
+    while (reserved.has(name)) name = `${masked} ${++suffix}`;
     suffixes.set(masked, suffix);
-    record[name] = record[field];
-    delete record[field];
+    reserved.add(name);
+    return name;
   }
 
   /** Walk a deep JSON subtree iteratively. Never replace an object with its serialized text. */
@@ -898,6 +926,7 @@ export class SecretOutputRedactor {
       const fields = array ? null : Object.keys(record);
       const length = array ? record.length : fields!.length;
       const suffixes = new Map<string, number>();
+      let reserved: Set<string> | undefined;
       for (let i = 0; i < length; i++) {
         const field = fields ? fields[i]! : String(i);
         const child = record[field];
@@ -919,7 +948,9 @@ export class SecretOutputRedactor {
         if (!array) {
           const masked = this.redactText(field);
           if (masked !== field) {
-            this.renameMaskedKey(record, field, masked, suffixes);
+            const name = this.maskedKey((reserved ??= new Set(fields!)), masked, suffixes);
+            record[name] = record[field];
+            delete record[field];
             changed = true;
           }
         }

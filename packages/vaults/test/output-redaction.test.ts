@@ -72,6 +72,29 @@ describe("secret output redaction", () => {
       ["u".repeat(512)]: 5,
     });
   });
+  test("only gateway record keys are bounded, not nested paths or collisions", () => {
+    const first = "postgres://u:a1@db.local/".padEnd(500, "x");
+    const masked = first.replace("a1", "[redacted secret: database password]");
+    const keys = { [first]: 1, [first.replace("a1", "b2")]: 2 };
+    const original = ToolGatewayResult.parse({
+      content: [
+        {
+          type: "resource",
+          _meta: keys,
+          resource: { uri: "test://file", text: "ok", _meta: keys },
+        },
+      ],
+      _meta: keys,
+      structuredContent: { data: { _meta: keys } },
+    });
+    const result = ToolGatewayResult.parse(redactorFor().redact(original));
+    expect(result.structuredContent).toEqual({
+      data: { _meta: { [masked]: 1, [masked + " 2"]: 2 } },
+    });
+    const bounded = { "[redacted secret: key]": 1, "[redacted secret: key] 2": 2 };
+    expect(result._meta).toEqual(bounded);
+    expect(result.content[0]).toMatchObject({ _meta: bounded, resource: { _meta: bounded } });
+  });
   test("new database output hides only a password, even before resolving a vault value", () => {
     const r = redactorFor();
     for (const scheme of [
