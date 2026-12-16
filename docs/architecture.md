@@ -1693,8 +1693,10 @@ for a person; it hands over at the first model step after the wait resumes.
 it)
 keeps the earlier behaviour: it inserts the interruption row, moves the row to
 the head and stops the live attempt now, including tool calls in flight. The
-workspace setting `busySend` (`queue` by default) and the composer's `busySend`
-option only choose which of the two an ordinary Send uses while a turn runs.
+workspace setting `busySend` (`steer` by default; a workspace that never saved
+it reads as `steer`) and the composer's `busySend` option (`queue` when a host
+passes none) only choose which of the two an ordinary Send uses while a turn
+runs.
 Under `busySend: "steer"` the composer does not decide from its own copy of the
 session: it submits `delivery: "steer_or_send"` (on the Steer route or a draft
 submit), and `submitHumanPromptInTransaction` resolves it under the same branch
