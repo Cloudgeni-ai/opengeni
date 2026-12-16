@@ -11,6 +11,10 @@
  * the function the Knowledge tools and routes call, as the restricted
  * application role. Output is one JSON line per measurement. Results and how
  * to read them: docs/benchmarks/knowledge-search-scale.md.
+ *
+ * Plans need the `auto_explain` library and a superuser connection. Without
+ * them the timings are still measured and each plan line carries a
+ * `planUnavailable` reason instead of a plan.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,6 +22,12 @@ import { searchKnowledgeEntries } from "@opengeni/core";
 import { createDb, type KnowledgeContext } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
+import {
+  isPlanNotice,
+  planLine,
+  prepareAutoExplain,
+  selectPlan,
+} from "./bench-knowledge-search-plan";
 
 const DIMENSIONS = 3072;
 const MODEL = "bench-synthetic-3072";
@@ -246,15 +256,18 @@ for (const entries of options.entries) {
 
     // The plan of the statement inside `knowledge_entry_read`, as the
     // restricted application role. Statements under 2 ms (the per-row
-    // visibility helpers) are left out.
+    // visibility helpers) are left out. Plans are an extra: a server without
+    // `auto_explain`, or a role that may not load it, gets a line that says so
+    // and the benchmark goes on to the next size.
     for (const shape of SHAPES) {
       const plans: string[] = [];
       const instrument = postgres(shared.adminUrl, {
         max: 1,
         onnotice: (notice) => {
-          if (notice.message?.includes("plan:\n")) plans.push(notice.message);
+          if (isPlanNotice(notice.message)) plans.push(notice.message);
         },
       });
+      let unavailable: string | null = null;
       try {
         topic = 7;
         const lexical =
@@ -276,55 +289,35 @@ for (const entries of options.entries) {
             ? {}
             : { embedding: queryVectors.get(topic)!, embeddingModel: MODEL }),
         };
-        await instrument.begin(async (tx) => {
-          await tx`LOAD 'auto_explain'`;
-          await tx`SET LOCAL auto_explain.log_min_duration='2ms'`;
-          await tx`SET LOCAL auto_explain.log_analyze=true`;
-          await tx`SET LOCAL auto_explain.log_buffers=true`;
-          await tx`SET LOCAL auto_explain.log_nested_statements=true`;
-          await tx`SET LOCAL client_min_messages='log'`;
-          await tx`SET LOCAL ROLE ${tx(decodeURIComponent(new URL(shared.appUrl).username))}`;
-          const actor = fixture.context.actor as Extract<
-            KnowledgeContext["actor"],
-            { kind: "human" }
-          >;
-          await tx`SELECT set_config('opengeni.account_id',${fixture.accountId},true),
-            set_config('opengeni.workspace_id',${fixture.workspaceId},true),
-            set_config('opengeni.subject_id',${actor.subjectId},true),
-            set_config('opengeni.principal_kind',${actor.principalKind},true)`;
-          await tx`SELECT knowledge_entry_read(${fixture.accountId},${fixture.workspaceId},
-            ${tx.json(actor)},${tx.json(request)}) AS result`;
-        });
+        // Loaded and configured on this one connection before the transaction,
+        // so a server that cannot do it is noticed without aborting anything.
+        unavailable = await prepareAutoExplain(instrument);
+        if (!unavailable)
+          await instrument.begin(async (tx) => {
+            await tx`SET LOCAL ROLE ${tx(decodeURIComponent(new URL(shared.appUrl).username))}`;
+            const actor = fixture.context.actor as Extract<
+              KnowledgeContext["actor"],
+              { kind: "human" }
+            >;
+            await tx`SELECT set_config('opengeni.account_id',${fixture.accountId},true),
+              set_config('opengeni.workspace_id',${fixture.workspaceId},true),
+              set_config('opengeni.subject_id',${actor.subjectId},true),
+              set_config('opengeni.principal_kind',${actor.principalKind},true)`;
+            await tx`SELECT knowledge_entry_read(${fixture.accountId},${fixture.workspaceId},
+              ${tx.json(actor)},${tx.json(request)}) AS result`;
+          });
       } finally {
         await instrument.end();
       }
-      const main = plans.find((plan) => plan.includes("candidate_rows")) ?? plans[0];
-      if (!main) {
-        // No plan was logged (auto_explain unavailable, or the statement ran
-        // under 2 ms). Say so instead of writing an empty plan file.
-        console.error(`No plan was captured for ${shape.shape} at ${entries} entries.`);
-        console.log(
-          JSON.stringify({ entries, shape: shape.shape, plannedStatementMs: null, planFile: null }),
+      const plan = unavailable ? null : selectPlan(plans);
+      const planFile = plan !== null && options.out ? `plan-${entries}-${shape.shape}.txt` : null;
+      if (planFile) await writeFile(join(options.out!, planFile), plan!);
+      const line = planLine({ entries, shape: shape.shape, plan, planFile, unavailable });
+      if ("planUnavailable" in line)
+        console.error(
+          `No plan for ${shape.shape} at ${entries} entries: ${line.planUnavailable}. The timings above do not depend on it.`,
         );
-        continue;
-      }
-      const text = main
-        .slice(main.indexOf("plan:\n") + 6)
-        // The query text repeats the whole function body, and plan nodes the
-        // query vector's 3,072 numbers.
-        .replace(/^Query Text:[\s\S]*?\n(?=[A-Z][A-Za-z ]+ {2}\(cost=)/u, "")
-        .replace(/'\[[-0-9.e,]{200,}\]'/gu, "'[query vector]'");
-      if (options.out)
-        await writeFile(join(options.out, `plan-${entries}-${shape.shape}.txt`), text);
-      const execution = /actual time=[\d.]+\.\.([\d.]+)/u.exec(text);
-      console.log(
-        JSON.stringify({
-          entries,
-          shape: shape.shape,
-          plannedStatementMs: execution ? Number(execution[1]) : null,
-          planFile: options.out ? `plan-${entries}-${shape.shape}.txt` : null,
-        }),
-      );
+      console.log(JSON.stringify(line));
     }
   } finally {
     await client.close();

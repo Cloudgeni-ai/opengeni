@@ -135,5 +135,16 @@ bun scripts/operator/bench-knowledge-search-scale.ts \
 It prints one JSON line per size and per measurement and writes each captured plan to
 `plan-<entries>-<search>.txt` in `--out`. The run above took about 20 minutes, most of
 it the 20,000-entry hybrid samples. Each size gets its own database, dropped at the end.
+
+The timings need only PostgreSQL with pgvector. The plans are an extra that also needs
+the `auto_explain` library and a superuser connection to load it; the shared test
+container has both. When a plan cannot be captured, the benchmark still measures every
+size. That search's plan line then has `plannedStatementMs: null`, `planFile: null` and
+a `planUnavailable` reason, the reason is also printed to standard error, and no plan
+file is written. The reasons are: the library is not installed on the server, the
+connection's role may not load or configure it, or no statement ran for 2 ms or longer
+(only possible on a very small fixture). A missing plan says nothing about the search:
+the p50 and p95 lines for that size are complete without it, and only the
+"Where the time goes" breakdown cannot be reproduced there.
 Never point it at a production database: it creates an organization and tens of
 thousands of rows.

@@ -10,6 +10,8 @@
     "repair-invalid-tool-names.test.ts",
     "bench-http-model-catalog.ts",
     "bench-knowledge-search-scale.ts",
+    "bench-knowledge-search-plan.ts",
+    "bench-knowledge-search-plan.test.ts",
     "credit-promotion-policy.ts",
     "nango.ts",
     "connected-machine-load-profile.ts",
