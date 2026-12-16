@@ -366,6 +366,18 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     test: "packages/db/test/perf-budgets-postgres.test.ts",
     areas: ["packages/db/drizzle/", "packages/db/src/", "packages/db/test/perf-budgets"],
   },
+  // Maintenance with nothing due, admin probes and limit reads must take no
+  // row lock or transaction ID (they run in read-only transactions). A
+  // migration redefines those SQL functions, which no import reaches, and
+  // their many callers tie on diff mentions, so the sample can miss it.
+  {
+    test: "packages/db/test/read-only-subscription-admin-postgres.test.ts",
+    areas: [
+      "packages/db/drizzle/",
+      "packages/db/src/usage-allowances",
+      "packages/db/src/session-usage-limits",
+    ],
+  },
   // Judges the real 1283 migration by the real runtime-posture declarations,
   // and the CLI against a temporary git history.
   {
