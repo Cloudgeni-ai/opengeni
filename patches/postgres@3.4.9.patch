@@ -1,5 +1,5 @@
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 07f6716702ac888215c86ad6e0071aaf55ae519c..978fbed5b1e3edb14903b026ec40294059c5a641 100644
+index 07f6716702ac888215c86ad6e0071aaf55ae519c..2d29f93afca15077bb3040a207c51487a1feffd1 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
 @@ -3,6 +3,7 @@ const tls = require('tls')
@@ -24,7 +24,14 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..978fbed5b1e3edb14903b026ec402940
  const Sync = b().S().end()
      , Flush = b().H().end()
      , SSLRequest = b().i32(8).i32(80877103).end(8)
-@@ -87,6 +95,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -81,12 +89,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , errorResponse = null
+     , result = new Result()
+     , incoming = Buffer.alloc(0)
+-    , needsTypes = options.fetch_types
++    , needsTypes = options.fetch_types && !options.shared.arrayTypesFetched
+     , backendParameters = {}
+     , statements = {}
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
      , closedTime = 0
@@ -120,7 +127,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..978fbed5b1e3edb14903b026ec402940
      socket || (socket = await createSocket())
  
      if (!socket)
-@@ -359,11 +399,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -359,13 +399,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function reconnect() {
@@ -135,8 +142,11 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..978fbed5b1e3edb14903b026ec402940
 +      // tell which password a refused login used.
 +      login = {}
        statements = {}
-       needsTypes = options.fetch_types
+-      needsTypes = options.fetch_types
++      needsTypes = options.fetch_types && !options.shared.arrayTypesFetched
        statementId = Math.random().toString(36).slice(2)
+       statementCount = 1
+       lifeTimer.start()
 @@ -438,6 +482,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
@@ -210,7 +220,20 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..978fbed5b1e3edb14903b026ec402940
        : options.pass
      )
    }
-@@ -814,13 +882,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +844,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       order by b.oid
+     `], [], execute)
+     types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
++    // The parsers and serializers are shared by every connection of this
++    // pool, so one fetch serves them all: a connection that opens after it
++    // skips it (only connections opening while it runs repeat it). Types
++    // created later reach the pool on its next start, as with any type cache;
++    // migrations run before the processes that use their types start.
++    options.shared.arrayTypesFetched = true
+   }
+ 
+   function addArrayType(oid, typarray) {
+@@ -814,13 +888,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -236,7 +259,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..978fbed5b1e3edb14903b026ec402940
      execute(q)
    }
  
-@@ -1051,7 +1129,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1135,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -247,7 +270,7 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..978fbed5b1e3edb14903b026ec402940
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe41652709 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..f5c23533ad55c499e752644fab5752b03bf3e753 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -301,7 +324,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe
        c.queue === full
          ? queue.push(q)
          : c.execute(q) || move(c, full)
-@@ -236,14 +248,24 @@ function Postgres(a, b) {
+@@ -236,16 +248,26 @@ function Postgres(a, b) {
      const queries = Queue()
      let savepoints = 0
        , connection
@@ -327,6 +350,8 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe
 +      // callback reaches alive until the connection's next transaction.
 +      connection && connection.onclose === closeHandler && (connection.onclose = null)
      }
+ 
+     async function scope(c, fn, name) {
 @@ -289,6 +311,9 @@ function Postgres(a, b) {
        }
  
@@ -424,7 +449,7 @@ index 8438f5da92cf7637d98a33491d75c75b1c817c25..7d11966fd83793abaa846ad7e40e274f
        const out = xs[index++]
  
 diff --git a/src/connection.js b/src/connection.js
-index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..1488bbeff91e80c9b872022297b21b93b947cc1c 100644
+index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..297ec88489440d1a988a9db278ebc84025c3b177 100644
 --- a/src/connection.js
 +++ b/src/connection.js
 @@ -3,6 +3,7 @@ import tls from 'tls'
@@ -449,7 +474,14 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..1488bbeff91e80c9b872022297b21b93
  const Sync = b().S().end()
      , Flush = b().H().end()
      , SSLRequest = b().i32(8).i32(80877103).end(8)
-@@ -87,6 +95,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -81,12 +89,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , errorResponse = null
+     , result = new Result()
+     , incoming = Buffer.alloc(0)
+-    , needsTypes = options.fetch_types
++    , needsTypes = options.fetch_types && !options.shared.arrayTypesFetched
+     , backendParameters = {}
+     , statements = {}
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
      , closedTime = 0
@@ -545,7 +577,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..1488bbeff91e80c9b872022297b21b93
      socket || (socket = await createSocket())
  
      if (!socket)
-@@ -359,11 +399,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -359,13 +399,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function reconnect() {
@@ -560,8 +592,11 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..1488bbeff91e80c9b872022297b21b93
 +      // tell which password a refused login used.
 +      login = {}
        statements = {}
-       needsTypes = options.fetch_types
+-      needsTypes = options.fetch_types
++      needsTypes = options.fetch_types && !options.shared.arrayTypesFetched
        statementId = Math.random().toString(36).slice(2)
+       statementCount = 1
+       lifeTimer.start()
 @@ -438,6 +482,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
@@ -635,7 +670,20 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..1488bbeff91e80c9b872022297b21b93
        : options.pass
      )
    }
-@@ -814,13 +882,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -776,6 +844,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       order by b.oid
+     `], [], execute)
+     types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
++    // The parsers and serializers are shared by every connection of this
++    // pool, so one fetch serves them all: a connection that opens after it
++    // skips it (only connections opening while it runs repeat it). Types
++    // created later reach the pool on its next start, as with any type cache;
++    // migrations run before the processes that use their types start.
++    options.shared.arrayTypesFetched = true
+   }
+ 
+   function addArrayType(oid, typarray) {
+@@ -814,13 +888,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        (query.cursorFn || query.describeFirst) && write(Sync)
        errorResponse = Errors.postgres(parseError(x))
      } else {
@@ -661,7 +709,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..1488bbeff91e80c9b872022297b21b93
      execute(q)
    }
  
-@@ -1051,7 +1129,8 @@ function timer(fn, seconds) {
+@@ -1051,7 +1135,8 @@ function timer(fn, seconds) {
      },
      start() {
        timer && clearTimeout(timer)
@@ -672,7 +720,7 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..1488bbeff91e80c9b872022297b21b93
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4c6b02f5c 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..be77268e4f67b86d6af185cfd0b96c08fca44b52 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -78,7 +78,13 @@ function Postgres(a, b) {
@@ -726,7 +774,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4
        c.queue === full
          ? queue.push(q)
          : c.execute(q) || move(c, full)
-@@ -236,14 +248,24 @@ function Postgres(a, b) {
+@@ -236,16 +248,26 @@ function Postgres(a, b) {
      const queries = Queue()
      let savepoints = 0
        , connection
@@ -752,6 +800,8 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4
 +      // callback reaches alive until the connection's next transaction.
 +      connection && connection.onclose === closeHandler && (connection.onclose = null)
      }
+ 
+     async function scope(c, fn, name) {
 @@ -289,6 +311,9 @@ function Postgres(a, b) {
        }
  
