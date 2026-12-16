@@ -87,13 +87,14 @@ describe("@opengeni/react Tailwind bridge in a Tailwind v4 host, in Chromium", (
   let packageBridge: string;
   let hostBridge: string;
 
+  // Two full Tailwind builds of the package source, plus a browser launch.
   beforeAll(async () => {
     [packageBridge, hostBridge] = await Promise.all([
       buildBridgeHostCss([]),
       buildBridgeHostCss(hostClasses),
     ]);
     browser = await chromium.launch({ headless: true });
-  });
+  }, 120_000);
 
   afterAll(async () => {
     await browser?.close();
