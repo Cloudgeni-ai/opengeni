@@ -291,7 +291,7 @@ test("a value split across two frames stays in each stored frame; the result hid
   expect(output).toBe(`token=${MARKER}\ndone\n`);
 });
 
-test("guarded command frames protect a database password without vault entries and accept retries", async () => {
+test("the guarded writer retains saved-only bytes; settlement masks a new database password", async () => {
   const identity = await command(await newSession());
   const input = {
     ...identity,
@@ -301,9 +301,28 @@ test("guarded command frames protect a database password without vault entries a
   };
   expect(await appendSessionCommandOutput(client.db, input)).toHaveLength(1);
   expect(await appendSessionCommandOutput(client.db, input)).toHaveLength(0);
-  expect(await storedChunks(identity.commandId, identity.sessionId)).toEqual([
-    "postgres://user:[redacted secret: database password]@db.local/app",
+  expect(await storedChunks(identity.commandId, identity.sessionId)).toEqual([input.chunk]);
+  const output = await withSessionActivityRlsContext(client.db, identity, (tx) =>
+    backgroundCommandResultOutputInTransaction(tx, identity),
+  );
+  expect(output).toBe("postgres://user:[redacted secret: database password]@db.local/app");
+});
+
+test("format detection does not extend an existing saved frame marker on rollback", async () => {
+  const scope = await newSession();
+  await recordSessionSecretRedactions(client.db, scope, entries("user:fixture-12345"));
+  const identity = await command(scope);
+  const frame = {
+    ...identity,
+    chunkId: "op-frame:1",
+    stream: "stdout" as const,
+    chunk: "postgres://user:fixture-12345-suffix@db.local/app",
+  };
+  await appendSessionCommandOutput(client.db, frame);
+  expect(await storedChunks(identity.commandId, scope.sessionId)).toEqual([
+    `postgres://${MARKER}-suffix@db.local/app`,
   ]);
+  expect(await appendSessionCommandOutput(client.db, frame)).toEqual([]);
 });
 
 test("multipart frames retain the previous writer's bytes even with unrelated saved entries", async () => {

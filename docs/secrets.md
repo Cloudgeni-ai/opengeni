@@ -615,9 +615,10 @@ include it. With it on, each output frame is matched on its own, so a
 replay of any frame stores the same text: a value split across two frames
 stays in both stored frames (the timeline shows it), while the agent's
 background command result, matched on the joined text, shows the marker.
-For rollback compatibility, frames longer than 16,384 UTF-16 code units or
-already containing a secret marker keep the previous saved-value-only
-encoding. The additional format checks still apply to the joined result.
+For rollback compatibility this setting covers only saved values. The new
+format checks apply to joined command results, not raw timeline frames.
+Extending the frame encoding requires readers that recognize both split and
+overlapping format matches throughout the running and rollback versions.
 
 **Not covered.** Interactive terminal output (`terminal.pty.output.delta`),
 commands the API runs with streamed output, text inside screenshots and

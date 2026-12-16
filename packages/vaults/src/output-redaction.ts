@@ -785,14 +785,22 @@ export class SecretOutputRedactor {
     const record = value as Record<string, unknown>;
     const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
     let copy: Record<string, unknown> | null = null;
+    let suffixes: Map<string, number> | undefined;
     for (const [field, child] of Object.entries(record)) {
       // The bytes of image, audio and file parts are left as they are; text
       // or objects under the same names are scanned.
       if (binary && BINARY_FIELDS.has(field) && isBinaryData(child)) continue;
       const next = this.redactValue(child, depth + 1);
-      if (next !== child) {
+      // Keep ordinary schema keys intact. Only newly supported complete
+      // formats in property names qualify; do not infer secrets from names.
+      const masked = replaceSecretRedactionSpans(
+        field,
+        mergeSecretRedactionSpans(newOutputFormats(field).sort((a, b) => a.start - b.start)),
+      );
+      if (next !== child || masked !== field) {
         copy ??= { ...record };
         copy[field] = next;
+        if (masked !== field) this.renameMaskedKey(copy, field, masked, (suffixes ??= new Map()));
       }
     }
     return copy ?? value;
@@ -850,6 +858,20 @@ export class SecretOutputRedactor {
     return copy ?? value;
   }
 
+  private renameMaskedKey(
+    record: Record<string, unknown>,
+    field: string,
+    masked: string,
+    suffixes: Map<string, number>,
+  ): void {
+    let name = masked,
+      suffix = suffixes.get(masked) ?? 1;
+    while (Object.hasOwn(record, name)) name = `${masked} ${++suffix}`;
+    suffixes.set(masked, suffix);
+    record[name] = record[field];
+    delete record[field];
+  }
+
   /** Walk a deep JSON subtree iteratively. Never replace an object with its serialized text. */
   private redactAsJson(value: object): unknown {
     type RecordValue = Record<string, unknown>;
@@ -893,12 +915,7 @@ export class SecretOutputRedactor {
         if (!array) {
           const masked = this.redactText(field);
           if (masked !== field) {
-            let name = masked,
-              suffix = suffixes.get(masked) ?? 1;
-            while (Object.hasOwn(record, name)) name = `${masked} ${++suffix}`;
-            suffixes.set(masked, suffix);
-            record[name] = record[field];
-            delete record[field];
+            this.renameMaskedKey(record, field, masked, suffixes);
             changed = true;
           }
         }

@@ -60,6 +60,11 @@ describe("secret output redaction", () => {
       const input = `${scheme}://user:p%40ss:word@db.internal:123/app?keep=true`;
       const expected = input.replace("p%40ss:word", "[redacted secret: database password]");
       expect(r.redact({ data: [input] })).toEqual({ data: [expected] });
+      const original = { structuredContent: { [input]: 1, [expected]: 2, [`${expected} 2`]: 3 } };
+      expect(r.redact(original)).toEqual({
+        structuredContent: { [`${expected} 3`]: 1, [expected]: 2, [`${expected} 2`]: 3 },
+      });
+      expect(original.structuredContent[input]).toBe(1);
       expect(r.redactText(expected)).toBe(expected);
     }
     expect(r.redactError(new Error("redis://:test-4931@localhost")).message).toBe(

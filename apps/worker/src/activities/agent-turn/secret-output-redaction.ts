@@ -16,7 +16,12 @@
  * Entries are keyed fingerprints, never values, and nothing here is logged.
  */
 import { createHash } from "node:crypto";
-import { collectReferencesDeep, referenceKey, type SecretResolver } from "@opengeni/contracts";
+import {
+  collectReferencesDeep,
+  referenceKey,
+  ToolGatewayResult,
+  type SecretResolver,
+} from "@opengeni/contracts";
 import { listSessionSecretRedactions, type Database } from "@opengeni/db";
 import type {
   NormalizeSdkEventOptions,
@@ -35,9 +40,12 @@ const STALE_RUNNING_CALL_MS = 10 * 60_000;
 
 // The SDK parses a fresh copy. Only a byte-identical result of the same
 // invocation is already checked. Unserializable values need the normal pass.
-function retainedDigest(value: unknown): string | undefined {
+function retainedDigest(value: unknown, beforeGateway = false): string | undefined {
   try {
-    return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+    // The gateway orders known envelope and block fields by schema. The
+    // retained copy has already passed through this parse at the SDK boundary.
+    const normalized = beforeGateway ? ToolGatewayResult.parse(value) : value;
+    return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
   } catch {
     return undefined;
   }
@@ -201,7 +209,7 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
     await this.prepare(call);
     const result = this.redactor.redact(value);
     if (call.sourceCallId) {
-      const digest = retainedDigest(result);
+      const digest = retainedDigest(result, true);
       this.pendingMcp.delete(call.sourceCallId);
       if (digest) this.pendingMcp.set(call.sourceCallId, digest);
       if (this.pendingMcp.size > 256) this.pendingMcp.delete(this.pendingMcp.keys().next().value!);

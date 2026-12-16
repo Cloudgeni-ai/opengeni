@@ -143,11 +143,10 @@ export async function appendSessionCommandOutputs(
       streamFidelity: "separate" | "merged";
     }> = [];
     for (const each of chunks) {
-      // Older replay-aware readers can recognize a foreign marker, but not
-      // its markerless continuation when they have unrelated saved entries.
-      // Keep the original saved-only encoding for multipart or marker-bearing frames.
-      const formats = each.chunk.length <= 16_384 && !each.chunk.includes("[redacted secret: ");
-      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk, formats) : [];
+      // Older readers reject new spans that overlap saved values or cross
+      // parts. Preserve the saved-only wire encoding until the rollback floor
+      // supports format-aware retries. Settlement checks the joined result.
+      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk, false) : [];
       const spans = mergeSecretRedactionSpans(matches);
       let firstSpan = 0;
       for (let offset = 0, part = 0; offset < each.chunk.length; part++) {

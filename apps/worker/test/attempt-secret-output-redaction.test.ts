@@ -295,7 +295,7 @@ describe("attempt secret output redaction", () => {
   test("a retained result keeps its original bytes when a saved value is learned later", async () => {
     const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
     const result = await redaction.redact(
-      { content: [{ type: "text", text: STORED_VALUE }] },
+      { isError: true, content: [{ text: STORED_VALUE, type: "text" }] },
       { ...call({}), sourceCallId: "c1" },
     );
     redaction.redactor.add(storedEntries());
@@ -316,7 +316,7 @@ describe("attempt secret output redaction", () => {
         ),
       );
     expect(event("c2", result)).not.toContain(STORED_VALUE);
-    expect(event("c1", { ...result, isError: true })).not.toContain(STORED_VALUE);
+    expect(event("c1", { ...result, isError: false })).not.toContain(STORED_VALUE);
     expect(event("c1", result)).toContain(STORED_VALUE);
   });
 
