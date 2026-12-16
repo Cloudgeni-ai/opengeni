@@ -2526,7 +2526,7 @@ export async function createRecordingTranscriptVersion(
     }
     if (recording.audioDeletedAt) {
       throw new RecordingConflictError(
-        "The audio was deleted under this workspace's retention, so it can't be transcribed again",
+        "This meeting's audio was deleted, so it can't be transcribed again",
         "audio_deleted",
       );
     }
@@ -5431,14 +5431,17 @@ export async function endAbandonedRecordingCapture(
 }
 
 /**
- * Retention is deleting a meeting's audio: stamp it, so nothing plays or
- * transcribes it from now on, and return the audio objects to delete. Null
- * when there is nothing to do (the meeting is gone, being deleted, still
- * being captured or transcribed). Repeating it returns the same objects.
+ * A meeting's audio is being deleted, by retention or because its owner
+ * asked: stamp it, so nothing plays or transcribes it from now on, and
+ * return the audio objects to delete. Repeating it returns the same objects.
+ *
+ * For retention it is null when there is nothing to do (the meeting is gone,
+ * being deleted, still being captured or transcribed). When its owner asks
+ * (`requested`), each of those is an error instead, and only the owner may.
  */
 export async function beginRecordingAudioExpiry(
   db: Database,
-  input: RecordingActor & { recordingId: string },
+  input: RecordingActor & { recordingId: string; requested?: boolean },
 ): Promise<string[] | null> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
     const [row] = await tx
@@ -5451,8 +5454,27 @@ export async function beginRecordingAudioExpiry(
         ),
       )
       .for("update");
-    if (!row || row.purpose !== "meeting") return null;
-    if (row.state !== "ready" && row.state !== "failed") return null;
+    const nothingToDo = (refusal: () => Error) => {
+      if (input.requested) throw refusal();
+      return null;
+    };
+    if (!row || row.state === "deleting") return nothingToDo(() => new RecordingNotFoundError());
+    if (input.requested && row.ownerSubjectId !== input.subjectId) {
+      throw new RecordingForbiddenError();
+    }
+    if (row.purpose !== "meeting") {
+      return nothingToDo(
+        () => new RecordingConflictError("Only a meeting's audio can be deleted", "not_a_meeting"),
+      );
+    }
+    if (row.state === "capturing") {
+      return nothingToDo(
+        () => new RecordingConflictError("This recording is still capturing", "still_capturing"),
+      );
+    }
+    if (row.state !== "ready" && row.state !== "failed") {
+      return nothingToDo(() => audioInUseError());
+    }
     if (!row.audioDeletedAt) {
       const [pending] = await tx
         .select({ id: schema.recordingTranscriptVersions.id })
@@ -5465,7 +5487,7 @@ export async function beginRecordingAudioExpiry(
           ),
         )
         .limit(1);
-      if (pending) return null;
+      if (pending) return nothingToDo(() => audioInUseError());
       await tx
         .update(schema.recordings)
         .set({ audioDeletedAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()` })
@@ -5513,6 +5535,14 @@ export async function beginRecordingAudioExpiry(
       ]),
     ];
   });
+}
+
+/** A transcript is being made from the audio, so it can't be deleted yet. */
+function audioInUseError(): RecordingConflictError {
+  return new RecordingConflictError(
+    "A transcript is being made from this meeting's audio; try again when it's done",
+    "transcript_pending",
+  );
 }
 
 /**

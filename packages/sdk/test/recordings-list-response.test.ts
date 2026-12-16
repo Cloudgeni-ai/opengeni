@@ -109,3 +109,24 @@ describe("createRecordingLiveSession", () => {
     );
   });
 });
+
+describe("deleteRecordingAudio", () => {
+  test("deletes the meeting's audio and returns the meeting the server answers", async () => {
+    const requests: { method: string; url: string }[] = [];
+    const meeting = { id: "r 1", audioDeletedAt: "2026-12-16T12:00:00.000Z" };
+    const fetch: FetchLike = async (url, init) => {
+      requests.push({ method: String(init?.method), url: String(url) });
+      return new Response(JSON.stringify(meeting), { status: 200, headers: json });
+    };
+    const recordings = new OpenGeniRecordingsClient(
+      new OpenGeniClient({ baseUrl: "https://host.example.test/api/opengeni", fetch }),
+    );
+    expect(await recordings.deleteRecordingAudio(WORKSPACE, "r 1")).toEqual(meeting as never);
+    expect(requests).toEqual([
+      {
+        method: "DELETE",
+        url: `https://host.example.test/api/opengeni/v1/workspaces/${WORKSPACE}/recordings/r%201/audio`,
+      },
+    ]);
+  });
+});

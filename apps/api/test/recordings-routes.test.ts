@@ -8,6 +8,8 @@ import {
 } from "@opengeni/core";
 import {
   applyCreditLedgerEntry,
+  claimRecordingTranscriptVersion,
+  completeRecordingTranscriptVersion,
   createConnection,
   createDb,
   createOrganizationApiKey,
@@ -15,10 +17,14 @@ import {
   encryptEnvironmentValue,
   ensureExternalIdentity,
   getWorkspaceUsage,
+  recordingPreparedTrackObjectKey,
+  recordingSpeakerScanObjectKey,
+  setRecordingTrackPrepared,
   setWorkspaceAllowance,
   withBillingOriginOverride,
   type DbClient,
 } from "@opengeni/db";
+import { Recording } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -697,6 +703,144 @@ describe("recording routes", () => {
     expect((await scope.owner.call("DELETE", `/recordings/${recordingId}`)).status).toBe(204);
     expect(scope.started.at(-1)).toMatchObject({ kind: "deletion", recordingId, versionId: null });
     expect((await scope.owner.call("GET", `/recordings/${recordingId}`)).status).toBe(404);
+  });
+
+  test("deleting a meeting's audio keeps its transcript, speakers and notes; only the owner can", async () => {
+    const scope = await fixture();
+    const recordingId = await capturedRecording(scope, undefined, { visibility: "workspace" });
+    const path = `/recordings/${recordingId}/audio`;
+    const owner = { workspaceId: scope.workspaceId, subjectId: scope.owner.subjectId };
+    // Not while it is still capturing, nor while its transcript is being made.
+    expect(await scope.owner.call("DELETE", path)).toMatchObject({
+      status: 409,
+      body: { error: { details: { code: "still_capturing" } } },
+    });
+    const finalized = await scope.owner.call("POST", `/recordings/${recordingId}/finalize`, {
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(finalized.status).toBe(200);
+    expect(await scope.owner.call("DELETE", path)).toMatchObject({
+      status: 409,
+      body: { error: { details: { code: "transcript_pending" } } },
+    });
+    // The worker transcribes it and keeps a prepared file for playback.
+    const versionId = finalized.body.transcript.id as string;
+    const processingOwner = crypto.randomUUID();
+    await claimRecordingTranscriptVersion(db.db, {
+      ...owner,
+      versionId,
+      processingOwner,
+      leaseSeconds: 600,
+    });
+    await completeRecordingTranscriptVersion(db.db, {
+      ...owner,
+      versionId,
+      processingOwner,
+      languages: ["en"],
+      diarized: true,
+      diarization: "provider",
+      audioMilliseconds: 1_000,
+      segments: [
+        {
+          startMilliseconds: 0,
+          endMilliseconds: 900,
+          trackNumber: 0,
+          speakerLabel: "speaker_0",
+          text: "Ship it on Friday.",
+        },
+      ],
+    });
+    const prepared = recordingPreparedTrackObjectKey({
+      ...owner,
+      recordingId,
+      trackNumber: 0,
+      extension: "m4a",
+    });
+    const scan = recordingSpeakerScanObjectKey({ ...owner, recordingId, trackNumber: 0 });
+    await setRecordingTrackPrepared(db.db, {
+      ...owner,
+      recordingId,
+      trackNumber: 0,
+      objectKey: prepared,
+      bytes: 3,
+      durationMilliseconds: 1_000,
+    });
+    scope.objects.set(prepared, new Uint8Array([1, 2, 3]));
+    scope.objects.set(scan, new Uint8Array([4]));
+    // Another meeting's audio stays.
+    const elsewhere = `workspaces/${scope.workspaceId}/recordings/${crypto.randomUUID()}/0/0-x`;
+    scope.objects.set(elsewhere, new Uint8Array([5]));
+    const audioKeys = () =>
+      [...scope.objects.keys()].filter((key) => key.includes(`/recordings/${recordingId}/`));
+    expect(audioKeys()).toHaveLength(3);
+    const speakers = await scope.owner.call("PATCH", `/recordings/${recordingId}/speakers`, {
+      assignments: [{ label: "speaker_0", name: "Ana" }],
+    });
+    expect(speakers.status).toBe(200);
+    const notes = await scope.owner.call("PUT", `/recordings/${recordingId}/notes/notes`, {
+      body: "## Decisions\n\n- Ship on Friday",
+      expectedRevision: 0,
+    });
+    expect(notes.status).toBe(200);
+    const transcriptBefore = await scope.owner.call("GET", `/recordings/${recordingId}/transcript`);
+    const notesBefore = await scope.owner.call("GET", `/recordings/${recordingId}/notes`);
+
+    // Someone else who sees the shared meeting can't, nor can anyone in a
+    // workspace that doesn't have it; nothing is deleted.
+    expect(await scope.other.call("DELETE", path)).toMatchObject({
+      status: 403,
+      body: { error: { code: "forbidden" } },
+    });
+    const otherWorkspace = await scope.otherWorkspace("Elsewhere");
+    await scope.owner.join(otherWorkspace.id);
+    expect((await scope.owner.callIn(otherWorkspace.id, "DELETE", path)).status).toBe(404);
+    expect(
+      (await scope.owner.call("DELETE", `/recordings/${crypto.randomUUID()}/audio`)).status,
+    ).toBe(404);
+    expect(audioKeys()).toHaveLength(3);
+    expect((await scope.owner.call("GET", `/recordings/${recordingId}`)).body.audioDeletedAt).toBe(
+      null,
+    );
+
+    const deleted = await scope.owner.call("DELETE", path);
+    expect(deleted.status).toBe(200);
+    const recording = Recording.parse(deleted.body);
+    expect(recording).toMatchObject({ id: recordingId, state: "ready" });
+    expect(recording.audioDeletedAt).not.toBeNull();
+    expect(recording.tracks.map((track) => track.playable)).toEqual([false]);
+    expect(recording.transcript).toMatchObject({ id: versionId, state: "complete" });
+    // Every audio object of the meeting is gone, and its chunk rows with it.
+    expect(audioKeys()).toEqual([]);
+    expect(scope.objects.has(elsewhere)).toBe(true);
+    expect(
+      await shared.admin`select 1 from recording_chunks where recording_id = ${recordingId}`,
+    ).toHaveLength(0);
+    // The transcript, its named speaker and the notes stay as they were.
+    const transcriptAfter = await scope.owner.call("GET", `/recordings/${recordingId}/transcript`);
+    expect(transcriptAfter).toEqual(transcriptBefore);
+    expect(transcriptAfter.body.segments.map((segment: { text: string }) => segment.text)).toEqual([
+      "Ship it on Friday.",
+    ]);
+    expect(
+      transcriptAfter.body.speakers.find(
+        (speaker: { label: string }) => speaker.label === "speaker_0",
+      )?.name,
+    ).toBe("Ana");
+    expect(await scope.owner.call("GET", `/recordings/${recordingId}/notes`)).toEqual(notesBefore);
+    // Everyone sees that the audio is gone, and it can't play or be transcribed again.
+    expect((await scope.other.call("GET", `/recordings/${recordingId}`)).body.audioDeletedAt).toBe(
+      recording.audioDeletedAt,
+    );
+    expect(
+      await scope.owner.call("GET", `/recordings/${recordingId}/tracks/0/audio`),
+    ).toMatchObject({ status: 409, body: { error: { details: { code: "audio_deleted" } } } });
+    expect(
+      await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {}),
+    ).toMatchObject({ status: 409, body: { error: { details: { code: "audio_deleted" } } } });
+
+    // Asking again returns the meeting unchanged.
+    expect(await scope.owner.call("DELETE", path)).toEqual(deleted);
+    expect(await scope.owner.call("GET", `/recordings/${recordingId}`)).toEqual(deleted);
   });
 
   test("an unnamed meeting takes its name from the owner's calendar event; a typed name never asks", async () => {
