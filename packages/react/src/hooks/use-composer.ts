@@ -67,6 +67,7 @@ export type ComposerSendOptions = {
   /**
    * Hidden context for the model with this message only, such as the rows a
    * person picked in a card. Replaces `sendExtras.modelContext` for this Send.
+   * It also wins over `prepareModelContext`, which is not called for this Send.
    */
   modelContext?: string | undefined;
 };
@@ -132,6 +133,7 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
      * Native only. Start at local submission, not render or retry. Return the
      * complete context for this message, or null to keep the submitted value.
      * Honor cancellation and stop on backgrounding. Requires confirmItem.
+     * Not called for a Send that carries its own `modelContext`.
      */
     prepareModelContext?:
       | ((request: {
@@ -3892,7 +3894,9 @@ export function useComposer(
       // it as sending. The operation holds its exact content from here on, so
       // a refusal can give it back and a retry repeats it byte for byte.
       let fresh: PendingComposerOperation | null = null;
-      const prepare = prepareContextRef.current;
+      // A Send's own model context wins: nothing is prepared for it.
+      const prepare =
+        sendOptions?.modelContext === undefined ? prepareContextRef.current : undefined;
       if (!pending) {
         // Trimming is only an emptiness check. A non-blank prompt is
         // submitted byte-for-byte; the wire contract requires non-empty text
@@ -4307,7 +4311,9 @@ export function useComposer(
       const hasEarlierUnsettledSend = optimisticSendsRef.current.some(
         (candidate) => candidate.state !== "failed" || candidate.outcomeUnknown === true,
       );
-      const prepare = prepareContextRef.current;
+      // A Send's own model context wins: nothing is prepared for it.
+      const prepare =
+        sendOptions?.modelContext === undefined ? prepareContextRef.current : undefined;
       const operation: OptimisticSendOperation = {
         ...hostAttachment(extras.hostAttachmentId),
         ...(prepare

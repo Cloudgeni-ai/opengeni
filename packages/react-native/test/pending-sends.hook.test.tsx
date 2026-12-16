@@ -388,6 +388,50 @@ test("an unconfirmed write stops delivery; Retry uses the original context", asy
   }
 });
 
+test("a send with its own model context wins over prepared context, and a retry repeats it", async () => {
+  const storage = new Map<string, string>();
+  const { device } = phone(storage);
+  let reads = 0;
+  const view = await openNative(
+    {
+      sendExtras: { modelContext: "box context" },
+      prepareModelContext: async () => `prepared ${++reads}`,
+    },
+    storage,
+    undefined,
+    false,
+    device,
+  );
+  try {
+    // A button in a host card sends the rows the person picked.
+    view.state.refuse = true;
+    await actRun(() =>
+      view.chat().composer.send("Add these", { modelContext: "picked: order 1002" }),
+    );
+    await flush(200);
+    expect(reads).toBe(0);
+    const row = view.chat().composer.optimisticMessages![0]!;
+    expect(row.state).toBe("failed");
+    view.state.refuse = false;
+    await actRun(() => view.chat().composer.retryOptimisticMessage!(row.clientEventId));
+    await flush(200);
+    // The refused attempt and its retry carry the same frozen context.
+    expect(view.requests.map((request) => request.modelContext)).toEqual([
+      "picked: order 1002",
+      "picked: order 1002",
+    ]);
+    expect(reads).toBe(0);
+
+    // An ordinary Send still prepares its own context.
+    await actRun(() => view.chat().composer.send("And this"));
+    await flush(200);
+    expect(reads).toBe(1);
+    expect(view.requests.at(-1)!.modelContext).toBe("prepared 1");
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("closed-chat replay after restart keeps the exact enriched input, isolated by principal", async () => {
   const storage = new Map<string, string>();
   const { device } = phone(storage);

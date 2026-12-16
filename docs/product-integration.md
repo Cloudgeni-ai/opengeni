@@ -1498,7 +1498,9 @@ can start a turn itself: `useConversationSend()` from `@opengeni/react/session`
 `send(text, { modelContext })`, or `undefined` while the chat can't take a
 message. The `modelContext` goes with that one message only and is frozen into
 it, so a retry sends the same bytes; the person's typed draft and your
-`sendExtras` stay as they are. Files and annotations already in the box go with
+`sendExtras` stay as they are. It wins over React Native's
+`prepareModelContext`, which isn't called for that message. Files and
+annotations already in the box go with
 the message, and an annotation without a note yet makes `send` return `false`.
 `SessionConversation` and React Native's
 `NativeSessionScreen` provide it; a custom `MessageTimeline` wraps itself in
