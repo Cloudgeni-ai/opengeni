@@ -166,11 +166,89 @@ type KnowledgeIndexRoundContext = {
 
 type KnowledgeIndexRound = {
   claimed: number;
+  /** Chunks this round sent to the embedder, stored or not. */
+  sent: number;
   /** Chunks embedded and committed by this round. */
   embedded: number;
   /** An embedding request failed in this round. */
   providerFailed: boolean;
 };
+
+/** A pass under `knowledgeIndexMaxChunksPerMinute`: its round shape and rate. */
+export type KnowledgeIndexPacing = {
+  jobsPerRound: number;
+  chunksPerRequest: number;
+  /** The most chunks one round can send: its jobs times its request size. */
+  roundChunks: number;
+  /** How long the cap takes to allow one more chunk. */
+  chunkMs: number;
+};
+
+/**
+ * The round a chunk cap allows. A round never sends more than one minute of
+ * the cap, so a cap below the configured round shrinks the round: first the
+ * embedding request (a job's batch is split into smaller requests), and the
+ * number of jobs only when the cap is below one chunk per job. Jobs are kept
+ * because every job in a round is an organization's turn.
+ */
+export function knowledgeIndexPacing(input: {
+  jobsPerRound: number;
+  chunksPerRequest: number;
+  maxChunksPerMinute: number;
+}): KnowledgeIndexPacing {
+  const jobsPerRound = Math.max(1, Math.min(input.jobsPerRound, input.maxChunksPerMinute));
+  const chunksPerRequest = Math.max(
+    1,
+    Math.min(input.chunksPerRequest, Math.floor(input.maxChunksPerMinute / jobsPerRound)),
+  );
+  return {
+    jobsPerRound,
+    chunksPerRequest,
+    roundChunks: jobsPerRound * chunksPerRequest,
+    chunkMs: 60_000 / input.maxChunksPerMinute,
+  };
+}
+
+/**
+ * The chunks one pass may send, kept without any stored state.
+ *
+ * The cap allows one chunk at every multiple of `chunkMs` on the wall clock.
+ * A pass owns exactly the instants that fall inside its own lifetime: it
+ * starts with nothing, earns one chunk per instant that passes while it runs
+ * (keeping at most one round's worth), and starts a round only once it holds
+ * a whole round. Only one pass runs at a time in a deployment, so no instant
+ * is ever counted by two passes, whichever worker runs them and however a
+ * previous pass ended. Over any minute the deployment therefore sends at most
+ * the cap plus the one round a pass may hold.
+ */
+function knowledgeIndexAllowance(startedAt: number, pacing: KnowledgeIndexPacing) {
+  // The last instant accounted for; the one the pass started in is not its own.
+  let mark = Math.floor(startedAt / pacing.chunkMs);
+  let chunks = 0;
+  return {
+    /** Count the instants that passed since the last look. */
+    earn(now: number): number {
+      const instant = Math.floor(now / pacing.chunkMs);
+      if (instant > mark) {
+        chunks = Math.min(pacing.roundChunks, chunks + instant - mark);
+        mark = instant;
+      }
+      return chunks;
+    },
+    /** When the pass will hold a whole round. */
+    roundAt(): number {
+      return Math.ceil((mark + pacing.roundChunks - chunks) * pacing.chunkMs);
+    },
+    /** The pass waited until `roundAt()`. */
+    waited(): void {
+      mark += pacing.roundChunks - chunks;
+      chunks = pacing.roundChunks;
+    },
+    spend(sent: number): void {
+      chunks = Math.max(0, chunks - sent);
+    },
+  };
+}
 
 /** Resolves after `ms`, or as soon as the activity is cancelled. */
 async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -191,7 +269,7 @@ async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined)
  *
  * One pass works in rounds. A round claims up to
  * `knowledgeIndexJobsPerRound` jobs (the claim takes turns between
- * organizations, migration 2026) and gives each one batch: one embedding
+ * organizations, migration 2031) and gives each one batch: one embedding
  * request of up to `knowledgeIndexChunksPerRequest` chunks, stored with its
  * usage and any debit in one transaction, exactly as a single pass always did.
  * A job with more chunks goes back to the queue due now, so the next round's
@@ -203,8 +281,14 @@ async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined)
  * route, so claiming more would only churn the queue), when an embedding
  * request failed (the provider is unavailable or limiting; the job's own
  * backoff and the next cadence tick retry), and when the worker is shutting
- * down. Between rounds it waits as needed to stay under
- * `knowledgeIndexMaxChunksPerMinute`. No lease is held across rounds or waits.
+ * down.
+ *
+ * A remote embedder is held to `knowledgeIndexMaxChunksPerMinute`: before
+ * every round, the first included, the pass waits until the cap allows a whole
+ * round (`knowledgeIndexAllowance`), and it ends when that wait would outlast
+ * its budget. The first round's wait is at most a minute and is never cut by
+ * the budget, so a budget of 0 still runs its one round. Nothing is claimed
+ * before a wait: no lease is held across rounds or waits.
  */
 export function createKnowledgeIndexingActivities(
   services: () => Promise<ControlActivityServices>,
@@ -238,6 +322,18 @@ export function createKnowledgeIndexingActivities(
       if (embedder.available === false) return result;
       const { knowledgeIndexChunks } = await import("@opengeni/documents");
       const metrics = knowledgeIndexMetricsFor(observability);
+      const maxChunksPerMinute =
+        settings.knowledgeIndexMaxChunksPerMinute ?? DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE;
+      const configured = {
+        jobsPerRound: settings.knowledgeIndexJobsPerRound ?? DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+        chunksPerRequest:
+          settings.knowledgeIndexChunksPerRequest ?? DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+      };
+      // The cap protects a provider's rate limit; a local embedder has none.
+      const pacing =
+        maxChunksPerMinute > 0 && !embedder.local
+          ? knowledgeIndexPacing({ ...configured, maxChunksPerMinute })
+          : undefined;
       const context: KnowledgeIndexRoundContext = {
         db,
         settings,
@@ -245,24 +341,39 @@ export function createKnowledgeIndexingActivities(
         policyActivatedAt,
         embedder,
         knowledgeIndexChunks,
-        jobsPerRound: settings.knowledgeIndexJobsPerRound ?? DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
-        chunksPerRequest:
-          settings.knowledgeIndexChunksPerRequest ?? DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+        jobsPerRound: pacing?.jobsPerRound ?? configured.jobsPerRound,
+        chunksPerRequest: pacing?.chunksPerRequest ?? configured.chunksPerRequest,
         oldestDueWait: metrics.oldestDueWait,
       };
-      const maxChunksPerMinute =
-        settings.knowledgeIndexMaxChunksPerMinute ?? DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE;
       const cancellation =
         options.cancellationSignal ?? currentActivityContext()?.cancellationSignal;
       const startedAt = clock();
       const deadline =
         startedAt + (settings.knowledgeIndexPassBudgetMs ?? DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS);
-      let embedded = 0;
+      const allowance = pacing ? knowledgeIndexAllowance(startedAt, pacing) : undefined;
+      let rounds = 0;
       let ended: KnowledgeIndexPassEnd | undefined;
       while (!ended) {
+        if (pacing && allowance) {
+          const now = clock();
+          if (allowance.earn(now) < pacing.roundChunks) {
+            const roundAt = allowance.roundAt();
+            if (rounds > 0 && roundAt >= deadline) {
+              ended = "rate_limit";
+              break;
+            }
+            await sleep(roundAt - now, cancellation);
+            if (cancellation?.aborted) {
+              ended = "cancelled";
+              break;
+            }
+            allowance.waited();
+          }
+        }
+        rounds += 1;
         const before = { ...result };
         const round = await pass.indexRound(result, context);
-        embedded += round.embedded;
+        allowance?.spend(round.sent);
         metrics.chunksEmbedded(round.embedded);
         metrics.jobs("completed", result.completed - before.completed);
         metrics.jobs("advanced", result.advanced - before.advanced);
@@ -273,15 +384,6 @@ export function createKnowledgeIndexingActivities(
         else if (round.embedded === 0) ended = "no_progress";
         else if (cancellation?.aborted) ended = "cancelled";
         else if (clock() >= deadline) ended = "budget";
-        else if (maxChunksPerMinute > 0) {
-          // The earliest moment the chunks embedded so far fit under the rate.
-          const resumeAt = startedAt + (embedded / maxChunksPerMinute) * 60_000;
-          if (resumeAt >= deadline) ended = "budget";
-          else {
-            await sleep(resumeAt - clock(), cancellation);
-            if (cancellation?.aborted) ended = "cancelled";
-          }
-        }
       }
       metrics.passEnded(ended);
       return result;
@@ -301,7 +403,12 @@ export function createKnowledgeIndexingActivities(
         oldestDueWait,
       }: KnowledgeIndexRoundContext,
     ): Promise<KnowledgeIndexRound> => {
-      const round: KnowledgeIndexRound = { claimed: 0, embedded: 0, providerFailed: false };
+      const round: KnowledgeIndexRound = {
+        claimed: 0,
+        sent: 0,
+        embedded: 0,
+        providerFailed: false,
+      };
       const claims = await claimKnowledgeIndexJobs(db, {
         model: embedder.model,
         dimensions: embedder.dimensions,
@@ -461,6 +568,8 @@ export function createKnowledgeIndexingActivities(
                 0,
               );
               stage = "embedding";
+              // Counted against the chunk rate whatever the request's outcome.
+              round.sent += chunks.length;
               const vectors = await embedder.embedMany(inputs);
               if (vectors.length !== chunks.length)
                 throw new Error("Incomplete Knowledge embeddings");

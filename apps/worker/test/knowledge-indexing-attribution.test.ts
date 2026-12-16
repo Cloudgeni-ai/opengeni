@@ -120,8 +120,10 @@ function worker() {
           documentEmbeddingBillingMode: "credits",
           documentEmbeddingCreditsActivatedAt: "2026-01-01T00:00:00Z",
           usageLimitsMode: "none",
-          // The mocked claim never runs dry; one round per pass.
+          // The mocked claim never runs dry; one round per pass, with no
+          // chunk rate to wait for.
           knowledgeIndexPassBudgetMs: 0,
+          knowledgeIndexMaxChunksPerMinute: 0,
         },
         observability: {
           warn: () => undefined,

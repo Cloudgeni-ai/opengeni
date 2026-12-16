@@ -23,7 +23,13 @@ const quietMetrics = { incrementCounter: () => undefined, setGauge: () => undefi
  * use it step through a job batch by batch to check a gate between batches;
  * knowledge-indexing-pass-postgres.test.ts covers a pass that keeps working.
  */
-const oneBatchPerPass = { knowledgeIndexPassBudgetMs: 0 };
+const oneBatchPerPass = { knowledgeIndexPassBudgetMs: 0, knowledgeIndexMaxChunksPerMinute: 0 };
+/**
+ * No chunk rate: a pass under the default rate first waits, in real time, for
+ * its allowance. These tests check a batch's gates, not the pacing, which
+ * knowledge-indexing-pass-postgres.test.ts covers with an injected clock.
+ */
+const unpaced = { knowledgeIndexMaxChunksPerMinute: 0 };
 beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("knowledge-index-worker");
   if (!acquired) throw new Error("Knowledge indexing verification requires PostgreSQL");
@@ -655,6 +661,7 @@ test("paid indexing waits for publication without charging a review-first draft"
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Review-gated index')`;
   await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Review workspace')`;
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -752,6 +759,7 @@ test("deterministic embeddings still index without funds under the credits-mode 
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Deterministic index')`;
   await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Deterministic workspace')`;
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -811,6 +819,7 @@ test("an embedder without a credential leaves queued jobs untouched until one is
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Unconfigured index')`;
   await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Unconfigured workspace')`;
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -897,6 +906,7 @@ test("shadow indexing records its frozen cost estimate without a credit debit", 
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Shadow index')`;
   await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Shadow workspace')`;
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -981,6 +991,7 @@ test("a queued Knowledge generation remains unpriced when paid mode starts later
     entry: { kind: "fact", title: "Queued earlier", content: "Indexed without retroactive charge" },
   });
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",

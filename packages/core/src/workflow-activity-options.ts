@@ -55,7 +55,9 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
   // knowledge-indexing.ts: the activity heartbeats while it runs, so a lost
   // worker does not hold the fixed-id execution, and every cadence tick, for
   // five minutes. A pass stops starting rounds after its own budget, which
-  // config bounds at four minutes (MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS).
+  // config bounds at four minutes (MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS); only
+  // the wait for its first round, at most one minute, may outlast a shorter
+  // budget.
   indexKnowledge: { startToCloseTimeout: 5 * MINUTE, heartbeatTimeout: MINUTE, retry: once },
   // account-deletion.ts
   advanceAccountDeletion: {

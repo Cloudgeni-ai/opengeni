@@ -81,16 +81,22 @@ before (funding and credits, usage allowance, the monthly indexed-chunk limit,
 EU residency, the publication guard). A job with more chunks goes back to the
 queue due now, so the next round's claim decides again whose turn it is. The
 pass keeps starting rounds until a claim finds nothing due or its time budget is
-spent, and waits between rounds to stay under a configured chunk rate. It ends
-early when a round embedded nothing, when an embedding request failed, or when
-the worker shuts down; no lease is held between rounds.
+spent. Before every round, the first included, it waits until the configured
+chunk rate allows a whole round; the allowance is counted from the wall clock
+inside the pass's own lifetime, so the rate holds across passes and control
+workers without stored state, as long as one pass runs at a time. It ends early
+when a round embedded nothing, when an embedding request failed, when the rate
+allows no further round within its budget, or when the worker shuts down; no
+lease is held between rounds or during a wait.
 
-The claim (`knowledge_index_claim`, migration 2026) is fair between
+The claim (`knowledge_index_claim`, migration 2031) is fair between
 organizations. Its first place is always the job that has been due longest in
 the whole deployment, which bounds every job's wait. The other places go to the
 oldest unfinished job of each organization with due work, organizations taken in
 identifier order from a random starting point, then to their second-oldest, and
-any place still free is filled oldest-first. A large import therefore gets one
+any place still free is filled oldest-first. A job that another transaction
+holds locked is skipped and costs no place, so an empty claim means no due job
+could be locked. A large import therefore gets one
 place plus an equal turn, and a note saved in another organization is indexed in
 the next round or two instead of behind the whole import. Leases, generations,
 attempts, backoff and the billing columns are unchanged. Batch shape and the

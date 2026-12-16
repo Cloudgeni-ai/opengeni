@@ -1800,6 +1800,8 @@ export const KNOWLEDGE_INDEX_PASS_ENDS = [
   "drained",
   /** The pass's time budget ran out with work still due. */
   "budget",
+  /** The chunk rate allows no further round within the pass's time budget. */
+  "rate_limit",
   /** A round embedded nothing: every claimed job was waiting or unavailable. */
   "no_progress",
   /** An embedding request failed; the next pass tries again. */
@@ -1826,7 +1828,7 @@ const KNOWLEDGE_INDEX_JOBS_METRIC = {
 } as const;
 const KNOWLEDGE_INDEX_PASSES_METRIC = {
   name: "opengeni_knowledge_index_passes_total",
-  help: "Knowledge indexing passes by why they stopped: drained (nothing due), budget (time budget spent with work still due), no_progress (a round embedded nothing), provider_failure (an embedding request failed) or cancelled (worker shutdown).",
+  help: "Knowledge indexing passes by why they stopped: drained (nothing due), budget (time budget spent with work still due), rate_limit (the configured chunk rate allows no further round within the time budget), no_progress (a round embedded nothing), provider_failure (an embedding request failed) or cancelled (worker shutdown).",
 } as const;
 
 /** The metric surface the Knowledge indexing pass uses. */

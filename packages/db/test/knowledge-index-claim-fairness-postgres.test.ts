@@ -9,7 +9,7 @@ import {
   type KnowledgeIndexClaim,
 } from "../src";
 
-// Migration 2026: knowledge_index_claim takes turns between organizations.
+// Migration 2031: knowledge_index_claim takes turns between organizations.
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 const accounts: string[] = [];
@@ -196,6 +196,56 @@ test("leased and not yet due jobs are never claimed, in any place", async () => 
     SELECT count(*)::int AS running FROM knowledge_index_jobs
     WHERE account_id=${large.accountId} AND state='running' AND lease_until>clock_timestamp()`;
   expect(leases?.running).toBe(4);
+}, 180_000);
+
+/** Run `work` while another connection holds row locks on these jobs. */
+async function whileLocked<T>(revisions: string[], work: () => Promise<T>): Promise<T> {
+  return (await shared.admin.begin(async (holder) => {
+    await holder`SELECT revision_id FROM knowledge_index_jobs
+      WHERE revision_id=ANY(${revisions}::uuid[]) FOR UPDATE`;
+    return await work();
+  })) as T;
+}
+
+test("a job another connection holds locked never hides a due job behind it", async () => {
+  const only = await organization(2, 500);
+  // The oldest job is locked: a limit of one still claims the next one, as the
+  // old order did, instead of reporting an empty queue.
+  const behind = await whileLocked([only.revisions[0]!], async () => await claim(1));
+  expect(revisionsOf(behind)).toEqual([only.revisions[1]!]);
+  // Released, the oldest job is claimed; then nothing is due.
+  expect(revisionsOf(await claim(1))).toEqual([only.revisions[0]!]);
+  expect(await claim(1)).toEqual([]);
+}, 180_000);
+
+test("locked jobs cost no place: the claim fills up with the oldest jobs it can lock", async () => {
+  const large = await organization(6, 900);
+  const second = await organization(1, 100);
+  const third = await organization(2, 50);
+  // Locked: the oldest job of all, the large organization's next two (its
+  // turns), and the second organization's only job.
+  const locked = [...large.revisions.slice(0, 3), second.revisions[0]!];
+  const claims = await whileLocked(locked, async () => await claim(4));
+  const claimed = revisionsOf(claims);
+  // Four due jobs can still be locked, so all four places are filled.
+  expect(claimed).toHaveLength(4);
+  for (const revision of locked) expect(claimed).not.toContain(revision);
+  // The first place is the oldest job that can be locked. The third
+  // organization takes both turns that can be locked (the large organization's
+  // own turns are locked or already taken), and the place the turns left empty
+  // goes to the next oldest job that can be locked.
+  expect(claimed[0]).toBe(large.revisions[3]!);
+  expect([...claimed].sort()).toEqual(
+    [large.revisions[3]!, large.revisions[4]!, ...third.revisions].sort(),
+  );
+  // With the large organization's oldest jobs locked again, the claim returns
+  // exactly the two due jobs that are left, not an empty list.
+  const rest = large.revisions.slice(0, 3);
+  const last = await whileLocked(rest, async () => await claim(4));
+  expect(revisionsOf(last).sort()).toEqual([large.revisions[5]!, second.revisions[0]!].sort());
+  // Only claimed jobs were locked or leased: the released ones are all due.
+  expect(revisionsOf(await claim(4))).toEqual(rest);
+  expect(await claim(4)).toEqual([]);
 }, 180_000);
 
 test("the claim keeps its routine contract and uses the organization index", async () => {

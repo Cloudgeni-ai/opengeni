@@ -33,7 +33,7 @@ const Claim = z.object({
   nextIndex: z.number().int().nonnegative(),
   billingAttribution: CreditDebitAttribution,
   /** How long the job had been due when it was claimed, on the database clock.
-   * Absent for a rebuild after a model change and before migration 2026. */
+   * Absent for a rebuild after a model change and before migration 2031. */
   waitedMs: z.number().int().nonnegative().optional(),
 });
 export type KnowledgeIndexClaim = z.infer<typeof Claim>;

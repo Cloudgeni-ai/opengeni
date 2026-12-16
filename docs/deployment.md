@@ -5132,8 +5132,8 @@ at a time in a deployment, whatever the number of control workers.
 | --- | --- | --- | --- |
 | `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` | 4 | 1 to 20 | Jobs claimed per round. One of them is always the job that has been due longest; the other places take turns between the organizations that have due work. |
 | `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` | 32 | 1 to 64 | Chunks of one entry sent in one embedding request and stored in one transaction. |
-| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass. The upper bound leaves the last round a minute inside the activity's five-minute timeout. |
-| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 1000 | 0 to 1000000 | Chunks a pass embeds per minute, on average. The pass waits between rounds to stay under it. `0` removes the cap. |
+| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, after that round's wait). The upper bound leaves the last round a minute inside the activity's five-minute timeout. |
+| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 1000 | 0 to 1000000 | Chunks the deployment sends to a remote embedding endpoint per minute. A pass waits before every round until the cap allows it. `0` removes the cap. |
 
 A chunk is at most `OPENGENI_DOCUMENT_CHUNK_SIZE` characters (1,200 by default,
 about 300 tokens of English text), so the default cap asks the embedding
@@ -5151,6 +5151,38 @@ semantic search and tool search, which use the same endpoint. The arithmetic:
   retries on its own backoff (5 seconds doubling to one hour) and the next pass
   starts at the next maintenance tick.
 
+How the cap is kept. The cap allows one chunk at fixed instants of the wall
+clock (every 60 ms at 1,000 chunks per minute). A pass starts with no allowance,
+earns one chunk for each instant that passes while it runs, keeps at most one
+round's worth, and starts a round only when it holds a whole round. It then
+gives back what the round did not send, so a backlog of short entries is not
+slowed to one round per wait. Nothing is stored between passes: because only
+one pass runs at a time, each instant is counted by one pass only, whichever
+control worker runs it and however the previous pass ended. What follows from
+that:
+
+- Every pass waits before its first round: 7.7 seconds with the defaults (128
+  chunks at 1,000 per minute), at most one minute. This wait is not cut by the
+  pass budget. A pass that would have to wait past its budget for a later round
+  ends instead (`ended="rate_limit"`), and the next maintenance tick starts a
+  new one.
+- A round never sends more than one minute of the cap. A cap below the
+  configured round (jobs per round times chunks per request) shrinks the
+  embedding requests and keeps the jobs, because each job in a round is an
+  organization's turn: a cap of 32 with the defaults sends four requests of 8
+  chunks per minute. Below one chunk per job, fewer jobs are claimed.
+- In any 60 seconds the deployment sends at most the cap plus one round. Over
+  longer periods it stays at or under the cap.
+- The guarantee rests on one pass at a time. The pass runs as one workflow with
+  a fixed identifier, which cannot be started while a run is open, and it stops
+  between rounds when its activity is cancelled. After a control worker is lost
+  mid-pass, its activity times out within a minute and the next pass may start
+  while the lost one could still finish a request, so for that moment two
+  passes can each send a round. Control workers are assumed to keep their
+  clocks in step (NTP); a clock that is ahead by some seconds can send that
+  many seconds of the cap twice at a hand-over.
+- The deterministic embedder computes vectors in process and is not paced.
+
 Every gate of a batch is unchanged and still runs per batch: paid-embedding
 funding and credit checks, usage allowances, the monthly indexed-chunk limit and
 EU residency. A pass also ends when a whole round embedded nothing (every
@@ -5161,11 +5193,13 @@ Metrics (control worker, content-free, no organization or workspace labels):
 `opengeni_knowledge_index_chunks_embedded_total`,
 `opengeni_knowledge_index_jobs_total{outcome}` (`completed`, `advanced`,
 `deferred`, `unavailable`), `opengeni_knowledge_index_passes_total{ended}`
-(`drained`, `budget`, `no_progress`, `provider_failure`, `cancelled`), the gauge
+(`drained`, `budget`, `rate_limit`, `no_progress`, `provider_failure`,
+`cancelled`), the gauge
 `opengeni_knowledge_index_oldest_due_wait_seconds` (how long the oldest due job
 had been due at the latest claim; 0 when that claim found nothing) and the gauge
 `opengeni_knowledge_index_due` (1 while the 15-second maintenance check sees any
-due job). A backlog shows as `ended="budget"` passes with a growing oldest wait;
+due job). A backlog shows as `ended="budget"` or `ended="rate_limit"` passes
+with a growing oldest wait;
 `rate(opengeni_knowledge_index_chunks_embedded_total[5m])` is the throughput.
 The number of due jobs is not exported: counting them needs a new database
 routine for the runtime role, which a rolling release cannot add in one step

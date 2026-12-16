@@ -187,17 +187,18 @@ test("a round serves every organization before one organization's backlog contin
   expect(ready.filter((row) => row.state === "ready")).toHaveLength(1);
 }, 180_000);
 
-test("the chunk rate spaces rounds and the time budget ends a pass with work still due", async () => {
+test("the chunk rate spaces every round, the first included, and ends a pass with work still due", async () => {
   const context = await organization("Paced pass");
   const saved = await entry(context, "Depot terms", LONG);
   let clock = 1_000_000;
   const sleeps: number[] = [];
   const { worker, requests, ended } = harness(
     {
+      knowledgeIndexJobsPerRound: 1,
       knowledgeIndexChunksPerRequest: 8,
-      // 8 chunks per second: every round of 8 chunks earns one second.
+      // 8 chunks per second: a round of 8 chunks is allowed once per second.
       knowledgeIndexMaxChunksPerMinute: 480,
-      knowledgeIndexPassBudgetMs: 2_500,
+      knowledgeIndexPassBudgetMs: 3_500,
     },
     {
       activity: {
@@ -210,12 +211,13 @@ test("the chunk rate spaces rounds and the time budget ends a pass with work sti
     },
   );
   const result = await worker.indexKnowledge();
-  // Rounds start at 0 s, 1 s and 2 s; a fourth could not start before 3 s,
-  // which is past the 2.5 s budget, so the pass ends without waiting for it.
+  // The pass starts with no allowance, so rounds start at 1 s, 2 s and 3 s; a
+  // fourth could not start before 4 s, which is past the 3.5 s budget, so the
+  // pass ends without waiting for it.
   expect(requests).toEqual([8, 8, 8]);
-  expect(sleeps).toEqual([1_000, 1_000]);
+  expect(sleeps).toEqual([1_000, 1_000, 1_000]);
   expect(result).toEqual({ completed: 0, advanced: 3, deferred: 0, unavailable: 0 });
-  expect(ended()).toEqual(["budget"]);
+  expect(ended()).toEqual(["rate_limit"]);
   // The job waits in the queue, due now, with no lease and no failure counted.
   expect(await job(saved.revisionId)).toMatchObject({
     state: "pending",
@@ -228,6 +230,142 @@ test("the chunk rate spaces rounds and the time budget ends a pass with work sti
   const next = harness({ knowledgeIndexChunksPerRequest: 64, knowledgeIndexMaxChunksPerMinute: 0 });
   expect((await next.worker.indexKnowledge()).completed).toBe(1);
   expect(next.requests.reduce((sum, size) => sum + size, 0)).toBe(saved.chunks - 24);
+}, 180_000);
+
+// The reviewed defect: every pass began with a clean slate and sent its first
+// round at once, so four 15-second ticks sent 512 chunks in a minute under a
+// cap of 32. Checked with the default three-minute budget and with one round
+// per pass, where a pass ends soonest.
+for (const budget of [180_000, 0]) {
+  test(`consecutive passes together stay under the chunk rate (pass budget ${budget} ms)`, async () => {
+    const organizations = [];
+    for (let index = 0; index < 4; index += 1) {
+      const context = await organization(`Backlog ${index}`);
+      for (let document = 0; document < 3; document += 1)
+        await entry(context, `Depot terms ${document}`, LONG);
+      organizations.push(context);
+    }
+    // Not a multiple of the cap's two-second step, like any real start time.
+    let clock = 1_700_000_000_777;
+    const startedAt = clock;
+    const sent: Array<{ at: number; chunks: number }> = [];
+    const ends: Array<string | undefined> = [];
+    for (let tick = 0; tick < 4; tick += 1) {
+      // One pass at a time: a tick starts a pass only once the last one ended,
+      // and never sooner than 15 seconds after the previous tick.
+      const tickAt = Math.max(clock, startedAt + tick * 15_000);
+      clock = tickAt;
+      // Default batch sizes: 4 jobs of 32 chunks.
+      const pass = harness(
+        { knowledgeIndexMaxChunksPerMinute: 32, knowledgeIndexPassBudgetMs: budget },
+        {
+          embedMany: async (texts) => {
+            sent.push({ at: clock, chunks: texts.length });
+            clock += 400;
+            return texts.map(() => [1, 0, 0]);
+          },
+          activity: {
+            now: () => clock,
+            sleep: async (ms) => {
+              clock += ms;
+            },
+          },
+        },
+      );
+      await pass.worker.indexKnowledge();
+      ends.push(...pass.ended());
+    }
+    // Four passes sent at least one round each.
+    expect(sent.length).toBeGreaterThanOrEqual(16);
+    // The cap splits the configured request of 32 chunks: four jobs, each an
+    // organization's turn, share the 32 chunks a round may send.
+    expect(Math.max(...sent.map((request) => request.chunks))).toBe(8);
+    // Nothing is sent before a full round's allowance has been earned.
+    expect(sent[0]!.at - startedAt).toBeGreaterThan(58_000);
+    // Any 60 seconds hold at most the cap plus the one round a pass may hold.
+    for (const from of sent) {
+      const window = sent
+        .filter((request) => request.at >= from.at && request.at < from.at + 60_000)
+        .reduce((sum, request) => sum + request.chunks, 0);
+      expect(window).toBeLessThanOrEqual(32 + 32);
+    }
+    // Over the whole run the passes never exceed the cap.
+    const total = sent.reduce((sum, request) => sum + request.chunks, 0);
+    expect(total).toBeLessThanOrEqual((32 * (clock - startedAt)) / 60_000);
+    // Every pass ran out of its budget with the backlog still due.
+    expect(ends).toEqual(["budget", "budget", "budget", "budget"]);
+  }, 180_000);
+}
+
+test("a chunk rate below one chunk per job claims fewer jobs instead of exceeding it", async () => {
+  const context = await organization("Tiny cap");
+  await entry(context, "Depot terms", LONG);
+  // A whole minute, so the pass starts exactly on one of the cap's instants.
+  let clock = 1_800_000;
+  const sleeps: number[] = [];
+  const { worker, requests, ended } = harness(
+    { knowledgeIndexMaxChunksPerMinute: 2, knowledgeIndexPassBudgetMs: 0 },
+    {
+      activity: {
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+        },
+      },
+    },
+  );
+  await worker.indexKnowledge();
+  // Two jobs of one chunk each per minute; one job is due, so one chunk goes.
+  // A zero budget still runs its one round, after the round's allowance.
+  expect(requests).toEqual([1]);
+  expect(sleeps).toEqual([60_000]);
+  expect(ended()).toEqual(["budget"]);
+}, 180_000);
+
+test("a local embedder is not held to the chunk rate", async () => {
+  const context = await organization("Local embedder");
+  const saved = await entry(context, "Depot terms", LONG);
+  const sleeps: number[] = [];
+  const requests: number[] = [];
+  const worker = createKnowledgeIndexingActivities(
+    async () =>
+      ({
+        db: client.db,
+        settings: {
+          billingMode: "none",
+          usageLimitsMode: "none",
+          knowledgeIndexMaxChunksPerMinute: 1,
+        } as Settings,
+        observability: {
+          warn: () => undefined,
+          incrementCounter: () => undefined,
+          setGauge: () => undefined,
+        },
+      }) as unknown as ControlActivityServices,
+    async () =>
+      ({
+        embedder: {
+          model: "knowledge-index-pass-local",
+          dimensions: 3,
+          local: true,
+          embedQuery: async () => [1, 0, 0],
+          embedMany: async (texts: string[]) => {
+            requests.push(texts.length);
+            return texts.map(() => [1, 0, 0]);
+          },
+        },
+      }) as unknown as DocumentServices,
+    {
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    },
+  );
+  expect((await worker.indexKnowledge()).completed).toBe(1);
+  expect(sleeps).toEqual([]);
+  expect(Math.max(...requests)).toBe(32);
+  expect(requests.reduce((sum, size) => sum + size, 0)).toBe(saved.chunks);
 }, 180_000);
 
 test("a zero time budget keeps one round per pass", async () => {
@@ -368,8 +506,8 @@ test("shutdown during a rate wait ends the pass at once", async () => {
   const { worker, requests, ended } = harness(
     {
       knowledgeIndexChunksPerRequest: 8,
-      // Four chunks per minute: the first round of 8 earns a two-minute wait,
-      // inside the budget, so the pass sleeps instead of ending.
+      // Four chunks per minute: the pass waits up to a minute, on the real
+      // clock, for its first round's allowance.
       knowledgeIndexMaxChunksPerMinute: 4,
       knowledgeIndexPassBudgetMs: 240_000,
     },
@@ -379,6 +517,7 @@ test("shutdown during a rate wait ends the pass at once", async () => {
   const startedAt = Date.now();
   await worker.indexKnowledge();
   expect(Date.now() - startedAt).toBeLessThan(30_000);
-  expect(requests).toEqual([8]);
+  // The wait comes before the request, so nothing was claimed or sent.
+  expect(requests).toEqual([]);
   expect(ended()).toEqual(["cancelled"]);
 }, 180_000);
