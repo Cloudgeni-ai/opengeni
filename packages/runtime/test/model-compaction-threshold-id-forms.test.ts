@@ -23,6 +23,11 @@ const workspaceForm = "workspace-claude-subscription/claude-haiku-5-5";
 const canonicalForm = "claude/claude-haiku-5-5";
 const haiku = configuredModels(catalog).find((model) => model.id === organizationForm)!;
 
+// Earlier work in the conversation. An automatic checkpoint is taken only when
+// the history it can replace is at least the summary budget (at most 20k), so
+// a turn this large has enough new history for the limit alone to decide.
+const earlierWork = `Build log:\n${"x".repeat(96_000)}`;
+
 /** Whether a request whose provider-reported size is `signalTokens` asks for a checkpoint. */
 async function compactsAt(workspaceSettings: unknown, signalTokens: number): Promise<boolean> {
   const settings = settingsWithResolvedModelContext(catalog, haiku, workspaceSettings);
@@ -31,7 +36,10 @@ async function compactsAt(workspaceSettings: unknown, signalTokens: number): Pro
     throwOnCompactionNeeded: true,
     contextCompactionSignal: () => reported,
   });
-  const input = [{ type: "message", role: "user", content: "keep going" }];
+  const input = [
+    { type: "message", role: "user", content: earlierWork },
+    { type: "message", role: "user", content: "keep going" },
+  ];
   await guard({ modelData: { input: input as never, instructions: "" }, agent: {} as never });
   reported = { revision: 1, totalTokens: signalTokens };
   const outcome = await guard({
