@@ -713,15 +713,24 @@ function hideCredentialEchoes(result: Record<string, unknown>, values: Map<strin
       }
       continue;
     }
+    let suffixes: Map<string, number> | undefined;
     for (const key of Object.keys(record)) {
       const value = record[key];
       if (typeof value === "string") record[key] = mask(value);
       else if (value && typeof value === "object") pending.push(value as Record<string, unknown>);
       const maskedKey = mask(key);
       if (maskedKey !== key) {
-        let name = maskedKey,
-          suffix = 1;
-        while (Object.hasOwn(record, name)) name = `${maskedKey} ${++suffix}`;
+        // Keep altered keys within the gateway's 512-unit limit even when
+        // the marker expands a short credential or a suffix is required.
+        const base =
+          maskedKey.length > 512 || (maskedKey.length > 492 && Object.hasOwn(record, maskedKey))
+            ? "[redacted secret: connection]"
+            : maskedKey;
+        suffixes ??= new Map();
+        let name = base,
+          suffix = suffixes.get(base) ?? 1;
+        while (Object.hasOwn(record, name)) name = `${base} ${++suffix}`;
+        suffixes.set(base, suffix);
         record[name] = record[key];
         delete record[key];
       }

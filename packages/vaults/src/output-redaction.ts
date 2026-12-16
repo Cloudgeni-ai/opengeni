@@ -864,6 +864,10 @@ export class SecretOutputRedactor {
     masked: string,
     suffixes: Map<string, number>,
   ): void {
+    // The gateway allows 512 UTF-16 units. Reserve room for a numbered
+    // collision without truncating through a marker or a surrogate pair.
+    if (masked.length > 512 || (masked.length > 492 && Object.hasOwn(record, masked)))
+      masked = "[redacted secret: key]";
     let name = masked,
       suffix = suffixes.get(masked) ?? 1;
     while (Object.hasOwn(record, name)) name = `${masked} ${++suffix}`;

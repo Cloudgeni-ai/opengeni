@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ToolGatewayResult } from "@opengeni/contracts";
 import {
   compileOpenApiRevision,
   createOpenApiMcpServer,
@@ -208,6 +209,28 @@ test("literal matching preserves references, escaped references, markers and bin
   const numbers = Array.from({ length: 100_000 }, (_, i) => i);
   const large = invoke("items_getcontent", () => Response.json([numbers, ["secret"]]));
   expect((await large.invocation).data).toEqual([numbers, ["[redacted secret: connection]"]]);
+});
+
+test("expanded OpenAPI keys remain valid gateway keys and never replace neighboring data", async () => {
+  const marker = "[redacted secret: connection]";
+  const original = {
+    ["secret/".padEnd(508, "a")]: 1,
+    ["secret/".padEnd(508, "b")]: 2,
+    [marker]: 3,
+    [marker + " 2"]: 4,
+    ["x".repeat(512)]: 5,
+  };
+  const { invocation } = invoke("items_getcontent", () => Response.json(original));
+  const { data } = await invocation;
+  expect(
+    ToolGatewayResult.parse({ content: [], structuredContent: data }).structuredContent,
+  ).toEqual({
+    [marker + " 3"]: 1,
+    [marker + " 4"]: 2,
+    [marker]: 3,
+    [marker + " 2"]: 4,
+    ["x".repeat(512)]: 5,
+  });
 });
 
 test("a replay-safe retry hides both sent credentials without losing colliding JSON fields", async () => {

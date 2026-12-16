@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { parseSecretReference, type ResolvedSecretValue } from "@opengeni/contracts";
+import {
+  parseSecretReference,
+  ToolGatewayResult,
+  type ResolvedSecretValue,
+} from "@opengeni/contracts";
 import {
   configureSecretRedactionKey,
   SECRET_OUTPUT_REDACTION_MIN_CHARS,
@@ -45,6 +49,29 @@ function redactorFor(...values: ResolvedSecretValue[]) {
 const MARKER = "[redacted secret: Deploy Key/credential]";
 
 describe("secret output redaction", () => {
+  test("masked property names still fit the gateway alongside existing and colliding keys", () => {
+    const marker = "[redacted secret: key]";
+    const first = "postgres://u:a1@db.local/".padEnd(500, "x");
+    const input = {
+      content: [],
+      structuredContent: {
+        [first]: 1,
+        [first.replace("a1", "b2")]: 2,
+        [marker]: 3,
+        [marker + " 2"]: 4,
+        ["u".repeat(512)]: 5,
+      },
+    };
+    const original = ToolGatewayResult.parse(input);
+    const result = ToolGatewayResult.parse(redactorFor().redact(original));
+    expect(result.structuredContent).toEqual({
+      [marker + " 3"]: 1,
+      [marker + " 4"]: 2,
+      [marker]: 3,
+      [marker + " 2"]: 4,
+      ["u".repeat(512)]: 5,
+    });
+  });
   test("new database output hides only a password, even before resolving a vault value", () => {
     const r = redactorFor();
     for (const scheme of [
