@@ -380,6 +380,16 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // nothing to follow, and nothing newer to jump to.
   const empty = useRef(true);
   empty.current = groups.length === 0;
+  // Following is for content that arrives. A row the person touched may then
+  // change its own height (a host card loading the rows they picked, a field
+  // growing): that keeps the reader where they are, so the row stays under
+  // their finger, until something new arrives or they follow again.
+  const touchedInPlace = useRef(false);
+  const arrivedGroups = useRef(groups);
+  if (arrivedGroups.current !== groups) {
+    arrivedGroups.current = groups;
+    touchedInPlace.current = false;
+  }
   // Only reader gestures change follow intent; layout-driven scroll events
   // (content growing before the first scroll-to-end) must not unstick it.
   const readerScrolling = useRef(false);
@@ -795,6 +805,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       if (!readerScrolling.current) return;
       following.current = measure(event) < 48;
       followTail.current = following.current;
+      touchedInPlace.current = false;
     },
     [measure],
   );
@@ -818,7 +829,12 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
           scrollRef.current?.scrollTo({ y: scrollY.current, animated: false });
         }
       }
-      followAnswer();
+      if (touchedInPlace.current && following.current) {
+        // Content grew or shrank in place under the reader: keep the offset.
+        setShowJump(contentHeight.current - viewportHeight.current - scrollY.current > 240);
+      } else {
+        followAnswer();
+      }
       layoutNewestInView();
       // A short window can't be scrolled, so it could never reach the top: keep loading.
       if (viewportHeight.current > 0 && height < viewportHeight.current + OLDER_HISTORY_PREFETCH_PX)
@@ -834,6 +850,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     if (!changed || !followLatestSignal || props.followOwnSend === false) return;
     following.current = true;
     followTail.current = false;
+    touchedInPlace.current = false;
     setShowJump(false);
     followAnswer(true);
   }, [followLatestSignal, followAnswer, props.followOwnSend]);
@@ -854,6 +871,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     onEnd: (y) => {
       following.current = contentHeight.current - viewportHeight.current - y < 48;
       followTail.current = following.current;
+      touchedInPlace.current = false;
     },
   });
   // Landing on a moment: each group's offset, read as it lays out.
@@ -949,6 +967,9 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                     ref={scrollRef}
                     style={{ flex: 1 }}
                     onScroll={onScroll}
+                    onTouchStart={() => {
+                      touchedInPlace.current = true;
+                    }}
                     onScrollBeginDrag={() => {
                       readerScrolling.current = true;
                       // The reader takes over: a live turn re-lays out the content many
@@ -1158,6 +1179,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                         onPress={() => {
                           following.current = true;
                           followTail.current = true;
+                          touchedInPlace.current = false;
                           followAnswer(true);
                         }}
                       />
