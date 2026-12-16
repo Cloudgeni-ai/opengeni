@@ -2179,6 +2179,16 @@ describe("completed model-call metering at ownership fences", () => {
 });
 
 describe("production model-response usage callback authority", () => {
+  // An automatic token-threshold checkpoint is taken only once the history
+  // since the newest checkpoint is at least the summary budget (a quarter of
+  // these tests' 20k window). Model output of this size makes the history a
+  // request reports as over the threshold actually large enough to compact.
+  const largeAssistantResponse = (approximateTokens: number) => ({
+    type: "message",
+    role: "assistant",
+    content: [{ type: "output_text", text: "x".repeat(approximateTokens * 4) }],
+  });
+
   test("fails Fast turns when the raw provider response omits or downgrades service_tier", () => {
     const terminal = (serviceTier?: string) =>
       new RunRawModelStreamEvent({
@@ -2713,7 +2723,7 @@ describe("production model-response usage callback authority", () => {
 
       const second = [
         ...first,
-        { type: "message", role: "assistant", content: "first response" },
+        largeAssistantResponse(6_000),
         { type: "message", role: "user", content: "continue" },
       ] as any;
       await filter({ modelData: { input: second, instructions: "system" }, agent: {} as any });
@@ -2773,10 +2783,9 @@ describe("production model-response usage callback authority", () => {
       // Reassigning the old report also proves that merely clearing it at the
       // boundary would not be enough: an old revision must remain ineligible.
       state.contextSignal = { ...oldReport };
-      const next = [
-        ...checkpoint,
-        { type: "message", role: "assistant", content: "small response" },
-      ] as any;
+      // The new response is large enough to compact, so only the guard keeps
+      // the old report from asking for a checkpoint.
+      const next = [...checkpoint, largeAssistantResponse(6_000)] as any;
       await expect(filter({ modelData: { input: next }, agent: {} as any })).resolves.toMatchObject(
         { input: next },
       );
@@ -2807,10 +2816,7 @@ describe("production model-response usage callback authority", () => {
       await filter({ modelData: { input: checkpoint }, agent: {} as any });
       state.responseCount += 1;
       state.contextSignal = { revision: state.responseCount, totalTokens: 12_000 };
-      const next = [
-        ...checkpoint,
-        { type: "message", role: "assistant", content: "new response" },
-      ] as any;
+      const next = [...checkpoint, largeAssistantResponse(6_000)] as any;
       await expect(filter({ modelData: { input: next }, agent: {} as any })).rejects.toBeInstanceOf(
         CompactionNeededError,
       );
@@ -2843,8 +2849,10 @@ describe("production model-response usage callback authority", () => {
       );
       const input = [{ type: "message", role: "user", content: "checkpoint" }] as any;
       const request = () => filter({ modelData: { input: [...input] }, agent: {} as any });
+      // Two responses already hold enough new history to compact, so the
+      // delayed report below is sent unbound rather than merely deferred.
       const appendResponse = () => {
-        input.push({ type: "message", role: "assistant", content: "response" });
+        input.push(largeAssistantResponse(3_000));
       };
       await request();
       // Missing usage still consumes response 1's ordinal.
