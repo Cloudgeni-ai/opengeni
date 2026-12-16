@@ -74,6 +74,8 @@ export type TurnSettleInput = {
   dropProactiveCompactionRequest?: boolean;
   runState?: ApplySessionTurnSettlementInput["runState"];
   notStartedToolCallIds?: readonly string[];
+  /** The accepted `wait_for_input` call's verbatim reply; see `ApplySessionTurnSettlementInput`. */
+  inputWaitReply?: string | null;
 };
 
 /**

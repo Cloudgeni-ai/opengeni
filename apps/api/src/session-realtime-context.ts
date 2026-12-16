@@ -3,7 +3,11 @@ import {
   CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS,
   type CodexRealtimeInitialItem,
 } from "@opengeni/codex";
-import { MODEL_CONTEXT_LABEL, SESSION_GOAL_CONTEXT_LABEL } from "@opengeni/contracts";
+import {
+  COMPACTION_SUMMARY_MARKER,
+  MODEL_CONTEXT_LABEL,
+  SESSION_GOAL_CONTEXT_LABEL,
+} from "@opengeni/contracts";
 import {
   getActiveSessionHistoryItems,
   getSessionRealtimeAgentText,
@@ -98,6 +102,15 @@ export function realtimeInstructionsWithPriorConversation(
  * reasoning, tool protocol records, images, and raw provider metadata are never
  * copied into the browser-owned call bootstrap.
  *
+ * Only the conversation is replayed: the person's own words and the agent's
+ * replies. Developer items in the history are the text agent's harness
+ * (workspace governance, skill catalogs, instruction changes, runtime
+ * nudges), written for another model with other tools; given to the voice
+ * they read as its own instructions and crowd the bounded startup budget.
+ * A compaction checkpoint is the agent's summary of earlier work as of that
+ * compaction: replayed as a user item, the voice heard stale status as the
+ * person's words and repeated it as current.
+ *
  * The newest complete tail wins deterministically. This mirrors Codex's exact
  * byte/4 token estimate and hard 128-item/8,192-token limits.
  */
@@ -149,7 +162,8 @@ export function projectSessionRealtimeInitialItems(
 function projectHistoryMessage(item: Record<string, unknown>): CodexRealtimeInitialItem | null {
   if (item.type !== "message") return null;
   const role = item.role;
-  if (role !== "user" && role !== "developer" && role !== "assistant") return null;
+  if (role !== "user" && role !== "assistant") return null;
+  if (item[COMPACTION_SUMMARY_MARKER] === true) return null;
   if (item.status !== undefined && item.status !== "completed") return null;
   const text = messageText(item.content, role === "assistant" ? "" : "\n", role === "user");
   return text ? { role, text } : null;

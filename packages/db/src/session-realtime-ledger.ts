@@ -12,7 +12,7 @@ import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
 } from "./mcp-account-bindings";
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 
 import type { Database, SessionActivityDatabase } from "./database";
 import {
@@ -32,7 +32,10 @@ import {
 } from "./session-control";
 import { submitHumanPromptInTransaction } from "./session-queue-commands";
 import { endSessionUnattendedDefaultInTransaction } from "./session-unattended";
-import { mirrorSessionRealtimeContextInTransaction } from "./session-realtime-mirror";
+import {
+  mirrorSessionRealtimeContextInTransaction,
+  renderRealtimeAgentInboxContext,
+} from "./session-realtime-mirror";
 
 export const SESSION_REALTIME_LEDGER_MAX_BATCH = 64;
 export const SESSION_REALTIME_LEDGER_MAX_TEXT_BYTES = 131_072;
@@ -1264,6 +1267,96 @@ async function admitRealtimeDelegationInTransaction(
   };
 }
 
+/** Turn states in which a delegated turn is still doing its work. */
+const REALTIME_DELEGATION_WORKING_TURN_STATUSES = [
+  "queued",
+  "running",
+  "requires_action",
+  "recovering",
+  "waiting_capacity",
+] as const;
+
+/**
+ * The turn a delegation repeats, or null when it is a request of its own.
+ *
+ * A delegation repeats the conversation's latest delegation when that one
+ * started a turn that is still working, the relayed input is byte-identical,
+ * the model context is the turn's own, and the person has said nothing since
+ * (a user transcript that a delegation already covers is not new speech).
+ * Admitting it as a Steer would supersede that turn before it could answer;
+ * a voice that heard nothing back then delegated the same words again, and
+ * the work restarted each time. Exact equality only: different words, new
+ * speech, another model context or finished work admit a new turn as before.
+ */
+async function repeatedRealtimeDelegationTurnId(
+  db: Database,
+  input: Pick<SyncSessionRealtimeLedgerInput, "workspaceId" | "sessionId" | "realtimeId">,
+  incoming: SessionRealtimeInboundEntryInput,
+  modelContext: string | null,
+  sequence: number,
+): Promise<{ turnId: string; callId: string } | null> {
+  const inputTranscript = incoming.payload?.inputTranscript;
+  if (typeof inputTranscript !== "string" || inputTranscript.trim().length === 0) return null;
+  const [previous] = await db
+    .select({
+      id: schema.sessionRealtimeEntries.id,
+      sequence: schema.sessionRealtimeEntries.sequence,
+      turnId: schema.sessionRealtimeEntries.turnId,
+      payload: schema.sessionRealtimeEntries.payload,
+      payloadCodecVersion: schema.sessionRealtimeEntries.payloadCodecVersion,
+    })
+    .from(schema.sessionRealtimeEntries)
+    .where(
+      and(
+        eq(schema.sessionRealtimeEntries.realtimeId, input.realtimeId),
+        eq(schema.sessionRealtimeEntries.direction, "provider_in"),
+        eq(schema.sessionRealtimeEntries.kind, "delegation_call"),
+        lt(schema.sessionRealtimeEntries.sequence, sequence),
+      ),
+    )
+    .orderBy(desc(schema.sessionRealtimeEntries.sequence))
+    .limit(1);
+  if (!previous?.turnId) return null;
+  const previousPayload = fromPostgresLosslessJson(previous.payload, previous.payloadCodecVersion);
+  if (previousPayload.inputTranscript !== inputTranscript) return null;
+  const [speech] = await db
+    .select({ id: schema.sessionRealtimeEntries.id })
+    .from(schema.sessionRealtimeEntries)
+    .where(
+      and(
+        eq(schema.sessionRealtimeEntries.realtimeId, input.realtimeId),
+        eq(schema.sessionRealtimeEntries.kind, "user_transcript"),
+        gt(schema.sessionRealtimeEntries.sequence, previous.sequence),
+        lt(schema.sessionRealtimeEntries.sequence, sequence),
+        isNull(sql`${schema.sessionRealtimeEntries.payload} ->> 'coveredByDelegationItemId'`),
+      ),
+    )
+    .limit(1);
+  if (speech) return null;
+  // Locked: settlement updates this row before it routes the turn's result
+  // through its call, so the result reaches whichever call holds the link.
+  const [turn] = await db
+    .select({ status: schema.sessionTurns.status, modelContext: schema.sessionTurns.modelContext })
+    .from(schema.sessionTurns)
+    .where(
+      and(
+        eq(schema.sessionTurns.workspaceId, input.workspaceId),
+        eq(schema.sessionTurns.sessionId, input.sessionId),
+        eq(schema.sessionTurns.id, previous.turnId),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  if (
+    !turn ||
+    turn.modelContext !== modelContext ||
+    !(REALTIME_DELEGATION_WORKING_TURN_STATUSES as readonly string[]).includes(turn.status)
+  ) {
+    return null;
+  }
+  return { turnId: previous.turnId, callId: previous.id };
+}
+
 async function materializeRealtimeUpdates(
   db: Database,
   input: Pick<
@@ -1313,9 +1406,14 @@ async function materializeRealtimeUpdates(
       direction: "provider_out",
       kind: "session_update",
       sourceUpdateId: update.id,
-      text: update.summary,
+      text: renderRealtimeAgentInboxContext({
+        kind: update.kind === "child_terminal_result" ? "child_terminal_result" : "agent_message",
+        text: update.summary,
+      }),
       textCodecVersion: LOSSLESS_CONTENT_CODEC_VERSION,
       payload: boundedPayload({
+        // Silent context: it never invites the voice to speak.
+        channel: null,
         updateId: update.id,
         kind: update.kind,
         classification: update.classification,
@@ -1551,28 +1649,52 @@ export async function syncSessionRealtimeLedgerInTransaction(
           now,
         );
       } else {
-        const admission = await admitRealtimeDelegationInTransaction(
+        const repeated = await repeatedRealtimeDelegationTurnId(
           db,
           input,
-          modeRow.accountId,
           incoming,
-          entry.id,
           modelContext,
+          entry.sequence,
         );
-        // Human prompt admission can mirror a provider-out context row into this
-        // ledger. Continue after that canonical append instead of reusing its
-        // sequence for the next provider-in entry in this batch.
-        nextSequence = await nextLedgerSequence(db, input.realtimeId);
-        const [linked] = await db
-          .update(schema.sessionRealtimeEntries)
-          .set({ turnId: admission.turnId, updatedAt: now })
-          .where(eq(schema.sessionRealtimeEntries.id, entry.id))
-          .returning();
-        if (!linked) throw new Error("Failed to link realtime delegation turn");
-        entry = linked;
-        eventIds.push(...admission.eventIds);
-        workflowWakeRevision = Math.max(workflowWakeRevision ?? 0, admission.wakeRevision);
-        await hooks.afterDelegationAdmission?.({ entryId: entry.id, turnId: admission.turnId });
+        if (repeated) {
+          // The running turn now answers through this newest call, as the
+          // provider routes a handoff's output to its latest handoff. One
+          // call per turn: the earlier call gives its link up first.
+          await db
+            .update(schema.sessionRealtimeEntries)
+            .set({ turnId: null, updatedAt: now })
+            .where(eq(schema.sessionRealtimeEntries.id, repeated.callId));
+          const [linked] = await db
+            .update(schema.sessionRealtimeEntries)
+            .set({ turnId: repeated.turnId, updatedAt: now })
+            .where(eq(schema.sessionRealtimeEntries.id, entry.id))
+            .returning();
+          if (!linked) throw new Error("Failed to bind a repeated realtime delegation");
+          entry = linked;
+        } else {
+          const admission = await admitRealtimeDelegationInTransaction(
+            db,
+            input,
+            modeRow.accountId,
+            incoming,
+            entry.id,
+            modelContext,
+          );
+          // Human prompt admission can mirror a provider-out context row into this
+          // ledger. Continue after that canonical append instead of reusing its
+          // sequence for the next provider-in entry in this batch.
+          nextSequence = await nextLedgerSequence(db, input.realtimeId);
+          const [linked] = await db
+            .update(schema.sessionRealtimeEntries)
+            .set({ turnId: admission.turnId, updatedAt: now })
+            .where(eq(schema.sessionRealtimeEntries.id, entry.id))
+            .returning();
+          if (!linked) throw new Error("Failed to link realtime delegation turn");
+          entry = linked;
+          eventIds.push(...admission.eventIds);
+          workflowWakeRevision = Math.max(workflowWakeRevision ?? 0, admission.wakeRevision);
+          await hooks.afterDelegationAdmission?.({ entryId: entry.id, turnId: admission.turnId });
+        }
       }
     }
     accepted.push({ entry: mapEntry(entry), replay: false });

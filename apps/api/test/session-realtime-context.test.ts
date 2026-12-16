@@ -7,7 +7,9 @@ import {
   MODEL_CONTEXT_LABEL,
   SESSION_GOAL_CONTEXT_LABEL,
   renderMessageSentAtForModel,
+  workspaceGovernanceContextItem,
 } from "@opengeni/contracts";
+import { buildSummaryItem } from "@opengeni/runtime";
 import {
   projectSessionRealtimeInitialItems,
   realtimeInstructionsWithPriorConversation,
@@ -87,7 +89,7 @@ describe("ordinary-session realtime context projection", () => {
     ).toEqual([{ role: "user", text: "visible text" }]);
   });
 
-  test("replays only the person's words, never user-message metadata", () => {
+  test("replays only the person's words, never user-message metadata or developer items", () => {
     const sentAt = renderMessageSentAtForModel("2026-09-26T07:51:30.000Z");
     expect(
       projectSessionRealtimeInitialItems([
@@ -117,9 +119,51 @@ describe("ordinary-session realtime context projection", () => {
           },
         },
       ]),
-    ).toEqual([
-      { role: "user", text: "Which users signed up today?\nOnly this week." },
-      { role: "developer", text: "Developer block one\nDeveloper block two" },
+    ).toEqual([{ role: "user", text: "Which users signed up today?\nOnly this week." }]);
+  });
+
+  test("starts a call with the conversation only, never a compaction checkpoint or the agent's harness context", () => {
+    // A long session's history after compaction: the person's retained words,
+    // the checkpoint summarizing earlier work, then newer turns with the text
+    // agent's own context items between them.
+    const governance = workspaceGovernanceContextItem(
+      `Use the deploy tool for releases.\n${"Workspace rule. ".repeat(3_000)}`,
+    );
+    const checkpoint = buildSummaryItem(
+      "The preview is still a private draft; custom domains and mobile are not done. The agent wrongly acted as if a permissions change was approved.",
+    );
+    const projected = projectSessionRealtimeInitialItems([
+      { position: 0, item: { type: "message", role: "user", content: "Ship the preview today." } },
+      { position: 1, item: checkpoint },
+      {
+        position: 2,
+        item: {
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: "The preview is live on its own domain." }],
+        },
+      },
+      { position: 3, item: governance },
+      {
+        position: 4,
+        item: {
+          type: "message",
+          role: "developer",
+          content: [
+            { type: "input_text", text: "[Runtime final-reply handoff]\nReply to the user now." },
+          ],
+        },
+      },
+      { position: 5, item: { type: "message", role: "user", content: "Call me when it's done." } },
+    ]);
+    // The checkpoint was replayed as something the person said, and the voice
+    // repeated its stale status as current; a large developer item ended the
+    // newest-first selection, so the older conversation never reached the call.
+    expect(projected).toEqual([
+      { role: "user", text: "Ship the preview today." },
+      { role: "assistant", text: "The preview is live on its own domain." },
+      { role: "user", text: "Call me when it's done." },
     ]);
   });
 

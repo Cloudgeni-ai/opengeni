@@ -66,14 +66,17 @@ import {
   reasoningConfigurationItem,
   readReasoningConfiguration,
 } from "@opengeni/codex";
+import { COMPACTION_SUMMARY_MARKER } from "@opengeni/contracts";
 
 export type CompactionItem = Record<string, unknown>;
 
 /**
  * Marker stored on the synthetic summary item so the UI can render it and the
  * next rebuild can exclude old summaries from the retained user-message set.
+ * Defined in `@opengeni/contracts` so readers outside the runtime (the voice
+ * call's startup history) recognize the same item.
  */
-export const COMPACTION_SUMMARY_MARKER = "opengeni_context_summary";
+export { COMPACTION_SUMMARY_MARKER };
 
 export const SUMMARY_BUFFER_TOKENS = 20_000;
 /** Leave input room on models whose entire context is smaller than the normal reserve. */

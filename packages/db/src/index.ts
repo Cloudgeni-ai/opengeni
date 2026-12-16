@@ -97632,6 +97632,13 @@ export type ApplySessionTurnSettlementInput = {
   };
   /** In-flight calls with call-scoped proof that their command never started. */
   notStartedToolCallIds?: readonly string[];
+  /**
+   * The verbatim `reply` of the `wait_for_input` call that ended this turn,
+   * whoever started it. Not stored: `turn.completed` keeps its own `reply`
+   * rule. A live voice call relays it as the turn's answer (see
+   * `projectSessionRealtimeDelegationTerminalInTransaction`).
+   */
+  inputWaitReply?: string | null;
 };
 
 export type ApplySessionTurnSettlementResult =
@@ -99171,6 +99178,7 @@ export async function applySessionTurnSettlement(
                   },
             },
             retainedOutputEvidence: terminalInput?.retainedOutputEvidence,
+            inputWaitReply: input.inputWaitReply ?? null,
             now,
           },
         );

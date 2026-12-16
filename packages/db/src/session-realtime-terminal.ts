@@ -39,6 +39,15 @@ export type ProjectSessionRealtimeDelegationTerminalInput = {
     payload: Record<string, unknown>;
   };
   retainedOutputEvidence?: unknown;
+  /**
+   * The verbatim `reply` of the `wait_for_input` call that ended the turn.
+   * `turn.completed` records it as `reply` only when the turn answers a
+   * person's message (unread attention and Slack read that), but a voice
+   * call hears it from any turn: a turn that placed an agent call and then
+   * waited with its brief as the reply was otherwise relayed as having no
+   * answer at all.
+   */
+  inputWaitReply?: string | null | undefined;
   now?: Date;
 };
 
@@ -109,11 +118,15 @@ function fitsRealtimePayload(value: Record<string, unknown>): boolean {
  * The answer a completed turn gave the person. A turn that ends by waiting
  * for input (or by completing a goal) records its answer as `reply` and leaves
  * `output` empty, so `output` alone loses exactly the answers a voice call
- * waits for. Blank text and the no-reply token are not answers.
+ * waits for. A wait's own `reply` argument is that answer too when the turn
+ * did not record one (a turn no person's message started). Blank text and the
+ * no-reply token are not answers.
  */
-function completedTurnAnswer(terminal: Record<string, unknown>): string | null {
-  for (const key of ["output", "reply"] as const) {
-    const value = terminal[key];
+function completedTurnAnswer(
+  terminal: Record<string, unknown>,
+  inputWaitReply: string | null | undefined,
+): string | null {
+  for (const value of [terminal.output, terminal.reply, inputWaitReply]) {
     // The no-reply token means "nothing for the person", never words to say.
     if (typeof value === "string" && value.trim().length > 0 && !isNoReplyText(value)) {
       return value;
@@ -161,7 +174,8 @@ export function buildSessionRealtimeDelegationTerminalProjection(
   }
   const terminal = input.terminalEvent.payload;
   if (input.turnStatus === "completed") {
-    const output = completedTurnAnswer(terminal) ?? REALTIME_DELEGATION_NO_ANSWER_TEXT;
+    const answer = completedTurnAnswer(terminal, input.inputWaitReply);
+    const output = answer ?? REALTIME_DELEGATION_NO_ANSWER_TEXT;
     const exactPayload = {
       status: input.turnStatus,
       turnId: input.turnId,
@@ -184,7 +198,7 @@ export function buildSessionRealtimeDelegationTerminalProjection(
         turnId: input.turnId,
         terminalEventId: input.terminalEvent.id,
         terminalEventType: input.terminalEvent.type,
-        terminal: terminalReference(input, terminal, completedTurnAnswer(terminal)),
+        terminal: terminalReference(input, terminal, answer),
       }),
     };
   }
