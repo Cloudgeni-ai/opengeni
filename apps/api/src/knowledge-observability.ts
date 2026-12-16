@@ -5,6 +5,7 @@ import {
   KnowledgeVectorQueryRejectedError,
 } from "@opengeni/core";
 import type { Observability } from "@opengeni/observability";
+import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import { z } from "zod";
 
 /** `mcp`: a Knowledge tool on either first-party server. `http`: the REST routes. */
@@ -43,15 +44,30 @@ export function knowledgeSearchResultBucket(count: number): KnowledgeSearchResul
 
 /**
  * Only a search that started reaches this. Input the HTTP parser or the MCP
- * input schema rejects never starts one, so `invalid_request` here is the one
- * validation the search itself performs: a cursor that is malformed or belongs
- * to a different search.
+ * input schema rejects never starts one.
+ *
+ * `refused` is every admission rule of `searchKnowledgeEntries` that declines
+ * a search the caller was allowed to ask for. Hybrid search answers these with
+ * keyword results (a completed search with a `fallback_reason`); explicit
+ * vector mode throws them. Each is matched by its class or its `code`, never
+ * by message text:
+ *  - no spendable credits, or credits turned off in the workspace;
+ *  - paid pagination, the per-request size limit, the paid rate limit;
+ *  - an exhausted workspace or member usage allowance, which core throws as a
+ *    plain `Error` carrying the allowance refusal (`code: "allowance_exhausted"`);
+ *  - an EU-only workspace whose embedding route has no EU residency record.
+ *
+ * `invalid_request` is the one validation the search itself performs: a cursor
+ * that is malformed or belongs to a different search. Everything else,
+ * including an embedding provider failure in vector mode, is `error`.
  */
 function searchFailureReason(error: unknown): KnowledgeSearchFailureReason {
   if (
     error instanceof KnowledgeVectorFundingError ||
     error instanceof KnowledgeVectorCreditsDisabledError ||
-    error instanceof KnowledgeVectorQueryRejectedError
+    error instanceof KnowledgeVectorQueryRejectedError ||
+    error instanceof InferenceRegionRestrictedError ||
+    (error instanceof Error && (error as { code?: unknown }).code === "allowance_exhausted")
   )
     return "refused";
   // Not `instanceof Error`: a ZodError constructed directly, as the cursor

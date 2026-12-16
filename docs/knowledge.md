@@ -263,10 +263,16 @@ same Prometheus registry as every other API metric:
 - `opengeni_knowledge_search_duration_seconds{surface, mode}` is the duration
   of those searches, including the query embedding.
 - `opengeni_knowledge_search_failures_total{surface, reason}` counts searches
-  that started and returned no page: `refused` (a typed funding, credits-off,
-  query-limit or paid-pagination refusal), `invalid_request` (a cursor that is
-  malformed or belongs to a different search), or `error` (anything else,
-  including a provider failure in explicit vector mode, which has no fallback).
+  that started and returned no page. `refused` is a search an admission rule
+  declined: no spendable credits, credits turned off in the workspace, an
+  exhausted workspace or member usage allowance, the paid query size or rate
+  limit, paid pagination, or an EU-only workspace whose embedding route has no
+  EU residency record. Hybrid search answers all of these except paid
+  pagination with keyword results, counted as a completed search with a
+  `fallback_reason`, so this series is mostly explicit vector searches.
+  `invalid_request` is a cursor that is malformed or belongs to a different
+  search. `error` is anything else, including a provider failure in explicit
+  vector mode, which has no fallback.
   A request that never starts a search is not counted: input the HTTP parser or
   the tool's input schema rejects (a `limit` above 50, for example), or a search
   of an agent's Memory collection refused because that Memory is off.

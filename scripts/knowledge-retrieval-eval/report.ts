@@ -75,7 +75,7 @@ export function markdownReport(run: RunFacts, results: ModeResult[]): string {
     `Embeddings: \`${run.embedder.model}\`, ${run.embedder.dimensions} dimensions${
       run.embedder.deterministic
         ? ". These are deterministic token-hash vectors: the numbers below measure the mechanics of search (candidate selection, chunk choice, excerpts, the model-visible copy), not semantic quality."
-        : "."
+        : ". These are embeddings from a real provider. The eval called the provider and the search function directly: the product's billing, credit, usage-allowance, rate-limit and residency checks did not run, so this says nothing about what a funded or limited workspace would be served."
     }`,
     "",
     `Commit ${run.commit ?? "unknown"}, run at ${run.ranAt}.`,

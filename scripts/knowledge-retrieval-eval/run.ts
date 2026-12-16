@@ -8,6 +8,12 @@
  *     [--modes hybrid,keyword,vector] [--limit 5] [--embeddings deterministic|configured]
  *
  * On demand only; it is not a CI gate. See README.md.
+ *
+ * This measures retrieval only. It calls the embedder and the search function
+ * directly, without the deployment's settings, so none of the product's
+ * billing, credit, usage-allowance, rate-limit, metering or EU-only residency
+ * checks run. With `--embeddings configured` the provider calls are real and
+ * can cost money.
  */
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -16,25 +22,16 @@ import { join } from "node:path";
 import { getSettings } from "@opengeni/config";
 import { KnowledgeSearchToolRequest, type KnowledgeEntryListResponse } from "@opengeni/contracts";
 import { searchKnowledgeEntries } from "@opengeni/core";
-import {
-  appendKnowledgeIndexChunks,
-  claimKnowledgeIndexJobs,
-  completeKnowledgeIndexJob,
-  createDb,
-  readKnowledgeIndexSource,
-  saveKnowledgeEntry,
-  type KnowledgeContext,
-} from "@opengeni/db";
+import { createDb, saveKnowledgeEntry, type KnowledgeContext } from "@opengeni/db";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   createDocumentEmbedder,
   DeterministicEmbeddingProvider,
-  knowledgeIndexChunks,
   type DocumentEmbedder,
-  type KnowledgeIndexChunk,
 } from "../../packages/documents/src/index";
 import { projectKnowledgeToolResultForModel } from "../../packages/runtime/src/knowledge-model-projection";
 import { buildCorpus, CORPUS_VERSION, type CorpusEntry, type CorpusQuestion } from "./corpus";
+import { databaseIndexStore, indexCorpus } from "./indexing";
 import { markdownReport, type ModeResult, type QuestionRecord } from "./report";
 import {
   contractShownTexts,
@@ -54,6 +51,24 @@ type Options = {
   embeddings: "deterministic" | "configured";
 };
 
+const USAGE = `Knowledge retrieval eval: a fixed synthetic corpus, about 50 questions, real PostgreSQL.
+
+  bun scripts/knowledge-retrieval-eval/run.ts [options]
+
+  --out <dir>                  Where report.md and results.json go (default: a new temporary directory).
+  --modes hybrid,keyword,vector  Search modes to ask for (default: all three).
+  --limit <1-50>               Results per search (default 5).
+  --embeddings deterministic   Default. Local token-hash vectors: no provider, no cost.
+  --embeddings configured      The embedding provider from the deployment settings.
+  --help                       Show this text.
+
+This is a retrieval-quality eval only. It calls the embedder and the search
+function directly and skips the product's billing, credit, usage-allowance,
+rate-limit, metering and EU-only residency checks. With --embeddings configured
+every call goes to the real provider and can cost money: the whole corpus
+(about 1.4 million characters) and each question once per hybrid or vector mode.
+`;
+
 function parseOptions(argv: string[]): Options {
   const options: Options = {
     out: join(tmpdir(), `knowledge-retrieval-eval-${Date.now()}`),
@@ -63,6 +78,10 @@ function parseOptions(argv: string[]): Options {
   };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
+    if (flag === "--help" || flag === "-h") {
+      console.log(USAGE);
+      process.exit(0);
+    }
     const value = argv[++index];
     if (value === undefined) throw new Error(`missing value for ${flag}`);
     if (flag === "--out") options.out = value;
@@ -83,54 +102,6 @@ function parseOptions(argv: string[]): Options {
     } else throw new Error(`unknown option ${flag}`);
   }
   return options;
-}
-
-/** Index every queued revision the way the worker does: same chunks, same inputs. */
-async function indexCorpus(db: ReturnType<typeof createDb>["db"], embedder: DocumentEmbedder) {
-  let chunks = 0;
-  for (;;) {
-    const claims = await claimKnowledgeIndexJobs(db, {
-      model: embedder.model,
-      dimensions: embedder.dimensions,
-      limit: 20,
-    });
-    if (claims.length === 0) return chunks;
-    for (const claim of claims) {
-      const source = await readKnowledgeIndexSource(db, claim);
-      if (!source) continue;
-      let nextIndex = source.nextIndex;
-      let batch: KnowledgeIndexChunk[] = [];
-      const flush = async () => {
-        if (batch.length === 0) return;
-        const vectors = await embedder.embedMany(batch.map((chunk) => chunk.embeddingInput));
-        await appendKnowledgeIndexChunks(
-          db,
-          claim,
-          nextIndex,
-          batch.map((chunk, position) => ({
-            index: chunk.index,
-            field: chunk.field,
-            start: chunk.start,
-            end: chunk.end,
-            text: chunk.text,
-            embedding: vectors[position]!,
-          })),
-        );
-        nextIndex += batch.length;
-        chunks += batch.length;
-        batch = [];
-      };
-      for (const chunk of knowledgeIndexChunks(source.entry)) {
-        if (chunk.index < nextIndex) continue;
-        batch.push(chunk);
-        if (batch.length === 32) await flush();
-      }
-      await flush();
-      const completed = await completeKnowledgeIndexJob(db, claim, nextIndex);
-      if (completed.status !== "ready")
-        throw new Error(`Knowledge index job ended ${completed.status}, expected ready`);
-    }
-  }
 }
 
 function stableEntryId(key: string): string {
@@ -164,6 +135,20 @@ const embedder: DocumentEmbedder =
     ? createDocumentEmbedder(getSettings())
     : new DeterministicEmbeddingProvider();
 const corpus = buildCorpus();
+if (options.embeddings === "configured" && embedder.local === true)
+  console.error(
+    `The configured embedding provider is local (${embedder.model}): no provider is called and the numbers measure mechanics only.`,
+  );
+else if (options.embeddings === "configured") {
+  const vectorModes = options.modes.filter((mode) => mode !== "keyword").length;
+  console.error(
+    [
+      `Using the configured embedding provider (${embedder.model}). These are real provider calls and can cost money:`,
+      `  ${corpus.entries.length} entries, ${corpus.entries.reduce((total, entry) => total + entry.content.length, 0).toLocaleString("en-US")} characters, and ${corpus.questions.length * vectorModes} query embeddings.`,
+      "  Retrieval only: the product's billing, credit, usage-allowance, rate-limit, metering and EU-only residency checks are skipped.",
+    ].join("\n"),
+  );
+}
 const shared = await acquireSharedTestDatabase("knowledge-retrieval-eval");
 if (!shared)
   throw new Error(
@@ -210,8 +195,19 @@ try {
     entriesById.set(receipt.entryId, entry);
   }
   const indexStarted = performance.now();
-  const chunkCount = await indexCorpus(client.db, embedder);
+  const indexed = await indexCorpus(databaseIndexStore(client.db), embedder, corpus.entries.length);
+  const chunkCount = indexed.chunks;
   const indexSeconds = (performance.now() - indexStarted) / 1_000;
+  // Nothing was due any more. Make sure that means "all indexed", not "some
+  // jobs are leased or deferred": a search over a partly indexed corpus would
+  // quietly score lower.
+  const [unfinished] = await shared.admin<{ count: number }[]>`
+    SELECT count(*)::int AS count FROM knowledge_index_jobs
+    WHERE account_id=${accountId} AND state NOT IN ('ready','obsolete')`;
+  if (indexed.jobs !== corpus.entries.length || (unfinished?.count ?? 0) > 0)
+    throw new Error(
+      `Indexed ${indexed.jobs} of ${corpus.entries.length} entries and ${unfinished?.count ?? "an unknown number of"} index jobs are still unfinished. The eval needs the whole corpus indexed.`,
+    );
   console.error(
     `Saved ${corpus.entries.length} entries, indexed ${chunkCount} chunks with ${embedder.model} in ${indexSeconds.toFixed(1)} s.`,
   );
@@ -243,12 +239,26 @@ try {
     for (const question of corpus.questions) {
       const expectedEntryId = entryIds.get(question.entryKey)!;
       const started = performance.now();
-      const response = await searchKnowledgeEntries(
-        client.db,
-        context,
-        KnowledgeSearchToolRequest.parse({ query: question.query, mode, limit: options.limit }),
-        () => embedder,
-      );
+      // No settings are passed on purpose: this is the retrieval path alone,
+      // without billing, allowance, credit, metering or residency admission.
+      // Hybrid mode answers a provider failure with keyword results, which the
+      // report counts as a fallback; vector mode throws it.
+      let response: KnowledgeEntryListResponse;
+      try {
+        response = await searchKnowledgeEntries(
+          client.db,
+          context,
+          KnowledgeSearchToolRequest.parse({ query: question.query, mode, limit: options.limit }),
+          () => embedder,
+        );
+      } catch (error) {
+        throw new Error(
+          `Search failed for question ${question.id} in ${mode} mode: ${
+            error instanceof Error ? error.message : String(error)
+          }. No report was written.`,
+          { cause: error },
+        );
+      }
       const elapsedMs = performance.now() - started;
       const views = ranked(response, question);
       const scoring = { expectedEntryId, range: question.range, answer: question.answer };

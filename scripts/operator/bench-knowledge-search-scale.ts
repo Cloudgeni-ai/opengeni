@@ -298,7 +298,16 @@ for (const entries of options.entries) {
       } finally {
         await instrument.end();
       }
-      const main = plans.find((plan) => plan.includes("candidate_rows")) ?? plans[0] ?? "";
+      const main = plans.find((plan) => plan.includes("candidate_rows")) ?? plans[0];
+      if (!main) {
+        // No plan was logged (auto_explain unavailable, or the statement ran
+        // under 2 ms). Say so instead of writing an empty plan file.
+        console.error(`No plan was captured for ${shape.shape} at ${entries} entries.`);
+        console.log(
+          JSON.stringify({ entries, shape: shape.shape, plannedStatementMs: null, planFile: null }),
+        );
+        continue;
+      }
       const text = main
         .slice(main.indexOf("plan:\n") + 6)
         // The query text repeats the whole function body, and plan nodes the

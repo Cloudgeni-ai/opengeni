@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { KnowledgeEntryListResponse } from "@opengeni/contracts";
-import { KnowledgeVectorQueryRejectedError } from "@opengeni/core";
+import {
+  KnowledgeVectorCreditsDisabledError,
+  KnowledgeVectorFundingError,
+  KnowledgeVectorQueryRejectedError,
+} from "@opengeni/core";
+import type { AllowanceExhausted } from "@opengeni/db";
+import { sideFeatureRegionRestrictedError } from "@opengeni/runtime/model-call";
 import { z } from "zod";
 import {
   knowledgeSearchResultBucket,
@@ -144,6 +150,81 @@ describe("Knowledge observability", () => {
       }),
     ]);
     expect(JSON.stringify(calls)).not.toContain(SECRET_QUERY);
+  });
+
+  // Each refusal in the shape `searchKnowledgeEntries` throws it in explicit
+  // vector mode (hybrid answers the same rules with keyword results instead).
+  const workspaceAllowance: AllowanceExhausted = {
+    code: "allowance_exhausted",
+    scope: "workspace",
+    resetsAt: "2027-01-01T00:00:00.000Z",
+    message: "The workspace usage allowance is exhausted.",
+  };
+  const memberAllowance: AllowanceExhausted = {
+    code: "allowance_exhausted",
+    scope: "member",
+    subjectId: "user:someone",
+    resetsAt: null,
+    message: "The member usage allowance is exhausted.",
+  };
+  const refusals: Array<[string, () => Error]> = [
+    ["no spendable credits", () => new KnowledgeVectorFundingError()],
+    ["credits turned off in the workspace", () => new KnowledgeVectorCreditsDisabledError()],
+    [
+      "paid pagination",
+      () => new KnowledgeVectorQueryRejectedError("pagination_unavailable", SECRET_QUERY),
+    ],
+    [
+      "the per-request size limit",
+      () => new KnowledgeVectorQueryRejectedError("query_limit", SECRET_QUERY),
+    ],
+    ["the paid rate limit", () => new KnowledgeVectorQueryRejectedError("quota", SECRET_QUERY)],
+    [
+      "an exhausted workspace usage allowance",
+      // Core throws the allowance refusal as a plain Error carrying its fields.
+      () => Object.assign(new Error(workspaceAllowance.message), workspaceAllowance),
+    ],
+    [
+      "an exhausted member usage allowance",
+      () => Object.assign(new Error(memberAllowance.message), memberAllowance),
+    ],
+    [
+      "an EU-only workspace without an EU embedding route",
+      () => sideFeatureRegionRestrictedError("knowledge_embeddings"),
+    ],
+  ];
+  for (const [name, refusal] of refusals) {
+    test(`a search refused for ${name} counts as refused`, async () => {
+      const { calls, sink } = recorder();
+      const error = refusal();
+      await expect(
+        observeKnowledgeSearch(sink, "mcp", { query: SECRET_QUERY, mode: "vector" }, async () => {
+          throw error;
+        }),
+      ).rejects.toBe(error);
+      expect(calls.map(({ name: metric, labels }) => ({ metric, labels }))).toEqual([
+        {
+          metric: "opengeni_knowledge_search_failures_total",
+          labels: { surface: "mcp", reason: "refused" },
+        },
+      ]);
+      expect(JSON.stringify(calls)).not.toContain(SECRET_QUERY);
+    });
+  }
+
+  test("a provider failure or an unrelated coded error stays an error", async () => {
+    const { calls, sink } = recorder();
+    for (const error of [
+      new Error("Knowledge query embedding is unavailable"),
+      Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }),
+    ]) {
+      await expect(
+        observeKnowledgeSearch(sink, "http", { query: SECRET_QUERY }, async () => {
+          throw error;
+        }),
+      ).rejects.toBe(error);
+    }
+    expect(calls.map(({ labels }) => labels?.reason)).toEqual(["error", "error"]);
   });
 
   test("a cursor the search rejects counts as invalid_request", async () => {

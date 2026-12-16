@@ -2,9 +2,11 @@
 
 This eval measures whether Knowledge search finds a fact that is stored somewhere in a
 workspace's Knowledge, and whether the search result shows the passage that states it.
-It saves a fixed synthetic corpus into a disposable real PostgreSQL, indexes it the way
-the worker does, and asks 50 questions through `searchKnowledgeEntries`, the same
-function the `knowledge_search` tools and the HTTP routes call.
+It saves a fixed synthetic corpus into a disposable real PostgreSQL, indexes it with
+the worker's chunking and index functions, and asks 50 questions through
+`searchKnowledgeEntries`, the same function the `knowledge_search` tools and the HTTP
+routes call. It measures retrieval only: the product's billing, credit, allowance and
+residency rules are not part of it (see "A real embedding provider").
 
 It reports, for each search mode:
 
@@ -60,7 +62,8 @@ directory under the system temporary directory and prints the path.
 | `--modes a,b` | Search modes to ask for: `hybrid`, `keyword`, `vector`. Default all three. |
 | `--limit N` | Results per search, 1 to 50. Default 5, the default of the search tools. |
 | `--embeddings deterministic` | Default. Deterministic local vectors; no provider, no cost. |
-| `--embeddings configured` | Use the embedder from the existing settings (below). |
+| `--embeddings configured` | Use the embedder from the existing settings (below): real provider calls, no product billing or limit checks. |
+| `--help` | Print the options and the same warning. |
 
 ### A real embedding provider
 
@@ -69,11 +72,22 @@ settings (`OPENGENI_DOCUMENT_EMBEDDING_PROVIDER`, `OPENGENI_DOCUMENT_EMBEDDING_M
 `OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS` and the provider's credential settings, read
 by `getSettings()`); the eval adds no setting of its own. Before you use it, know that:
 
-- the whole corpus (about 1.4 million characters in about 1,400 chunks) and all 50
-  queries are sent to that provider, which costs money. The text is synthetic;
-- search applies its ordinary rules for a paid provider. When a search falls back to
-  keyword, the report shows the mode actually used and the fallback reason, and the
-  numbers for that mode are keyword numbers;
+- **the calls are real and can cost money.** The whole corpus (about 1.4 million
+  characters in about 1,400 chunks) is sent to that provider once, and every question
+  once for each of the hybrid and vector modes (100 query embeddings with the default
+  modes). The text is synthetic. The script prints this before it starts;
+- **it is a retrieval-quality eval only, and it skips the product's admission rules.**
+  The settings are used to build the embedder and for nothing else: the eval calls the
+  embedder and `searchKnowledgeEntries` directly, so billing, credits, usage allowances,
+  the paid query limits, usage metering and the EU-only residency check do not run, for
+  indexing or for searches. Nothing is debited and nothing is refused. Do not read the
+  result as what a funded, limited or EU-only workspace would be served;
+- a provider failure is not hidden. During indexing it stops the run. In hybrid mode a
+  failed query embedding is answered with keyword results, as in the product: the
+  report shows the mode actually used and counts the fallback, and those questions
+  carry keyword numbers. In vector mode it stops the run and no report is written;
+- one embedding request carries 32 chunks and must return within five minutes, the
+  lease of an index job. A slower request stops the run with the lease error;
 - results depend on the provider and model, so record both with any number you quote.
   The report prints them.
 
@@ -158,6 +172,9 @@ What these numbers show about the mechanics:
 - `scoring.ts`: pure scoring. `scoring.test.ts` covers it, including a pass through
   the exported model projection.
 - `report.ts`: the Markdown report.
-- `run.ts`: database, indexing, searches.
+- `indexing.ts`: the indexing loop. It claims one index job at a time and stops the run
+  when a job cannot be read, embedded or completed. `indexing.test.ts` covers it with a
+  stand-in queue.
+- `run.ts`: database, searches, and the check that the whole corpus was indexed.
 
-The unit tests need no database: `bun test ./scripts/knowledge-retrieval-eval/scoring.test.ts`.
+The unit tests need no database: `bun test ./scripts/knowledge-retrieval-eval/`.
