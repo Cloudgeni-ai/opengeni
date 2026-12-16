@@ -124,7 +124,14 @@ Provider usage anchors are still cleared after a checkpoint; a lowered threshold
 does not restore stale usage or cause an immediate compaction loop.
 
 The setting is `modelCompactionThresholds`, keyed by the exact product model ID
-(so API and subscription routes can differ). PATCH `/v1/workspaces/:workspaceId/settings`
+(so API and subscription routes can differ). A Claude subscription model has
+several IDs for the same model (`claude/<model>` and the older
+`workspace-claude-subscription/<model>` and `organization-claude-subscription/<model>`);
+a preference saved under any of them applies to all of them, because the catalog
+can list the model under one ID while a turn resolves it under another. If more
+than one of its IDs holds a value, the lower one applies. Saving or resetting the
+model removes the values under its other IDs, so one key remains.
+PATCH `/v1/workspaces/:workspaceId/settings`
 merges a workspace's model keys atomically, and PATCH
 `/v1/organizations/:organizationId/model-defaults` merges the organization's.
 The workspace's value wins, then the organization's, then the model default. Omission preserves a model; `null` removes only its

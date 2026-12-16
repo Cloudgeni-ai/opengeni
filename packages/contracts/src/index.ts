@@ -69,6 +69,7 @@ import {
   isClaudeSubscriptionProviderId,
   LEGACY_ORGANIZATION_CLAUDE_SUBSCRIPTION_PROVIDER_ID,
   CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+  claudeSubscriptionModelIdForms,
   modelIdListIncludes,
 } from "./claude-subscription-model-ids";
 import { CustomMcpSetupRequest } from "./prepared-mcp-setup";
@@ -3302,17 +3303,47 @@ export function workspaceModelCompactionThreshold(
 ): number | null {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
   const values = (settings as Record<string, unknown>).modelCompactionThresholds;
-  if (
-    !values ||
-    typeof values !== "object" ||
-    Array.isArray(values) ||
-    !Object.hasOwn(values, modelId)
-  )
-    return null;
-  const parsed = ModelCompactionTokenThreshold.safeParse(
-    (values as Record<string, unknown>)[modelId],
-  );
-  return parsed.success ? parsed.data : null;
+  if (!values || typeof values !== "object" || Array.isArray(values)) return null;
+  return modelCompactionThresholdForAnyIdForm(values as Record<string, unknown>, modelId);
+}
+
+/**
+ * The preference stored for a model under any of its ids. A Claude
+ * subscription model has three id forms (`claudeSubscriptionModelIdForms`):
+ * the catalog may list it under one while a turn resolves it under another,
+ * and the preference must apply to both. If more than one form has a value,
+ * the lower one wins, so the model compacts no later than either asked.
+ * Every other model has exactly one id.
+ */
+function modelCompactionThresholdForAnyIdForm(
+  values: Record<string, unknown>,
+  modelId: string,
+): number | null {
+  let lowest: number | null = null;
+  for (const id of claudeSubscriptionModelIdForms(modelId)) {
+    if (!Object.hasOwn(values, id)) continue;
+    const parsed = ModelCompactionTokenThreshold.safeParse(values[id]);
+    if (parsed.success && (lowest === null || parsed.data < lowest)) lowest = parsed.data;
+  }
+  return lowest;
+}
+
+/**
+ * A parsed compaction-preference patch that keeps one stored key per model:
+ * setting or resetting a model also removes the value stored under its other
+ * id forms, so a reset cannot leave an older form's value in force. Keys the
+ * patch names itself keep their own value.
+ */
+export function modelCompactionThresholdsPatchForEveryIdForm(
+  patch: Record<string, number | null>,
+): Record<string, number | null> {
+  const expanded: Record<string, number | null> = { ...patch };
+  for (const modelId of Object.keys(patch)) {
+    for (const form of claudeSubscriptionModelIdForms(modelId)) {
+      if (!Object.hasOwn(patch, form)) expanded[form] = null;
+    }
+  }
+  return expanded;
 }
 
 /**
@@ -3402,15 +3433,14 @@ export const GrantSessionAdminAccessRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type GrantSessionAdminAccessRequest = z.input<typeof GrantSessionAdminAccessRequest>;
 
-/** The organization's compaction preference for one exact model, or null. */
+/** The organization's compaction preference for one model (any of its ids), or null. */
 export function organizationModelCompactionThreshold(
   defaults: Pick<OrganizationModelDefaults, "modelCompactionThresholds"> | null | undefined,
   modelId: string,
 ): number | null {
   const values = defaults?.modelCompactionThresholds;
-  if (!values || !Object.hasOwn(values, modelId)) return null;
-  const parsed = ModelCompactionTokenThreshold.safeParse(values[modelId]);
-  return parsed.success ? parsed.data : null;
+  if (!values) return null;
+  return modelCompactionThresholdForAnyIdForm(values, modelId);
 }
 
 /**
