@@ -393,7 +393,7 @@
     },
     "packages/antigravity-subscription": {
       "name": "@opengeni/antigravity-subscription",
-      "version": "6.53.0",
+      "version": "6.56.1",
       "dependencies": {
         "eventsource-parser": "^3.1.1",
       },
