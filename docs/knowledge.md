@@ -91,7 +91,11 @@ An indexing request is sent once: the provider client does not retry it, the
 job's backoff does. It ends early
 when a round embedded nothing, when an embedding request failed, when the rate
 allows no further round within its budget, or when the worker shuts down; no
-lease is held between rounds or during a wait.
+lease is held between rounds or during a wait. A pass ends itself inside its
+activity's timeout: at a fixed hard stop, or as soon as the activity is
+cancelled, it starts no further request, aborts the one in flight and releases
+the jobs its round had not finished (due at once, no backoff, no failed
+attempt), so it is over before the next pass can start.
 
 The claim (`knowledge_index_claim`, migration 2031) is fair between
 organizations. Its first place is always the job that has been due longest in

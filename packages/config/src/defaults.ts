@@ -45,8 +45,11 @@ export const DEFAULT_TURN_WORKER_SHUTDOWN_FORCE_MS = 105_000;
  * The bounds follow what the pass depends on: the claim function accepts at
  * most 20 jobs, the index accepts at most 64 chunks per append (and the
  * OpenAI-compatible embedder sends at most 64 inputs per request), and the
- * budget stays a minute inside the activity's five-minute timeout so the
- * round in flight can finish.
+ * budget ends half a minute before the pass's hard stop, which is itself half
+ * a minute inside the activity's five-minute timeout. That contract is stated
+ * in packages/core/src/workflow-activity-options.ts
+ * (KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS), and a worker test pins this bound
+ * to it.
  */
 export const DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND = 4;
 export const MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND = 20;

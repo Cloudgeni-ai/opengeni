@@ -4,6 +4,7 @@ import { createDb, saveKnowledgeEntry, type KnowledgeContext } from "@opengeni/d
 import {
   knowledgeIndexChunks,
   OpenAIEmbeddingProvider,
+  type DocumentEmbedOptions,
   type DocumentServices,
 } from "@opengeni/documents";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -14,6 +15,7 @@ import {
   type KnowledgeIndexingActivityOptions,
 } from "../src/activities/knowledge-indexing";
 import type { ControlActivityServices } from "../src/activities/types";
+import { KNOWLEDGE_INDEX_HARD_STOP_MS } from "@opengeni/core/workflow-activity-options";
 
 // A pass that keeps working: rounds, the time budget, the chunk rate and the
 // reasons a pass stops early. knowledge-indexing-postgres.test.ts steps through
@@ -77,7 +79,7 @@ const LONG = "Delivery terms for the northern depot are reviewed each quarter. "
 function harness(
   settings: Partial<Settings>,
   options: {
-    embedMany?: (texts: string[]) => Promise<number[][]>;
+    embedMany?: (texts: string[], sent?: DocumentEmbedOptions) => Promise<number[][]>;
     /** A whole embedder in place of the recording one. */
     embedder?: DocumentServices["embedder"];
     /** Runs right after each claim of a round, before any of its jobs is read. */
@@ -92,9 +94,9 @@ function harness(
     model: "knowledge-index-pass-test",
     dimensions: 3,
     embedQuery: async () => [1, 0, 0],
-    embedMany: async (texts) => {
+    embedMany: async (texts, sent) => {
       requests.push(texts.length);
-      return options.embedMany ? await options.embedMany(texts) : texts.map(() => [1, 0, 0]);
+      return options.embedMany ? await options.embedMany(texts, sent) : texts.map(() => [1, 0, 0]);
     },
   };
   const worker = createKnowledgeIndexingActivities(
@@ -755,4 +757,258 @@ test("shutdown during a rate wait ends the pass at once", async () => {
   // The wait comes before the request, so nothing was claimed or sent.
   expect(requests).toEqual([]);
   expect(ended()).toEqual(["cancelled"]);
+}, 180_000);
+
+// The reviewed defect: with a whole round held, the pass read no clock between
+// its wait and its claim. A rate timer due at 2.0 s that returned at 2.75 s was
+// followed by a claim and a request at 2.75 s, past a 2.5 s budget.
+test("a wait that returns late does not start a round past the budget", async () => {
+  const context = await organization("Late wake");
+  const saved = await entry(context, "Depot terms", LONG);
+  let clock = 1_000_000;
+  let claims = 0;
+  const sleeps: number[] = [];
+  const { worker, requests, ended } = harness(
+    {
+      knowledgeIndexJobsPerRound: 1,
+      knowledgeIndexChunksPerRequest: 8,
+      // 8 chunks per second: a round of 8 chunks is allowed once per second.
+      knowledgeIndexMaxChunksPerMinute: 480,
+      knowledgeIndexPassBudgetMs: 2_500,
+    },
+    {
+      afterClaim: () => {
+        claims += 1;
+      },
+      activity: {
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          // The second wait returns three quarters of a second late.
+          clock += sleeps.length === 2 ? ms + 750 : ms;
+        },
+      },
+    },
+  );
+  const result = await worker.indexKnowledge();
+  // One round at 1 s. The second was allowed at 2 s, inside the budget, but
+  // the pass woke at 2.75 s: it claims nothing and sends nothing.
+  expect(sleeps).toEqual([1_000, 1_000]);
+  expect(claims).toBe(1);
+  expect(requests).toEqual([8]);
+  expect(result).toEqual({ completed: 0, advanced: 1, deferred: 0, unavailable: 0 });
+  expect(ended()).toEqual(["budget"]);
+  expect(await job(saved.revisionId)).toMatchObject({
+    state: "pending",
+    next_index: 8,
+    attempts: 0,
+    due: true,
+  });
+}, 180_000);
+
+/** Four organizations with one long document each: one full round of four jobs. */
+async function fourOrganizations(name: string) {
+  const saved = [];
+  for (let index = 0; index < 4; index += 1)
+    saved.push(await entry(await organization(`${name} ${index}`), "Depot terms", LONG));
+  return saved;
+}
+
+// The reviewed defect: with a four-minute budget, four jobs per round and
+// requests of 50 seconds, the second round begins well inside the budget and
+// the pass kept starting its requests after the activity's five-minute
+// timeout, at 5:08 and 5:58, while the next pass could already run. Checked
+// with the hard stop's timer on time, and with a timer that never fires, where
+// the clock read before each request and the activity's cancellation at five
+// minutes are what is left.
+for (const timer of ["on time", "never firing"] as const) {
+  test(`a slow round starts no request after the hard stop and gives its jobs back unpenalised (hard stop timer ${timer})`, async () => {
+    const saved = await fourOrganizations(`Slow provider ${timer}`);
+    const start = 1_700_000_000_000;
+    let clock = start;
+    // The engine cancels the activity at its five-minute timeout.
+    const timeout = new AbortController();
+    const due: Array<{ at: number; run: () => void; ran?: boolean }> = [
+      { at: start + 300_000, run: () => timeout.abort() },
+    ];
+    /** Moves the clock, running what falls due; a request stops where it is aborted. */
+    const advance = (ms: number, signal?: AbortSignal) => {
+      const target = clock + ms;
+      for (const event of due.toSorted((left, right) => left.at - right.at)) {
+        if (event.ran || event.at > target) continue;
+        clock = Math.max(clock, event.at);
+        event.ran = true;
+        event.run();
+        if (signal?.aborted) return;
+      }
+      clock = target;
+    };
+    const started: number[] = [];
+    const { worker, ended, warnings, counter } = harness(
+      {
+        knowledgeIndexChunksPerRequest: 8,
+        knowledgeIndexPassBudgetMs: 240_000,
+      },
+      {
+        embedMany: async (texts, sent) => {
+          started.push(clock - start);
+          advance(50_000, sent?.signal);
+          if (sent?.signal?.aborted) throw new Error("Request was aborted.");
+          return texts.map(() => [1, 0, 0]);
+        },
+        activity: {
+          now: () => clock,
+          sleep: async (ms) => advance(ms),
+          cancellationSignal: timeout.signal,
+          hardStopTimer: (ms, fire) => {
+            if (timer === "on time") due.push({ at: clock + ms, run: fire });
+            return () => {};
+          },
+        },
+      },
+    );
+    const result = await worker.indexKnowledge();
+    // Round one: four requests from about 0:02. Round two begins at about
+    // 3:22, inside the budget; its second request is in flight at the hard
+    // stop (4:30) and no other request is started.
+    expect(started).toHaveLength(6);
+    expect(started[4]).toBeLessThan(240_000);
+    expect(Math.max(...started)).toBeLessThan(KNOWLEDGE_INDEX_HARD_STOP_MS);
+    if (timer === "on time") {
+      // The request in flight was aborted at the hard stop, and the pass was
+      // over before the activity's timeout.
+      expect(clock - start).toBe(KNOWLEDGE_INDEX_HARD_STOP_MS);
+      expect(timeout.signal.aborted).toBe(false);
+      expect(ended()).toEqual(["hard_stop"]);
+    } else {
+      expect(clock - start).toBe(300_000);
+      expect(ended()).toEqual(["cancelled"]);
+    }
+    // Five batches were stored. The aborted request and the two jobs that were
+    // never started are not failures of the provider or of the jobs.
+    expect(result).toEqual({ completed: 0, advanced: 5, deferred: 0, unavailable: 0 });
+    expect(warnings).toEqual([]);
+    expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(3);
+    expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "deferred" })).toBe(0);
+    const jobs = await Promise.all(saved.map(async (item) => await job(item.revisionId)));
+    // Every job is back in the queue: no lease, due now, no attempt counted.
+    for (const row of jobs) expect(row).toMatchObject({ state: "pending", attempts: 0, due: true });
+    expect(jobs.map((row) => row.next_index).toSorted((left, right) => left - right)).toEqual([
+      8, 8, 8, 16,
+    ]);
+    expect(jobs.reduce((sum, row) => sum + row.vectors, 0)).toBe(40);
+    // The next pass claims all four at once.
+    const next = harness({
+      knowledgeIndexChunksPerRequest: 8,
+      knowledgeIndexMaxChunksPerMinute: 0,
+      knowledgeIndexPassBudgetMs: 0,
+    });
+    await next.worker.indexKnowledge();
+    expect(next.requests).toEqual([8, 8, 8, 8]);
+  }, 180_000);
+}
+
+// A provider client drops its request on the pass's signal. A call that
+// ignores the signal (a token source, another embedder) is not waited for.
+for (const request of ["honours", "ignores"] as const) {
+  test(`cancellation during a request ends it without a provider failure and gives the round's jobs back (the call ${request} the signal)`, async () => {
+    const saved = await fourOrganizations(`Cancelled mid-request ${request}`);
+    const shutdown = new AbortController();
+    const sent: Array<DocumentEmbedOptions | undefined> = [];
+    const { worker, requests, ended, warnings, counter } = harness(
+      { knowledgeIndexChunksPerRequest: 8, knowledgeIndexMaxChunksPerMinute: 0 },
+      {
+        embedMany: async (texts, options) => {
+          sent.push(options);
+          if (sent.length < 2) return texts.map(() => [1, 0, 0]);
+          // The second request never answers; cancellation arrives meanwhile.
+          return await new Promise<number[][]>((_resolve, reject) => {
+            if (request === "honours")
+              options?.signal?.addEventListener(
+                "abort",
+                () => reject(new Error("Request was aborted.")),
+                { once: true },
+              );
+            setTimeout(() => shutdown.abort(), 50);
+          });
+        },
+        activity: { cancellationSignal: shutdown.signal },
+      },
+    );
+    const startedAt = Date.now();
+    const result = await worker.indexKnowledge();
+    expect(Date.now() - startedAt).toBeLessThan(30_000);
+    // Every indexing request is sent once and is tied to the pass's stop signal.
+    expect(sent).toHaveLength(2);
+    for (const options of sent) {
+      expect(options?.retry).toBe(false);
+      expect(options?.signal).toBeInstanceOf(AbortSignal);
+    }
+    expect(sent[1]?.signal?.aborted).toBe(true);
+    expect(requests).toEqual([8, 8]);
+    expect(result).toEqual({ completed: 0, advanced: 1, deferred: 0, unavailable: 0 });
+    expect(ended()).toEqual(["cancelled"]);
+    // Not a provider failure: nothing is logged as one and no job backs off.
+    expect(warnings).toEqual([]);
+    expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(3);
+    expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "deferred" })).toBe(0);
+    const jobs = await Promise.all(saved.map(async (item) => await job(item.revisionId)));
+    for (const row of jobs) expect(row).toMatchObject({ state: "pending", attempts: 0, due: true });
+    // Only the first request's batch was stored.
+    expect(jobs.reduce((sum, row) => sum + row.vectors, 0)).toBe(8);
+  }, 180_000);
+}
+
+test("a round claimed as the pass is cancelled sends nothing and gives every job back", async () => {
+  const saved = await fourOrganizations("Cancelled at the claim");
+  const shutdown = new AbortController();
+  const { worker, requests, ended, warnings, counter } = harness(
+    { knowledgeIndexMaxChunksPerMinute: 0 },
+    {
+      // Cancellation arrives while the claim is being made.
+      afterClaim: () => shutdown.abort(),
+      activity: { cancellationSignal: shutdown.signal },
+    },
+  );
+  const result = await worker.indexKnowledge();
+  expect(requests).toEqual([]);
+  expect(result).toEqual({ completed: 0, advanced: 0, deferred: 0, unavailable: 0 });
+  expect(ended()).toEqual(["cancelled"]);
+  expect(warnings).toEqual([]);
+  expect(counter("opengeni_knowledge_index_jobs_total", { outcome: "released" })).toBe(4);
+  for (const item of saved)
+    expect(await job(item.revisionId)).toMatchObject({
+      state: "pending",
+      next_index: 0,
+      attempts: 0,
+      due: true,
+    });
+}, 180_000);
+
+test("a budget above the limit is held to it", async () => {
+  const context = await organization("Budget above the limit");
+  await entry(context, "Depot terms", LONG);
+  let clock = 1_700_000_000_000;
+  const { worker, requests, ended } = harness(
+    {
+      knowledgeIndexJobsPerRound: 1,
+      knowledgeIndexChunksPerRequest: 8,
+      knowledgeIndexMaxChunksPerMinute: 0,
+      // Config rejects this; a setting that reaches the pass anyway is clamped
+      // to four minutes, so no round starts in the last half minute before the
+      // hard stop.
+      knowledgeIndexPassBudgetMs: 3_600_000,
+    },
+    {
+      embedMany: async (texts) => {
+        clock += 130_000;
+        return texts.map(() => [1, 0, 0]);
+      },
+      activity: { now: () => clock },
+    },
+  );
+  await worker.indexKnowledge();
+  // Rounds at 0:00 and 2:10. At 4:20 the four-minute limit has passed.
+  expect(requests).toEqual([8, 8]);
+  expect(ended()).toEqual(["budget"]);
 }, 180_000);

@@ -1806,8 +1806,10 @@ export const KNOWLEDGE_INDEX_PASS_ENDS = [
   "no_progress",
   /** An embedding request failed; the next pass tries again. */
   "provider_failure",
-  /** The worker is shutting down. */
+  /** The activity was cancelled: worker shutdown or its timeout. */
   "cancelled",
+  /** The pass reached its hard stop, inside the activity timeout, usually mid-round. */
+  "hard_stop",
 ] as const;
 export type KnowledgeIndexPassEnd = (typeof KNOWLEDGE_INDEX_PASS_ENDS)[number];
 export const KNOWLEDGE_INDEX_JOB_OUTCOMES = [
@@ -1815,6 +1817,7 @@ export const KNOWLEDGE_INDEX_JOB_OUTCOMES = [
   "advanced",
   "deferred",
   "unavailable",
+  "released",
 ] as const;
 export type KnowledgeIndexJobOutcome = (typeof KNOWLEDGE_INDEX_JOB_OUTCOMES)[number];
 
@@ -1824,11 +1827,11 @@ const KNOWLEDGE_INDEX_CHUNKS_METRIC = {
 } as const;
 const KNOWLEDGE_INDEX_JOBS_METRIC = {
   name: "opengeni_knowledge_index_jobs_total",
-  help: "Knowledge index job claims by what happened to the claim: completed (the entry's index is ready), advanced (a batch was stored and more remains), deferred (waiting for funding, review, a limit, an EU route or a retry) or unavailable (the entry no longer needs this index).",
+  help: "Knowledge index job claims by what happened to the claim: completed (the entry's index is ready), advanced (a batch was stored and more remains), deferred (waiting for funding, review, a limit, an EU route or a retry), unavailable (the entry no longer needs this index) or released (given back unfinished, due at once, because the pass was cancelled or reached its hard stop).",
 } as const;
 const KNOWLEDGE_INDEX_PASSES_METRIC = {
   name: "opengeni_knowledge_index_passes_total",
-  help: "Knowledge indexing passes by why they stopped: drained (nothing due), budget (time budget spent with work still due), rate_limit (the configured chunk rate allows no further round within the time budget), no_progress (a round embedded nothing), provider_failure (an embedding request failed) or cancelled (worker shutdown).",
+  help: "Knowledge indexing passes by why they stopped: drained (nothing due), budget (time budget spent with work still due), rate_limit (the configured chunk rate allows no further round within the time budget), no_progress (a round embedded nothing), provider_failure (an embedding request failed), cancelled (worker shutdown or activity timeout) or hard_stop (the pass reached its hard stop, 30 seconds before the activity timeout, usually with a round still sending).",
 } as const;
 
 /** The metric surface the Knowledge indexing pass uses. */

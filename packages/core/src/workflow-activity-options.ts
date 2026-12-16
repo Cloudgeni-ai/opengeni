@@ -24,6 +24,33 @@ export type WorkflowActivityOptions = {
   };
 };
 
+/**
+ * Knowledge indexing's timing contract, stated here once. All three are
+ * counted from the moment the indexKnowledge activity starts:
+ *
+ *   pass budget (at most 4:00)  <  hard stop (4:30)  <  activity timeout (5:00)
+ *
+ * - Pass budget (`knowledgeIndexPassBudgetMs`, at most
+ *   KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS): after it the pass starts no further
+ *   round. A round that began before it may still be sending.
+ * - Hard stop (KNOWLEDGE_INDEX_HARD_STOP_MS): after it the pass starts no
+ *   embedding request, the request in flight is aborted, and the jobs the
+ *   round had claimed but not started go back to the queue. The half minute
+ *   between the largest budget and the hard stop is what a round in flight
+ *   gets to finish in.
+ * - Activity timeout (KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS, start-to-close): at
+ *   it the engine may let the next pass start. The half minute before it is
+ *   for the stopped pass to give its jobs back and return, so the pass has
+ *   ended before another can begin.
+ *
+ * Config rejects a budget above the limit and the pass clamps one that
+ * reaches it some other way; apps/worker/test/knowledge-indexing-timing.test.ts
+ * pins config's bound and the activity options to these values.
+ */
+export const KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
+export const KNOWLEDGE_INDEX_HARD_STOP_MS = KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS - 30 * SECOND;
+export const KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS = KNOWLEDGE_INDEX_HARD_STOP_MS - 30 * SECOND;
+
 // The sandbox reaper's timing contract (apps/worker/src/sandbox-reaper-contract.ts re-exports it).
 export const SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
 export const SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
@@ -54,11 +81,14 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
   indexDocument: { startToCloseTimeout: 30 * MINUTE, retry: once },
   // knowledge-indexing.ts: the activity heartbeats while it runs, so a lost
   // worker does not hold the fixed-id execution, and every cadence tick, for
-  // five minutes. A pass stops starting rounds after its own budget, which
-  // config bounds at four minutes (MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS); only
-  // the wait for its first round, at most one minute, may outlast a shorter
-  // budget.
-  indexKnowledge: { startToCloseTimeout: 5 * MINUTE, heartbeatTimeout: MINUTE, retry: once },
+  // five minutes. The pass ends itself inside this timeout: see the timing
+  // contract above (budget, hard stop, timeout). Only the wait for its first
+  // round, at most one minute, may outlast a shorter budget.
+  indexKnowledge: {
+    startToCloseTimeout: KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS,
+    heartbeatTimeout: MINUTE,
+    retry: once,
+  },
   // account-deletion.ts
   advanceAccountDeletion: {
     startToCloseTimeout: 90 * SECOND,

@@ -120,6 +120,12 @@ export type DocumentEmbedOptions = {
    * it may send, such as Knowledge indexing. Default: the client's retries.
    */
   retry?: boolean;
+  /**
+   * Aborts the call: the request in flight is dropped and the call rejects,
+   * and no further request of the same call is started. For a caller that has
+   * a deadline of its own. An embedder that makes no request may ignore it.
+   */
+  signal?: AbortSignal;
 };
 
 export type DocumentEmbedder = {
@@ -489,8 +495,12 @@ export class OpenAIEmbeddingProvider implements DocumentEmbedder {
       const response = await client.embeddings
         .create(
           { model: this.model, input: batch, dimensions: this.dimensions },
-          // One HTTP attempt; without it the client retries on its own clock.
-          options?.retry === false ? { maxRetries: 0 } : undefined,
+          {
+            // One HTTP attempt; without it the client retries on its own clock.
+            ...(options?.retry === false ? { maxRetries: 0 } : {}),
+            // The client rejects at once on a signal that is already aborted.
+            ...(options?.signal ? { signal: options.signal } : {}),
+          },
         )
         .catch((error: unknown) => {
           this.signIn.rejected(error);

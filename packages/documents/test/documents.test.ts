@@ -742,6 +742,42 @@ describe("documents", () => {
       }
     });
 
+    test("signal aborts the request in flight and starts none once it has aborted", async () => {
+      let received = 0;
+      const server = Bun.serve({
+        port: 0,
+        async fetch() {
+          received += 1;
+          // Slower than the test waits: only an abort ends this request.
+          await Bun.sleep(5_000);
+          return Response.json({ data: [{ embedding: [1, 0, 0] }] });
+        },
+      });
+      try {
+        const embedder = new OpenAIEmbeddingProvider({
+          apiKey: "test-key",
+          baseURL: `http://127.0.0.1:${server.port}/openai/v1`,
+          model: "embedding-deployment",
+          dimensions: 3,
+        });
+        const stop = new AbortController();
+        const startedAt = Date.now();
+        setTimeout(() => stop.abort(), 100);
+        await expect(
+          embedder.embedMany(["hello"], { retry: false, signal: stop.signal }),
+        ).rejects.toThrow();
+        expect(Date.now() - startedAt).toBeLessThan(3_000);
+        expect(received).toBe(1);
+        // A call made with a signal that has already aborted reaches no server.
+        await expect(
+          embedder.embedMany(["hello"], { retry: false, signal: stop.signal }),
+        ).rejects.toThrow();
+        expect(received).toBe(1);
+      } finally {
+        server.stop(true);
+      }
+    });
+
     test("sends the token and drops one the provider rejects", async () => {
       const seen: (string | null)[] = [];
       const server = Bun.serve({

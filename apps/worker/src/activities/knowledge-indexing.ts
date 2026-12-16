@@ -15,6 +15,10 @@ import {
   sideFeatureAllowedForWorkspace,
 } from "@opengeni/core";
 import {
+  KNOWLEDGE_INDEX_HARD_STOP_MS,
+  KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS,
+} from "@opengeni/core/workflow-activity-options";
+import {
   applyCreditDebitAfterUse,
   appendKnowledgeIndexChunks,
   claimKnowledgeIndexJobs,
@@ -145,8 +149,16 @@ export type KnowledgeIndexingActivityOptions = {
   now?: () => number;
   /** The wait between rounds that keeps a pass under its chunk rate. */
   sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
-  /** Worker shutdown; omitted uses the current activity's cancellation. */
+  /**
+   * The activity's cancellation (worker shutdown, its timeout); omitted uses
+   * the current activity's.
+   */
   cancellationSignal?: AbortSignal;
+  /**
+   * Arms the pass's hard stop `ms` from now and returns its disarm. Tests
+   * drive it from their own clock; omitted is a timer.
+   */
+  hardStopTimer?: (ms: number, fire: () => void) => () => void;
   /** Liveness heartbeat (tests inject the activity context). */
   liveness?: ActivityLivenessOptions;
 };
@@ -164,7 +176,17 @@ type KnowledgeIndexRoundContext = {
   oldestDueWait: (seconds: number) => void;
   /** Takes these chunks from the pass's allowance, at the moment they are sent. */
   sending: (chunks: number) => void;
+  /** Why the pass may send nothing more, once it may not. Read before every request. */
+  stopped: () => KnowledgeIndexPassStop | undefined;
+  /** Aborted with the pass; the request in flight is tied to it. */
+  stopSignal: AbortSignal;
 };
+
+/**
+ * Why a pass may no longer reach the provider: its activity was cancelled
+ * (worker shutdown, the activity's timeout) or its own hard stop has passed.
+ */
+type KnowledgeIndexPassStop = "cancelled" | "hard_stop";
 
 type KnowledgeIndexRound = {
   claimed: number;
@@ -172,7 +194,19 @@ type KnowledgeIndexRound = {
   embedded: number;
   /** An embedding request failed in this round. */
   providerFailed: boolean;
+  /** Claims given back unfinished because the pass stopped. */
+  released: number;
+  /** The pass stopped during this round. */
+  stopped: KnowledgeIndexPassStop | undefined;
 };
+
+/** Raised in place of an embedding request the stopped pass must not send. */
+class KnowledgeIndexPassStopped extends Error {
+  constructor(readonly why: KnowledgeIndexPassStop) {
+    super("Knowledge indexing pass stopped");
+    this.name = "KnowledgeIndexPassStopped";
+  }
+}
 
 /** A pass under `knowledgeIndexMaxChunksPerMinute`: its round shape and rate. */
 export type KnowledgeIndexPacing = {
@@ -280,6 +314,34 @@ async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined)
 }
 
 /**
+ * `request`, unless `signal` aborts while it is awaited. The provider client
+ * drops its HTTP request on the signal; this covers whatever does not listen
+ * to it (a token source, an embedder that ignores the option): the pass stops
+ * waiting, and whatever the abandoned call still returns is discarded.
+ */
+async function unlessAborted<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(new Error("Knowledge embedding request abandoned"));
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([request, aborted]);
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort);
+    // If it settles later, its outcome is nobody's: never an unhandled rejection.
+    request.catch(() => undefined);
+  }
+}
+
+/** The hard stop as a timer that does not keep the process alive. */
+function hardStopTimer(ms: number, fire: () => void): () => void {
+  const timer = setTimeout(fire, Math.max(0, ms));
+  if ("unref" in timer && typeof timer.unref === "function") timer.unref();
+  return () => clearTimeout(timer);
+}
+
+/**
  * The deployment-wide Knowledge vector indexing pass.
  *
  * One pass works in rounds. A round claims up to
@@ -307,6 +369,18 @@ async function sleepUnlessCancelled(ms: number, signal: AbortSignal | undefined)
  * chunks leave the allowance when the request is sent, and the request is
  * sent once: the provider client's own retries are off, so a retry is always
  * the job's backoff and a later pass's allowance.
+ *
+ * A pass ends itself before its activity's timeout, so it is over before the
+ * next one can start (the timing contract in
+ * packages/core/src/workflow-activity-options.ts). The budget only stops new
+ * rounds. At the hard stop, and whenever the activity is cancelled, the pass
+ * stops for good: it checks both immediately before every claim and every
+ * request, the request in flight is aborted, and every job the round had
+ * claimed but not finished is released (`continue`: back in the queue, due
+ * now, lease gone, no failure and no backoff). An aborted request is not a
+ * provider failure; its chunks were sent, so they stay out of the allowance.
+ * The job routines accept a write only under the claim's live lease, so a
+ * released job cannot be written again by this pass.
  */
 export function createKnowledgeIndexingActivities(
   services: () => Promise<ControlActivityServices>,
@@ -315,11 +389,12 @@ export function createKnowledgeIndexingActivities(
 ) {
   const clock = options.now ?? Date.now;
   const sleep = options.sleep ?? sleepUnlessCancelled;
+  const armHardStop = options.hardStopTimer ?? hardStopTimer;
   // Unpaid modes retain a conservative first-poll cutoff; paid mode uses the
   // operator's explicit timestamp so process restarts cannot change eligibility.
   let activationTime: Promise<Date> | undefined;
   const pass = {
-    indexKnowledge: async (result: KnowledgeIndexResult) => {
+    indexKnowledge: async (result: KnowledgeIndexResult, enteredAt: number) => {
       if (!resolveDocumentServices) return result;
       const { db, settings, observability } = await services();
       let policyActivatedAt: Date;
@@ -354,9 +429,34 @@ export function createKnowledgeIndexingActivities(
           : undefined;
       const cancellation =
         options.cancellationSignal ?? currentActivityContext()?.cancellationSignal;
+      // The pass's time is counted from the start of its activity, as the
+      // activity's timeout is. A budget above the limit would run into the
+      // hard stop, so it is clamped (config already rejects one), and a
+      // value that is no number falls back to the default.
+      const configuredBudget = settings.knowledgeIndexPassBudgetMs;
+      const budget = Math.min(
+        Math.max(
+          0,
+          typeof configuredBudget === "number" && Number.isFinite(configuredBudget)
+            ? configuredBudget
+            : DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+        ),
+        KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS,
+      );
+      const deadline = enteredAt + budget;
+      const hardStopAt = enteredAt + KNOWLEDGE_INDEX_HARD_STOP_MS;
+      // One signal for everything that waits on the pass: it aborts when the
+      // activity is cancelled and at the hard stop.
+      const stop = new AbortController();
+      const abort = () => stop.abort();
+      // The clock decides as well as the signal: a timer can fire late.
+      const stopped = (): KnowledgeIndexPassStop | undefined =>
+        cancellation?.aborted
+          ? "cancelled"
+          : stop.signal.aborted || clock() >= hardStopAt
+            ? "hard_stop"
+            : undefined;
       const startedAt = clock();
-      const deadline =
-        startedAt + (settings.knowledgeIndexPassBudgetMs ?? DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS);
       const allowance = pacing ? knowledgeIndexAllowance(startedAt, pacing) : undefined;
       const context: KnowledgeIndexRoundContext = {
         db,
@@ -369,40 +469,60 @@ export function createKnowledgeIndexingActivities(
         chunksPerRequest: pacing?.chunksPerRequest ?? configured.chunksPerRequest,
         oldestDueWait: metrics.oldestDueWait,
         sending: (chunks) => allowance?.send(clock(), chunks),
+        stopped,
+        stopSignal: stop.signal,
       };
       let rounds = 0;
       let ended: KnowledgeIndexPassEnd | undefined;
-      while (!ended) {
-        if (pacing && allowance) {
-          // The clock is read again after every wait: a round starts only when
-          // it shows the whole round is held, never because a timer returned.
-          for (let now = clock(); allowance.earn(now) < pacing.roundChunks; now = clock()) {
-            const roundAt = allowance.roundAt();
-            if (rounds > 0 && roundAt >= deadline) {
-              ended = "rate_limit";
-              break;
+      if (cancellation?.aborted) abort();
+      else cancellation?.addEventListener("abort", abort, { once: true });
+      const disarm = armHardStop(hardStopAt - startedAt, abort);
+      try {
+        while (!ended) {
+          if (pacing && allowance) {
+            // The clock is read again after every wait: a round starts only when
+            // it shows the whole round is held, never because a timer returned.
+            for (let now = clock(); allowance.earn(now) < pacing.roundChunks; now = clock()) {
+              const roundAt = allowance.roundAt();
+              if (rounds > 0 && roundAt >= deadline) {
+                ended = "rate_limit";
+                break;
+              }
+              await sleep(roundAt - now, stop.signal);
+              ended = stopped();
+              if (ended) break;
             }
-            await sleep(roundAt - now, cancellation);
-            if (cancellation?.aborted) {
-              ended = "cancelled";
-              break;
-            }
+            if (ended) break;
           }
+          // Nothing is claimed by a pass that is over. Both are read here,
+          // after any wait and immediately before the claim, because a wait can
+          // return late: with a whole round held, the loop above checks no time.
+          ended = stopped();
           if (ended) break;
+          // The first round is the exception: a budget of 0 still runs it.
+          if (rounds > 0 && clock() >= deadline) {
+            ended = "budget";
+            break;
+          }
+          rounds += 1;
+          const before = { ...result };
+          const round = await pass.indexRound(result, context);
+          metrics.chunksEmbedded(round.embedded);
+          metrics.jobs("completed", result.completed - before.completed);
+          metrics.jobs("advanced", result.advanced - before.advanced);
+          metrics.jobs("deferred", result.deferred - before.deferred);
+          metrics.jobs("unavailable", result.unavailable - before.unavailable);
+          metrics.jobs("released", round.released);
+          if (round.claimed === 0) ended = "drained";
+          else if (round.providerFailed) ended = "provider_failure";
+          else if (round.stopped) ended = round.stopped;
+          else if (round.embedded === 0) ended = "no_progress";
+          else if (stopped()) ended = stopped();
+          else if (clock() >= deadline) ended = "budget";
         }
-        rounds += 1;
-        const before = { ...result };
-        const round = await pass.indexRound(result, context);
-        metrics.chunksEmbedded(round.embedded);
-        metrics.jobs("completed", result.completed - before.completed);
-        metrics.jobs("advanced", result.advanced - before.advanced);
-        metrics.jobs("deferred", result.deferred - before.deferred);
-        metrics.jobs("unavailable", result.unavailable - before.unavailable);
-        if (round.claimed === 0) ended = "drained";
-        else if (round.providerFailed) ended = "provider_failure";
-        else if (round.embedded === 0) ended = "no_progress";
-        else if (cancellation?.aborted) ended = "cancelled";
-        else if (clock() >= deadline) ended = "budget";
+      } finally {
+        disarm();
+        cancellation?.removeEventListener("abort", abort);
       }
       metrics.passEnded(ended);
       return result;
@@ -421,9 +541,17 @@ export function createKnowledgeIndexingActivities(
         chunksPerRequest,
         oldestDueWait,
         sending,
+        stopped,
+        stopSignal,
       }: KnowledgeIndexRoundContext,
     ): Promise<KnowledgeIndexRound> => {
-      const round: KnowledgeIndexRound = { claimed: 0, embedded: 0, providerFailed: false };
+      const round: KnowledgeIndexRound = {
+        claimed: 0,
+        embedded: 0,
+        providerFailed: false,
+        released: 0,
+        stopped: undefined,
+      };
       const claims = await claimKnowledgeIndexJobs(db, {
         model: embedder.model,
         dimensions: embedder.dimensions,
@@ -433,7 +561,30 @@ export function createKnowledgeIndexingActivities(
       // Every claim includes the oldest due job, so the longest wait among
       // these claims is the age of the due backlog.
       oldestDueWait(Math.max(0, ...claims.map((claim) => claim.waitedMs ?? 0)) / 1_000);
+      // A claim the stopped pass will not finish goes back to the queue as a
+      // batch that has more to do does: due now, lease gone. That is not a
+      // provider failure, so no backoff is set and the attempt the claim
+      // counted is not kept (`continue` clears the job's attempt count). Its
+      // lease has lapsed only if the pass was stalled for minutes; the job is
+      // then already claimable again and there is nothing to give back.
+      const release = async (claim: (typeof claims)[number]) => {
+        try {
+          await continueKnowledgeIndexJob(db, claim);
+          round.released += 1;
+        } catch (releaseError) {
+          observability.warn("Knowledge indexing claim release failed", {
+            ...knowledgeIndexFailureDiagnostic("processing", releaseError),
+            errorCode: "knowledge_index_release_failed",
+          });
+        }
+      };
       for (const claim of claims) {
+        // Once the pass has stopped, the rest of the round is only given back.
+        round.stopped ??= stopped();
+        if (round.stopped) {
+          await release(claim);
+          continue;
+        }
         let stage: KnowledgeIndexFailureStage = "processing";
         // Chunks this claim stored; counted only once its transaction commits.
         let stored = 0;
@@ -583,11 +734,20 @@ export function createKnowledgeIndexingActivities(
                 0,
               );
               stage = "embedding";
+              // The last look before the provider: the gates above took time,
+              // and no request starts after cancellation or the hard stop.
+              const stop = stopped();
+              if (stop) throw new KnowledgeIndexPassStopped(stop);
               // Every gate has passed: the chunks leave the allowance now,
               // whatever the request's outcome. Sent once; a failure is
-              // retried by the job's backoff, not by the provider client.
+              // retried by the job's backoff, not by the provider client. The
+              // request ends with the pass: the signal aborts it, and the pass
+              // does not wait for a call that ignores the signal.
               sending(chunks.length);
-              const vectors = await embedder.embedMany(inputs, { retry: false });
+              const vectors = await unlessAborted(
+                embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
+                stopSignal,
+              );
               if (vectors.length !== chunks.length)
                 throw new Error("Incomplete Knowledge embeddings");
               stage = "processing";
@@ -705,6 +865,23 @@ export function createKnowledgeIndexingActivities(
           });
           round.embedded += stored;
         } catch (error) {
+          // A request the pass did not send, or one it aborted, says nothing
+          // about the provider. The batch's transaction has rolled back; the
+          // job is given back as it was claimed. An embedding call that fails
+          // once the pass has stopped is the aborted one.
+          // (The cast: the stage is set inside the transaction's callback,
+          // which the compiler's narrowing does not follow.)
+          const stop =
+            error instanceof KnowledgeIndexPassStopped
+              ? error.why
+              : (stage as KnowledgeIndexFailureStage) === "embedding"
+                ? stopped()
+                : undefined;
+          if (stop) {
+            round.stopped = stop;
+            await release(claim);
+            continue;
+          }
           // Provider failures retain the last completed projection. The durable
           // queue owns retry/backoff; do not retry an entire activity implicitly.
           // The stored reason stays the SQL lifecycle's fixed code; the log
@@ -736,9 +913,12 @@ export function createKnowledgeIndexingActivities(
         deferred: 0,
         unavailable: 0,
       };
+      // Read first: the pass's budget and hard stop are counted from here,
+      // as closely as this code can see the start its timeout is counted from.
+      const enteredAt = clock();
       return await withActivityLivenessHeartbeat(
         () => ({ ...result }),
-        async () => await pass.indexKnowledge(result),
+        async () => await pass.indexKnowledge(result, enteredAt),
         options.liveness,
       );
     },

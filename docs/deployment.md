@@ -5132,7 +5132,7 @@ at a time in a deployment, whatever the number of control workers.
 | --- | --- | --- | --- |
 | `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` | 4 | 1 to 20 | Jobs claimed per round. One of them is always the job that has been due longest; the other places take turns between the organizations that have due work. |
 | `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` | 32 | 1 to 64 | Chunks of one entry sent in one embedding request and stored in one transaction. |
-| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, after that round's wait). The upper bound leaves the last round a minute inside the activity's five-minute timeout. |
+| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, after that round's wait). The upper bound is half a minute before the pass's hard stop (see "Time bounds of a pass" below); a larger value is rejected at startup. |
 | `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 1000 | 0 to 1000000 | Chunks Knowledge indexing sends to a remote embedding endpoint per minute. A pass waits before every round until the cap allows it. `0` removes the cap. |
 
 A chunk is at most `OPENGENI_DOCUMENT_CHUNK_SIZE` characters (1,200 by default,
@@ -5187,11 +5187,18 @@ What follows from the design:
   job's backoff, inside a later pass's allowance. Search requests keep the
   client's retries.
 - The bound rests on one pass at a time. The pass runs as one workflow with a
-  fixed identifier, which cannot be started while a run is open, and it stops
-  between rounds when its activity is cancelled. After a control worker is lost
-  mid-pass, its activity times out within a minute and the next pass may start
-  while the lost one could still finish a round, so for that moment two passes
-  can each send a round.
+  fixed identifier, which cannot be started while a run is open, and the pass
+  ends itself before its activity's timeout (below). Two cases remain where a
+  pass that the engine has given up on is still alive. A control worker that is
+  frozen, or cut off from the workflow engine but not from the provider, for
+  longer than the one-minute heartbeat timeout is not told that its pass was
+  timed out until it reaches the engine again; until then it and the next pass
+  both send, each inside its own allowance, and a cut-off pass stops at its own
+  hard stop at the latest. And a pass blocked inside a database statement past
+  the timeout cannot be interrupted there; when it resumes it sends nothing
+  more. In both cases the job lease still decides who may write: a job is
+  written only by the pass that holds its live lease, so no job is indexed
+  twice into the store.
 - Control workers are assumed to keep their clocks in step (NTP). A worker
   whose clock is ahead by some seconds can count that many seconds of the cap
   a second time at a hand-over, and a clock that is set forward fills the
@@ -5202,6 +5209,37 @@ What follows from the design:
   chunks, and at most one starts per 15-second tick.
 - The deterministic embedder computes vectors in process and is not paced.
 
+Time bounds of a pass. A pass runs as one activity with a five-minute timeout,
+and it ends itself before that timeout so that it is over before the next pass
+can start. Three times are counted from the start of the activity, in this
+order:
+
+| Time | At | What happens |
+| --- | --- | --- |
+| Pass budget | `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS`, at most 4:00 | No further round starts. The pass reads the clock immediately before every claim, so a wait that returns late starts nothing. A round that began earlier keeps sending. |
+| Hard stop | 4:30, fixed | No further embedding request starts, the request in flight is aborted, and every job the round had claimed but not finished is released (`ended="hard_stop"`). |
+| Activity timeout | 5:00, fixed | The workflow engine cancels the activity and may start the next pass. |
+
+The half minute between the largest budget and the hard stop is what a round in
+flight gets to finish in; the half minute between the hard stop and the timeout
+is for the stopped pass to release its jobs and return. Only the budget is
+configurable: the hard stop and the timeout are constants
+(`packages/core/src/workflow-activity-options.ts`), startup rejects a budget
+above 240000, and the pass clamps one that reaches it any other way. The same
+stop happens at once whenever the activity is cancelled (worker shutdown, a
+timeout): the pass checks for cancellation and for the hard stop immediately
+before every claim and every embedding request.
+
+A released job goes back to the queue due at once, with its lease gone, no
+backoff and no failed attempt counted (`outcome="released"`). Releasing uses the
+queue's existing "more to do" step, which also clears the attempt count of a
+job that had failed earlier, so that job's next failure starts its backoff from
+the beginning. An aborted request is not a provider failure: the job is
+released like the others and nothing is logged against the provider. Its chunks
+were sent, so they stay counted against the cap, and the next pass sends them
+again. With a provider so slow that rounds reach the hard stop, lower
+`OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` or the budget.
+
 Every gate of a batch is unchanged and still runs per batch: paid-embedding
 funding and credit checks, usage allowances, the monthly indexed-chunk limit and
 EU residency. A pass also ends when a whole round embedded nothing (every
@@ -5211,9 +5249,10 @@ jobs are not cycled.
 Metrics (control worker, content-free, no organization or workspace labels):
 `opengeni_knowledge_index_chunks_embedded_total`,
 `opengeni_knowledge_index_jobs_total{outcome}` (`completed`, `advanced`,
-`deferred`, `unavailable`), `opengeni_knowledge_index_passes_total{ended}`
-(`drained`, `budget`, `rate_limit`, `no_progress`, `provider_failure`,
-`cancelled`), the gauge
+`deferred`, `unavailable`, `released`),
+`opengeni_knowledge_index_passes_total{ended}` (`drained`, `budget`,
+`rate_limit`, `no_progress`, `provider_failure`, `cancelled`, `hard_stop`), the
+gauge
 `opengeni_knowledge_index_oldest_due_wait_seconds` (how long the oldest due job
 had been due at the latest claim; 0 when that claim found nothing) and the gauge
 `opengeni_knowledge_index_due` (1 while the 15-second maintenance check sees any
