@@ -157,7 +157,7 @@ impl<S: Store> Service<S> {
                     waited_on = Failure::NoCapacity.to_string();
                 }
                 self.full_owner(&row, host, &mut passed, &mut waited_on, deadline)
-                    .await?;
+                    .await;
                 continue;
             }
             let answered = match self
@@ -195,7 +195,7 @@ impl<S: Store> Service<S> {
                 if let Some(adopted) = self.send_adopt(&row, &target).await?
                     && let (Next::PlaceElsewhere, Some(now)) = (adopted.next, adopted.row)
                     && !self
-                        .adopt_or_wait(now, exclude.clone(), &mut waited_on)
+                        .adopt_or_wait(now, exclude.clone(), &mut waited_on, deadline)
                         .await?
                 {
                     self.wait_for_room(&demand, &reach, &exclude, deadline)
@@ -211,7 +211,7 @@ impl<S: Store> Service<S> {
                     self.view.refused(host, full);
                     waited_on = host_failure(&answered).to_string();
                     self.full_owner(&row, host, &mut passed, &mut waited_on, deadline)
-                        .await?;
+                        .await;
                 }
                 Some(
                     ErrorCode::NotFound
@@ -231,6 +231,39 @@ impl<S: Store> Service<S> {
         )))
     }
 
+    /// Growth is optional for a wake: an existing owner or destination can
+    /// recover even if the group lookup or the demand write failed. Keep the
+    /// diagnostic for the deadline, and preserve the one handoff attempt.
+    async fn wake_capacity(
+        &self,
+        id: Id,
+        demand: &Demand,
+        waited_on: &mut String,
+        deadline: Instant,
+        can_retry: impl Fn() -> bool,
+    ) -> bool {
+        // A slow group lookup should not hide a recovered host. Keep the
+        // same signal in flight across checks while no host has room.
+        let recovered = async {
+            loop {
+                tokio::time::sleep(AGAIN_AFTER).await;
+                if can_retry() {
+                    break;
+                }
+            }
+        };
+        let signal = tokio::select! {
+            () = recovered => return true,
+            result = tokio::time::timeout_at(deadline.into(), self.signal_capacity(id, demand)) => result,
+        };
+        match signal {
+            Ok(Ok(eligible)) => return eligible,
+            Ok(Err(error)) => *waited_on = format!("elastic capacity unavailable: {error}"),
+            Err(_) => *waited_on = "elastic capacity signal timed out".into(),
+        }
+        true
+    }
+
     /// Deals with `host`, the owner of `row`'s sandbox, refusing a wake of
     /// it as full: has it hand the sandbox off for the wake to place
     /// elsewhere ([`Self::hand_on`]), once per owner and wake, or else
@@ -243,37 +276,40 @@ impl<S: Store> Service<S> {
         passed: &mut Passed,
         waited_on: &mut String,
         deadline: Instant,
-    ) -> Result<(), Failure> {
+    ) {
         // Do not spend the one handoff attempt before a new member arrives.
         if self.settings.capacity_wait.is_some()
             && !passed.asked.contains(&(host, row.ownership.epoch))
         {
             let mut elsewhere = passed.avoid.clone();
             elsewhere.insert(host);
-            if !self
-                .view
-                .has_room_now(&self.placing(row), &row.spec.config.reach, &elsewhere)
-                && self.signal_capacity(row.id, &self.placing(row)).await?
+            let demand = self.placing(row);
+            let room = || {
+                self.view
+                    .has_room_now(&demand, &row.spec.config.reach, &elsewhere)
+            };
+            if !room()
+                && self
+                    .wake_capacity(row.id, &demand, waited_on, deadline, || {
+                        !self.view.refuses(host, &Refused::Wake(row.id)) || room()
+                    })
+                    .await
             {
-                self.wait_for_room(
-                    &self.placing(row),
-                    &row.spec.config.reach,
-                    &elsewhere,
-                    deadline,
-                )
+                self.wait_while(deadline, || {
+                    self.view.refuses(host, &Refused::Wake(row.id)) && !room()
+                })
                 .await;
-                return Ok(());
+                return;
             }
         }
         if passed.asked.insert((host, row.ownership.epoch))
             && self.hand_on(row, host, &mut passed.avoid, waited_on).await
         {
-            return Ok(());
+            return;
         }
         let full = Refused::Wake(row.id);
         self.wait_while(deadline, || self.view.refuses(host, &full))
             .await;
-        Ok(())
     }
 
     /// Has `host`, the owner of `row`'s sandbox, which refused a wake of it
@@ -346,7 +382,10 @@ impl<S: Store> Service<S> {
         } else {
             HashSet::new()
         };
-        if !self.adopt_or_wait(row, exclude, waited_on).await? {
+        if !self
+            .adopt_or_wait(row, exclude, waited_on, deadline)
+            .await?
+        {
             self.wait_for_room(&demand, &reach, &HashSet::new(), deadline)
                 .await;
         }
@@ -453,17 +492,22 @@ impl<S: Store> Service<S> {
         row: SandboxRow,
         exclude: HashSet<HostId>,
         waited_on: &mut String,
+        deadline: Instant,
     ) -> Result<bool, Failure> {
         let id = row.id;
         let demand = self.placing(&row);
+        let reach = row.spec.config.reach.clone();
         match self.adopt(row, None, exclude).await {
             Ok(()) => {
                 self.clear_capacity(id).await;
                 Ok(true)
             }
             Err(Failure::NoCapacity) => {
-                self.signal_capacity(id, &demand).await?;
                 *waited_on = Failure::NoCapacity.to_string();
+                self.wake_capacity(id, &demand, waited_on, deadline, || {
+                    self.view.has_room_now(&demand, &reach, &HashSet::new())
+                })
+                .await;
                 Ok(false)
             }
             Err(other) => Err(other),

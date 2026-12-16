@@ -37,6 +37,7 @@ const BOOT_WITHIN: Duration = Duration::from_secs(3);
 struct Compute {
     target_size: AtomicU32,
     fail_describe: AtomicBool,
+    stall_describe: AtomicBool,
     /// Instances by name, with their status.
     instances: Mutex<HashMap<String, String>>,
     /// What the group itself is doing to an instance, by name; `NONE` for
@@ -95,6 +96,9 @@ async fn token() -> Json<Value> {
 }
 
 async fn describe(State(compute): State<Arc<Compute>>) -> Result<Json<Value>, StatusCode> {
+    if compute.stall_describe.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
     if compute.fail_describe.load(Ordering::SeqCst) {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -579,15 +583,22 @@ async fn mixed_size_cold_creates_share_the_first_vm() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn oversized_wake_waits_for_fixed_owner_or_archive_destination() {
+async fn wake_waits_for_fixed_owner_or_archive_destination_during_cloud_outage() {
     use super::support::{declare_gone, given_up, id};
-    for archived in [false, true] {
+    for (archived, memory, stalled) in [
+        (false, 12288, false),
+        (true, 12288, false),
+        (false, 4096, false),
+        (true, 4096, false),
+        (false, 4096, true),
+        (true, 4096, true),
+    ] {
         let (fleet, compute) = cold_fleet(8192, 4).await;
         let owner = fleet.host("fixed-owner").await;
         let (status, body) = fleet
             .post(
                 "/v1/sandboxes",
-                json!({"vcpus":1,"memory_mib":12288,"memory_request_mib":4096}),
+                json!({"vcpus":1,"memory_mib":memory,"memory_request_mib":4096}),
             )
             .await;
         assert_eq!(status, 201, "{body}");
@@ -614,6 +625,7 @@ async fn oversized_wake_waits_for_fixed_owner_or_archive_destination() {
         // The only viable host is fixed. Even the first wake on this
         // replica must not require the provider to answer describe().
         compute.fail_describe.store(true, Ordering::SeqCst);
+        compute.stall_describe.store(stalled, Ordering::SeqCst);
         let path = format!("/v1/sandboxes/{sandbox}/wake");
         let release = async {
             until(Duration::from_secs(5), "fixed host asked", async || {
