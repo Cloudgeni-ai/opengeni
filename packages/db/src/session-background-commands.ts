@@ -2511,7 +2511,7 @@ export async function backgroundCommandResultOutputInTransaction(
       // Stored parts hide whole matches; a value split across two stored
       // chunks is only whole once they are joined here.
       const redactor = await sessionSecretRedactorInTransaction(savepoint, input);
-      return redactor ? redactor.redactText(window) : window;
+      return redactor.redactText(window);
     });
     return Buffer.byteLength(text, "utf8") <= BACKGROUND_COMMAND_RESULT_OUTPUT_MAX_TEXT_BYTES
       ? text

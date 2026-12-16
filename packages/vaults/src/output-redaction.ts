@@ -9,12 +9,13 @@
  * sent to the model: an 8-character keyed rolling hash finds candidate
  * positions, the tail hash discards almost every false candidate in a few
  * multiplications, and the HMAC of the candidate text confirms an exact
- * match. A match becomes `[redacted secret: Item/field]`. Nothing else
- * is matched: no patterns, no guessing, and text already sent is never
+ * match. A match becomes `[redacted secret: Item/field]`. Complete credential
+ * formats join these spans before replacement. Text already sent is never
  * rewritten, so the result is the same bytes every time it is replayed.
  */
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import type { ResolvedSecretValue } from "@opengeni/contracts";
+import { newOutputFormats } from "./new-output-formats";
 
 /**
  * Shorter values are never redacted: matching them would hide ordinary text.
@@ -637,7 +638,17 @@ export class SecretOutputRedactor {
    * recognise a copy stored by a writer that knew only some of them).
    */
   matches(text: string): SecretRedactionSpan[] {
-    if (this.count === 0 || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
+    if (text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
+    const formats = newOutputFormats(text);
+    const found = this.count ? this.savedMatches(text) : [];
+    if (formats.length) {
+      for (const span of formats) found.push(span);
+      found.sort((left, right) => left.start - right.start || right.end - left.end);
+    }
+    return found;
+  }
+
+  private savedMatches(text: string): SecretRedactionSpan[] {
     const { base, dropFactor } = this.key;
     const anchors = this.anchors;
     const found: SecretRedactionSpan[] = [];
@@ -740,7 +751,6 @@ export class SecretOutputRedactor {
    * identity; binary parts (images, files, data URLs) are left alone.
    */
   redact<T>(value: T): T {
-    if (this.count === 0) return value;
     return this.redactValue(value, 0) as T;
   }
 
@@ -854,7 +864,6 @@ export class SecretOutputRedactor {
    * returned redacted like a result.
    */
   redactError<T>(error: T): T {
-    if (this.count === 0) return error;
     if (!(error instanceof Error)) return this.redact(error);
     this.redactErrorFields(error, new Set(), 0);
     // A frozen error, or one whose message is a getter, keeps its text: throw

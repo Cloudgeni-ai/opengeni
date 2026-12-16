@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { parseSecretReference, type ResolvedSecretValue } from "@opengeni/contracts";
 import {
   configureSecretRedactionKey,
@@ -44,6 +45,81 @@ function redactorFor(...values: ResolvedSecretValue[]) {
 const MARKER = "[redacted secret: Deploy Key/credential]";
 
 describe("secret output redaction", () => {
+  test("new database output hides only a password, even before resolving a vault value", () => {
+    const r = redactorFor();
+    for (const scheme of [
+      "postgresql",
+      "postgres",
+      "mysql",
+      "mariadb",
+      "redis",
+      "rediss",
+      "mongodb",
+      "mongodb+srv",
+    ]) {
+      const input = `${scheme}://user:p%40ss:word@db.internal:123/app?keep=true`;
+      const expected = input.replace("p%40ss:word", "[redacted secret: database password]");
+      expect(r.redact({ data: [input] })).toEqual({ data: [expected] });
+      expect(r.redactText(expected)).toBe(expected);
+    }
+    expect(r.redactError(new Error("redis://:test-4931@localhost")).message).toBe(
+      "redis://:[redacted secret: database password]@localhost",
+    );
+    expect(r.redactText(String.raw`postgres:\/\/u:foo@bar@db.local`)).toBe(
+      String.raw`postgres:\/\/u:[redacted secret: database password]@db.local`,
+    );
+  });
+
+  test("docs, inert stand-ins, references, identifiers and ordinary values survive", () => {
+    const r = redactorFor();
+    const ref = OPEN + "secret:Database/password}}";
+    const samples = [
+      "https://name:pass@db.local",
+      "postgres://u:demo-123@example.com/test",
+      "postgres://u:demo-123@db.example.org/test",
+      "not-postgres://u:test-123@db.local",
+      "-----BEGIN CERTIFICATE-----\nTXk=\n-----END CERTIFICATE-----",
+      "-----BEGIN PRIVATE KEY-----\nTXk=\n-----END PRIVATE KEY-----",
+      "ghp_" + "B7m".repeat(10) + "1WD0Hf",
+      "ghp_" + "x".repeat(36),
+      "ERROR_ACCESS_DENIED",
+      "opengeni__secret_get",
+    ];
+    for (const value of [
+      ref,
+      "\\" + ref,
+      "${DB_PASSWORD}",
+      "$PASSWORD",
+      "{{password}}",
+      "<password>",
+      "YOUR_PASSWORD",
+      "password",
+      "****",
+      "xxxxx",
+      "[redacted: url_password]",
+      "[redacted secret: Test/pw]",
+    ]) {
+      samples.push(`postgresql://user:${value}@db.internal/app`);
+    }
+    expect(r.redact(samples)).toBe(samples);
+  });
+
+  test("complete parseable private key and checksummed token, not public material", () => {
+    const r = redactorFor();
+    const pair = generateKeyPairSync("ed25519");
+    const pem = pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString().trim();
+    const pub = pair.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const token = "ghp_" + "B7m".repeat(10) + "1WD0He";
+    expect(r.redactText(`${pub}${pem} ${token}`)).toBe(
+      `${pub}[redacted secret: private key] [redacted secret: GitHub token]`,
+    );
+    expect(r.redactText(JSON.stringify({ pem }))).toBe(
+      JSON.stringify({ pem: "[redacted secret: private key]" }),
+    );
+    expect(r.redactText(`tool_${token} ${token}_id`)).toBe(`tool_${token} ${token}_id`);
+    const refs = `${OPEN}secret:${token}/value}} [redacted secret: ${token}/value]`;
+    expect(r.redactText(refs)).toBe(refs);
+  });
   test("replaces exact values with a marker that names the item", () => {
     const redactor = redactorFor(resolved(SECRET));
     expect(redactor.redactText(`token=${SECRET}\nnext ${SECRET}`)).toBe(
@@ -507,11 +583,14 @@ describe("secret output redaction", () => {
     );
     const text = `url=${url} done`;
     const matches = redactor.matches(text);
-    expect(matches).toHaveLength(2);
+    expect(matches).toHaveLength(3);
     expect(redactor.redactText(text)).toBe(`url=${urlMarker} done`);
     const check = (candidate: string, start = 0, end = text.length) =>
       isSecretRedactionInRange(candidate, text, matches, start, end);
     // Stored before the URL was known: only the password is a marker.
+    expect(
+      check(`url=postgres://app:[redacted secret: database password]@db.internal/app done`),
+    ).toBe(true);
     expect(check(`url=postgres://app:${passwordMarker}@db.internal/app done`)).toBe(true);
     expect(check(`url=${urlMarker} done`)).toBe(true);
     expect(check(text)).toBe(true);

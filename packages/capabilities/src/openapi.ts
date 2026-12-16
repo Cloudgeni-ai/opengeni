@@ -621,7 +621,72 @@ async function sendReviewedOperation(
       response.status,
     );
   }
+  if (credential) {
+    const values = new Set(credential.placements.map(({ value }) => value));
+    if (firstCredential && firstCredential !== credential) {
+      for (const placement of firstCredential.placements) values.add(placement.value);
+    }
+    hideCredentialEchoes(result, values);
+  }
   return result;
+}
+
+// The decoded provider payload is fresh JSON, owned by this invocation. Walk
+// iteratively so deeply nested responses keep their structure and field types.
+function hideCredentialEchoes(result: Record<string, unknown>, values: Set<string>) {
+  const literals = [...values].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!literals.length) return;
+  // Keep credential bytes out of compiled patterns (and pattern errors).
+  // For short values require a complete word, not part of an identifier.
+  const mask = (text: string) => {
+    if (text.length < literals[literals.length - 1]!.length) return text;
+    let output = "",
+      cursor = 0;
+    const positions = literals.map((value) => text.indexOf(value));
+    for (;;) {
+      let start = text.length,
+        end = start;
+      for (let i = 0; i < literals.length; i++) {
+        const literal = literals[i]!;
+        let at = positions[i]!;
+        if (at === -1) continue;
+        if (at < cursor) at = text.indexOf(literal, cursor);
+        while (
+          at !== -1 &&
+          literal.length < 8 &&
+          (/\w/u.test(text.charAt(at - 1)) || /\w/u.test(text.charAt(at + literal.length)))
+        )
+          at = text.indexOf(literal, at + 1);
+        positions[i] = at;
+        if (at !== -1 && at < start) {
+          start = at;
+          end = at + literal.length;
+        }
+      }
+      if (start === text.length) return cursor ? output + text.slice(cursor) : text;
+      output += text.slice(cursor, start) + "[redacted secret: connection]";
+      cursor = end;
+    }
+  };
+  const pending = [result];
+  while (pending.length) {
+    const record = pending.pop()!;
+    for (const key of Object.keys(record)) {
+      const value = record[key];
+      if (typeof value === "string") record[key] = mask(value);
+      else if (value && typeof value === "object") pending.push(value as Record<string, unknown>);
+      if (record !== result && !Array.isArray(record)) {
+        const maskedKey = mask(key);
+        if (maskedKey !== key) {
+          let name = maskedKey,
+            suffix = 1;
+          while (Object.hasOwn(record, name)) name = `${maskedKey} ${++suffix}`;
+          record[name] = record[key];
+          delete record[key];
+        }
+      }
+    }
+  }
 }
 
 /**

@@ -267,6 +267,21 @@ test("a value split across two frames stays in each stored frame; the result hid
   expect(output).toBe(`token=${MARKER}\ndone\n`);
 });
 
+test("guarded command frames protect a database password without vault entries and accept retries", async () => {
+  const identity = await command(await newSession());
+  const input = {
+    ...identity,
+    chunkId: "op-frame:1",
+    stream: "stdout" as const,
+    chunk: "postgres://user:fixture-918@db.local/app",
+  };
+  expect(await appendSessionCommandOutput(client.db, input)).toHaveLength(1);
+  expect(await appendSessionCommandOutput(client.db, input)).toHaveLength(0);
+  expect(await storedChunks(identity.commandId, identity.sessionId)).toEqual([
+    "postgres://user:[redacted secret: database password]@db.local/app",
+  ]);
+});
+
 test("with stored-output redaction off, output is stored as captured", async () => {
   configureStoredCommandOutputRedaction({ enabled: false });
   try {

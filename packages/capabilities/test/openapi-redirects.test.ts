@@ -76,6 +76,80 @@ function invoke(
   return { invocation, seen };
 }
 
+test("only this request's credential echoes are hidden on success and provider errors", async () => {
+  for (const status of [200, 422]) {
+    const { invocation, seen } = invoke("items_getcontent", () =>
+      Response.json(
+        {
+          code: "bad_request",
+          values: [
+            "Bearer secret",
+            "query-secret",
+            "cookie-secret",
+            "secretary",
+            "another account",
+          ],
+        },
+        { status },
+      ),
+    );
+    expect(await invocation).toEqual({
+      ok: status === 200,
+      status,
+      contentType: "application/json",
+      data: {
+        code: "bad_request",
+        values: [
+          "Bearer [redacted secret: connection]",
+          "[redacted secret: connection]",
+          "[redacted secret: connection]",
+          "secretary",
+          "another account",
+        ],
+      },
+    });
+    expect(seen[0]?.headers.authorization).toBe("Bearer secret");
+  }
+});
+
+test("a replay-safe retry hides both sent credentials without losing colliding JSON fields", async () => {
+  const marker = "[redacted secret: connection]";
+  const values = ["lab.credential+1", "lab.credential+2"];
+  let step = 0;
+  const result = await invokeOpenApiOperation(
+    {
+      revision,
+      authority,
+      credentialResolver: {
+        resolve: async () => ({
+          audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+          placements: [
+            { carrier: "header", name: "Authorization", prefix: "Bearer ", value: values[step]! },
+          ],
+        }),
+      },
+      transport: directIntegrationTransport(async () =>
+        ++step === 1
+          ? new Response(null, { status: 401 })
+          : Response.json({
+              [marker]: 0,
+              [values[0]!]: 1,
+              [values[1]!]: 2,
+              nested: [values.join(" ")],
+            }),
+      ),
+    },
+    "items_getcontent",
+    { path: { id: "abc" } },
+  );
+  expect(result.data).toEqual({
+    [marker]: 0,
+    [`${marker} 2`]: 1,
+    [`${marker} 3`]: 2,
+    nested: [`${marker} ${marker}`],
+  });
+});
+
 const redirect = (location: string, status = 302) =>
   new Response(null, { status, headers: { location } });
 
