@@ -5,6 +5,7 @@ import {
   KnowledgeVectorQueryRejectedError,
 } from "@opengeni/core";
 import type { Observability } from "@opengeni/observability";
+import { z } from "zod";
 
 /** `mcp`: a Knowledge tool on either first-party server. `http`: the REST routes. */
 export type KnowledgeSurface = "mcp" | "http";
@@ -28,11 +29,11 @@ const SEARCH_DURATION_METRIC = {
 } as const;
 const SEARCH_FAILURES_METRIC = {
   name: "opengeni_knowledge_search_failures_total",
-  help: "Knowledge searches that returned no result page, by surface and bounded reason.",
+  help: "Knowledge searches that started and returned no result page, by surface and bounded reason.",
 } as const;
 const READS_METRIC = {
   name: "opengeni_knowledge_reads_total",
-  help: "Knowledge entry reads by surface and whether the entry was found.",
+  help: "Knowledge entry reads that were answered, by surface and whether the entry was found.",
 } as const;
 
 export function knowledgeSearchResultBucket(count: number): KnowledgeSearchResultBucket {
@@ -40,6 +41,12 @@ export function knowledgeSearchResultBucket(count: number): KnowledgeSearchResul
   return count < 5 ? "1-4" : "5+";
 }
 
+/**
+ * Only a search that started reaches this. Input the HTTP parser or the MCP
+ * input schema rejects never starts one, so `invalid_request` here is the one
+ * validation the search itself performs: a cursor that is malformed or belongs
+ * to a different search.
+ */
 function searchFailureReason(error: unknown): KnowledgeSearchFailureReason {
   if (
     error instanceof KnowledgeVectorFundingError ||
@@ -47,7 +54,9 @@ function searchFailureReason(error: unknown): KnowledgeSearchFailureReason {
     error instanceof KnowledgeVectorQueryRejectedError
   )
     return "refused";
-  return error instanceof Error && error.name === "ZodError" ? "invalid_request" : "error";
+  // Not `instanceof Error`: a ZodError constructed directly, as the cursor
+  // check does, is not an Error instance.
+  return error instanceof z.ZodError ? "invalid_request" : "error";
 }
 
 function isolate(
@@ -77,6 +86,8 @@ function isolate(
  * and the query text are excluded by construction.
  *
  * A request without query text is a listing, not a search, and is not counted.
+ * Callers invoke this after request validation and access checks, so a request
+ * refused before the search starts is not counted either.
  * The search result, and any error it throws, pass through unchanged; a metrics
  * failure never changes either.
  */
@@ -122,7 +133,11 @@ export async function observeKnowledgeSearch<T extends KnowledgeEntryListRespons
   return result;
 }
 
-/** One `knowledge_get` (or REST entry read) that reached the store. */
+/**
+ * One `knowledge_get` (or REST entry read) that was answered: the entry, or
+ * that there is no such entry for this caller. Call it with `true` only after
+ * every check that can still refuse the read.
+ */
 export function observeKnowledgeRead(
   observability: KnowledgeMetricsSink | null | undefined,
   surface: KnowledgeSurface,

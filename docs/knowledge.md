@@ -263,11 +263,17 @@ same Prometheus registry as every other API metric:
 - `opengeni_knowledge_search_duration_seconds{surface, mode}` is the duration
   of those searches, including the query embedding.
 - `opengeni_knowledge_search_failures_total{surface, reason}` counts searches
-  that returned no page: `refused` (a typed funding, credits-off, query-limit or
-  paid-pagination refusal), `invalid_request`, or `error` (anything else,
+  that started and returned no page: `refused` (a typed funding, credits-off,
+  query-limit or paid-pagination refusal), `invalid_request` (a cursor that is
+  malformed or belongs to a different search), or `error` (anything else,
   including a provider failure in explicit vector mode, which has no fallback).
-- `opengeni_knowledge_reads_total{surface, outcome}` counts `knowledge_get` and
-  the REST entry read, with `outcome` `found` or `not_found`.
+  A request that never starts a search is not counted: input the HTTP parser or
+  the tool's input schema rejects (a `limit` above 50, for example), or a search
+  of an agent's Memory collection refused because that Memory is off.
+- `opengeni_knowledge_reads_total{surface, outcome}` counts answered
+  `knowledge_get` and REST entry reads, with `outcome` `found` (the entry was
+  returned) or `not_found`. A read refused because the agent's Memory is off
+  returns no entry and is not counted.
 
 A request without query text is a listing and is not counted as a search. The
 searches `knowledge_prepare_save` runs internally are not counted either. Labels

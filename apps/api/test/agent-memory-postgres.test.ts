@@ -48,6 +48,8 @@ afterAll(async () => {
 
 const settings = testSettings({ sandboxBackend: "none", mcpServers: [] });
 
+type MetricCall = { name: string; labels?: Record<string, string> };
+
 /** A workspace, its person, and a shared agent with Memory on and its collection. */
 async function workspaceWithAgent(
   db: ReturnType<typeof createDb>["db"],
@@ -139,7 +141,13 @@ type Fixture = Awaited<ReturnType<typeof workspaceWithAgent>>;
 async function agentChat(
   db: ReturnType<typeof createDb>["db"],
   fixture: Fixture,
-  options: { private: boolean; slackDm?: boolean; memoryScope?: "off" },
+  options: {
+    private: boolean;
+    slackDm?: boolean;
+    memoryScope?: "off";
+    /** Receives every metric the Knowledge tools publish for this chat. */
+    metrics?: MetricCall[];
+  },
 ) {
   const session = await createSession(db, {
     ...fixture.home,
@@ -206,7 +214,18 @@ async function agentChat(
   const server = new McpServer({ name: "agent-memory", version: "1" });
   registerKnowledgeEntryTools(
     server,
-    { db, settings } as unknown as ApiRouteDeps,
+    {
+      db,
+      settings,
+      ...(options.metrics
+        ? {
+            observability: {
+              incrementCounter: (call: MetricCall) => void options.metrics!.push(call),
+              observeHistogram: (call: MetricCall) => void options.metrics!.push(call),
+            },
+          }
+        : {}),
+    } as unknown as ApiRouteDeps,
     agentGrant,
     session.id,
   );
@@ -409,15 +428,29 @@ describe("an agent's Memory (real PostgreSQL)", () => {
   test("Memory off: nothing saved into the collection, no other chats listed", async () => {
     if (!app) return;
     const fixture = await workspaceWithAgent(app.db);
-    const first = await agentChat(app.db, fixture, { private: false });
+    const metrics: MetricCall[] = [];
+    const first = await agentChat(app.db, fixture, { private: false, metrics });
     const second = await agentChat(app.db, fixture, { private: false });
     const deps = { db: app.db, settings } as unknown as ApiRouteDeps;
+    const reads = () =>
+      metrics
+        .filter((call) => call.name === "opengeni_knowledge_reads_total")
+        .map((call) => call.labels?.outcome);
     try {
       const listed = await listSlackAgentChatsForSession(deps, {
         grant: second.agentGrant,
         sessionId: second.sessionId,
       });
       expect(listed.chats.map((chat) => chat.sessionId)).toContain(first.sessionId);
+      // While Memory is on, a read is counted by what the agent got back.
+      const read = await first.callTool({
+        name: "knowledge_get",
+        arguments: { entryId: fixture.remembered.entryId },
+      });
+      expect(errorOf(read)).toBeNull();
+      await first.callTool({ name: "knowledge_get", arguments: { entryId: crypto.randomUUID() } });
+      expect(reads()).toEqual(["found", "not_found"]);
+      metrics.length = 0;
 
       const updated = await updateAgent(app.db, fixture.home, {
         agentId: fixture.agentId,
@@ -441,6 +474,9 @@ describe("an agent's Memory (real PostgreSQL)", () => {
         const unread = await first.callTool(call);
         expect(errorOf(unread), call.name).toMatchObject({ code: "agent_memory_off" });
       }
+      // A refused read returned no entry, so it is not a found read; a refused
+      // search never started, so it is neither a search nor a search failure.
+      expect(metrics).toEqual([]);
       const none = await listSlackAgentChatsForSession(deps, {
         grant: second.agentGrant,
         sessionId: second.sessionId,

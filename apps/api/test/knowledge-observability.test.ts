@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { KnowledgeEntryListResponse } from "@opengeni/contracts";
 import { KnowledgeVectorQueryRejectedError } from "@opengeni/core";
+import { z } from "zod";
 import {
   knowledgeSearchResultBucket,
   observeKnowledgeRead,
@@ -143,6 +144,26 @@ describe("Knowledge observability", () => {
       }),
     ]);
     expect(JSON.stringify(calls)).not.toContain(SECRET_QUERY);
+  });
+
+  test("a cursor the search rejects counts as invalid_request", async () => {
+    const { calls, sink } = recorder();
+    // What listKnowledgeEntries throws for a cursor that is malformed or belongs
+    // to a different search: the only request validation inside a started search.
+    const stale = new z.ZodError([
+      { code: "custom", path: ["cursor"], message: "This search changed.", input: undefined },
+    ]);
+    await expect(
+      observeKnowledgeSearch(sink, "mcp", { query: SECRET_QUERY }, async () => {
+        throw stale;
+      }),
+    ).rejects.toBe(stale);
+    expect(calls.map(({ name, labels }) => ({ name, labels }))).toEqual([
+      {
+        name: "opengeni_knowledge_search_failures_total",
+        labels: { surface: "mcp", reason: "invalid_request" },
+      },
+    ]);
   });
 
   test("counts reads by surface and whether the entry was found", () => {

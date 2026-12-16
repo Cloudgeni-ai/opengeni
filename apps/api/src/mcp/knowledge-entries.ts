@@ -476,12 +476,17 @@ export function registerKnowledgeEntryTools(
           revisionId: input.revisionId,
           view: input.view,
         });
-        observeKnowledgeRead(deps.observability, "mcp", record !== null);
-        if (!record) return { found: false };
+        if (!record) {
+          observeKnowledgeRead(deps.observability, "mcp", false);
+          return { found: false };
+        }
         await requireAgentMemoryRead({
           entryId: input.entryId,
           groupIds: record.revision.entry.groupIds,
         });
+        // Counted only once the read is allowed: a read refused because the
+        // agent's Memory is off returns no entry and is not a found read.
+        observeKnowledgeRead(deps.observability, "mcp", true);
         const content = record.revision.entry.content;
         const end = Math.min(content.length, input.offset + input.maxChars);
         return {
