@@ -35,7 +35,10 @@ impl<S: Store> Service<S> {
             .await?;
         // Ordinary placement, including larger fixed hosts, was tried
         // first. Never buy additional VMs of a shape that cannot fit.
-        let Some(need) = self.view.capacity_need(prefix, *memory, demand) else {
+        let Some(need) =
+            self.view
+                .capacity_need(prefix, *memory, self.settings.scale_huge_pages, demand)
+        else {
             return Ok(false);
         };
         {

@@ -659,12 +659,22 @@ describe("computeControl", () => {
       computeControl: {
         ...enabled.computeControl,
         [`${cloud}Group`]: "group",
-        scaling: { hostMemoryMib: 8000, min: 0, max: 2, spareLargest: 0, workingHours },
+        scaling: {
+          hostMemoryMib: 8000,
+          min: 0,
+          max: 2,
+          spareLargest: 0,
+          workingHours,
+          ...(cloud === "gcp" ? { memoryProfile: "bare-metal" } : { enrollmentConcurrency: 16 }),
+        },
       },
     });
     const args = find(manifests, "Deployment", "cc-opengeni-compute-control").spec.template.spec
       .containers[0].args;
     expect(args).toContain(`--${cloud}-group=group`);
+    expect(args).toContain(
+      cloud === "gcp" ? "--scale-memory-profile=bare-metal" : "--scale-enrollment-concurrency=16",
+    );
     expect(args).toContain("--scale-min=0");
     expect(args).toContain("--scale-spare-largest=0");
     expect(args).toContain(`--scale-working-hours=${workingHours}`);

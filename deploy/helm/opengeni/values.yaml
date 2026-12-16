@@ -2004,6 +2004,10 @@ computeControl:
   # extraArgs.
   scaling:
     hostMemoryMib: 0
+    # New host profile: nested (default, full guest size) or bare-metal (request).
+    memoryProfile: null
+    # AWS/Azure only. Simultaneous enrollments, default 8, limited by max.
+    enrollmentConcurrency: null
     min: 1
     max: 10
     # Local time, weekdays when the window starts, start-end and minimum.

@@ -8,12 +8,7 @@ use super::{Boot, Described, Duration, Fenced, HostGroup, Made, Member, Started}
 use crate::{authority::Proven, hostapi::Certificates};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::SystemTime,
-};
-use tokio::task::JoinHandle;
+use std::{sync::Arc, time::SystemTime};
 
 #[async_trait::async_trait]
 trait Provider: Send + Sync {
@@ -31,7 +26,7 @@ pub struct ManagedGroup {
     prefix: &'static str,
     provider: Arc<dyn Provider>,
     certificates: Arc<Certificates>,
-    enrolling: Mutex<Enrollments>,
+    concurrency: u32,
     limit: u32,
 }
 
@@ -49,6 +44,7 @@ impl ManagedGroup {
         aws: Option<&str>,
         certificates: Certificates,
         limit: u32,
+        concurrency: u32,
         claims: Arc<dyn crate::store::SlotClaims>,
     ) -> Result<Self> {
         let http = reqwest::Client::builder()
@@ -64,7 +60,7 @@ impl ManagedGroup {
             prefix,
             provider,
             certificates: Arc::new(certificates),
-            enrolling: Mutex::default(),
+            concurrency: concurrency.min(limit),
             limit,
         })
     }
@@ -206,96 +202,14 @@ impl HostGroup for ManagedGroup {
         self.provider.power(&vm, true).await?;
         Ok(Started::Asked)
     }
-    fn enroll(&self, members: &[&Member]) {
-        let mut jobs = self
-            .enrolling
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for member in jobs.select(members, tokio::time::Instant::now()) {
-            let vm = member.clone();
-            let provider = self.provider.clone();
-            let certificates = self.certificates.clone();
-            jobs.running.insert(
-                vm.name.clone(),
-                tokio::spawn(async move {
-                    if let Err(error) = issue(&*provider, &certificates, &vm).await {
-                        tracing::warn!(host=%vm.name,%error,"host enrollment will retry");
-                    }
-                }),
-            );
-        }
+    fn enrollment_concurrency(&self) -> u32 {
+        self.concurrency
+    }
+    async fn enroll(&self, member: &Member) -> Result<()> {
+        issue(&*self.provider, &self.certificates, member).await
     }
 }
 
 // After initial installation the installer is a one-shot. Hand an expired
 // host's fresh pair to the existing atomic publisher, not the public paths.
 const RENEW: &str = include_str!("managed/renew.sh");
-
-#[derive(Default)]
-struct Enrollments {
-    running: HashMap<String, JoinHandle<()>>,
-    finished: HashMap<String, tokio::time::Instant>,
-}
-
-impl Enrollments {
-    fn select<'a>(&mut self, members: &[&'a Member], now: tokio::time::Instant) -> Vec<&'a Member> {
-        self.running.retain(|name, job| {
-            if !job.is_finished() {
-                return true;
-            }
-            self.finished.insert(name.clone(), now);
-            false
-        });
-        let waiting = members
-            .iter()
-            .map(|m| m.name.as_str())
-            .collect::<std::collections::HashSet<_>>();
-        self.finished
-            .retain(|name, _| waiting.contains(name.as_str()));
-        let mut ready = members
-            .iter()
-            .copied()
-            .filter(|m| {
-                !self.running.contains_key(&m.name)
-                    && self
-                        .finished
-                        .get(&m.name)
-                        .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(30))
-            })
-            .collect::<Vec<_>>();
-        ready.sort_by_key(|m| self.finished.get(&m.name).copied());
-        ready.truncate(8usize.saturating_sub(self.running.len()));
-        ready
-    }
-}
-
-#[tokio::test]
-async fn eight_failures_do_not_monopolize_enrollment() {
-    let members = (0..10)
-        .map(|id| Member {
-            name: id.to_string(),
-            id: None,
-            stopped: false,
-            idle: true,
-            leaving: false,
-        })
-        .collect::<Vec<_>>();
-    let all = members.iter().collect::<Vec<_>>();
-    let now = tokio::time::Instant::now();
-    let mut queue = Enrollments::default();
-    for member in queue.select(&all, now) {
-        queue
-            .running
-            .insert(member.name.clone(), tokio::spawn(async {}));
-    }
-    while queue.running.values().any(|job| !job.is_finished()) {
-        tokio::task::yield_now().await;
-    }
-    let next = queue.select(&all, now);
-    assert_eq!(next.len(), 2);
-    assert_eq!(next[0].name, "8");
-    assert_eq!(
-        queue.select(&all, now + Duration::from_secs(31))[0].name,
-        "8"
-    );
-}

@@ -121,6 +121,41 @@ public CA. Treat the permission to run these commands as root on the hosts.
 Control does not enroll arbitrary machines by hostname. Keep the existing GCP
 identity, zonal/regional group and optional rotation configuration on Google.
 
+## Sizing and enrollment throughput
+
+Match `computeControl.scaling.memoryProfile` (`--scale-memory-profile`) to
+the **new** host image. The default `nested` reserves the full guest size
+on huge pages. Both VM stacks use this profile. Set `bare-metal` only for
+hosts configured to use ordinary pages and book the memory request. For
+GCP use the `host_memory_profile` and `host_memory_mib` Terraform outputs.
+Registered hosts report their own profiles. On 24 GiB usable hosts, 256
+waiting 4 GiB guests with 1 GiB guarantees require 43 nested hosts versus
+11 bare-metal hosts by memory alone. Allow for CPU, disk and other work too.
+
+Azure and AWS use a FIFO enrollment queue. Set `enrollmentConcurrency` in
+`host_scaling` or `computeControl.scaling` (`--scale-enrollment-concurrency`).
+The default is 8, capped by `max`. This bounds simultaneous enrollments and
+new attempts per second per leader, **not** API calls. Free slots refill
+between membership scans. Failed hosts wait 30, 60, 120 then 240 seconds
+between attempts, rejoining at the back on a fresh scan. A command already
+sent can outlive a leader change. GCP keeps its existing bootstrap.
+
+For 43 ready VMs and equal command durations, 8 slots take six waves and
+16 take three, excluding retries. Each success needs two sequential commands
+plus identity checks and result polling (every 5 seconds for asynchronous
+Azure commands, 3 seconds on AWS). Budget for at least 86 command submissions.
+Check [Azure Compute throttling](https://learn.microsoft.com/en-us/azure/virtual-machines/compute-throttling-limits)
+per resource and subscription/region, or ASG and Systems Manager API limits
+and traffic from other clients. Watch command latency, throttling and time
+to registration under load. Raise concurrency in steps only with headroom;
+restore the prior setting if throttled. Changing concurrency does not resize
+the group. Prewarm earlier if boot plus queueing exceeds the cold-start budget.
+For example, 43 four-vCPU hosts plus a two-vCPU controller in the same family
+need 174 family vCPUs **before** other workloads and replacement capacity.
+Check both family and regional quota, subnet IPs and NAT capacity. VM stack
+variables configure bootstrap; roll out the corresponding chart values on
+an existing controller rather than expecting cloud-init to run again.
+
 ## Policy and upgrades
 
 Working hours raise the floor on the listed local weekdays. Start is inclusive,

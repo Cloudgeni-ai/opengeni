@@ -114,7 +114,7 @@ pub async fn create<S: Store>(
     // and the init fill on their own.
     let service = &front.service;
     service
-        .image_ready(&template.image, template.memory_mib)
+        .image_ready(&template.image, &template.config(SleepConfig::default()))
         .await?;
     let id = new_id()?;
     let now = now_ms();

@@ -53,7 +53,13 @@ pub trait HostGroup: std::fmt::Debug + Send + Sync {
         within: Duration,
     ) -> anyhow::Result<Fenced>;
     async fn start(&self, name: &str) -> anyhow::Result<Started>;
-    fn enroll(&self, _members: &[&Member]) {}
+    /// Zero for groups whose hosts bootstrap their own identity.
+    fn enrollment_concurrency(&self) -> u32 {
+        0
+    }
+    async fn enroll(&self, _member: &Member) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]

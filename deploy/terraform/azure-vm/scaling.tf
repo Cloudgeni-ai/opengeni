@@ -1,17 +1,22 @@
 variable "host_scaling" {
   description = "Optional dedicated VMSS. No fixed hosts; only compute-control owns capacity."
   type = object({
-    hostMemoryMib      = number
-    min                = number
-    max                = number
-    workingHours       = optional(string, "")
-    shrinkAfterSeconds = optional(number, 1800)
-    sparePerMille      = optional(number, 200)
-    spareLargest       = optional(number, 2)
-    bootWithinSeconds  = optional(number, 600)
-    shrinkToTarget     = optional(bool, true)
+    hostMemoryMib         = number
+    enrollmentConcurrency = optional(number)
+    min                   = number
+    max                   = number
+    workingHours          = optional(string, "")
+    shrinkAfterSeconds    = optional(number, 1800)
+    sparePerMille         = optional(number, 200)
+    spareLargest          = optional(number, 2)
+    bootWithinSeconds     = optional(number, 600)
+    shrinkToTarget        = optional(bool, true)
   })
   default = null
+  validation {
+    condition     = var.host_scaling == null ? true : (var.host_scaling.enrollmentConcurrency == null ? true : can(regex("^[1-9][0-9]*$", tostring(var.host_scaling.enrollmentConcurrency))) && var.host_scaling.enrollmentConcurrency <= 4294967295)
+    error_message = "enrollmentConcurrency must be a positive 32-bit unsigned integer."
+  }
   validation {
     condition     = var.host_scaling == null ? true : (var.existing_control == null && !var.opengeni_vm_runs_sandboxes && var.host_count == 0 && var.host_scaling.hostMemoryMib > 0 && var.host_scaling.min >= 0 && var.host_scaling.max >= max(1, var.host_scaling.min))
     error_message = "host_scaling needs the stack, host_count=0, no shared host, positive hostMemoryMib and a valid min/max."

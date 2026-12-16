@@ -156,8 +156,11 @@ impl Demand {
         }
     }
 
-    fn memory_on(&self, info: HostInfo) -> u64 {
-        if info.huge_pages {
+    /// What this guest reserves on a host of this memory profile. Use
+    /// the same rule for a future machine as for actual placement.
+    #[must_use]
+    pub fn memory_on(&self, huge_pages: bool) -> u64 {
+        if huge_pages {
             self.memory_max_mib
         } else {
             self.memory_mib
@@ -338,7 +341,7 @@ impl Fleet {
         self.unindex(slot);
         if let Some(entry) = self.slots[slot as usize].as_mut() {
             let capacity = &mut entry.capacity;
-            let memory = demand.memory_on(entry.info);
+            let memory = demand.memory_on(entry.info.huge_pages);
             let from_free = memory.min(capacity.free_memory_mib);
             capacity.free_memory_mib -= from_free;
             capacity.reclaimable_memory_mib = capacity
@@ -411,7 +414,7 @@ impl Fleet {
     fn fits(&self, slot: u32, demand: &Demand, exclude: &HashSet<HostId>, now: bool) -> bool {
         self.slots[slot as usize].as_ref().is_some_and(|entry| {
             let capacity = &entry.capacity;
-            let memory = demand.memory_on(entry.info);
+            let memory = demand.memory_on(entry.info.huge_pages);
             entry.state == HostState::Live
                 && !exclude.contains(&entry.id)
                 && entry.info.offers.cover(demand.reach)

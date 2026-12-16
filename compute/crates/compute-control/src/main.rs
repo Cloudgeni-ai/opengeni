@@ -308,6 +308,12 @@ struct Serve {
     /// Memory in MiB a new host brings for sandboxes.
     #[arg(long, default_value_t = 0)]
     scale_host_memory_mib: u64,
+    /// Memory profile of newly provisioned hosts, including the first boot.
+    #[arg(long, default_value = "nested", value_parser = ["nested", "bare-metal"])]
+    scale_memory_profile: String,
+    /// Maximum concurrent Azure or AWS host enrollments per leader.
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
+    scale_enrollment_concurrency: u32,
     /// Seconds between looks at the group.
     #[arg(long, default_value_t = 10)]
     scale_every_s: u64,
@@ -613,6 +619,7 @@ impl Serve {
                 self.aws_group.as_deref(),
                 certificates,
                 self.scale_max,
+                self.scale_enrollment_concurrency,
                 claims,
             )?)
         } else {
@@ -742,6 +749,7 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
         settings: Settings {
             disk_mib: args.disk_mib,
             capacity_wait,
+            scale_huge_pages: args.scale_memory_profile == "nested",
             wake_within: Duration::from_secs(args.wake_within_s)
                 .max(capacity_wait.unwrap_or_default()),
             give_up_after: Duration::from_secs(args.give_up_after_s),

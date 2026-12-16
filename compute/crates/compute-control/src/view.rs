@@ -720,11 +720,11 @@ impl View {
         hosts
     }
 
-    pub(crate) fn fits_memory(&self, memory_mib: u64) -> bool {
-        self.read()
-            .hosts
-            .values()
-            .any(|h| h.state == HostState::Live && h.info.memory_mib >= memory_mib)
+    pub(crate) fn fits_memory(&self, demand: &Demand) -> bool {
+        self.read().hosts.values().any(|h| {
+            h.state == HostState::Live
+                && h.info.memory_mib >= demand.memory_on(h.info.profile == "nested")
+        })
     }
 
     pub(crate) fn has_live_host(&self, prefix: &str) -> bool {
@@ -738,16 +738,23 @@ impl View {
         &self,
         prefix: &str,
         memory: u64,
+        huge_pages: bool,
         demand: &Demand,
     ) -> Option<crate::store::CapacityNeed> {
         let view = self.read();
         let mut live = 0u32;
         let mut building = 0u32;
-        let mut largest = memory;
+        let required = demand.memory_on(huge_pages).max(1);
+        let mut fallback = None;
         for (id, host) in &view.hosts {
             if host.state == HostState::Live && host.target.name.starts_with(prefix) {
                 live = live.saturating_add(1);
-                largest = largest.max(host.info.memory_mib);
+                // Match a larger observed shape with its own profile;
+                // never combine one host's RAM with another's overcommit.
+                let on_host = demand.memory_on(host.info.profile == "nested").max(1);
+                if host.info.memory_mib >= on_host {
+                    fallback = fallback.max(Some((host.info.memory_mib, on_host)));
+                }
                 building += u32::from(
                     view.full
                         .get(id)
@@ -757,15 +764,15 @@ impl View {
             }
         }
         // A larger outlier should not reduce ordinary burst provisioning.
-        let shape = if demand.memory_mib <= memory {
-            memory
+        let (host_mib, memory_mib) = if required <= memory {
+            (memory, required)
         } else {
-            largest
+            fallback?
         };
-        (shape >= demand.memory_mib.max(1)).then_some(crate::store::CapacityNeed {
+        Some(crate::store::CapacityNeed {
             base: live.saturating_sub(building),
-            host_mib: shape,
-            memory_mib: demand.memory_mib.max(1),
+            host_mib,
+            memory_mib,
         })
     }
 
@@ -934,6 +941,44 @@ mod tests {
             leader_drained_ms: None,
             taken_back_ms: None,
         }
+    }
+
+    #[test]
+    fn registered_profiles_match_placement_without_combining_unlike_hosts() {
+        let view = View::new(1, SILENT_AFTER);
+        let guest = Demand {
+            memory_mib: 4096,
+            memory_max_mib: 12288,
+            ..demand()
+        };
+        let mut nested = host(1);
+        nested.info.memory_mib = 8192;
+        nested.capacity.memory_free_mib = 8192;
+        let mut bare = host(1);
+        bare.id = HostId(2);
+        bare.info.name = "host-2".into();
+        bare.info.profile = "bare-metal".into();
+        bare.info.memory_mib = 2048;
+        bare.capacity.memory_free_mib = 2048;
+        view.apply_all(&[nested, bare.clone()]);
+        assert!(!view.fits_memory(&guest));
+        assert!(view.capacity_need("host-", 8192, true, &guest).is_none());
+        assert_eq!(
+            view.place(&guest, &[], &HashSet::new()),
+            Err(Unplaced::NoRoom)
+        );
+        bare.info.memory_mib = 8192;
+        bare.capacity.memory_free_mib = 8192;
+        bare.epoch = HostEpoch(2);
+        view.apply(&[bare]);
+        assert!(view.fits_memory(&guest));
+        assert_eq!(
+            view.place(&guest, &[], &HashSet::new()).unwrap().host,
+            HostId(2)
+        );
+        let need = view.capacity_need("host-", 8192, true, &guest).unwrap();
+        assert_eq!((need.host_mib, need.memory_mib), (8192, 4096));
+        assert!(view.capacity_need("other-", 8192, true, &guest).is_none());
     }
 
     #[test]

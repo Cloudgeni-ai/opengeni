@@ -287,10 +287,7 @@ impl<S: Store> Service<S> {
         team: &str,
         spec: &mut Spec,
     ) -> Result<Option<ImageId>, Failure> {
-        if let Some(image) = self
-            .image_ready(&spec.image, spec.config.memory_request())
-            .await?
-        {
+        if let Some(image) = self.image_ready(&spec.image, &spec.config).await? {
             return Ok(image);
         }
         if let Some(key) = spec.image.strip_prefix(TEMPLATE_PREFIX) {
@@ -320,7 +317,7 @@ impl<S: Store> Service<S> {
     pub async fn image_ready(
         &self,
         name: &str,
-        memory_mib: u32,
+        config: &compute_protocol::host::SandboxConfig,
     ) -> Result<Option<Option<ImageId>>, Failure> {
         if let Some(image) = self.settings.image_named(name) {
             return Ok(Some(image));
@@ -331,13 +328,14 @@ impl<S: Store> Service<S> {
             return Ok(self.settings.image_named(name));
         }
         tracing::info!(image = %name, "a create waits for its image's first build");
-        let memory = u64::from(memory_mib);
+        let demand = self.demand(config, compute_fleet::Prefer::Any);
+        let memory = demand.memory_on(self.settings.scale_huge_pages);
         let can_grow = self
             .settings
             .capacity_group
             .as_ref()
             .is_some_and(|(_, size)| memory <= *size);
-        if self.settings.capacity_wait.is_some() && !can_grow && !self.view.fits_memory(memory) {
+        if self.settings.capacity_wait.is_some() && !can_grow && !self.view.fits_memory(&demand) {
             return Err(Failure::NoCapacity);
         }
         if let Some(wait) = self.settings.capacity_wait.filter(|_| can_grow) {

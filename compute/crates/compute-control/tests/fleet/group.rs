@@ -388,6 +388,14 @@ async fn first_boot_retries_the_only_host_while_its_base_image_builds() {
 }
 
 async fn cold_fleet(host_memory_mib: u64, max_hosts: u32) -> (Fleet, Arc<Compute>) {
+    cold_profile(host_memory_mib, max_hosts, true).await
+}
+
+async fn cold_profile(
+    host_memory_mib: u64,
+    max_hosts: u32,
+    huge_pages: bool,
+) -> (Fleet, Arc<Compute>) {
     let compute = Arc::new(Compute::default());
     let api = serve(compute.clone()).await;
     let scaling = Scaling {
@@ -409,6 +417,7 @@ async fn cold_fleet(host_memory_mib: u64, max_hosts: u32) -> (Fleet, Arc<Compute
     };
     let fleet = Fleet::start_with(Some(scaling), |settings| {
         settings.capacity_wait = Some(Duration::from_secs(12));
+        settings.scale_huge_pages = huge_pages;
     })
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -418,8 +427,8 @@ async fn cold_fleet(host_memory_mib: u64, max_hosts: u32) -> (Fleet, Arc<Compute
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn oversized_create_never_buys_small_hosts_but_can_use_a_large_fixed_host() {
-    let (fleet, compute) = cold_fleet(9000, 4).await;
-    let large = json!({"vcpus":1,"memory_mib":32768});
+    let (fleet, compute) = cold_fleet(8192, 4).await;
+    let large = json!({"vcpus":1,"memory_mib":12288,"memory_request_mib":4096});
     let (status, body) = fleet.post("/v1/sandboxes", large.clone()).await;
     assert!(matches!(status, 429 | 503), "{status}: {body}");
     let _host = fleet.host("fixed-large").await;
@@ -427,6 +436,36 @@ async fn oversized_create_never_buys_small_hosts_but_can_use_a_large_fixed_host(
     assert_eq!(status, 201, "{body}");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(compute.target_size.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_profile_counts_the_same_slots_as_placement() {
+    for (nested, expected) in [(true, 43), (false, 11)] {
+        let (fleet, compute) = cold_profile(24576, 64, nested).await;
+        let burst = futures::future::join_all((0..256).map(|id| {
+            fleet.post(
+                "/v1/sandboxes",
+                json!({
+                    "request_id": format!("burst-{id}"),
+                    "vcpus": 1,
+                    "memory_mib": 4096,
+                    "memory_request_mib": 1024,
+                }),
+            )
+        }));
+        let goal = async {
+            until(Duration::from_secs(9), "burst target", async || {
+                compute.target_size.load(Ordering::SeqCst) >= expected
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(compute.target_size.load(Ordering::SeqCst), expected);
+        };
+        tokio::select! {
+            () = goal => {},
+            results = burst => panic!("unexpected early completion: {:?}", results.first()),
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -482,10 +521,20 @@ async fn oversized_wake_waits_for_fixed_owner_or_archive_destination() {
         let (fleet, compute) = cold_fleet(8192, 4).await;
         let owner = fleet.host("fixed-owner").await;
         let (status, body) = fleet
-            .post("/v1/sandboxes", json!({"vcpus":1,"memory_mib":12288}))
+            .post(
+                "/v1/sandboxes",
+                json!({"vcpus":1,"memory_mib":12288,"memory_request_mib":4096}),
+            )
             .await;
         assert_eq!(status, 201, "{body}");
         let sandbox = body["id"].as_str().unwrap();
+        let (status, body) = fleet
+            .post(
+                &format!("/v1/sandboxes/{sandbox}/sleep"),
+                json!({"level":"paused"}),
+            )
+            .await;
+        assert_eq!(status, 204, "{body}");
         let (fixed, op) = if archived {
             owner.archive(id(sandbox), 1).await;
             let other = fleet.host("fixed-other").await;
@@ -527,7 +576,7 @@ async fn first_build_only_wakes_hosts_that_can_fit_the_guest() {
     let create = |image: &str, memory| {
         fleet.post(
             "/v1/sandboxes",
-            json!({"image":image,"vcpus":1,"memory_mib":memory}),
+            json!({"image":image,"vcpus":1,"memory_mib":memory,"memory_request_mib":4096}),
         )
     };
     let (status, body) = tokio::time::timeout(Duration::from_secs(3), create("named", 12288))

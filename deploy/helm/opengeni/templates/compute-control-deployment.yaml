@@ -192,6 +192,18 @@ spec:
             {{- end }}
             {{- end }}
             - --scale-host-memory-mib={{ int64 $cc.scaling.hostMemoryMib }}
+            {{- if not (kindIs "invalid" $cc.scaling.memoryProfile) }}
+            {{- if not (has $cc.scaling.memoryProfile (list "nested" "bare-metal")) }}
+            {{- fail "computeControl.scaling.memoryProfile must be nested or bare-metal" }}
+            {{- end }}
+            - --scale-memory-profile={{ $cc.scaling.memoryProfile }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $cc.scaling.enrollmentConcurrency) }}
+            {{- if or (eq $cloud "gcp") (not (regexMatch "^[1-9][0-9]*$" (toString $cc.scaling.enrollmentConcurrency))) (gt (float64 $cc.scaling.enrollmentConcurrency) 4294967295.0) }}
+            {{- fail "computeControl.scaling.enrollmentConcurrency requires AWS or Azure and a positive 32-bit unsigned integer" }}
+            {{- end }}
+            - --scale-enrollment-concurrency={{ $cc.scaling.enrollmentConcurrency }}
+            {{- end }}
             - --scale-min={{ int64 $cc.scaling.min }}
             - --scale-max={{ int64 $cc.scaling.max }}
             {{- if not (kindIs "invalid" $cc.scaling.shrinkAfterSeconds) }}

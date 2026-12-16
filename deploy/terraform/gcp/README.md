@@ -146,7 +146,7 @@ identity token and gets its certificate itself. Tested on GKE 1.36 with
      teamLinks: {opengeni: wss://opengeni.example.com/v1/compute/agent-link}
      archive: <archive output>
      gcpGroup: <host_group output>
-     scaling: {hostMemoryMib: <host_memory_mib output>, min: 1, max: 4}
+     scaling: {hostMemoryMib: <host_memory_mib output>, memoryProfile: <host_memory_profile output>, min: 1, max: 4}
      imageSources:
        opengeni: ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:<digest>
        opengeni-desktop: ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:<digest>

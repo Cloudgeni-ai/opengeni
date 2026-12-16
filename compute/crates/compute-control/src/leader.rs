@@ -194,6 +194,7 @@ pub async fn lead<S: Store>(
             shrinker: Shrinker::default(),
             shrinking: None,
             ages: Ages::default(),
+            enrollments: scaling.as_ref().and_then(members::Pool::new),
         };
         led(
             &store,
@@ -786,6 +787,7 @@ pub(crate) struct Sizing<S> {
     shrinking: Option<tokio::task::JoinHandle<Shrunk>>,
     /// When each member's instance was made, for rotation.
     ages: Ages,
+    enrollments: Option<members::Pool>,
 }
 
 impl<S> Drop for Sizing<S> {
@@ -1189,7 +1191,7 @@ async fn scale<S: Store>(
     let prefix = format!("{}-", described.base_instance_name);
     let members = scaling.group.members().await?;
     let hosts = view.group(|name| name.starts_with(&prefix));
-    members::reconcile(scaling, &hosts, &members).await;
+    members::reconcile(scaling, &hosts, &members, sizing.enrollments.as_ref()).await;
     let seen = sizing.boots.count(
         described.target_size,
         &members,

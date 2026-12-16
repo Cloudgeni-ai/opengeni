@@ -144,6 +144,8 @@ pub struct Settings {
     /// Placement may have to wait for a new VM in an elastic fleet.
     pub capacity_wait: Option<Duration>,
     pub capacity_group: Option<(Arc<dyn crate::group::HostGroup>, u64)>,
+    /// A future elastic host reserves the full guest on huge pages.
+    pub scale_huge_pages: bool,
     /// The lease terms hosts are told.
     pub terms: LeaseTerms,
     /// Disk in MiB each sandbox is booked for where it is placed, or the
@@ -239,6 +241,7 @@ impl Default for Settings {
             wake_within: Duration::from_secs(60),
             capacity_wait: None,
             capacity_group: None,
+            scale_huge_pages: true,
             build_within: Duration::from_secs(90),
             image: "base".into(),
             sleep: DEFAULT_SLEEP,
